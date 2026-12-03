@@ -311,10 +311,17 @@ async fn fetch_container(
 pub enum Outcome {
     /// Lambda answered 202: the event is queued.
     Sent,
-    /// Try again later: Lambda throttled (429), timed out (408) or failed (5xx), or nothing
-    /// answered. This describes the function or the network, not the entity, so the
-    /// node pauses all sending.
+    /// Try again later: Lambda throttled (429), timed out (408) or failed (5xx), or the
+    /// request certainly never reached it (the guard refused the address, or the connection
+    /// could not be made). This describes the function or the network, not the entity, so
+    /// the node pauses all sending and the attempt is not counted.
     Retry(String),
+    /// The request may have reached the function: it timed out, or the connection broke
+    /// after it was made, so Lambda may have queued the event and only the answer was lost.
+    /// Sending pauses as for [`Outcome::Retry`], but the attempt is counted, so a row whose
+    /// answers keep being lost ends `failed` at the attempt bound instead of invoking the
+    /// function without limit.
+    Uncertain(String),
     /// The configuration, not the entity, is refused (no credentials, or any
     /// 4xx other than 408 and 429): the request is the same two strings for every entity, so
     /// a refusal describes the function or the node's identity, and no send can succeed
@@ -438,7 +445,10 @@ impl Invoker {
                 };
                 classify(status, kind.as_deref(), &text)
             }
-            Err(e) => Outcome::Retry(format!("POST to Lambda: {e}")),
+            Err(e) if matches!(e, http::SendError::Refused(_)) || e.is_connect() => {
+                Outcome::Retry(format!("POST to Lambda: {e}"))
+            }
+            Err(e) => Outcome::Uncertain(format!("POST to Lambda: {e}")),
         }
     }
 }
@@ -559,6 +569,19 @@ pub(super) mod fake {
 
         pub fn answer(&self, status: u16) {
             *self.status.lock() = status;
+        }
+
+        /// The address of a server that accepts each connection and closes it without
+        /// answering: a request that was made and whose answer is lost.
+        pub async fn hang_up() -> String {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    drop(stream);
+                }
+            });
+            origin
         }
 
         pub fn hits(&self) -> usize {
@@ -768,6 +791,21 @@ mod tests {
             Outcome::Failed("status 302: AccessDeniedException".into())
         );
         assert_eq!(fake.hits(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_retried_and_a_lost_answer_is_uncertain() {
+        // Nothing listens on port 1: the request never reached anything.
+        assert!(matches!(
+            invoker("http://127.0.0.1:1").invoke("{}".into()).await,
+            Outcome::Retry(_)
+        ));
+        // A server that closes the connection after it was made: the event may be queued.
+        let origin = fake::Fake::hang_up().await;
+        assert!(matches!(
+            invoker(&origin).invoke("{}".into()).await,
+            Outcome::Uncertain(_)
+        ));
     }
 
     /// A stand-in credentials endpoint: answers `status` with `body` and records the

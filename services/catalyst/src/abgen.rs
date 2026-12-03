@@ -20,15 +20,18 @@
 //! of entities that are no longer active ([`sweep`]). One leased job (`abgen-conversion`, so one `serve` process)
 //! reconciles, listens and sends. It claims a due row, sends the function
 //! `{"entityId", "contentServerUrl"}` and records the answer: 202 `sent`;
-//! 408, 429, 5xx, a timeout or a transport error describe the function or the
+//! 408, 429, 5xx and a connection that could not be made describe the function or the
 //! network, and every other 4xx and a failure to obtain credentials describe the
 //! configuration (the request is the same two strings for every entity), so none
 //! is the entity's: the row stays `queued`, its attempt uncounted, and all sending
 //! pauses with a delay that doubles from [`PAUSE_BASE`] to [`MAX_PAUSE`] and starts
-//! over after the next accepted send; any other answer (a status that is neither a
+//! over after the next accepted send. A timeout, or a connection that broke after it
+//! was made, may have reached the function, which may have queued the event: the row
+//! stays `queued` and sending pauses the same way, but the attempt is counted
+//! ([`Outcome::Uncertain`]). Any other answer (a status that is neither a
 //! success, a 4xx nor a 5xx) ends the row `failed`, with the status and the error
-//! type kept. `attempts` therefore counts claims: it grows only when a claim's
-//! outcome was never recorded, and a row claimed more than [`MAX_ATTEMPTS`] times
+//! type kept. `attempts` therefore counts claims whose outcome was never recorded
+//! or whose answer was lost, and a row claimed more than [`MAX_ATTEMPTS`] times
 //! that way ends `failed` unsent. One send is in flight at a time, at most one a
 //! second, and a pass ends at its first paused send. A send is bounded at about
 //! 20 s, and its pacing wait is skipped on shutdown, so it normally finishes before
@@ -48,11 +51,19 @@
 //! later, and a window that passed with no answer does not resend; but a result
 //! unreadable [`VERIFY_GIVE_UP`] after the send ends the row `failed`. No more
 //! than [`MAX_AWAITING`] rows await a result at once, so a large backlog is
-//! sent at the pace the function converts it, not all into its event queue.
+//! sent at the pace the function converts it, not all into its event queue, and no
+//! more than [`MAX_AWAITING_PER_OWNER`] of them belong to one owner (the world's name,
+//! or the deployer's address for a Genesis scene), so one publisher's backlog cannot
+//! take every slot.
 //!
 //! A failure manifest on the CDN modified after the send ends that send's wait at
 //! once ([`Seen::Failed`]): the row is sent again, or ends `failed` after the last
-//! send, without waiting out [`VERIFY_WINDOW`].
+//! send, without waiting out [`VERIFY_WINDOW`]. It is final only when no earlier send
+//! can still be running: `answered` counts the row's sends whose failure manifest was
+//! seen, and the manifest answers the current send only when every earlier send was
+//! answered so (`answered = sends - 1`). After a send ended by the window the function
+//! may still hold or run it, and a later failure manifest may be its, so it counts as
+//! not yet.
 //!
 //! A claimed row is checked before its send ([`Worker::held`]): an entity on the
 //! content denylist, a Genesis entity with a pointer on it, a world an operator
@@ -136,7 +147,10 @@ const VERIFY_PASS_LIMIT: i64 = 5;
 const VERIFY_GAP: Duration = Duration::from_millis(500);
 /// Rows that await a result at most: while that many do, no row is claimed.
 const MAX_AWAITING: i64 = 50;
-/// Claims of one send whose outcome was never recorded (the worker died) before the row
+/// Rows of one owner that await a result at most: while that many do, no queued row of that
+/// owner is claimed and other owners' rows are.
+const MAX_AWAITING_PER_OWNER: i64 = 10;
+/// Claims of one send whose outcome was never recorded or whose answer was lost (the worker died) before the row
 /// ends `failed` unsent.
 const MAX_ATTEMPTS: i32 = 12;
 /// The function's answer kept in `last_error`, at most.
@@ -205,8 +219,8 @@ pub const FAMILIES: &[Descriptor] = &[
 /// checked when a row is claimed. `local_entities`
 /// is the provenance of this node's own scene deploys; a synced entity has no row.
 const QUEUE_CONTENT: &str = "\
-INSERT INTO ops.abgen_conversion (entity_id, kind) \
-SELECT d.entity_id, 'content' \
+INSERT INTO ops.abgen_conversion (entity_id, kind, owner) \
+SELECT d.entity_id, 'content', lower(d.deployer_address) \
 FROM content.local_entities le \
 JOIN content.deployments d ON d.entity_id = le.entity_id \
 WHERE le.tombstoned_at IS NULL \
@@ -225,8 +239,8 @@ ON CONFLICT (entity_id) DO NOTHING";
 /// operator blocked (`worlds.worlds.blocked_since`) is left out until it is
 /// unblocked, and so is an entity id on the operator's denylist.
 const QUEUE_WORLDS: &str = "\
-INSERT INTO ops.abgen_conversion (entity_id, kind) \
-SELECT s.entity_id, 'world' \
+INSERT INTO ops.abgen_conversion (entity_id, kind, owner) \
+SELECT s.entity_id, 'world', s.world_name \
 FROM worlds.world_scenes s \
 WHERE s.mirror_source IS NULL \
   AND NOT EXISTS (SELECT 1 FROM worlds.worlds w \
@@ -492,7 +506,8 @@ impl Worker {
 
     /// Claims and sends due rows one at a time, at most [`PASS_LIMIT`], until
     /// none is due, `cancel` fires between two rows, sending is paused or a
-    /// send is blocked or retryable: the row is released with its attempt uncounted and
+    /// send is blocked or retryable: the row is released with its attempt uncounted (kept
+    /// counted when the request may have reached the function) and
     /// all sending pauses ([`Worker::pause_sending`]). A send is bounded by the
     /// credentials and request timeouts, about 20 s, and the pacing wait is
     /// skipped once `cancel` fires.
@@ -529,15 +544,22 @@ impl Worker {
                 self.pause.lock().last_send = Some(Instant::now());
                 outcome
             };
-            if let Outcome::Blocked(reason) | Outcome::Retry(reason) = &outcome {
-                let label = if matches!(outcome, Outcome::Retry(_)) {
-                    "retried"
-                } else {
+            if let Outcome::Blocked(reason) | Outcome::Retry(reason) | Outcome::Uncertain(reason) =
+                &outcome
+            {
+                let label = if matches!(outcome, Outcome::Blocked(_)) {
                     "blocked"
+                } else {
+                    "retried"
                 };
-                self.release(&row, reason).await?;
+                // Pause first: a database error below must not leave sending unpaused.
                 self.pause_sending(reason);
                 SENDS.handle([label]).increment(1);
+                if matches!(outcome, Outcome::Uncertain(_)) {
+                    self.hold(&row, reason).await?;
+                } else {
+                    self.release(&row, reason).await?;
+                }
                 break;
             }
             let Some(state) = self.finish(&row, &outcome).await? else {
@@ -581,16 +603,24 @@ impl Worker {
 
     async fn claim(&self) -> sqlx::Result<Option<Claimed>> {
         let now = now();
+        // A row whose owner already has the cap of rows awaiting a result is skipped, so other
+        // owners' rows are claimed. The owners at the cap come from the `sent` rows, at most
+        // `MAX_AWAITING` of them.
         let row: Option<(String, String, i32, i32)> = sqlx::query_as(
             "UPDATE ops.abgen_conversion \
              SET status = 'sending', attempts = attempts + 1, next_attempt_at = $2, updated_at = $1 \
              WHERE entity_id = (SELECT entity_id FROM ops.abgen_conversion \
                                 WHERE status IN ('queued', 'sending') AND next_attempt_at <= $1 \
+                                  AND (owner IS NULL OR owner NOT IN ( \
+                                       SELECT owner FROM ops.abgen_conversion \
+                                       WHERE status = 'sent' AND owner IS NOT NULL \
+                                       GROUP BY owner HAVING count(*) >= $3)) \
                                 ORDER BY next_attempt_at, entity_id LIMIT 1 FOR UPDATE SKIP LOCKED) \
              RETURNING entity_id, kind, attempts, sends",
         )
         .bind(now)
         .bind(now + chrono::Duration::from_std(SEND_LEASE).unwrap_or_default())
+        .bind(MAX_AWAITING_PER_OWNER)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|(entity_id, kind, attempts, sends)| Claimed {
@@ -708,10 +738,12 @@ impl Worker {
                 now + chrono::Duration::from_std(VERIFY_FIRST_DELAY).unwrap_or_default(),
                 None,
             ),
-            // `send_due` releases a retryable or blocked outcome instead of finishing it.
-            Outcome::Failed(error) | Outcome::Blocked(error) | Outcome::Retry(error) => {
-                ("failed", now, Some(error.as_str()))
-            }
+            // `send_due` releases or holds a retryable, uncertain or blocked outcome instead
+            // of finishing it.
+            Outcome::Failed(error)
+            | Outcome::Blocked(error)
+            | Outcome::Retry(error)
+            | Outcome::Uncertain(error) => ("failed", now, Some(error.as_str())),
         };
         let written = sqlx::query(
             "UPDATE ops.abgen_conversion \
@@ -752,6 +784,24 @@ impl Worker {
         Ok(())
     }
 
+    /// Gives a claim back for a send whose request may have reached the function:
+    /// `queued`, due now, the attempt counted, `reason` kept. Fenced as [`Worker::finish`] is.
+    async fn hold(&self, row: &Claimed, reason: &str) -> sqlx::Result<()> {
+        sqlx::query(
+            "UPDATE ops.abgen_conversion \
+             SET status = 'queued', next_attempt_at = $3, last_error = $4, updated_at = $3 \
+             WHERE entity_id = $1 AND status = 'sending' AND attempts = $2 AND sends = $5",
+        )
+        .bind(&row.entity_id)
+        .bind(row.attempts)
+        .bind(now())
+        .bind(capped(reason))
+        .bind(row.sends)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Rows that await a result: `sent`.
     async fn awaiting(&self) -> sqlx::Result<i64> {
         sqlx::query_scalar("SELECT count(*) FROM ops.abgen_conversion WHERE status = 'sent'")
@@ -761,9 +811,10 @@ impl Worker {
 
     /// Checks up to [`VERIFY_PASS_LIMIT`] due `sent` rows on the CDN, the
     /// longest due first, [`Worker::verify_gap`] apart. A result ends the row
-    /// `converted`. A failure manifest newer than the send ends the wait at once: the
+    /// `converted`. A failure manifest newer than the send ends the wait at once when no
+    /// earlier send can still be running (`answered = sends - 1`): the
     /// row is queued for another send, or ends `failed` when [`MAX_SENDS`] sends were
-    /// accepted. The CDN answering that none exists ends the wait only when
+    /// accepted; otherwise it counts as not yet. The CDN answering that none exists ends the wait only when
     /// [`VERIFY_WINDOW`] has passed since the send: then the row is queued for
     /// another send, or ends `failed` when [`MAX_SENDS`] sends were accepted. A
     /// row the CDN did not answer for is checked again later and the pass
@@ -772,10 +823,10 @@ impl Worker {
     /// moves `next_attempt_at`, so a row is never checked twice in a tick.
     async fn verify_due(&self, cancel: &CancellationToken) -> sqlx::Result<()> {
         let started = now();
-        let due: Vec<(String, i32, NaiveDateTime)> = sqlx::query_as(
+        let due: Vec<(String, i32, i32, NaiveDateTime)> = sqlx::query_as(
             // `sent_at` is set with every `sent`; the fallback, `queued_at`, only keeps the read total and
             // does not move with a check, so a row without a `sent_at` still ages out.
-            "SELECT entity_id, sends, COALESCE(sent_at, queued_at) FROM ops.abgen_conversion \
+            "SELECT entity_id, sends, answered, COALESCE(sent_at, queued_at) FROM ops.abgen_conversion \
              WHERE status = 'sent' AND next_attempt_at <= $1 \
              ORDER BY next_attempt_at, entity_id LIMIT $2",
         )
@@ -786,7 +837,7 @@ impl Worker {
         let recheck = started + chrono::Duration::from_std(VERIFY_INTERVAL).unwrap_or_default();
         let window = chrono::Duration::from_std(VERIFY_WINDOW).unwrap_or_default();
         let give_up = chrono::Duration::from_std(VERIFY_GIVE_UP).unwrap_or_default();
-        for (index, (entity_id, sends, sent_at)) in due.into_iter().enumerate() {
+        for (index, (entity_id, sends, answered, sent_at)) in due.into_iter().enumerate() {
             if index > 0 {
                 tokio::select! {
                     _ = tokio::time::sleep(self.verify_gap) => {}
@@ -799,6 +850,13 @@ impl Worker {
             let seen = tokio::select! {
                 _ = cancel.cancelled() => break,
                 seen = self.cdn.seen(&entity_id, sent_at) => seen,
+            };
+            // A failure manifest answers the current send only when every earlier send was
+            // answered by one too: an earlier send that the window ended may still be running,
+            // and the manifest may be its.
+            let seen = match seen {
+                Seen::Failed if answered != sends - 1 => Seen::Absent,
+                other => other,
             };
             let over = now() >= sent_at + window;
             let given_up = now() >= sent_at + give_up;
@@ -850,7 +908,14 @@ impl Worker {
                 }
             };
             let written = self
-                .settle(&entity_id, sends, state, next, error.as_deref())
+                .settle(
+                    &entity_id,
+                    sends,
+                    state,
+                    next,
+                    error.as_deref(),
+                    matches!(seen, Seen::Failed),
+                )
                 .await?;
             if !written {
                 tracing::warn!(job = JOB, %entity_id, sends, "discarded a stale verification: the row had changed");
@@ -868,7 +933,8 @@ impl Worker {
     }
 
     /// Writes a verification's outcome on a `sent` row that still has `sends`
-    /// accepted sends; `queued` also starts the next send's attempts over.
+    /// accepted sends; `queued` also starts the next send's attempts over, and
+    /// `answered` counts the send as answered by a failure manifest.
     /// Answers whether the row was written.
     async fn settle(
         &self,
@@ -877,11 +943,13 @@ impl Worker {
         state: &str,
         next: NaiveDateTime,
         error: Option<&str>,
+        answered: bool,
     ) -> sqlx::Result<bool> {
         let written = sqlx::query(
             "UPDATE ops.abgen_conversion \
              SET status = $3, next_attempt_at = $4, last_error = $5, updated_at = $6, \
                  attempts = CASE WHEN $3 = 'queued' THEN 0 ELSE attempts END, \
+                 answered = answered + CASE WHEN $7 THEN 1 ELSE 0 END, \
                  queued_at = CASE WHEN $3 = 'queued' THEN $6 ELSE queued_at END \
              WHERE entity_id = $1 AND status = 'sent' AND sends = $2",
         )
@@ -891,6 +959,7 @@ impl Worker {
         .bind(next)
         .bind(error.map(capped))
         .bind(now())
+        .bind(answered)
         .execute(&self.pool)
         .await?
         .rows_affected();

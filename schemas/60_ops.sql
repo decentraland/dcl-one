@@ -843,10 +843,13 @@ CREATE TABLE credits.usage_index_cursor (
 -- the publish path is untouched), claims one due row at a time and invokes the
 -- function; `attempts` fences a late finish. A send that describes the function
 -- or the node's identity rather than the entity (no credentials, any 4xx but
--- 408 and 429, or a 408, 429, 5xx, timeout or transport error) leaves a row
+-- 408 and 429, or a 408, 429, 5xx or a connection that could not be made) leaves a row
 -- 'queued' with its attempt uncounted and the reason in `last_error`, and
--- pauses all sending with a doubling delay. `attempts` so counts claims whose
--- outcome was never recorded: past 12 the row ends 'failed' unsent. `kind` picks the content address the
+-- pauses all sending with a doubling delay. A timeout or a connection that broke
+-- after it was made may have reached the function: the row is 'queued' and
+-- sending pauses the same way, but the attempt stays counted. `attempts` so counts
+-- claims whose outcome was never recorded or whose answer was lost: past 12 the row
+-- ends 'failed' unsent. `kind` picks the content address the
 -- function receives: 'content' for a Genesis scene, 'world' for a world
 -- scene. No FK: the entity lives in the content or worlds schema.
 --
@@ -858,7 +861,14 @@ CREATE TABLE credits.usage_index_cursor (
 -- A result found ends the row 'converted'; none by the end of a verification
 -- window queues the row for another send (`attempts` back to 0) until the
 -- sends are spent, then it ends 'failed'; a failure manifest on the CDN
--- modified after the send ends that send's wait at once, the same way. A check that could not tell (a CDN
+-- modified after the send ends that send's wait at once, the same way, but only
+-- when no earlier send can still be running: `answered` counts the sends whose
+-- failure manifest was seen, and a manifest is final when `answered = sends - 1`
+-- (a send ended by the window may still run, and the manifest may be its).
+-- `owner` is the world's name for a world scene and the deployer's lowercased
+-- address for a Genesis scene, set when the row is inserted; at most 10 rows of
+-- one owner are 'sent' at once, a queued row of an owner at that cap is not
+-- claimed. A check that could not tell (a CDN
 -- error) is not counted until three hours after the send, when the row ends
 -- 'failed'. Every state change is a conditional UPDATE: the claim's `attempts`
 -- and `sends` fence a send's outcome, `sends` fences a verification.
@@ -869,8 +879,8 @@ CREATE TABLE credits.usage_index_cursor (
 -- those rows of entities that are no longer active (the queueing predicates,
 -- negated), never a `queued` or `sending` row. The sweep reads the table by a
 -- scan, which stays small: the node's active local scenes plus the open rows.
--- A `failed` row waits for an operator's UPDATE back to 'queued' with attempts
--- and sends 0 and `queued_at` now. A claimed row whose entity the node would not serve (its id or
+-- A `failed` row waits for an operator's UPDATE back to 'queued' with attempts,
+-- sends and answered 0 and `queued_at` now. A claimed row whose entity the node would not serve (its id or
 -- one of its pointers on the content denylist, a world an operator blocked or
 -- one on the name deny list, or an entity no longer active) is not sent: it ends 'skipped', its attempt uncounted and the reason
 -- in `last_error`, and the catch-up reconcile deletes it after an hour so the
@@ -883,6 +893,8 @@ CREATE TABLE ops.abgen_conversion (
     status text NOT NULL DEFAULT 'queued',
     attempts integer NOT NULL DEFAULT 0,
     sends integer NOT NULL DEFAULT 0,
+    answered integer NOT NULL DEFAULT 0,
+    owner text,
     sent_at timestamp without time zone,
     queued_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     next_attempt_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
@@ -893,7 +905,8 @@ CREATE TABLE ops.abgen_conversion (
     CONSTRAINT abgen_conversion_kind_check CHECK (kind IN ('content', 'world')),
     CONSTRAINT abgen_conversion_status_check CHECK (status IN ('queued', 'sending', 'sent', 'converted', 'failed', 'skipped')),
     CONSTRAINT abgen_conversion_attempts_check CHECK (attempts >= 0),
-    CONSTRAINT abgen_conversion_sends_check CHECK (sends >= 0)
+    CONSTRAINT abgen_conversion_sends_check CHECK (sends >= 0),
+    CONSTRAINT abgen_conversion_answered_check CHECK (answered >= 0)
 );
 
 -- The claim (status IN ('queued', 'sending') AND next_attempt_at <= $now ORDER

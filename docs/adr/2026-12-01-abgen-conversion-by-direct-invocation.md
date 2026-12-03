@@ -52,12 +52,11 @@ lists (id or pointer), so that cycle runs only for the remote lists, which exist
 `<PUBLIC_URL>/content` for a Genesis entity and `<PUBLIC_URL>/worlds-content-server` for a world
 scene. Lambda answers 202 once it queued the event. The node sends one request at a time, at most
 one a second; that gap paces the sends, not the conversions running in the function, whose
-concurrency the function's reserved cap bounds. A retryable failure (408, 429, 5xx, a timeout or a
-transport error) and a refusal of the configuration (any other 4xx, or no credentials) are not the
+concurrency the function's reserved cap bounds. A retryable failure (408, 429, 5xx or a connection that could not be made) and a refusal of the configuration (any other 4xx, or no credentials) are not the
 entity's, since the request is the same two strings for every entity and such an answer describes
 the function, the network or the identity: the row stays `queued`, its attempt uncounted, and all
 sending pauses with a delay that doubles from 10 s to ten minutes and starts over after the next
-accepted send, so an outage of any length fails no row. A pass ends at its first paused send. Any other answer
+accepted send, so an outage of any length fails no row. A timeout or a connection that broke after it was made may have reached the function, which may have queued the event: the row stays `queued` and sending pauses the same way, but the attempt is counted, so a row whose answers keep being lost ends `failed` at the attempt bound. A pass ends at its first paused send. Any other answer
 (a status that is no success, 4xx or 5xx) ends the row `failed`. A stored error for a 4xx answer
 holds the status and the error type only, never the body. The request is signed in the process,
 without an AWS SDK: the hand-off needs one operation, the dependency tree has no AWS SDK crate (the
@@ -88,7 +87,7 @@ write after each platform's bundles, whatever the bundle count), `lambda/src/out
 not against a full run. A failure tombstone has another code and is not a result; one whose
 `Last-Modified` header is later than the send is that send's final answer, so the row is sent again
 or, after the last send, ends `failed` without waiting out the hour and without holding an awaiting
-slot meanwhile. A tombstone with no readable date, or an earlier one, counts as not yet. The Bevy lane's manifest is not
+slot meanwhile. It is final only when no earlier send can still be running: a row counts the sends answered by a failure manifest (`answered`), and a tombstone answers the current send when every earlier one was answered so; after a send that the window ended, which the function may still run, it counts as not yet. A tombstone with no readable date, or an earlier one, counts as not yet. The Bevy lane's manifest is not
 read: its failure does not fail the job. The first check comes five minutes after the send, then
 one every five minutes, a few rows at a time and a bounded number of requests a second. A result
 found ends the row `converted`. None an hour after the send queues the row for another send; after
@@ -98,7 +97,7 @@ transport error or an unreadable manifest is unknown: nothing is counted, the ro
 later, and a window that passed without an answer sends nothing again; a result still unreadable three
 hours after the send ends the row `failed`, so rows the CDN never answers cleanly cannot hold the
 awaiting slots. While 50 rows await a
-result no row is claimed, so a backlog reaches the function at the pace it converts, not as a
+result no row is claimed, and while 10 rows of one owner (the world's name, or the deployer's address for a Genesis scene) do, none of that owner's, so one publisher cannot take every slot. A backlog reaches the function at the pace it converts, not as a
 queue of events that Lambda may drop. A verified row is kept while its entity is active and swept
 with the entity, as a `sent` row is.
 

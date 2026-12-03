@@ -49,8 +49,8 @@ pub enum Seen {
     /// conversion has not finished.
     Absent,
     /// A failure tombstone whose `Last-Modified` is later than the send being
-    /// verified: the conversion of that send ended without bundles, so waiting longer
-    /// changes nothing.
+    /// verified: the conversion of that send ended without bundles. The manifest may
+    /// also be an earlier send's, which the caller rules out before it ends the wait.
     Failed,
     /// No answer to count: a transport error, another status or a manifest
     /// that does not parse. The reason names no URL.

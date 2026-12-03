@@ -413,6 +413,44 @@ async fn a_retryable_answer_pauses_sending_and_counts_no_attempt() {
 }
 
 #[tokio::test]
+async fn a_lost_answer_counts_its_attempt_and_ends_the_row_at_the_bound_but_a_refusal_counts_none() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    // The connection is made and then closed: the function may have queued the event.
+    let hangup = lambda::fake::Fake::hang_up().await;
+    let lossy = worker(&pool, &hangup);
+    let lost = id("bafylost");
+    queue_active(&pool, &lost).await;
+    lossy.send_due(&CancellationToken::new()).await.unwrap();
+    let (status, attempts, error) = row(&pool, &lost).await;
+    assert_eq!((status.as_str(), attempts), ("queued", 1));
+    assert!(error.is_some_and(|error| error.starts_with("POST to Lambda")));
+    assert!(lossy.pause.lock().until.is_some(), "sending pauses");
+    assert_eq!(lossy.pause.lock().delay, PAUSE_BASE);
+
+    // Each later claim counts one more, until the bound ends the row without another send.
+    for expected in 2..=MAX_ATTEMPTS {
+        lossy.pause.lock().until = None;
+        lossy.send_due(&CancellationToken::new()).await.unwrap();
+        assert_eq!(row(&pool, &lost).await.1, expected);
+        assert_eq!(row(&pool, &lost).await.0, "queued");
+    }
+    lossy.pause.lock().until = None;
+    lossy.send_due(&CancellationToken::new()).await.unwrap();
+    let (status, attempts, _) = row(&pool, &lost).await;
+    assert_eq!((status.as_str(), attempts), ("failed", MAX_ATTEMPTS + 1));
+
+    // A connection that cannot be made reached nothing: the attempt is given back.
+    let refused_worker = worker(&pool, "http://127.0.0.1:1");
+    let refused = id("bafyrefusedconnection");
+    queue_active(&pool, &refused).await;
+    refused_worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(row(&pool, &refused).await.0, "queued");
+    assert_eq!(row(&pool, &refused).await.1, 0);
+}
+
+#[tokio::test]
 async fn an_unexplained_status_fails_the_entity_without_its_body_and_spent_attempts_fail_unsent() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
@@ -1003,6 +1041,51 @@ fn http_date(minutes: i64) -> String {
         .to_string()
 }
 
+async fn set_answered(pool: &PgPool, entity_id: &str, answered: i32) {
+    sqlx::query("UPDATE ops.abgen_conversion SET answered = $2 WHERE entity_id = $1")
+        .bind(entity_id)
+        .bind(answered)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn answered(pool: &PgPool, entity_id: &str) -> i32 {
+    sqlx::query_scalar("SELECT answered FROM ops.abgen_conversion WHERE entity_id = $1")
+        .bind(entity_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_late_failure_tombstone_is_final_only_when_every_earlier_send_was_answered() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let cdn = cdn::fake::Fake::start().await;
+    let worker = with_cdn(worker(&pool, "http://127.0.0.1:1"), &cdn.origin);
+    let (by_window, by_failure) = (id("bafybywindow"), id("bafybyfailure"));
+    // Both are on their second send. The first send of `by_window` was ended by the window,
+    // so the function may still run it and the tombstone may be its; the first send of
+    // `by_failure` was answered by a failure manifest, so none is running.
+    sent(&pool, &by_window, 2, 10).await;
+    sent(&pool, &by_failure, 2, 10).await;
+    set_answered(&pool, &by_failure, 1).await;
+    for entity in [&by_window, &by_failure] {
+        cdn.publish_modified(entity, "mac", 5, &http_date(-5));
+    }
+
+    worker.verify_due(&CancellationToken::new()).await.unwrap();
+    let (status, _, sends, later, error) = verification(&pool, &by_window).await;
+    assert_eq!((status.as_str(), sends, later, error), ("sent", 2, true, None));
+    assert_eq!(answered(&pool, &by_window).await, 0);
+    let (status, attempts, sends, _, error) = verification(&pool, &by_failure).await;
+    assert_eq!((status.as_str(), attempts, sends), ("queued", 0, 2));
+    assert_eq!(error.as_deref(), Some("the conversion failed after send 2"));
+    assert_eq!(answered(&pool, &by_failure).await, 2);
+}
+
 #[tokio::test]
 async fn a_failure_tombstone_newer_than_the_send_is_a_final_answer_for_it() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
@@ -1020,6 +1103,8 @@ async fn a_failure_tombstone_newer_than_the_send_is_a_final_answer_for_it() {
     for (entity, sends) in [(&newer, 1), (&older, 1), (&headerless, 1), (&last, MAX_SENDS)] {
         sent(&pool, entity, sends, 10).await;
     }
+    // Every earlier send of the last row was answered by a failure manifest too.
+    set_answered(&pool, &last, MAX_SENDS - 1).await;
     // The send was 10 minutes ago: a tombstone from 5 minutes ago followed it.
     cdn.publish_modified(&newer, "mac", 5, &http_date(-5));
     cdn.publish_modified(&last, "mac", 5, &http_date(-5));
@@ -1117,6 +1202,83 @@ async fn exactly_the_awaiting_cap_holds_back_sends_and_one_fewer_does_not() {
 }
 
 #[tokio::test]
+async fn an_owner_at_its_awaiting_cap_is_skipped_and_another_owners_row_is_sent() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let worker = worker(&pool, &fake.origin);
+    let mut awaiting = Vec::new();
+    for _ in 0..MAX_AWAITING_PER_OWNER {
+        let entity = id("bafyowned");
+        sent(&pool, &entity, 1, 10).await;
+        awaiting.push(entity);
+    }
+    sqlx::query("UPDATE ops.abgen_conversion SET owner = 'busy.dcl.eth'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The busy owner's row is the older, so it would be claimed first without the cap.
+    let (busy, other) = (id("bafybusy"), id("bafyother"));
+    queue_active(&pool, &busy).await;
+    queue_active(&pool, &other).await;
+    sqlx::query(
+        "UPDATE ops.abgen_conversion SET owner = 'busy.dcl.eth', \
+         next_attempt_at = timezone('UTC', now()) - interval '1 minute' WHERE entity_id = $1",
+    )
+    .bind(&busy)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE ops.abgen_conversion SET owner = 'quiet.dcl.eth' WHERE entity_id = $1")
+        .bind(&other)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 1, "only the other owner's row is sent");
+    assert_eq!(row(&pool, &other).await.0, "sent");
+    assert_eq!(row(&pool, &busy).await, ("queued".into(), 0, None));
+
+    // A slot freed for the owner lets its row go.
+    set_status(&pool, &awaiting[0], "converted").await;
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 2);
+    assert_eq!(row(&pool, &busy).await.0, "sent");
+}
+
+#[tokio::test]
+async fn the_reconcile_records_the_owner_of_each_entity() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let scene = id("bafyownedscene");
+    deployment(&pool, "scene", &scene, None).await;
+    local(&pool, &scene, false).await;
+    sqlx::query("UPDATE content.deployments SET deployer_address = '0xABCDEF' WHERE entity_id = $1")
+        .bind(&scene)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let world = id("owned-") + ".dcl.eth";
+    let world_entity = id("bafyownedworld");
+    world_scene(&pool, &world, &world_entity, None).await;
+    reconcile(&pool, 100).await.unwrap();
+    let owners: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT entity_id, owner FROM ops.abgen_conversion ORDER BY entity_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let mut expected = vec![
+        (scene, Some("0xabcdef".to_string())),
+        (world_entity, Some(world)),
+    ];
+    expected.sort();
+    assert_eq!(owners, expected);
+}
+
+#[tokio::test]
 async fn a_verification_read_before_a_resend_is_discarded() {
     let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
         return;
@@ -1132,12 +1294,17 @@ async fn a_verification_read_before_a_resend_is_discarded() {
         .unwrap();
     assert!(
         !worker
-            .settle(&entity, 1, "converted", now(), None)
+            .settle(&entity, 1, "converted", now(), None, false)
             .await
             .unwrap()
     );
     assert_eq!(verification(&pool, &entity).await.0, "sent");
-    assert!(worker.settle(&entity, 2, "converted", now(), None).await.unwrap());
+    assert!(
+        worker
+            .settle(&entity, 2, "converted", now(), None, false)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]

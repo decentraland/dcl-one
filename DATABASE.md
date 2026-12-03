@@ -8474,7 +8474,7 @@ this node's own scene publishes to the abgen function named by
 `kind` `content` or `world`, `status` `queued`, `sending` (leased), `sent` (the
 function answered 202: accepted, not converted), `converted` (the result was
 found on the asset-bundle CDN), `failed` or `skipped` (held back, see below),
-`attempts` (claims of the current send that have not recorded an outcome), `sends` (accepted sends), `sent_at`
+`attempts` (claims of the current send that have not recorded an outcome or whose answer was lost), `sends` (accepted sends), `answered` (how many of those sends had their failure manifest seen), `owner` (the world's name for a world scene, the deployer's lowercased `content.deployments.deployer_address` for a Genesis scene; set when the row is inserted), `sent_at`
 (when the last send was accepted), `queued_at` (when the row was inserted or last
 queued for a resend; the open rows' age counts from it), `next_attempt_at` (the next claim, or for a
 `sent` row the next check), a capped `last_error` and the timestamps. The
@@ -8519,7 +8519,13 @@ result, one CDN request (two once the first platform's manifest is there) every
 five minutes for up to an hour a send: at most five rows a pass, 500 ms apart,
 a pass each five-second tick and at most two requests for a row, so the CDN sees
 at most ten requests in a burst of about two seconds, about two a second over
-the pass, and at most 50 rows await at once. The status route runs one statement of four counts over the three
+the pass, and at most 50 rows await at once, and at most 10 of one owner. The claim
+reads the `sent` rows (at most 50, through `abgen_conversion_verify_idx`) to find
+the owners at that cap and skips the open rows of those owners, so a backlog of
+one capped owner is read by each claim until its owner frees a slot: the open
+rows are the backlog of one node, thousands at most, read from
+`abgen_conversion_due_idx` in claim order. No index serves the owner, because the
+`sent` rows are bounded by the send gate. The status route runs one statement of four counts over the three
 partial indexes; an answered query is cached for ten seconds for all callers of a
 replica, a failing one is not (the route answers 503 and the next call asks again).
 
@@ -8583,11 +8589,17 @@ Invariants:
   `finish` that fails after a 202, sends the entity again when its claim
   expires, and the function treats a repeated entity as already converted. A row
   claimed past 12 times that way ends `failed` unsent, for an operator to
-  requeue.
+  requeue. A send whose answer was lost after the request was made (a timeout, or
+  a connection that broke after it was made) is ambiguous, since the function may
+  have queued the event: the row returns to `queued` and sending pauses, but the
+  attempt stays counted, so the same bound ends it `failed` rather than invoking
+  the function for it without limit.
 - 202 is `sent`: `sends` is counted, `sent_at` set and the first check due five
   minutes later. 408, 429, 5xx, a timeout and a transport error describe the
-  function or the network, not the entity: the row returns to `queued` with its
-  attempt uncounted and all sending pauses (below); a status that is no success,
+  function or the network, not the entity: the row returns to `queued` and all
+  sending pauses (below), with the attempt uncounted for 408, 429, 5xx and a
+  connection that could not be made, and counted for a timeout or a connection
+  that broke after it was made (the paragraph above); a status that is no success,
   4xx or 5xx (a 200, a redirect) is `failed`. A 5xx answer keeps a capped body;
   the other answers, 429 and 408 included, keep the status and the error type
   (`x-amzn-errortype`) only.
@@ -8602,7 +8614,10 @@ Invariants:
   answer 200 with an `exitCode` of 0 or 12 (assets tolerated as failed); a
   failure tombstone carries another code and is not a result. A tombstone whose
   `Last-Modified` header is later than `sent_at` is the final answer for that send
-  (below); one with no readable date, or an earlier one, counts as not yet. The Bevy lane's
+  (below) when `answered = sends - 1`, that is, when every earlier send was itself
+  answered by a failure manifest; after a send that the window ended, which the
+  function may still run, a manifest may be that send's, so it counts as not yet,
+  as does one with no readable date or an earlier one. The Bevy lane's
   manifest is not read: its failure does not fail the conversion. 404 and 403
   mean not yet; any other status, a transport error and an unreadable manifest
   mean unknown. The pass reads the due `sent` rows (`next_attempt_at <= now`,
@@ -8616,29 +8631,35 @@ Invariants:
     the claim, the held-entity check and the send are those of any `queued` row;
   - not yet, an hour or more after `sent_at`, three sends: `failed`, `last_error`
     "no result appeared after 3 sends";
-  - a failure tombstone newer than `sent_at`, at any time: fewer than three sends,
-    `queued` as above with `last_error` "the conversion failed after send n"; three
+  - a failure tombstone newer than `sent_at`, at any time, when `answered = sends - 1`:
+    `answered` rises by one, and with fewer than three sends the row is `queued` as above
+    with `last_error` "the conversion failed after send n"; with three
     sends, `failed` with "the conversion failed after 3 sends". The row does not
-    hold an awaiting slot for the rest of the window;
+    hold an awaiting slot for the rest of the window. When `answered` is lower, the
+    tombstone is read as not yet;
   - unknown: `sent`, checked again in five minutes, nothing counted, and the
     pass ends at the first unknown. A window that passed with only unknown
     answers sends nothing again, but unknown three hours or more after
     `sent_at` ends the row `failed` ("the result could not be read"), so rows
     the CDN never answers cleanly do not hold the 50 awaiting slots.
   No claim is more than 50 rows ahead of the results: while 50 rows are `sent`,
-  no `queued` row is claimed.
+  no `queued` row is claimed. Nor is a `queued` row whose `owner` already has 10
+  `sent` rows: other owners' rows are claimed, so one publisher's backlog cannot
+  take every slot.
 - A refused configuration (no credentials, or any 4xx other than 408 and 429: 400,
   401, 403, 404, 409, ...; the request is the same two strings for every
   entity, so such an answer describes the function or the identity) and a retryable
-  failure (408, 429, 5xx, a timeout, a transport error) are the node's or the
+  failure (408, 429, 5xx, a connection that could not be made) are the node's or the
   function's, not the entity's: the row returns to `queued` with its attempt
   uncounted and the reason in `last_error`, and all sending pauses, the pause doubling
   from 10 s to ten minutes and starting over after the next 202, so an outage of any
-  length spends no row's attempts and fails no row. The reconcile, the verification and
-  the gauges go on during a pause. The metric outcome is `retried` for a retryable failure and
+  length spends no row's attempts and fails no row. A timeout or a connection that
+  broke after it was made pauses sending the same way and keeps the row `queued`, but
+  its attempt is counted. The pause is set before the row is written back. The reconcile, the verification and
+  the gauges go on during a pause. The metric outcome is `retried` for a retryable or an ambiguous failure and
   `blocked` for a refusal.
 - A `failed` row is not retried by itself. An operator requeues it with
-  `UPDATE ops.abgen_conversion SET status = 'queued', attempts = 0, sends = 0,
+  `UPDATE ops.abgen_conversion SET status = 'queued', attempts = 0, sends = 0, answered = 0,
   queued_at = timezone('UTC', now()), next_attempt_at = timezone('UTC', now()) WHERE entity_id = $1`.
 - `GET /abgen-conversion/status` answers `{"enabled", "open",
   "oldestOpenAgeSeconds", "awaitingVerification", "failed"}`: counts of the
