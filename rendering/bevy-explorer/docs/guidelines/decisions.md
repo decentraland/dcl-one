@@ -1464,6 +1464,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **Input drops a scene's waiting emote as the movement scene reads it.** A full-body emote a
+  scene requested that has not started, its clip still loading included, is dropped on input that
+  would move the player, as in Unity, and the input counts as the movement scene acts on it
+  (`drop_scene_emote_on_input`, `crates/user_input`):
+  - In the air only a new jump press drops it, as the movement scene air-jumps and glides on a
+    press; Unity counts a jump held from the take-off.
+  - While the engine moves the player itself (`movePlayerTo`), input moves nothing and drops
+    nothing; Unity reads its input axes then too.
+  - The check reads the input and the input modifier, not the movement scene's jump state: with
+    gliding disabled and the air jump spent, or within the air jump's cooldown, a press in the air
+    drops the emote though the scene does not jump. Unity ignores a press once the air jump is
+    spent.
+  - Input is read at scene priority, as the movement scene reads it, so keys a focused text field
+    takes drop nothing.
+  - A scene hears `Started` when `animate` takes the emote, while its clip may still load, so a
+    drop during loading reports `Interrupted`; Unity reports neither until the clip plays.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left
