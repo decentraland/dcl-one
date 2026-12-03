@@ -28,7 +28,6 @@ on:
       - 'schemas/**'
       - 'Makefile'
       - '.github/workflows/development.yml'
-      - '.github/workflows/bevy-explorer-benchmark.yml'
       - '.github/workflows/bevy-explorer-benchmark-dispatch.yml'
       # tooling/tests/test_dev_workflow.py reads its label logic
       - '.github/workflows/creator-hub-ci.yml'

@@ -5,10 +5,10 @@
 
 ## Decision
 
-The private benchmark repository owns laptop registration, scheduling and measurement. When
-remote PR benchmarking is enabled, dcl-one delivers an eligible PR revision through GitHub
-Actions workflow dispatch. The existing laptop registrations serialize measurements on each
-machine.
+The private `decentraland/performance-testing` repository owns laptop registration, scheduling
+and measurement. Dcl-one's only access to the benchmark fleet is a GitHub App dispatch of an
+eligible PR revision. Runner access belongs to performance-testing. Each laptop serves one
+job at a time.
 
 A GitHub-hosted job on dcl-one's default branch identifies an open, same-repository PR and a
 successful Explorer CI run with its web artifact. A reviewer approves the exact PR head SHA in
@@ -20,14 +20,18 @@ The `dcl-perf-dispatch` App has Actions write access to `decentraland/performanc
 The `dcl-perf-results` App has Actions read and pull requests write access to `decentraland/dcl-one`.
 Hosted jobs use the results App in the private repository's `dcl-one-results` environment and
 mirror the inputs so the laptops can use read-only credentials scoped to their benchmark job.
-A separate hosted job publishes results without executing downloaded binaries.
+A separate hosted job reads the report as data and updates the *Performance* section of the
+existing dcl-one PR status comment.
+The private harness also accepts a manual PR run on `main` and authenticates artifact reads and
+result publication with the same results App.
 
 ## Rollout
 
-Remote dispatch is opt-in. In remote mode, CI builds optimized PR web artifacts and the direct
-dcl-one workflow leaves PR status to the remote benchmark. The pilot measures one PR against
-main on one laptop. An existing optimized `pull_request` CI artifact permits a manual private
-pilot while dispatch is off. For a pilot through dcl-one, enable the flag after both workflows
+With `BEVY_PERF_REMOTE_ENABLED` unset or false, dcl-one sends no dispatch. Setting it to
+`true` enables dispatch and optimized PR web builds. The private workflow compares the current
+PR head with main. The pilot runs that comparison on one laptop. An existing optimized
+`pull_request` CI artifact permits a manual private pilot while dispatch is off. For a pilot
+through dcl-one, enable the flag after both workflows
 are merged and the environment protections are in place, build the PR with the merged workflow
 and approve its exact head. Further approvals depend on the pilot producing a report and updating
 the existing PR status comment. See the [benchmark guide][guide] for setup and rollback.
