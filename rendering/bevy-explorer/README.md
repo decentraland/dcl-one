@@ -112,8 +112,8 @@ revision in the task report; a matching fingerprint alone does not establish acc
 ## Benchmark
 
 With `BEVY_PERF_REMOTE_ENABLED=true`, a successful web build for an open same-repository PR
-can be approved for measurement. A GitHub-hosted job rechecks the full PR head SHA and web
-artifact before `dcl-perf-dispatch` requests a benchmark in `decentraland/performance-testing`.
+automatically queues a comparison. A GitHub-hosted job rechecks the full PR head SHA and web
+artifact ID before `dcl-perf-dispatch` requests a benchmark in `decentraland/performance-testing`.
 That repository runs Chrome on its laptops, compares the PR build with main and updates the
 existing PR CI comment. With the flag unset or false, dcl-one sends no benchmark requests.
 For setup, manual private runs, local CLI usage and report interpretation, see the

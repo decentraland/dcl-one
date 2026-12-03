@@ -61,7 +61,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: tooling/benchmark-dispatch.py
           sparse-checkout-cone-mode: false
-      - name: Recheck the approved PR revision
+      - name: Recheck the current PR head and exact web artifact
         id: revalidate
         env:
           GH_TOKEN: ${{ github.token }}

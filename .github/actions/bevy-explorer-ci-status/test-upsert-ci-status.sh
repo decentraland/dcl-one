@@ -119,9 +119,9 @@ BODY="$(body_of)"
 grep -q 'BUILD-CONTENT' <<< "$BODY" || fail "create: build content missing"
 grep -q '<!-- ci:tests:start -->' <<< "$BODY" || fail "create: tests fence missing"
 grep -q '<!-- ci:performance:start -->' <<< "$BODY" || fail "create: performance fence missing"
-grep -q 'eligible web build is measured against main' <<< "$BODY" || fail "create: performance default missing"
-grep -q 'Remote benchmarks require approval for the exact pull request revision' <<< "$BODY" ||
-  fail "create: remote benchmark revision approval missing"
+grep -q 'queued automatically for comparison with main' <<< "$BODY" || fail "create: performance default missing"
+grep -q 'The report identifies the measured PR commit' <<< "$BODY" ||
+  fail "create: measured PR commit guidance missing"
 grep -Fq 'https://github.com/example/repo/blob/main/rendering/bevy-explorer/docs/guidelines/benchmark.md' <<< "$BODY" ||
   fail "create: public benchmark guide link missing"
 grep -q '<!-- ci:automation:start -->' <<< "$BODY" && fail "create: on-demand automation fence in skeleton"
@@ -142,7 +142,7 @@ run_upsert performance "PERF-REPORT" >/dev/null
 run_upsert build "NEXT-BUILD" >/dev/null
 BODY="$(body_of)"
 grep -qx 'PERF-REPORT' <<< "$BODY" || fail "update: supplied performance report lost"
-grep -q 'Remote benchmarks require approval' <<< "$BODY" && fail "update: placeholder overwrote the report"
+grep -q 'queued automatically for comparison with main' <<< "$BODY" && fail "update: placeholder overwrote the report"
 pass "a build update preserves the supplied performance report"
 
 # --- 3. missing fence appended, others intact ------------------------------------------------
@@ -422,7 +422,7 @@ BODY="$(body_of)"
 grep -q 'DIR-BUILD-2' <<< "$BODY" || fail "dir update: build content missing"
 grep -q 'DIR-TESTS' <<< "$BODY" || fail "dir update: tests content missing"
 grep -q 'DIR-AUTOMATION' <<< "$BODY" || fail "dir update: another section lost"
-grep -q 'eligible web build is measured against main' <<< "$BODY" || fail "dir update: performance default lost"
+grep -q 'queued automatically for comparison with main' <<< "$BODY" || fail "dir update: performance default lost"
 [ "$(calls)" = 'GET PATCH GET ' ] || fail "dir update: calls were '$(calls)'"
 pass "a sections directory writes every section in one update"
 

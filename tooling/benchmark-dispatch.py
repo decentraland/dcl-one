@@ -1,4 +1,4 @@
-"""Check the Bevy CI event and send an approved PR revision to the benchmark workflow."""
+"""Check the Bevy CI event and automatically dispatch an eligible PR build to the benchmark workflow."""
 
 import argparse
 from http.client import HTTPException
@@ -120,7 +120,7 @@ def frozen_inputs():
     values = {key: os.environ.get(f'FROZEN_{key.upper()}', '') for key in ('pr', 'change_sha', 'artifact_id')}
     if not (DECIMAL.fullmatch(values['pr']) and SHA.fullmatch(values['change_sha'])
             and DECIMAL.fullmatch(values['artifact_id'])):
-        raise RequestError('The approval inputs must include a PR number, full head SHA and web artifact ID.')
+        raise RequestError('The dispatch inputs must include a PR number, full head SHA and web artifact ID.')
     return values
 
 
@@ -148,14 +148,14 @@ def main(argv=None):
             event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))
             resolved = resolve(event, os.environ['GITHUB_REPOSITORY'])
             if args.command == 'revalidate' and resolved != frozen_inputs():
-                raise Skip('The PR revision or web artifact has changed since the approval was requested.')
+                raise Skip('The PR revision or web artifact has changed since the CI build was selected.')
             note(f"PR #{resolved['pr']} at {resolved['change_sha']} passed the checks with web artifact {resolved['artifact_id']}.")
             with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
                 for key, value in resolved.items():
                     print(f'{key}={value}', file=output)
     except Skip as error:
         if args.command == 'revalidate':
-            print('::notice title=Benchmark dispatch skipped::The approved build is no longer eligible. See the job summary.')
+            print('::notice title=Benchmark dispatch skipped::The selected CI build is no longer eligible. See the job summary.')
         note(f'Skipped Bevy benchmark dispatch. {error}')
     except (RequestError, AttributeError, KeyError, OSError, TypeError, ValueError) as error:
         detail = str(error) if isinstance(error, RequestError) else 'Invalid or missing GitHub workflow data.'
