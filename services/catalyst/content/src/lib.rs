@@ -37,6 +37,7 @@ pub mod entity;
 pub mod errors;
 pub mod formatters;
 pub mod metrics;
+pub mod operator_control;
 pub mod queries;
 pub mod series;
 pub mod sync_types;
@@ -46,6 +47,17 @@ pub mod validator;
 /// JSON preserving decoded property insertion order, with JavaScript index-key enumeration.
 /// Literal user objects are never interpreted as serializer number markers.
 pub type OrderedJson = validator::jsjson::JsValue<false>;
+
+/// JSON as JavaScript's `JSON.parse` holds it: insertion order, a repeated key at its first
+/// position with its last value, every number a double.
+pub type JsJson = validator::jsjson::JsValue<true>;
+
+/// `JSON.stringify` of `value`.
+pub fn js_stringify(value: &JsJson) -> String {
+    let mut out = String::new();
+    validator::jsjson::write(value, &mut out);
+    out
+}
 pub mod wire_types;
 
 // The write path peer sync drives: remote entity fetch + hash proof, auth-chain
@@ -604,6 +616,7 @@ pub struct ContentState {
     /// and the snapshot list; cleared when a deployment lands or a local
     /// scene is unpublished.
     pub deployments_cache: TtlMap<String, Bytes>,
+    pub cache_epoch: operator_control::CacheEpoch,
     /// The console's read-only toggle (process state, off at start): while
     /// it or `READ_ONLY` ([`Settings::read_only`]) is set, `POST /entities`
     /// and `DELETE /scenes/{coord}` answer the router's not-found.
@@ -720,6 +733,7 @@ impl ContentState {
             storage,
             sync,
             denylist,
+            cache_epoch: operator_control::CacheEpoch::default(),
             deployments_cache: TtlMap::bounded(
                 DEPLOYMENTS_CACHE_TTL,
                 DEPLOYMENTS_CACHE_MAX_ENTRIES,
@@ -960,6 +974,14 @@ pub fn build_router(state: SharedState) -> Router {
         .route(
             "/lambdas/collections/contents/{pointer}/image",
             get(entity_thumbnail::get_entity_image).head(entity_thumbnail::get_entity_image),
+        )
+        .route(
+            "/lambdas/collections/standard/erc721/{chainId}/{contract}/{option}",
+            get(validator::erc721::get_erc721_entity),
+        )
+        .route(
+            "/lambdas/collections/standard/erc721/{chainId}/{contract}/{option}/{emission}",
+            get(validator::erc721::get_erc721_entity),
         )
         .merge(content_routes(&state, max_deploy_body))
         .nest("/content", content_routes(&state, max_deploy_body))
