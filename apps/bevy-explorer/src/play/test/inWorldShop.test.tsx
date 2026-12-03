@@ -9,7 +9,8 @@ import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { defaultFilters, pageCount, readsListings, serverSort, SHOP_PAGE_SIZE, shopQueries, statusOf, type CatalogueFilters } from '@dcl/one-ui/apps/shop/catalogueQuery'
 import { PopupHost, resetPopups } from '@hud/design'
 import type { Wearable } from '@explorer-core/engine/protocol'
-import { fakeProfileState } from '@hud/test/harness'
+import { fakeProfileState, fakeSession } from '@hud/test/harness'
+import { SessionProvider } from '@hud/features/session/SessionContext'
 
 const CONTRACT = '0x1111111111111111111111111111111111111111'
 const CREATOR = '0x2222222222222222222222222222222222222222'
@@ -813,6 +814,72 @@ describe('in-world shop', () => {
     serve({})
     const { props } = renderShop({ noEngine: true })
     expect(props.stage).not.toHaveBeenCalled()
+  })
+
+  it('opens as a modal over the lobby: its own close, and no menu bar', async () => {
+    serve({})
+    const toggle = vi.fn()
+    const props: InWorldShopProps = {
+      shop: { open: true, toggle },
+      profile: fakeProfileState(),
+      onNavigate: vi.fn(),
+      setEngineViewport: vi.fn(),
+      equipped: LOOK,
+      preview: vi.fn(),
+      focus: vi.fn(),
+      stage: vi.fn(),
+      nametag: vi.fn(),
+      emote: vi.fn(),
+      rotate: vi.fn(),
+      zoom: vi.fn(),
+      modal: true
+    }
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <SessionProvider value={fakeSession()}>
+          <InWorldShop {...props} />
+        </SessionProvider>
+      </QueryClientProvider>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Shop' })
+    expect(within(dialog).getByRole('heading', { level: 1, name: 'Shop' })).toBeInTheDocument()
+    expect(screen.queryAllByRole('navigation').filter((n) => n.getAttribute('aria-label') !== 'Pages')).toHaveLength(0)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(toggle).toHaveBeenCalledOnce()
+  })
+
+  it('keeps its backdrop whole in the modal until the engine has drawn the avatar, then opens the avatar\'s window', () => {
+    serve({})
+    const props: InWorldShopProps = {
+      shop: { open: true, toggle: vi.fn() },
+      profile: fakeProfileState(),
+      onNavigate: vi.fn(),
+      setEngineViewport: vi.fn(),
+      equipped: LOOK,
+      preview: vi.fn(),
+      focus: vi.fn(),
+      stage: vi.fn(),
+      nametag: vi.fn(),
+      emote: vi.fn(),
+      rotate: vi.fn(),
+      zoom: vi.fn(),
+      modal: true,
+      previewReady: false
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const session = fakeSession()
+    const view = (ready: boolean): React.JSX.Element => (
+      <QueryClientProvider client={client}>
+        <SessionProvider value={session}>
+          <InWorldShop {...props} previewReady={ready} />
+        </SessionProvider>
+      </QueryClientProvider>
+    )
+    const { container, rerender } = render(view(false))
+    const backdrop = (): Element => container.ownerDocument.querySelector('[role="dialog"][aria-label="Shop"] [aria-hidden="true"][class*="backdrop"]')!
+    expect(backdrop().className).not.toMatch(/cutout/)
+    rerender(view(true))
+    expect(backdrop().className).toMatch(/cutout/)
   })
 
   it('opens from the menu, right after Places', () => {
