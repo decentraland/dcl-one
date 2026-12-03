@@ -1,20 +1,28 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { GLIDER_SOUNDS, GliderSound, GliderSoundFrame } from '../src/glider-sound'
+import { AnimationParameters } from '../src/animation-parameters'
+import { Animator, Pose } from '../src/animator'
+import { CHARACTER_ANIMATOR } from '../src/character-animator'
+import { GLIDER_SOUNDS, GliderSound, GliderSoundFrame, gliderCloseClipStarts } from '../src/glider-sound'
 import { GlideProp } from '../src/vertical'
 import { DT, Player } from './player'
 
-// The player with its glider sound: each tick the model steps and the sound updates from the glider's state and the
-// horizontal velocity, as the scene updates it.
+// The player with its animation and its glider sound: each tick the model steps, the base layer updates from its
+// state, and the sound updates from the glider's state, the clip that starts and the horizontal velocity, as the scene
+// updates them.
 class SoundingPlayer extends Player {
   readonly sound = new GliderSound()
+  readonly parameters = new AnimationParameters()
+  readonly animator = new Animator(CHARACTER_ANIMATOR)
+  pose: Pose | undefined
   frame: GliderSoundFrame | undefined
   vx = 0
   vz = 0
 
   override tick(onGround: boolean, frames = 1) {
     super.tick(onGround, frames)
-    this.frame = this.sound.update(this.s.prop, this.vx, this.vz, frames * DT)
+    this.pose = this.animator.update(this.parameters.update(this.model(onGround), frames * DT).params, frames * DT)
+    this.frame = this.sound.update(this.s.prop, this.vx, this.vz, frames * DT, gliderCloseClipStarts(this.pose))
   }
 
   // ticks until the glider's state is `prop`, with the one-shots they played
@@ -60,6 +68,32 @@ test('the glider plays its closing sound once, on the tick it starts closing', (
   player.release()
   assert.deepEqual(player.ticksUntil(GlideProp.CLOSING, false), [GLIDER_SOUNDS.close])
   assert.deepEqual(player.ticksUntil(GlideProp.CLOSED, false), [])
+})
+
+test('the opening and closing sounds start on the tick the clip with the glider opening or closing starts', () => {
+  const player = pressedToGlide()
+  assert.deepEqual(player.ticksUntil(GlideProp.OPENING, false), [GLIDER_SOUNDS.open])
+  assert.equal(player.pose?.state, 'Gliding_Start')
+  assert.equal(player.pose?.entered, true)
+  player.ticksUntil(GlideProp.GLIDING, false)
+  player.ticks(30, false)
+  player.release()
+  assert.deepEqual(player.ticksUntil(GlideProp.CLOSING, false), [GLIDER_SOUNDS.close])
+  assert.equal(player.pose?.state, 'Gliding_End')
+  assert.equal(player.pose?.entered, true)
+})
+
+// The landing clip carries the glider's closing from its first frame, and the glider's state starts closing a tick
+// later (glide-landing.test.ts): the sound goes with the clip.
+test('a landing with the glider open plays the closing sound once, on the tick its landing clip starts', () => {
+  const player = pressedToGlide()
+  player.ticksUntil(GlideProp.GLIDING, false)
+  player.ticks(30, false)
+  player.tick(true)
+  assert.equal(player.pose?.clip, 'assets/animations/Gliding_Idle_Jump_EndRig.glb')
+  assert.equal(player.s.prop, GlideProp.GLIDING)
+  assert.deepEqual(player.frame!.oneShots, [GLIDER_SOUNDS.close], 'the closing sound on the landing tick')
+  assert.deepEqual(player.ticksUntil(GlideProp.CLOSED, true), [], 'no second closing sound as the glider closes')
 })
 
 test('the loops play from the glider opening until it has closed, and not while it is closed', () => {

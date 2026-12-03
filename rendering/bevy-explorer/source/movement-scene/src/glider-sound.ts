@@ -2,6 +2,8 @@
 // and moving, that play from the opening until the glider has closed. While it glides, the loops fade in and the
 // moving loop takes over from the idle one as the glide speeds up.
 // No ECS here: the scene (index.ts) publishes the one-shots with the avatar's animation and the loops as AudioSources.
+import { Pose } from './animator'
+import { GLIDER_CLOSE_CLIPS } from './character-animator'
 import { GlideProp } from './glide-prop'
 
 export const GLIDER_SOUNDS = {
@@ -21,6 +23,11 @@ const GLIDER_FADE_TIME = 0.25;
 export type GliderLoop = { playing: boolean; volume: number };
 export type GliderSoundFrame = { oneShots: string[]; idle: GliderLoop; moving: GliderLoop };
 
+// Whether the base layer's pose of this tick starts a clip with the glider closing.
+export function gliderCloseClipStarts(pose: Pose): boolean {
+  return pose.entered && pose.clip !== undefined && GLIDER_CLOSE_CLIPS.has(pose.clip);
+}
+
 function moveTowards(value: number, target: number, maxDelta: number): number {
   return Math.abs(target - value) <= maxDelta ? target : value + Math.sign(target - value) * maxDelta;
 }
@@ -31,14 +38,23 @@ export class GliderSound {
   private level = 0;
   // the loops' fade, eased toward 1 while gliding and 0 otherwise
   private fade = 0;
+  // whether this opening's closing sound has played
+  private closed = false;
 
-  // One tick: the glider's state after it, the horizontal velocity (m/s) and the time it covers (s). The level and the
-  // fade change only while the glider is out, so the next opening starts from where the last close left them.
-  update(prop: GlideProp, vx: number, vz: number, dt: number): GliderSoundFrame {
+  // One tick: the glider's state after it, the horizontal velocity (m/s), the time it covers (s) and whether a clip with
+  // the glider closing starts on it (gliderCloseClipStarts). The closing sound plays once per opening, with the first of
+  // that clip and the glider's state starting to close: a landing starts its clip a tick before the state closes. The
+  // level and the fade change only while the glider is out, so the next opening starts from where the last close left
+  // them.
+  update(prop: GlideProp, vx: number, vz: number, dt: number, closeClipStarts = false): GliderSoundFrame {
     const oneShots: string[] = [];
-    if (prop !== this.prop) {
-      if (prop === GlideProp.OPENING) oneShots.push(GLIDER_SOUNDS.open);
-      else if (prop === GlideProp.CLOSING) oneShots.push(GLIDER_SOUNDS.close);
+    if (prop === GlideProp.OPENING && this.prop !== GlideProp.OPENING) {
+      oneShots.push(GLIDER_SOUNDS.open);
+      this.closed = false;
+    }
+    if (!this.closed && (closeClipStarts || (prop === GlideProp.CLOSING && this.prop !== GlideProp.CLOSING))) {
+      oneShots.push(GLIDER_SOUNDS.close);
+      this.closed = true;
     }
     this.prop = prop;
 

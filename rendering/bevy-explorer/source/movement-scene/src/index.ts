@@ -9,10 +9,10 @@ import { MAX_SPEED, MAX_TICK_TIME, GLIDE_TILT_DAMP_TIME, GLIDE_TILT_FULL_ANGLE, 
 import { settings } from './settings';
 import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
-import { Animator } from './animator';
+import { Animator, Pose } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
-import { GLIDER_SOUNDS, GliderLoop, GliderSound } from './glider-sound';
+import { GLIDER_SOUNDS, GliderLoop, GliderSound, gliderCloseClipStarts } from './glider-sound';
 
 // Avatar-bus audio clip pools published via MovementAnimation.sounds. Engine
 // plays each listed clip once per frame on the avatar's local audio bus — the
@@ -255,7 +255,7 @@ function selectAnimation(): MovementAnimation {
   const sounds = [
     ...(newJump ? [pickRandom(JUMP_SOUNDS)] : []),
     ...(justLanded && drop > 0.5 ? [pickRandom(LAND_SOUNDS)] : []),
-    ...updateGliderSound(),
+    ...updateGliderSound(pose),
   ];
   if (sounds.length > 0) animation.sounds = [...(animation.sounds ?? []), ...sounds];
   return animation;
@@ -277,10 +277,11 @@ function initGliderLoops() {
   }
 }
 
-// Updates the glider's sound for this tick: writes the loops that changed and returns the one-shots to play.
+// Updates the glider's sound for this tick, whose base layer pose is `pose`: writes the loops that changed and returns
+// the one-shots to play.
 // `currentTime` stays unset, so a volume change keeps the loop playing where it is.
-function updateGliderSound(): string[] {
-  const frame = gliderSound.update(glideProp, velocity.x, velocity.z, tickTime);
+function updateGliderSound(pose: Pose): string[] {
+  const frame = gliderSound.update(glideProp, velocity.x, velocity.z, tickTime, gliderCloseClipStarts(pose));
   [frame.idle, frame.moving].forEach((loop, i) => {
     const target = gliderLoops[i];
     if (target === undefined) return;
