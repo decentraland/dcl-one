@@ -8788,23 +8788,7 @@
       "path": "library/ui/apps/sites/places/cards",
       "entries": [
         {
-          "name": "LiveEventCardSlot.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "LiveEventCardSlot.tsx",
-          "kind": "regular"
-        },
-        {
           "name": "PlaceCardSlot.tsx",
-          "kind": "regular"
-        },
-        {
-          "name": "ProvisionalParts.module.css",
-          "kind": "regular"
-        },
-        {
-          "name": "ProvisionalParts.tsx",
           "kind": "regular"
         },
         {
@@ -18629,11 +18613,11 @@
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.module.css",
-      "sha256": "9dc68104ed645fd38bb8b1ede289eccfb0a1b514309c2a4157f82daf66ccb169"
+      "sha256": "61c1a840f53d86f6a5ef702f7ad7c1985f62e1dea39ce9de5897eccfdf8acff8"
     },
     {
       "path": "library/ui/apps/sites/places/LiveNow.tsx",
-      "sha256": "1f3cc82b5e164184498e0b8125bc2a4118d412a30ae89f01ccbdc396234dbad8"
+      "sha256": "0f4d8317a509ebaed0603dd0eeef49252f363b1a89fb1ceef01b76c1de6448c4"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.module.css",
@@ -18649,7 +18633,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/PlaceGrid.tsx",
-      "sha256": "d330f88ebb7fdca4593adba9902b941c32518b28e683c252845ab862040a615c"
+      "sha256": "d0c8edb1e490b4a83cd2c0c480c2b42a2178ed33f3adae4ef50f2b972bed22a4"
     },
     {
       "path": "library/ui/apps/sites/places/PlacesPage.module.css",
@@ -18660,28 +18644,12 @@
       "sha256": "2aa60773e88f33cb93c394ca7aad34779aef7e8fc472de022e7accdc633939da"
     },
     {
-      "path": "library/ui/apps/sites/places/cards/LiveEventCardSlot.module.css",
-      "sha256": "65b5dc9ce9452cde9ad55297b9c93960cb95c2f689eb37083de51a3675c38246"
-    },
-    {
-      "path": "library/ui/apps/sites/places/cards/LiveEventCardSlot.tsx",
-      "sha256": "ca0f913d1e393c9d42f27df05f47d801e6f4e3a5a2723ae119e627994a5efe1e"
-    },
-    {
       "path": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
-      "sha256": "3b19e6b1cff169fc3ed2ea55f79fb0903770b1406a269b5c549860d4e720be7b"
-    },
-    {
-      "path": "library/ui/apps/sites/places/cards/ProvisionalParts.module.css",
-      "sha256": "ed2fc27b2b7ab0f51dd02abe15d388567f4d74c56c0657d777c42a664bbd9495"
-    },
-    {
-      "path": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "sha256": "ea05f3c6545fefd64c6c1d3b3a247bbf6919116916efd6d13ae5598715a751cb"
+      "sha256": "8101f0c0465206dce4846de56ac4662b560f7387ba3c9a4240769002f3918353"
     },
     {
       "path": "library/ui/apps/sites/places/cards/types.ts",
-      "sha256": "53717529e5493be27b48e3ed6d86348d224b75eec950ad66d33e924b8b9caae6"
+      "sha256": "506ecb3157b50a0f392ea3b456900483345510ea32fbdcdc0fe7cabef2f869de"
     },
     {
       "path": "library/ui/apps/sites/places/foundation.svg",
@@ -19405,7 +19373,7 @@
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
-      "sha256": "8954a3f124eccb17b8e2a6309d24a063a36a49e5e37cd48c06aec87f4f5074e0"
+      "sha256": "c5bf3a7b16be5dbaf221d9ea481181fb17ad5fe02248b6bbdb6659eee2c4e22b"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
@@ -68619,17 +68587,17 @@
     },
     {
       "from": "library/ui/apps/sites/places/LiveNow.tsx",
-      "to": "library/ui/apps/sites/places/cards/LiveEventCardSlot.tsx",
+      "to": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/places/LiveNow.tsx",
-      "to": "library/ui/apps/sites/places/cards/LiveEventCardSlot.tsx",
+      "to": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/places/LiveNow.tsx",
-      "to": "library/ui/apps/sites/places/cards/LiveEventCardSlot.tsx",
+      "to": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
       "kind": "test:runtime"
     },
     {
@@ -68888,51 +68856,6 @@
       "kind": "test:runtime"
     },
     {
-      "from": "library/ui/apps/sites/places/cards/LiveEventCardSlot.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/LiveEventCardSlot.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/LiveEventCardSlot.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/LiveEventCardSlot.tsx",
-      "to": "library/ui/apps/sites/places/cards/LiveEventCardSlot.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/LiveEventCardSlot.tsx",
-      "to": "library/ui/apps/sites/places/cards/LiveEventCardSlot.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/LiveEventCardSlot.tsx",
-      "to": "library/ui/apps/sites/places/cards/LiveEventCardSlot.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/LiveEventCardSlot.tsx",
-      "to": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/LiveEventCardSlot.tsx",
-      "to": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/LiveEventCardSlot.tsx",
-      "to": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "kind": "test:runtime"
-    },
-    {
       "from": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
       "to": "library/ui/apps/sites/assets/dcl-logo.svg",
       "kind": "native:runtime"
@@ -68960,81 +68883,6 @@
     {
       "from": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
       "to": "library/ui/index.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "native:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "production:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.module.css",
-      "to": "library/ui/foundations/typography/text-styles.module.css",
-      "kind": "test:composes"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/apps/sites/assets/dcl-logo.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/apps/sites/assets/dcl-logo.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/apps/sites/assets/dcl-logo.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/apps/sites/places/cards/ProvisionalParts.module.css",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/apps/sites/places/cards/ProvisionalParts.module.css",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/apps/sites/places/cards/ProvisionalParts.module.css",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/apps/sites/shared/cssUrl.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/apps/sites/shared/cssUrl.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/apps/sites/shared/cssUrl.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
-      "to": "library/ui/foundations/icons/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -79944,17 +79792,7 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/places/cards/LiveEventCardSlot.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
-      "kind": "type"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
-      "to": "library/ui/apps/sites/places/cards/ProvisionalParts.tsx",
       "kind": "type"
     },
     {

@@ -5,7 +5,7 @@ import type { PlaceCardSlotProps } from './types'
 function PlaceCardSlot(props: PlaceCardSlotProps) {
   if (props.skeleton) {
     return (
-      <li aria-hidden="true">
+      <li className={props.listItemClassName} aria-hidden="true">
         <PlaceCard loading />
       </li>
     )
@@ -14,7 +14,7 @@ function PlaceCardSlot(props: PlaceCardSlotProps) {
   const { card, labels, onOpen, onJumpIn } = props
   const creator = card.creator
   return (
-    <li>
+    <li className={props.listItemClassName}>
       <PlaceCard
         title={card.title}
         titleHeading="h3"
@@ -34,6 +34,8 @@ function PlaceCardSlot(props: PlaceCardSlotProps) {
         featuredLabel={labels.featured}
         coords={card.coords}
         byLabel={labels.by}
+        rating={card.rating}
+        actions={props.renderActions?.(card)}
         creator={
           creator && {
             name: creator.name,

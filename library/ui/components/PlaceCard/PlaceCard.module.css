@@ -1,5 +1,5 @@
-/* The below layouts keep their Figma height as the cover gives space to actions.
-   The 358px reference scales to the width of each host's grid cell. */
+/* Web covers grow with the grid cell. Above the reference width the footer keeps its
+   measured height, since its buttons, fonts and padding do not grow with the image. */
 @property --dcl-place-reveal {
   syntax: '<number>';
   inherits: true;
@@ -50,10 +50,11 @@
   }
 
   .card {
-    --card-height: calc(100cqw * 300 / 358);
+    --footer-scale: min(100cqw, 358px);
+    --card-height: calc(var(--cover-rest) + var(--footer-scale) * 99 / 358);
     --cover-rest: calc(100cqw * 201 / 358);
-    --cover-revealed: calc(100cqw * 123 / 358);
-    --cover-loading: calc(100cqw * 226 / 358);
+    --cover-revealed: calc(var(--cover-rest) - var(--footer-scale) * 78 / 358);
+    --cover-loading: calc(var(--cover-rest) + var(--footer-scale) * 25 / 358);
     --rest-gap: var(--dcl-space-12);
     --meta-height: 32px;
     --travel-height: 52px;
@@ -71,26 +72,27 @@
   }
 
   .explorer {
+    --footer-scale: 100cqw;
     --rest-gap: var(--dcl-space-4);
     --meta-height: 48px;
     --travel-height: 48px;
-    --card-height: calc(100cqw * 308 / 358);
-    --cover-revealed: calc(100cqw * 135 / 358);
-    --cover-loading: calc(100cqw * 234 / 358);
+    --card-height: calc(var(--cover-rest) + var(--footer-scale) * 107 / 358);
+    --cover-revealed: calc(var(--cover-rest) - var(--footer-scale) * 66 / 358);
+    --cover-loading: calc(var(--cover-rest) + var(--footer-scale) * 33 / 358);
   }
 
   .card[data-access='no-access'] {
     --action-gap: var(--dcl-space-4);
-    --cover-revealed: calc(100cqw * 155 / 358);
+    --cover-revealed: calc(var(--cover-rest) - var(--footer-scale) * 46 / 358);
   }
 
   .explorer[data-access='no-access'] {
-    --cover-revealed: calc(100cqw * 163 / 358);
+    --cover-revealed: calc(var(--cover-rest) - var(--footer-scale) * 38 / 358);
   }
 
   .card:not(.explorer)[data-access='password'] {
     --travel-height: 48px;
-    --cover-revealed: calc(100cqw * 127 / 358);
+    --cover-revealed: calc(var(--cover-rest) - var(--footer-scale) * 74 / 358);
   }
 
   .card:has(.link:focus-visible) {
@@ -116,8 +118,8 @@
 
   @media (max-width: 767px) {
     .card {
-      --card-height: calc(100cqw * 308 / 358);
-      --cover-loading: calc(100cqw * 234 / 358);
+      --card-height: calc(var(--cover-rest) + var(--footer-scale) * 107 / 358);
+      --cover-loading: calc(var(--cover-rest) + var(--footer-scale) * 33 / 358);
     }
   }
 

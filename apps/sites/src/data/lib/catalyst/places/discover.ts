@@ -71,6 +71,7 @@ export const placesKeys = {
   creators: (addresses: readonly string[]) => ["places", "creators", ...addresses] as const,
   favourites: (account: string) => memberKey(account, "favourites"),
   mine: (account: string) => memberKey(account, "mine"),
+  viewer: (account: string | undefined, id: string) => ["private", account?.toLowerCase() ?? null, "places", "viewer", id] as const,
 };
 
 /** The offset after `page`, or undefined once the feed is drained: a short page ends it even when `total` says otherwise. */

@@ -265,6 +265,21 @@ describe('when PlaceCard renders the desktop below layout', () => {
     }
   })
 
+  it('should keep the Web footer at its design height in wide Sites cells', async () => {
+    await setCardWidth(480)
+    for (const id of ['web', 'web-travel']) {
+      const rest = await dimensions(id)
+      await moveToCard(id)
+      expect((await dimensions(id)).card).toBe(rest.card)
+      const bottomPadding = await browser.evaluate<number>(`(() => {
+        const card = document.getElementById('${id}')
+        return card.getBoundingClientRect().bottom - card.querySelector('[href="#jump"]').getBoundingClientRect().bottom
+      })()`)
+      expect(bottomPadding).toBeCloseTo(16, 0)
+    }
+    expect((await dimensions('explorer')).card).toBe(Math.round((480 * 308) / 358))
+  })
+
   it.each([
     ['web', 155],
     ['explorer', 163]

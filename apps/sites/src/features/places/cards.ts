@@ -99,6 +99,7 @@ export function placeCard(place: Destination, platform: DetectedPlatform, profil
     ...(coords ? { coords } : {}),
     world: place.world,
     featured: place.highlighted,
+    ...(place.like_rate == null ? {} : { rating: Math.round(place.like_rate * 100) }),
     live: place.live,
     ...(place.live_event_name ? { liveEventName: place.live_event_name } : {}),
     ...(jumpInHref ? { jumpHref: jumpInHref } : {}),
