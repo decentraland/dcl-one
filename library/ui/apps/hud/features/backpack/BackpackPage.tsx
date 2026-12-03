@@ -406,10 +406,28 @@ export function BackpackPage({
     const t = setTimeout(() => setSearchDebounced(query), 300)
     return () => clearTimeout(t)
   }, [query])
+  // The page stays mounted while closed, so each open starts it again.
+  const [wasOpen, setWasOpen] = useState(backpack.open)
+  if (backpack.open !== wasOpen) {
+    setWasOpen(backpack.open)
+    if (backpack.open) {
+      setSection('categories')
+      setCat('all')
+      setQuery('')
+      setSearchDebounced('')
+      setPage(0)
+      setEmotePage(0)
+      setEmoteSlot(1)
+      setShowFilter(false)
+      setSortKey('newest')
+      setView('all')
+    }
+  }
   // Any filter change resets to the first page.
   useEffect(() => {
     setPage(0)
-  }, [cat, searchDebounced, collectiblesOnly, smartOnly, sortBy, sortDir])
+    setEmotePage(0)
+  }, [cat, query, searchDebounced, collectiblesOnly, smartOnly, sortBy, sortDir])
   // The query the grid's page answers, recorded as it is asked: a render that changes the query
   // still shows the old page until the effect below asks for the new one. None while the grid is
   // not shown (the page stays mounted while closed), so a reopened grid asks again first.
@@ -472,6 +490,16 @@ export function BackpackPage({
   useEffect(() => {
     if (backpack.open) setTab(initialTab)
   }, [backpack.open, initialTab])
+
+  // A search for a wearable names no emote: each tab starts with an empty one.
+  const switchTab = (next: BackpackTab): void => {
+    setTab(next)
+    setSelected(null)
+    setQuery('')
+    setSearchDebounced('')
+    setPage(0)
+    setEmotePage(0)
+  }
 
   // When the Backpack closes, drop any unequipped preview and clear the selection so a reopen
   // starts clean (selecting an item must never persist).
@@ -586,7 +614,7 @@ export function BackpackPage({
         <div className={`${styles.backdrop} ${previewReady ? '' : styles.backdropShut}`.trim()} aria-hidden="true" />
         <header className={`${styles.head} ${styles.headIn}`}>
           <h1 className={styles.title}>Backpack</h1>
-          <Tabs variant="section" className={styles.tabs} items={BACKPACK_TABS} value={tab} onChange={(t) => { setTab(t); setSelected(null) }} aria-label="Backpack sections" />
+          <Tabs variant="section" className={styles.tabs} items={BACKPACK_TABS} value={tab} onChange={switchTab} aria-label="Backpack sections" />
           <div className={styles.filterWrap}>
             <Button appearance="hud" variant="light" className={styles.filterBtn} aria-expanded={showFilter} disabled={inOutfits} onClick={() => setShowFilter((s) => !s)}>
               <MaskIcon src={filterIcon} size={20} />
