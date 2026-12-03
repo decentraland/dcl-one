@@ -81,6 +81,11 @@ function clear(): void {
   clearSpawnMarkers();
 }
 
+/** Redraw the current spawn visuals at the current scene offset. */
+export function redrawSpawnAreas(): void {
+  setSpawnAreas(lastAreas);
+}
+
 /** Replace the drawn spawn visuals with `areas` (empty clears them). */
 export function setSpawnAreas(areas: SpawnArea[]): void {
   lastAreas = areas;

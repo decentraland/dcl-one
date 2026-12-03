@@ -106,6 +106,19 @@ export type BusActivity =
   | { kind: 'playerMove'; position: BusVec3 };
 
 /**
+ * An NPC (an entity with AvatarShape). The engine gives a scene's avatars no collider, so the
+ * agent puts an invisible pointer box over each one and reports a click on it as a pick of
+ * `entity`. The pose is the entity's world pose, composed down its whole parent chain, and
+ * scene-local (the agent adds the scene offset).
+ */
+export interface AvatarHitbox {
+  entity: number;
+  position: BusVec3;
+  rotation: BusQuat;
+  scale: BusVec3;
+}
+
+/**
  * agent → inspector (`to: 'page'`). Viewport interaction results:
  *  - `pick`: entity under the click (entity 0 = clean miss / deselect).
  *  - `gizmoCommit`: the committed transform(s) of a gizmo drag (position only
@@ -274,6 +287,13 @@ export type PageToScene =
   // `spawn-gizmo-commit`. Spawn points are scene metadata, so this is a bare
   // move-handle, not tied to a scene entity.
   | { kind: 'set-spawn-gizmo'; position: BusVec3 | null }
+  // The inspected scene's base parcel (`scene.json` `scene.base`). Every
+  // scene-local position on the bus (entity Transforms, spawn points, camera
+  // targets) is relative to this parcel's south-west corner, as the engine places
+  // the scene. The engine's live scene info lists the parcels but not the base,
+  // so the agent needs this to turn scene-local positions into engine-world ones.
+  // Sent when the agent reports `editor-ready` and whenever the base changes.
+  | { kind: 'set-scene-base'; base: { x: number; y: number } }
   // Draw the scene's spawn AREAS (#1374): a translucent box per spawn point,
   // always visible, so the user sees where the avatar can spawn (incl. ranges and
   // multiple points). The inspector recomputes + resends the full set whenever the
@@ -285,6 +305,10 @@ export type PageToScene =
   // GltfContainer, its transform, or the asset catalog changes; an empty array
   // clears the markers.
   | { kind: 'set-broken-assets'; assets: BrokenAsset[] }
+  // Make the scene's NPCs clickable in the viewport (see AvatarHitbox). The inspector resends
+  // the full set when an AvatarShape, a transform or a Hide toggle changes, and sends an empty
+  // one while the scene runs, so a running scene's NPCs are not picked.
+  | { kind: 'set-avatar-hitboxes'; hitboxes: AvatarHitbox[] }
   // Freeze (`frozen: true`) or run (`false`) the inspected scene. Frozen = the
   // scene stops ticking (no SDK7 systems / timers / onUpdate) so it's a static
   // subject to edit; the editor agent keeps running regardless. Editor default is

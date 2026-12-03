@@ -13,7 +13,7 @@
     "prebuild": "node scripts/prepare-public.mts",
     "dev": "react-router dev",
     "build": "react-router build",
-    "start": "react-router-serve ./build/server/index.js",
+    "start": "node scripts/serve/main.mts ./build/server/index.js",
     "typecheck": "node ../bevy-explorer/src/play/scripts/check-generated.mts && react-router typegen && tsc --noEmit",
     "typecheck:scripts": "tsc --noEmit -p scripts/tsconfig.json",
     "test": "vitest run --project '!sites-browser'",

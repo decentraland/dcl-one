@@ -36,12 +36,14 @@ import { createPickBridge } from './pick-bridge';
 import type { HoverHint } from './hover-hint-bridge';
 import { createHoverHintBridge } from './hover-hint-bridge';
 import { createPreviewBridge } from './preview-bridge';
+import { createSceneBaseBridge } from './scene-base-bridge';
 import { createSceneRunBridge } from './scene-run-bridge';
 import { createSceneRunPoster } from './scene-run-poster';
 import { createSelectionBridge } from './selection-bridge';
 import { createSpawnAreasBridge } from './spawn-areas-bridge';
 import { createSpawnGizmoBridge } from './spawn-gizmo-bridge';
 import { createBrokenAssetsBridge } from './broken-assets-bridge';
+import { createAvatarHitboxesBridge } from './avatar-hitboxes-bridge';
 
 /**
  * Bevy-specific escape hatch exposed on {@link MountedRenderer.internals} — the
@@ -211,6 +213,7 @@ export function registerBevyRenderer(): void {
       // held in mutable holders and rebuilt against the new window on reload (the
       // bus-based bridges below survive a reboot, and `modifiers` is retargeted).
       let forwardBridge: ReturnType<typeof createForwardEditBridge> | null = null;
+      let avatarHitboxes: ReturnType<typeof createAvatarHitboxesBridge> | null = null;
       // Editing = the scene is stopped (frozen at its initial state; a Pause keeps
       // the scene as it was) and the user drives the free fly-camera.
       const isEditingWithFreeCamera = () =>
@@ -575,7 +578,11 @@ export function registerBevyRenderer(): void {
           reset: () => void bevy.sceneRun.reset(),
           requestRunning: running => bevy.sceneRun.setRunning(running),
           postRunning: running => sceneRunBridge.setRunning(running),
-          setSceneFrozen: frozen => forwardBridge?.setSceneFrozen(frozen),
+          setSceneFrozen: frozen => {
+            forwardBridge?.setSceneFrozen(frozen);
+            // NPC hitboxes exist only while the scene is frozen
+            avatarHitboxes?.refresh();
+          },
         }),
       );
 
@@ -646,6 +653,7 @@ export function registerBevyRenderer(): void {
         // reconcile at reset-complete does it once the scene is pinned again.)
         sceneRunBridge.setRunning(false);
         sceneRunBridge.reset();
+        avatarHitboxes?.refresh();
         // Edits from here until reset-complete are not in the bundle it reloads.
         forwardBridge?.noteReloadStarted();
         // Stopped now, also from a Pause (which kept the avatar shown): hide it in the
@@ -681,6 +689,11 @@ export function registerBevyRenderer(): void {
       // including ranges and multiple points. A camera target shows only while its
       // spawn point is selected. Watches the Scene metadata's spawnPoints and
       // posts the boxes to the agent, which renders them in the viewport.
+      // The scene's base parcel: the agent's scene-local → engine-world origin for
+      // the gizmo, the camera and every marker below. Without it the agent assumes
+      // the parcels' south-west corner, which is wrong when the base is elsewhere.
+      const disconnectSceneBase = createSceneBaseBridge({ context: bevy.context });
+
       const disconnectSpawnAreas = createSpawnAreasBridge({
         context: bevy.context,
         // Honor the tree's per-spawn-point eye toggle: a hidden spawn point's
@@ -720,6 +733,13 @@ export function registerBevyRenderer(): void {
         },
       });
 
+      // NPCs (AvatarShape) have no collider in the engine; while editing, the agent puts a
+      // pointer box over each so a viewport click selects it.
+      avatarHitboxes = createAvatarHitboxesBridge({
+        context: bevy.context,
+        isRunning: () => sceneRunBridge.isRunning(),
+      });
+
       const internals: BevyInternals = {
         takeScreenshot: () => bevy.takeScreenshot(),
       };
@@ -737,8 +757,10 @@ export function registerBevyRenderer(): void {
           modifiers.disconnect();
           disconnectPreview();
           spawnGizmo.disconnect();
+          disconnectSceneBase();
           disconnectSpawnAreas();
           disconnectBrokenAssets();
+          avatarHitboxes?.disconnect();
           sceneRunBridge.disconnect();
           cameraBridge.disconnect();
           dropPoint.disconnect();

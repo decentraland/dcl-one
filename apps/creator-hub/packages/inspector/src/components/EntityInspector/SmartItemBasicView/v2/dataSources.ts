@@ -12,7 +12,7 @@ import { MeshType } from '../../MeshRendererInspector/types';
 import { COLLISION_LAYERS } from '../../GltfInspector/utils';
 
 // Action options - these are defined as const arrays in the components
-import { EMOTE_OPTIONS } from '../../ActionInspector/PlayDefaultEmoteAction/types';
+import { BUILT_IN_EMOTES } from '../../../../lib/logic/emotes';
 
 // Proximity Layer options
 import { LayerOptions } from '../../ActionInspector/TriggerProximityAction/types';
@@ -41,7 +41,7 @@ export const DATA_SOURCES = {
   COLLISION_LAYERS,
   MeshType,
   FONTS,
-  EMOTE_OPTIONS,
+  BUILT_IN_EMOTES,
   SOUND_PLAY_MODE_OPTIONS,
   ANIMATION_PLAY_MODE_OPTIONS,
   LayerOptions,
@@ -70,7 +70,7 @@ export function getDataSourceOptions(kind?: string): Array<{ value: any; label: 
     case 'fonts':
       return FONTS;
     case 'emotes':
-      return EMOTE_OPTIONS;
+      return BUILT_IN_EMOTES;
     case 'soundPlayModes':
       return SOUND_PLAY_MODE_OPTIONS;
     case 'animationPlayModes':
