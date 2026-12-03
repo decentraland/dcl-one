@@ -1149,7 +1149,7 @@ impl NodeProcessing<'_, '_> {
                         h_scene_material
                     };
                 let mut mesh = commands.entity(spawned_ent);
-                insert_gltf_scene_material(&mut mesh, h_scene_material, &bound_mats);
+                insert_gltf_scene_material(&mut mesh, h_scene_material, bound_mats);
                 mesh.try_insert(GltfMaterialName(material_name));
             }
             *tracker.0.entry("Materials").or_default() += 1;
