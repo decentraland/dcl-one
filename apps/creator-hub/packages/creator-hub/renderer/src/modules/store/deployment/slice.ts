@@ -25,7 +25,6 @@ import type {
   ErrorName,
 } from '/@/lib/deploy';
 import { DeploymentError, isDeploymentError } from '/@/lib/deploy';
-import { usesAbgenRegistry } from '/@/modules/store/featureFlags';
 import { actions as managementActions } from '/@/modules/store/management';
 import { createAsyncThunk } from '/@/modules/store/thunk';
 import {
@@ -322,7 +321,7 @@ export const deploy = createAsyncThunk(
   },
 );
 
-/** A deployment's status is now read from `registry` (on its first poll, and on a switch). */
+/** A deployment's status is about to be read from `registry`, once per run. */
 export const statusRegistryPolled = createAction<{
   /** The `executeDeployment` run that polls. */
   requestId: string;
@@ -361,18 +360,10 @@ export const executeDeployment = createAsyncThunk(
       // no longer be the one we started with. Poll the rootCID that actually got deployed.
       const { info } = await dispatch(deploy({ identity, deployment })).unwrap();
 
-      // Read on every poll rather than once: flags are fetched asynchronously at startup and
-      // this runs for up to an hour, so a late arrival still takes effect.
-      let polledRegistry: string | undefined;
-      const fetchStatus = () => {
-        const useAbgen = usesAbgenRegistry(getState().featureFlags);
-        const registry = getStatusRegistry(useAbgen);
-        if (registry !== polledRegistry) {
-          polledRegistry = registry;
-          dispatch(statusRegistryPolled({ requestId, rootCID: info.rootCID, registry }));
-        }
-        return fetchDeploymentStatus(info, identity, useAbgen);
-      };
+      dispatch(
+        statusRegistryPolled({ requestId, rootCID: info.rootCID, registry: getStatusRegistry() }),
+      );
+      const fetchStatus = () => fetchDeploymentStatus(info, identity);
       let hasFailed = false;
       const shouldAbort = () => signal.aborted || hasFailed;
 

@@ -27,7 +27,6 @@ export const MAX_FILE_SIZE_BYTES = 50 * 1e6; // 50MB defined in sdk-commands...
 // @dcl/content-validator `entityParameters.scene.maxSizeInMB`, checked per pointer in binary units.
 export const MAX_POINTER_SIZE_BYTES = 15 * 1024 * 1024;
 
-const ASSET_BUNDLE_REGISTRY = config.get('ASSET_BUNDLE_REGISTRY_URL');
 const ASSET_BUNDLE_REGISTRY_ABGEN = config.get('ASSET_BUNDLE_REGISTRY_ABGEN_URL');
 
 export const getDeploymentUrl = (publishPort: number) => {
@@ -180,10 +179,11 @@ export const retryDelayInMs = seconds(10);
 export const maxRetries = minutes(60) / retryDelayInMs; // Total number of retries calculated based on a X-minute retry window
 /**
  * Polls in a row the registry may leave unanswered (offline, timed out or a 5xx) before the
- * publish reports it, about 1.5 minutes. A 404 is an answer: the registry has not seen the
- * deployment yet.
+ * publish reports it. Each poll waits `retryDelayInMs` before the next, so that is at least
+ * 10 minutes: a dropped connection that comes back sooner keeps the publish tracked. A 404
+ * is an answer: the registry has not seen the deployment yet.
  */
-export const maxUnansweredPolls = 6;
+export const maxUnansweredPolls = minutes(10) / retryDelayInMs;
 
 /**
  * Validates a status string against known values.
@@ -266,9 +266,12 @@ async function fetchEntityStatus(
   return (await response.json()) as AssetBundleRegistryResponse;
 }
 
-/** The asset-bundle registry a deployment's status is read from. */
-export function getStatusRegistry(useAbgenRegistry: boolean): string {
-  return useAbgenRegistry ? ASSET_BUNDLE_REGISTRY_ABGEN : ASSET_BUNDLE_REGISTRY;
+/**
+ * The asset-bundle registry a deployment's status is read from: the abgen pipeline's. The
+ * previous registry no longer finishes conversions, so it is never read.
+ */
+export function getStatusRegistry(): string {
+  return ASSET_BUNDLE_REGISTRY_ABGEN;
 }
 
 /**
@@ -280,16 +283,14 @@ export function getStatusRegistry(useAbgenRegistry: boolean): string {
  *
  * @param info - The scene info.
  * @param identity - The authentication identity for signing requests.
- * @param useAbgenRegistry - Whether asset-bundle status comes from the abgen registry.
  * @returns A promise resolving to the deployment status.
  */
 export async function fetchDeploymentStatus(
   info: Info,
   identity: AuthIdentity,
-  useAbgenRegistry: boolean = false,
 ): Promise<DeploymentComponentsStatus> {
   const { rootCID: sceneId } = info;
-  const url = new URL(`/entities/status/${sceneId}`, getStatusRegistry(useAbgenRegistry));
+  const url = new URL(`/entities/status/${sceneId}`, getStatusRegistry());
   const headers = await signedHeaders(identity, 'get', url.pathname);
 
   const status = await fetchEntityStatus(url, Object.fromEntries(headers.entries()));
@@ -343,8 +344,8 @@ export async function checkDeploymentStatus(
     } catch (e: any) {
       unanswered = e instanceof RegistryUnansweredError ? unanswered + 1 : 0;
       if (unanswered >= maxUnansweredPolls) {
-        // The previous registry is retired, so there is nothing to fall back to: report it
-        // instead of polling a registry that stopped answering for the rest of the hour.
+        // The registry has been silent for at least 10 minutes: report it rather than keep
+        // the dialog waiting on it for the rest of the hour.
         throw new DeploymentError('REGISTRY_UNREACHABLE', currentStatus, e);
       }
       error = new DeploymentError('FETCH_STATUS', currentStatus, e);

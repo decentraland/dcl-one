@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { AuthLinkType, ChainId } from '@dcl/schemas';
 import type * as SharedFetch from '/shared/fetch';
 import { FetchError } from '/shared/fetch';
+import { minutes } from '/shared/time';
 import { type AuthIdentity, createIdentityKeys } from '/@/lib/identity';
 import { DeploymentError, type DeploymentComponentsStatus, type Info } from '/@/lib/deploy';
 
-const REGISTRY = 'https://asset-bundle-registry.example.org';
 const ABGEN_REGISTRY = 'https://asset-bundle-registry-abgen.example.org';
 
 const fetchMock = vi.fn();
@@ -14,7 +14,7 @@ const fetchReplacedScenesParcelsMock = vi.fn();
 
 vi.mock('/@/config', () => ({
   config: {
-    get: (key: string) => (key === 'ASSET_BUNDLE_REGISTRY_ABGEN_URL' ? ABGEN_REGISTRY : REGISTRY),
+    get: (key: string) => (key === 'ASSET_BUNDLE_REGISTRY_ABGEN_URL' ? ABGEN_REGISTRY : ''),
   },
 }));
 
@@ -57,6 +57,7 @@ const {
   fetchDeploymentStatus,
   maxUnansweredPolls,
   RegistryUnansweredError,
+  retryDelayInMs,
   fetchWorldSceneSizeLimit,
   getAvailableCatalystServer,
   getGenesisCitySceneSizeLimit,
@@ -139,14 +140,14 @@ describe('fetchDeploymentStatus', () => {
     info = { rootCID: SCENE_ID } as Info;
   });
 
-  describe('when the abgen pipeline is off', () => {
+  describe('when the registry answers with the status', () => {
     beforeEach(async () => {
       fetchMock.mockResolvedValue(registryResponse({ assetBundles: bothPlatforms('complete') }));
-      status = await fetchDeploymentStatus(info, identity, false);
+      status = await fetchDeploymentStatus(info, identity);
     });
 
-    it('should read the status from the regular registry in a single request', () => {
-      expect(requestedUrls()).toEqual([statusUrl(REGISTRY)]);
+    it('should read the status from the abgen registry in a single request', () => {
+      expect(requestedUrls()).toEqual([statusUrl(ABGEN_REGISTRY)]);
     });
 
     it('should derive both statuses from that response', () => {
@@ -166,21 +167,6 @@ describe('fetchDeploymentStatus', () => {
     });
   });
 
-  describe('when the abgen pipeline is on', () => {
-    beforeEach(async () => {
-      fetchMock.mockResolvedValue(registryResponse({ assetBundles: bothPlatforms('complete') }));
-      status = await fetchDeploymentStatus(info, identity, true);
-    });
-
-    it('should read the status from the abgen registry alone', () => {
-      expect(requestedUrls()).toEqual([statusUrl(ABGEN_REGISTRY)]);
-    });
-
-    it('should derive both statuses from that response', () => {
-      expect(status).toEqual({ catalyst: 'complete', assetBundle: 'complete' });
-    });
-  });
-
   describe('when the registry still reports the lods as pending', () => {
     it('should report the deployment as complete, since lods are not a component', async () => {
       fetchMock.mockResolvedValue(
@@ -190,7 +176,7 @@ describe('fetchDeploymentStatus', () => {
         }),
       );
 
-      await expect(fetchDeploymentStatus(info, identity, true)).resolves.toEqual({
+      await expect(fetchDeploymentStatus(info, identity)).resolves.toEqual({
         catalyst: 'complete',
         assetBundle: 'complete',
       });
@@ -206,19 +192,19 @@ describe('fetchDeploymentStatus', () => {
     });
 
     it('should reject so the caller retries instead of reporting a partial status', async () => {
-      await expect(fetchDeploymentStatus(info, identity, true)).rejects.toThrow(
+      await expect(fetchDeploymentStatus(info, identity)).rejects.toThrow(
         'Error fetching deployment status: 404',
       );
     });
 
     it('should count as an answer from the registry', async () => {
-      await expect(fetchDeploymentStatus(info, identity, true)).rejects.not.toBeInstanceOf(
+      await expect(fetchDeploymentStatus(info, identity)).rejects.not.toBeInstanceOf(
         RegistryUnansweredError,
       );
     });
 
     it('should release the error body rather than leave it to the collector', async () => {
-      await fetchDeploymentStatus(info, identity, true).catch(() => undefined);
+      await fetchDeploymentStatus(info, identity).catch(() => undefined);
 
       expect(cancelErrorBody).toHaveBeenCalled();
     });
@@ -234,7 +220,7 @@ describe('fetchDeploymentStatus', () => {
     });
 
     it('should reject as unanswered, naming the registry', async () => {
-      const error = await fetchDeploymentStatus(info, identity, true).catch(e => e);
+      const error = await fetchDeploymentStatus(info, identity).catch(e => e);
 
       expect(error).toBeInstanceOf(RegistryUnansweredError);
       expect(error.registry).toBe(ABGEN_REGISTRY);
@@ -247,7 +233,7 @@ describe('fetchDeploymentStatus', () => {
     });
 
     it('should reject as unanswered', async () => {
-      await expect(fetchDeploymentStatus(info, identity, true)).rejects.toBeInstanceOf(
+      await expect(fetchDeploymentStatus(info, identity)).rejects.toBeInstanceOf(
         RegistryUnansweredError,
       );
     });
@@ -260,8 +246,34 @@ describe('checkDeploymentStatus', () => {
   const unanswered = () => new RegistryUnansweredError(ABGEN_REGISTRY, new Error('timeout'));
   const notFound = () => new Error('Error fetching deployment status: 404');
 
-  const poll = (fetchStatus: () => Promise<DeploymentComponentsStatus>, maxRetries = 20) =>
-    checkDeploymentStatus(maxRetries, 0, fetchStatus, vi.fn(), () => false);
+  const poll = (
+    fetchStatus: () => Promise<DeploymentComponentsStatus>,
+    maxRetries = maxUnansweredPolls * 3,
+  ) => checkDeploymentStatus(maxRetries, 0, fetchStatus, vi.fn(), () => false);
+
+  describe('when the registry stops answering', () => {
+    it('should give it at least 10 minutes before reporting it', () => {
+      expect(maxUnansweredPolls * retryDelayInMs).toBeGreaterThanOrEqual(minutes(10));
+    });
+  });
+
+  describe('when the connection drops for a few minutes and then comes back', () => {
+    let fetchStatus: ReturnType<typeof vi.fn>;
+    let result: unknown;
+
+    beforeEach(async () => {
+      // 18 polls of at least 10 s each: 3 minutes without an answer.
+      fetchStatus = vi.fn();
+      for (let i = 0; i < 18; i++) fetchStatus.mockRejectedValueOnce(unanswered());
+      fetchStatus.mockResolvedValueOnce(COMPLETE);
+      result = await poll(fetchStatus).catch(e => e);
+    });
+
+    it('should keep tracking the publish until it completes', () => {
+      expect(result).toEqual(COMPLETE);
+      expect(fetchStatus).toHaveBeenCalledTimes(19);
+    });
+  });
 
   describe(`when the registry leaves ${maxUnansweredPolls} polls in a row unanswered`, () => {
     let fetchStatus: ReturnType<typeof vi.fn>;

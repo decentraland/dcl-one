@@ -6,7 +6,7 @@ import { editor } from '#preload';
 import { FetchError } from '/shared/fetch';
 import { AuthServerProvider } from '../../../lib/auth';
 import { createTestStore } from '../../../../tests/utils/testStore';
-import { FeatureFlag, fetchFeatureFlags } from '../featureFlags';
+import { config } from '/@/config';
 import { DeploymentError } from '../../../lib/deploy';
 import { accountChanged } from '../account';
 import {
@@ -546,7 +546,6 @@ describe('deployment slice', () => {
         expect(vi.mocked(fetchDeploymentStatus)).toHaveBeenCalledWith(
           expect.objectContaining({ rootCID: REBUILT_SCENE_INFO.rootCID }),
           expect.anything(),
-          expect.any(Boolean),
         );
       });
 
@@ -559,111 +558,40 @@ describe('deployment slice', () => {
       });
     });
 
-    describe('when choosing the registry to read the status from', () => {
-      const pollOnce = async () => {
+    describe('when reading the status of the deployed entity', () => {
+      let announced: unknown[];
+
+      beforeEach(async () => {
+        announced = [];
+        const record: Middleware = () => next => action => {
+          if (statusRegistryPolled.match(action)) announced.push(action.payload);
+          return next(action);
+        };
+        store = await initDeploymentStore([record]);
+        mockDeploySuccess();
+        mockCheckStatus();
+
         await store.dispatch(executeDeployment(TEST_PATH));
         const fetchStatus = vi.mocked(checkDeploymentStatus).mock.calls[0][2];
         await fetchStatus();
-      };
+        await fetchStatus();
+      });
 
-      const receiveFlags = (flags: Record<string, boolean>, answered: string[]) =>
-        store.dispatch(
-          fetchFeatureFlags.fulfilled(
-            { flags, variants: {}, answered },
-            'test-request-id',
-            undefined,
-          ),
+      it('should poll the abgen registry about that entity', () => {
+        expect(vi.mocked(fetchDeploymentStatus)).toHaveBeenCalledWith(
+          expect.objectContaining({ rootCID: TEST_SCENE_INFO.rootCID }),
+          expect.anything(),
         );
-
-      beforeEach(async () => {
-        store = await initDeploymentStore();
-        mockDeploySuccess();
-        mockCheckStatus();
       });
 
-      describe('and the abgen pipeline flag is on', () => {
-        beforeEach(async () => {
-          receiveFlags({ [FeatureFlag.ABGEN_PIPELINE]: true }, ['creatorhub', 'explorer']);
-          await pollOnce();
-        });
-
-        it('should poll the abgen registry', () => {
-          expect(vi.mocked(fetchDeploymentStatus)).toHaveBeenCalledWith(
-            expect.anything(),
-            expect.anything(),
-            true,
-          );
-        });
-      });
-
-      describe("and the explorer's flags arrived without the abgen pipeline flag", () => {
-        beforeEach(async () => {
-          receiveFlags({}, ['creatorhub', 'explorer']);
-          await pollOnce();
-        });
-
-        it('should poll the previous registry', () => {
-          expect(vi.mocked(fetchDeploymentStatus)).toHaveBeenCalledWith(
-            expect.anything(),
-            expect.anything(),
-            false,
-          );
-        });
-      });
-
-      describe("and the explorer's flags failed to load", () => {
-        beforeEach(async () => {
-          receiveFlags({}, ['creatorhub']);
-          await pollOnce();
-        });
-
-        it('should poll the abgen registry', () => {
-          expect(vi.mocked(fetchDeploymentStatus)).toHaveBeenCalledWith(
-            expect.anything(),
-            expect.anything(),
-            true,
-          );
-        });
-      });
-
-      describe('and the flags have not arrived yet', () => {
-        beforeEach(async () => {
-          await pollOnce();
-        });
-
-        it('should poll the abgen registry', () => {
-          expect(vi.mocked(fetchDeploymentStatus)).toHaveBeenCalledWith(
-            expect.anything(),
-            expect.anything(),
-            true,
-          );
-        });
-      });
-
-      describe('and the status is polled twice from the same registry', () => {
-        let announced: unknown[];
-
-        beforeEach(async () => {
-          announced = [];
-          const record: Middleware = () => next => action => {
-            if (statusRegistryPolled.match(action)) announced.push(action.payload);
-            return next(action);
-          };
-          store = await initDeploymentStore([record]);
-          await pollOnce();
-          const fetchStatus = vi.mocked(checkDeploymentStatus).mock.calls[0][2];
-          await fetchStatus();
-        });
-
-        it('should announce the registry once, with the deployed entity', () => {
-          expect(announced).toEqual([
-            {
-              requestId: expect.any(String),
-              rootCID: TEST_SCENE_INFO.rootCID,
-              registry: expect.any(String),
-            },
-          ]);
-        });
+      it('should announce the abgen registry once, with the deployed entity', () => {
+        expect(announced).toEqual([
+          {
+            requestId: expect.any(String),
+            rootCID: TEST_SCENE_INFO.rootCID,
+            registry: config.get('ASSET_BUNDLE_REGISTRY_ABGEN_URL'),
+          },
+        ]);
       });
     });
 
