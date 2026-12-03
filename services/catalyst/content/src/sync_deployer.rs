@@ -1093,9 +1093,7 @@ async fn flush_batch(
 
     sqlx::query(
         r#"
-        UPDATE content.deployments AS n
-        SET deleter_deployment = sub.newer_id
-        FROM (
+        WITH sub AS MATERIALIZED (
             SELECT nr.id,
                    (SELECT c.id FROM (
                         SELECT d2.id, d2.entity_timestamp, d2.entity_id, d2.entity_type
@@ -1114,7 +1112,10 @@ async fn flush_batch(
                     LIMIT 1) AS newer_id
             FROM content.deployments nr
             WHERE nr.id = ANY($1)
-        ) sub
+        )
+        UPDATE content.deployments AS n
+        SET deleter_deployment = sub.newer_id
+        FROM sub
         WHERE n.id = sub.id
           AND sub.newer_id IS NOT NULL
           AND n.deleter_deployment IS DISTINCT FROM sub.newer_id
