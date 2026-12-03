@@ -67,6 +67,17 @@ export function parseSceneLogs(reply: string): SceneLogPage {
   }
 }
 
+/** What `/photo_mode` with a pose flag reports once the photo camera is placed: the state, with
+ *  `placed` (Decentraland world coordinates, where `position` is the engine's). `settled` is false,
+ *  with a `warning`, when photo mode did not open within `timeoutSeconds`, or a later request
+ *  closed it first. */
+export interface PhotoPoseState extends PhotoModeState {
+  placed: [number, number, number] | null
+  settled: boolean
+  settleMs: number
+  warning?: string
+}
+
 export interface WorldState {
   inWorld: boolean
   arrivals: number
@@ -163,6 +174,13 @@ export interface SceneStateReport {
    *  predates it. */
   firstRing?: { arrival: number; sinceReadyMs: number } | null
 }
+
+/** A scene input action `/click_entity --button` presses: the SDK's `InputAction` name in
+ *  lowercase without `IA_` (`IA_ANY` is bound to no input). `left` and `right` are the strafe
+ *  actions, not mouse buttons as in `clickAt`. */
+export type SceneAction =
+  | 'pointer' | 'primary' | 'secondary' | 'forward' | 'backward' | 'right' | 'left' | 'jump' | 'walk'
+  | 'action_3' | 'action_4' | 'action_5' | 'action_6' | 'modifier'
 
 /**
  * What `/hover_entity` and `/click_entity` report. A hit on an avatar or on another scene's
@@ -515,6 +533,39 @@ export interface Position {
   x: number
   y: number
   z: number
+}
+
+type Point = [number, number, number]
+
+/** A photo camera pose: at least one of `position`, `lookAt` and `fov`, since `timeoutSeconds`
+ *  alone bounds nothing and the engine refuses it. */
+export type PhotoCameraPose = ({ position: Point } | { lookAt: Point } | { fov: number }) & {
+  position?: Point
+  lookAt?: Point
+  fov?: number
+  timeoutSeconds?: number
+}
+
+/** What `/move_player_to --wait` reports once the player has landed and been still for 0.25 s, or
+ *  once `timeoutSeconds` ran out (`settled: false` and a `warning` naming what it waited for: the
+ *  move, the landing or the stillness). `position` is Decentraland world coordinates. `settled`
+ *  says the player is still, not that the scene there is ready, which `/teleport --wait` waits for. */
+export interface MoveReport {
+  position: [number, number, number] | null
+  parcel: [number, number] | null
+  settled: boolean
+  settleMs: number
+  warning?: string
+}
+
+/** The player camera's zoom level, as `/camera_mode` sets it. */
+export type CameraLevel = 'first_person' | 'third_person' | 'drone'
+
+/** What `/camera_mode` reports: the level before and after, and whether it changed. */
+export interface CameraModeChange {
+  before: CameraLevel
+  after: CameraLevel
+  changed: boolean
 }
 
 export interface LiveScene {
@@ -879,6 +930,20 @@ export class Explorer {
     return this.json<PhotoModeState>(state ? `/photo_mode ${state}` : '/photo_mode')
   }
 
+  /** Places the photo camera (opening photo mode when it is closed): `position` and `lookAt` are
+   *  Decentraland world coordinates, `position` within 50 m of the player, `fov` vertical degrees
+   *  (10 to 120). Resolves once it is there, or after `timeoutSeconds` (5 by default) with
+   *  `settled: false`. A pose photo mode cannot take rejects with `{"refused", "cause"}` as the
+   *  error's output. */
+  placePhotoCamera(pose: PhotoCameraPose): Promise<PhotoPoseState> {
+    let line = '/photo_mode'
+    if (pose.position) line += ` --position ${pose.position.join(' ')}`
+    if (pose.lookAt) line += ` --look-at ${pose.lookAt.join(' ')}`
+    if (pose.fov !== undefined) line += ` --fov ${pose.fov}`
+    if (pose.timeoutSeconds !== undefined) line += ` --timeout-seconds ${pose.timeoutSeconds}`
+    return this.json<PhotoPoseState>(line)
+  }
+
   waitPhotoMode(active: boolean, timeoutMs = 5000): Promise<PhotoModeState> {
     return until(() => this.photoMode(), (state) => state.active === active, {
       timeoutMs,
@@ -971,6 +1036,32 @@ export class Explorer {
   /** Walk to a world position through the movement controller; resolves on arrival (0.5 m). */
   async walkTo(x: number, y: number, z: number, timeoutS = 20): Promise<void> {
     await this.run(`/walk_player_to ${x} ${y} ${z} ${timeoutS}`)
+  }
+
+  /** Move straight to a world position (Decentraland coordinates) as a scene's `movePlayerTo`
+   *  does: `cameraTarget` turns the camera along the line from the new position (the feet) to a
+   *  point and `avatarTarget` turns the avatar to face one (the camera target without it). Resolves once the player has landed and is still, or after
+   *  `timeoutSeconds` (10 by default) with `settled: false`. The engine has `/move_player_to` in
+   *  preview only. */
+  moveTo(
+    x: number,
+    y: number,
+    z: number,
+    options: { cameraTarget?: [number, number, number]; avatarTarget?: [number, number, number]; timeoutSeconds?: number } = {}
+  ): Promise<MoveReport> {
+    let line = `/move_player_to ${x} ${y} ${z}`
+    if (options.cameraTarget) line += ` --camera-target ${options.cameraTarget.join(' ')}`
+    if (options.avatarTarget) line += ` --avatar-target ${options.avatarTarget.join(' ')}`
+    line += ' --wait'
+    if (options.timeoutSeconds !== undefined) line += ` --timeout-seconds ${options.timeoutSeconds}`
+    return this.json<MoveReport>(line)
+  }
+
+  /** Sets the player's zoom level, as zooming does; the camera then blends to it. Rejects with
+   *  `{"refused", "cause"}` as the error's output while photo mode (`cause.holder` `photo_mode`)
+   *  or a scene (`cause.holder` `scene`) holds the camera. */
+  setCameraMode(level: CameraLevel): Promise<CameraModeChange> {
+    return this.json<CameraModeChange>(`/camera_mode ${level}`)
   }
 
   /** `/player_position`, parsed: DCL axes, so the parcel is `floor(x / 16), floor(z / 16)`. */
@@ -1366,7 +1457,7 @@ export class Explorer {
 
   clickEntity(
     entity: string | number,
-    options: { bounds?: boolean; button?: 'pointer' | 'primary' | 'secondary'; event?: 'click' | 'down' | 'up'; timeoutFrames?: number } = {}
+    options: { bounds?: boolean; button?: SceneAction; event?: 'click' | 'down' | 'up'; timeoutFrames?: number } = {}
   ): Promise<PointerReport> {
     let line = `/click_entity ${entity}`
     if (options.bounds) line += ' --bounds'

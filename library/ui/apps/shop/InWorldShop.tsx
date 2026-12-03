@@ -29,6 +29,7 @@ import { subscribeHudScale } from '@explorer-core/lib/hudScale'
 import { AvatarDragSurface } from '@hud/features/engine/AvatarDragSurface'
 import { EngineViewport } from '@hud/features/engine/EngineViewport'
 import { MainMenuShell } from '@hud/features/menu/MainMenuShell'
+import { BackpackModal } from '@hud/features/backpack/BackpackModal'
 import type { ProfileState, ShopState } from '@hud/features/session/useEngineSession'
 import allIcon from '@hud/assets/category-icons/all.png'
 import upperBodyIcon from '@hud/assets/category-icons/upper_body.png'
@@ -101,6 +102,11 @@ export interface InWorldShopProps {
   zoom: (zoom: number, anchor: number) => void
   /** No engine draws the avatar (the UI-only mock): the stage shows whole, without the avatar's window. */
   noEngine?: boolean
+  /** Over the lobby: a modal with its own close and no menu bar, as the Backpack opens there. */
+  modal?: boolean
+  /** The engine has drawn the avatar in the preview. In the modal the backdrop stays whole until then, as the
+   *  layers under the modal open their holes only once it has. */
+  previewReady?: boolean
   /** Emotes tried on on the avatar (TRY ON, playing on select, STOP EMOTE): on wherever an engine draws the
    *  avatar. The engine plays the emote once, then the avatar idles; STOP EMOTE stays until pressed, as the
    *  page doesn't hear when it ends. */
@@ -130,7 +136,7 @@ async function openWebShop(url: string | null, where: 'Shop' | 'Marketplace' = '
   if (go) window.open(url, '_blank', 'noopener')
 }
 
-export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine }: InWorldShopProps): React.JSX.Element | null {
+export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false }: InWorldShopProps): React.JSX.Element | null {
   // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
   const queryClient = useQueryClient()
@@ -169,6 +175,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const cartArea = useRef<HTMLDivElement>(null)
   const cartButton = useRef<HTMLButtonElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
+  // Over the lobby the preview runs past the modal: the engine draws it only inside the page's box.
+  const pageBox = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const homeScroller = useRef<HTMLDivElement>(null)
 
@@ -573,19 +581,28 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const narrowed =
     JSON.stringify({ ...filters, sort: 'newest', status: statusOf(filters) }) !== JSON.stringify({ ...defaultFilters(kind), status: statusOf(defaultFilters(kind)) })
   const categories = categoriesFor(kind)
-  return (
-    <MainMenuShell
-      active="shop"
-      profileName={p?.name}
-      profilePicture={p?.picture}
-      profileAddress={p?.address}
-      profileClaimed={p?.hasClaimedName}
-      onNavigate={onNavigate}
-      onClose={shop.toggle}
-      transparentBody
-    >
-      <div className={styles.page}>
-        <div ref={backdrop} className={`${styles.backdrop} ${noEngine ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+  const shell = (body: React.ReactNode): React.JSX.Element =>
+    modal ? (
+      <BackpackModal label="Shop" size="wide" onClose={shop.toggle}>
+        {body}
+      </BackpackModal>
+    ) : (
+      <MainMenuShell
+        active="shop"
+        profileName={p?.name}
+        profilePicture={p?.picture}
+        profileAddress={p?.address}
+        profileClaimed={p?.hasClaimedName}
+        onNavigate={onNavigate}
+        onClose={shop.toggle}
+        transparentBody
+      >
+        {body}
+      </MainMenuShell>
+    )
+  return shell(
+      <div ref={pageBox} className={modal ? `${styles.page} ${styles.inModal}` : styles.page}>
+        <div ref={backdrop} className={`${styles.backdrop} ${noEngine || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
         <header className={styles.head}>
           <h1 className={styles.title}>Shop</h1>
           <Tabs variant="shop" items={SECTIONS} value={section} onChange={pickSection} aria-label="Shop sections" />
@@ -672,7 +689,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         <div className={styles.stage}>
           {/* The engine draws the avatar preview here, seen through the backdrop's hole. */}
           <div className={styles.preview}>
-            <EngineViewport region="avatarPreview" report={setEngineViewport} />
+            <EngineViewport region="avatarPreview" report={setEngineViewport} clip={modal ? pageBox : undefined} />
             {/* Drag to turn the avatar, the wheel to zoom: wherever an engine draws it. */}
             {!noEngine && (
               <AvatarDragSurface
@@ -693,6 +710,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           <section className={styles.content} aria-label={section === 'all' ? 'Shop home' : section === 'emotes' ? 'Emotes' : section === 'names' ? 'Names' : 'Wearables'}>
             {section === 'names' ? (
               <ShopNames
+                fit={modal}
                 tab={namesTab}
                 onTab={setNameTab}
                 resale={
@@ -867,6 +885,5 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           </section>
         </div>
       </div>
-    </MainMenuShell>
   )
 }
