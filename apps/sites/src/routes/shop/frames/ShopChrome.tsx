@@ -21,7 +21,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { useShopQuery } from "@dcl/one-ui";
 import { t } from "@shop/discovery/intl";
 import { localized, shopCampaignQuery, toContentfulLocale } from "@web-core/shop-campaign";
-import { MarketAnnouncementBar, MarketFooter } from "./MarketChrome";
+import { MarketFooter } from "./MarketChrome";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { ShopHeldCredits } from "./ShopCreditsChip";
 import ShopFooter from "./ShopFooter";
@@ -43,8 +43,11 @@ export function isLandPath(pathname: string): boolean {
   return /^\/shop\/lands(\/|$)/.test(pathname) || isLandTokenPath(pathname);
 }
 
+/** LAND is one of the Shop's own sections (its tab in the Shop's row): only rankings, accounts and token actions keep
+ *  the Marketplace's row. */
 export function navSetFor(pathname: string): ShopNavSet {
-  return MARKETPLACE_ONLY.test(pathname) || TOKEN_ACTION.test(pathname) || isLandTokenPath(pathname) ? "marketplace" : "shop";
+  if (isLandPath(pathname)) return "shop";
+  return MARKETPLACE_ONLY.test(pathname) || TOKEN_ACTION.test(pathname) ? "marketplace" : "shop";
 }
 
 export function sectionFor(pathname: string, signedIn = true): ShopSection | undefined {
@@ -165,7 +168,6 @@ export default function ShopChromeHost({ children, topbar, footer }: { children?
       topbar={topbar}
       tools={
         <>
-          {set === "marketplace" && !iap ? <MarketAnnouncementBar /> : null}
           <ShopSubnav tabs={tabs} active={sectionFor(pathname, signedIn)} iap={iap} signedIn={signedIn} set={set} />
         </>
       }
