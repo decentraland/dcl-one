@@ -162,7 +162,7 @@
   .descriptionText {
     composes: text626f64792f736d from '../../foundations/typography/text-styles.module.css';
     display: -webkit-box;
-    max-block-size: round(down, calc(var(--reveal) - var(--dcl-space-12)), 1lh);
+    max-block-size: calc(var(--reveal) - var(--dcl-space-12));
     margin: var(--dcl-space-12) 0 0;
     line-height: 20px;
     color: var(--dcl-transparencies-white-60);
@@ -170,6 +170,12 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: var(--description-lines);
     line-clamp: var(--description-lines);
+  }
+
+  @supports (max-block-size: round(down, 40px, 1lh)) {
+    .descriptionText {
+      max-block-size: round(down, calc(var(--reveal) - var(--dcl-space-12)), 1lh);
+    }
   }
 
   .actions {

@@ -92,6 +92,40 @@ describe('CommunityCard', () => {
     })
   })
 
+  describe('when the host supplies buttons and badges', () => {
+    it('keeps opening the community separate from its other actions', () => {
+      const open = vi.fn()
+      const join = vi.fn()
+      const copy = vi.fn()
+      render(
+        <CommunityCard
+          name={base.name}
+          imageFallback={<span>Cover placeholder</span>}
+          openAction={open}
+          openLabel="Open Builders Guild"
+          privacy={null}
+          coverBadge={<span>Moderator</span>}
+          ownerAdornment={<span>Friend online</span>}
+          actions={<button onClick={join}>Join</button>}
+          secondaryAction={<button onClick={copy}>Copy link</button>}
+        />
+      )
+
+      expect(screen.getByText('Cover placeholder')).toBeInTheDocument()
+      expect(screen.getByText('Moderator')).toBeInTheDocument()
+      expect(screen.getByText('Friend online')).toBeInTheDocument()
+      expect(screen.queryByText('Public')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Join' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Copy link' }))
+      expect(join).toHaveBeenCalledOnce()
+      expect(copy).toHaveBeenCalledOnce()
+      expect(open).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Open Builders Guild' }))
+      expect(open).toHaveBeenCalledOnce()
+    })
+  })
+
   describe('when a link component is given', () => {
     it('renders the name through it', () => {
       const RouterLink = (props: CommunityCardLinkProps) => <a data-router="yes" {...props} />

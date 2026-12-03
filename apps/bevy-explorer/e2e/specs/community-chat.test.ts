@@ -46,10 +46,9 @@ async function waitForCards(explorer: Explorer): Promise<void> {
 
 /** The member cards, from My Communities; none when the account is a member of no community. */
 async function myCommunities(explorer: Explorer): Promise<string[]> {
-  if (await explorer.hud.isVisible(VIEW_ALL)) {
-    await explorer.hud.click(VIEW_ALL)
-    await explorer.hud.wait(BACK_TO_BROWSE, { timeoutMs: TEXT_TIMEOUT_MS })
-  }
+  if (!(await explorer.hud.isVisible(VIEW_ALL))) return []
+  await explorer.hud.click(VIEW_ALL)
+  await explorer.hud.wait(BACK_TO_BROWSE, { timeoutMs: TEXT_TIMEOUT_MS })
   return memberCards(explorer)
 }
 
