@@ -29,13 +29,11 @@ import type { Eip1193Provider } from '@web-core/auth/eip1193'
 import { COLLECTION_STORE_ABI, CREDITS_MANAGER_ABI, ERC20_ABI, MARKETPLACE_ABI } from '@shop/checkout/chain/abi'
 import { requireContracts, type ContractInfo } from '@dcl/one-ui/apps/shop/checkout/chain/contracts'
 import { chainIdSalt, DOMAIN_TYPE, metaTxType } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
-import { accountCodeKind, isWalletRefusal, RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
+import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import { ASSET_TYPE } from '@dcl/one-ui/apps/shop/checkout/purchase/encoding'
 import type { ChainId } from '@shop/model/chain'
 import { AMOY_ADD_PARAMS } from '@shop/checkout/chain/wallet-network'
 import type { TrustedManager } from './config'
-
-export { accountCodeKind, isWalletRefusal, RefusedBeforeWallet }
 
 /**
  * A refused request, in EIP-1193's terms: 4100 unauthorized, 4200 unsupported. Always refused here, before the wallet is

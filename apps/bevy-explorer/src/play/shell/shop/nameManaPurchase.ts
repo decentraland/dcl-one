@@ -1,7 +1,5 @@
-import { http } from 'viem'
-import { catalystBase } from '@web-core/catalyst/client'
 import type { Eip1193Provider } from '@web-core/auth/eip1193'
-import { accountCodeKind, isWalletRefusal, RefusedBeforeWallet } from './walletGuard'
+import { accountCodeKind, isWalletRefusal, RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import { settlementChainId, ethereumChainId } from '@dcl/one-ui/apps/shop/checkout/chain/config'
 import { rpcReader } from '@dcl/one-ui/apps/shop/land/evm'
 import { readBannedNames } from '../../../../../sites/src/features/shop/names/reads'
@@ -50,7 +48,7 @@ async function liveTerms(buyer: string, name: string) {
   return readNameManaTerms({ buyer, name, reader, chainId: CHAIN.ETHEREUM })
 }
 const readMainnet: NameReadRpc = (method, params) =>
-  http(`${catalystBase()}/rpc/mainnet`, { timeout: 10_000, retryCount: 0 })({}).request({ method, params } as never)
+  rpcReader(CHAIN.ETHEREUM).request(method, params, AbortSignal.timeout(10_000))
 
 export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = readMainnet) {
   const journal = nameManaJournal(ctx.storage, ctx.locks)
@@ -142,7 +140,6 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     const last = saved.handoffs.at(-1)!
     if (saved.released) {
       if (saved.ownership?.owner === saved.buyer) return `At finalized Ethereum block ${BigInt(saved.ownership.height)}, this NAME was registered to your address.`
-      if (last.outcome === 'confirmed') return 'Your MANA approval was confirmed after you ended this checkout. This NAME stays on hold.'
       return 'You ended this checkout. This NAME stays on hold while we follow the original request.'
     }
     if (!last.hash) return 'We couldn’t confirm this request went out.'
@@ -158,7 +155,8 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       return rows
     },
     async status(session: Session) {
-      const rows = await journal.read(session.buyer, false)
+      // Every checkout is written under a Web Lock to storage, so a browser without either has none.
+      const rows = ctx.storage() && ctx.locks() ? await journal.read(session.buyer) : []
       if (!current(session)) throw new Error('Your sign-in changed.')
       rows.forEach(watch)
       return rows
@@ -228,8 +226,19 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
             ? checked === 'missing' || checked === 'unfinalized' ? checked : undefined
             : unboundAnswer ? undefined : 'hashless'
           const consentCurrent = () => active() && !(basis === 'hashless' && bindings.has(last.id))
+          const unhold = () => {
+            if (!active() || !saved.released) return
+            ctx.slot.show(op, { step: 'nameExit', name, buyer, stage: last.step, hash: last.hash, message: pendingMessage(saved, checked), ended: true }, {
+              onClose: close,
+              onEndCheckout: () => {
+                if (!active()) return
+                void journal.unhold(saved, ctx.now(), active).then(report)
+                  .catch(() => reload().then(fresh => display(fresh)).catch(() => say('Reopen the NAME to check this request.')))
+              }
+            })
+          }
           const warn = () => {
-            if (!consentCurrent() || saved.v !== 2 || saved.released || !basis) return
+            if (!consentCurrent() || saved.released || !basis) return
             ctx.slot.show(op, { step: 'nameExit', name, buyer, stage: last.step, hash: last.hash, message: pendingMessage(saved, checked) }, {
               onClose: close,
               onEndCheckout: () => {
@@ -241,9 +250,9 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           }
           const message = unboundAnswer ? 'Your wallet returned a transaction hash. Check again to retry saving it and check the receipt.'
             : anotherSender ? 'Open this NAME in the Explorer tab that sent the wallet request, or check again here after it saves the result.' : pendingMessage(saved, checked)
-          ctx.slot.show(op, { step: 'pending', message, nameTransaction: { step: last.step, hash: last.hash ?? unboundAnswer?.hash ?? null, name, buyer } }, {
+          ctx.slot.show(op, { step: 'namePending', message, nameTransaction: { step: last.step, hash: last.hash ?? unboundAnswer?.hash ?? null, name, buyer }, ...(saved.released ? { ended: true as const } : {}) }, {
             onClose: close, onCheckAgain: () => void check().catch(() => say('Reopen the Shop to check your pending NAME purchase.')),
-            ...(saved.v === 2 && !saved.released && !anotherSender && basis ? { onEndCheckout: warn } : {})
+            ...(saved.released ? { onEndCheckout: unhold } : !anotherSender && basis ? { onEndCheckout: warn } : {})
           })
         } else if (op.state === 'reviewing') {
           try { await review() } catch {
@@ -255,7 +264,9 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           const balance = await ctx.balance(buyer).catch(() => undefined)
           if (active() && balance !== undefined) ctx.slot.show(op, { step: 'nameMana', name, buyer, result: 'registered', hash, balance }, { onClose: close })
         } else {
-          say(op.state === 'failed' ? 'The Ethereum transaction failed. A network fee may have been charged.' : 'Registration cancelled. Any previous MANA approval may still be active.')
+          say(op.state === 'failed' ? 'The Ethereum transaction failed. A network fee may have been charged.'
+            : saved.released?.unheld !== undefined ? 'This NAME is no longer on hold. If the original request still lands, it can charge MANA and ETH gas.'
+            : 'Registration cancelled. Any previous MANA approval may still be active.')
         }
       }
       function endCheckout() {
@@ -278,7 +289,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           })
           return
         }
-        ctx.slot.show(op, { step: 'nameMana', name, buyer, balance }, { ...handlers, onConfirm: () => void confirm() })
+        ctx.slot.show(op, { step: 'nameMana', name, buyer, balance, enough: balance >= NAME_PRICE_WEI }, { ...handlers, onConfirm: () => void confirm() })
       }
       async function report(saved: NameRecord) {
         publish(saved)

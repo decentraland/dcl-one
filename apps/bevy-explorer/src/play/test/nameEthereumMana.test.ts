@@ -10,6 +10,7 @@ import { createDialogSlot, type ShellShopUi } from '../shell/shop/purchase'
 import { createLiveNamePurchase } from '../shell/shop/nameManaPurchase'
 import { checkNameEvidence as nameEvidence, sendNameHandoff, type NameReadRpc } from '../shell/shop/nameManaGuard'
 import { nameManaJournal, nameSnapshot, type NameRecord } from '../shell/shop/nameManaJournal'
+import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 
 const buyer = '0x1111111111111111111111111111111111111111'
 const other = '0x2222222222222222222222222222222222222222'
@@ -210,27 +211,19 @@ describe('mainnet NAME registration', () => {
     return { rail, ctx, slot, provider, terms }
   }
   const request = { v: 1, method: 'mana', mode: 'live', name: 'MiXed' } as const
-  it.each([1, 2])('serializes an exit with a v%i sender paused at its account preflight', async version => {
+  it('serializes an exit with a sender paused at its account preflight', async () => {
     const { ctx, provider } = setup('direct')
     const journal = nameManaJournal(ctx.storage, ctx.locks)
     const op = await journal.handoff(input(), async () => 'register')
-    if (version === 1) {
-      op.v = 1
-      delete op.handoffs[0].dispatched
-      ctx.storage().setItem(ctx.storage().key(0)!, JSON.stringify(op))
-    }
     const direct = provider.request.getMockImplementation()!
     let resume!: (accounts: string[]) => void
     provider.request.mockImplementation(req => req.method === 'eth_accounts' ? new Promise(resolve => { resume = resolve }) : direct(req))
     const result = sendNameHandoff(op, provider, () => true, journal)
     await vi.waitFor(() => expect(resume).toBeTypeOf('function'))
-    const end = journal.release(op, 'hashless', Date.now(), () => true)
-    if (version === 2) await expect(end).resolves.toMatchObject({ released: { attempt: op.handoffs[0].id } })
-    else await expect(end).rejects.toThrow()
+    await expect(journal.release(op, 'hashless', Date.now(), () => true)).resolves.toMatchObject({ released: { attempt: op.handoffs[0].id } })
     resume([buyer])
-    if (version === 2) await expect(result).rejects.toThrow()
-    else await expect(result).resolves.toBe(hash)
-    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(version === 2 ? 0 : 1)
+    await expect(result).rejects.toThrow()
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(0)
   })
 
   it.each(['approve', 'register'] as const)('ends an outstanding %s prompt with separate consent and observes its late hash', async stage => {
@@ -259,9 +252,9 @@ describe('mainnet NAME registration', () => {
       await vi.waitFor(async () => expect((await journal.read(buyer))[0].handoffs[0].hash).toBe(hash))
       await journal.update(buyer, released.id, released.handoffs[0].id, { hash, outcome: 'confirmed' })
       const [late, pending] = await journal.read(buyer)
-      expect(late.v).toBe(2) // The v1 reader rejects this version under its own grant prefix even after confirmation.
-      expect(ctx.storage().key(0)).toContain('dcl:shop:name-mana:v1:1:')
-      expect(nameSnapshot(late).state).toBe(stage === 'approve' ? 'pending' : 'succeeded')
+      // A late approval never resumes the checkout the buyer ended: it ends it, and the NAME is no longer held.
+      expect(nameSnapshot(late)).toEqual(expect.objectContaining({ state: stage === 'approve' ? 'cancelled' : 'succeeded' }))
+      expect(nameSnapshot(late).hold).toBeUndefined()
       expect(late.released).toEqual(released.released)
       expect(pending).toEqual(another)
       expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
@@ -386,7 +379,7 @@ describe('mainnet NAME registration', () => {
     try {
       await act(async () => { await rail.buy(request) })
       const dialog = screen.getByRole('dialog')
-      if (view === 'switch network') expect(within(dialog).getByRole('button', { name: 'Switch to Ethereum Mainnet' })).toBeVisible()
+      if (view === 'switch network') expect(within(dialog).getByRole('button', { name: 'Switch network' })).toBeVisible()
       expect(within(dialog).getByText(/approval may remain active/)).toBeInTheDocument()
       expect(within(dialog).getByRole('button', { name: 'End checkout' })).toBeVisible()
       fireEvent.keyDown(dialog, { key: 'Escape' })
@@ -470,7 +463,7 @@ describe('mainnet NAME registration', () => {
     await journal.update(buyer, op.id, op.attempt, { hash, outcome: 'confirmed' })
     await rail.buy(request)
     slot.shown()!.handlers.onConfirm!()
-    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'nameApproved', message: expect.stringContaining('End this checkout') }))
+    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'nameApproved', message: expect.stringContaining('End checkout and review again') }))
     expect(provider.request.mock.calls.some(([r]) => r.method === 'eth_sendTransaction')).toBe(false)
     expect((await journal.read(buyer))[0].ended).toBe(false)
     slot.shown()!.handlers.onEndCheckout!()
@@ -599,13 +592,13 @@ describe('mainnet NAME registration', () => {
     const beforeCheck = slot.shown()!.view
     slot.shown()!.handlers.onCheckAgain!()
     await vi.waitFor(() => expect(slot.shown()!.view).not.toBe(beforeCheck))
-    expect(slot.shown()!.view).toMatchObject({ step: 'pending', nameTransaction: { hash }, message: expect.stringContaining('retry saving') })
+    expect(slot.shown()!.view).toMatchObject({ step: 'namePending', nameTransaction: { hash }, message: expect.stringContaining('retry saving') })
     expect(slot.shown()!.handlers.onCheckAgain).toBeTypeOf('function')
     expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
     set.mockImplementation(write)
     stale()
     await vi.advanceTimersByTimeAsync(0)
-    expect(slot.shown()!.view).toMatchObject({ step: 'pending', nameTransaction: { hash } })
+    expect(slot.shown()!.view).toMatchObject({ step: 'namePending', nameTransaction: { hash } })
     expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
     // A second tab only sees the durable hashless checkpoint and has no access to the first tab's bindings.
     const [checkpoint] = await journal.read(buyer)
@@ -694,7 +687,7 @@ describe('mainnet NAME registration', () => {
     await rail.buy(request)
     slot.shown()!.handlers.onConfirm!()
     await vi.waitFor(() => expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1))
-    expect(slot.shown()?.view.step).toBe('pending')
+    expect(slot.shown()?.view.step).toBe('namePending')
     expect((await rail.status(session))[0].handoffs[0].hash).toBeNull()
     slot.shown()!.handlers.onClose()
     set.mockImplementation(write)
@@ -737,5 +730,98 @@ describe('mainnet NAME registration', () => {
     expect(records[0].handoffs).toHaveLength(1)
     expect(records[0].handoffs[0].hash).toBe(hash)
     expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
+  })
+
+  it('ends a released checkout when its approval confirms late, and holds the NAME no longer', async () => {
+    const { ctx, slot, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), op = input()
+    const handed = await journal.handoff(op, async () => 'approve')
+    await journal.release(handed, 'hashless', Date.now(), () => true)
+    await journal.update(buyer, op.id, op.attempt, { hash })
+    await journal.update(buyer, op.id, op.attempt, { hash, outcome: 'confirmed' })
+    const [ended] = await journal.read(buyer)
+    expect(nameSnapshot(ended).state).toBe('cancelled')
+    expect(nameSnapshot(ended).hold).toBeUndefined()
+    // It isn't resumed: CLAIM NAME reviews a new checkout, and a new one for the same NAME is admitted.
+    const rail = createLiveNamePurchase(ctx, terms, async () => null)
+    await rail.buy({ ...request, name: op.name })
+    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'nameMana', name: op.name }))
+    slot.shown()!.handlers.onClose()
+    await expect(journal.handoff(input(op.name), async () => 'register')).resolves.toMatchObject({ name: op.name })
+  })
+
+  it('removes a released checkout’s hold only on a second consent, and still saves a late answer', async () => {
+    const { ctx, slot, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), op = input()
+    const handed = await journal.handoff(op, async () => 'register')
+    await journal.release(handed, 'hashless', Date.now(), () => true)
+    const rail = createLiveNamePurchase(ctx, terms, async () => null)
+    await rail.buy({ ...request, name: op.name })
+    expect(slot.shown()?.view).toMatchObject({ step: 'namePending', ended: true })
+    slot.shown()!.handlers.onEndCheckout!()
+    expect(slot.shown()?.view).toMatchObject({ step: 'nameExit', ended: true })
+    slot.shown()!.handlers.onClose()
+    expect((await journal.read(buyer))[0].released?.unheld).toBeUndefined()
+    await rail.buy({ ...request, name: op.name })
+    slot.shown()!.handlers.onEndCheckout!()
+    slot.shown()!.handlers.onEndCheckout!()
+    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'failed', message: expect.stringContaining('no longer on hold') }))
+    const [unheld] = await journal.read(buyer)
+    expect(unheld.released?.unheld).toEqual(expect.any(Number))
+    expect(nameSnapshot(unheld).state).toBe('cancelled')
+    expect(nameSnapshot(unheld).hold).toBeUndefined()
+    await expect(journal.handoff(input(op.name), async () => 'register')).resolves.toMatchObject({ name: op.name })
+    // The sending tab can still save what its wallet answers, and the result is recorded as it is.
+    await journal.update(buyer, op.id, op.attempt, { hash })
+    await journal.update(buyer, op.id, op.attempt, { hash, outcome: 'confirmed' })
+    expect(nameSnapshot((await journal.read(buyer)).find(row => row.id === op.id)!).state).toBe('succeeded')
+  })
+
+  it('records an attempt stopped before the wallet as rejected, not pending', async () => {
+    const { rail, ctx, slot, provider } = setup('direct')
+    const db = ctx.storage()
+    const write = db.setItem.bind(db)
+    // Its dispatch right can't be saved, so nothing reaches the wallet.
+    vi.spyOn(db, 'setItem').mockImplementation((key, raw) => {
+      if (raw.includes('"dispatched":true')) throw Error('unwritable')
+      write(key, raw)
+    })
+    await rail.buy(request)
+    slot.shown()!.handlers.onConfirm!()
+    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'failed', message: expect.stringContaining('Registration cancelled') }))
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(0)
+    const [stopped] = await rail.status(session)
+    expect(stopped.handoffs[0]).toMatchObject({ outcome: 'rejected', hash: null })
+    expect(nameSnapshot(stopped).state).toBe('cancelled')
+  })
+
+  it('refuses a dispatch the buyer left before the wallet was asked, and never reuses a spent one', async () => {
+    const { ctx } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const op = await journal.handoff(input(), async () => 'approve')
+    const send = vi.fn(async () => hash)
+    await expect(journal.dispatch(op, () => false, send)).rejects.toBeInstanceOf(RefusedBeforeWallet)
+    expect(send).not.toHaveBeenCalled()
+    await expect(journal.dispatch(op, () => true, send)).resolves.toBe(hash)
+    // A spent right may already be with the wallet: busy, never a refusal that would record it unsent.
+    await expect(journal.dispatch(op, () => true, send)).rejects.not.toBeInstanceOf(RefusedBeforeWallet)
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('sends nothing when the wallet answers for another account between review and send', async () => {
+    const { rail, slot, provider } = setup('direct')
+    const direct = provider.request.getMockImplementation()!
+    await rail.buy(request)
+    provider.request.mockImplementation(req => req.method === 'eth_accounts' ? Promise.resolve([other]) : direct(req))
+    slot.shown()!.handlers.onConfirm!()
+    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'failed', message: expect.stringContaining('Registration cancelled') }))
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(0)
+    expect((await rail.status(session))[0].handoffs[0]).toMatchObject({ outcome: 'rejected', hash: null })
+  })
+
+  it('reports no NAME checkouts in a browser without storage or Web Locks', async () => {
+    const { ctx, terms } = setup('direct')
+    await expect(createLiveNamePurchase({ ...ctx, storage: () => null }, terms, async () => null).status(session)).resolves.toEqual([])
+    await expect(createLiveNamePurchase({ ...ctx, locks: () => null }, terms, async () => null).status(session)).resolves.toEqual([])
   })
 })

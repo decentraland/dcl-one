@@ -94,7 +94,7 @@ import { createManaFlow, MANA_AFTER_PENDING_PART, MANA_BALANCE_TIMEOUT_MS, MANA_
 import { seesCartSplit, seesMana, seesSplit } from './manaGate'
 import { splitEnvelope, splitExecution, type SplitSale } from '@dcl/one-ui/apps/shop/checkout/purchase/splitEvidence'
 import { createLiveNamePurchase, productionNameManaBuild } from './nameManaPurchase'
-import { nameSnapshot, type NameStep } from './nameManaJournal'
+import { nameSnapshot } from './nameManaJournal'
 import { createNamePurchase, nameBuild, namesModeFor, type NameStanding } from './namePurchase'
 import { assertWalletAccount, guardedProvider, WalletRefusal, type PurchaseIntent } from './walletGuard'
 import { hostApiOptions } from '../../shop/api/host'
@@ -118,11 +118,6 @@ export interface ShellShopWallet {
 export type ShellPurchaseItem = Omit<ShopPurchaseItem, 'categoryIcon'> & { category?: string }
 type WithItems<S> = S extends { items: ShopPurchaseItem[] } ? Omit<S, 'items'> & { items: ShellPurchaseItem[] } : S
 export type ShellPurchaseView = WithItems<ShopPurchaseStep>
-  | { step: 'nameMana'; name: string; buyer: string; balance: bigint; result?: undefined }
-  | { step: 'nameMana'; name: string; buyer: string; hash: string; result: 'registered'; balance?: bigint }
-  | { step: 'nameExit'; name: string; buyer: string; stage: NameStep; hash: string | null; message: string }
-  | { step: 'pending'; message: string; nameTransaction: { step: NameStep; hash: string | null; name: string; buyer: string } }
-  | { step: 'nameApproved'; name: string; buyer: string; message?: string }
 
 export interface ShellPurchaseHandlers {
   onClose: () => void
@@ -246,7 +241,7 @@ export function promptingWallet(slot: DialogSlot, owner: DialogOwner, wallet: Ei
       const before = WALLET_PROMPTS.has(args.method) ? slot.shown() : null
       if (!before || before.owner !== owner) return wallet.request(args)
       // The step it covers keeps its way out (CANCEL on Authorize MANA): a wallet that never answers can't trap the buyer.
-      const close = before.view.step === 'nameMana' || before.view.step === 'nameApproved' || before.view.step === 'nameExit' ? 'Cancel' : shopStepLeave(before.view)
+      const close = shopStepLeave(before.view)
       const asking: ShellPurchaseView = close ? { step: 'wallet', close } : { step: 'wallet' }
       slot.show(owner, asking, { onClose: close ? before.handlers.onClose : () => {} }, before.opening)
       try {
@@ -1224,7 +1219,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       const direct = deps.wallet.directNameSender?.(buyer, CHAIN.ETHEREUM)
       return direct && direct === deps.wallet.provider(buyer) ? direct : null
     },
-    enabled: () => productionNameManaBuild() && seesMana({ flag: svc.manaInWorld(), wallet: 'web3' }),
+    enabled: () => productionNameManaBuild() && remoteFlag(REMOTE_FLAG.nameEthereumMana) === true,
     refresh: svc.primeFlags,
     balance: buyer => svc.manaBalance(buyer, CHAIN.ETHEREUM),
     code: buyer => svc.reader().code(CHAIN.ETHEREUM, buyer, AbortSignal.timeout(NAME_READ_TIMEOUT_MS)),

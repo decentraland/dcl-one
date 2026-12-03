@@ -4,7 +4,7 @@ import { landNetwork } from '@shop/land/contracts'
 import { nameManaCalls } from '@shop/names/mana'
 import { nameTokenIdOf, registrarAbi } from '@shop/names/name'
 import type { Eip1193Provider } from '@web-core/auth/eip1193'
-import { RefusedBeforeWallet } from './walletGuard'
+import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 import { requireChain } from '@shop/checkout/chain/wallet-network'
 import { type NameRecord, type nameManaJournal, type OwnershipObservation, TX_HASH } from './nameManaJournal'
 
