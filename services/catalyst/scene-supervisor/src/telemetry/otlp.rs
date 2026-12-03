@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bytes::Bytes;
 use serde::Serialize;
 use serde::ser::SerializeSeq;
 
@@ -136,9 +137,9 @@ fn window_ms(seconds: f64) -> i64 {
     (seconds * 1000.0).round() as i64
 }
 
-fn to_json(body: &impl Serialize) -> Vec<u8> {
+fn to_json(body: &impl Serialize) -> Bytes {
     // plain structs of strings and finite numbers always serialize
-    serde_json::to_vec(body).unwrap_or_default()
+    serde_json::to_vec(body).unwrap_or_default().into()
 }
 
 #[derive(Serialize)]
@@ -177,7 +178,7 @@ pub fn logs_body(
     resource: &[(String, String)],
     scene: &[(String, String)],
     records: &[LogRecord],
-) -> Vec<u8> {
+) -> Bytes {
     let resource = pairs(resource);
     let scene = pairs(scene);
     let seqs: Vec<String> = records.iter().map(|r| r.seq.to_string()).collect();
@@ -328,7 +329,7 @@ pub fn metrics_body(
     resource: &[(String, String)],
     scene: &[(String, String)],
     snapshots: &[Snapshot],
-) -> Option<Vec<u8>> {
+) -> Option<Bytes> {
     let resource = pairs(resource);
     let scene = pairs(scene);
     let samples: Vec<Option<Sample>> = snapshots
@@ -475,11 +476,12 @@ impl Exporter {
     /// `signal` is `logs` or `metrics`; false (counted) on any failure. Logs are retried on
     /// 429, 502, 503, 504 and connection errors within the export deadline (each carries
     /// `dcl.event.id` for dedupe); metrics never are, since a repeated sum would double. The
-    /// export ends by its timeout or `until`, whichever comes first.
+    /// export ends by its timeout or `until`, whichever comes first. Every attempt shares
+    /// `body`'s buffer.
     pub async fn export(
         &self,
         signal: &'static str,
-        body: &[u8],
+        body: &Bytes,
         until: Option<tokio::time::Instant>,
     ) -> bool {
         let retry = signal == "logs";
@@ -506,7 +508,7 @@ impl Exporter {
     async fn send(
         &self,
         signal: &'static str,
-        body: &[u8],
+        body: &Bytes,
         timeout: Duration,
     ) -> Result<(), Failure> {
         let fail = |reason: String, retryable: bool| Failure { reason, retryable };
@@ -520,7 +522,7 @@ impl Exporter {
             .post(format!("{}/v1/{signal}", self.endpoint))
             .bearer_auth(token.trim())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body.to_vec())
+            .body(body.clone())
             .timeout(timeout)
             .send()
             .await
@@ -718,18 +720,19 @@ mod tests {
     async fn logs_are_retried_on_overload_and_metrics_are_not() {
         let (endpoint, seen) = collector(vec![503, 429, 502, 200, 503]).await;
         let exporter = Exporter::new(&endpoint, token(), Duration::from_secs(5)).unwrap();
-        assert!(exporter.export("logs", b"{}", None).await);
+        let body = Bytes::from_static(b"{}");
+        assert!(exporter.export("logs", &body, None).await);
         assert_eq!(
             seen.lock().unwrap().len(),
             4,
             "three retries, then delivered"
         );
-        assert!(!exporter.export("metrics", b"{}", None).await);
+        assert!(!exporter.export("metrics", &body, None).await);
         assert_eq!(seen.lock().unwrap().len(), 5, "a sum is never sent twice");
         // a refusal is final for logs too
         let (endpoint, seen) = collector(vec![400]).await;
         let exporter = Exporter::new(&endpoint, token(), Duration::from_secs(5)).unwrap();
-        assert!(!exporter.export("logs", b"{}", None).await);
+        assert!(!exporter.export("logs", &body, None).await);
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
@@ -738,7 +741,8 @@ mod tests {
         let (endpoint, seen) = collector(vec![503; 100]).await;
         let exporter = Exporter::new(&endpoint, token(), Duration::from_millis(400)).unwrap();
         let started = std::time::Instant::now();
-        assert!(!exporter.export("logs", b"{}", None).await);
+        let body = Bytes::from_static(b"{}");
+        assert!(!exporter.export("logs", &body, None).await);
         assert!(started.elapsed() < Duration::from_secs(2));
         assert!(seen.lock().unwrap().len() >= 2);
     }
