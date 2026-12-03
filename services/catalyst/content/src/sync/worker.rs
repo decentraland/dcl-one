@@ -22,6 +22,7 @@ use crate::failed_deployments_store::LiveFailedDeploymentsStore;
 use crate::jobs::{JobContext, Jobs};
 use crate::storage::Storage;
 use crate::sync::dao::{self, DaoSource};
+use crate::sync::item_coverage::{ITEM_TYPES, ItemHistoryReplay, LeaseOwner, Pacing};
 use crate::sync::orchestrator::{SyncControl, SyncDependencies, run_sync_job};
 use crate::sync::retry_failed::run_prune_loop;
 use crate::sync::snapshots::SnapshotScheduling;
@@ -75,6 +76,9 @@ pub struct SyncSettings {
     pub entity_types: Option<HashSet<String>>,
     pub from_timestamp_ms: i64,
     pub phased_sync: bool,
+    pub snapshot_resync_initial_delay: Duration,
+    pub snapshot_resync_interval: Duration,
+    pub pointer_changes_wait_time_ms: u64,
     pub content_download_concurrency: usize,
     pub connections_max_idle: usize,
     pub snapshot_concurrency: usize,
@@ -86,6 +90,15 @@ pub struct SyncSettings {
     pub max_retries: u32,
     pub retry_concurrency: usize,
     pub prune_ttl_days: i64,
+    /// `SYNC_ITEM_REPLAY_INTERVAL_SECS`: the pause between item history
+    /// replay passes; none turns the replay off, as `CREATE_WRITES_ENABLED=false` does.
+    pub item_replay_interval: Option<Duration>,
+    /// `SYNC_ITEM_REPLAY_PAGE_PAUSE_MS`: the pause between a pass's pages.
+    pub item_replay_page_pause: Duration,
+    /// `SYNC_ITEM_REPLAY_CONCURRENCY`: the peers a pass reads at once.
+    pub item_replay_concurrency: usize,
+    /// [`RetryFailedConfig::discard_overtaken`]: `CONTENT_HISTORY_PRUNE_ENABLED`.
+    pub discard_overtaken: bool,
 }
 
 impl SyncSettings {
@@ -142,6 +155,22 @@ impl SyncSettings {
                 anyhow::bail!("{name} must be at least 1 (0 would stall the worker forever)");
             }
         }
+        let interval = config.content.sync_item_replay_interval_secs;
+        if interval != 0 && !(600..=1440).contains(&interval) {
+            anyhow::bail!(
+                "SYNC_ITEM_REPLAY_INTERVAL_SECS must be 0 (off) or 600 to 1440: a pass starts that \
+                 long after the last one started and its coverage lasts 30 minutes from its start"
+            );
+        }
+        let pause = config.content.sync_item_replay_page_pause_ms;
+        if !(50..=1000).contains(&pause) {
+            anyhow::bail!(
+                "SYNC_ITEM_REPLAY_PAGE_PAUSE_MS must be 50 to 1000, so one source's item history is read in about 1.5 to 4.5 minutes"
+            );
+        }
+        if !(1..=32).contains(&config.content.sync_item_replay_concurrency) {
+            anyhow::bail!("SYNC_ITEM_REPLAY_CONCURRENCY must be 1 to 32");
+        }
         *MEMORY_LIMITS.lock() = memory_limits_from_config(config)?;
         Ok(Some(Self {
             peers,
@@ -149,6 +178,18 @@ impl SyncSettings {
             entity_types,
             from_timestamp_ms: config.content.sync_from_timestamp_ms,
             phased_sync: config.content.phased_sync,
+            snapshot_resync_initial_delay: Duration::from_secs(
+                config
+                    .content
+                    .sync_snapshot_resync_initial_delay_secs
+                    .into(),
+            ),
+            snapshot_resync_interval: Duration::from_secs(
+                config.content.sync_snapshot_resync_interval_secs.into(),
+            ),
+            pointer_changes_wait_time_ms: u64::from(
+                config.content.sync_pointer_changes_poll_interval_secs,
+            ) * 1_000,
             content_download_concurrency: config.content.concurrent_sync_downloads,
             connections_max_idle: config.content.connections_max_idle,
             snapshot_concurrency: config.content.sync_snapshot_concurrency,
@@ -166,6 +207,16 @@ impl SyncSettings {
             max_retries: config.content.max_failed_deployment_retries,
             retry_concurrency: config.content.sync_retry_concurrency,
             prune_ttl_days: config.content.retry_failed_prune_ttl_days,
+            item_replay_interval: match config.content.sync_item_replay_interval_secs {
+                _ if !config.create.create_writes_enabled => None,
+                0 => None,
+                secs => Some(Duration::from_secs(secs)),
+            },
+            item_replay_page_pause: Duration::from_millis(
+                config.content.sync_item_replay_page_pause_ms,
+            ),
+            item_replay_concurrency: config.content.sync_item_replay_concurrency,
+            discard_overtaken: config.content.content_history_prune_enabled,
         }))
     }
 }
@@ -218,7 +269,7 @@ fn spawn_dao_refresh(
     jobs: &Arc<Jobs>,
     ctx: &JobContext,
     dao: DaoSource,
-    client: reqwest::Client,
+    client: crate::http::CheckedRedirectClient,
     tx: watch::Sender<HashSet<String>>,
 ) {
     jobs.spawn_scoped(ctx, "sync-dao-peers", move |ctx| async move {
@@ -277,11 +328,12 @@ pub fn serve_unsynced(config: &Config, status: &SyncStatus) {
     }
     status.set_authority(true);
     status.set_unsynced_copy(copy);
+    status.set_own_content_authority(!copy);
     status.set_state(SyncState::Syncing);
 }
 
 /// What `start` hands back for the operator plane: the orchestrator's
-/// pause/resume/force handle (`ops::admin`). Process state only.
+/// local observation of the durable pause/resume/force authority.
 pub struct SyncHandles {
     pub control: SyncControl,
 }
@@ -295,11 +347,11 @@ pub async fn start(
     pool: PgPool,
     storage: Arc<Storage>,
     status: Arc<SyncStatus>,
-    client: reqwest::Client,
+    client: crate::http::CheckedRedirectClient,
     validation: SyncValidation,
     jobs: &Arc<Jobs>,
 ) -> anyhow::Result<SyncHandles> {
-    let control = SyncControl::default();
+    let control = SyncControl::durable(pool.clone());
     let leader = Arc::new(Leader {
         settings: settings.clone(),
         pool,
@@ -413,7 +465,7 @@ struct Leader {
     /// How synced and retried entities are judged.
     validation: SyncValidation,
     status: Arc<SyncStatus>,
-    client: reqwest::Client,
+    client: crate::http::CheckedRedirectClient,
     control: SyncControl,
     jobs: Arc<Jobs>,
 }
@@ -429,6 +481,7 @@ impl Leader {
         let limits = memory_limits();
         let deployer = Arc::new(LiveSyncDeployer::with_limits(
             self.pool.clone(),
+            self.storage.clone(),
             settings.flush_concurrency,
             limits,
             self.validation.clone(),
@@ -454,7 +507,7 @@ impl Leader {
             .context("loading deployed entity ids into the bloom filter")?;
         tracing::info!(
             count,
-            elapsed_ms = seeding.elapsed().as_millis() as u64,
+            elapsed_ms = crate::shared::casts::millis(seeding.elapsed()),
             pool_size = self.pool.size(),
             pool_idle = self.pool.num_idle(),
             "Bloom filter populated"
@@ -473,11 +526,15 @@ impl Leader {
             failed.clone(),
             bloom,
         ));
+        let replay_deployer = batch.clone();
         let orchestrator = Arc::new(SyncOrchestrator::new(
             SyncOrchestratorConfig {
                 from_timestamp: settings.from_timestamp_ms,
                 entity_types: settings.entity_types.clone(),
                 phased_sync: settings.phased_sync,
+                snapshot_resync_initial_delay: settings.snapshot_resync_initial_delay,
+                snapshot_resync_interval: settings.snapshot_resync_interval,
+                pointer_changes_wait_time_ms: settings.pointer_changes_wait_time_ms,
                 snapshot_concurrency: settings.snapshot_concurrency,
                 snapshot_scheduling: settings.snapshot_scheduling,
                 ..Default::default()
@@ -509,6 +566,8 @@ impl Leader {
         }
         let retry_peers = Arc::new(RwLock::new(initial));
         let (bootstrapped_tx, bootstrapped) = watch::channel(false);
+        self.spawn_item_history_replay(&ctx, replay_deployer, peers.clone(), bootstrapped.clone())
+            .await;
         spawn_failed_deployment_jobs(
             &self.jobs,
             &ctx,
@@ -517,6 +576,7 @@ impl Leader {
                 max_retries: settings.max_retries,
                 retry_concurrency: settings.retry_concurrency,
                 prune_ttl_days: settings.prune_ttl_days,
+                discard_overtaken: settings.discard_overtaken,
             },
             FailedDeploymentDeps {
                 pool: self.pool.clone(),
@@ -535,6 +595,87 @@ impl Leader {
     }
 }
 
+impl Leader {
+    /// `item-history-replay` ([`ItemHistoryReplay`]), from the end of the
+    /// bootstrap, while this process holds the `sync` lease: none without
+    /// leases (no session to fence its writes on), on a node without creator
+    /// writes (`CREATE_WRITES_ENABLED=false`, no builder write reads the
+    /// coverage), when the operator turned it off
+    /// (`SYNC_ITEM_REPLAY_INTERVAL_SECS=0`) or when `SYNC_ENTITY_TYPES`
+    /// leaves out both wearables and emotes.
+    async fn spawn_item_history_replay(
+        &self,
+        ctx: &JobContext,
+        deployer: Arc<BatchDeployer>,
+        peers: watch::Receiver<HashSet<String>>,
+        mut bootstrapped: watch::Receiver<bool>,
+    ) {
+        let entity_types: Vec<String> = ITEM_TYPES
+            .iter()
+            .filter(|t| {
+                self.settings
+                    .entity_types
+                    .as_ref()
+                    .is_none_or(|allow| allow.contains(**t))
+            })
+            .map(|t| t.to_string())
+            .collect();
+        let Some(leases) = self.jobs.leases() else {
+            return;
+        };
+        let Some(pass_interval) = self.settings.item_replay_interval else {
+            return;
+        };
+        if entity_types.is_empty() {
+            return;
+        }
+        let Some(pid) = leases.backend_pid().await else {
+            tracing::warn!(
+                "item-history-replay not started: the sync lease session's pid could not be read, \
+                 so item coverage stays unknown until this process leads sync again"
+            );
+            return;
+        };
+        let replay = ItemHistoryReplay {
+            pool: self.pool.clone(),
+            client: self.client.clone(),
+            deployer,
+            peers,
+            entity_types,
+            history_floor_ms: self.settings.from_timestamp_ms,
+            owner: LeaseOwner {
+                namespace: leases.settings().namespace.clone(),
+                pid,
+            },
+            control: self.control.clone(),
+            pacing: Pacing {
+                pass_interval,
+                page_pause: self.settings.item_replay_page_pause,
+                ..Pacing::default()
+            },
+            concurrency: self.settings.item_replay_concurrency,
+        };
+        self.jobs
+            .spawn_scoped(ctx, "item-history-replay", move |ctx| async move {
+                tokio::select! {
+                    _ = ctx.cancel.cancelled() => return Ok(()),
+                    _ = bootstrapped.wait_for(|done| *done) => {}
+                }
+                let trace = ctx.clone();
+                replay
+                    .run(ctx.cancel.clone(), move |outcome| {
+                        trace.pass_done();
+                        match outcome {
+                            Ok(done) => trace.progress(done),
+                            Err(e) => trace.error(e),
+                        }
+                    })
+                    .await;
+                Ok(())
+            });
+    }
+}
+
 /// The `RETRY_FAILED_*` settings the retry and prune loops run with.
 #[derive(Debug, Clone)]
 pub struct FailedDeploymentSettings {
@@ -542,6 +683,8 @@ pub struct FailedDeploymentSettings {
     pub max_retries: u32,
     pub retry_concurrency: usize,
     pub prune_ttl_days: i64,
+    /// [`RetryFailedConfig::discard_overtaken`]: `CONTENT_HISTORY_PRUNE_ENABLED`.
+    pub discard_overtaken: bool,
 }
 
 impl FailedDeploymentSettings {
@@ -551,6 +694,7 @@ impl FailedDeploymentSettings {
             max_retries: config.content.max_failed_deployment_retries,
             retry_concurrency: config.content.sync_retry_concurrency,
             prune_ttl_days: config.content.retry_failed_prune_ttl_days,
+            discard_overtaken: config.content.content_history_prune_enabled,
         }
     }
 }
@@ -558,7 +702,7 @@ impl FailedDeploymentSettings {
 struct FailedDeploymentDeps {
     pool: PgPool,
     storage: Arc<Storage>,
-    client: reqwest::Client,
+    client: crate::http::CheckedRedirectClient,
     deployer: Arc<LiveSyncDeployer>,
     failed: Arc<LiveFailedDeploymentsStore>,
     peers: Arc<RwLock<Vec<String>>>,
@@ -566,25 +710,57 @@ struct FailedDeploymentDeps {
     bootstrapped: Option<watch::Receiver<bool>>,
 }
 
-/// How long the retry loop waits for the sync leader's bootstrap before it starts anyway.
-const RETRY_FAILED_START: Duration = Duration::from_secs(60);
-/// The same for the prune loop.
+/// How long the prune loop waits for the sync leader's bootstrap before it starts anyway. The
+/// retry loop has no such limit: a retry fetches and deploys, and must not race the bootstrap's
+/// own deployments.
 const PRUNE_START: Duration = Duration::from_secs(300);
 
-/// Returns at bootstrap completion or after `delay`, whichever comes first, so a peer that never
-/// answers holds the node in `Bootstrapping` without holding the loop; at once with no bootstrap
-/// to wait for, and on cancellation, which the loop then sees.
+/// How often a loop still held by [`wait_to_start`] says so. Longer than [`PRUNE_START`], so only
+/// a wait without a limit (the retry loop's) reports.
+const STILL_WAITING_EVERY: Duration = Duration::from_secs(600);
+
+/// Returns at bootstrap completion (the node `Syncing`, see
+/// [`run_sync_job`]), or after `delay` when one is given, whichever comes first; at once with no
+/// bootstrap to wait for, and on cancellation, which the loop then sees. While it waits, every
+/// [`STILL_WAITING_EVERY`] it warns and sets the job's progress line: a node that never reaches
+/// `Syncing` never starts the loop, and this is what shows it. `job` names the loop in the log.
 async fn wait_to_start(
     ctx: &JobContext,
+    job: &str,
     bootstrapped: Option<watch::Receiver<bool>>,
-    delay: Duration,
+    delay: Option<Duration>,
 ) {
     let Some(mut bootstrapped) = bootstrapped else {
         return;
     };
-    tokio::select! {
-        _ = ctx.cancel.cancelled() => {}
-        _ = tokio::time::timeout(delay, bootstrapped.wait_for(|done| *done)) => {}
+    let done = async {
+        let _ = bootstrapped.wait_for(|done| *done).await;
+    };
+    let limit = async {
+        match delay {
+            Some(delay) => tokio::time::sleep(delay).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(done, limit);
+    let waiting_since = tokio::time::Instant::now();
+    let mut reminder =
+        tokio::time::interval_at(waiting_since + STILL_WAITING_EVERY, STILL_WAITING_EVERY);
+    loop {
+        tokio::select! {
+            _ = ctx.cancel.cancelled() => return,
+            _ = &mut done => return,
+            _ = &mut limit => return,
+            _ = reminder.tick() => {
+                let waited_min = waiting_since.elapsed().as_secs() / 60;
+                tracing::warn!(
+                    job,
+                    waited_min,
+                    "Still waiting for the sync bootstrap to reach Syncing; this loop has not started"
+                );
+                ctx.progress(format!("waiting for the sync bootstrap ({waited_min} min)"));
+            }
+        }
     }
 }
 
@@ -601,6 +777,7 @@ fn spawn_failed_deployment_jobs(
             RetryFailedConfig {
                 max_retries: settings.max_retries,
                 retry_concurrency: settings.retry_concurrency,
+                discard_overtaken: settings.discard_overtaken,
                 ..Default::default()
             },
             deps.client,
@@ -611,7 +788,8 @@ fn spawn_failed_deployment_jobs(
         );
         let bootstrapped = deps.bootstrapped.clone();
         jobs.spawn_scoped(ctx, "retry-failed", move |ctx| async move {
-            wait_to_start(&ctx, bootstrapped, RETRY_FAILED_START).await;
+            let _exported = retry.export_failed_deployments().await;
+            wait_to_start(&ctx, "retry-failed", bootstrapped, None).await;
             let trace = ctx.clone();
             retry
                 .run(ctx.cancel.clone(), move |outcome| match outcome {
@@ -626,7 +804,13 @@ fn spawn_failed_deployment_jobs(
     let pool = deps.pool;
     let bootstrapped = deps.bootstrapped;
     jobs.spawn_scoped(ctx, "failed-deployments-prune", move |ctx| async move {
-        wait_to_start(&ctx, bootstrapped, PRUNE_START).await;
+        wait_to_start(
+            &ctx,
+            "failed-deployments-prune",
+            bootstrapped,
+            Some(PRUNE_START),
+        )
+        .await;
         let trace = ctx.clone();
         run_prune_loop(
             pool,
@@ -650,7 +834,7 @@ pub fn start_failed_deployments(
     peers: Vec<String>,
     pool: PgPool,
     storage: Arc<Storage>,
-    client: reqwest::Client,
+    client: crate::http::CheckedRedirectClient,
     validation: SyncValidation,
     jobs: &Arc<Jobs>,
 ) {
@@ -661,6 +845,7 @@ pub fn start_failed_deployments(
         let jobs = registry.clone();
         let deployer = Arc::new(LiveSyncDeployer::with_limits(
             pool.clone(),
+            storage.clone(),
             crate::sync_deployer::DEFAULT_FLUSH_CONCURRENCY,
             memory_limits(),
             validation.clone(),
@@ -790,6 +975,93 @@ mod tests {
     }
 
     #[test]
+    fn a_node_without_creator_writes_never_runs_the_item_replay() {
+        for interval in ["1200", "600"] {
+            let settings = SyncSettings::from_config(&config(&[
+                "--sync-enabled",
+                "--sync-source",
+                "https://peer.example/content",
+                "--sync-item-replay-interval-secs",
+                interval,
+            ]))
+            .unwrap()
+            .unwrap();
+            assert_eq!(settings.item_replay_interval, None, "{interval}");
+        }
+    }
+
+    #[test]
+    fn an_operator_paces_the_item_replay_within_its_bounds() {
+        let with = |extra: &[&str]| {
+            let mut args = vec![
+                "--sync-enabled",
+                "--sync-source",
+                "https://peer.example/content",
+                "--create-writes-enabled",
+                "true",
+            ];
+            args.extend_from_slice(extra);
+            SyncSettings::from_config(&config(&args))
+        };
+        let defaults = with(&[]).unwrap().unwrap();
+        assert_eq!(
+            defaults.item_replay_interval,
+            Some(Duration::from_secs(1200))
+        );
+        assert_eq!(defaults.item_replay_page_pause, Duration::from_millis(200));
+        assert_eq!(defaults.item_replay_concurrency, 8);
+        let off = with(&["--sync-item-replay-interval-secs", "0"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(off.item_replay_interval, None);
+        for (flag, value) in [
+            ("--sync-item-replay-interval-secs", "600"),
+            ("--sync-item-replay-interval-secs", "1440"),
+            ("--sync-item-replay-page-pause-ms", "50"),
+            ("--sync-item-replay-page-pause-ms", "1000"),
+            ("--sync-item-replay-concurrency", "1"),
+            ("--sync-item-replay-concurrency", "32"),
+        ] {
+            assert!(with(&[flag, value]).is_ok(), "{flag} {value}");
+        }
+        for (flag, value, name) in [
+            (
+                "--sync-item-replay-interval-secs",
+                "599",
+                "SYNC_ITEM_REPLAY_INTERVAL_SECS",
+            ),
+            (
+                "--sync-item-replay-interval-secs",
+                "1441",
+                "SYNC_ITEM_REPLAY_INTERVAL_SECS",
+            ),
+            (
+                "--sync-item-replay-page-pause-ms",
+                "49",
+                "SYNC_ITEM_REPLAY_PAGE_PAUSE_MS",
+            ),
+            (
+                "--sync-item-replay-page-pause-ms",
+                "1001",
+                "SYNC_ITEM_REPLAY_PAGE_PAUSE_MS",
+            ),
+            (
+                "--sync-item-replay-concurrency",
+                "0",
+                "SYNC_ITEM_REPLAY_CONCURRENCY",
+            ),
+            (
+                "--sync-item-replay-concurrency",
+                "33",
+                "SYNC_ITEM_REPLAY_CONCURRENCY",
+            ),
+        ] {
+            let err = with(&[flag, value]).unwrap_err().to_string();
+            assert!(err.contains(name), "{flag} {value}: {err}");
+        }
+    }
+
+    #[test]
     fn serve_unsynced_cannot_be_combined_with_the_worker() {
         let err = SyncSettings::from_config(&config(&[
             "--sync-enabled",
@@ -850,6 +1122,28 @@ mod tests {
     }
 
     #[test]
+    fn only_history_pruning_discards_overtaken_retries() {
+        let sync = [
+            "--sync-enabled",
+            "--sync-source",
+            "https://peer.example/content",
+        ];
+        let keeps = SyncSettings::from_config(&config(&sync)).unwrap().unwrap();
+        assert!(!keeps.discard_overtaken);
+        assert!(!FailedDeploymentSettings::from_config(&config(&[])).discard_overtaken);
+        let mut prunes = sync.to_vec();
+        prunes.extend(["--content-history-prune-enabled", "true"]);
+        let prunes = config(&prunes);
+        assert!(
+            SyncSettings::from_config(&prunes)
+                .unwrap()
+                .unwrap()
+                .discard_overtaken
+        );
+        assert!(FailedDeploymentSettings::from_config(&prunes).discard_overtaken);
+    }
+
+    #[test]
     fn valid_settings_carry_the_parsed_peers_and_types() {
         let settings = SyncSettings::from_config(&config(&[
             "--sync-enabled",
@@ -894,7 +1188,7 @@ mod tests {
             vec!["https://peer.example/content".to_string()],
             pool,
             storage,
-            reqwest::Client::new(),
+            crate::sync::test_sync_client(reqwest::Client::new()),
             SyncValidation::AuthChainOnly,
             &jobs,
         );
@@ -954,12 +1248,12 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_loop_starts_at_bootstrap_or_after_its_delay_whichever_comes_first() {
+    async fn retries_wait_for_the_bootstrap_and_pruning_for_its_delay_at_most() {
         let jobs = Arc::new(Jobs::new());
-        let gate = |bootstrapped: Option<watch::Receiver<bool>>, delay: Duration| {
+        let gate = |bootstrapped: Option<watch::Receiver<bool>>, delay: Option<Duration>| {
             let (tx, rx) = tokio::sync::oneshot::channel();
             let cancel = jobs.spawn("gate", move |ctx| async move {
-                wait_to_start(&ctx, bootstrapped, delay).await;
+                wait_to_start(&ctx, "gate", bootstrapped, delay).await;
                 let _ = tx.send(());
                 Ok(())
             });
@@ -967,11 +1261,30 @@ mod tests {
         };
         let start = tokio::time::Instant::now();
 
-        gate(None, PRUNE_START).1.await.unwrap();
+        gate(None, Some(PRUNE_START)).1.await.unwrap();
         assert_eq!(start.elapsed(), Duration::ZERO, "no bootstrap to wait for");
 
+        // The retry loop's gate: no delay, only the bootstrap releases it.
         let (bootstrapped, rx) = watch::channel(false);
-        let (_, started) = gate(Some(rx), PRUNE_START);
+        let (_, mut started) = gate(Some(rx), None);
+        tokio::time::sleep(PRUNE_START * 10).await;
+        assert!(
+            started.try_recv().is_err(),
+            "a retry loop never starts while the bootstrap is held"
+        );
+        let waiting: Vec<String> = (jobs.report().into_iter())
+            .filter_map(|job| job.progress)
+            .collect();
+        assert!(
+            matches!(&waiting[..], [line] if line.starts_with("waiting for the sync bootstrap (")),
+            "the held loop reports its wait: {waiting:?}"
+        );
+        bootstrapped.send(true).unwrap();
+        started.await.unwrap();
+        let start = tokio::time::Instant::now();
+
+        let (bootstrapped, rx) = watch::channel(false);
+        let (_, started) = gate(Some(rx), Some(PRUNE_START));
         tokio::time::sleep(Duration::from_secs(1)).await;
         bootstrapped.send(true).unwrap();
         started.await.unwrap();
@@ -982,16 +1295,16 @@ mod tests {
         );
 
         let (_held, rx) = watch::channel(false);
-        let (_, started) = gate(Some(rx), RETRY_FAILED_START);
+        let (_, started) = gate(Some(rx), Some(PRUNE_START));
         started.await.unwrap();
         let after_delay = start.elapsed() - at_bootstrap;
         assert!(
-            after_delay >= RETRY_FAILED_START && after_delay < PRUNE_START,
-            "a held bootstrap released the loop after {after_delay:?}"
+            after_delay >= PRUNE_START && after_delay < PRUNE_START * 2,
+            "a held bootstrap released the prune loop after {after_delay:?}"
         );
 
         let (_held, rx) = watch::channel(false);
-        let (cancel, started) = gate(Some(rx), PRUNE_START);
+        let (cancel, started) = gate(Some(rx), None);
         cancel.cancel();
         started.await.unwrap();
         assert!(

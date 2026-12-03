@@ -23,16 +23,17 @@ use sqlx::PgPool;
 use crate::jobs::JobContext;
 
 use super::super::MarketplaceState;
+use super::super::casts::RowCount;
 use super::super::graph::Network;
 use super::super::readers::{
     at, bool_of, int_of, opt_bool_of, opt_int_of, opt_str_of, str_of, strings_of,
 };
 use super::super::wire;
-use super::{Mirror, PAGE_SIZE, Page, walk};
+use super::{Mirror, Page, walk};
 
 const QUERY: &str = r#"
-query items($idFrom: ID!, $first: Int!) {
-  items(first: $first, orderBy: id, orderDirection: asc, where: { id_gt: $idFrom }) {
+query items($idFrom: ID!, $first: Int!, $verifyChain: Boolean!, $block: Block_height) {
+  items(block: $block, first: $first, orderBy: id, orderDirection: asc, where: { id_gt: $idFrom }) {
     id
     blockchainId
     collection { id }
@@ -54,11 +55,13 @@ query items($idFrom: ID!, $first: Int!) {
     searchIsStoreMinter
     searchIsCollectionApproved
     searchText
+    contentHash
     metadata {
       wearable { name description category bodyShapes }
       emote { name description category bodyShapes loop hasSound hasGeometry }
     }
   }
+  _meta(block: $block) @include(if: $verifyChain) { block { number hash } }
 }"#;
 
 pub const ITEM_TYPES: [&str; 4] = [
@@ -75,7 +78,6 @@ pub(super) async fn run_pass(
     url: &str,
 ) -> anyhow::Result<()> {
     let pool = state.pool.clone();
-    let chain_id: i32 = u64::from(wire::Network::from(network).chain_id()) as i32;
     walk(
         state,
         ctx,
@@ -83,9 +85,8 @@ pub(super) async fn run_pass(
         network,
         url,
         false,
-        |_, id| async move {
-            let vars = json!({ "idFrom": id.unwrap_or_default(), "first": PAGE_SIZE });
-            let data = super::super::readers::query(state, url, QUERY, vars).await?;
+        |_, id, hash| async move {
+            let data = super::read_catalogue_page(state, url, QUERY, id, hash).await?;
             let rows = super::super::readers::rows(&data, "items");
             let last_id = rows
                 .last()
@@ -98,9 +99,9 @@ pub(super) async fn run_pass(
                 last_id,
             })
         },
-        |rows| {
+        |rows, chain_id, verified| {
             let pool = pool.clone();
-            async move { upsert(&pool, network, chain_id, &rows).await }
+            async move { upsert(&pool, network, chain_id, verified, &rows).await }
         },
     )
     .await
@@ -181,6 +182,7 @@ pub fn record(r: &Value, network: Network) -> Option<Value> {
         "sold_at": int_of(r, "soldAt"),
         "first_listed_at": opt_int_of(r, "firstListedAt"),
         "search_text": opt_str_of(r, "searchText"),
+        "content_hash": opt_str_of(r, "contentHash"),
     }))
 }
 
@@ -216,10 +218,24 @@ pub async fn upsert(
     pool: &PgPool,
     network: Network,
     chain_id: i32,
+    verified: bool,
     rows: &[Value],
 ) -> Result<i64, sqlx::Error> {
     let records = recordset(rows, network);
     if records.is_empty() {
+        return Ok(0);
+    }
+    // The collections index's fold may own the network's rows: the page is
+    // written only while it does not, under the network's catalogue lock.
+    let net = super::super::chain_walk::ChainNet::parse(network.db_name())
+        .expect("a mirrored network is a chain network");
+    let mut tx = pool.begin().await?;
+    super::super::collections_projection::lock(&mut tx, net, false).await?;
+    if super::super::collections_projection::owned(&mut tx, net).await? {
+        tracing::warn!(
+            network = network.db_name(),
+            "items mirror: the collections index owns this network's rows; the page is not written"
+        );
         return Ok(0);
     }
     let done = sqlx::query(
@@ -228,20 +244,21 @@ pub async fn upsert(
               max_supply, available, price, image, name, description, category, body_shapes, is_smart, emote_loop, \
               emote_has_sound, emote_has_geometry, emote_outcome_type, search_is_store_minter, \
               search_is_collection_approved, created_at, updated_at, reviewed_at, sold_at, first_listed_at, mirrored_at, \
-              search_text) \
+              search_text, content_hash, testnet_verified) \
          SELECT $1, r.contract_address, r.item_id::numeric, $2, r.item_type, r.urn, r.creator, r.beneficiary, r.rarity, \
                 r.total_supply::numeric, r.max_supply::numeric, r.available::numeric, r.price::numeric, r.image, r.name, \
                 r.description, r.category, r.body_shapes, r.is_smart, r.emote_loop, r.emote_has_sound, \
                 r.emote_has_geometry, r.emote_outcome_type, r.search_is_store_minter, r.search_is_collection_approved, \
-                r.created_at, r.updated_at, r.reviewed_at, r.sold_at, r.first_listed_at, $3, r.search_text \
+                r.created_at, r.updated_at, r.reviewed_at, r.sold_at, r.first_listed_at, $3, r.search_text, r.content_hash, $5 \
          FROM jsonb_to_recordset($4) AS r(contract_address text, item_id text, item_type text, urn text, creator text, \
               beneficiary text, rarity text, total_supply text, max_supply text, available text, price text, image text, \
               name text, description text, category text, body_shapes text[], is_smart boolean, emote_loop boolean, \
               emote_has_sound boolean, emote_has_geometry boolean, emote_outcome_type text, \
               search_is_store_minter boolean, search_is_collection_approved boolean, created_at bigint, \
-              updated_at bigint, reviewed_at bigint, sold_at bigint, first_listed_at bigint, search_text text) \
+              updated_at bigint, reviewed_at bigint, sold_at bigint, first_listed_at bigint, search_text text, \
+              content_hash text) \
          ON CONFLICT (network, contract_address, item_id) DO UPDATE SET \
-             chain_id = EXCLUDED.chain_id, item_type = EXCLUDED.item_type, urn = EXCLUDED.urn, \
+             testnet_verified = EXCLUDED.testnet_verified, chain_id = EXCLUDED.chain_id, item_type = EXCLUDED.item_type, urn = EXCLUDED.urn, \
              creator = EXCLUDED.creator, beneficiary = EXCLUDED.beneficiary, rarity = EXCLUDED.rarity, \
              total_supply = EXCLUDED.total_supply, max_supply = EXCLUDED.max_supply, available = EXCLUDED.available, \
              price = EXCLUDED.price, image = EXCLUDED.image, name = EXCLUDED.name, description = EXCLUDED.description, \
@@ -252,15 +269,17 @@ pub async fn upsert(
              search_is_collection_approved = EXCLUDED.search_is_collection_approved, \
              created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at, reviewed_at = EXCLUDED.reviewed_at, \
              sold_at = EXCLUDED.sold_at, first_listed_at = EXCLUDED.first_listed_at, mirrored_at = EXCLUDED.mirrored_at, \
-             search_text = EXCLUDED.search_text",
+             search_text = EXCLUDED.search_text, content_hash = EXCLUDED.content_hash",
     )
     .bind(network.db_name())
     .bind(chain_id)
     .bind(now_utc())
     .bind(Value::Array(records))
-    .execute(pool)
+    .bind(verified)
+    .execute(&mut *tx)
     .await?;
-    Ok(done.rows_affected() as i64)
+    tx.commit().await?;
+    Ok(done.rows_i64())
 }
 
 #[cfg(test)]
@@ -278,7 +297,8 @@ pub(crate) fn fixture(contract: &str, item_id: &str, item_type: &str, name: &str
         "image": format!("https://peer.decentraland.org/lambdas/collections/contents/urn:decentraland:matic:collections-v2:{contract}:{item_id}/thumbnail"),
         "urn": format!("urn:decentraland:matic:collections-v2:{contract}:{item_id}"),
         "createdAt": "1700000000", "updatedAt": "1700000500", "reviewedAt": "1700000100", "soldAt": "1700000400", "firstListedAt": "1700000300",
-        "searchIsStoreMinter": true, "searchIsCollectionApproved": true, "searchText": name.to_lowercase(), "metadata": metadata
+        "searchIsStoreMinter": true, "searchIsCollectionApproved": true, "searchText": name.to_lowercase(), "metadata": metadata,
+        "contentHash": format!("bafkreicontent{item_id}")
     })
 }
 
@@ -301,6 +321,7 @@ mod tests {
         assert_eq!(hat["body_shapes"], json!(["BaseMale"]));
         assert_eq!(hat["price"], "5000000000000000000");
         assert_eq!(hat["first_listed_at"], 1_700_000_300_i64);
+        assert_eq!(hat["content_hash"], "bafkreicontent7");
         let dance = record(&fixture(c, "8", "emote_v1", "Dance"), m).unwrap();
         assert_eq!(dance["category"], "dance");
         assert_eq!(dance["emote_loop"], true);
@@ -334,5 +355,41 @@ mod tests {
             "one page carrying an item twice keeps one row"
         );
         assert_eq!(rows[0]["name"], "B");
+        let mut unhashed = fixture(c, "9", "wearable_v2", "Unhashed");
+        unhashed["contentHash"] = Value::Null;
+        assert_eq!(record(&unhashed, m).unwrap()["content_hash"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn the_items_copy_keeps_the_on_chain_content_hash() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let contract = format!(
+            "0x{}",
+            uuid::Uuid::new_v4().simple().to_string()[..20].repeat(2)
+        );
+        upsert(
+            &pool,
+            Network::Matic,
+            137,
+            false,
+            &[fixture(&contract, "3", "wearable_v2", "Hat")],
+        )
+        .await
+        .unwrap();
+        let stored: Option<String> = sqlx::query_scalar(
+            "SELECT content_hash FROM shop.items WHERE network = 'matic' AND contract_address = $1",
+        )
+        .bind(&contract)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM shop.items WHERE contract_address = $1")
+            .bind(&contract)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some("bafkreicontent3"));
     }
 }

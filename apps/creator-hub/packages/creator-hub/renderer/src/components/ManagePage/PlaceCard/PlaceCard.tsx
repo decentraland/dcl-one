@@ -1,12 +1,12 @@
 import { useId } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 
 import { coordsToId } from '/@/lib/land';
 import { t } from '/@/modules/store/translation/utils';
 import FallbackThumbnail from '/assets/images/scene-thumbnail-fallback.png';
 import type { LandPlace } from '/shared/types/manage';
 
-import Button from '@ui/atoms/Button';
+import Button from '/@/atoms/Button';
 import { Dropdown } from '../../Dropdown';
 import type { Option } from '../../Dropdown';
 import { MapPinIcon, ScenesIcon } from '../../Icons';

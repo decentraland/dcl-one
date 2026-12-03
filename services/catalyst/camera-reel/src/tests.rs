@@ -8,6 +8,12 @@
 //! uuid-suffixed hashes, and delete their rows at the end; without the
 //! variable they skip.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 
 use alloy::signers::{Signer as _, local::PrivateKeySigner};
@@ -164,7 +170,15 @@ struct Scratch {
 }
 
 async fn scratch(settings: Settings) -> Option<Scratch> {
-    let pool = catalyst_db::scratch::pool(4).await?;
+    Some(scratch_on(catalyst_db::scratch::pool(4).await?, settings).await)
+}
+
+/// [`scratch`] over a database of its own.
+async fn isolated_scratch(settings: Settings) -> Option<Scratch> {
+    Some(scratch_on(catalyst_db::scratch::isolated_pool(4).await?, settings).await)
+}
+
+async fn scratch_on(pool: sqlx::PgPool, settings: Settings) -> Scratch {
     let dir =
         std::env::temp_dir().join(format!("catalyst-camera-reel-{}", Uuid::new_v4().simple()));
     let storage = Arc::new(
@@ -173,12 +187,12 @@ async fn scratch(settings: Settings) -> Option<Scratch> {
             .expect("a scratch blob store"),
     );
     let state = Arc::new(State::new(pool, storage, settings, None));
-    Some(Scratch {
+    Scratch {
         state,
         owners: Vec::new(),
         hashes: Vec::new(),
         dir,
-    })
+    }
 }
 
 impl Scratch {
@@ -1201,6 +1215,7 @@ async fn missing_image_metadata_is_not_found_not_unauthorized() {
     let Some(s) = scratch(Settings::new(API_URL)).await else {
         return;
     };
+    s.state.denylist.bind_authority(s.db().pool().clone());
     let (status, _, body) = send(
         s.app(),
         "GET",
@@ -1211,6 +1226,8 @@ async fn missing_image_metadata_is_not_found_not_unauthorized() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(json_of(&body), json!({ "message": "image not found" }));
+    assert_eq!(s.state.denylist.authority_statement_count(), 1);
+    let before = s.state.denylist.authority_statement_count();
     let (status, _, _) = send(
         s.app(),
         "GET",
@@ -1220,6 +1237,11 @@ async fn missing_image_metadata_is_not_found_not_unauthorized() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        s.state.denylist.authority_statement_count(),
+        before,
+        "malformed metadata ids must be rejected before authority SQL"
+    );
     s.done().await;
 }
 
@@ -1724,7 +1746,7 @@ async fn explorer_boot_corpus_shapes_answer_for_an_unknown_wallet_and_place() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         json_of(&body),
-        json!({ "currentImages": 0, "maxImages": 500 })
+        json!({ "currentImages": 0, "maxImages": 1000 })
     );
     // row 2: GET /camera-reel-service/api/places/{uuid}/images
     let (status, _, body) = send(
@@ -1763,7 +1785,7 @@ async fn explorer_boot_corpus_shapes_answer_for_an_unknown_wallet_and_place() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         json_of(&body),
-        json!({ "images": [], "currentImages": 0, "maxImages": 500 }),
+        json!({ "images": [], "currentImages": 0, "maxImages": 1000 }),
         "no nextCursor on an offset page"
     );
     let (status, _, body) = send(s.app(), "GET", &format!("{PREFIX}/health"), vec![], None).await;
@@ -1889,7 +1911,7 @@ async fn upload_over_signed_fetch_is_served_back_and_owned() {
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&resp));
     let uploaded = json_of(&resp);
     assert_eq!(uploaded["currentImages"], 1);
-    assert_eq!(uploaded["maxImages"], 500);
+    assert_eq!(uploaded["maxImages"], 1000);
     let image_hash = hash_bytes_v1(&bytes);
     let image_id = uploaded["image"]["id"].as_str().unwrap().to_string();
     assert_eq!(
@@ -2049,7 +2071,7 @@ async fn upload_over_signed_fetch_is_served_back_and_owned() {
         (status, json_of(&resp)),
         (
             StatusCode::OK,
-            json!({ "currentImages": 0, "maxImages": 500 })
+            json!({ "currentImages": 0, "maxImages": 1000 })
         )
     );
     let (status, _, _) = send(
@@ -2292,7 +2314,7 @@ async fn the_moderator_hides_a_rejected_row_and_its_blobs() {
         (status, json_of(&resp)),
         (
             StatusCode::OK,
-            json!({ "currentImages": 0, "maxImages": 500 })
+            json!({ "currentImages": 0, "maxImages": 1000 })
         )
     );
     let (status, _, _) = send(
@@ -2308,9 +2330,8 @@ async fn the_moderator_hides_a_rejected_row_and_its_blobs() {
 }
 
 /// The node as `serve` composes it around the ONE store: the content
-/// server's `/contents/{hash}`, the builder's under `/builder-api` and the
-/// reel under its prefix, the builder and reel states holding the content
-/// state's denylist (`main.rs`).
+/// server's `/contents/{hash}` and the reel under its prefix, the reel state
+/// holding the content state's denylist (`main.rs`).
 async fn node_around(s: &Scratch) -> Router {
     let pool = s.db().pool().clone();
     let storage = s.state.storage.clone();
@@ -2320,31 +2341,17 @@ async fn node_around(s: &Scratch) -> Router {
         storage.clone(),
     );
     content.denylist = s.state.denylist.clone();
-    let builder = Arc::new(
-        crate::builder::State::new(
-            pool,
-            storage,
-            s.state.denylist.clone(),
-            dcl_http::Outbound::for_tests(),
-            None,
-            None,
-            crate::builder::Settings::default(),
-        )
-        .unwrap(),
-    );
     Router::new()
         .merge(crate::content::build_router(Arc::new(content)))
-        .nest("/builder-api", crate::builder::router(builder))
         .nest(PREFIX, router(s.state.clone()))
 }
 
-/// The three routes that can hand out a photo's bytes, as `(status, body)`.
-async fn bytes_everywhere(app: &Router, hash: &str) -> [(StatusCode, bool); 3] {
-    let mut out = [(StatusCode::IM_A_TEAPOT, false); 3];
+/// The two routes that can hand out a photo's bytes, as `(status, body)`.
+async fn bytes_everywhere(app: &Router, hash: &str) -> [(StatusCode, bool); 2] {
+    let mut out = [(StatusCode::IM_A_TEAPOT, false); 2];
     for (i, path) in [
         format!("{PREFIX}/api/files/{hash}"),
         format!("/contents/{hash}"),
-        format!("/builder-api/contents/{hash}"),
     ]
     .iter()
     .enumerate()
@@ -2385,8 +2392,8 @@ async fn a_rejected_or_deleted_photo_is_withheld_on_every_contents_route() {
     let stored_thumbnail = s.db().get_image(&id).await.unwrap().thumbnail_hash;
     let thumb_hash = s.hash(&stored_thumbnail);
     assert_ne!(image_hash, thumb_hash);
-    let served = [(StatusCode::OK, true); 3];
-    let withheld = [(StatusCode::NOT_FOUND, false); 3];
+    let served = [(StatusCode::OK, true); 2];
+    let withheld = [(StatusCode::NOT_FOUND, false); 2];
 
     // private and not rejected: hash-as-capability on every route, as the old reel route
     assert_eq!(bytes_everywhere(&app, &image_hash).await, served);
@@ -2635,6 +2642,327 @@ async fn a_world_name_gallery_reads_the_places_catalogue() {
         .execute(&pool)
         .await
         .unwrap();
+    s.done().await;
+}
+
+// Match the catalogue writer: the local row names the world, while a scene's
+// photo place ID is its durable identity bound to the current deployment.
+async fn local_world_gallery_place(pool: &sqlx::PgPool, world: &str, listed: bool) -> String {
+    let identity = Uuid::new_v4();
+    sqlx::query("INSERT INTO worlds.worlds (name, show_in_places) VALUES ($1, $2)")
+        .bind(world)
+        .bind(listed)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ($1, 'gallery-scene', '[]', $2, '0xaa', ARRAY['0,0'], 1)")
+        .bind(world)
+        .bind(json!({ "metadata": { "scene": { "base": "0,0", "parcels": ["0,0"] } } }))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, entity_id, parcels) VALUES ($1, $2, 'gallery-scene', ARRAY['0,0'])")
+        .bind(world)
+        .bind(identity)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO explore.place_world_local (id, base_position, world, world_name, raw) VALUES ($1, '0,0', true, $2, $3)")
+        .bind(world)
+        .bind(world.to_uppercase())
+        .bind(json!({ "world": true, "world_name": world.to_uppercase(), "show_in_places": listed }))
+        .execute(pool)
+        .await
+        .unwrap();
+    identity.to_string()
+}
+
+async fn delete_local_world_gallery(pool: &sqlx::PgPool, world: &str) {
+    sqlx::query("DELETE FROM explore.place_moderation WHERE place_id = $1 OR place_id IN (SELECT identity::text FROM explore.world_scene_place WHERE world_name = $1)")
+        .bind(world)
+        .execute(pool)
+        .await
+        .unwrap();
+    for sql in [
+        "DELETE FROM explore.place_world_local WHERE id = $1",
+        "DELETE FROM explore.place WHERE lower(world_name) = $1",
+        "DELETE FROM explore.world_scene_place WHERE world_name = $1",
+        "DELETE FROM worlds.worlds WHERE name = $1",
+    ] {
+        sqlx::query(sql).bind(world).execute(pool).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn world_galleries_include_public_photos_from_hidden_mirrored_and_local_scenes() {
+    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let owner = s.owner(&random_address());
+    let pool = s.db().pool().clone();
+    for source in [
+        "mirrored-hidden",
+        "local-hidden",
+        "local-listed",
+        "canonical-mirrored",
+    ] {
+        let t = tag();
+        let world = format!("hidden-{t}.dcl.eth");
+        let place;
+        let raw = json!({
+            "world": true,
+            "world_name": world.to_uppercase(),
+            "show_in_places": false
+        });
+        if source == "mirrored-hidden" {
+            place = Uuid::new_v4().to_string();
+            sqlx::query("INSERT INTO explore.place (id, base_position, disabled, raw) VALUES ($1, '0,0', false, $2)")
+                .bind(&place)
+                .bind(&raw)
+                .execute(&pool)
+                .await
+                .unwrap();
+        } else {
+            place = local_world_gallery_place(&pool, &world, source == "local-listed").await;
+        }
+
+        let mut public_ids = Vec::new();
+        for (label, is_public, review_status) in [
+            ("public", true, "ok"),
+            ("private", false, "ok"),
+            ("rejected", true, "rejected"),
+            ("deleted", true, "ok"),
+        ] {
+            let photo = image(
+                &owner,
+                &format!("{label}-{t}"),
+                &format!("{label}-thumb-{t}"),
+                is_public,
+                &place,
+            );
+            s.db().insert_image(&photo).await.unwrap();
+            if label == "public" {
+                public_ids.push(photo.id.to_string());
+            }
+            sqlx::query("UPDATE camera_reel.images SET review_status = $1 WHERE id = $2")
+                .bind(review_status)
+                .bind(photo.id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            if label == "deleted" {
+                s.db().delete_image(photo.id).await.unwrap();
+            }
+        }
+
+        if source != "mirrored-hidden" {
+            let second = Uuid::new_v4();
+            sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ($1, 'second-scene', '[]', '{}', '0xaa', ARRAY['1,0'], 1)")
+                .bind(&world).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, entity_id, parcels) VALUES ($1, $2, 'second-scene', ARRAY['1,0'])")
+                .bind(&world).bind(second).execute(&pool).await.unwrap();
+            let photo = image(&owner, &tag(), &tag(), true, &second.to_string());
+            s.db().insert_image(&photo).await.unwrap();
+            public_ids.push(photo.id.to_string());
+            s.db()
+                .insert_image(&image(&owner, &tag(), &tag(), true, &world))
+                .await
+                .unwrap();
+            // A disabled sibling must not hide the world's enabled scenes.
+            let disabled = Uuid::new_v4();
+            sqlx::query("INSERT INTO worlds.world_scenes (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size) VALUES ($1, 'disabled-scene', '[]', '{}', '0xaa', ARRAY['2,0'], 1)")
+                .bind(&world).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO explore.world_scene_place (world_name, identity, entity_id, parcels) VALUES ($1, $2, 'disabled-scene', ARRAY['2,0'])")
+                .bind(&world).bind(disabled).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO explore.place (id, base_position, disabled, raw) VALUES ($1, '2,0', true, $2)")
+                .bind(disabled.to_string()).bind(&raw).execute(&pool).await.unwrap();
+            s.db()
+                .insert_image(&image(&owner, &tag(), &tag(), true, &disabled.to_string()))
+                .await
+                .unwrap();
+
+            if source == "canonical-mirrored" {
+                for sql in [
+                    "UPDATE worlds.worlds SET mirror_source = 'https://worlds.example' WHERE name = $1",
+                    "UPDATE worlds.world_scenes SET mirror_source = 'https://worlds.example' WHERE world_name = $1",
+                    "INSERT INTO explore.place (id, base_position, raw) SELECT id, base_position, raw FROM explore.place_world_local WHERE id = $1",
+                    "DELETE FROM explore.place_world_local WHERE id = $1",
+                ] {
+                    sqlx::query(sql).bind(&world).execute(&pool).await.unwrap();
+                }
+                // Catalogue and photo metadata retain the original spelling.
+                for catalogue_id in [place.to_uppercase(), format!("urn:uuid:{place}")] {
+                    sqlx::query(
+                        "INSERT INTO explore.place (id, base_position, raw) VALUES ($1, '0,0', $2)",
+                    )
+                    .bind(&catalogue_id)
+                    .bind(&raw)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                    let photo = image(&owner, &tag(), &tag(), true, &catalogue_id);
+                    s.db().insert_image(&photo).await.unwrap();
+                    public_ids.push(photo.id.to_string());
+                }
+            }
+        }
+        public_ids.sort();
+
+        let requested_world = format!("{}.eth", world.strip_suffix(".eth").unwrap().to_uppercase());
+        let batch = json!({ "placesIds": [requested_world] })
+            .to_string()
+            .into_bytes();
+        for (method, path, body) in [
+            (
+                "GET",
+                format!("{PREFIX}/api/places/{requested_world}/images"),
+                None,
+            ),
+            (
+                "POST",
+                format!("{PREFIX}/api/places/images"),
+                Some((batch, "application/json")),
+            ),
+        ] {
+            let (status, _, resp) = send(s.app(), method, &path, vec![], body).await;
+            assert_eq!(status, StatusCode::OK);
+            let page = json_of(&resp);
+            assert_eq!(
+                page["maxImages"],
+                public_ids.len(),
+                "{method} gallery from {source}"
+            );
+            let mut actual_ids: Vec<&str> = page["images"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|photo| photo["id"].as_str().unwrap())
+                .collect();
+            actual_ids.sort();
+            assert_eq!(actual_ids, public_ids);
+        }
+
+        if source == "mirrored-hidden" {
+            sqlx::query("DELETE FROM explore.place WHERE id = $1")
+                .bind(&place)
+                .execute(&pool)
+                .await
+                .unwrap();
+        } else {
+            delete_local_world_gallery(&pool, &world).await;
+        }
+    }
+    s.done().await;
+}
+
+#[tokio::test]
+async fn local_world_galleries_exclude_unavailable_scenes() {
+    let Some(mut s) = scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let owner = s.owner(&random_address());
+    let pool = s.db().pool().clone();
+    let other_world = format!("other-{}.dcl.eth", tag());
+    let other_place = local_world_gallery_place(&pool, &other_world, false).await;
+    s.db()
+        .insert_image(&image(&owner, &tag(), &tag(), true, &other_place))
+        .await
+        .unwrap();
+
+    for (case, mutation) in [
+        (
+            "retired",
+            "UPDATE explore.world_scene_place SET active = false, entity_id = NULL WHERE world_name = $1",
+        ),
+        (
+            "missing-deployment",
+            "DELETE FROM worlds.world_scenes WHERE world_name = $1",
+        ),
+        (
+            "disabled-scene",
+            "INSERT INTO explore.place_moderation (place_id, disabled, set_by) SELECT identity::text, true, 'test' FROM explore.world_scene_place WHERE world_name = $1",
+        ),
+        (
+            "disabled-world",
+            "INSERT INTO explore.place_moderation (place_id, disabled, set_by) VALUES ($1, true, 'test')",
+        ),
+        (
+            "disabled-catalogue",
+            "UPDATE explore.place_world_local SET disabled = true WHERE id = $1",
+        ),
+        (
+            "blocked-world",
+            "UPDATE worlds.worlds SET blocked_since = timezone('UTC', now()) WHERE name = $1",
+        ),
+        (
+            "disabled-alias",
+            "UPDATE explore.place SET disabled = true WHERE world_name = $1 AND id LIKE 'urn:uuid:%'",
+        ),
+    ] {
+        let world = format!("{case}-{}.dcl.eth", tag());
+        let place = local_world_gallery_place(&pool, &world, false).await;
+        for id in [&place, &world] {
+            s.db()
+                .insert_image(&image(&owner, &tag(), &tag(), true, id))
+                .await
+                .unwrap();
+        }
+        // Every spelling must obey the identity's lifecycle and moderation.
+        for catalogue_id in [
+            place.clone(),
+            place.to_uppercase(),
+            format!("urn:uuid:{place}"),
+        ] {
+            sqlx::query(
+                "INSERT INTO explore.place (id, base_position, raw) VALUES ($1, '0,0', $2)",
+            )
+            .bind(&catalogue_id)
+            .bind(json!({ "world": true, "world_name": world, "show_in_places": false }))
+            .execute(&pool)
+            .await
+            .unwrap();
+            s.db()
+                .insert_image(&image(&owner, &tag(), &tag(), true, &catalogue_id))
+                .await
+                .unwrap();
+        }
+        sqlx::query(mutation)
+            .bind(&world)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let requested_world = format!("{}.eth", world.strip_suffix(".eth").unwrap().to_uppercase());
+        let batch = json!({ "placesIds": [requested_world] })
+            .to_string()
+            .into_bytes();
+        for (method, path, body) in [
+            (
+                "GET",
+                format!("{PREFIX}/api/places/{requested_world}/images"),
+                None,
+            ),
+            (
+                "POST",
+                format!("{PREFIX}/api/places/images"),
+                Some((batch, "application/json")),
+            ),
+        ] {
+            let (status, _, resp) = send(s.app(), method, &path, vec![], body).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                json_of(&resp),
+                json!({ "images": [], "maxImages": 0 }),
+                "{method} {case}"
+            );
+        }
+        sqlx::query("DELETE FROM explore.place WHERE world_name = $1")
+            .bind(&world)
+            .execute(&pool)
+            .await
+            .unwrap();
+        delete_local_world_gallery(&pool, &world).await;
+    }
+    delete_local_world_gallery(&pool, &other_world).await;
     s.done().await;
 }
 
@@ -3556,7 +3884,7 @@ async fn events_of(s: &Scratch, owner: &str) -> Vec<crate::events::PhotoEvent> {
 async fn uploads_and_visibility_changes_record_the_upstream_photo_events() {
     let mut settings = Settings::new(API_URL);
     settings.writes_enabled = true;
-    let Some(mut s) = scratch(settings).await else {
+    let Some(mut s) = isolated_scratch(settings).await else {
         return;
     };
     let w = wallet();
@@ -3587,9 +3915,15 @@ async fn uploads_and_visibility_changes_record_the_upstream_photo_events() {
     metadata["placeId"] = json!(place);
     metadata["visiblePeople"][0]["isEmoting"] = Value::Null;
     let (body, ct) = multipart(&png(8, 8, 6), "image/png", &metadata, Some(false));
+    let withheld_before = s.db().withheld_revision().await.unwrap();
     let headers = signed_headers(&w, "post", &path, true).await;
     let (status, _, resp) = send(s.app(), "POST", &path, headers, Some((body, &ct))).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&resp));
+    assert_eq!(
+        s.db().withheld_revision().await.unwrap(),
+        withheld_before,
+        "a normal upload must not invalidate the retained overlay"
+    );
     let id = json_of(&resp)["image"]["id"].as_str().unwrap().to_string();
     let events = events_of(&s, &owner).await;
     assert_eq!(events.len(), 1);
@@ -3809,4 +4143,145 @@ async fn a_dropped_upload_keeps_its_decode_permit_until_the_decode_ends() {
         assert!(Instant::now() < deadline, "the permit came back");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+#[tokio::test]
+async fn independent_replica_applies_photo_review_release_and_delete_at_origin() {
+    let Some(mut writer) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    let reader_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*writer.db().pool().connect_options()).clone())
+        .await
+        .unwrap();
+    let reader_storage = Arc::new(Storage::from_config(&writer.dir).await.unwrap());
+    reader_storage
+        .denylist()
+        .bind_authority(reader_pool.clone());
+    let replica = Arc::new(State::new(
+        reader_pool.clone(),
+        reader_storage,
+        Settings::new(API_URL),
+        None,
+    ));
+    let app = Router::new().nest(PREFIX, router(replica.clone()));
+    let owner = writer.owner(&random_address());
+    let bytes = bytes::Bytes::from_static(b"fleet-photo");
+    let thumb = bytes::Bytes::from_static(b"fleet-thumbnail");
+    let hash = writer.hash(&hash_bytes_v1(&bytes));
+    let thumbnail = writer.hash(&hash_bytes_v1(&thumb));
+    writer.state.storage.store(&hash, bytes).await.unwrap();
+    writer.state.storage.store(&thumbnail, thumb).await.unwrap();
+    let photo = image(&owner, &hash, &thumbnail, true, "");
+    writer.db().insert_image(&photo).await.unwrap();
+    let status = |hash: String| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .uri(format!("{PREFIX}/api/files/{hash}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+    for key in [&hash, &thumbnail] {
+        assert_eq!(status(key.clone()).await, StatusCode::OK);
+    }
+    let now = chrono::Utc::now().naive_utc();
+    writer
+        .db()
+        .update_image_review_status(&photo.id.to_string(), "rejected", now)
+        .await
+        .unwrap();
+    for key in [&hash, &thumbnail] {
+        assert_eq!(status(key.clone()).await, StatusCode::NOT_FOUND);
+    }
+    assert!(
+        replica
+            .db
+            .get_user_images_page(&owner, &Page::Offset(0), 10, true)
+            .await
+            .unwrap()
+            .images
+            .is_empty()
+    );
+    writer
+        .db()
+        .update_image_review_status(&photo.id.to_string(), "ok", now)
+        .await
+        .unwrap();
+    for key in [&hash, &thumbnail] {
+        assert_eq!(status(key.clone()).await, StatusCode::OK);
+    }
+    writer
+        .db()
+        .delete_image_owned(&photo.id.to_string(), None, now)
+        .await
+        .unwrap();
+    for key in [&hash, &thumbnail] {
+        assert_eq!(status(key.clone()).await, StatusCode::NOT_FOUND);
+    }
+    reader_pool.close().await;
+    writer.done().await;
+}
+
+#[tokio::test]
+async fn retained_camera_overlay_probes_revision_and_reloads_only_after_change() {
+    let Some(writer) = isolated_scratch(Settings::new(API_URL)).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO camera_reel.withheld_blobs(hash,image_id,reason,withheld_at)
+        SELECT 'bafkrei' || md5(n::text) || repeat('a',20), '11111111-1111-4111-8111-111111111111'::uuid,
+               'deleted', now() FROM generate_series(1,100000) AS n")
+        .execute(writer.db().pool()).await.unwrap();
+    let started = Instant::now();
+    assert_eq!(writer.state.load_withheld().await.unwrap(), 100000);
+    let full = started.elapsed();
+    let mut lock = writer.db().pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE camera_reel.withheld_blobs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), writer.state.load_withheld())
+            .await
+            .expect("unchanged revision must not scan the locked retained overlay")
+            .unwrap(),
+        100000
+    );
+    let unchanged = started.elapsed();
+    lock.rollback().await.unwrap();
+    let hash: String = sqlx::query_scalar("DELETE FROM camera_reel.withheld_blobs WHERE hash=(SELECT min(hash) FROM camera_reel.withheld_blobs) RETURNING hash")
+        .fetch_one(writer.db().pool()).await.unwrap();
+    let started = Instant::now();
+    writer
+        .state
+        .apply_verdict(&BlobVerdict {
+            withheld: vec![],
+            released: vec![hash.clone()],
+        })
+        .await;
+    let local = started.elapsed();
+    assert!(!writer.state.denylist.contains(&hash));
+    assert_eq!(writer.state.denylist.camera_len(), 99999);
+    assert_eq!(writer.state.load_withheld().await.unwrap(), 99999);
+    // A delayed old callback re-reads current SQL instead of reinstalling its old verdict.
+    writer
+        .state
+        .apply_verdict(&BlobVerdict {
+            withheld: vec![hash.clone()],
+            released: vec![],
+        })
+        .await;
+    assert!(!writer.state.denylist.contains(&hash));
+    eprintln!(
+        "camera retained-overlay synthetic workload: 100000 hashes x59 bytes; full reload={full:?}; unchanged scalar probe={unchanged:?}; one-hash post-commit reconciliation={local:?}; payload strings=5900000 bytes plus vector/set allocations"
+    );
+    writer.done().await;
 }

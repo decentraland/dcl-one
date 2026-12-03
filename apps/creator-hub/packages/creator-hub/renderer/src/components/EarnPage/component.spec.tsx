@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { Provider } from 'react-redux';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { flatten } from '/@/modules/store/translation/flatten';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,7 +52,7 @@ vi.mock('../Modals', async importOriginal => ({
   }) => (open ? <div className={className}>{children}</div> : null),
 }));
 // The dialogs of the join steps render in the page, as the modals above, so the page queries reach them.
-vi.mock('@ui/atoms/Dialog', () => ({
+vi.mock('/@/atoms/Dialog', () => ({
   default: ({
     open,
     children,

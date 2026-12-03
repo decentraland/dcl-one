@@ -26,7 +26,7 @@ describe('acceptedEntryParams', () => {
 describe('unrecognisedEntryParams', () => {
   it('is empty for a link made of accepted params only', () => {
     expect(unrecognisedEntryParams(new URLSearchParams('?realm=x&position=1,2&mock=1&preview&world=boedo'))).toEqual([])
-    expect(unrecognisedEntryParams(new URLSearchParams('?native=1&hud=0&gate=gpu&gpuGuide=1&simerror=realm'))).toEqual([])
+    expect(unrecognisedEntryParams(new URLSearchParams('?native=1&hud=0&gate=gpu&gpuGuide=1&simerror=realm&debugPanel=1'))).toEqual([])
     // the shell's guest wallet choice (features/auth/guest.ts) is the page's own
     expect(unrecognisedEntryParams(new URLSearchParams('?guestWallet=thirdweb'))).toEqual([])
     // campaign links: Segment reads them, never called out
@@ -48,6 +48,12 @@ describe('unrecognisedEntryParams', () => {
     const stream = new URLSearchParams('?perfStream=/__perf/change_build&perfCsv')
     expect(unrecognisedEntryParams(stream, BENCHMARK_PARAMS)).toEqual([])
     expect(unrecognisedEntryParams(stream)).toEqual(['perfStream', 'perfCsv'])
+  })
+
+  it("calls out `bundled`: dev runs the scenes' live previews and a build their exports, with no switch", () => {
+    expect(unrecognisedEntryParams(new URLSearchParams('?bundled=1&realm=x'))).toEqual(['bundled'])
+    // the dev server's own: the ports a gate run moves the previews to (lib/systemScene.ts, lib/engineLaunch.ts)
+    expect(unrecognisedEntryParams(new URLSearchParams('?bridgePort=8110&movementPort=8111'))).toEqual([])
   })
 
   it('names each unknown key once, including the host-only editor flag', () => {

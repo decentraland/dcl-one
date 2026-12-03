@@ -65,6 +65,8 @@ pub struct ReactHudCefPlugin {
     /// --guest: injected into the page URL as ?guest=1, the page's own auto guest-login boot flag
     /// (parity with ?guest=1 on web).
     pub guest: bool,
+    /// --debug-panel: shows the corner launcher through the HUD's debugPanel query switch.
+    pub debug_panel: bool,
     /// --autopilot: injected as ?autopilot, which takes the page through its sign-in and
     /// destination without a person (always as the local guest; a stored login is never used).
     pub autopilot: bool,
@@ -76,6 +78,7 @@ struct ReactHudOptions {
     server: Option<String>,
     position: Option<String>,
     guest: bool,
+    debug_panel: bool,
     autopilot: bool,
 }
 
@@ -85,6 +88,7 @@ impl Plugin for ReactHudCefPlugin {
             server: self.server.clone(),
             position: self.position.clone(),
             guest: self.guest,
+            debug_panel: self.debug_panel,
             autopilot: self.autopilot,
         });
         // Needed to read engine fps for the perf overlay; may already be added by --log-fps/preview.
@@ -133,9 +137,16 @@ struct PageEnvelope(serde_json::Value);
 #[derive(Component)]
 struct HudUiNode;
 
-/// The HUD texture is part of the window, so it is hidden for the frame a photo is read from.
+/// A photo, or a `--world-only` `/screenshot` (one frame or a sequence), is being captured.
+type Capturing = Or<(
+    With<camera_reel::CapturingPhoto>,
+    With<scene_inspector::WorldOnlyCapture>,
+)>;
+
+/// The HUD texture is part of the window, so it is hidden for the frame a photo is read from, and
+/// while a `--world-only` capture runs.
 fn hide_hud_for_photo_capture(
-    capturing: Query<(), With<camera_reel::CapturingPhoto>>,
+    capturing: Query<(), Capturing>,
     mut hud: Query<&mut Visibility, With<HudUiNode>>,
 ) {
     let visibility = if capturing.is_empty() {
@@ -230,6 +241,10 @@ fn spawn_hud(
         url.push_str(if url.contains('?') { "&" } else { "?" });
         url.push_str("guest=1");
     }
+    if options.debug_panel {
+        url.push_str(if url.contains('?') { "&" } else { "?" });
+        url.push_str("debugPanel=1");
+    }
     if options.autopilot {
         url.push_str(if url.contains('?') { "&" } else { "?" });
         url.push_str("autopilot=1");
@@ -251,6 +266,7 @@ fn spawn_hud(
         url.push_str("&nativeProfileImageBase=");
         url.push_str(&urlencoding::encode(&base));
     }
+    append_gateway(&mut url, common::base_domain::gateway());
     // and so does each explicit service override the HUD has a param for (it resolves its own
     // service urls); a native-only service is not in its table, so it would land in the page's
     // unrecognised-parameter dialog
@@ -623,27 +639,10 @@ fn on_page_envelope(
     {
         let id = env.get("id").and_then(|i| i.as_u64()).unwrap_or_default();
         let line = env.get("line").and_then(|l| l.as_str()).unwrap_or("");
-        let mut parts = line.split_whitespace();
-        let Some(cmd) = parts.next() else {
-            console_reply(
-                &mut commands,
-                state.hud,
-                id,
-                Err("empty command".to_owned()),
-            );
-            return;
-        };
-        let cmd = if cmd.starts_with('/') {
-            cmd.to_owned()
-        } else {
-            format!("/{cmd}")
-        };
         let (sx, rx) = RpcResultSender::channel();
-        let _ = bridge.sender.send(SystemApi::ConsoleCommand(
-            cmd,
-            parts.map(String::from).collect(),
-            sx,
-        ));
+        let _ = bridge
+            .sender
+            .send(SystemApi::ConsoleLine(line.to_owned(), sx));
         state.pending_console.push((id, rx));
         return;
     }
@@ -651,15 +650,18 @@ fn on_page_envelope(
     // through one at a time.
     if env.get("to").and_then(|t| t.as_str()) == Some("engine") {
         match env.get("kind").and_then(|k| k.as_str()) {
-            Some("prefsLoad") => {
-                commands.trigger_targets(
-                    HostEmitEvent {
-                        id: "prefs".to_string(),
-                        payload: serde_json::to_string(&state.prefs).unwrap(),
-                    },
-                    state.hud,
-                );
-            }
+            Some("prefsLoad") => match serde_json::to_string(&state.prefs) {
+                Ok(payload) => {
+                    commands.trigger_targets(
+                        HostEmitEvent {
+                            id: "prefs".to_string(),
+                            payload,
+                        },
+                        state.hud,
+                    );
+                }
+                Err(e) => error!("[react-hud-cef] failed to serialize prefs: {e}"),
+            },
             Some("prefSet") => {
                 if let (Some(key), Some(value)) = (
                     env.get("key").and_then(|k| k.as_str()),
@@ -788,10 +790,17 @@ fn read_prefs() -> BTreeMap<String, String> {
 
 fn write_prefs(prefs: &BTreeMap<String, String>) {
     let Some(file) = prefs_file() else { return };
+    let json = match serde_json::to_string(prefs) {
+        Ok(json) => json,
+        Err(e) => {
+            error!("[react-hud-cef] failed to serialize prefs: {e}");
+            return;
+        }
+    };
     if let Some(folder) = file.parent() {
         let _ = std::fs::create_dir_all(folder);
     }
-    if let Err(e) = std::fs::write(&file, serde_json::to_string(prefs).unwrap()) {
+    if let Err(e) = std::fs::write(&file, json) {
         warn!("[react-hud-cef] failed to write {file:?}: {e}");
     }
 }
@@ -964,7 +973,8 @@ fn push_engine_fps(
 
 // Mirror of web.rs update_text_focus for the CEF page: key forwarding to the webview is
 // unconditional (keyboard.rs in cef_offscreen), so while an ENGINE-side text field holds the
-// keyboard (scene textinput, engine text box) the page must be told to treat keys as typing —
+// keyboard (scene textinput, engine text box) the page must be told to treat keys as typing
+// (the claim also covers press-a-key capture and the HUD's own declared text focus) —
 // otherwise useMenuShortcuts fires HUD panels off the typed letters. The shim writes this to
 // `window.__engineTextFocus`, the same signal boot.js provides on web.
 fn push_text_focus(
@@ -984,6 +994,33 @@ fn push_text_focus(
             },
             state.hud,
         );
+    }
+}
+
+/// Append the latched gateway to the HUD url as `gateway=`, url-encoded.
+fn append_gateway(url: &mut String, gateway: Option<&str>) {
+    if let Some(gateway) = gateway {
+        url.push_str(if url.contains('?') { "&" } else { "?" });
+        url.push_str("gateway=");
+        url.push_str(&urlencoding::encode(gateway));
+    }
+}
+
+#[cfg(test)]
+mod hud_url_tests {
+    use super::append_gateway;
+
+    #[test]
+    fn the_hud_url_carries_the_latched_gateway() {
+        let mut url = "file:///hud/index.html?native=1".to_owned();
+        append_gateway(&mut url, Some("https://gateway.decentraland.org"));
+        assert_eq!(
+            url,
+            "file:///hud/index.html?native=1&gateway=https%3A%2F%2Fgateway.decentraland.org"
+        );
+        let mut without = "file:///hud/index.html".to_owned();
+        append_gateway(&mut without, None);
+        assert_eq!(without, "file:///hud/index.html");
     }
 }
 

@@ -2,7 +2,7 @@
 name = "catalyst-builder"
 version.workspace = true
 edition = "2024"
-description = "Builder: the scene builder's projects, pools, items and the creator plane's write gate"
+description = "Builder: wearable and emote drafts, their publication and curation, and the creator plane's write gate"
 publish = false
 
 [dependencies]
@@ -12,6 +12,7 @@ catalyst-shared = { path = "../shared" }
 catalyst-storage = { path = "../storage" }
 catalyst-chain-index = { path = "../chain-index" }
 catalyst-content = { path = "../content" }
+catalyst-jobs = { path = "../jobs" }
 tokio.workspace = true
 axum.workspace = true
 tower-http.workspace = true
@@ -29,6 +30,8 @@ reqwest.workspace = true
 url.workspace = true
 alloy-sol-types.workspace = true
 ts-rs = { workspace = true, optional = true }
+futures.workspace = true
+regex.workspace = true
 
 [features]
 ts = ["dep:ts-rs", "catalyst-shared/ts", "catalyst-storage/ts", "catalyst-chain-index/ts", "catalyst-content/ts"]
@@ -43,3 +46,6 @@ catalyst-db = { path = "../db", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 alloy = { version = "2", default-features = false, features = ["std", "signer-local"] }
+
+[lints]
+workspace = true

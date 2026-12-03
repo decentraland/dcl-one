@@ -338,7 +338,7 @@ async fn login_metadata_case(wallet: &Wallet, metadata: Value) -> Case {
         AuthLink {
             link_type: AuthLinkType::SIGNER,
             payload: wallet.address.to_string(),
-            signature: None,
+            signature: Some(String::new()),
         },
         AuthLink {
             link_type: AuthLinkType::EcdsaSignedEntity,
@@ -712,9 +712,6 @@ async fn native_login_banned_referrer_is_private_and_clock_skew_matches_signed_f
         .execute(&rig.pool)
         .await
         .unwrap();
-    let denylist = Arc::new(crate::explore::api::denylist::Snapshot::default());
-    denylist.reload(&rig.pool).await.unwrap();
-    rig.state.referral.set_denylist(denylist);
     let (status, body) = hit(&rig.app, login_case(&invited, Uuid::new_v4(), now).await).await;
     assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
     let count: i64 = sqlx::query_scalar(

@@ -7,12 +7,14 @@ use bevy::{
     tasks::{IoTaskPool, Task},
 };
 use bevy_console::ConsoleCommand;
+use common::sync::MutexExt;
 use common::{
     structs::DebugInfo,
-    util::{TaskExt, UrlLoopbackExt},
+    util::{TaskCompat, TaskExt, UrlLoopbackExt},
 };
 use console::DoAddConsoleCommand;
-use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer};
+use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer, IpfsResource};
+use system_bridge::SystemApi;
 
 #[cfg(target_arch = "wasm32")]
 use crate::CHANNELS;
@@ -21,7 +23,7 @@ use common::util::JoinRelativeExt;
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::mpsc::unbounded_channel;
 
-use crate::{AssetForProcessing, ProcessingAssetType};
+use crate::{AssetForProcessing, ProcessingAssetType, ProcessorRequest, ProcessorResponse};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -30,7 +32,7 @@ pub struct ImageProcessingPlugin;
 impl Plugin for ImageProcessingPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<AssetForProcessing>();
-        app.add_systems(Update, (check_assets, pipe_events));
+        app.add_systems(Update, (check_assets, pipe_events, handle_satellite_tile));
         // every KTX2 bevy decodes (one loaded by path through its `ImageLoader`, or an image
         // embedded in a glTF) goes through `ktx2::transcode_ktx2_image`
         crate::ktx2::install_ktx2_transcoder();
@@ -47,7 +49,13 @@ impl Plugin for ImageProcessingPlugin {
 
         #[cfg(target_arch = "wasm32")]
         {
-            let (req_sx, resp_rx) = CHANNELS.get().unwrap().lock().unwrap().0.take().unwrap();
+            let (req_sx, resp_rx) = CHANNELS
+                .get()
+                .unwrap()
+                .lock_ignore_poison()
+                .0
+                .take()
+                .unwrap();
             app.insert_resource(Channels { req_sx, resp_rx });
         }
 
@@ -82,8 +90,53 @@ fn toggle_debug_processing(
 
 #[derive(Resource)]
 struct Channels {
-    req_sx: UnboundedSender<AssetForProcessing>,
-    resp_rx: UnboundedReceiver<Result<AssetForProcessing, ()>>,
+    req_sx: UnboundedSender<ProcessorRequest>,
+    resp_rx: UnboundedReceiver<ProcessorResponse>,
+}
+
+/// The cache entries the processor is working on or has written. Two asset paths can name one
+/// content hash (a scene shipping the same file under two names), and both read and write the
+/// one cache entry, so only the first of them goes to the processor: a second run would read the
+/// first one's output in place of the original bytes and fail. The others wait for it, then take
+/// the same follow-up as if they had been processed themselves.
+#[derive(Default)]
+struct SharedEntries {
+    /// entries being processed, each with the requests waiting on it
+    in_flight: HashMap<String, Vec<AssetForProcessing>>,
+    /// entries holding processed bytes
+    written: HashSet<String>,
+}
+
+enum Admission {
+    /// send it to the processor
+    Process(AssetForProcessing),
+    /// its entry is being processed; it is settled with that request
+    Wait,
+    /// its entry holds processed bytes already: follow up now
+    Written(AssetForProcessing),
+}
+
+impl SharedEntries {
+    fn admit(&mut self, req: AssetForProcessing) -> Admission {
+        if self.written.contains(&req.cache_path) {
+            return Admission::Written(req);
+        }
+        if let Some(waiting) = self.in_flight.get_mut(&req.cache_path) {
+            waiting.push(req);
+            return Admission::Wait;
+        }
+        self.in_flight.insert(req.cache_path.clone(), Vec::new());
+        Admission::Process(req)
+    }
+
+    /// Ends the processing of `cache_path` and returns the requests that waited on it. A failed
+    /// entry is not marked written, so a later request for it is processed again.
+    fn settle(&mut self, cache_path: &str, written: bool) -> Vec<AssetForProcessing> {
+        if written {
+            self.written.insert(cache_path.to_owned());
+        }
+        self.in_flight.remove(cache_path).unwrap_or_default()
+    }
 }
 
 #[derive(Resource, Debug, Default)]
@@ -110,9 +163,9 @@ struct ImgReprocessStats {
 /// is evicted by `ktx2::evict_stale_results`.
 fn drop_ktx2_result(ty: ProcessingAssetType, path: &AssetPath) {
     if matches!(ty, ProcessingAssetType::Ktx2Cache) {
-        if let Ok(mut results) = crate::ktx2::KTX2_RESULTS.lock() {
-            results.remove(&path.to_string());
-        }
+        crate::ktx2::KTX2_RESULTS
+            .lock_ignore_poison()
+            .remove(&path.to_string());
     }
 }
 
@@ -346,6 +399,52 @@ fn check_assets(
     }
 }
 
+/// The loaded glTFs waiting for their processed copy, by the copy's handle. Paths that share a
+/// cache entry load the same copy, so one copy can serve several originals.
+type GltfSwaps = HashMap<Handle<Gltf>, Vec<AssetId<Gltf>>>;
+
+/// Puts the processed bytes in `req.cache_path` to use for `req.base_path`.
+fn follow_up(
+    req: AssetForProcessing,
+    asset_server: &AssetServer,
+    processing_gltfs: &mut GltfSwaps,
+) {
+    match req.ty {
+        ProcessingAssetType::Gltf => {
+            if let Some(h) = asset_server.get_handle::<Gltf>(&req.base_path) {
+                // on wasm the cache path is the source url (the processed bytes
+                // overwrite the web cache entry for that url), so wrap
+                // it in a url-form IpfsPath to make it loadable
+                #[cfg(target_arch = "wasm32")]
+                let cache_path = {
+                    let ext = req
+                        .base_path
+                        .path()
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("glb");
+                    std::path::PathBuf::from(&IpfsPath::new_from_url(&req.cache_path, ext))
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                let cache_path = req.cache_path;
+                let originals = processing_gltfs
+                    .entry(asset_server.load(cache_path))
+                    .or_default();
+                if !originals.contains(&h.id()) {
+                    originals.push(h.id());
+                }
+            }
+        }
+        // the original never loaded, so a plain reload picks up the
+        // repaired cache bytes (no need for the image-swap below)
+        ProcessingAssetType::UnloadableGltf => asset_server.reload(req.base_path),
+        ProcessingAssetType::Image => asset_server.reload(req.base_path),
+        // the loaded image already is the transcode that was just cached; a request that
+        // shared the entry still holds its own stashed transcode, now unneeded
+        ProcessingAssetType::Ktx2Cache => drop_ktx2_result(req.ty, &req.base_path),
+    }
+}
+
 fn pipe_events(
     mut channels: ResMut<Channels>,
     mut events: EventReader<AssetForProcessing>,
@@ -356,14 +455,25 @@ fn pipe_events(
     gltfs: Res<Assets<Gltf>>,
     std_mats: Res<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut processing_gltfs: Local<HashMap<Handle<Gltf>, AssetId<Gltf>>>,
+    mut processing_gltfs: Local<GltfSwaps>,
+    mut shared: Local<SharedEntries>,
     mut last_good: Local<u32>,
     mut max_bad: Local<u32>,
     tick: Res<FrameCount>,
 ) {
     for event in events.read() {
         stats.started += 1;
-        let _ = channels.req_sx.send(event.clone());
+        match shared.admit(event.clone()) {
+            Admission::Process(req) => {
+                let _ = channels.req_sx.send(ProcessorRequest::Asset(req));
+            }
+            Admission::Wait => (),
+            Admission::Written(req) => {
+                stats.started -= 1;
+                stats.processed += 1;
+                follow_up(req, &asset_server, &mut processing_gltfs);
+            }
+        }
     }
 
     if stats.started == 0 {
@@ -372,46 +482,19 @@ fn pipe_events(
 
     while let Ok(res) = channels.resp_rx.try_recv() {
         *last_good = tick.0;
-        match res {
-            Ok(req) => {
+        let (req, written) = match res {
+            Ok(req) => (req, true),
+            Err(req) => (req, false),
+        };
+        let waiting = shared.settle(&req.cache_path, written);
+        for req in std::iter::once(req).chain(waiting) {
+            stats.started -= 1;
+            if written {
                 stats.processed += 1;
-                stats.started -= 1;
-
-                match req.ty {
-                    ProcessingAssetType::Gltf => {
-                        if let Some(h) = asset_server.get_handle::<Gltf>(&req.base_path) {
-                            // on wasm the cache path is the source url (the processed bytes
-                            // overwrite the web cache entry for that url), so wrap
-                            // it in a url-form IpfsPath to make it loadable
-                            #[cfg(target_arch = "wasm32")]
-                            let cache_path = {
-                                let ext = req
-                                    .base_path
-                                    .path()
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .unwrap_or("glb");
-                                std::path::PathBuf::from(&IpfsPath::new_from_url(
-                                    &req.cache_path,
-                                    ext,
-                                ))
-                            };
-                            #[cfg(not(target_arch = "wasm32"))]
-                            let cache_path = req.cache_path;
-                            processing_gltfs.insert(asset_server.load(cache_path), h.id());
-                        }
-                    }
-                    // the original never loaded, so a plain reload picks up the
-                    // repaired cache bytes (no need for the image-swap below)
-                    ProcessingAssetType::UnloadableGltf => asset_server.reload(req.base_path),
-                    ProcessingAssetType::Image => asset_server.reload(req.base_path),
-                    // the loaded image already is the transcode that was just cached
-                    ProcessingAssetType::Ktx2Cache => (),
-                };
-            }
-            Err(_) => {
-                stats.started -= 1;
+                follow_up(req, &asset_server, &mut processing_gltfs);
+            } else {
                 stats.failed += 1;
+                drop_ktx2_result(req.ty, &req.base_path);
             }
         }
     }
@@ -427,10 +510,11 @@ fn pipe_events(
 
     let mut imgs_replaced = 0;
     // gltf reload doesn't work (bevy#18267), so manually overwrite all the images
-    processing_gltfs.retain(|h_replace, id_orig| {
-        let Some(gltf) = gltfs.get(*id_orig) else {
+    processing_gltfs.retain(|h_replace, ids_orig| {
+        ids_orig.retain(|id_orig| gltfs.contains(*id_orig));
+        if ids_orig.is_empty() {
             return false;
-        };
+        }
 
         match asset_server.load_state(h_replace) {
             bevy::asset::LoadState::NotLoaded => return true,
@@ -443,38 +527,149 @@ fn pipe_events(
             return true;
         };
 
-        for (h_mat_replace, h_mat) in replace.materials.iter().zip(gltf.materials.iter()) {
-            if let (Some(mat_replace), Some(mat)) =
-                (std_mats.get(h_mat_replace), std_mats.get(h_mat))
-            {
-                for (h_replace, h_item) in [
-                    (&mat_replace.base_color_texture, &mat.base_color_texture),
-                    (&mat_replace.normal_map_texture, &mat.normal_map_texture),
-                    (
-                        &mat_replace.metallic_roughness_texture,
-                        &mat.metallic_roughness_texture,
-                    ),
-                    (&mat_replace.emissive_texture, &mat.emissive_texture),
-                ] {
-                    if let (Some(h_replace_img), Some(h_img)) = (h_replace.clone(), h_item.clone())
-                    {
-                        let Some(img) = images.get(&h_replace_img) else {
-                            continue;
-                        };
+        // a shared copy serves every original that waits on it, then is forgotten
+        for id_orig in ids_orig.iter() {
+            let Some(gltf) = gltfs.get(*id_orig) else {
+                continue;
+            };
+            for (h_mat_replace, h_mat) in replace.materials.iter().zip(gltf.materials.iter()) {
+                if let (Some(mat_replace), Some(mat)) =
+                    (std_mats.get(h_mat_replace), std_mats.get(h_mat))
+                {
+                    for (h_replace, h_item) in [
+                        (&mat_replace.base_color_texture, &mat.base_color_texture),
+                        (&mat_replace.normal_map_texture, &mat.normal_map_texture),
+                        (
+                            &mat_replace.metallic_roughness_texture,
+                            &mat.metallic_roughness_texture,
+                        ),
+                        (&mat_replace.emissive_texture, &mat.emissive_texture),
+                    ] {
+                        if let (Some(h_replace_img), Some(h_img)) =
+                            (h_replace.clone(), h_item.clone())
+                        {
+                            let Some(img) = images.get(&h_replace_img) else {
+                                continue;
+                            };
 
-                        let img = img.clone();
-                        images.insert(h_img.id(), img.clone());
-                        imgs_replaced += 1;
+                            let img = img.clone();
+                            images.insert(h_img.id(), img.clone());
+                            imgs_replaced += 1;
+                        }
                     }
                 }
             }
         }
-
         false
     });
 
     if imgs_replaced > 0 {
         debug!("replaced {} imgs", imgs_replaced);
         stats.swapped += imgs_replaced;
+    }
+}
+
+/// The satellite tile fetch's wait for response headers, and for each body chunk after them.
+const TILE_HEADERS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const TILE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Tiles are under a megabyte; anything this large is not one.
+const TILE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Answers `SystemApi::GetSatelliteTile`: fetches the tile from the abgen CDN's satellite maps
+/// and replies with its JPEG, base64-encoded. The path is validated before any request.
+fn handle_satellite_tile(
+    mut events: EventReader<SystemApi>,
+    ipfs: Res<IpfsResource>,
+    channels: Res<Channels>,
+) {
+    for event in events.read() {
+        let SystemApi::GetSatelliteTile(path, reply) = event else {
+            continue;
+        };
+        let reply = reply.clone();
+        let Some(path) = crate::validate_satellite_tile_path(path) else {
+            reply.send(Err("invalid satellite tile path".to_owned()));
+            continue;
+        };
+        let url = common::base_domain::url(
+            common::base_domain::Service::AbgenCdn,
+            &format!("/SatelliteMaps/{path}"),
+        );
+        let client = ipfs.client();
+        let req_sx = channels.req_sx.clone();
+
+        IoTaskPool::get()
+            .spawn_compat(async move {
+                let result = fetch_satellite_tile(client, url, req_sx).await;
+                reply.send(result);
+            })
+            .detach();
+    }
+}
+
+// `req_sx` reaches the processor worker, which only the web engine converts on
+#[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+async fn fetch_satellite_tile(
+    client: reqwest::Client,
+    url: String,
+    req_sx: UnboundedSender<ProcessorRequest>,
+) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let body = download_satellite_tile(&client, &url).await?;
+
+    // the conversion is tens of milliseconds: off the frame loop and the scene's thread
+    #[cfg(not(target_arch = "wasm32"))]
+    let jpeg = bevy::tasks::AsyncComputeTaskPool::get()
+        .spawn(async move { crate::satellite_tile_jpeg(&body) })
+        .await;
+    #[cfg(target_arch = "wasm32")]
+    let jpeg = {
+        let (sx, rx) = tokio::sync::oneshot::channel();
+        req_sx
+            .send(ProcessorRequest::SatelliteTile(body, sx))
+            .map_err(|_| "image processor is not running".to_owned())?;
+        rx.await.map_err(|_| "image processor stopped".to_owned())?
+    };
+
+    jpeg.map(|jpeg| STANDARD.encode(jpeg))
+        .map_err(|e| format!("satellite tile conversion failed: {e}"))
+}
+
+/// The tile's bytes, read chunk by chunk so a body over `TILE_MAX_BYTES` stops downloading at
+/// the limit; a `Content-Length` over it is refused before the body is read.
+async fn download_satellite_tile(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    use futures_lite::StreamExt;
+
+    let response = platform::within(TILE_HEADERS_TIMEOUT, client.get(url).send())
+        .await
+        .ok_or("satellite tile request timed out")?
+        .map_err(|e| format!("satellite tile request failed: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "satellite tile request returned {}",
+            response.status()
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|len| len > TILE_MAX_BYTES as u64)
+    {
+        return Err("satellite tile is too large".to_owned());
+    }
+    let mut stream = Box::pin(response.bytes_stream());
+    let mut body = Vec::new();
+    loop {
+        match platform::within(TILE_IDLE_TIMEOUT, stream.next()).await {
+            Some(Some(Ok(chunk))) => {
+                if body.len() + chunk.len() > TILE_MAX_BYTES {
+                    return Err("satellite tile is too large".to_owned());
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Some(Some(Err(e))) => return Err(format!("satellite tile download failed: {e}")),
+            Some(None) => return Ok(body),
+            None => return Err("satellite tile download stalled".to_owned()),
+        }
     }
 }

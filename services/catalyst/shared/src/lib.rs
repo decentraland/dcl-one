@@ -12,20 +12,25 @@ pub(crate) use dcl_http as http;
 pub mod as_of;
 pub mod audit;
 pub mod cache;
+pub mod casts;
 pub mod client_ip;
 pub mod collections;
 pub mod cors;
 pub mod drain;
+pub mod eip1654_budget;
 pub mod errors;
 pub mod feature_flags;
+pub mod fleet_limit;
 pub mod health;
 pub mod http_util;
 pub mod identity;
 pub mod js;
+pub mod json_number;
 pub mod limits;
 pub mod livekit;
 pub mod markup;
 pub mod message_router;
+pub mod network;
 pub mod notifications;
 pub mod nul_guard;
 pub mod openapi;
@@ -36,15 +41,19 @@ pub mod rpc;
 pub mod segment_signature;
 pub mod send_sync;
 pub mod signed_fetch;
+pub mod signed_replay;
 pub mod signed_request;
 pub mod task;
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, reason = "test support")]
 pub mod test_http;
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, reason = "test support")]
 pub mod test_keys;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_wait;
 pub mod upstream;
+pub mod validator_signature;
 pub mod writes;
 
 /// Current UTC wall time for database timestamp binds.

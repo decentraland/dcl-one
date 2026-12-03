@@ -15,7 +15,9 @@ use sqlx::PgPool;
 use super::{Shared, mirror};
 use crate::jobs::JobContext;
 
-pub const LISTS: [&str; 2] = ["pois", "banned-names"];
+/// The points-of-interest list (`POST /pois`), parcel coordinates.
+pub const POIS: &str = "pois";
+pub const LISTS: [&str; 2] = [POIS, "banned-names"];
 pub const MIRROR: &str = "lists";
 const BODY_CAP: usize = 4 << 20;
 
@@ -124,7 +126,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
             replace(&state.pool, list, &values)
                 .await
                 .with_context(|| format!("replacing explore_api.lists {list}"))?;
-            items += values.len() as i64;
+            items += crate::casts::len_i64(values.len());
         }
         Ok(mirror::PassOutcome {
             items,
@@ -142,7 +144,7 @@ async fn serve(state: &Shared, list: &str) -> Response {
 }
 
 async fn post_pois(State(state): State<Shared>) -> Response {
-    serve(&state, "pois").await
+    serve(&state, POIS).await
 }
 
 async fn post_banned_names(State(state): State<Shared>) -> Response {

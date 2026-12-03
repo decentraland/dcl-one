@@ -24,7 +24,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::abi::executeMetaTransactionCall;
-use super::admin::RuntimeConfig;
+use super::admin::RelayerControl;
 use super::errors::ApiError;
 use super::meta_tx::{MetaTxStruct, meta_tx_digest};
 use super::transaction::{MetaTxSender, TransactionComponent};
@@ -269,10 +269,20 @@ async fn spawn_fake_chain() -> (String, RawTxs) {
     (format!("http://{addr}"), raws)
 }
 
+/// The relayer list of a fake OZ relayer that lists no relayer accounts.
+fn empty_relayer_list(app: axum::Router) -> axum::Router {
+    app.route(
+        "/api/v1/relayers/",
+        axum::routing::get(|| async {
+            Json(json!({ "success": true, "data": [], "pagination": { "total_items": 0 } }))
+        }),
+    )
+}
+
 async fn spawn_fake_relayer() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let app = axum::Router::new().route(
+    let app = empty_relayer_list(axum::Router::new()).route(
         "/api/v1/relayers/{relayer_id}/transactions",
         post(|| async {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -491,17 +501,210 @@ async fn post_transaction(
     (status, serde_json::from_str(&text).unwrap_or_default())
 }
 
+#[tokio::test]
+async fn relay_parse_errors_have_a_legacy_code() {
+    let app = router(state(lazy_pool(), Settings::for_tests()));
+    for payload in ["{", "{}", r#"{"transactionData":null}"#] {
+        let (status, text) =
+            send(&app, "POST", "/v1/transactions", Some(payload.into()), &[]).await;
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["ok"], false, "{body}");
+        assert_eq!(body["code"], "invalid_schema", "{body}");
+        assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
+        assert_eq!(body["error"], body["message"], "{body}");
+        assert_eq!(body["not_sent"], true, "{body}");
+    }
+}
+
 fn sender(addr: &str) -> MetaTxSender {
     MetaTxSender::from_meta_tx_calldata(addr, &split_sig_calldata(addr))
         .expect("calldata signed by the same address it is posted for")
 }
 
 fn component(pool: PgPool) -> TransactionComponent {
-    TransactionComponent::new(pool, None, None, None, None, RuntimeConfig::new())
+    TransactionComponent::new(
+        pool.clone(),
+        None,
+        None,
+        None,
+        None,
+        RelayerControl::new(pool),
+    )
 }
 
 fn unique_address() -> String {
     format!("{:#x}", PrivateKeySigner::random().address())
+}
+
+/// `createOrder` on the legacy order books is answered 400 before any check
+/// that reaches the chain, the quota or the database; `executeOrder` on the
+/// same targets and `createOrder`'s selector on other targets are not, in
+/// both calldata formats.
+#[tokio::test]
+async fn create_order_on_the_legacy_marketplaces_is_refused_before_simulation() {
+    let app = router(state(lazy_pool(), Settings::for_tests()));
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let mut call = super::abi::createOrderCall::SELECTOR.to_vec();
+    call.extend_from_slice(&[0u8; 32 * 4]);
+    for market in [
+        "0x02080031b45a3c67d338dd4a2cc309d28756a160",
+        "0x480a0f4e360e8964e68858dd231c2922f1df45ef",
+    ] {
+        for calldata in [
+            signed_split_calldata(&key, &call),
+            signed_combined_calldata(&key, &call),
+        ] {
+            let (status, body) = post_transaction(&app, &user, market, &calldata).await;
+            assert_eq!(status, 400, "{market}: {body}");
+            assert_eq!(body["error"], "invalid_transaction", "{body}");
+            assert_eq!(body["not_sent"], true, "{body}");
+            assert_eq!(
+                body["message"],
+                format!(
+                    "The meta-transaction method createOrder(address,uint256,uint256,uint256) is not allowed for contract {market}."
+                ),
+            );
+        }
+    }
+    let mut execute_order = super::abi::executeOrderCall::SELECTOR.to_vec();
+    execute_order.extend_from_slice(&[0u8; 32 * 3]);
+    // Each reaches a later check: the zero price, or the unreachable database.
+    for (contract, inner, later) in [
+        (
+            "0x02080031b45a3c67d338dd4a2cc309d28756a160",
+            &execute_order,
+            "sale_price_too_low",
+        ),
+        (
+            "0x480a0f4e360e8964e68858dd231c2922f1df45ef",
+            &execute_order,
+            "sale_price_too_low",
+        ),
+        (
+            "0x214ffc0f0103735728dc66b61a22e4f163e275ae",
+            &call,
+            "sale_price_too_low",
+        ),
+        (COLLECTION, &call, "unknown"),
+    ] {
+        for calldata in [
+            signed_split_calldata(&key, inner),
+            signed_combined_calldata(&key, inner),
+        ] {
+            let (_, body) = post_transaction(&app, &user, contract, &calldata).await;
+            assert_eq!(body["error"], later, "{contract}: {body}");
+        }
+    }
+}
+
+/// A trial relay answers a wallet outside the trial 403 before refusing its `createOrder`.
+#[tokio::test]
+async fn a_trial_relay_refuses_a_non_buyer_create_order_as_forbidden() {
+    let app = router(state(
+        lazy_pool(),
+        Settings {
+            data_writes_enabled: false,
+            ops_writes_enabled: true,
+            ..trial_relay()
+        },
+    ));
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let mut call = super::abi::createOrderCall::SELECTOR.to_vec();
+    call.extend_from_slice(&[0u8; 32 * 4]);
+    let calldata = signed_split_calldata(&key, &call);
+    let (status, body) = post_transaction(
+        &app,
+        &user,
+        "0x480a0f4e360e8964e68858dd231c2922f1df45ef",
+        &calldata,
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["message"],
+        "this relay serves only the test's buyers (CREDITS_TRIAL_MODE)"
+    );
+}
+
+/// A spent free-call budget says when the next free call is admitted, counted over every free
+/// call (not the refused address's): the first whole second after the budget-th newest one
+/// leaves the window. A sale in the window is no free call and moves nothing.
+#[tokio::test]
+async fn a_spent_free_call_budget_says_when_the_next_one_is_admitted() {
+    // Its own database, so no other test's free calls count, and one connection: the refusal
+    // holds the budget lock on it, so the read must not wait for a second one.
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    let tc = component(pool.clone());
+    let t0 = chrono::NaiveDate::from_ymd_opt(2101, 1, 1)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap();
+    let at = |secs: i64| t0 + chrono::Duration::seconds(secs);
+    let unix = |secs: i64| at(secs).and_utc().timestamp();
+    let window = super::QUOTA_WINDOW_SECS;
+    let addrs = [unique_address(), unique_address(), unique_address()];
+    let free = |a: &str, budget: i64, clock| {
+        let (tc, a) = (&tc, a.to_string());
+        async move {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tc.reserve_free_call(
+                    10,
+                    budget,
+                    &sender(&a),
+                    &Uuid::new_v4().to_string(),
+                    137,
+                    COLLECTION,
+                    clock,
+                ),
+            )
+            .await
+            .expect("answers without waiting for a second connection")
+        }
+    };
+    free(&addrs[0], 2, at(0)).await.expect("first free call");
+    free(&addrs[1], 2, at(10)).await.expect("second free call");
+    tc.reserve_quota(
+        10,
+        &sender(&addrs[2]),
+        &Uuid::new_v4().to_string(),
+        137,
+        COLLECTION,
+        at(15),
+    )
+    .await
+    .expect("a sale");
+    let err = free(&addrs[2], 2, at(20)).await.unwrap_err();
+    assert!(
+        matches!(err, ApiError::RelayBudgetSpent { retry_at: Some(t), .. } if t == unix(window) + 1),
+        "the older free call has to leave: {err:?}"
+    );
+    assert_eq!(
+        axum::response::IntoResponse::into_response(err).status(),
+        axum::http::StatusCode::TOO_MANY_REQUESTS
+    );
+    let err = free(&addrs[2], 1, at(20)).await.unwrap_err();
+    assert!(
+        matches!(err, ApiError::RelayBudgetSpent { retry_at: Some(t), .. } if t == unix(10 + window) + 1),
+        "under a lowered budget the newer one has to leave: {err:?}"
+    );
+    assert!(free(&addrs[2], 2, at(window)).await.is_err());
+    let retry = chrono::DateTime::from_timestamp(unix(window) + 1, 0)
+        .unwrap()
+        .naive_utc();
+    free(&addrs[2], 2, retry)
+        .await
+        .expect("admitted at retryAt");
+    sqlx::query("DELETE FROM economy.transactions WHERE user_address = ANY($1)")
+        .bind(addrs.iter().map(|a| a.to_lowercase()).collect::<Vec<_>>())
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -535,7 +738,16 @@ async fn the_free_call_budget_never_holds_back_a_sale() {
     free(&addrs[0], 2).await.expect("first free call");
     free(&addrs[1], 2).await.expect("second free call");
     let err = free(&addrs[2], 2).await.unwrap_err();
-    assert!(matches!(err, ApiError::RelayBudgetSpent(_)), "got {err:?}");
+    assert!(
+        matches!(
+            err,
+            ApiError::RelayBudgetSpent {
+                retry_at: Some(_),
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
     assert_eq!(
         err.into_response().status(),
         axum::http::StatusCode::TOO_MANY_REQUESTS
@@ -694,7 +906,7 @@ async fn reserve_enforces_daily_limit_and_release_refunds_a_slot() {
         .await
         .expect_err("over quota");
     assert!(
-        matches!(err, ApiError::QuotaReached(_)),
+        matches!(err, ApiError::QuotaReached { quota: MAX, .. }),
         "expected QuotaReached, got {err:?}"
     );
     assert_eq!(row_count(&pool, &addr).await, MAX);
@@ -721,6 +933,155 @@ async fn reserve_enforces_daily_limit_and_release_refunds_a_slot() {
     .await
     .expect("the quota counts the day before the bound clock, not now()");
     cleanup_user(&pool, &addr).await;
+}
+
+/// A refused address learns its cap and when its next relay is admitted: the first whole second
+/// after the relay that has to leave the window does so (the oldest at the cap, a later one when
+/// the cap is under the count). The second before is still refused; that one is admitted.
+#[tokio::test]
+async fn a_quota_refusal_says_when_the_next_relay_is_admitted() {
+    use chrono::Timelike;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let tc = component(pool.clone());
+    let addr = unique_address();
+    const MAX: i64 = 3;
+    let t0 = now().with_nanosecond(0).unwrap() - chrono::Duration::hours(1);
+    let at = |secs: i64| t0 + chrono::Duration::seconds(secs);
+    let unix = |secs: i64| at(secs).and_utc().timestamp();
+    let window = super::QUOTA_WINDOW_SECS;
+    for i in 0..MAX {
+        tc.reserve_quota(
+            MAX,
+            &sender(&addr),
+            &Uuid::new_v4().to_string(),
+            137,
+            COLLECTION,
+            at(10 * i),
+        )
+        .await
+        .expect("reserve within budget");
+    }
+    let refused = |cap: i64, clock| {
+        let (tc, addr) = (&tc, &addr);
+        async move {
+            tc.reserve_quota(
+                cap,
+                &sender(addr),
+                &Uuid::new_v4().to_string(),
+                137,
+                COLLECTION,
+                clock,
+            )
+            .await
+        }
+    };
+
+    let err = refused(MAX, at(30)).await.expect_err("over quota");
+    let frees = unix(window) + 1;
+    assert!(
+        matches!(err, ApiError::QuotaReached { quota: MAX, retry_at: Some(t), .. } if t == frees),
+        "{err:?}"
+    );
+    let err = refused(MAX - 1, at(30))
+        .await
+        .expect_err("over a lowered cap");
+    assert!(
+        matches!(err, ApiError::QuotaReached { quota: 2, retry_at: Some(t), .. } if t == unix(10 + window) + 1),
+        "the second oldest has to leave for 2 to fit: {err:?}"
+    );
+    assert!(
+        matches!(
+            refused(0, at(30)).await,
+            Err(ApiError::QuotaReached {
+                quota: 0,
+                retry_at: None,
+                ..
+            })
+        ),
+        "a cap of 0 never frees"
+    );
+
+    assert!(
+        refused(MAX, at(window)).await.is_err(),
+        "a relay exactly a window old still counts"
+    );
+    let retry = chrono::DateTime::from_timestamp(frees, 0)
+        .unwrap()
+        .naive_utc();
+    refused(MAX, retry).await.expect("admitted at retryAt");
+    cleanup_user(&pool, &addr).await;
+}
+
+/// The next opening counts from the newest relay, so a reservation released between the refusal
+/// and the read never makes it later: with relays at t0, t0+10 and t0+20 and a cap of 2, once
+/// t0's is released the opening is when t0+10's leaves, and with fewer relays than the cap there
+/// is none to wait for.
+#[tokio::test]
+async fn the_next_quota_opening_follows_a_released_reservation() {
+    use chrono::Timelike;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let tc = component(pool.clone());
+    let addr = unique_address();
+    let t0 = now().with_nanosecond(0).unwrap() - chrono::Duration::hours(1);
+    let at = |secs: i64| t0 + chrono::Duration::seconds(secs);
+    let window = super::QUOTA_WINDOW_SECS;
+    let mut sessions = Vec::new();
+    for i in 0..3 {
+        let session = Uuid::new_v4().to_string();
+        tc.reserve_quota(3, &sender(&addr), &session, 137, COLLECTION, at(10 * i))
+            .await
+            .expect("reserve within budget");
+        sessions.push(session);
+    }
+    let window_start = at(30) - chrono::Duration::seconds(window);
+    let opening =
+        |cap| super::transaction::next_slot_at(&pool, Some(addr.as_str()), window_start, cap);
+    assert_eq!(
+        opening(2).await.unwrap(),
+        Some(at(10 + window).and_utc().timestamp() + 1)
+    );
+    tc.release_reservation(&sessions[0]).await.expect("release");
+    assert_eq!(
+        opening(2).await.unwrap(),
+        Some(at(10 + window).and_utc().timestamp() + 1),
+        "releasing the oldest never moves the opening later"
+    );
+    tc.release_reservation(&sessions[1]).await.expect("release");
+    assert_eq!(
+        opening(2).await.unwrap(),
+        None,
+        "under the cap there is no opening to wait for"
+    );
+    cleanup_user(&pool, &addr).await;
+}
+
+/// A refusal already decided keeps its 429 when its opening cannot be read: the lookup's error
+/// becomes no `retryAt`, never an error of its own, for either limit.
+#[tokio::test]
+async fn a_failed_opening_lookup_leaves_the_refusal_without_a_time() {
+    let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+        return;
+    };
+    pool.close().await;
+    let window_start = now() - chrono::Duration::seconds(super::QUOTA_WINDOW_SECS);
+    let address = unique_address();
+    assert!(
+        super::transaction::next_slot_at(&pool, Some(address.as_str()), window_start, 3)
+            .await
+            .is_err(),
+        "the closed pool fails the read itself"
+    );
+    for user_address in [Some(address.as_str()), None] {
+        assert_eq!(
+            super::transaction::retry_at(&pool, user_address, window_start, 3).await,
+            None,
+            "{user_address:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -753,7 +1114,7 @@ async fn concurrent_reservations_never_exceed_the_limit() {
     for task in tasks {
         match task.await.expect("task") {
             Ok(()) => reserved += 1,
-            Err(ApiError::QuotaReached(msg)) => {
+            Err(ApiError::QuotaReached { message: msg, .. }) => {
                 assert!(msg.ends_with(&format!("Quota: {MAX}")), "{msg}");
                 refused += 1;
             }
@@ -822,7 +1183,7 @@ async fn reservations_are_isolated_per_user() {
             now()
         )
         .await,
-        Err(ApiError::QuotaReached(_))
+        Err(ApiError::QuotaReached { .. })
     ));
     for _ in 0..MAX {
         tc.reserve_quota(
@@ -1060,7 +1421,7 @@ async fn oz_app_over(pool: &PgPool, relayer_url: String) -> axum::Router {
 /// A fake OZ relayer whose submission answers `submission` and whose every status check answers
 /// `status`.
 async fn spawn_oz_answering(submission: Value, status: Value) -> String {
-    let app = axum::Router::new()
+    let app = empty_relayer_list(axum::Router::new())
         .route(
             "/api/v1/relayers/{relayer_id}/transactions",
             post(move || {
@@ -1086,13 +1447,8 @@ async fn spawn_oz_answering(submission: Value, status: Value) -> String {
     format!("http://{addr}")
 }
 
-/// What the buyer's client reads when the OZ relayer created nothing: a submission without a hash,
-/// then a terminal status that says so with an explicit `"hash": null`. That reaches the client as
-/// a refusal it may act on, 400 with `"not_sent": true`, and the slot is released. The control is
-/// the same terminal status carrying a hash: the transaction was signed and may be out, so the
-/// answer is a 504 without the evidence and the slot is kept.
 #[tokio::test]
-async fn an_oz_transaction_never_signed_reaches_the_client_as_not_sent() {
+async fn terminal_oz_status_preserves_the_reservation_and_history_from_its_hash() {
     let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
         .lock()
         .await;
@@ -1101,9 +1457,10 @@ async fn an_oz_transaction_never_signed_reaches_the_client_as_not_sent() {
     };
     seed_collection(&pool, COLLECTION).await;
     let signed_hash = format!("0x{:064x}", 0xab);
-    for (terminal_hash, expected_status, expected_not_sent, expected_rows) in [
-        (Value::Null, 400u16, Some(true), 0i64),
-        (json!(signed_hash), 504, None, 1),
+    for (terminal_hash, status_code, error_code, expected_not_sent, expected_rows) in [
+        (Value::Null, 400, "expectation_failed", Some(true), 0),
+        (json!("0xfeed"), 504, "unknown", None, 1),
+        (json!(signed_hash), 500, "expectation_failed", None, 1),
     ] {
         let submission = json!({ "success": true, "data": { "id": "oz-tx", "hash": null, "status": "pending" } });
         let status = json!({ "success": true, "data": { "id": "oz-tx", "hash": terminal_hash, "status": "failed", "status_reason": "dropped" } });
@@ -1112,12 +1469,7 @@ async fn an_oz_transaction_never_signed_reaches_the_client_as_not_sent() {
         let user = format!("{:#x}", key.address());
         let (code, body) =
             post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
-        let rows = row_count(&pool, &user).await;
-        cleanup_user(&pool, &user).await;
-        assert_eq!(
-            code, expected_status,
-            "terminal hash {terminal_hash}: {body}"
-        );
+        assert_eq!(code, status_code, "terminal hash {terminal_hash}: {body}");
         assert_eq!(
             body["ok"],
             json!(false),
@@ -1128,21 +1480,292 @@ async fn an_oz_transaction_never_signed_reaches_the_client_as_not_sent() {
             expected_not_sent,
             "terminal hash {terminal_hash}: {body}"
         );
-        if expected_status == 400 {
-            // Validation answers the same code; only the relayer's refusal carries its status reason.
-            assert_eq!(body["error"], json!("invalid_transaction"), "{body}");
-            assert!(
-                body["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains("dropped")),
-                "the 400 is the relayer's refusal, not a validation error: {body}"
-            );
+        assert_eq!(body["code"], error_code, "{body}");
+        let existing_error = if status_code == 400 {
+            "invalid_transaction"
+        } else {
+            error_code
+        };
+        assert_eq!(body["error"], existing_error, "{body}");
+        assert!(body.get("txHash").is_none(), "{body}");
+        if status_code != 504 {
+            assert_eq!(body["message"], "Transaction failed: dropped", "{body}");
         }
-        assert_eq!(
-            rows, expected_rows,
-            "terminal hash {terminal_hash}: the slot is released only when nothing was signed"
-        );
+        assert_eq!(row_count(&pool, &user).await, expected_rows);
+        let (code, text) = send(&app, "GET", &format!("/v1/transactions/{user}"), None, &[]).await;
+        assert_eq!(code, 200, "{text}");
+        let history: Vec<Value> = serde_json::from_str(&text).unwrap();
+        if status_code == 500 {
+            assert_eq!(
+                confirmed_hash(&pool, &user).await.as_deref(),
+                Some(signed_hash.as_str())
+            );
+            assert_eq!(history.len(), 1, "{text}");
+            assert_eq!(history[0]["tx_hash"], signed_hash, "{text}");
+        } else {
+            assert!(history.is_empty(), "{text}");
+        }
+        cleanup_user(&pool, &user).await;
     }
+}
+
+/// A fake OZ relayer whose API key lists `account`, counting the submissions it receives.
+async fn spawn_oz_listing(account: String) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let submissions = Arc::new(AtomicUsize::new(0));
+    let counted = submissions.clone();
+    let app = axum::Router::new()
+        .route(
+            "/api/v1/relayers/",
+            axum::routing::get(move || {
+                let account = account.clone();
+                async move { Json(json!({ "success": true, "data": [{ "id": "other", "address": account }] })) }
+            }),
+        )
+        .route(
+            "/api/v1/relayers/{relayer_id}/transactions",
+            post(move || {
+                counted.fetch_add(1, Ordering::Relaxed);
+                async { Json(json!({ "success": true, "data": { "id": "oz-1", "hash": format!("0x{:064x}", 1), "status": "submitted" } })) }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake relayer");
+    let addr = listener.local_addr().expect("relayer addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), submissions)
+}
+
+/// With only the OZ relayer provisioned (no direct signer), a meta-transaction whose
+/// `userAddress` is any account the relayer's API key lists is answered 400 before the contract,
+/// quota or broadcast steps.
+#[tokio::test]
+async fn a_relayer_account_is_refused_as_the_user_with_only_the_oz_relayer() {
+    let relayer_key = PrivateKeySigner::random();
+    let relayer_account = relayer_key.address().to_checksum(None);
+    let (relayer_url, submissions) = spawn_oz_listing(relayer_account.clone()).await;
+    let state = state(
+        lazy_pool(),
+        Settings {
+            oz_relayer_url: Some(relayer_url),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            ..Settings::for_tests()
+        },
+    );
+    assert!(state.transaction.has_oz_relayer() && !state.transaction.has_direct_signer());
+    let app = router(state);
+    let user = format!("{:#x}", relayer_key.address());
+    for calldata in [
+        signed_split_calldata(&relayer_key, FS),
+        signed_combined_calldata(&relayer_key, FS),
+    ] {
+        let (status, body) = post_transaction(&app, &user, COLLECTION, &calldata).await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"], "invalid_transaction", "{body}");
+        assert_eq!(body["message"], "Invalid transaction data.", "{body}");
+        assert_eq!(body["not_sent"], true, "{body}");
+    }
+    assert_eq!(submissions.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+/// The `relayer-accounts` job reads the OZ relayer's list on its own, before any relay request.
+#[tokio::test]
+async fn the_relayer_accounts_job_reads_the_list_at_start() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = reads.clone();
+    let app = axum::Router::new().route(
+        "/api/v1/relayers/",
+        axum::routing::get(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { Json(json!({ "success": true, "data": [] })) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake relayer");
+    let addr = listener.local_addr().expect("relayer addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let state = state(
+        lazy_pool(),
+        Settings {
+            oz_relayer_url: Some(format!("http://{addr}")),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            ..Settings::for_tests()
+        },
+    );
+    let jobs = crate::jobs::Jobs::new();
+    super::spawn_jobs(&state, &jobs);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while reads.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the job reads the list");
+    jobs.shutdown(std::time::Duration::from_secs(5)).await;
+}
+
+/// A user that is not a listed relayer account passes that step and reaches the OZ relayer.
+#[tokio::test]
+async fn an_unlisted_user_reaches_the_oz_relayer() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let listed = PrivateKeySigner::random().address().to_checksum(None);
+    let (relayer_url, submissions) = spawn_oz_listing(listed).await;
+    let app = oz_app_over(&pool, relayer_url).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let (status, body) =
+        post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
+    cleanup_user(&pool, &user).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(submissions.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+/// With both the direct signer and the OZ relayer provisioned, the signer's address and every
+/// account the OZ relayer lists are refused as the user.
+#[tokio::test]
+async fn relayer_accounts_are_refused_with_both_the_signer_and_the_oz_relayer() {
+    let signer_key = PrivateKeySigner::random();
+    let listed_key = PrivateKeySigner::random();
+    let (relayer_url, submissions) = spawn_oz_listing(listed_key.address().to_checksum(None)).await;
+    let (chain_url, raws) = spawn_fake_chain().await;
+    let state = state(
+        lazy_pool(),
+        Settings {
+            oz_relayer_url: Some(relayer_url),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            polygon_rpc_url: Some(chain_url),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(signer_key.to_bytes())),
+            ..Settings::for_tests()
+        },
+    );
+    assert!(state.transaction.has_oz_relayer() && state.transaction.has_direct_signer());
+    let app = router(state);
+    for key in [&signer_key, &listed_key] {
+        let user = format!("{:#x}", key.address());
+        let (status, body) =
+            post_transaction(&app, &user, COLLECTION, &signed_split_calldata(key, FS)).await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["message"], "Invalid transaction data.", "{body}");
+    }
+    assert_eq!(submissions.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(raws.lock().unwrap().is_empty());
+}
+
+/// While the OZ relayer's list has not been read, the direct signer's address is still answered
+/// 400 at once, and any other user 503 (not sent) once the wait for the first read runs out.
+#[tokio::test]
+async fn a_relay_before_the_relayer_list_is_read_is_unavailable() {
+    let app = axum::Router::new().route(
+        "/api/v1/relayers/",
+        axum::routing::get(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Json(json!({ "success": true, "data": [] }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake relayer");
+    let addr = listener.local_addr().expect("relayer addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let signer_key = PrivateKeySigner::random();
+    let (chain_url, raws) = spawn_fake_chain().await;
+    let state = state(
+        lazy_pool(),
+        Settings {
+            oz_relayer_url: Some(format!("http://{addr}")),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            polygon_rpc_url: Some(chain_url),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(signer_key.to_bytes())),
+            oz_accounts_first_wait: std::time::Duration::from_millis(50),
+            ..Settings::for_tests()
+        },
+    );
+    let app = router(state);
+    let started = std::time::Instant::now();
+    let user = format!("{:#x}", signer_key.address());
+    let (status, body) = post_transaction(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&signer_key, FS),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let (status, body) =
+        post_transaction(&app, &user, COLLECTION, &signed_split_calldata(&key, FS)).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["not_sent"], true, "{body}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(raws.lock().unwrap().is_empty());
+}
+
+/// A refused method is answered 400 at once, without waiting for an OZ relayer list that is not
+/// read yet.
+#[tokio::test]
+async fn a_refused_method_does_not_wait_for_the_relayer_list() {
+    let app = axum::Router::new().route(
+        "/api/v1/relayers/",
+        axum::routing::get(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Json(json!({ "success": true, "data": [] }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake relayer");
+    let addr = listener.local_addr().expect("relayer addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let app = router(state(
+        lazy_pool(),
+        Settings {
+            oz_relayer_url: Some(format!("http://{addr}")),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            oz_accounts_first_wait: std::time::Duration::from_secs(30),
+            ..Settings::for_tests()
+        },
+    ));
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let mut call = super::abi::createOrderCall::SELECTOR.to_vec();
+    call.extend_from_slice(&[0u8; 32 * 4]);
+    let started = std::time::Instant::now();
+    let (status, body) = post_transaction(
+        &app,
+        &user,
+        "0x02080031b45a3c67d338dd4a2cc309d28756a160",
+        &signed_split_calldata(&key, &call),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "invalid_transaction", "{body}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }
 
 #[tokio::test]
@@ -1431,6 +2054,65 @@ async fn a_target_outside_the_allowlist_is_refused_only_after_a_complete_mirror_
     assert_eq!((status, text.as_str()), (200, r#"{"ok":true}"#));
 }
 
+/// On a network the collections index owns, a relay target's membership is
+/// the index's projection under an authorizing publication, read in the
+/// statement that reads the verdict; the mirror's recorded pass, which a
+/// takeover leaves behind, never stands in for it.
+#[tokio::test]
+async fn on_an_owned_network_membership_follows_the_index() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    use crate::market::catalogue::owning;
+    let app = oz_app(&pool).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let calldata = signed_split_calldata(&key, FS);
+    let unknown = unique_address();
+    seed_collection(&pool, COLLECTION).await;
+    let get = |address: String| {
+        let app = app.clone();
+        async move {
+            let (status, text) =
+                send(&app, "GET", &format!("/v1/contracts/{address}"), None, &[]).await;
+            (status, text)
+        }
+    };
+
+    owning::own(&pool, "matic", 137, 100, 60).await;
+    assert_eq!(get(COLLECTION.into()).await, (200, r#"{"ok":true}"#.into()));
+    assert_eq!(get(unknown.clone()).await.0, 404);
+
+    // A collections event walked past the publication (a revoked approval,
+    // a new collection): no target is enrolled or refused on it.
+    owning::walk_past(&pool, "matic", 101, COLLECTION).await;
+    for address in [COLLECTION.to_string(), unknown.clone()] {
+        let (status, text) = get(address).await;
+        assert_eq!(status, 503, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["source"], "collections-index", "{text}");
+    }
+    let (status, body) = post_transaction(&app, &user, &unknown, &calldata).await;
+    assert_eq!(status, 503, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("collections index"),
+        "{body}"
+    );
+    assert_eq!(row_count(&pool, &user).await, 0);
+
+    // Published past the window, or rewound: unavailable, though the
+    // mirror's pass is recorded.
+    owning::own(&pool, "matic", 137, 101, 31 * 60).await;
+    assert_eq!(get(COLLECTION.into()).await.0, 503);
+    owning::own(&pool, "matic", 137, 101, 60).await;
+    assert_eq!(get(COLLECTION.into()).await.0, 200);
+    owning::rewind(&pool, "matic").await;
+    assert_eq!(get(COLLECTION.into()).await.0, 503);
+}
+
 #[derive(Clone, Default)]
 struct Captured {
     body: Vec<u8>,
@@ -1494,9 +2176,13 @@ async fn spawn_mock_upstream(behaviour: MockBehaviour, seen: Seen) -> String {
 
 /// No local broadcast provider and no chain, so the only route is the upstream forward.
 fn upstream_app(pool: &PgPool, upstream_base: &str, timeout: Duration) -> axum::Router {
+    // A forwarding relay is a testnet relay: a Polygon mainnet one refuses to
+    // start with an upstream (`Settings::validate`, which also refuses this
+    // loopback stub, so the state is built without it).
     let settings = Settings {
         transactions_upstream_url: Some(upstream_base.to_string()),
         transactions_upstream_timeout: timeout,
+        collections_chain_id: 80_002,
         ..Settings::for_tests()
     };
     router(state(pool.clone(), settings))
@@ -1975,8 +2661,8 @@ async fn the_write_gate_refuses_every_write_but_payments_verify() {
             "{path}: {text}"
         );
     }
-    // The relayer controls change process-local atomics only: they pass the
-    // gate and stop at the admin bearer, so an operator can pause
+    // The relayer controls pass the data-write gate and stop at the
+    // admin bearer, so an operator can pause
     // broadcasting or pick the signer before writes are turned on.
     for path in ["/v1/admin/relayer/toggle", "/v1/admin/relayer/signer"] {
         let (status, text) = send(&app, "POST", path, Some("{}".into()), &[]).await;
@@ -2007,7 +2693,20 @@ async fn the_write_gate_refuses_every_write_but_payments_verify() {
 
 #[tokio::test]
 async fn money_routes_need_the_admin_bearer() {
-    let (app, _, _) = chain_only_app(true).await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    let (chain_url, _) = spawn_fake_chain().await;
+    let app = router(state(
+        pool,
+        Settings {
+            polygon_rpc_url: Some(chain_url),
+            meta_tx_broadcast_enabled: true,
+            relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
+            admin_token: Some(ADMIN.into()),
+            ..Settings::for_tests()
+        },
+    ));
     let body = json!({ "collection": COLLECTION, "tokenId": "7" }).to_string();
     let (status, text) = send(&app, "POST", "/v1/escrow/reclaim", Some(body.clone()), &[]).await;
     assert_eq!(status, 403, "{text}");
@@ -2204,7 +2903,7 @@ async fn a_direct_relay_is_signed_locally_and_recorded_with_its_target() {
         None,
         None,
         None,
-        RuntimeConfig::new(),
+        RelayerControl::new(pool.clone()),
     )
     .get_by_user_address(&user)
     .await
@@ -2301,7 +3000,25 @@ enum RpcFault {
     /// The relayer's own gas estimation reverts (the buyer's simulation passes): the relay has
     /// reserved the slot and refuses before it signs or sends anything.
     RevertTheRelayersEstimate,
+    /// The node refuses the send ([`A_REFUSAL`]) without taking it, and the lookups of its hash
+    /// answer an explicit `null`.
+    RefuseTheSend,
+    /// The node refuses the send ([`A_REFUSAL`]), and a lookup of its hash answers neither a
+    /// result nor an error.
+    RefuseTheSendAndBlankTheLookup,
+    /// The send reaches the node, and the caller gets [`A_REFUSAL`] from another backend (one whose
+    /// state predates the wallet's last top-up); the lookup finds the transaction.
+    RefuseASendTheNodeTook,
+    /// The node answers "nonce too low" without taking the send, and the lookups of its hash answer
+    /// an explicit `null`: our own first copy, taken by another backend, can cause that answer.
+    AnswerNonceTooLow,
+    /// The send reaches the node, and the caller gets "already known", as from a gateway that
+    /// retried it.
+    AnswerAlreadyKnown,
 }
+
+/// A refusal the node answers only about the transaction's own bytes or the relayer wallet.
+const A_REFUSAL: &str = "insufficient funds for gas * price + value";
 
 async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) -> String {
     async fn handle(
@@ -2324,6 +3041,39 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
             .as_str()
             .unwrap_or("")
             .to_lowercase();
+        let rpc_error = |message: &str| {
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "error": { "code": -32000, "message": message }
+            }))
+            .into_response()
+        };
+        let result = |value: Value| {
+            Json(json!({ "jsonrpc": "2.0", "id": req["id"], "result": value })).into_response()
+        };
+        match (fault, method) {
+            (
+                RpcFault::RefuseTheSend | RpcFault::RefuseTheSendAndBlankTheLookup,
+                "eth_sendRawTransaction",
+            ) => return rpc_error(A_REFUSAL),
+            (RpcFault::AnswerNonceTooLow, "eth_sendRawTransaction") => {
+                return rpc_error("nonce too low: next nonce 6, tx nonce 5");
+            }
+            (
+                RpcFault::RefuseTheSend | RpcFault::AnswerNonceTooLow,
+                "eth_getTransactionByHash" | "eth_getTransactionReceipt",
+            ) => {
+                return result(Value::Null);
+            }
+            (RpcFault::RefuseTheSendAndBlankTheLookup, "eth_getTransactionByHash") => {
+                return Json(json!({ "jsonrpc": "2.0", "id": req["id"] })).into_response();
+            }
+            (RpcFault::RefuseASendTheNodeTook, "eth_getTransactionByHash") => {
+                return result(json!({ "hash": req["params"][0] }));
+            }
+            _ => {}
+        }
         if method == "eth_estimateGas"
             && matches!(fault, RpcFault::RevertTheRelayersEstimate)
             && from == relayer
@@ -2344,7 +3094,12 @@ async fn spawn_faulty_rpc(chain_url: String, fault: RpcFault, relayer: Address) 
                         .into_response();
                 }
                 RpcFault::AnswerTheSendWithARevert => return revert.into_response(),
-                RpcFault::RevertTheRelayersEstimate => {}
+                RpcFault::RefuseASendTheNodeTook => return rpc_error(A_REFUSAL),
+                RpcFault::AnswerAlreadyKnown => return rpc_error("already known"),
+                RpcFault::RevertTheRelayersEstimate
+                | RpcFault::RefuseTheSend
+                | RpcFault::RefuseTheSendAndBlankTheLookup
+                | RpcFault::AnswerNonceTooLow => {}
             }
         }
         let status = StatusCode::from_u16(answer.status().as_u16()).unwrap();
@@ -2457,6 +3212,85 @@ async fn a_refusal_before_any_send_is_still_a_4xx_that_frees_the_slot() {
     assert_eq!(body["ok"], false, "{body}");
     assert_eq!(body["not_sent"], true, "{body}");
     assert_eq!(rows, 0, "the slot is released");
+}
+
+/// The node refused the send for a reason about the wallet (it cannot pay for the gas) and holds
+/// neither the transaction nor a receipt for it: nothing went out, so the relay answers `not_sent`
+/// and releases the buyer's quota slot.
+#[tokio::test]
+async fn a_send_the_node_refused_and_does_not_hold_frees_the_slot() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    let ((status, body), sent, rows, _) = relay_through(RpcFault::RefuseTheSend).await;
+    assert_eq!(sent, 0, "nothing reached the node");
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body["ok"], false, "{body}");
+    assert_eq!(body["not_sent"], true, "{body}");
+    assert!(body.get("txHash").is_none(), "{body}");
+    assert_eq!(rows, 0, "the slot is released");
+}
+
+/// The same refusal, but the lookup of the hash says nothing explicit: the refusal alone is no
+/// evidence, so the relay answers 504 and keeps the slot.
+#[tokio::test]
+async fn a_refused_send_whose_lookup_is_unclear_keeps_the_slot() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    let ((status, body), sent, rows, hash) =
+        relay_through(RpcFault::RefuseTheSendAndBlankTheLookup).await;
+    assert_eq!(sent, 0, "nothing reached the node");
+    assert_eq!(status, 504, "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(rows, 1, "the reservation still counts against the quota");
+    assert_eq!(hash, None, "no hash was observed");
+}
+
+/// "nonce too low" can be our own first copy's doing (a gateway retry reaching a backend after
+/// another backend took and mined it), and a lookup can miss that copy: even with both lookups
+/// answering `null`, the relay answers 504 and keeps the slot.
+#[tokio::test]
+async fn a_nonce_too_low_answer_keeps_the_slot_even_when_the_lookup_finds_nothing() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    let ((status, body), sent, rows, hash) = relay_through(RpcFault::AnswerNonceTooLow).await;
+    assert_eq!(sent, 0, "nothing reached the node");
+    assert_eq!(status, 504, "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(rows, 1, "the reservation still counts against the quota");
+    assert_eq!(hash, None, "no hash was observed");
+}
+
+/// A refusal that is about a copy the node already took (the lookup finds it), or "already
+/// known": the transaction is out, so the relay answers its hash and records it on the slot.
+#[tokio::test]
+async fn a_refusal_of_a_send_the_node_holds_answers_its_hash() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    if scratch_pool().await.is_none() {
+        return;
+    }
+    for fault in [RpcFault::RefuseASendTheNodeTook, RpcFault::AnswerAlreadyKnown] {
+        let ((status, body), sent, rows, hash) = relay_through(fault).await;
+        assert_eq!(sent, 1, "the node holds the transaction");
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["ok"], true, "{body}");
+        let tx_hash = body["txHash"].as_str().expect("the answer carries the hash");
+        assert_eq!(rows, 1, "the reservation counts against the quota");
+        assert_eq!(hash.as_deref(), Some(tx_hash), "the hash is recorded");
+    }
 }
 
 /// A real read over a real endpoint, only when `ECONOMY_LIVE_RPC_URL` names
@@ -2717,6 +3551,9 @@ async fn the_relay_refuses_use_credits_on_a_resale_a_crafted_batch_a_hybrid_resa
         "creditsNotAllowed",
         "an ERC-721 resale through accept",
     );
+    assert_eq!(body["ok"], false, "{body}");
+    assert_eq!(body["code"], "payment_rule_refused", "{body}");
+    assert_eq!(body["not_sent"], true, "{body}");
     let (status, body) = relay(use_credits(
         routes.marketplaces[0],
         offchain::acceptCall::SELECTOR,
@@ -3338,6 +4175,433 @@ async fn the_direct_signer_refuses_a_fee_over_its_cap_before_sending() {
     assert_eq!(raws.lock().unwrap().len(), 2);
 }
 
+/// A fake chain for the relayer nonce: `pending` is the number of transactions it accepted, and
+/// each accepted transaction's nonce is kept. A send waits (up to `gate`) for a second nonce read
+/// since the last accepted send, so two signers that are not serialized both read the same count
+/// before either send lands. While `stall` is set a send never answers; while `hold_fees` is set
+/// the fee lookup (inside signing, under the nonce lock) waits. Nothing ever mines: `latest` and
+/// `finalized` counts are 0, no receipt exists, and only accepted transactions are known.
+struct NonceChain {
+    nonces: Mutex<Vec<u64>>,
+    hashes: Mutex<Vec<String>>,
+    hold_fees: std::sync::atomic::AtomicBool,
+    held: std::sync::atomic::AtomicUsize,
+    reads: std::sync::atomic::AtomicUsize,
+    stalled: std::sync::atomic::AtomicUsize,
+    stall: std::sync::atomic::AtomicBool,
+    gate: Duration,
+}
+
+async fn spawn_nonce_chain(gate: Duration) -> (String, Arc<NonceChain>) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let chain = Arc::new(NonceChain {
+        nonces: Mutex::new(Vec::new()),
+        hashes: Mutex::new(Vec::new()),
+        hold_fees: Default::default(),
+        held: Default::default(),
+        reads: Default::default(),
+        stalled: Default::default(),
+        stall: Default::default(),
+        gate,
+    });
+    async fn handle(
+        axum::extract::State(chain): axum::extract::State<Arc<NonceChain>>,
+        Json(req): Json<Value>,
+    ) -> Json<Value> {
+        let id = req.get("id").cloned().unwrap_or(json!(1));
+        let ok = |v: Value| Json(json!({ "jsonrpc": "2.0", "id": id, "result": v }));
+        match req.get("method").and_then(|m| m.as_str()).unwrap_or("") {
+            "eth_estimateGas" => ok(json!("0x5208")),
+            "eth_maxPriorityFeePerGas" => {
+                if chain.hold_fees.load(SeqCst) {
+                    chain.held.fetch_add(1, SeqCst);
+                    while chain.hold_fees.load(SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }
+                ok(json!("0x59682f00"))
+            }
+            "eth_getTransactionReceipt" => ok(Value::Null),
+            "eth_getTransactionByHash" => {
+                let hash = req["params"][0].as_str().unwrap_or("").to_lowercase();
+                if chain.hashes.lock().unwrap().contains(&hash) {
+                    ok(json!({ "hash": hash }))
+                } else {
+                    ok(Value::Null)
+                }
+            }
+            "eth_getBlockByNumber" => ok(json!({ "number": "0x1", "baseFeePerGas": "0x3b9aca00" })),
+            "eth_getTransactionCount" => {
+                if req["params"][1].as_str() != Some("pending") {
+                    return ok(json!("0x0"));
+                }
+                chain.reads.fetch_add(1, SeqCst);
+                let pending = chain.nonces.lock().unwrap().len();
+                ok(json!(format!("{pending:#x}")))
+            }
+            "eth_sendRawTransaction" => {
+                if chain.stall.load(SeqCst) {
+                    chain.stalled.fetch_add(1, SeqCst);
+                    std::future::pending::<()>().await;
+                }
+                let deadline = tokio::time::Instant::now() + chain.gate;
+                while chain.reads.load(SeqCst) < 2 && tokio::time::Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                let raw = req["params"][0].as_str().unwrap_or("");
+                let bytes = hex::decode(raw.trim_start_matches("0x")).unwrap_or_default();
+                let nonce = {
+                    use alloy_consensus::Transaction;
+                    use alloy_eips::eip2718::Decodable2718;
+                    alloy_consensus::TxEnvelope::decode_2718(&mut bytes.as_slice())
+                        .expect("a signed transaction")
+                        .nonce()
+                };
+                let hash = format!("{:#x}", alloy_primitives::keccak256(&bytes));
+                chain.nonces.lock().unwrap().push(nonce);
+                chain.hashes.lock().unwrap().push(hash.clone());
+                chain.reads.store(0, SeqCst);
+                ok(json!(hash))
+            }
+            _ => Json(
+                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "method not found" } }),
+            ),
+        }
+    }
+    let app = axum::Router::new()
+        .route("/", post(handle))
+        .with_state(chain.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind nonce chain");
+    let addr = listener.local_addr().expect("chain addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), chain)
+}
+
+/// Two signers holding one key, as two processes do: each its own signer and, with the nonce
+/// lock, its own pool.
+fn twin_signers(
+    url: &str,
+    key: &str,
+    pools: [Option<PgPool>; 2],
+) -> [super::signer::DirectSigner; 2] {
+    pools.map(|pool| {
+        let chain = Arc::new(super::chain::ChainComponent::new(
+            Outbound::for_tests(),
+            url,
+            Duration::from_secs(5),
+        ));
+        let signer = super::signer::DirectSigner::new(
+            chain,
+            key,
+            137,
+            1_500_000,
+            Duration::from_millis(1),
+            Duration::from_millis(50),
+        )
+        .unwrap();
+        match pool {
+            Some(pool) => signer.with_nonce_lock(pool),
+            None => signer,
+        }
+    })
+}
+
+/// Without the nonce lock, two signers on one key (two processes) both read the same `pending`
+/// count and sign two transactions with one nonce: a node keeps one and drops the other.
+#[tokio::test]
+async fn two_signers_on_one_key_without_the_nonce_lock_reuse_a_nonce() {
+    let (url, chain) = spawn_nonce_chain(Duration::from_secs(2)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [a, b] = twin_signers(&url, &key, [None, None]);
+    let to = Address::repeat_byte(0x11);
+    let (sa, sb) = tokio::join!(
+        a.send_direct_call(to, Bytes::new()),
+        b.send_direct_call(to, Bytes::new())
+    );
+    sa.unwrap();
+    sb.unwrap();
+    assert_eq!(
+        *chain.nonces.lock().unwrap(),
+        vec![0, 0],
+        "one nonce signed twice"
+    );
+}
+
+/// With the nonce lock, concurrent sends from two signers on one key, each over its own pool to
+/// one database, take distinct, contiguous nonces, through both the plain and the recorded send.
+#[tokio::test]
+async fn two_signers_on_one_key_take_distinct_contiguous_nonces_under_the_nonce_lock() {
+    let (Some(pool_a), Some(pool_b)) = (
+        crate::db::scratch::pool(2).await,
+        crate::db::scratch::pool(2).await,
+    ) else {
+        return;
+    };
+    let (url, chain) = spawn_nonce_chain(Duration::from_millis(50)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [a, b] = twin_signers(&url, &key, [Some(pool_a), Some(pool_b)]);
+    let to = Address::repeat_byte(0x11);
+    let recorded = Mutex::new(Vec::new());
+    async fn send(
+        signer: &super::signer::DirectSigner,
+        recorded: &Mutex<Vec<String>>,
+        to: Address,
+        round: usize,
+    ) -> Result<String, ApiError> {
+        if round.is_multiple_of(2) {
+            signer.send_direct_call(to, Bytes::new()).await
+        } else {
+            signer
+                .send_direct_call_recorded(to, Bytes::new(), |signed| async move {
+                    recorded.lock().unwrap().push(signed.hash);
+                    Ok(())
+                })
+                .await
+        }
+    }
+    let sends = (0..4).flat_map(|round| {
+        [
+            send(&a, &recorded, to, round),
+            send(&b, &recorded, to, round),
+        ]
+    });
+    for sent in futures::future::join_all(sends).await {
+        sent.expect("every send goes out");
+    }
+    let mut nonces = chain.nonces.lock().unwrap().clone();
+    nonces.sort_unstable();
+    assert_eq!(
+        nonces,
+        (0..8).collect::<Vec<u64>>(),
+        "distinct and contiguous"
+    );
+    assert_eq!(recorded.lock().unwrap().len(), 4);
+}
+
+/// A send dropped while it holds the nonce lock (a cancelled request) does not keep the lock: the
+/// lock's transaction ends with it, and the other signer sends at once.
+#[tokio::test]
+async fn a_dropped_send_frees_the_nonce_lock() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (Some(pool_a), Some(pool_b)) = (
+        crate::db::scratch::pool(2).await,
+        crate::db::scratch::pool(2).await,
+    ) else {
+        return;
+    };
+    let (url, chain) = spawn_nonce_chain(Duration::from_millis(1)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [a, b] = twin_signers(&url, &key, [Some(pool_a), Some(pool_b)]);
+    let a = Arc::new(a);
+    let to = Address::repeat_byte(0x11);
+    chain.stall.store(true, SeqCst);
+    let stuck = tokio::spawn({
+        let a = a.clone();
+        async move { a.send_direct_call(to, Bytes::new()).await }
+    });
+    while chain.stalled.load(SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    stuck.abort();
+    let _ = stuck.await;
+    chain.stall.store(false, SeqCst);
+    tokio::time::timeout(Duration::from_secs(5), b.send_direct_call(to, Bytes::new()))
+        .await
+        .expect("the other signer takes the lock once the dropped send's lock ends")
+        .expect("it sends");
+}
+
+/// Ends the session holding `signer`'s nonce lock, as the server does to a session idle in a
+/// transaction past its bound; answers how many sessions it ended.
+async fn end_the_nonce_lock_session(pool: &PgPool, signer: &super::signer::DirectSigner) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FILTER (WHERE pg_terminate_backend(l.pid)) FROM pg_locks l, \
+         (SELECT hashtextextended($1, 0) AS k) h \
+         WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+           AND l.classid = ((h.k >> 32) & 4294967295)::oid AND l.objid = (h.k & 4294967295)::oid",
+    )
+    .bind(super::signer::nonce_lock_key(
+        signer.chain_id(),
+        signer.relayer_address(),
+    ))
+    .fetch_one(pool)
+    .await
+    .expect("end the lock session")
+}
+
+/// When the nonce lock's session ends while a send is still signing, nothing is sent: another
+/// process may already hold the nonce. A plain send answers `RelayerFailed` (nothing went out); a
+/// recorded send answers `RelayerTimeout`, its bytes recorded for a resume to send.
+#[tokio::test]
+async fn a_send_whose_nonce_lock_session_ended_sends_nothing() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (Some(lock_pool), Some(admin)) = (
+        crate::db::scratch::pool(2).await,
+        crate::db::scratch::pool(1).await,
+    ) else {
+        return;
+    };
+    let (url, chain) = spawn_nonce_chain(Duration::from_millis(1)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [signer, _] = twin_signers(&url, &key, [Some(lock_pool), None]);
+    let to = Address::repeat_byte(0x11);
+    let recorded = Mutex::new(Vec::new());
+    let recorded = &recorded;
+    for recorded_send in [false, true] {
+        chain.hold_fees.store(true, SeqCst);
+        chain.held.store(0, SeqCst);
+        let send = async {
+            if recorded_send {
+                signer
+                    .send_direct_call_recorded(to, Bytes::new(), |signed| async move {
+                        recorded.lock().unwrap().push(signed.hash);
+                        Ok(())
+                    })
+                    .await
+            } else {
+                signer.send_direct_call(to, Bytes::new()).await
+            }
+        };
+        let end = async {
+            while chain.held.load(SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let ended = end_the_nonce_lock_session(&admin, &signer).await;
+            chain.hold_fees.store(false, SeqCst);
+            ended
+        };
+        let (sent, ended) = tokio::join!(send, end);
+        assert_eq!(ended, 1, "the signing send held the lock");
+        let err = sent.unwrap_err();
+        if recorded_send {
+            assert!(
+                matches!(&err, ApiError::RelayerTimeout(why) if why.contains("recorded but was not sent")),
+                "{err:?}"
+            );
+            assert_eq!(recorded.lock().unwrap().len(), 1);
+        } else {
+            assert!(
+                matches!(&err, ApiError::RelayerFailed(why) if why.contains("was not sent")),
+                "{err:?}"
+            );
+        }
+        assert!(chain.nonces.lock().unwrap().is_empty(), "nothing was sent");
+    }
+}
+
+/// A nonce lock that cannot be taken sends nothing and reads no nonce: here another process
+/// holds it past the waiting signer's statement timeout, and an unreachable database refuses it.
+#[tokio::test]
+async fn a_nonce_lock_that_cannot_be_taken_sends_nothing() {
+    let Some(url) = crate::db::scratch::url().await else {
+        return;
+    };
+    let holder = crate::db::scratch::pool(1).await.expect("scratch pool");
+    let impatient = crate::db::connect_pool(
+        &url,
+        &crate::db::PoolSettings {
+            max_connections: 1,
+            statement_timeout_ms: 200,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("impatient pool");
+    let (rpc, chain) = spawn_nonce_chain(Duration::from_millis(1)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [waiting, unreachable] = twin_signers(&rpc, &key, [Some(impatient), Some(lazy_pool())]);
+    let mut held = holder.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(super::signer::nonce_lock_key(
+            waiting.chain_id(),
+            waiting.relayer_address(),
+        ))
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let to = Address::repeat_byte(0x11);
+    for signer in [&waiting, &unreachable] {
+        let err = signer.send_direct_call(to, Bytes::new()).await.unwrap_err();
+        assert!(
+            matches!(&err, ApiError::RelayerFailed(why) if why.contains("nonce lock unavailable")),
+            "{err:?}"
+        );
+        let recorded = signer
+            .send_direct_call_recorded(to, Bytes::new(), |_| async {
+                Err(ApiError::Internal("recorded without the lock".into()))
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&recorded, ApiError::RelayerFailed(why) if why.contains("nonce lock unavailable")),
+            "{recorded:?}"
+        );
+    }
+    held.rollback().await.unwrap();
+    assert_eq!(
+        chain.reads.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no nonce was read"
+    );
+    assert!(chain.nonces.lock().unwrap().is_empty(), "nothing was sent");
+}
+
+/// A recorded transaction is re-sent under the nonce lock. While no other transaction holds its
+/// nonce it goes out; once another process's send took the nonce (the recorded one dropped from
+/// the node), it is not sent beside it and the answer is retryable until finality decides.
+#[tokio::test]
+async fn a_rebroadcast_never_sends_beside_another_transaction_at_its_nonce() {
+    let (Some(pool_a), Some(pool_b)) = (
+        crate::db::scratch::pool(2).await,
+        crate::db::scratch::pool(2).await,
+    ) else {
+        return;
+    };
+    let (url, chain) = spawn_nonce_chain(Duration::from_millis(1)).await;
+    let key = hex::encode(PrivateKeySigner::random().to_bytes());
+    let [a, b] = twin_signers(&url, &key, [Some(pool_a), Some(pool_b)]);
+    let to = Address::repeat_byte(0x11);
+    // Sign and record without sending: the record step refuses, as a crash after it would.
+    let signed = Mutex::new(None);
+    let slot = &signed;
+    let _ = a
+        .send_direct_call_recorded(to, Bytes::new(), |tx| async move {
+            *slot.lock().unwrap() = Some(tx);
+            Err(ApiError::Internal("stop before the send".into()))
+        })
+        .await;
+    let signed = signed.into_inner().unwrap().expect("signed");
+    assert!(chain.nonces.lock().unwrap().is_empty());
+
+    assert_eq!(
+        a.rebroadcast(&signed.hash, &signed.raw).await.unwrap(),
+        super::signer::Rebroadcast::Sent
+    );
+    assert_eq!(
+        *chain.nonces.lock().unwrap(),
+        vec![0],
+        "re-sent at its nonce"
+    );
+
+    // The node drops it and another process signs nonce 0 again.
+    chain.nonces.lock().unwrap().clear();
+    chain.hashes.lock().unwrap().clear();
+    b.send_direct_call(to, Bytes::from_static(&[1]))
+        .await
+        .unwrap();
+    let err = a.rebroadcast(&signed.hash, &signed.raw).await.unwrap_err();
+    assert!(matches!(err, ApiError::RelayerTimeout(_)), "{err:?}");
+    assert_eq!(
+        chain.nonces.lock().unwrap().len(),
+        1,
+        "only the other transaction holds nonce 0"
+    );
+}
+
 fn trial_relay() -> Settings {
     Settings {
         trial_mode: true,
@@ -3386,6 +4650,8 @@ async fn a_trial_relay_is_held_by_the_operator_plane_even_with_data_writes_on() 
     let (status, text) = send(&app, "POST", "/v1/transactions", Some("{}".into()), &[]).await;
     assert_eq!(status, 503, "{text}");
     let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["ok"], false, "{text}");
+    assert_eq!(v["code"], "unknown", "{text}");
     assert_eq!(
         v["message"],
         crate::shared::writes::WRITES_DISABLED_MESSAGE,
@@ -3418,6 +4684,9 @@ async fn outside_a_trial_the_relay_keeps_the_data_plane_gate() {
     let (status, text) = send(&app, "POST", "/v1/transactions", Some("{}".into()), &[]).await;
     assert_eq!(status, 503, "{text}");
     assert!(text.contains("DATA_WRITES_ENABLED=false"), "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["ok"], false, "{text}");
+    assert_eq!(v["code"], "unknown", "{text}");
 }
 
 /// Under CREDITS_TRIAL_MODE the relay's one route is its own capped direct signer: any OZ or
@@ -3654,6 +4923,9 @@ async fn without_a_relayer_key_dcl_ones_manager_is_refused_here_and_never_forwar
 #[tokio::test]
 async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl_ones_manager() {
     use super::transaction::BroadcastRoute;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
     let testnet = |names_signer_enabled: bool| Settings {
         meta_tx_broadcast_enabled: true,
         relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
@@ -3667,8 +4939,8 @@ async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl
         names_signer_enabled,
         ..Settings::for_tests()
     };
-    let keyed = State::new(lazy_pool(), Outbound::for_tests(), testnet(false))
-        .expect("the testnet relay starts");
+    let keyed =
+        State::new(pool, Outbound::for_tests(), testnet(false)).expect("the testnet relay starts");
     let signer = keyed
         .transaction
         .direct_signer()
@@ -3681,7 +4953,10 @@ async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl
         keyed.settings.names_signer_absence(),
         "off (NAMES_SIGNER_ENABLED=false)"
     );
-    assert_eq!(keyed.transaction.broadcast_route(), BroadcastRoute::Direct);
+    assert_eq!(
+        keyed.transaction.broadcast_route().await.unwrap(),
+        BroadcastRoute::Direct
+    );
     let manager = format!("{:#x}", crate::policy_entry::DCL_ONE_AMOY_MANAGER);
     assert!(keyed.contracts.is_whitelisted(&manager).await.unwrap());
     // The flag is what keeps it off: on, the same key would sign on NAMES_CHAIN_ID over ETH_RPC_URL.
@@ -3705,6 +4980,9 @@ async fn with_a_relayer_key_the_testnet_relay_signs_on_amoy_alone_and_admits_dcl
 /// key and `ETH_RPC_URL` are there but broadcasting is off. Nothing reaches a chain either way.
 #[tokio::test]
 async fn a_name_route_without_the_ethereum_signer_says_why() {
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
     let key = hex::encode(PrivateKeySigner::random().to_bytes());
     let names = |meta_tx_broadcast_enabled: bool, names_signer_enabled: bool| Settings {
         meta_tx_broadcast_enabled,
@@ -3723,7 +5001,7 @@ async fn a_name_route_without_the_ethereum_signer_says_why() {
             "not provisioned (set META_TX_BROADCAST_ENABLED=true with RELAYER_PRIVATE_KEY_FILE + ETH_RPC_URL)",
         ),
     ] {
-        let app = router(state(lazy_pool(), settings));
+        let app = router(state(pool.clone(), settings));
         let (status, text) = send(
             &app,
             "POST",
@@ -3821,6 +5099,10 @@ async fn a_trial_relays_meta_transactions_for_its_buyers_only() {
     )
     .await;
     assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["message"],
+        "this relay serves only the test's buyers (CREDITS_TRIAL_MODE)"
+    );
     assert!(body.to_string().contains("CREDITS_TRIAL_MODE"), "{body}");
     assert_eq!(
         row_count(&pool, &stranger_address).await,
@@ -3845,6 +5127,102 @@ async fn a_trial_relays_meta_transactions_for_its_buyers_only() {
     );
     assert_eq!(raws.lock().unwrap().len(), 1);
     cleanup_user(&pool, &buyer_address).await;
+    cleanup_user(&pool, &stranger_address).await;
+}
+
+/// `CREDITS_TRIAL_RELAY_ALL_WALLETS` lifts the relay's buyer gate and nothing else: outside a
+/// trial there is no gate, a trial gates on its buyers, and a trial for every wallet has none
+/// while keeping its one capped route.
+#[test]
+fn a_trial_for_every_wallet_drops_only_the_relays_buyer_gate() {
+    let buyer = format!("{:#x}", PrivateKeySigner::random().address());
+    let gated = Settings {
+        trial_buyers: Some(crate::credits::trial::TrialBuyers::parse(Some(&buyer)).unwrap()),
+        ..trial_relay()
+    };
+    assert!(gated.relay_only_for().is_some_and(|b| b.admits(&buyer)));
+    let every_wallet = Settings {
+        trial_relay_all_wallets: true,
+        ..gated.clone()
+    };
+    assert!(every_wallet.relay_only_for().is_none());
+    assert!(
+        every_wallet.refuse_an_open_trial_relay().is_ok(),
+        "the trial's capped route is unchanged"
+    );
+    for uncapped in [0, -1] {
+        let without_a_total = Settings {
+            max_relayed_transactions_per_day: uncapped,
+            ..every_wallet.clone()
+        };
+        let refusal = without_a_total.refuse_an_open_trial_relay().unwrap_err();
+        assert!(
+            refusal
+                .to_string()
+                .contains("MAX_RELAYED_TRANSACTIONS_PER_DAY"),
+            "{refusal}"
+        );
+    }
+    let buyers_only_uncapped = Settings {
+        max_relayed_transactions_per_day: 0,
+        ..gated.clone()
+    };
+    assert!(
+        buyers_only_uncapped.refuse_an_open_trial_relay().is_ok(),
+        "a buyers-only trial keeps accepting 0"
+    );
+    let no_buyers = Settings {
+        trial_buyers: None,
+        ..every_wallet
+    };
+    assert!(
+        no_buyers.refuse_an_open_trial_relay().is_err(),
+        "a trial still needs its buyers for the credits"
+    );
+    assert!(Settings::for_tests().relay_only_for().is_none());
+}
+
+/// With `CREDITS_TRIAL_RELAY_ALL_WALLETS` a trial's relayer pays gas for a wallet that is not
+/// among the buyers too: its meta-transaction relays, and is charged to its own daily quota.
+#[tokio::test]
+async fn a_trial_relay_for_every_wallet_relays_a_strangers_meta_transaction() {
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let (chain_url, raws) = spawn_fake_chain().await;
+    let buyer = format!("{:#x}", PrivateKeySigner::random().address());
+    let stranger = PrivateKeySigner::random();
+    let stranger_address = format!("{:#x}", stranger.address());
+    let settings = Settings {
+        trial_mode: true,
+        trial_buyers: Some(crate::credits::trial::TrialBuyers::parse(Some(&buyer)).unwrap()),
+        trial_relay_all_wallets: true,
+        meta_tx_broadcast_enabled: true,
+        relayer_private_key: Some(hex::encode(PrivateKeySigner::random().to_bytes())),
+        polygon_rpc_url: Some(chain_url),
+        relayer_max_fee_per_gas_wei: Some(500_000_000_000),
+        ..Settings::for_tests()
+    };
+    let app = router(state(pool.clone(), settings));
+
+    let (status, body) = post_transaction(
+        &app,
+        &stranger_address,
+        COLLECTION,
+        &signed_split_calldata(&stranger, FS),
+    )
+    .await;
+    assert_eq!(status, 200, "a wallet outside the buyers relays: {body}");
+    assert_eq!(raws.lock().unwrap().len(), 1);
+    assert_eq!(
+        row_count(&pool, &stranger_address).await,
+        1,
+        "charged to the wallet's own quota"
+    );
     cleanup_user(&pool, &stranger_address).await;
 }
 
@@ -5247,4 +6625,1141 @@ async fn a_released_forward_that_mined_after_all_confirms_the_claim() {
     );
     delete_key(&pool, "broker_purchases", &key).await;
     clear_items_pass(&pool).await;
+}
+
+#[tokio::test]
+async fn relayer_controls_are_shared_durable_and_audited() {
+    use super::admin::SignerPreference;
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_control",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    let replica_pool = PgPool::connect(&db.url).await.unwrap();
+    let settings = || Settings {
+        admin_token: Some(ADMIN.into()),
+        landiler_escrow_address: Some(ESCROW.into()),
+        ..Settings::for_tests()
+    };
+    let first = state(db.pool.clone(), settings());
+    let second = state(replica_pool.clone(), settings());
+    let app = router(first.clone());
+    let bearer = format!("Bearer {ADMIN}");
+    let initial = second.relayer_control.read().await.unwrap();
+    assert!(initial.enabled);
+    assert_eq!(initial.signer, SignerPreference::Auto);
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/v1/admin/relayer/toggle",
+        Some(r#"{"enabled":false}"#.into()),
+        &[],
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(second.relayer_control.read().await.unwrap(), initial);
+    let (status, text) = send(
+        &app,
+        "POST",
+        "/v1/admin/relayer/toggle",
+        Some(r#"{"enabled":false}"#.into()),
+        &[
+            ("authorization", &bearer),
+            ("x-catalyrst-admin", "someone-else"),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert!(!second.relayer_control.read().await.unwrap().enabled);
+    let restarted_off = state(replica_pool.clone(), settings());
+    assert!(!restarted_off.relayer_control.read().await.unwrap().enabled);
+    let replica_app = router(second.clone());
+    for (path, body) in [
+        (
+            "/v1/broker/buy",
+            json!({"mode":"primary", "collection":COLLECTION, "itemId":"7", "priceWei":"1", "escrowAddress":ESCROW, "buyerAddress":BUYER}),
+        ),
+        (
+            "/v1/escrow/reclaim",
+            json!({"collection":COLLECTION, "tokenId":"7"}),
+        ),
+        (
+            "/v1/escrow/release",
+            json!({"collection":COLLECTION, "tokenId":"7", "buyer":BUYER}),
+        ),
+        (
+            "/v1/broker/names/buy",
+            json!({"mode":"mint", "name":"example", "buyerAddress":BUYER}),
+        ),
+        (
+            "/v1/broker/names/transfer",
+            json!({"tokenId":"7", "toAddress":BUYER}),
+        ),
+        (
+            "/v1/admin/collections/approve-mana",
+            json!({"spender":"collection-store"}),
+        ),
+    ] {
+        let (status, response) = send(
+            &replica_app,
+            "POST",
+            path,
+            Some(body.to_string()),
+            &[("authorization", &bearer)],
+        )
+        .await;
+        assert_eq!(status, 503, "{path}: {response}");
+        assert!(
+            response.contains("relayer toggle is OFF"),
+            "{path}: {response}"
+        );
+    }
+    assert!(
+        crate::checkout::broker::resume(&second, "unclaimed")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("relayer toggle is OFF")
+    );
+
+    assert_eq!(
+        second.transaction.broadcast_route().await.unwrap(),
+        super::transaction::BroadcastRoute::Disabled
+    );
+    assert!(
+        super::handlers::require_broadcast_enabled(&second, "test")
+            .await
+            .is_err()
+    );
+    // Pause the first edit inside its audit insert while it still holds the
+    // control row. The second edit must wait on SELECT FOR UPDATE, then read
+    // the first edit's committed value before changing the other field.
+    sqlx::raw_sql("CREATE FUNCTION ops.pause_relayer_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(31300001); RETURN NEW; END; $$; CREATE TRIGGER pause_relayer_audit BEFORE INSERT ON ops.admin_audit FOR EACH ROW EXECUTE FUNCTION ops.pause_relayer_audit();")
+        .execute(&db.pool).await.unwrap();
+    let mut barrier = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(31300001)")
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+    let enabled = tokio::spawn({
+        let first = first.clone();
+        async move { first.relayer_control.set_enabled(true, "operator-a").await }
+    });
+    wait_for_relayer_sql_lock(&db.pool, "%INSERT INTO ops.admin_audit%").await;
+    let signer = tokio::spawn({
+        let second = second.clone();
+        async move {
+            second
+                .relayer_control
+                .set_signer(SignerPreference::Direct, "operator-b")
+                .await
+        }
+    });
+    wait_for_relayer_sql_lock(
+        &db.pool,
+        "%FROM shop.relayer_control WHERE singleton FOR UPDATE%",
+    )
+    .await;
+    barrier.commit().await.unwrap();
+    enabled.await.unwrap().unwrap();
+    signer.await.unwrap().unwrap();
+    let restarted = state(replica_pool.clone(), settings());
+    let saved = restarted.relayer_control.read().await.unwrap();
+    assert!(saved.enabled);
+    assert_eq!(saved.signer, SignerPreference::Direct);
+    assert_eq!(saved.revision, initial.revision + 3);
+    let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM ops.admin_audit WHERE domain = 'economy' AND target = 'relayer' ORDER BY id")
+        .fetch_all(&db.pool).await.unwrap();
+    assert_eq!(actions.len(), 3);
+    assert_eq!(actions[0], "relayer.toggle");
+    let (actor, result): (String, String) =
+        sqlx::query_as("SELECT actor, result FROM ops.admin_audit ORDER BY id LIMIT 1")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(actor, "token:economy-admin");
+    assert_eq!(result, "ok");
+    replica_pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn relayer_control_audit_failure_rolls_back_and_missing_authority_refuses() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_audit",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    let control = RelayerControl::new(db.pool.clone());
+    let before = control.read().await.unwrap();
+    let mut blocked = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.relayer_control IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocked)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        control.read().await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "authority wait has a finite deadline"
+    );
+    blocked.rollback().await.unwrap();
+    sqlx::raw_sql("CREATE FUNCTION ops.refuse_relayer_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit unavailable'; END; $$; CREATE TRIGGER refuse_relayer_audit BEFORE INSERT ON ops.admin_audit FOR EACH ROW EXECUTE FUNCTION ops.refuse_relayer_audit();")
+        .execute(&db.pool).await.unwrap();
+    assert!(matches!(
+        control.set_enabled(false, "operator").await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert_eq!(control.read().await.unwrap(), before);
+    sqlx::query("DELETE FROM shop.relayer_control")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let restarted = RelayerControl::new(db.pool.clone());
+    assert!(matches!(
+        restarted.read().await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert!(matches!(
+        restarted.set_enabled(true, "operator").await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM shop.relayer_control")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+        0
+    );
+    db.drop().await;
+    assert!(matches!(
+        RelayerControl::new(lazy_pool()).read().await,
+        Err(ApiError::RelayerUnavailable(_))
+    ));
+}
+
+#[tokio::test]
+async fn relayer_control_upgrade_seeds_once_and_preserves_operator_choice() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_upgrade",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    sqlx::query("DROP TABLE shop.relayer_control")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    crate::db::schema_migrate::migrate(&db.pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    let control = RelayerControl::new(db.pool.clone());
+    assert!(control.read().await.unwrap().enabled);
+    control.set_enabled(false, "operator").await.unwrap();
+    control
+        .set_signer(super::admin::SignerPreference::Oz, "operator")
+        .await
+        .unwrap();
+    let chosen = control.read().await.unwrap();
+    crate::db::schema_migrate::migrate(&db.pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+        .await
+        .unwrap();
+    assert_eq!(control.read().await.unwrap(), chosen);
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn missing_relayer_authority_never_forwards_and_refunds_reserved_quota() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_no_authority",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    seed_collection(&db.pool, COLLECTION).await;
+    let seen: Seen = Arc::new(Mutex::new(None));
+    let upstream = spawn_mock_upstream(
+        MockBehaviour {
+            status: 200,
+            body: "{}",
+            stall: None,
+        },
+        seen.clone(),
+    )
+    .await;
+    let app = upstream_app(&db.pool, &upstream, Duration::from_secs(2));
+    let replica_pool = PgPool::connect(&db.url).await.unwrap();
+    let bearer = format!("Bearer {ADMIN}");
+    for trial_mode in [false, true] {
+        let settings = if trial_mode {
+            trial_relay()
+        } else {
+            Settings::for_tests()
+        };
+        let replica = router(state(
+            replica_pool.clone(),
+            Settings {
+                admin_token: Some(ADMIN.into()),
+                data_writes_enabled: false,
+                ops_writes_enabled: false,
+                ..settings
+            },
+        ));
+        let (status, _) = send(
+            &replica,
+            "POST",
+            "/v1/admin/relayer/toggle",
+            Some(r#"{"enabled":false}"#.into()),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            status, 403,
+            "the emergency exemption still requires the bearer"
+        );
+        let (status, text) = send(
+            &replica,
+            "POST",
+            "/v1/admin/relayer/toggle",
+            Some(r#"{"enabled":false}"#.into()),
+            &[("authorization", &bearer)],
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        let (status, text) = send(
+            &replica,
+            "POST",
+            "/v1/admin/relayer/signer",
+            Some(r#"{"preference":"auto"}"#.into()),
+            &[("authorization", &bearer)],
+        )
+        .await;
+        assert_eq!(status, 200, "{text}");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM ops.admin_audit WHERE actor='token:economy-admin'"
+            )
+            .fetch_one(&replica_pool)
+            .await
+            .unwrap(),
+            if trial_mode { 4 } else { 2 }
+        );
+        let user = unique_address();
+        let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+        let (status, text) = post_with_auth(&app, &request).await;
+        assert_eq!(status, 503, "{text}");
+        assert!(text.contains("relayer toggle is OFF"), "{text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["not_sent"],
+            true
+        );
+        assert_eq!(row_count(&db.pool, &user).await, 0);
+        assert!(seen.lock().unwrap().is_none());
+    }
+    sqlx::query("DELETE FROM shop.relayer_control")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let user = unique_address();
+    let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+    let (status, text) = post_with_auth(&app, &request).await;
+    assert_eq!(status, 503, "{text}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["not_sent"],
+        true
+    );
+    assert_eq!(row_count(&db.pool, &user).await, 0);
+    assert!(seen.lock().unwrap().is_none());
+    replica_pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn toggling_a_no_rpc_local_relayer_never_skips_signature_verification() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_no_rpc",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    seed_collection(&db.pool, COLLECTION).await;
+    let state = state(
+        db.pool.clone(),
+        Settings {
+            oz_relayer_url: Some(spawn_fake_relayer().await),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            ..Settings::for_tests()
+        },
+    );
+    state.transaction.refresh_relayer_accounts().await.unwrap();
+    let app = router(state.clone());
+    let user = unique_address();
+    let body = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+    for enabled in [false, true] {
+        state
+            .relayer_control
+            .set_enabled(enabled, "operator")
+            .await
+            .unwrap();
+        let (status, response) = post_with_auth(&app, &body).await;
+        assert_eq!(status, 503, "{response}");
+        assert!(
+            response.contains("cannot be verified without an RPC endpoint"),
+            "{response}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap()["not_sent"],
+            true
+        );
+        assert_eq!(row_count(&db.pool, &user).await, 0);
+    }
+    db.drop().await;
+}
+
+// Query the server's wait state, rather than assuming two spawned tasks overlap.
+async fn wait_for_relayer_sql_lock(pool: &PgPool, query: &str) {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity
+                 WHERE datname = current_database() AND pid <> pg_backend_pid()
+                   AND state = 'active' AND wait_event_type = 'Lock' AND query LIKE $1)",
+            )
+            .bind(query)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("control edit must wait on the expected SQL lock");
+}
+
+#[tokio::test]
+async fn relayer_authorization_captures_one_provider_across_operator_edit() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_captured",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    let seen: Seen = Arc::new(Mutex::new(None));
+    let upstream = spawn_mock_upstream(
+        MockBehaviour {
+            status: 200,
+            body: "{}",
+            stall: None,
+        },
+        seen.clone(),
+    )
+    .await;
+    let first = state(
+        db.pool.clone(),
+        Settings {
+            transactions_upstream_url: Some(upstream),
+            collections_chain_id: 80_002,
+            ..Settings::for_tests()
+        },
+    );
+    let replica_pool = PgPool::connect(&db.url).await.unwrap();
+    let second = state(replica_pool.clone(), Settings::for_tests());
+    let authorized = first.transaction.authorize_relay().await.unwrap();
+    second
+        .relayer_control
+        .set_signer(super::admin::SignerPreference::Direct, "operator")
+        .await
+        .unwrap();
+    assert!(first.transaction.authorize_relay().await.is_err());
+    second
+        .relayer_control
+        .set_enabled(false, "operator")
+        .await
+        .unwrap();
+    // A previously captured provider remains authorized even after both edits.
+    let reply = authorized
+        .upstream()
+        .unwrap()
+        .forward(b"{}", Some("application/json"))
+        .await
+        .unwrap();
+    assert!(reply.is_success());
+    assert!(seen.lock().unwrap().is_some());
+    assert!(first.transaction.authorize_relay().await.is_err());
+    // Exercise the local send branch too: it formerly performed a second
+    // control read after the HTTP handler selected the route.
+    second
+        .relayer_control
+        .set_enabled(true, "operator")
+        .await
+        .unwrap();
+    second
+        .relayer_control
+        .set_signer(super::admin::SignerPreference::Auto, "operator")
+        .await
+        .unwrap();
+    let (rpc, _) = spawn_fake_chain().await;
+    let local = state(
+        db.pool.clone(),
+        Settings {
+            polygon_rpc_url: Some(rpc),
+            oz_relayer_url: Some(spawn_fake_relayer().await),
+            oz_relayer_id: Some("relayer-under-test".into()),
+            oz_relayer_api_key: Some("api-key-under-test".into()),
+            ..Settings::for_tests()
+        },
+    );
+    let authorized = local.transaction.authorize_relay().await.unwrap();
+    assert!(authorized.upstream().is_none());
+    second
+        .relayer_control
+        .set_signer(super::admin::SignerPreference::Direct, "operator")
+        .await
+        .unwrap();
+    second
+        .relayer_control
+        .set_enabled(false, "operator")
+        .await
+        .unwrap();
+    assert!(local.transaction.authorize_relay().await.is_err());
+    let user = unique_address();
+    let request = tx_body(&user, COLLECTION, &split_sig_calldata(&user));
+    let tx = super::transaction::parse_send_transaction_request(request.as_bytes()).unwrap();
+    let hash = authorized.send(&tx).await.unwrap();
+    assert_eq!(hash.len(), 66);
+    replica_pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn relayer_sql_deadlines_release_backends_and_preserve_pool_settings() {
+    let Some(db) = crate::db::scratch::OwnedDatabase::new(
+        "relayer_sql_deadline",
+        crate::db::scratch::Schema::Full,
+        3,
+    )
+    .await
+    else {
+        return;
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&db.url)
+        .await
+        .unwrap();
+    let control = RelayerControl::new(pool.clone());
+    let settings_sql =
+        "SELECT current_setting('lock_timeout'), current_setting('statement_timeout')";
+    let before: (String, String) = sqlx::query_as(settings_sql).fetch_one(&pool).await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut blocker = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE shop.relayer_control IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    for edit in [false, true] {
+        let failure = if edit {
+            control.set_enabled(false, "operator").await
+        } else {
+            control.read().await
+        };
+        assert!(matches!(failure, Err(ApiError::RelayerUnavailable(_))));
+        // The table stays locked: client cancellation alone cannot make the
+        // blocked statement finish. Server bounds must free this same backend.
+        let (reused_pid, settings): (i32, (String, String)) =
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let reused_pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                let settings = sqlx::query_as(settings_sql).fetch_one(&pool).await.unwrap();
+                (reused_pid, settings)
+            })
+            .await
+            .expect("server lock deadline must release the pooled backend");
+        assert_eq!(reused_pid, pid);
+        assert_eq!(settings, before);
+    }
+    blocker.rollback().await.unwrap();
+    // A statement that holds no contended lock is still bounded server-side.
+    sqlx::raw_sql("CREATE FUNCTION ops.slow_relayer_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(10); RETURN NEW; END; $$; CREATE TRIGGER slow_relayer_audit BEFORE INSERT ON ops.admin_audit FOR EACH ROW EXECUTE FUNCTION ops.slow_relayer_audit();")
+        .execute(&db.pool).await.unwrap();
+    let error = control.set_enabled(false, "operator").await.unwrap_err();
+    assert!(error.to_string().contains("Re-read GET /v1/admin/relayer"));
+    let saved = tokio::time::timeout(Duration::from_secs(1), control.read())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(saved.enabled);
+    assert_eq!(saved.revision, 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        pid
+    );
+    assert_eq!(
+        sqlx::query_as::<_, (String, String)>(settings_sql)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ops.admin_audit")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
+/// The economy state over a scripted chain with the escrow configured.
+async fn scripted_escrow_state(pool: &PgPool, chain: Arc<ScriptedChain>) -> SharedState {
+    let url = spawn_scripted_chain(chain).await;
+    let relayer = PrivateKeySigner::random();
+    let settings = Settings {
+        polygon_rpc_url: Some(url.clone()),
+        eth_rpc_url: Some(url),
+        meta_tx_broadcast_enabled: true,
+        relayer_private_key: Some(hex::encode(relayer.to_bytes())),
+        admin_token: Some(ADMIN.into()),
+        landiler_escrow_address: Some(ESCROW.into()),
+        ..Settings::for_tests()
+    };
+    state(pool.clone(), settings)
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct RecordedAction {
+    status: String,
+    tx_hash: Option<String>,
+    signed_tx: Option<String>,
+    dead_seen: bool,
+    released_tx_hashes: Option<Vec<String>>,
+}
+
+async fn recorded_action(pool: &PgPool, table: &str, key: &str) -> RecordedAction {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT status, tx_hash, signed_tx, dead_seen_at IS NOT NULL AS dead_seen, \
+         released_tx_hashes FROM shop.{table} WHERE idempotency_key = $1"
+    )))
+    .bind(key)
+    .fetch_one(pool)
+    .await
+    .expect("recorded row")
+}
+
+/// Moves a row's first dead look more than ten minutes into the past.
+async fn age_action_dead_look(pool: &PgPool, table: &str, key: &str) {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE shop.{table} SET dead_seen_at = timezone('UTC', now()) - interval '11 minutes' \
+         WHERE idempotency_key = $1"
+    )))
+    .bind(key)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A reconciler pass whose clock puts every row past the settle grace.
+async fn escrow_pass(state: &SharedState) -> u64 {
+    let signer = state.transaction.direct_signer().unwrap();
+    crate::checkout::reconcile::reconcile_escrow_actions_once(
+        state,
+        signer,
+        now() + chrono::Duration::minutes(3),
+    )
+    .await
+    .unwrap()
+}
+
+/// A released usage grant the release worker sent under
+/// `release:grant:{id}`. Its collection keeps the mixed case a grant may
+/// be written with; the escrow row's is lowercase.
+async fn released_grant(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO shop.usage_grants (grantee_address, urn, token_id, collection, category, \
+         unlock_at, status) VALUES ($1, 'urn:test:dead-release', '7', $2, 'wearable', \
+         timezone('UTC', now()) - interval '1 hour', 'released') RETURNING id",
+    )
+    .bind(BUYER)
+    .bind(CLAIM_COLLECTION.replace("ffc", "FFC"))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn grant_status(pool: &PgPool, id: i64) -> String {
+    sqlx::query_scalar("SELECT status FROM shop.usage_grants WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Makes every recorded transaction of the scripted relayer look dead: a
+/// finalized transaction of another sender holds its nonce.
+fn take_the_recorded_nonce(chain: &ScriptedChain) {
+    chain
+        .taken_nonces
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    chain
+        .finalized_taken_nonces
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// An escrow release records its signed transaction before it is sent: a
+/// send that never reached the node leaves the row `sent` with the bytes,
+/// and the reconciler re-sends exactly those bytes and settles the row. A
+/// keyless action is inserted `pending` and recorded the same way.
+#[tokio::test]
+async fn an_escrow_release_is_recorded_before_its_send_and_resent_by_the_reconciler() {
+    let Some(db) = crate::test_db::OwnDatabase::create("escrow_recorded").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    chain
+        .drop_sends
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    let app = router(state.clone());
+    let key = format!("release:{}", Uuid::new_v4());
+    let body = json!({ "collection": CLAIM_COLLECTION, "tokenId": "7", "buyer": BUYER });
+
+    let (status, reply) = keyed_post(&app, "/v1/escrow/release", &key, &body).await;
+    assert_eq!(status, 504, "recorded, but its send failed: {reply}");
+    let row = recorded_action(&db.pool, "escrow_actions", &key).await;
+    assert_eq!(row.status, "sent", "{row:?}");
+    let recorded = row.tx_hash.clone().unwrap();
+    assert_eq!(hash_of_hex(row.signed_tx.as_deref().unwrap()), recorded);
+    assert!(
+        chain.accepted_hashes().is_empty(),
+        "nothing reached the node"
+    );
+
+    let (status, reply) = keyed_post(&app, "/v1/escrow/release", &key, &body).await;
+    assert_eq!(
+        (status, reply["txHash"].as_str()),
+        (200, Some(recorded.as_str())),
+        "a replay answers the recorded hash and signs nothing"
+    );
+
+    assert_eq!(escrow_pass(&state).await, 1);
+    assert_eq!(
+        chain.accepted_hashes(),
+        vec![recorded.clone()],
+        "the recorded bytes, re-sent"
+    );
+    let row = recorded_action(&db.pool, "escrow_actions", &key).await;
+    assert_eq!(
+        (row.status.as_str(), row.tx_hash.as_deref()),
+        ("confirmed", Some(recorded.as_str()))
+    );
+
+    let bearer = format!("Bearer {ADMIN}");
+    let (status, text) = send(
+        &app,
+        "POST",
+        "/v1/escrow/reclaim",
+        Some(json!({ "collection": CLAIM_COLLECTION, "tokenId": "8" }).to_string()),
+        &[("authorization", &bearer)],
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    let keyless: Value = serde_json::from_str(&text).unwrap();
+    let keyless = keyless["txHash"].as_str().unwrap();
+    let (status, raw): (String, Option<String>) =
+        sqlx::query_as("SELECT status, signed_tx FROM shop.escrow_actions WHERE tx_hash = $1")
+            .bind(keyless)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "sent");
+    assert_eq!(hash_of_hex(raw.as_deref().unwrap()), keyless);
+    db.drop().await;
+}
+
+/// A caller whose claim another caller re-armed since records and sends
+/// nothing, and a pass holding a receipt for a hash the row no longer holds
+/// settles nothing.
+#[tokio::test]
+async fn a_superseded_escrow_claim_records_and_sends_nothing() {
+    use crate::checkout::recorded::{self, Ledger};
+    let Some(db) = crate::test_db::OwnDatabase::create("escrow_fenced").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    let key = format!("release:{}", Uuid::new_v4());
+    let claim = |at| {
+        let pool = db.pool.clone();
+        let key = key.clone();
+        async move {
+            claim_escrow_action(
+                &pool,
+                &EscrowActionClaim {
+                    key: &key,
+                    action: "release",
+                    collection: CLAIM_COLLECTION,
+                    token_id: "7",
+                    buyer: Some(BUYER),
+                    escrow_address: ESCROW,
+                    chain_id: 137,
+                },
+                at,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let stalled_at = now() - chrono::Duration::minutes(5);
+    assert!(claim(stalled_at).await.claimed);
+    sqlx::query("UPDATE shop.escrow_actions SET status = 'error' WHERE idempotency_key = $1")
+        .bind(&key)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(claim(now()).await.rearmed, "another caller re-arms it");
+
+    let id = recorded::id_of(&db.pool, Ledger::EscrowActions, &key)
+        .await
+        .unwrap();
+    let signer = state.transaction.direct_signer().unwrap();
+    let call = crate::checkout::calls::BrokerCall {
+        to: ESCROW.parse().unwrap(),
+        data: Bytes::new(),
+    };
+    let late = recorded::send_recorded(
+        &db.pool,
+        signer,
+        Ledger::EscrowActions,
+        id,
+        stalled_at,
+        call,
+    )
+    .await;
+    assert!(matches!(late, Err(ApiError::Conflict(_))), "{late:?}");
+    assert!(chain.accepted_hashes().is_empty(), "nothing was sent");
+    let row = recorded_action(&db.pool, "escrow_actions", &key).await;
+    assert_eq!(
+        (row.status.as_str(), row.tx_hash),
+        ("pending", None),
+        "the current claimant's row is untouched"
+    );
+
+    let (read, holds) = (
+        format!("{:#x}", B256::repeat_byte(0x77)),
+        format!("{:#x}", B256::repeat_byte(0x78)),
+    );
+    sqlx::query(
+        "UPDATE shop.escrow_actions SET status = 'sent', tx_hash = $2, \
+         updated_at = timezone('UTC', now()) - interval '1 hour' WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .bind(&holds)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        !recorded::settle(&db.pool, Ledger::EscrowActions, id, &read, "confirmed")
+            .await
+            .unwrap(),
+        "a receipt for a hash the row no longer holds settles nothing"
+    );
+    assert_eq!(
+        recorded_action(&db.pool, "escrow_actions", &key)
+            .await
+            .status,
+        "sent"
+    );
+    assert!(
+        recorded::settle(&db.pool, Ledger::EscrowActions, id, &holds, "confirmed")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        recorded_action(&db.pool, "escrow_actions", &key)
+            .await
+            .status,
+        "confirmed"
+    );
+    db.drop().await;
+}
+
+/// A recorded escrow release that can never mine is released by the
+/// reconciler only after two dead looks ten minutes apart. The release puts
+/// the usage grant the worker marked `released` back to `active`, so the
+/// worker's next call with the same key sends one new release, which
+/// settles; a pass still holding the dead transaction changes nothing.
+#[tokio::test]
+async fn a_dead_escrow_release_is_released_after_two_looks_and_its_grant_released_again() {
+    use crate::checkout::recorded::{self, Ledger, Recheck};
+    let Some(db) = crate::test_db::OwnDatabase::create("escrow_dead").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    chain
+        .drop_sends
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    let app = router(state.clone());
+    let grant = released_grant(&db.pool).await;
+    let key = format!("release:grant:{grant}");
+    let body = json!({ "collection": CLAIM_COLLECTION, "tokenId": "7", "buyer": BUYER });
+
+    let (status, _) = keyed_post(&app, "/v1/escrow/release", &key, &body).await;
+    assert_eq!(status, 504);
+    let dead = recorded_action(&db.pool, "escrow_actions", &key).await;
+    let (dead_hash, dead_raw) = (dead.tx_hash.unwrap(), dead.signed_tx.unwrap());
+    take_the_recorded_nonce(&chain);
+
+    assert_eq!(escrow_pass(&state).await, 0);
+    let row = recorded_action(&db.pool, "escrow_actions", &key).await;
+    assert_eq!((row.status.as_str(), row.dead_seen), ("sent", true));
+    assert_eq!(
+        escrow_pass(&state).await,
+        0,
+        "a second look right after is not enough"
+    );
+    assert_eq!(grant_status(&db.pool, grant).await, "released");
+
+    age_action_dead_look(&db.pool, "escrow_actions", &key).await;
+    assert_eq!(escrow_pass(&state).await, 1);
+    let row = recorded_action(&db.pool, "escrow_actions", &key).await;
+    assert_eq!(
+        (
+            row.status.as_str(),
+            row.tx_hash,
+            row.signed_tx,
+            row.dead_seen
+        ),
+        ("error", None, None, false)
+    );
+    assert_eq!(row.released_tx_hashes, Some(vec![dead_hash.clone()]));
+    assert_eq!(
+        grant_status(&db.pool, grant).await,
+        "active",
+        "the item is still in escrow, so the grant is due again"
+    );
+    assert!(chain.accepted_hashes().is_empty());
+
+    let (status, reply) = keyed_post(&app, "/v1/escrow/release", &key, &body).await;
+    assert_eq!(status, 200, "the worker's retry re-arms and sends: {reply}");
+    let fresh = reply["txHash"].as_str().unwrap().to_string();
+    assert_ne!(fresh, dead_hash);
+    assert_eq!(chain.accepted_hashes(), vec![fresh.clone()]);
+
+    let id = recorded::id_of(&db.pool, Ledger::EscrowActions, &key)
+        .await
+        .unwrap();
+    let signer = state.transaction.direct_signer().unwrap();
+    assert_eq!(
+        recorded::recheck(
+            &db.pool,
+            signer,
+            Ledger::EscrowActions,
+            id,
+            &dead_hash,
+            &dead_raw
+        )
+        .await
+        .unwrap(),
+        Recheck::Moved
+    );
+
+    assert_eq!(escrow_pass(&state).await, 1);
+    let row = recorded_action(&db.pool, "escrow_actions", &key).await;
+    assert_eq!(
+        (row.status.as_str(), row.tx_hash.as_deref()),
+        ("confirmed", Some(fresh.as_str()))
+    );
+    assert_eq!(chain.accepted_hashes().len(), 1, "one release mined");
+    db.drop().await;
+}
+
+/// A released escrow transaction that mined after all is found when the
+/// claim is re-armed: it is recorded again and nothing new is signed.
+#[tokio::test]
+async fn a_released_escrow_release_that_mined_after_all_is_restored_not_resent() {
+    let Some(db) = crate::test_db::OwnDatabase::create("escrow_late").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    chain
+        .drop_sends
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    let app = router(state.clone());
+    let grant = released_grant(&db.pool).await;
+    let key = format!("release:grant:{grant}");
+    let body = json!({ "collection": CLAIM_COLLECTION, "tokenId": "7", "buyer": BUYER });
+    let (status, _) = keyed_post(&app, "/v1/escrow/release", &key, &body).await;
+    assert_eq!(status, 504);
+    let dead = recorded_action(&db.pool, "escrow_actions", &key)
+        .await
+        .tx_hash
+        .unwrap();
+    take_the_recorded_nonce(&chain);
+    escrow_pass(&state).await;
+    age_action_dead_look(&db.pool, "escrow_actions", &key).await;
+    assert_eq!(escrow_pass(&state).await, 1);
+    assert_eq!(grant_status(&db.pool, grant).await, "active");
+
+    chain.mined_elsewhere.lock().unwrap().push(dead.clone());
+    let (status, reply) = keyed_post(&app, "/v1/escrow/release", &key, &body).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(
+        reply["txHash"],
+        dead.as_str(),
+        "the late receipt settles it"
+    );
+    let row = recorded_action(&db.pool, "escrow_actions", &key).await;
+    assert_eq!(
+        (row.status.as_str(), row.tx_hash.as_deref()),
+        ("sent", Some(dead.as_str()))
+    );
+    assert_eq!(row.released_tx_hashes, Some(vec![]));
+    assert!(
+        chain.accepted_hashes().is_empty(),
+        "nothing new was signed or sent"
+    );
+    assert_eq!(escrow_pass(&state).await, 1);
+    assert_eq!(
+        recorded_action(&db.pool, "escrow_actions", &key)
+            .await
+            .status,
+        "confirmed"
+    );
+    db.drop().await;
+}
+
+/// A NAME transfer records its transaction before the send, and the retry
+/// with the same key re-sends the recorded bytes rather than signing another
+/// transfer. A recorded transfer that can never mine is released by the
+/// reconciler after two dead looks, and the next request transfers again.
+#[tokio::test]
+async fn a_recorded_name_transfer_is_resent_and_a_dead_one_released_for_a_new_transfer() {
+    let Some(db) = crate::test_db::OwnDatabase::create("name_transfer_recorded").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    chain
+        .drop_sends
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (state, _) = scripted_state(&db.pool, chain.clone()).await;
+    let app = router(state.clone());
+    let key = format!("transfer-{}", Uuid::new_v4());
+    let body = json!({ "tokenId": "7", "toAddress": BUYER });
+
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/transfer", &key, &body).await;
+    assert_eq!(status, 504, "{reply}");
+    let row = recorded_action(&db.pool, "name_transfers", &key).await;
+    let recorded = row.tx_hash.unwrap();
+    assert_eq!(hash_of_hex(row.signed_tx.as_deref().unwrap()), recorded);
+    assert!(chain.accepted_hashes().is_empty());
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/transfer", &key, &body).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["txHash"], recorded.as_str());
+    assert_eq!(chain.accepted_hashes(), vec![recorded]);
+    assert_eq!(
+        recorded_action(&db.pool, "name_transfers", &key)
+            .await
+            .status,
+        "confirmed"
+    );
+
+    let key = format!("transfer-{}", Uuid::new_v4());
+    chain
+        .drop_sends
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (status, _) = keyed_post(&app, "/v1/broker/names/transfer", &key, &body).await;
+    assert_eq!(status, 504);
+    let dead = recorded_action(&db.pool, "name_transfers", &key)
+        .await
+        .tx_hash
+        .unwrap();
+    take_the_recorded_nonce(&chain);
+    let signer = state.eth_signer.as_ref().unwrap();
+    let clock = now() + chrono::Duration::minutes(3);
+    let pass = || crate::checkout::reconcile::reconcile_name_transfers_once(&state, signer, clock);
+    assert_eq!(pass().await.unwrap(), 0);
+    assert!(
+        recorded_action(&db.pool, "name_transfers", &key)
+            .await
+            .dead_seen
+    );
+    age_action_dead_look(&db.pool, "name_transfers", &key).await;
+    // The age that counts is the transaction's record, not the claim's: an
+    // old key whose transaction was recorded just now is still released.
+    sqlx::query(
+        "UPDATE shop.name_transfers SET created_at = timezone('UTC', now()) - interval '30 days' \
+         WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(pass().await.unwrap(), 1);
+    let row = recorded_action(&db.pool, "name_transfers", &key).await;
+    assert_eq!((row.status.as_str(), row.tx_hash), ("error", None));
+    assert_eq!(row.released_tx_hashes, Some(vec![dead.clone()]));
+
+    // The released key is never re-armed for another recipient.
+    let elsewhere = json!({ "tokenId": "7", "toAddress": ESCROW });
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/transfer", &key, &elsewhere).await;
+    assert_eq!(status, 409, "{reply}");
+    assert!(reply.to_string().contains("another"), "{reply}");
+    assert_eq!(
+        recorded_action(&db.pool, "name_transfers", &key)
+            .await
+            .status,
+        "error"
+    );
+    assert_eq!(chain.accepted_hashes().len(), 1, "nothing was sent");
+
+    let (status, reply) = keyed_post(&app, "/v1/broker/names/transfer", &key, &body).await;
+    assert_eq!(status, 200, "the released transfer is sent again: {reply}");
+    assert_ne!(reply["txHash"].as_str().unwrap(), dead);
+    assert_eq!(chain.accepted_hashes().len(), 2, "one new transfer mined");
+    assert_eq!(
+        recorded_action(&db.pool, "name_transfers", &key)
+            .await
+            .status,
+        "confirmed"
+    );
+    db.drop().await;
 }

@@ -15,9 +15,10 @@
 //! and is indistinguishable from the component not existing.
 
 use crate::gatekeeper::admission::cluster::safety::DispatchState;
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -87,9 +88,8 @@ pub enum IslandOccupant {
 /// Everything the subscriber needs beyond the bus: the access gate and the three LiveKit
 /// server-API calls the handover rests on.
 ///
-/// Each call surfaces a plain result. The fail-open and fail-closed decisions are deliberately
-/// left to the call sites below, because the two call sites make opposite ones for opposite
-/// reasons.
+/// Each call surfaces a plain result and the call sites decide what a failure means. Every ban
+/// lookup fails closed: the island gate and the stamp check both admit only on `Ok(false)`.
 #[async_trait]
 pub trait ClusterGateway: Send + Sync {
     fn safety_store(&self) -> Option<super::safety::SafetyStore> {
@@ -228,18 +228,18 @@ fn accept_assignment_session(wallet: &str, session: &str) -> bool {
 /// Self-hosted LiveKit ignores the cutoff; this value does not protect against old-token reuse there.
 #[cfg(test)]
 fn next_whole_second_unix() -> u64 {
-    now_unix_ms().div_euclid(1000) as u64 + 1
+    crate::casts::non_negative(now_unix_ms().div_euclid(1000)) + 1
 }
 
 fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
+        .map(crate::casts::millis_i64)
         .unwrap_or_default()
 }
 
 fn now_unix_seconds() -> u64 {
-    now_unix_ms().div_euclid(1000).max(0) as u64
+    crate::casts::non_negative(now_unix_ms().div_euclid(1000))
 }
 
 pub(crate) fn island_token_not_before(floor: u64, now_ms: u64) -> u64 {
@@ -270,10 +270,10 @@ fn fenced_token_is_fresh(expires_at_unix: Option<u64>) -> bool {
 impl ClusterSubscriber {
     pub(crate) fn admission_now_ms(&self) -> u64 {
         #[cfg(test)]
-        if let Some((base, elapsed)) = *self.test_clock.lock().unwrap() {
-            return base.saturating_add(elapsed.elapsed().as_millis().min(u64::MAX as u128) as u64);
+        if let Some((base, elapsed)) = *self.test_clock.lock() {
+            return base.saturating_add(crate::casts::millis(elapsed.elapsed()));
         }
-        now_unix_ms().max(0) as u64
+        crate::casts::non_negative(now_unix_ms())
     }
 
     pub fn new(
@@ -322,7 +322,7 @@ impl ClusterSubscriber {
     /// Hands every assignment minted from now on to `sockets`, the `/ws` connector's, in place
     /// of any attached before.
     pub fn attach_sockets(&self, sockets: Arc<dyn IslandSockets>) {
-        *self.sockets.lock().unwrap() = Some(sockets);
+        *self.sockets.lock() = Some(sockets);
     }
 
     pub fn peers(&self) -> &Arc<ClusterPeerState> {
@@ -346,7 +346,7 @@ impl ClusterSubscriber {
             return;
         }
 
-        let mut lifecycle = self.lifecycle.lock().unwrap();
+        let mut lifecycle = self.lifecycle.lock();
         if lifecycle.owner.is_some() {
             return;
         }
@@ -381,7 +381,7 @@ impl ClusterSubscriber {
     /// orchestrator kills the process.
     pub async fn stop(&self) {
         let owner = {
-            let mut lifecycle = self.lifecycle.lock().unwrap();
+            let mut lifecycle = self.lifecycle.lock();
             let owner = lifecycle.owner.take();
             lifecycle.subscription = None;
             self.recovery.clear();
@@ -454,7 +454,7 @@ impl ClusterSubscriber {
             let Some(me) = Weak::upgrade(&weak) else {
                 return;
             };
-            let lifecycle = me.lifecycle.lock().unwrap();
+            let lifecycle = me.lifecycle.lock();
             if !lifecycle
                 .owner
                 .as_ref()
@@ -494,7 +494,7 @@ impl ClusterSubscriber {
     where
         F: FnOnce(Arc<Self>) -> futures::future::BoxFuture<'static, ()> + Send + 'static,
     {
-        let lifecycle = self.lifecycle.lock().unwrap();
+        let lifecycle = self.lifecycle.lock();
         self.spawn_scoped(lifecycle.owner.as_ref().unwrap().clone(), wallet, work);
     }
 
@@ -602,7 +602,7 @@ impl ClusterSubscriber {
     }
 
     fn announce_class(self: &Arc<Self>, wallet: &str, session: &str, maintenance: bool) {
-        let lifecycle = self.lifecycle.lock().unwrap();
+        let lifecycle = self.lifecycle.lock();
         let Some(owner) = lifecycle.owner.clone() else {
             return;
         };
@@ -627,19 +627,23 @@ impl ClusterSubscriber {
         );
     }
 
-    /// The one gate in this service that fails open: a background feed has no caller to return an
-    /// error to, and failing closed would stop island formation for everyone during an outage of
-    /// the store behind it. Nothing is remembered on failure, so the next event retries.
+    /// Admission proceeds only on a positive "not banned" answer. A lookup failure defers the
+    /// assignment: nothing is minted or remembered, so a later hint or reconnect retries it.
     ///
     /// Only this platform's ban store is consulted. Upstream also ORs in a deny-list lookup, for
     /// which this platform has no equivalent store; see the stream notes.
-    async fn is_denied(&self, wallet: &str) -> bool {
+    async fn admission_withheld(&self, wallet: &str) -> bool {
         match self.gateway.is_denied(wallet).await {
-            Ok(denied) => denied,
+            Ok(denied) => {
+                if denied {
+                    crate::gatekeeper::admission::cluster::metrics::cluster_banned_skipped();
+                }
+                denied
+            }
             Err(_) => {
                 crate::gatekeeper::admission::cluster::metrics::cluster_access_check_failed();
-                tracing::warn!(%wallet, reason = "gateway failure", "access check failed; allowing");
-                false
+                tracing::warn!(%wallet, reason = "gateway failure", "access check failed; admission deferred");
+                true
             }
         }
     }
@@ -669,17 +673,17 @@ impl ClusterSubscriber {
         if change.cluster_id.is_empty() || !accept_assignment_session(wallet, &change.session) {
             return;
         }
-        if let Some(authority) = &self.assignment_fence {
-            if !matches!(
+        if let Some(authority) = &self.assignment_fence
+            && !matches!(
                 tokio::time::timeout(
                     super::fence::FENCE_CALL_TIMEOUT,
                     authority.accept_selected_hint(wallet, change)
                 )
                 .await,
                 Ok(true)
-            ) {
-                return;
-            }
+            )
+        {
+            return;
         }
         self.reconcile_current(wallet, &change.session, true, takeover.as_ref())
             .await;
@@ -834,7 +838,7 @@ impl ClusterSubscriber {
         conn_str: String,
         stamp: &PulseAdmissionStamp,
     ) {
-        let sockets = self.sockets.lock().unwrap().clone();
+        let sockets = self.sockets.lock().clone();
         let Some(sockets) = sockets else {
             crate::gatekeeper::admission::cluster::metrics::cluster_island_undelivered();
             if !self.unattached_reported.swap(true, Ordering::Relaxed) {
@@ -948,7 +952,7 @@ impl ClusterSubscriber {
 
     #[cfg(test)]
     pub(crate) async fn verify_stamp(&self, stamp: &PulseAdmissionStamp) -> bool {
-        if !stamp.valid() || self.is_denied(&stamp.wallet).await {
+        if !stamp.valid() || self.admission_withheld(&stamp.wallet).await {
             return false;
         }
         let Some(current) = self.lookup_current(&stamp.wallet, &stamp.session).await else {
@@ -1161,7 +1165,13 @@ impl ClusterSubscriber {
                 // The durable-for-this-process dispatch receipt already exists before polling RPC.
                 let outcome = self
                     .gateway
-                    .remove_participant(&room, wallet, Some(receipt.cutoff as i64))
+                    .remove_participant(
+                        &room,
+                        wallet,
+                        Some(crate::protocol::bus::cluster::cutoff_seconds(
+                            receipt.cutoff,
+                        )),
+                    )
                     .await;
                 match outcome {
                     Ok(_) => {
@@ -1252,7 +1262,13 @@ impl ClusterSubscriber {
                 );
                 match self
                     .gateway
-                    .remove_participant(&room, wallet, Some(receipt.cutoff as i64))
+                    .remove_participant(
+                        &room,
+                        wallet,
+                        Some(crate::protocol::bus::cluster::cutoff_seconds(
+                            receipt.cutoff,
+                        )),
+                    )
                     .await
                 {
                     Ok(_) => self.receipts.set(
@@ -1313,7 +1329,6 @@ impl ClusterSubscriber {
             || self
                 .sockets
                 .lock()
-                .unwrap()
                 .as_ref()
                 .is_some_and(|sockets| sockets.selected_transport_is_current(snapshot))
     }
@@ -1333,15 +1348,12 @@ impl ClusterSubscriber {
         let Some(snapshot) = self.lookup_current(wallet, session).await else {
             if let Some(authority) = &self.assignment_fence {
                 authority.settle_idle(wallet).await;
-                if let Some(target) = retirement {
-                    if let Some(payload) = target.lookup.encode() {
-                        if let Ok(reply) = self.bus.request(&target.lookup.subject(), payload).await
-                        {
-                            if let Some(reply) = target.lookup.decode_reply(&reply) {
-                                authority.retire_selected(target, reply).await;
-                            }
-                        }
-                    }
+                if let Some(target) = retirement
+                    && let Some(payload) = target.lookup.encode()
+                    && let Ok(reply) = self.bus.request(&target.lookup.subject(), payload).await
+                    && let Some(reply) = target.lookup.decode_reply(&reply)
+                {
+                    authority.retire_selected(target, reply).await;
                 }
             }
             crate::gatekeeper::admission::cluster::metrics::cluster_reannounce_unresolved();
@@ -1350,8 +1362,7 @@ impl ClusterSubscriber {
         if !self.acknowledge_receipts(&snapshot).await {
             return;
         }
-        if self.is_denied(wallet).await {
-            crate::gatekeeper::admission::cluster::metrics::cluster_banned_skipped();
+        if self.admission_withheld(wallet).await {
             return;
         }
         if self.same_authority(&snapshot).await.is_none() {
@@ -1708,7 +1719,13 @@ impl ClusterSubscriber {
                     // SFU RPC. Cancellation or unknown leaves every replica closed.
                     let outcome = self
                         .gateway
-                        .remove_participant(&room, &expected.wallet, Some(dispatch.cutoff as i64))
+                        .remove_participant(
+                            &room,
+                            &expected.wallet,
+                            Some(crate::protocol::bus::cluster::cutoff_seconds(
+                                dispatch.cutoff,
+                            )),
+                        )
                         .await;
                     use super::safety::{QuarantinePolicy, RemovalOutcome, classify_removal};
                     let classified = match outcome {
@@ -1826,7 +1843,7 @@ impl ClusterSubscriber {
 
     pub(crate) async fn replay_due(self: &Arc<Self>) {
         let due = {
-            let mut next = self.selected_reconcile_at.lock().unwrap();
+            let mut next = self.selected_reconcile_at.lock();
             let due = tokio::time::Instant::now() >= *next;
             if due {
                 *next = tokio::time::Instant::now() + Duration::from_secs(1);

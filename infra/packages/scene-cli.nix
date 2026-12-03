@@ -66,6 +66,7 @@ let
       app
       (root + /library/dcl-auth)
       (root + /library/dcl-http)
+      (root + /library/dcl-metrics)
       (root + /library/dcl-livekit-token)
       (root + /library/dcl-preview-tunnel)
       (root + /library/dcl-preview-tunnel-protocol)
@@ -75,9 +76,9 @@ let
       # A path dependency of the node's crates: its manifest has to load.
       (root + /library/vendor/rusty_enet)
       # The preview pages' shared sheets (src/start/chrome.rs).
-      (root + /apps/ui3/src/atoms/primitives.css)
-      (root + /apps/ui3/src/atoms/button.css)
-      (root + /apps/ui3/src/components/surface.css)
+      (root + /library/ui/apps/sites/primitives.css)
+      (root + /apps/creator-hub/packages/creator-hub/renderer/src/atoms/button.css)
+      (root + /apps/sites/src/features/components/chrome/surface.css)
       (root + /.cargo/config.toml)
     ];
   };

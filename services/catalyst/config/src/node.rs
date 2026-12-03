@@ -38,9 +38,12 @@ pub struct NodeConfig {
     pub http_server_port: u16,
 
     /// Direct backend proxies allowed to supply a single, overwritten X-Real-IP
-    /// for referral quotas and the `/contents` rate limit. Empty trusts only the
-    /// socket peer. These are the backend proxy networks, not the proxy's own
-    /// upstream CDN networks.
+    /// for referral quotas, the `/contents` rate limit and the per-source budget
+    /// of contract-wallet signature checks, and the `x-original-path` signed
+    /// requests are verified against. Empty trusts only a loopback peer; behind
+    /// an unlisted proxy, signed requests on paths it rewrote are refused. These
+    /// are the backend proxy networks, not the proxy's own upstream CDN
+    /// networks.
     #[arg(long, env = "HTTP_TRUSTED_PROXY_CIDRS", value_delimiter = ',')]
     pub http_trusted_proxy_cidrs: Vec<ipnet::IpNet>,
 
@@ -51,6 +54,10 @@ pub struct NodeConfig {
     /// Operator-local Prometheus scrape listener, separate from the application API.
     #[arg(long, env = "SERVE_METRICS_BIND", default_value = "127.0.0.1:5006")]
     pub serve_metrics_bind: String,
+
+    /// Operator-local scrape listener used by the standalone index process.
+    #[arg(long, env = "INDEX_METRICS_BIND", default_value = "127.0.0.1:5008")]
+    pub index_metrics_bind: String,
 
     #[arg(
         long,
@@ -96,6 +103,30 @@ pub struct NodeConfig {
     /// ONBOARDING_API_KEY_FILE); unset, both answer 401.
     #[arg(long, env = "ONBOARDING_API_KEY", hide_env_values = true)]
     pub onboarding_api_key: Option<String>,
+
+    /// Magic application audience for account deletion.
+    #[arg(long, env = "MAGIC_CLIENT_ID")]
+    pub magic_client_id: Option<String>,
+
+    /// Magic admin credential for account deletion, or MAGIC_SECRET_KEY_FILE.
+    #[arg(long, env = "MAGIC_SECRET_KEY", hide_env_values = true)]
+    pub magic_secret_key: Option<String>,
+
+    /// Exact browser origins authorized to request Magic account deletion. Empty refuses all origins.
+    #[arg(long, env = "ACCOUNT_DELETION_ALLOWED_ORIGINS", value_delimiter = ';')]
+    pub account_deletion_allowed_origins: Vec<String>,
+
+    /// Hourly Magic deletion attempt limit (wallet).
+    #[arg(long, env = "ACCOUNT_DELETION_WALLET_LIMIT", default_value_t = 3)]
+    pub account_deletion_wallet_limit: u32,
+
+    /// Hourly Magic deletion attempt limit (network).
+    #[arg(long, env = "ACCOUNT_DELETION_NETWORK_LIMIT", default_value_t = 20)]
+    pub account_deletion_network_limit: u32,
+
+    /// Hourly Magic deletion attempt limit (global).
+    #[arg(long, env = "ACCOUNT_DELETION_GLOBAL_LIMIT", default_value_t = 120)]
+    pub account_deletion_global_limit: u32,
 
     /// The map service `/lambdas/users/{address}/lands` points its parcel and
     /// estate images at (`<base>/v1/parcels/{x}/{y}/map.png`); empty is this
@@ -162,8 +193,10 @@ pub struct NodeConfig {
 
     /// Hold a Postgres session advisory lock per fleet-wide job, so several
     /// processes on one database run each of them in one process at a time
-    /// (`jobs::Leases`). Off, they run unconditionally: a node that never
-    /// runs a second process.
+    /// (`jobs::Leases`). The locks belong to one backend: `DATABASE_URL` must
+    /// be a direct connection or a pooler in session mode, never transaction
+    /// mode. Off, they run unconditionally: a node that never runs a second
+    /// process.
     #[arg(long, env = "JOB_LEASES_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub job_leases_enabled: bool,
 
@@ -171,6 +204,20 @@ pub struct NodeConfig {
     /// cluster must not share it.
     #[arg(long, env = "JOB_LEASE_NAMESPACE", default_value = "catalyst")]
     pub job_lease_namespace: String,
+
+    /// How often the lease session is checked, in milliseconds (at least
+    /// 3000). A check that fails or takes longer loses every lease of this
+    /// process, so this bounds how long a process that lost its session keeps
+    /// believing it holds a lease. `catalyst pulse` reads the same variable
+    /// for its generation lease.
+    #[arg(long, env = "JOB_LEASE_KEEPALIVE_MS", default_value_t = 5000)]
+    pub job_lease_keepalive_ms: u64,
+
+    /// How often a standby job asks for its lease again, in milliseconds (at
+    /// least `JOB_LEASE_KEEPALIVE_MS`), plus up to a quarter of jitter: the
+    /// longest a fleet-wide job waits for a new runner after its holder ends.
+    #[arg(long, env = "JOB_LEASE_POLL_MS", default_value_t = 15000)]
+    pub job_lease_poll_ms: u64,
 
     /// Run every periodic job's first pass at startup, without jitter or a
     /// first interval. For tests that must see each job's first pass (and
@@ -231,6 +278,14 @@ pub struct WritesConfig {
     #[arg(long, env = "CONTENT_WRITES_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub content_writes_enabled: bool,
 
+    /// The old content server's `READ_ONLY`: `true` turns the content write
+    /// path off as `CONTENT_WRITES_ENABLED=false` does, whatever that says
+    /// (the refusal wins), and `POST /entities` and `DELETE /scenes/{coord}`
+    /// answer the router's not-found, as the old server, which did not
+    /// register the route. The console's read-only toggle cannot lift it.
+    #[arg(long, env = "READ_ONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub read_only: bool,
+
     /// A catalyst base URL every local deploy is sent on to, unchanged, at
     /// `<url>/content/entities` once it committed here (src/content/forward.rs;
     /// local authority is unchanged). Unset forwards nothing. A public http(s)
@@ -267,6 +322,14 @@ pub struct WritesConfig {
     pub data_writes_enabled: bool,
 }
 
+impl WritesConfig {
+    /// Whether the content write path is on: `CONTENT_WRITES_ENABLED` and
+    /// not `READ_ONLY`.
+    pub fn content_writes(&self) -> bool {
+        self.content_writes_enabled && !self.read_only
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::config::Config;
@@ -297,6 +360,9 @@ mod tests {
                 "PG_POOL_SIZE={pg} SYNC_PG_POOL_SIZE={sync}"
             );
         }
+        assert_eq!(cli.node.job_lease_namespace, "catalyst");
+        assert_eq!(cli.node.job_lease_keepalive_ms, 5000);
+        assert_eq!(cli.node.job_lease_poll_ms, 15000);
         assert_eq!(cli.node.eth_network, "mainnet");
         assert_eq!(cli.node.request_timeout_secs, 60);
         assert!(cli.node.public_url.is_none());
@@ -372,6 +438,7 @@ mod tests {
         let c = cli;
         assert!(!c.writes.social_writes_enabled, "social writes are opt-in");
         assert!(!c.writes.content_writes_enabled, "local deploys are opt-in");
+        assert!(!c.writes.read_only && !c.writes.content_writes());
         assert!(
             c.writes.content_forward_upstream_url.is_none()
                 && c.writes.catalyrst_content_admin_token.is_none(),
@@ -387,6 +454,39 @@ mod tests {
         assert!(
             !c.writes.data_writes_enabled,
             "data-plane writes are opt-in, the social switch's twin"
+        );
+    }
+
+    #[test]
+    fn read_only_turns_content_writes_off_whatever_the_switch_says() {
+        let writes = |extra: &[&str]| {
+            let args = [&["x", "--database-url", "postgres:///catalyst"][..], extra].concat();
+            parse(&args).unwrap().writes.content_writes()
+        };
+        assert!(writes(&["--content-writes-enabled", "true"]));
+        assert!(!writes(&[
+            "--content-writes-enabled",
+            "true",
+            "--read-only",
+            "true"
+        ]));
+        assert!(!writes(&[
+            "--content-writes-enabled",
+            "false",
+            "--read-only",
+            "false"
+        ]));
+        assert!(!writes(&["--read-only", "true"]));
+        assert!(
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///catalyst",
+                "--read-only",
+                "yes"
+            ])
+            .is_err(),
+            "only true or false"
         );
     }
 }

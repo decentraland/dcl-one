@@ -2,9 +2,9 @@ import {
   CloseIcon,
   FileDownloadOutlinedIcon as DownloadIcon,
   GridViewOutlinedIcon as GridIcon,
-} from '@ui/atoms/icons-material';
-import IconButton from '@ui/atoms/IconButton';
-import Tooltip from '@ui/atoms/Tooltip';
+} from '/@/atoms/icons-material';
+import IconButton from '/@/atoms/IconButton';
+import { Tooltip } from '@dcl/one-ui';
 
 import type { LandScene } from '/@/modules/store/management/utils';
 import { t } from '/@/modules/store/translation/utils';

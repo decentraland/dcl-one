@@ -148,13 +148,34 @@ impl Moderation {
             .collect())
     }
 
+    /// The admins of `place_id` with their granters: those active, and those
+    /// whose grant a place removal at `revoked_at` ended (that cleanup stamps
+    /// its `removed_at`).
+    pub async fn notice_admins(
+        &self,
+        place_id: &str,
+        revoked_at: Option<NaiveDateTime>,
+    ) -> Result<Vec<(String, String)>, ApiError> {
+        Ok(sqlx::query_as(
+            "SELECT admin_address, added_by FROM social.scene_admins \
+             WHERE place_id = $1 AND (active OR removed_at = $2)",
+        )
+        .bind(place_id)
+        .bind(revoked_at)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Re-adding a removed admin flips the same row back to active.
     pub async fn add_admin(
         &self,
         place_id: &str,
         admin: &Address,
         added_by: &Address,
+        lobby: Option<&str>,
     ) -> Result<Uuid, ApiError> {
+        let mut tx = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
+        let at = super::lobby::prepare(&mut tx, lobby).await?;
         sqlx::query(
             "INSERT INTO social.scene_admins (place_id, admin_address, added_by, added_at, active, removed_at) \
              VALUES ($1, $2, $3, $4, TRUE, NULL) \
@@ -164,23 +185,50 @@ impl Moderation {
         .bind(place_id)
         .bind(admin)
         .bind(added_by)
-        .bind(now_utc())
-        .execute(&self.pool)
+        .bind(at)
+        .execute(&mut *tx)
         .await?;
+        super::lobby::apply(&mut tx, lobby, "sceneAdmins", admin.as_str(), true, at).await?;
+        tx.commit().await?;
         Ok(scene_admin_id(place_id, admin.as_str()))
     }
 
-    pub async fn remove_admin(&self, place_id: &str, admin: &Address) -> Result<u64, ApiError> {
+    pub async fn remove_admin(
+        &self,
+        place_id: &str,
+        admin: &Address,
+        lobby: Option<&str>,
+    ) -> Result<u64, ApiError> {
+        let mut tx = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
+        let at = super::lobby::prepare(&mut tx, lobby).await?;
         let res = sqlx::query(
             "UPDATE social.scene_admins SET active = FALSE, removed_at = $3 \
              WHERE place_id = $1 AND admin_address = $2 AND active",
         )
         .bind(place_id)
         .bind(admin)
-        .bind(now_utc())
-        .execute(&self.pool)
+        .bind(at)
+        .execute(&mut *tx)
         .await?;
+        super::lobby::apply(&mut tx, lobby, "sceneAdmins", admin.as_str(), false, at).await?;
+        tx.commit().await?;
         Ok(res.rows_affected())
+    }
+
+    /// Who granted `admin` on `place_id`, while that grant is active.
+    pub async fn active_admin_granter(
+        &self,
+        place_id: &str,
+        admin: &Address,
+    ) -> Result<Option<Address>, sqlx::Error> {
+        let granter: Option<String> = sqlx::query_scalar(
+            "SELECT added_by FROM social.scene_admins WHERE place_id = $1 AND admin_address = $2 AND active",
+        )
+        .bind(place_id)
+        .bind(admin)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(granter.and_then(|granter| Address::parse(&granter).ok()))
     }
 
     /// A database fault is an undetermined authority, not "not an admin".
@@ -241,10 +289,12 @@ impl Moderation {
         banned_by: &Address,
         rooms: &[String],
         place_title: &str,
+        lobby: Option<&str>,
     ) -> Result<(), ApiError> {
-        let mut txn = self.pool.begin().await?;
+        let mut txn = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
+        let at = super::lobby::prepare(&mut txn, lobby).await?;
         let version:NaiveDateTime=sqlx::query_scalar("INSERT INTO social.scene_bans (place_id,banned_address,banned_by,banned_at) VALUES ($1,$2,$3,$4) ON CONFLICT (place_id,banned_address) DO UPDATE SET banned_by=EXCLUDED.banned_by,banned_at=EXCLUDED.banned_at RETURNING banned_at")
-            .bind(place_id).bind(banned).bind(banned_by).bind(now_utc()).fetch_one(&mut *txn).await?;
+            .bind(place_id).bind(banned).bind(banned_by).bind(at).fetch_one(&mut *txn).await?;
         super::super::removal::scene(&mut txn, place_id, banned.as_str(), version, rooms).await?;
         self.social()?
             .notify_moderation_notification(
@@ -259,6 +309,15 @@ impl Moderation {
                 },
             )
             .await?;
+        super::lobby::apply(
+            &mut txn,
+            lobby,
+            "bannedAddresses",
+            banned.as_str(),
+            true,
+            at,
+        )
+        .await?;
         txn.commit().await?;
         Ok(())
     }
@@ -268,8 +327,10 @@ impl Moderation {
         place_id: &str,
         banned: &Address,
         place_title: &str,
+        lobby: Option<&str>,
     ) -> Result<u64, ApiError> {
-        let mut txn = self.pool.begin().await?;
+        let mut txn = crate::gatekeeper::webhook::durable::begin(&self.pool).await?;
+        let at = super::lobby::prepare(&mut txn, lobby).await?;
         let version:Option<NaiveDateTime>=sqlx::query_scalar("DELETE FROM social.scene_bans WHERE place_id=$1 AND banned_address=$2 RETURNING banned_at")
             .bind(place_id).bind(banned).fetch_optional(&mut *txn).await?;
         if let Some(version) = version {
@@ -289,6 +350,15 @@ impl Moderation {
                 )
                 .await?;
         }
+        super::lobby::apply(
+            &mut txn,
+            lobby,
+            "bannedAddresses",
+            banned.as_str(),
+            false,
+            at,
+        )
+        .await?;
         txn.commit().await?;
         Ok(u64::from(version.is_some()))
     }
@@ -331,13 +401,13 @@ impl Moderation {
     pub async fn ban(
         &self,
         actor: &Address,
-        scene: Option<&crate::world_identity::SceneId>,
+        scene: Option<&crate::access::SceneBanKey>,
         device: Option<&str>,
         now: NaiveDateTime,
     ) -> Result<Option<crate::access::Ban>, crate::AuthorityNotEstablished> {
         self.ban_at(
             actor,
-            scene.map(crate::world_identity::SceneId::as_str),
+            scene.map(crate::access::SceneBanKey::as_str),
             device,
             now,
         )
@@ -424,7 +494,11 @@ impl Moderation {
         match idx {
             Ok(None) => PermissionDecision::Allowed,
             Ok(Some(i)) => {
-                tracing::warn!(address = %addresses[i as usize], "rejected voice credentials for a platform-banned user");
+                let address = usize::try_from(i).ok().and_then(|i| addresses.get(i));
+                tracing::warn!(
+                    address = address.map_or("", Address::as_str),
+                    "rejected voice credentials for a platform-banned user"
+                );
                 PermissionDecision::refused(PLATFORM_BANNED_MSG)
             }
             Err(e) => PermissionDecision::undetermined("social.user_bans", &e),
@@ -904,7 +978,7 @@ impl super::BanStatus for Moderation {
     async fn ban(
         &self,
         actor: &Address,
-        scene: Option<&crate::world_identity::SceneId>,
+        scene: Option<&crate::access::SceneBanKey>,
         device: Option<&str>,
         now: NaiveDateTime,
     ) -> Result<Option<crate::access::Ban>, crate::AuthorityNotEstablished> {

@@ -67,6 +67,9 @@ fn typed_scene_rows(rows: &str) -> String {
 }
 
 impl PlacesComponent {
+    /// A scene takes its world's highlight and its world's operator
+    /// `highlighted_image` unless its own overlays decide them: its own image,
+    /// or its own clear (`null`), wins over the world's.
     fn scene_rows_sql(&self, content_index: usize) -> String {
         let binding = super::scene_identity::BOUND_WORLD_SCENE_FROM;
         let local = super::scene_identity::LOCAL_WORLD_SCENE;
@@ -98,11 +101,15 @@ impl PlacesComponent {
                'is_private', w.access_type <> 'unrestricted', 'show_in_places', w.show_in_places,
                'single_player', w.single_player, 'skybox_time', w.skybox_time,
                'settings_version', w.settings_version
-           ) || COALESCE(r.overlay, '{{}}'::jsonb) AS raw
+           ) || CASE WHEN wr.overlay ? 'highlighted_image'
+                     THEN jsonb_build_object('highlighted_image', wr.overlay->'highlighted_image')
+                     ELSE '{{}}'::jsonb END
+             || COALESCE(r.overlay, '{{}}'::jsonb) AS raw
     {binding}
     LEFT JOIN explore.place_moderation m ON m.place_id = p.identity::text
     LEFT JOIN explore.place_moderation wm ON wm.place_id = w.name
     LEFT JOIN explore.place_ranking r ON r.place_id = p.identity::text
+    LEFT JOIN explore.place_ranking wr ON wr.place_id = w.name
     WHERE {valid_parcels}
       AND w.blocked_since IS NULL AND w.show_in_places
       AND NOT COALESCE(m.disabled, false) AND NOT COALESCE(wm.disabled, false)
@@ -151,9 +158,10 @@ impl PlacesComponent {
         ));
         let columns = "id, base_position, title, description, creator_address, content_rating, categories, likes, dislikes, favorites, deployed_at, disabled, highlighted, raw, world_name, world, like_score_num, like_rate_num, ranking_num, skybox_time_num, user_count_num, user_visits_num, settings_version_num, created_at_ts, updated_at_ts, disabled_at_ts, textsearch";
         let local = crate::copies::origin::world_scene_rows_sql();
+        let shadowed = super::scene_identity::is_scene_id_sql("explore.place_indexed.id");
         super::ListSource {
             prefix: format!(
-                "WITH scene_catalogue AS (SELECT {columns}, false AS canonical_scene FROM explore.place_indexed WHERE NOT EXISTS (SELECT 1 FROM explore.world_scene_place p WHERE p.identity = CASE WHEN pg_input_is_valid(regexp_replace(explore.place_indexed.id, '^urn:uuid:', '', 'i'), 'uuid') THEN regexp_replace(explore.place_indexed.id, '^urn:uuid:', '', 'i')::uuid END) UNION ALL SELECT {columns}, true AS canonical_scene FROM ({rows}) scene_rows WHERE true {local}) "
+                "WITH scene_catalogue AS (SELECT {columns}, false AS canonical_scene FROM explore.place_indexed WHERE NOT {shadowed} UNION ALL SELECT {columns}, true AS canonical_scene FROM ({rows}) scene_rows WHERE true {local}) "
             ),
             relation: "scene_catalogue AS place_indexed",
             scene_projection: true,

@@ -28,6 +28,9 @@ pub enum AppError {
     #[error("{0}")]
     PayloadTooLarge(String),
 
+    #[error("{0}")]
+    TooManyRequests(String),
+
     #[error("Service unavailable: {0}")]
     ServiceUnavailable(String),
 
@@ -52,6 +55,7 @@ impl AppError {
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg.clone()),
             AppError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
             AppError::PayloadTooLarge(msg) => (StatusCode::PAYLOAD_TOO_LARGE, msg.clone()),
+            AppError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg.clone()),
             AppError::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg.clone()),
             AppError::Internal(detail) => {
                 tracing::error!(detail, "internal error on a content route");
@@ -67,7 +71,14 @@ impl AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, message) = self.status_and_message();
-        json_error(status, &message)
+        let mut response = json_error(status, &message);
+        if status.is_server_error() {
+            response.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+        }
+        response
     }
 }
 
@@ -98,7 +109,13 @@ impl From<sqlx::Error> for AppError {
 
 impl From<crate::storage::StorageError> for AppError {
     fn from(e: crate::storage::StorageError) -> Self {
-        AppError::Internal(e.to_string())
+        match e {
+            crate::storage::StorageError::Authority(error) => {
+                tracing::warn!(%error, "blob authority unavailable");
+                AppError::ServiceUnavailable("Content authority temporarily unavailable".into())
+            }
+            other => AppError::Internal(other.to_string()),
+        }
     }
 }
 
