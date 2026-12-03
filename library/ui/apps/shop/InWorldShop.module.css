@@ -285,9 +285,11 @@
 .withPanel > aside {
   margin: 0 8px 0 3px;
 }
-/* Over the home the panel starts lower, level with the carousel's top band. */
+/* Over the home the panel starts lower, level with the carousel's top band, and is that much shorter at most, so its
+   actions stay in the row. */
 .homeBody.withPanel > aside {
   margin-top: 48px;
+  max-height: calc(100% - 48px);
 }
 .pager {
   justify-content: center;

@@ -24,9 +24,11 @@
   overflow: hidden;
   font-family: var(--font-family);
 }
+/* No wider or taller than the viewport, once the HUD's scale floors (a window under 480px wide): its header, the cart
+   and Close with it, stays on screen. */
 .wide {
-  width: 1740px;
-  height: 910px;
+  width: min(1740px, calc(100vw / var(--ui-scale)));
+  height: min(910px, calc(100vh / var(--ui-scale)));
 }
 /* It takes focus when it opens (the focus trap); the ring is its controls', not the frame's. */
 .frame:focus {

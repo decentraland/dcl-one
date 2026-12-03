@@ -10,6 +10,18 @@
   gap: 20px;
   min-height: 0;
 }
+/* In the lobby's modal (`fit`): the hero and the banner take the content's width, short of 1282 there, and the column
+   scrolls for what doesn't fit under the header; its edge clips the art the banner spills. */
+.fit {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.fit .hero,
+.fit .banner {
+  width: calc(100% - 13px);
+}
 .chips {
   display: flex;
   flex: none;

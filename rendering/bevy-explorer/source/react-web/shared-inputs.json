@@ -14769,7 +14769,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.module.css",
-      "sha256": "3953c0aec24c981fc3dc96947e04857f1d80006cadebce42d7a89d41daf49a50"
+      "sha256": "0bccfb0c3c485a6c2f40f29659577ddc4d89fdd304bcea015565a65d135a2511"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
