@@ -2579,7 +2579,7 @@ mod tests {
     /// place records nothing but echoes it.
     #[tokio::test]
     async fn the_highlight_routes_set_keep_and_clear_the_highlighted_image() {
-        let Some(pool) = crate::db::scratch::pool(2).await else {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
         let (place, disabled) = (
