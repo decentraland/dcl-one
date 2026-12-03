@@ -1,11 +1,12 @@
 //! Keeps the database pages of the Shop's default feeds warm.
 //!
-//! The in-world Shop opens on the first page of `/v3/catalog/unified` for everything on sale,
-//! newest first, one row per item ([`DEFAULT_FEEDS`]). Read cold, that page statement can run
-//! past a request's [`super::nft_reads::READ_STATEMENT_TIMEOUT`] and answer 503. In each serve
-//! process, [`spawn`] reads the default feeds every [`WARM_EVERY`], one at a time, under
-//! [`WARM_STATEMENT_TIMEOUT`]. The pages those reads touch stay in the database's cache for the
-//! requests that follow, on every process that shares the database.
+//! The Shop opens on the first page of `/v3/catalog/unified` for what is on sale, newest first,
+//! one row per item ([`DEFAULT_FEEDS`]). Read cold, that page statement can run
+//! past a request's [`super::nft_reads::READ_STATEMENT_TIMEOUT`] and answer 503. [`spawn`] reads
+//! the default feeds every [`WARM_EVERY`], one at a time, under [`WARM_STATEMENT_TIMEOUT`]. The
+//! pages those reads touch stay in the database's cache for the requests that follow, on every
+//! process that shares the database. That cache is shared, so one process in the fleet warms it:
+//! the warmer is a fleet-wide job, under its lease.
 //!
 //! It answers no request: every request still reads live, under its own bound, with its own
 //! gate and proofs. The warmer only reduces how often such a read finds the pages cold.
@@ -30,13 +31,20 @@ pub const WARM_LIMIT: Duration = Duration::from_secs(90);
 /// failed in a row, so a database that cannot answer is not asked every minute.
 pub const WARM_BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
 
-/// The Shop's default feeds as it asks for them: the first page of everything on sale, newest
-/// first, one row per item, for All and each category tab.
-pub const DEFAULT_FEEDS: [&str; 4] = [
+/// The Shop's default feeds as its clients ask for them: the first page of what is on sale,
+/// newest first, one row per item.
+/// - The in-world Shop opens on wearables, and reads emotes on its tab switch.
+/// - The web Shop's items grid opens on All (no category), then on the category a visitor picks.
+///
+/// Both send `listingType=primary` for a visitor without the Marketplace: creators' primary sales
+/// only, a statement of its own. Neither sends any other category to this route.
+pub const DEFAULT_FEEDS: [&str; 6] = [
     "first=48&skip=0&sortBy=newest&onSale=true&groupBy=item",
     "category=wearable&first=48&skip=0&sortBy=newest&onSale=true&groupBy=item",
     "category=emote&first=48&skip=0&sortBy=newest&onSale=true&groupBy=item",
-    "category=ens&first=48&skip=0&sortBy=newest&onSale=true&groupBy=item",
+    "first=48&skip=0&sortBy=newest&onSale=true&listingType=primary&groupBy=item",
+    "category=wearable&first=48&skip=0&sortBy=newest&onSale=true&listingType=primary&groupBy=item",
+    "category=emote&first=48&skip=0&sortBy=newest&onSale=true&listingType=primary&groupBy=item",
 ];
 
 fn pairs_of(query: &str) -> Vec<(String, String)> {
@@ -130,32 +138,38 @@ async fn job_pass(
     Ok(())
 }
 
-/// The warmer, in each serve process while `MARKETPLACE_CATALOG_CACHE_TTL_SECS` is not 0. The
-/// first pass runs at start. After a failed pass the runner logs it and waits twice as long each
-/// time, up to [`WARM_BACKOFF_MAX`].
+/// The warmer, while `MARKETPLACE_CATALOG_CACHE_TTL_SECS` is not 0: that setting turns off the v1
+/// memo and the warmer together. It is a fleet-wide job (`shop-feed-warmer`): it runs in the one
+/// serve process that holds its lease, and an API replica (no fleet jobs) stands it down. N
+/// replicas don't read the same pages N times. Its first pass runs within [`WARM_EVERY`] of
+/// taking the lease, at a random point. After a failed pass the runner logs it and waits twice
+/// as long each time, up to [`WARM_BACKOFF_MAX`].
 pub(crate) fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
     if !state.catalog_cache.enabled() {
         return;
     }
-    spawn_with(state, jobs, WARM_EVERY, WARM_BACKOFF_MAX);
+    spawn_with(state, jobs, warm_cfg());
+}
+
+/// [`spawn`]'s timing: every [`WARM_EVERY`], the first pass after taking the lease jittered by
+/// up to as long, failed passes backed off up to [`WARM_BACKOFF_MAX`].
+fn warm_cfg() -> crate::jobs::PeriodicCfg {
+    crate::jobs::PeriodicCfg::every(WARM_EVERY)
+        .with_jitter(WARM_EVERY)
+        .with_error_backoff(WARM_BACKOFF_MAX)
 }
 
 fn spawn_with(
     state: &SharedState,
     jobs: &crate::jobs::Jobs,
-    every: Duration,
-    backoff_max: Duration,
+    cfg: crate::jobs::PeriodicCfg,
 ) -> CancellationToken {
     let state = Arc::clone(state);
     let failing = Arc::new(AtomicBool::new(false));
-    jobs.spawn_periodic(
-        "shop-feed-warmer",
-        crate::jobs::PeriodicCfg::every(every).with_error_backoff(backoff_max),
-        move |ctx| {
-            let (state, failing) = (state.clone(), failing.clone());
-            async move { job_pass(&state, &failing, &ctx.cancel).await }
-        },
-    )
+    jobs.spawn_periodic_leased("shop-feed-warmer", cfg, move |ctx| {
+        let (state, failing) = (state.clone(), failing.clone());
+        async move { job_pass(&state, &failing, &ctx.cancel).await }
+    })
 }
 
 /// The warmer's checks over a published catalogue, run by the market fixture test
@@ -207,16 +221,33 @@ pub(crate) mod served {
                 (&live["data"], &live["total"]),
                 "{query}"
             );
-            let cut =
-                super::super::shop::read_feed(state, &filters, group_by, Duration::from_millis(1))
-                    .await
-                    .expect_err("a 1 ms bound cancels the page statement");
-            assert!(cut.contains("statement timeout"), "{query}: {cut}");
         }
         assert!(
             live_total(state).await > 0,
             "the fixture lists something on sale"
         );
+
+        // The bound is the page statement's: held behind a lock on `shop.nft_event`, which only
+        // the page statement reads, a 1 ms bound cancels it.
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.nft_event IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        for query in DEFAULT_FEEDS {
+            let pairs = pairs_of(query);
+            let filters = super::super::shop::parse_unified_filters(&pairs);
+            let group_by = super::super::shop::parse_unified_group_by(&pairs);
+            let cut = tokio::time::timeout(
+                Duration::from_secs(5),
+                super::super::shop::read_feed(state, &filters, group_by, Duration::from_millis(1)),
+            )
+            .await
+            .expect("the 1 ms bound ends the read")
+            .expect_err("a 1 ms bound cancels the page statement");
+            assert!(cut.contains("statement timeout"), "{query}: {cut}");
+        }
+        blocker.rollback().await.unwrap();
 
         let cancel = CancellationToken::new();
         let pass = warm(state, &cancel).await;
@@ -301,11 +332,13 @@ pub(crate) mod served {
     /// page statement, not by the gate) renamed away, every read fails.
     async fn at_the_runner(state: &SharedState, pool: &sqlx::PgPool) {
         let tick = Duration::from_millis(100);
+        let cfg = || crate::jobs::PeriodicCfg::every(tick).with_error_backoff(tick);
+        let feeds = DEFAULT_FEEDS.len();
 
         // A failed pass, then a pass cancelled while its first read waits: neither succeeds.
         rename(pool, "nft", "nft_warmer_away").await;
         let jobs = crate::jobs::Jobs::new();
-        let cancel = spawn_with(state, &jobs, tick, tick);
+        let cancel = spawn_with(state, &jobs, cfg());
         passes_reach(&jobs, 1, Duration::from_secs(30), false).await;
         let report = warmer(&jobs);
         assert!(
@@ -321,7 +354,7 @@ pub(crate) mod served {
                 .last_error
                 .as_deref()
                 .unwrap_or_default()
-                .contains("could not read 4 of 4"),
+                .contains(&format!("could not read {feeds} of {feeds}")),
             "{report:?}"
         );
         let mut blocker = pool.begin().await.unwrap();
@@ -359,16 +392,42 @@ pub(crate) mod served {
                 .last_error
                 .as_deref()
                 .unwrap_or_default()
-                .contains("cancelled after 0 of 4"),
+                .contains(&format!("cancelled after 0 of {feeds}")),
             "{report:?}"
         );
         blocker.rollback().await.unwrap();
         jobs.shutdown(Duration::from_secs(5)).await;
 
+        // A process without fleet jobs (an API replica) stands the warmer down: one process in
+        // the fleet warms the shared cache.
+        let replica = crate::jobs::Jobs::new().with_fleet_jobs(false);
+        spawn_with(state, &replica, cfg());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let report = loop {
+            let report = warmer(&replica);
+            if report.progress.is_some() || Instant::now() >= deadline {
+                break report;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        tokio::time::sleep(tick * 5).await;
+        let later = warmer(&replica);
+        assert!(report.fleet_wide, "{report:?}");
+        assert!(
+            later
+                .progress
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("stood down"),
+            "{later:?}"
+        );
+        assert_eq!(later.passes, 0, "{later:?}");
+        replica.shutdown(Duration::from_secs(5)).await;
+
         // A failed pass, then a complete one: that pass is the success.
         rename(pool, "nft", "nft_warmer_away").await;
         let jobs = crate::jobs::Jobs::new();
-        spawn_with(state, &jobs, tick, tick);
+        spawn_with(state, &jobs, cfg());
         passes_reach(&jobs, 1, Duration::from_secs(30), false).await;
         rename(pool, "nft_warmer_away", "nft").await;
         let failed = warmer(&jobs).passes;
@@ -417,22 +476,41 @@ mod tests {
             );
             assert!(filters.contract_addresses.is_none() && filters.item_ids.is_none());
         }
-        let categories: Vec<_> = DEFAULT_FEEDS
+        use super::super::shop::ShopListingType::Primary;
+        let feeds: Vec<_> = DEFAULT_FEEDS
             .iter()
             .map(|q| {
-                super::super::shop::parse_unified_filters(&pairs_of(q))
-                    .base
-                    .category
+                let f = super::super::shop::parse_unified_filters(&pairs_of(q));
+                (f.base.category, f.base.listing_type, f.base.sort_by)
             })
             .collect();
+        let feed = |category: Option<&str>, listing_type| {
+            (
+                category.map(str::to_string),
+                listing_type,
+                Some(super::super::shop::ShopSortBy::Newest),
+            )
+        };
         assert_eq!(
-            categories,
+            feeds,
             [
-                None,
-                Some("wearable".to_string()),
-                Some("emote".to_string()),
-                Some("ens".to_string())
+                feed(None, None),
+                feed(Some("wearable"), None),
+                feed(Some("emote"), None),
+                feed(None, Some(Primary)),
+                feed(Some("wearable"), Some(Primary)),
+                feed(Some("emote"), Some(Primary)),
             ]
         );
+    }
+
+    #[test]
+    fn the_first_pass_is_spread_and_failures_back_off() {
+        let cfg = warm_cfg();
+        assert_eq!(
+            (cfg.interval, cfg.jitter, cfg.error_backoff_max),
+            (WARM_EVERY, WARM_EVERY, Some(WARM_BACKOFF_MAX))
+        );
+        assert!(cfg.run_on_start);
     }
 }
