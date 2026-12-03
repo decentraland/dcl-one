@@ -75,34 +75,39 @@ export class AvatarSounds {
     // An air jump sounds as it starts the Double Jump state, on its press; its launch, still in that state, is silent.
     const airJump = t.pose.state === 'Double Jump';
     return [
-      ...(marks !== undefined && this.footstep(t, marks) ? this.step(t) : []),
+      ...(marks !== undefined ? this.footstep(t, marks) : []),
       ...(t.newJump && !airJump ? [this.pick(JUMP_SOUNDS)] : []),
       ...(airJump && t.pose.entered ? [AIR_JUMP_SOUND] : []),
       ...(landed && drop > LAND_DROP ? [this.pick(LAND_SOUNDS)] : []),
     ];
   }
 
-  // Whether the played clip crossed one of its marks since the last tick. A clip that starts part way, at its
-  // `playbackTime`, counts its marks from there.
-  private footstep({ locomotion: { src, playbackTime: start = 0 }, played }: SoundTick, marks: number[]): boolean {
+  // The step of a foot that landed since the last tick: the played clip crossed one of its marks. A clip that starts
+  // part way, at its `playbackTime`, counts its marks from there.
+  private footstep(t: SoundTick, marks: number[]): string[] {
+    const { locomotion: { src, playbackTime: start = 0 }, played } = t;
     if (played === undefined || played.src !== src) {
       this.trackedSrc = src;
       this.trackedTime = start;
-      return false;
+      return [];
     }
     const cur = played.playbackTime;
     const prev = this.trackedSrc === src ? this.trackedTime : cur;
     this.trackedSrc = src;
     this.trackedTime = cur;
-    return markCrossed(prev, cur, played.duration, marks);
+    const since = sinceMarkCrossed(prev, cur, played.duration, marks);
+    if (since === undefined) return [];
+    // The time the foot landed: a tick hears its step up to a tick late, so the interval between two steps counts from
+    // their marks, not from the ticks that hear them.
+    return this.step(t, played.speed > 0 ? t.time - since / played.speed : t.time);
   }
 
-  // The step of a foot that landed: heard on the ground, above the least movement blend and no sooner than the gait's
-  // interval after the last one.
-  private step(t: SoundTick): string[] {
+  // The step of a foot that landed at `time`: heard on the ground, above the least movement blend and no sooner than
+  // the gait's interval after the last one.
+  private step(t: SoundTick, time: number): string[] {
     const steps = STEPS[t.gait];
-    if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND || t.time - this.stepTime < steps.interval) return [];
-    this.stepTime = t.time;
+    if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND || time - this.stepTime < steps.interval) return [];
+    this.stepTime = time;
     return [this.pick(steps.sounds)];
   }
 
@@ -111,19 +116,19 @@ export class AvatarSounds {
   }
 }
 
-// Whether the clip's playback time crossed any of the marks (s) while playing forward from `prev` to `cur`. Backward
-// motion (a playback time that goes back without a loop) is ignored so a scrubbing clip can't fire a storm of sounds. A
-// genuine loop wrap is told from backward play by its apparent reverse jump spanning more than half the clip.
-export function markCrossed(prev: number, cur: number, duration: number, marks: number[]): boolean {
-  if (cur === prev) return false;
+// The playback time (s) since the latest of the marks (s) the clip crossed while playing forward from `prev` to `cur`,
+// or undefined when it crossed none. Backward motion (a playback time that goes back without a loop) is ignored so a
+// scrubbing clip can't fire a storm of sounds. A genuine loop wrap is told from backward play by its apparent reverse
+// jump spanning more than half the clip.
+function sinceMarkCrossed(prev: number, cur: number, duration: number, marks: number[]): number | undefined {
+  if (cur === prev) return undefined;
   const isLoopWrap = cur < prev && duration > 0 && prev - cur > duration * 0.5;
-  if (cur < prev && !isLoopWrap) return false;
-  for (const t of marks) {
-    if (isLoopWrap) {
-      if (t > prev || t <= cur) return true;
-    } else if (t > prev && t <= cur) {
-      return true;
-    }
+  if (cur < prev && !isLoopWrap) return undefined;
+  let since: number | undefined = undefined;
+  for (const m of marks) {
+    const s = isLoopWrap ? (m > prev ? cur + duration - m : m <= cur ? cur - m : undefined)
+      : m > prev && m <= cur ? cur - m : undefined;
+    if (s !== undefined && (since === undefined || s < since)) since = s;
   }
-  return false;
+  return since;
 }

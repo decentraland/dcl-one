@@ -41,10 +41,10 @@ class Scene {
   time = 0
   heard: Heard[] = []
 
-  tick(m: ModelState, height = 0) {
-    this.time += DT
-    const tick = this.parameters.update(m, DT, this.played, DT)
-    const pose = this.animator.update(tick.params, DT)
+  tick(m: ModelState, height = 0, dt = DT) {
+    this.time += dt
+    const tick = this.parameters.update(m, dt, this.played, dt)
+    const pose = this.animator.update(tick.params, dt)
     const sounds = this.sounds.update({
       time: this.time, pose, locomotion: tick.locomotion, played: this.played, gait: m.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
@@ -60,7 +60,7 @@ class Scene {
     const start = pose.entered && pose.seek !== undefined ? pose.seek * clip.length
       : pose.scene === 'locomotion' ? tick.locomotion.playbackTime : undefined
     const from = start ?? (this.played?.src === src ? this.played.playbackTime : 0)
-    const t = from + DT * speed
+    const t = from + dt * speed
     this.played = { src, speed, playbackTime: clip.loop ? t % clip.length : Math.min(t, clip.length), duration: clip.length }
   }
 
@@ -70,12 +70,12 @@ class Scene {
   }
 }
 
-// `seconds` at a gait and ground speed, after a second to settle; the steps of that stretch.
-function hold(gait: ModelState['gait'], horizontalSpeed: number, seconds = 3, o: Partial<ModelState> = {}): Heard[] {
+// `seconds` at a gait and ground speed, after a second to settle, in ticks of `dt` s; the steps of that stretch.
+function hold(gait: ModelState['gait'], horizontalSpeed: number, seconds = 3, o: Partial<ModelState> = {}, dt = DT): Heard[] {
   const scene = new Scene()
-  for (let i = 0; i < 60; i++) scene.tick(model({ gait, horizontalSpeed }))
+  for (let i = 0; i < Math.round(1 / dt); i++) scene.tick(model({ gait, horizontalSpeed }), 0, dt)
   scene.heard = []
-  for (let i = 0; i < seconds * 60; i++) scene.tick(model({ gait, horizontalSpeed, ...o }))
+  for (let i = 0; i < Math.round(seconds / dt); i++) scene.tick(model({ gait, horizontalSpeed, ...o }), 0, dt)
   return scene.steps()
 }
 
@@ -109,6 +109,19 @@ test('steps are never closer than the gait\'s minimum interval, even on a clip a
     assert.ok(steps.length >= 3, `${gait}: ${steps.length} steps`)
     const gaps = steps.slice(1).map((s, i) => s.time - steps[i].time)
     assert.ok(Math.min(...gaps) >= interval - 1e-9, `${gait}: steps ${gaps.map((g) => g.toFixed(3))} s apart`)
+  }
+})
+
+test('at a low frame rate every foot that lands still steps, at the gait\'s default speed', () => {
+  // a tick is late on the mark by up to its length, so two heard steps can be a tick closer than their marks: the
+  // minimum interval counts from the marks, not from the ticks that hear them
+  for (const [gait, speed, clip] of [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const) {
+    const length = CHARACTER_ANIMATOR.clips[clip].length
+    for (const hz of [40, 30, 25, 20]) {
+      const steps = hold(gait, speed, 10, {}, 1 / hz)
+      assert.ok(steps.length > 0 && steps.every((s) => s.played?.src === clip), `${gait} at ${hz} Hz plays ${name(clip)}`)
+      assert.ok(Math.abs(steps.length - 2 * 10 / length) <= 1, `${gait} at ${hz} Hz: ${steps.length} steps in 10 s of a ${length} s cycle`)
+    }
   }
 })
 
