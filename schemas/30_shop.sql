@@ -37,6 +37,45 @@ CREATE TABLE shop.relayer_control (
 );
 INSERT INTO shop.relayer_control (singleton) VALUES (true);
 
+-- The last nonce a Shop direct signer attempted to send per chain and relayer
+-- wallet, read and written only inside that wallet's nonce-lock transaction
+-- (`pg_advisory_xact_lock`, `shop/src/evm/signer.rs`), so a write commits
+-- when the lock is released. `max_pending` is the highest `pending`
+-- transaction count read for the wallet and `pending_rose_at` the database
+-- clock when it last rose or a send was last signed at it above `last_nonce`
+-- (a gap fill raises `max_pending` to the count it brings instead):
+-- a `pending` count at or below `last_nonce` is taken as a lagging node while
+-- that is recent. One row per wallet and chain, one primary-key upsert per
+-- send.
+CREATE TABLE shop.relayer_nonces (
+    chain_id bigint NOT NULL,
+    address varchar(42) NOT NULL,
+    last_nonce bigint NOT NULL CHECK (last_nonce >= 0),
+    max_pending bigint NOT NULL CHECK (max_pending >= 0),
+    pending_rose_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    PRIMARY KEY (chain_id, address),
+    CONSTRAINT relayer_nonces_address_lowercase CHECK (address = lower(address))
+);
+
+-- The transaction a Shop direct signer attempted to send at each nonce of a
+-- relayer wallet, written in the same statement and lock transaction as
+-- `shop.relayer_nonces` (a gap fill replaces the row at its nonce). Before a
+-- gap fill the signer looks up the transactions stored from the `pending`
+-- count up and fills only a nonce whose transaction the node answers it does
+-- not know. Rows below the wallet's finalized transaction count are pruned
+-- every 64 nonces, so a wallet keeps its nonces from that count up plus those
+-- sent since the last prune.
+CREATE TABLE shop.relayer_sent_nonces (
+    chain_id bigint NOT NULL,
+    address varchar(42) NOT NULL,
+    nonce bigint NOT NULL CHECK (nonce >= 0),
+    tx_hash varchar(66) NOT NULL,
+    sent_at timestamp without time zone NOT NULL,
+    PRIMARY KEY (chain_id, address, nonce),
+    CONSTRAINT relayer_sent_nonces_address_lowercase CHECK (address = lower(address))
+);
+
 CREATE TYPE shop.trade_type AS ENUM ('bid', 'public_nft_order', 'public_item_order');
 CREATE TYPE shop.asset_direction_type AS ENUM ('sent', 'received');
 
@@ -16945,9 +16984,12 @@ CREATE INDEX fed_seen_nonces_expires_idx ON shop.fed_seen_nonces (expires_at);
 -- with its hash before it is broadcast, so a resume re-sends those bytes and
 -- signs no second transaction for the leg unless a finalized transaction
 -- holds the recorded one's nonce, so it can never mine: two such looks at
--- least ten minutes apart (the first kept in `dead_seen_at`) release the
--- leg, and its hash is kept in `released_tx_hashes` (buy) or
--- `released_forward_tx_hashes` (forward). `write_ahead` marks
+-- least ten minutes apart by the database clock (the first kept in
+-- `dead_seen_at`) release the leg, and its hash is kept in
+-- `released_tx_hashes` (buy) or `released_forward_tx_hashes` (forward),
+-- unless the leg was recorded (`recorded_at`, set with each record and
+-- cleared by a release; `created_at` for a leg recorded before that column)
+-- more than seven days ago. `write_ahead` marks
 -- a claim made under that rule: only such a claim with no recorded
 -- transaction is ever bought afresh.
 CREATE TABLE shop.broker_purchases (
@@ -16974,6 +17016,7 @@ CREATE TABLE shop.broker_purchases (
     dead_seen_at timestamp without time zone,
     released_tx_hashes text[],
     released_forward_tx_hashes text[],
+    recorded_at timestamp without time zone,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT broker_purchases_status_known
