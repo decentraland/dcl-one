@@ -1,7 +1,7 @@
-// The explorer's backpack category icons (`library/ui/apps/hud/assets/category-icons`, the Unity
-// explorer's art, which the Figma `backpack/*` icons draw too), copied beside this file.
-// `categoryIconArt.spec.ts` checks they stay the same as the explorer's files. White on
-// transparent: drawn as a mask in `currentColor`.
+// The explorer's backpack category icons (`library/ui/apps/hud/assets/category-icons`, which the
+// Figma `backpack/*` icons draw too), copied beside this file. `categoryIconArt.spec.ts` checks
+// they stay the same as the explorer's files. White on transparent: drawn as a mask in
+// `currentColor`.
 import type { WearableCategory } from '../../../lib/logic/wearables';
 
 import earring from './categoryIcons/earring.png';
