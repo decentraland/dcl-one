@@ -1,8 +1,14 @@
 import type { Scene } from '@dcl/schemas';
 import { getProjectWorldName } from '/@/lib/project-world';
 import { captureException } from '@sentry/electron/renderer';
+import semver from 'semver';
 
-import { FORCE_UPDATE_SDK_VERSIONS, FORCE_UPDATE_TAG, shouldUpdateDependencies } from './utils';
+import {
+  FORCE_UPDATE_AUTH_SERVER_TAG,
+  FORCE_UPDATE_SDK_RANGE,
+  FORCE_UPDATE_TAG,
+  shouldUpdateDependencies,
+} from './utils';
 import { actions } from './index';
 import { fs, npm, pkg, scene, settings, skills, workspace } from '#preload';
 
@@ -68,13 +74,40 @@ export const fetchSdkCommandsVersion = createAsyncThunk(
   }),
 );
 
+const publishedFromRef = async (version: string): Promise<string> => {
+  const sdk = `${PACKAGES.SDK_PACKAGE}@${version}`;
+  const response = await fetch(
+    `https://registry.npmjs.org/-/npm/v1/attestations/${encodeURIComponent(PACKAGES.SDK_PACKAGE)}@${version}`,
+  );
+  if (!response.ok) throw new Error(`No attestations for ${sdk}: ${response.status}`);
+  const { attestations } = await response.json();
+  const payload = attestations?.find(
+    (attestation: { predicateType?: string }) =>
+      attestation.predicateType === 'https://slsa.dev/provenance/v1',
+  )?.bundle?.dsseEnvelope?.payload;
+  const ref =
+    payload &&
+    JSON.parse(atob(payload)).predicate?.buildDefinition?.externalParameters?.workflow?.ref;
+  if (typeof ref !== 'string') throw new Error(`No provenance for ${sdk}`);
+  return ref;
+};
+
 const installForcedSdkUpdate = async (path: string) => {
   try {
     const installed = await pkg.getPackageVersion(path, PACKAGES.SDK_PACKAGE);
-    if (!installed || !FORCE_UPDATE_SDK_VERSIONS.includes(installed)) return;
+    if (
+      !installed ||
+      !semver.satisfies(installed, FORCE_UPDATE_SDK_RANGE, { includePrerelease: true })
+    ) {
+      return;
+    }
+    const tag =
+      (await publishedFromRef(installed)) === 'refs/heads/auth-server'
+        ? FORCE_UPDATE_AUTH_SERVER_TAG
+        : FORCE_UPDATE_TAG;
     await npm.install(
       path,
-      [PACKAGES.SDK_PACKAGE, PACKAGES.JS_RUNTIME].map(name => `${name}@${FORCE_UPDATE_TAG}`),
+      [PACKAGES.SDK_PACKAGE, PACKAGES.JS_RUNTIME].map(name => `${name}@${tag}`),
     );
   } catch (error) {
     captureException(error, {
