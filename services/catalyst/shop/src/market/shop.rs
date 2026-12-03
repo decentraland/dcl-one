@@ -1543,14 +1543,7 @@ pub async fn get_unified_catalog(
         Err(r) => return r,
     };
     let sources = read.sources();
-    let result = match group_by {
-        UnifiedGroupBy::Item => unified_items(&state, &mut read, &filters, rate)
-            .await
-            .and_then(|(data, total)| body_of(DataTotal { data, total })),
-        UnifiedGroupBy::Listing => unified_listings(&state, &mut read, &filters, rate)
-            .await
-            .and_then(|(data, total)| body_of(DataTotal { data, total })),
-    };
+    let result = unified_page(&state, &mut read, &filters, group_by, rate).await;
     drop(read);
     let directory = match with_profiles && result.is_ok() {
         true => directory_snapshot(&state, &sources).await,
@@ -1559,6 +1552,51 @@ pub async fn get_unified_catalog(
     match result {
         Ok(body) => with_creator_profiles(&state, body, directory.as_deref()),
         Err(e) => readers::index_api_error(e),
+    }
+}
+
+/// The page [`get_unified_catalog`] reads for `filters` and `group_by`, read outside any request
+/// by [`super::feed_warmer`]: the body before creator profiles. Its page statement runs under
+/// `bound` rather than a request's [`super::nft_reads::READ_STATEMENT_TIMEOUT`], so a cold page
+/// is read in full.
+pub(super) async fn read_feed(
+    state: &MarketplaceState,
+    filters: &UnifiedCatalogFilters,
+    group_by: UnifiedGroupBy,
+    bound: std::time::Duration,
+) -> Result<Value, String> {
+    let rate = mana_usd_rate(state)
+        .await
+        .map_err(|r| format!("the MANA/USD rate answered {}", r.status()))?;
+    let mut read = priced_read(state, None)
+        .await
+        .map_err(|r| format!("the catalogue read answered {}", r.status()))?;
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(format!("{}ms", bound.as_millis()))
+        .execute(&mut *read.tx)
+        .await
+        .map_err(|e| format!("setting the statement bound: {e}"))?;
+    unified_page(state, &mut read, filters, group_by, rate)
+        .await
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// The page of `/v3/catalog/unified` for `filters` and `group_by` on `read`, before creator
+/// profiles: the one statement [`get_unified_catalog`] and [`read_feed`] both read.
+async fn unified_page(
+    state: &MarketplaceState,
+    read: &mut CatalogueRead,
+    filters: &UnifiedCatalogFilters,
+    group_by: UnifiedGroupBy,
+    rate: ManaUsdRate,
+) -> Result<Value, ApiError> {
+    match group_by {
+        UnifiedGroupBy::Item => unified_items(state, read, filters, rate)
+            .await
+            .and_then(|(data, total)| body_of(DataTotal { data, total })),
+        UnifiedGroupBy::Listing => unified_listings(state, read, filters, rate)
+            .await
+            .and_then(|(data, total)| body_of(DataTotal { data, total })),
     }
 }
 

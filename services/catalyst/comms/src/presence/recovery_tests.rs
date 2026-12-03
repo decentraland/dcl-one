@@ -990,12 +990,14 @@ fn a_wallet_in_two_worlds_is_in_the_one_it_joined_last() {
             identity: "0xAaAa".into(),
             sid: format!("PA_{world}"),
             joined_at_ms,
+            world_admission_grant: None,
         }],
         observed: Observation::now(),
         generation: 0,
     };
     let publish = |rooms: Vec<RecoveredRoom>| {
         presence.state.lock().complete = Arc::new(Complete {
+            started: Some(Instant::now()),
             rooms,
             refused: vec![],
             observed: Some(Observation::now()),
@@ -1201,6 +1203,56 @@ async fn equal_join_timestamps_select_the_first_world_then_follow_the_remaining_
     server.abort();
 }
 
+#[test]
+fn a_scoped_read_uses_only_the_grants_it_observed() {
+    let presence = Presence::new();
+    let room = "world-foo.dcl.eth";
+    for identity in [
+        "retained", "replaced", "missing", "cleared", "rejoined", "undated",
+    ] {
+        presence.peer_joined(identity, "foo.dcl.eth", room, false);
+    }
+    let old = Uuid::new_v4();
+    let new = Uuid::new_v4();
+    let mut view = (*presence.complete()).clone();
+    for player in &mut view.rooms[0].participants {
+        player.world_admission_grant = Some(old);
+        player.joined_at_ms = 1000;
+    }
+    let mut fresh = view.rooms[0].clone();
+    fresh.participants.retain(|p| p.identity != "missing");
+    fresh.participants[1].world_admission_grant = Some(new);
+    fresh.participants[2].world_admission_grant = None;
+    fresh.participants[3].joined_at_ms = 2000;
+    fresh.participants[4].joined_at_ms = 0;
+    fresh.participants.reverse();
+    let members = ScopedMembers::from_rooms(&view, vec![fresh]);
+    let roster = AdmissionRoster {
+        view: Arc::new(view),
+        count: 5,
+        members: AdmissionMembers::Scoped(members),
+        started: Instant::now(),
+    };
+    assert_eq!(
+        roster.occupants().collect::<HashSet<_>>(),
+        HashSet::from([
+            (room, "retained"),
+            (room, "replaced"),
+            (room, "cleared"),
+            (room, "rejoined"),
+            (room, "undated")
+        ])
+    );
+    assert_eq!(
+        roster.redemptions().collect::<HashSet<_>>(),
+        HashSet::from([
+            (room, "retained", old, 1000),
+            (room, "replaced", new, 1000),
+            (room, "rejoined", old, 2000)
+        ])
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn aggregate_exact_100000_records_across_bounded_responses_publish_but_one_more_retains_old_view()
  {
@@ -1232,9 +1284,39 @@ async fn aggregate_exact_100000_records_across_bounded_responses_publish_but_one
         100_000
     );
     let observed = state.presence.last_updated();
-    source.rooms.lock()[0]
-        .2
-        .push(("i100000".into(), "p100000".into()));
+    // A scoped refresh can reuse 25,000 entries of the full 100,000-record view.
+    // Provider order has no meaning. A missing participant stays missing on the refreshed view.
+    let departed = {
+        let mut rooms = source.rooms.lock();
+        rooms[0].2.reverse();
+        rooms[0].2.pop().unwrap()
+    };
+    state.presence.invalidate_room(names[0]);
+    let roster = state
+        .presence
+        .admission_roster(&state, "foo.dcl.eth", false)
+        .await
+        .unwrap();
+    assert_eq!(roster.count, 24_999);
+    assert_eq!(roster.occupants().count(), 24_999);
+    assert!(
+        roster
+            .occupants()
+            .all(|(_, identity)| identity != departed.0)
+    );
+    {
+        let mut rooms = source.rooms.lock();
+        rooms[0].2.push(departed);
+        rooms[0].2.push(("i100000".into(), "p100000".into()));
+    }
+    state.presence.invalidate_room(names[0]);
+    assert!(matches!(
+        state
+            .presence
+            .admission_roster(&state, "foo.dcl.eth", false)
+            .await,
+        Err(RecoveryFailure::Budget)
+    ));
     assert!(matches!(
         state.presence.recover_complete(&state).await,
         Err(RecoveryFailure::Budget)
@@ -1324,6 +1406,36 @@ async fn aggregate_exact_16_mebibytes_publish_but_one_more_decoded_byte_retains_
     ));
     assert!(Arc::ptr_eq(&state.presence.complete(), &view));
     assert_eq!(state.presence.last_updated(), observed);
+    // A complete view just below the byte ceiling has room for scope metadata
+    // and pointers to its identities, but not for another copy of a room.
+    {
+        let mut rooms = source.rooms.lock();
+        for (_, sid) in rooms[0].2.iter_mut().take(2) {
+            sid.truncate(6);
+        }
+    }
+    state.presence.recover_complete(&state).await.unwrap();
+    state.presence.invalidate_room("world-budget0.dcl.eth");
+    let reread = state
+        .presence
+        .admission_roster(&state, "budget0.dcl.eth", false)
+        .await
+        .unwrap();
+    assert_eq!(reread.occupants().count(), 1024);
+    for number in 0..3 {
+        source.rooms.lock()[0].2.push((
+            format!("n{number}{}", "y".repeat(510)),
+            format!("new-{number}"),
+        ));
+    }
+    state.presence.invalidate_room("world-budget0.dcl.eth");
+    assert!(matches!(
+        state
+            .presence
+            .admission_roster(&state, "budget0.dcl.eth", false)
+            .await,
+        Err(RecoveryFailure::Budget)
+    ));
     server.abort();
 }
 

@@ -86,6 +86,8 @@ pub(in crate::gatekeeper) struct ParticipantEvent {
     pub(in crate::gatekeeper) sid: String,
     #[serde(default)]
     pub(in crate::gatekeeper) joined_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::gatekeeper) world_admission_grant: Option<uuid::Uuid>,
     pub(in crate::gatekeeper) identity: String,
     pub(in crate::gatekeeper) room: String,
     pub(in crate::gatekeeper) current_key: String,
@@ -168,6 +170,9 @@ impl ValidatedEvent {
                     ));
                 };
                 let participant = ParticipantEvent {
+                    world_admission_grant: event
+                        .get("participant")
+                        .and_then(crate::shared::livekit::world_admission_grant),
                     joined_at_ms: lifecycle_ms(
                         event.get("participant"),
                         "joined_at_ms",
@@ -367,6 +372,17 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
     let event = &receipt.event;
     if let Some(room) = &event.room {
         state.presence.invalidate_room(room);
+    }
+    // A signed join or leave records a matching World session after the grant
+    // was issued. The room, wallet, grant id and session start fence replay.
+    if let Some(p) = event.participant()
+        && let (Some(grant), Some(joined)) = (p.world_admission_grant, p.joined_at_ms)
+    {
+        super::admission::world_capacity::observe(
+            &state.pool,
+            &[(p.room.as_str(), p.identity.as_str(), grant, joined)],
+        )
+        .await?;
     }
     if receipt.superseded {
         if let EventKind::ParticipantJoined(p) = &event.kind

@@ -48,9 +48,9 @@ available authority. Subscription cost grows by one checkout per configured
 process with a pool of at least two slots. PostgreSQL notifications remain hints.
 
 The change repairs cross-replica observation and permission recovery. It does not
-reserve world capacity across simultaneous token mints or disconnect existing
-clients while all authority remains unavailable. Room metadata authority and
-presenter projection are separate work.
+disconnect existing clients while all authority remains unavailable. Concurrent
+token mints follow the [World capacity decision](2026-12-03-world-player-capacity.md).
+Room metadata authority and presenter projection are separate work.
 
 Deploy the additive schema before starting updated hosts. Older hosts still lack
 mandatory revision-aware recovery, so all hosting replicas must be updated for
