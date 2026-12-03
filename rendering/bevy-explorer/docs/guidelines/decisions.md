@@ -1505,22 +1505,22 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Rich text draws part of TextMeshPro's tags.** `TextShape` and `UiText` read them in
   `update_world/rich_text.rs`, and `TextShape`'s `lineSpacing` is applied in
   `update_world/text_shape.rs`, in hundredths of its font size between lines, as TextMeshPro
-  does. A tag TextMeshPro doesn't know, a closing tag it doesn't read (`</page>`), or a value it
-  refuses stays in the text as written, except `<mark>` with a refused colour, which draws the
-  default highlight, and `<link>` with no label, which hides. `<font-weight>` hides with no
-  effect: unity-explorer's three `TextShape` fonts have no weight variants, so TextMeshPro draws
-  it the same. Differences:
-  - A span's `<size>` draws in steps of 1/8 of the text's font size, from 1/100 (for a size of
-    zero or less) to 10 times; a size that isn't a finite number shows as text. Glyphs are
-    rastered at the span's size into an atlas every scene shares, so an unbounded or
-    finely varied size could exhaust memory or crowd out other scenes' glyphs. TextMeshPro
-    rasters once and scales, so it needs no bound.
+  does. `<link=label>` labels a `UiText` span: the label reaches the scene as the pointer
+  event's `meshName`. Differences:
+  - A tag hides only when the explorer draws it with the value given; any other tag stays in
+    the text as written. That includes the tags TextMeshPro knows but the explorer doesn't
+    draw yet (`<align>`, `<sup>`, `<font-weight>`, `<sprite>` and the rest), `<link>` with no
+    label, `<mark>` with a refused colour, and `<link>` on a `TextShape`, which has no pointer
+    label. TextMeshPro hides all of these. Showing them tells a creator what this explorer
+    draws, and keeps a tag from changing deployed content later when it starts to be drawn.
+  - A `<size>` of zero or less draws at 1/100 of the text's font size, and one that isn't a
+    finite number shows as text. On a `UiText`, which rasters each size it draws, a `<size>`
+    draws at whole units of the font size. A `TextShape` rasters its glyphs at one size and
+    scales them to the span's, as TextMeshPro does.
   - A `lineSpacing` or `fontSize` that isn't a finite number is ignored, as there is no size to
     draw it at.
   - `<cr>` is stripped like every carriage return: drawing a line over itself, as TextMeshPro
     does, isn't supported by the layout.
-  - The other tags TextMeshPro knows (`<align>`, `<sup>`, `<sprite>` and the rest) hide without
-    an effect and without checking their values, until they are drawn (#2621).
   - An absolute `<size>` on an auto-sized `TextShape` is taken against its `fontSize`, not the
     size the fit chose, because the spans are built before the fit.
 

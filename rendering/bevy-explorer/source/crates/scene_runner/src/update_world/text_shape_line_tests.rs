@@ -72,6 +72,41 @@ impl LayoutHarness {
             width,
             line_count,
             line_gap,
+            20.0,
+            10.0,
+            true,
+            &mut self.pipeline,
+            &self.fonts,
+            &mut self.font_system,
+        )
+        .unwrap()
+    }
+    /// One line of spans at their own sizes, rastered at 20.
+    fn shape_sized(&mut self, spans: &[(&str, f32)]) -> LaidOutText {
+        let spans = spans
+            .iter()
+            .map(|(text, size)| {
+                (
+                    TextSpan::new(*text),
+                    TextFont {
+                        font: self.font.clone(),
+                        font_size: *size,
+                        ..default()
+                    },
+                    TextColor(Color::WHITE),
+                    None,
+                )
+            })
+            .collect::<Vec<_>>();
+        layout_text(
+            Entity::PLACEHOLDER,
+            &spans,
+            JustifyText::Left,
+            LineBreak::NoWrap,
+            None,
+            None,
+            0.0,
+            20.0,
             10.0,
             true,
             &mut self.pipeline,
@@ -200,4 +235,32 @@ fn line_spacing_goes_between_lines_only() {
         assert_eq!(spaced.min, plain.min + Vec2::new(0.0, gap));
         assert_eq!(spaced.max, plain.max + Vec2::new(0.0, gap));
     }
+}
+
+#[test]
+fn every_size_shares_one_raster() {
+    let mut harness = LayoutHarness::new();
+    let text = harness.shape_sized(&[("a", 20.0), ("a", 50.0), ("a", 7.5)]);
+    assert_eq!(text.glyphs.len(), 3);
+    // one raster, scaled to each span's size
+    assert!(text
+        .glyphs
+        .iter()
+        .all(|glyph| glyph.key == text.glyphs[0].key));
+    let scales = text
+        .glyphs
+        .iter()
+        .map(|glyph| glyph.scale)
+        .collect::<Vec<_>>();
+    assert_eq!(scales, [1.0, 2.5, 0.375]);
+}
+
+#[test]
+fn a_huge_size_lays_out() {
+    let mut harness = LayoutHarness::new();
+    let text = harness.shape_sized(&[("a", 1e30)]);
+    assert_eq!(
+        text.glyphs[0].key,
+        harness.shape_sized(&[("a", 20.0)]).glyphs[0].key
+    );
 }

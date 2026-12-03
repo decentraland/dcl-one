@@ -1,9 +1,10 @@
-//! The rich text tags of `TextShape` and `UiText`. A known tag hides; an unknown one, or one
-//! whose value is refused, stays in the text as written (`a <3 b` keeps its `<3`). The explorer
-//! draws bold, italic, strikethrough, underline, mark, color, alpha, size, link, the case tags,
-//! nobr and noparse, and the characters `<br>`, `<nbsp>`, `<zwsp>`, `<zwj>` and `<shy>` stand
-//! for; the other known tags hide without an effect. `decisions.md` records where this differs
-//! from the reference client.
+//! The rich text tags of `TextShape` and `UiText`. A tag hides only when the explorer draws it
+//! with the value given; any other tag stays in the text as written (`a <3 b` keeps its `<3`,
+//! and `<align=center>` shows too). The explorer draws bold, italic, strikethrough, underline,
+//! mark, color, alpha, size, the case tags, nobr and noparse, and the characters `<br>`,
+//! `<nbsp>`, `<zwsp>`, `<zwj>` and `<shy>` stand for. `<link=label>` labels a `UiText` span
+//! for the pointer; a `TextShape` has no pointer label, so there it shows as written.
+//! `decisions.md` records where this differs from the reference client.
 
 use bevy::color::{Color, Srgba};
 use unicode_segmentation::UnicodeSegmentation;
@@ -18,15 +19,15 @@ pub(crate) enum Markup {
     Italic(bool),
     Strike(bool),
     Underline(bool),
-    /// `<mark>`, with its colour when it names a valid one
+    /// `<mark>`, with its colour when it has one
     Mark(Option<Color>),
     EndMark,
     Color(Color),
     EndColor,
     Size(FontSize),
     EndSize,
-    /// `<link=label>`, None when it has no label
-    Link(Option<String>),
+    /// `<link=label>`
+    Link(String),
     EndLink,
     /// `<alpha=#80>`: the opacity of the text's current colour, until the colour changes
     Alpha(f32),
@@ -37,8 +38,6 @@ pub(crate) enum Markup {
     /// `<noparse>`: the text up to `</noparse>` is drawn as written, tags included
     NoParse,
     EndNoParse,
-    /// a known tag the explorer doesn't draw: hidden, without an effect
-    Unsupported(String),
 }
 
 /// A case tag. When several are open, uppercase wins over lowercase, and lowercase over small caps.
@@ -118,13 +117,20 @@ fn parse_tag(raw: &str) -> Option<Markup> {
         "/s" => Markup::Strike(false),
         "u" => Markup::Underline(true),
         "/u" => Markup::Underline(false),
-        "mark" => Markup::Mark(value.and_then(|value| hex_color(value.strip_prefix('#')?))),
+        "mark" => Markup::Mark(match value {
+            Some(value) => Some(hex_color(value.strip_prefix('#')?)?),
+            None => None,
+        }),
         "/mark" => Markup::EndMark,
         "color" => Markup::Color(color_value(value?)?),
         "/color" => Markup::EndColor,
         "size" => Markup::Size(size_value(value?)?),
         "/size" => Markup::EndSize,
-        "link" => Markup::Link(value.map(|label| label.trim_matches('"').to_owned())),
+        "link" => Markup::Link(
+            Some(value?.trim_matches('"'))
+                .filter(|label| !label.is_empty())?
+                .to_owned(),
+        ),
         "/link" => Markup::EndLink,
         "alpha" => Markup::Alpha(alpha_value(value?)?),
         "uppercase" | "allcaps" => Markup::Case(Case::Upper, true),
@@ -137,78 +143,9 @@ fn parse_tag(raw: &str) -> Option<Markup> {
         "/nobr" => Markup::NoBreak(false),
         "noparse" => Markup::NoParse,
         "/noparse" => Markup::EndNoParse,
-        // the explorer's fonts have no weight variants: a weight draws nothing, but it needs a
-        // number
-        "font-weight" => {
-            value?.trim().parse::<f32>().ok()?;
-            Markup::Unsupported("font-weight".to_owned())
-        }
-        other if KNOWN_UNSUPPORTED.contains(&other) => Markup::Unsupported(other.to_owned()),
-        other
-            if other
-                .strip_prefix('/')
-                .is_some_and(|tag| KNOWN_UNSUPPORTED_CLOSING.contains(&tag)) =>
-        {
-            Markup::Unsupported(other.to_owned())
-        }
         _ => return None,
     })
 }
-
-/// The other known tags: hidden, drawn by neither the explorer nor as text.
-const KNOWN_UNSUPPORTED: &[&str] = &[
-    "a",
-    "action",
-    "align",
-    "cspace",
-    "font",
-    "gradient",
-    "indent",
-    "line-height",
-    "line-indent",
-    "margin",
-    "margin-left",
-    "margin-right",
-    "material",
-    "mspace",
-    "page",
-    "pos",
-    "rotate",
-    "scale",
-    "space",
-    "sprite",
-    "style",
-    "sub",
-    "sup",
-    "voffset",
-    "width",
-];
-
-/// Those of them that also close (`</align>`); any other closing tag, like `</page>` or
-/// `</alpha>`, stays in the text.
-const KNOWN_UNSUPPORTED_CLOSING: &[&str] = &[
-    "a",
-    "action",
-    "align",
-    "cspace",
-    "font",
-    "font-weight",
-    "gradient",
-    "indent",
-    "line-height",
-    "line-indent",
-    "margin",
-    "material",
-    "mspace",
-    "pos",
-    "rotate",
-    "scale",
-    "style",
-    "sub",
-    "sup",
-    "voffset",
-    "width",
-];
 
 /// The tags replaced with a character before the others are read, and that character. The tag
 /// must be written exactly (in any case), and `<noparse>` keeps them.
@@ -262,10 +199,12 @@ fn tag_name(text: &str) -> &str {
 
 /// `text` as `<nobr>` draws it: a space doesn't break the line, and neither does anything else,
 /// so a word joiner goes between each two characters (`-` and `/` would otherwise break).
-pub(crate) fn no_break(text: &str) -> String {
+/// `joined` when the text before it, up to a tag, was inside `<nobr>` too, so it doesn't break
+/// there either.
+pub(crate) fn no_break(text: &str, joined: bool) -> String {
     let mut out = String::with_capacity(text.len() * 2);
     for (ix, grapheme) in text.grapheme_indices(true) {
-        if ix > 0 {
+        if ix > 0 || joined {
             out.push('\u{2060}');
         }
         if grapheme == " " {
@@ -410,7 +349,7 @@ mod tests {
         assert_eq!(parse_tag("/color"), Some(Markup::EndColor));
         assert_eq!(
             parse_tag("link=\"shop\""),
-            Some(Markup::Link(Some("shop".into())))
+            Some(Markup::Link("shop".into()))
         );
         assert_eq!(
             parse_tag("mark=#ff000080"),
@@ -504,16 +443,29 @@ mod tests {
     }
 
     #[test]
-    fn hides_the_tags_it_does_not_draw() {
-        assert_eq!(
-            parse_tag("align=center"),
-            Some(Markup::Unsupported("align".into()))
-        );
-        assert_eq!(parse_tag("/sup"), Some(Markup::Unsupported("/sup".into())));
-        assert_eq!(
-            parse_tag("sprite name=\"x\""),
-            Some(Markup::Unsupported("sprite".into()))
-        );
+    fn shows_the_tags_it_does_not_draw() {
+        // a tag hides only when it's drawn with the value given
+        for tag in [
+            "align=center",
+            "/align",
+            "sup",
+            "/sup",
+            "sprite name=\"x\"",
+            "font-weight=700",
+            "/font-weight",
+            "page",
+            "/alpha",
+            "/br",
+            "class=x",
+            "table",
+            "link",
+            "link=",
+            "mark=red",
+            "mark=#GG0000",
+        ] {
+            assert_eq!(parse_tag(tag), None, "{tag}");
+        }
+        assert_eq!(parse_tag("mark"), Some(Markup::Mark(None)));
     }
 
     #[test]
@@ -543,34 +495,6 @@ mod tests {
     }
 
     #[test]
-    fn a_weight_needs_a_number_and_draws_nothing() {
-        assert_eq!(
-            parse_tag("font-weight=700"),
-            Some(Markup::Unsupported("font-weight".into()))
-        );
-        assert_eq!(parse_tag("font-weight=bold"), None);
-        assert_eq!(parse_tag("font-weight"), None);
-        assert_eq!(
-            parse_tag("/font-weight"),
-            Some(Markup::Unsupported("/font-weight".into()))
-        );
-    }
-
-    #[test]
-    fn closes_only_the_tags_that_close() {
-        assert_eq!(
-            parse_tag("/align"),
-            Some(Markup::Unsupported("/align".into()))
-        );
-        assert_eq!(parse_tag("/alpha"), None);
-        assert_eq!(parse_tag("/page"), None);
-        assert_eq!(parse_tag("/br"), None);
-        assert_eq!(parse_tag("/margin-left"), None);
-        // tags that are read and always refused, so they show as written
-        assert_eq!(parse_tag("class=x"), None);
-    }
-
-    #[test]
     fn replaces_the_character_tags() {
         assert_eq!(replace_character_tags("a<br>b<BR>c"), "a\nb\nc");
         assert_eq!(
@@ -597,10 +521,16 @@ mod tests {
     #[test]
     fn nothing_breaks_inside_nobr() {
         assert_eq!(
-            no_break("a b-c"),
+            no_break("a b-c", false),
             "a\u{2060}\u{A0}\u{2060}b\u{2060}-\u{2060}c"
         );
-        assert_eq!(no_break(""), "");
+        assert_eq!(no_break("", false), "");
+        // `<nobr>re-<b>enter</b></nobr>`: the text after the tag joins the text before it
+        assert_eq!(
+            no_break("enter", true),
+            "\u{2060}e\u{2060}n\u{2060}t\u{2060}e\u{2060}r"
+        );
+        assert_eq!(no_break("", true), "");
     }
 
     #[test]

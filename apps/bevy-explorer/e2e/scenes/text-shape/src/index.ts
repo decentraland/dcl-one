@@ -201,11 +201,10 @@ export function main() {
   }
 
   // ── rich text (y=3.7..5.5, beside the align grid) ────────────────────────
-  // TextMeshPro's markup, read in the text itself. Left: colour forms with
-  // alpha, sizes, and the case tags. Right: text that is not a tag stays as
-  // written (noparse and a closing tag TextMeshPro doesn't read included),
-  // tags the explorer doesn't draw hide without their effect, and <br> breaks
-  // the line. Each sits on a light backdrop, so the dark text and every colour
+  // Markup read in the text itself. Left: colour forms with alpha, sizes, and
+  // the case tags. Right: text that is not a tag stays as written (noparse and
+  // a closing tag that isn't read included), so do tags the explorer doesn't
+  // draw (a sign has no link to label), and <br> breaks the line. Each sits on a light backdrop, so the dark text and every colour
   // read against the same plain ground instead of the trees behind the scene.
   const richRows = [5.2, 4.6, 4.0]
   const richPanelWidth = 5.2
@@ -238,8 +237,8 @@ export function main() {
     {
       x: 12.35,
       y: richRows[1],
-      text: 'hidden <align=center>align</align> <sup>2</sup> <font-weight=700>weight</font-weight>',
-      hint: 'rich text · tags not drawn: hidden, no effect',
+      text: 'x<sup>2</sup> <align=center>a</align> <link=go>go</link>',
+      hint: 'rich text · tags not drawn: shown as written',
     },
     {
       x: 12.35,

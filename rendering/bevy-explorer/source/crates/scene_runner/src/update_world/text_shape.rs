@@ -191,7 +191,6 @@ impl Plugin for TextShapePlugin {
                 .before(UiSystem::Stack)
                 .before(VisibilitySystems::VisibilityPropagate),
         );
-        app.init_resource::<UnrecognisedTags>();
     }
 }
 
@@ -252,9 +251,6 @@ struct ShapeLayout {
     atlas: AtlasKey,
     text: LaidOutText,
 }
-
-#[derive(Default, Resource, Deref, DerefMut)]
-pub struct UnrecognisedTags(HashSet<String>);
 
 /// A scene's materials for its text shape meshes: one per atlas page, atlas generation and
 /// set of text effects. Weak handles: the meshes hold the strong ones, so a material lives
@@ -1332,17 +1328,20 @@ pub struct LaidOutText {
 }
 
 /// A glyph of a laid out block: the pen position its raster is placed from (text pixels, y
-/// down), the raster, and the colour.
+/// down), the raster, how much the raster is scaled to draw at the glyph's own size, and the
+/// colour.
 #[derive(Clone)]
 struct LaidOutGlyph {
     key: CacheKey,
     pen: Vec2,
+    scale: f32,
     color: LinearRgba,
 }
 
 /// Lay the spans out: a glyph per glyph and a quad per extra. `width` wraps (if `linebreak`
 /// allows it) and is the width lines are justified within; unbounded text is justified within
-/// its widest line.
+/// its widest line. Every glyph is rastered at `raster_size` and its quad scaled to the size
+/// of its span, so a span's size never adds rasters to the shared atlas.
 pub fn layout_text(
     entity: Entity,
     spans: &[TextSpanData],
@@ -1351,6 +1350,7 @@ pub fn layout_text(
     width: Option<f32>,
     line_count: Option<i32>,
     line_gap: f32,
+    raster_size: f32,
     effective_pt: f32,
     opaque: bool,
     text_pipeline: &mut TextPipeline,
@@ -1470,6 +1470,9 @@ pub fn layout_text(
             glyph.y = (glyph.y - glyph.font_size * glyph.y_offset).trunc();
             glyph.x_offset = 0.0;
             glyph.y_offset = 0.0;
+            // and at the one raster size, scaled to the glyph's own
+            let scale = glyph.font_size / raster_size;
+            glyph.font_size = raster_size;
             let physical = glyph.physical((0.0, 0.0), 1.0);
 
             out.glyphs.push(LaidOutGlyph {
@@ -1478,6 +1481,7 @@ pub fn layout_text(
                     physical.x as f32,
                     (run.line_y + gap).round() + physical.y as f32,
                 ),
+                scale,
                 color: color.0.to_linear(),
             });
         }
@@ -1521,14 +1525,15 @@ pub fn glyph_quads(
                 continue;
             }
         };
-        let min = glyph.pen + Vec2::new(slot.offset.x as f32, -(slot.offset.y as f32));
+        let min =
+            glyph.pen + Vec2::new(slot.offset.x as f32, -(slot.offset.y as f32)) * glyph.scale;
         let quads = match slot.page {
             Page::Sdf => &mut sdf_quads,
             Page::Color => &mut color_quads,
         };
         quads.push(TextQuad {
             min,
-            max: min + slot.rect.size().as_vec2(),
+            max: min + slot.rect.size().as_vec2() * glyph.scale,
             z: 0.0,
             uv_min: slot.rect.min.as_vec2(),
             uv_max: slot.rect.max.as_vec2(),
@@ -1617,7 +1622,6 @@ fn update_text_shapes(
     player: Query<Entity, With<PrimaryUser>>,
     containing_scene: ContainingScene,
     frame: Res<FrameCount>,
-    mut unrecognized_tags: ResMut<UnrecognisedTags>,
     mut text_pipeline: ResMut<TextPipeline>,
     mut scene_fonts: SceneFontServer,
     mut font_system: ResMut<CosmicFontSystem>,
@@ -1804,7 +1808,7 @@ fn update_text_shapes(
                         .unwrap_or(Color::WHITE),
                     &family,
                     &mut scene_fonts,
-                    &mut unrecognized_tags,
+                    Surface::Sign,
                 );
 
                 // building the spans may have requested more faces; wait for them
@@ -1876,6 +1880,7 @@ fn update_text_shapes(
                     wrap_width,
                     text_shape.0.line_count,
                     line_gap,
+                    RASTER_FONT_SIZE * FONT_SIZE_SCALE,
                     effective_pt,
                     opaque,
                     &mut text_pipeline,
@@ -2425,24 +2430,25 @@ pub struct TextExtras {
 
 pub type TextSpanData = (TextSpan, TextFont, TextColor, Option<TextExtras>);
 
-/// A `<size>` draws at most this many times the text's own font size.
-const MAX_SIZE_SCALE: f32 = 10.0;
-/// A `<size>` draws in steps of this share of the text's own font size.
-const SIZE_STEPS: f32 = 8.0;
 /// What a `<size>` of zero or less draws at, as a share of the text's own font size.
 const MIN_SIZE_SCALE: f32 = 0.01;
 
+/// Where a text is drawn, which decides two of its rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    /// A `TextShape`: its glyphs are rastered at one size and scaled to their span's, and
+    /// `<link>` has nothing to label, so it shows as written.
+    Sign,
+    /// A `UiText`: the UI rasters each size it draws, so a `<size>` draws at whole units of
+    /// the text's font size, and `<link=label>` labels its spans for the pointer.
+    Ui,
+}
+
 /// The font size a span of `span_size` draws at, in a text whose own size `base_size` draws at
-/// `font_size`. Glyphs are rastered at the span's size into an atlas every scene shares, so the
-/// share of the text's size is kept to steps of 1/8 up to 10 times; an untagged span draws at
-/// exactly `font_size`.
+/// `font_size`. An untagged span draws at exactly `font_size`.
 fn span_font_size(font_size: f32, base_size: f32, span_size: f32) -> f32 {
     let share = span_size / base_size;
-    let share = if share >= 0.5 / SIZE_STEPS {
-        ((share * SIZE_STEPS).round() / SIZE_STEPS).min(MAX_SIZE_SCALE)
-    } else {
-        MIN_SIZE_SCALE
-    };
+    let share = if share > 0.0 { share } else { MIN_SIZE_SCALE };
     font_size * share * FONT_SIZE_SCALE
 }
 
@@ -2453,7 +2459,7 @@ fn build_text_spans(
     color: Color,
     family: &TextFontFamily,
     fonts: &mut SceneFontServer,
-    unrecognized_tags: &mut UnrecognisedTags,
+    surface: Surface,
 ) -> (Vec<TextSpanData>, Vec<(usize, String)>) {
     let mut links = Vec::default();
 
@@ -2492,16 +2498,20 @@ fn build_text_spans(
     let mut alpha = None::<f32>;
     let (mut upper_count, mut lower_count, mut small_caps_count) = (0usize, 0usize, 0usize);
     let mut in_no_break = false;
+    // the last section drawn ended inside `<nobr>`, so the next one joins it
+    let mut joins_previous = false;
     let mut no_parse = false;
 
     let mut spans: Vec<TextSpanData> = Vec::default();
 
     while section_start < text.len() {
         // read the tags here; one that isn't read stays in the text, and inside `<noparse>`
-        // every tag but `</noparse>` does
-        while let Some((markup, len)) = read_tag(&text[section_start..])
-            .filter(|(markup, _)| !no_parse || *markup == Markup::EndNoParse)
-        {
+        // every tag but `</noparse>` does. A sign shows `<link>` as written.
+        while let Some((markup, len)) = read_tag(&text[section_start..]).filter(|(markup, _)| {
+            (!no_parse || *markup == Markup::EndNoParse)
+                && !(surface == Surface::Sign
+                    && matches!(markup, Markup::Link(_) | Markup::EndLink))
+        }) {
             match markup {
                 Markup::Bold(true) => b_count += 1,
                 Markup::Bold(false) => b_count = b_count.saturating_sub(1),
@@ -2547,16 +2557,9 @@ fn build_text_spans(
                 Markup::EndSize => {
                     sizes.pop();
                 }
-                Markup::Link(Some(label)) => link_data.push(label),
-                Markup::Link(None) => warn!("text contains `link` tag without label"),
+                Markup::Link(label) => link_data.push(label),
                 Markup::EndLink => {
                     link_data.pop();
-                }
-                Markup::Unsupported(tag) => {
-                    if !unrecognized_tags.contains(&tag) {
-                        warn!("unsupported text tag `{tag}`");
-                        unrecognized_tags.insert(tag);
-                    }
                 }
             }
             section_start += len;
@@ -2581,7 +2584,11 @@ fn build_text_spans(
             maybe_extras.get_or_insert_default().mark = Some(**mark);
         }
 
-        let span_size = sizes.last().copied().unwrap_or(base_size);
+        let span_size = match (sizes.last(), surface) {
+            (None, _) => base_size,
+            (Some(&size), Surface::Sign) => size,
+            (Some(&size), Surface::Ui) => size.round(),
+        };
         let font = TextFont {
             font: fonts.face(family, weight),
             font_size: span_font_size(font_size, base_size, span_size),
@@ -2606,7 +2613,10 @@ fn build_text_spans(
 
         let mut section = text[section_start..section_end].to_owned();
         if in_no_break {
-            section = no_break(&section);
+            section = no_break(&section, joins_previous);
+        }
+        if !section.is_empty() {
+            joins_previous = in_no_break;
         }
         let link = link_data.last().cloned();
 
@@ -2676,7 +2686,6 @@ pub fn make_text_section(
     fonts: &mut SceneFontServer,
     justify: JustifyText,
     wrapping: bool,
-    unrecognized_tags: &mut UnrecognisedTags,
 ) -> (impl Bundle, Vec<(usize, String)>) {
     let (spans, links) = build_text_spans(
         text,
@@ -2685,7 +2694,7 @@ pub fn make_text_section(
         color,
         family,
         fonts,
-        unrecognized_tags,
+        Surface::Ui,
     );
 
     let f = move |parent: &mut RelatedSpawner<ChildOf>| {
@@ -2728,22 +2737,9 @@ mod span_size_tests {
     }
 
     #[test]
-    fn a_size_draws_in_bounded_steps() {
+    fn a_size_draws_at_its_share_of_the_text() {
         assert_eq!(span_font_size(RASTER_FONT_SIZE, 10.0, 20.0), RASTER * 2.0);
-        // close sizes share a step
-        assert_eq!(
-            span_font_size(RASTER_FONT_SIZE, 10.0, 9.91),
-            span_font_size(RASTER_FONT_SIZE, 10.0, 9.92)
-        );
-        assert_eq!(
-            span_font_size(RASTER_FONT_SIZE, 10.0, 99999.0),
-            RASTER * MAX_SIZE_SCALE
-        );
-        // a tiny text's size is bounded by its own size, not an absolute floor
-        assert_eq!(
-            span_font_size(RASTER_FONT_SIZE, 1e-6, 0.01),
-            RASTER * MAX_SIZE_SCALE
-        );
+        assert!((span_font_size(RASTER_FONT_SIZE, 10.0, 10.5) - RASTER * 1.05).abs() < 1e-3);
         assert_eq!(
             span_font_size(RASTER_FONT_SIZE, 10.0, 0.0),
             RASTER * MIN_SIZE_SCALE
