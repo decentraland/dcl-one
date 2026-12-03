@@ -308,8 +308,8 @@ function writeMovement() {
 }
 
 
-// Caps the horizontal speed and the vertical speed apart at MAX_SPEED, as the engine caps them, so the vertical model's
-// limited fall (vertical.ts) goes out in full whatever the sideways speed.
+// Caps the horizontal speed and the vertical speed apart at MAX_SPEED, so the vertical model's limited fall (vertical.ts)
+// goes out in full whatever the sideways speed.
 export function capSpeed(v: Vector3.MutableVector3) {
   const across = Math.hypot(v.x, v.z);
   if (across > MAX_SPEED) {
