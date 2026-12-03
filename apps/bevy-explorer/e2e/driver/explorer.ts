@@ -529,8 +529,6 @@ export interface Portable {
 
 const PORTABLE_STATES: readonly PortableState[] = ['loading', 'running', 'failed', 'blocked', 'stopped']
 
-/** `/live_scenes`: `<title> [<hash>, portable, smart wearable, broken]` per line, the flags
- *  optional, or `no scenes loaded`. */
 /** What `/changerealm` takes to go back to the realm `state` was read in: a World by its name (its
  *  `realm` stays the catalyst's URL, so that URL would land in Genesis City), any other realm by
  *  its URL. */
@@ -539,6 +537,8 @@ export function realmTarget(state: Pick<WorldState, 'realm' | 'realmName'>): str
   return name.toLowerCase().endsWith('.eth') ? name : state.realm
 }
 
+/** `/live_scenes`: `<title> [<hash>, portable, smart wearable, broken]` per line, the flags
+ *  optional, or `no scenes loaded`. */
 export function parseLiveScenes(reply: string): LiveScene[] {
   if (reply.trim() === 'no scenes loaded') return []
   return reply

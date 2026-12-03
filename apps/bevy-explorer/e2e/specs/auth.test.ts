@@ -18,9 +18,12 @@
 // The scenario runs on a client of its own (the engine's own guest, whose HUD stays on its start
 // page), never the default session's, which every other scenario shares; it closes it afterwards.
 import assert from 'node:assert/strict'
-import { DocumentGoneError, buildAuthIdentity, newPrivateKey, spec, until, type Explorer, type Selector } from '../driver/index.ts'
+import { DocumentGoneError, buildAuthIdentity, newPrivateKey, readTarget, spec, until, type Explorer, type Selector } from '../driver/index.ts'
 
 const scenario = spec(import.meta.url)
+
+/** The startup Lobby's Sign Out, and the page load it ends with, are the web build's. */
+const NO_SIGN_OUT = readTarget().transport === 'native' ? "the standalone: its startup Lobby's profile chip has no Sign Out, and there is no page to load again" : undefined
 
 const CONTROL_TIMEOUT_MS = 20_000
 const LOBBY_TIMEOUT_MS = 30_000
@@ -68,7 +71,7 @@ scenario('the startup Lobby\'s profile chip signs out of the engine and the HUD'
   assert.notEqual(after.address?.toLowerCase(), reply.address.toLowerCase(), 'the engine should no longer carry the signed-out account')
   // the HUD is back on its start screen (GuestOrSignUp.tsx), whose heading also starts with Welcome
   await explorer.hud.wait(START_SCREEN, { timeoutMs: LOBBY_TIMEOUT_MS })
-}, { session: { signIn: 'unsigned-guest' }, noEscape: true, closeSession: true, timeoutMs: 240_000 })
+}, { session: { signIn: 'unsigned-guest' }, noEscape: true, closeSession: true, timeoutMs: 240_000, skip: NO_SIGN_OUT })
 
 scenario('reopening the client keeps the account signed in', async () => {}, {
   todo: 'the web driver opens the page once, in a fresh browser profile, and cannot reload it: the stored sign-in a restart reads back is never read'

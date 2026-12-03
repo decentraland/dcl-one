@@ -61,6 +61,8 @@ const BACK_TO_BROWSE: Selector = { name: '‹ BACK', role: 'button' }
 const ANY_CARD = /\s*(?:Public|Private)\s*·\s*\d+\s*Members\s+(?:Join|View|Request to Join|Cancel join request|Accept invite\s+Reject invite)$/
 const JOIN_CARD = /\s*Public\s*·\s*\d+\s*Members\s+Join$/
 const PRIVATE_CARD = /\s*Private\s*·\s*\d+\s*Members\s+Request to Join$/
+/** A private community the account has a request pending with. */
+const PENDING_CARD = /\s*Private\s*·\s*\d+\s*Members\s+Cancel join request$/
 const MEMBER_CARD = /\s*(?:Public|Private)\s*·\s*\d+\s*Members\s+View$/
 /** What names a card whatever its member count and button: its name and owner. */
 const keyOf = (card: string): string => withoutInitial(card).replace(ANY_CARD, '')
@@ -223,16 +225,37 @@ scenario('Request to Join on a private community sends a request, and cancelling
   const requests = async (): Promise<number> => (await buttons(explorer)).filter((n) => n === 'Request to Join').length
   const cancels = async (): Promise<number> => (await buttons(explorer)).filter((n) => n === 'Cancel join request').length
   const before = { requests: await requests(), cancels: await cancels() }
+  // The request goes out from the shared account to a real community: a failure anywhere after the
+  // click must not leave it pending. The undo reopens this community's card, by its key (never any
+  // private card, which could be another community), and cancels only a request it shows pending.
+  const key = keyOf(card)
+  let sent = false
   restore(async () => {
-    if ((await cancels()) > before.cancels && (await explorer.hud.isVisible(DETAIL))) {
+    if (!sent) return
+    await closeToRest(explorer)
+    await openFromRail(explorer, 'communities')
+    const pending = await until(
+      async () => (await waitForCards(explorer)).map(withoutInitial).find((name) => PENDING_CARD.test(name) && keyOf(name) === key),
+      (found) => found !== undefined,
+      { timeoutMs: TEXT_TIMEOUT_MS, what: `"${key}" to show a pending request` }
+    ).catch(() => undefined)
+    if (pending !== undefined) {
+      await openCard(explorer, pending)
       await explorer.hud.click(await detailButton(explorer, 'Cancel join request'))
-      await until(cancels, (n) => n === before.cancels, { timeoutMs: CONTROL_TIMEOUT_MS, what: 'the request to be cancelled' })
+      await until(() => buttons(explorer), (names) => !names.some((name) => PENDING_CARD.test(name) && keyOf(name) === key), {
+        timeoutMs: CONTROL_TIMEOUT_MS,
+        what: `the request to "${key}" to be cancelled`
+      })
+      await closeDetail(explorer)
     }
+    await closePage(explorer, 'communities')
   })
+  sent = true
   await explorer.hud.click(await detailButton(explorer, 'Request to Join'))
   await until(cancels, (n) => n > before.cancels, { timeoutMs: CONTROL_TIMEOUT_MS, what: 'Request to Join to turn into Cancel join request' })
   await explorer.hud.click(await detailButton(explorer, 'Cancel join request'))
   await until(requests, (n) => n === before.requests, { timeoutMs: CONTROL_TIMEOUT_MS, what: 'Cancel join request to turn back into Request to Join' })
+  sent = false
   await closeDetail(explorer)
   await closePage(explorer, 'communities')
 })

@@ -55,6 +55,9 @@ const CONTROL_TIMEOUT_MS = 10_000
 const APPLY_TIMEOUT_MS = 10_000
 /** A second client's page up to its start page and the dialog over it. */
 const SECOND_CLIENT_TIMEOUT_MS = 90_000
+/** A link's parameters are the web build's: the standalone takes command-line arguments, and the
+ *  second client is a browser page. */
+const NO_LINK = readTarget().transport === 'native' ? 'the standalone: it opens from command-line arguments, not a link, and the second client is a web page' : undefined
 
 const RAIL_NAVIGATION: Selector = { name: 'Main navigation', role: 'navigation' }
 const SETTINGS_HEADING: Selector = { name: 'Settings', role: 'heading' }
@@ -128,7 +131,7 @@ scenario('a link with an unrecognised parameter opens the app and names it in a 
   } finally {
     await second.close()
   }
-}, { timeoutMs: 180_000 })
+}, { timeoutMs: 180_000, skip: NO_LINK })
 
 scenario("the rail's Scene permissions opens the popover and closes it again", async ({ explorer, restore }) => {
   const rail: Selector = { name: 'Scene permissions', role: 'button' }

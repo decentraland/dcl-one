@@ -26,12 +26,17 @@ const ARRIVAL_TIMEOUT_MS = 90_000
 const LOAD_TIMEOUT_MS = 60_000
 /** How long a running scene has to create its entities, or to start its video. */
 const CONTENT_TIMEOUT_MS = 30_000
-const SCENARIO_TIMEOUT_MS = 300_000
+/** A passing run takes about 260 s, most of it the mainnet client's boot and the teleport: the
+ *  budget leaves room for the walk's retries. */
+const SCENARIO_TIMEOUT_MS = 480_000
 /** In front of the theatre's screen, which stands at (65, 12, 118) from Genesis Plaza's base
  *  parcel -3,-2: at world (17, 86). A teleport into the scene lands on its spawn point, so the
  *  player walks there; the scene starts the theatre's video for a player at the seats. */
 const THEATRE_SEATS: [number, number, number] = [17, 0, 66]
 const WALK_TIMEOUT_S = 60
+/** A walk can stop short on the way (CI run 47101814266: `/walk_player_to` timed out); the next
+ *  one starts from wherever the player stopped. */
+const WALK_ATTEMPTS = 3
 const OPTIONS: ScenarioOptions = { session: GENESIS_SESSION, timeoutMs: SCENARIO_TIMEOUT_MS }
 
 interface MediaPlayer {
@@ -64,11 +69,25 @@ async function enterScene(explorer: Explorer, x: number, y: number): Promise<str
   return info.name ?? '?'
 }
 
+/** Walk to the theatre's seats, again from where the player stopped when a walk stops short. */
+async function walkToSeats(explorer: Explorer, t: { diagnostic(message: string): void }): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await explorer.walkTo(...THEATRE_SEATS, WALK_TIMEOUT_S)
+      return
+    } catch (error) {
+      const at = (await explorer.worldState()).position
+      t.diagnostic(`walk ${attempt} of ${WALK_ATTEMPTS} to the seats stopped at ${JSON.stringify(at)}: ${error instanceof Error ? error.message : String(error)}`)
+      if (attempt >= WALK_ATTEMPTS) throw error
+    }
+  }
+}
+
 scenario(
   "Genesis Plaza's theatre plays its video",
   async ({ explorer, t }) => {
     t.diagnostic(`scene "${await enterScene(explorer, 0, 0)}"`)
-    await explorer.walkTo(...THEATRE_SEATS, WALK_TIMEOUT_S)
+    await walkToSeats(explorer, t)
     t.diagnostic(`the player stands at ${JSON.stringify((await explorer.worldState()).position)}`)
     const media = await until(
       async () => JSON.parse(await explorer.run('/media_state')) as MediaState,

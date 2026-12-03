@@ -1,8 +1,8 @@
-// The QA Automation Suite's CHAT cases beyond explorer-automation's ChatTests (chat.test.ts): the T
-// key, the composer's emoji picker, and the cases one account cannot run. The T key is the engine's
-// ChatPanel action (crates/common/src/inputs.rs), which toggles the panel as the rail's Chat button
-// does; the panel then focuses its input, which holds the keys, so the second T comes after an
-// Escape that leaves the input (the panel stays open). The composer's Emoji button opens the
+// The QA Automation Suite's CHAT cases beyond explorer-automation's ChatTests (chat.test.ts): the
+// composer's emoji picker, and the cases this suite cannot run yet, each a todo with its reason. The
+// suite's T key no longer opens the chat: since #1327 T is the microphone and the engine's
+// ChatPanel action is unbound (crates/common/src/inputs.rs); Enter and the rail's Chat button open
+// the chat, which chat.test.ts covers. The composer's Emoji button opens the
 // `Emoji picker` dialog; its `Search emoji` field filters the grid, whose buttons are named by the
 // emoji, and a pick is inserted into the input at the caret (Chat.tsx `insertAtCaret`).
 //
