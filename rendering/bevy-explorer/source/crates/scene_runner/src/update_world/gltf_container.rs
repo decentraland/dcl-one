@@ -234,14 +234,7 @@ impl Plugin for GltfDefinitionPlugin {
                 .in_set(SceneSets::PostLoop)
                 .before(update_gltf),
         );
-        app.add_systems(
-            Update,
-            (
-                maintain_gltf_name_cache,
-                maintain_shared_meshes,
-                release_scene_meshes,
-            ),
-        );
+        app.add_systems(Update, (maintain_gltf_name_cache, maintain_shared_meshes));
         app.add_systems(SpawnScene, update_ready_gltfs.after(scene_spawner_system));
         app.add_systems(Update, check_gltfs_ready.in_set(SceneSets::PostInit));
         app.add_systems(
@@ -765,10 +758,8 @@ pub(crate) struct CachedMeshData {
 #[derive(Component, Default)]
 pub struct SceneResourceLookup {
     pub materials: HashMap<Handle<StandardMaterial>, Handle<SceneMaterial>>,
-    /// the meshes its glTF containers use, by the hash of their data and whether they are drawn
+    /// the meshes it uses, by the hash of their data and whether they are drawn
     pub mesh_ids_by_hash: HashMap<(u64, bool), AssetId<Mesh>>,
-    /// the glTF nodes that use each of `mesh_ids_by_hash`; a mesh goes with its last node
-    mesh_nodes: HashMap<(u64, bool), HashSet<Entity>>,
 }
 
 /// The converted meshes of every scene, with their collision shapes, by the salted hash of their
@@ -810,8 +801,7 @@ impl SharedMeshes {
     /// The mesh to draw for `source`: a cached mesh with the same data, converted for a part
     /// that draws as this one does (any scene's when hashes are salted; without a salt, only
     /// this scene's own), else `source` converted in place and cached. The flag is whether this
-    /// call converted. `node`, a glTF node, is recorded in `lookup` as using the mesh. `None`
-    /// when `source` is not loaded.
+    /// call converted. `record` adds the mesh to `lookup`. `None` when `source` is not loaded.
     pub(crate) fn get_or_convert(
         &mut self,
         source: &Handle<Mesh>,
@@ -819,7 +809,7 @@ impl SharedMeshes {
         visuals: bool,
         colliders: bool,
         lookup: &mut SceneResourceLookup,
-        node: Option<Entity>,
+        record: bool,
         meshes: &mut Assets<Mesh>,
         asset_server: &AssetServer,
     ) -> Option<(ProcessedMesh, CachedMeshData, bool)> {
@@ -890,12 +880,8 @@ impl SharedMeshes {
             }
         }
 
-        if let (Some(node), Some(hash)) = (node, maybe_hash) {
-            let key = (hash, visuals);
-            if lookup.mesh_ids_by_hash.insert(key, mesh.0.id()) != Some(mesh.0.id()) {
-                lookup.mesh_nodes.remove(&key);
-            }
-            lookup.mesh_nodes.entry(key).or_default().insert(node);
+        if let (true, Some(hash)) = (record, maybe_hash) {
+            lookup.mesh_ids_by_hash.insert((hash, visuals), mesh.0.id());
         }
         Some((mesh, data, converted))
     }
@@ -1017,32 +1003,6 @@ fn maintain_shared_meshes(
             }
             _ => {}
         }
-    }
-}
-
-/// Forgets, in each scene, the meshes whose last glTF node is gone.
-fn release_scene_meshes(
-    mut removed: RemovedComponents<ContainerEntity>,
-    mut lookups: Query<&mut SceneResourceLookup>,
-) {
-    let removed: HashSet<Entity> = removed.read().collect();
-    if removed.is_empty() {
-        return;
-    }
-    for mut lookup in &mut lookups {
-        let SceneResourceLookup {
-            mesh_ids_by_hash,
-            mesh_nodes,
-            ..
-        } = &mut *lookup;
-        mesh_nodes.retain(|key, nodes| {
-            nodes.retain(|node| !removed.contains(node));
-            let used = !nodes.is_empty();
-            if !used {
-                mesh_ids_by_hash.remove(key);
-            }
-            used
-        });
     }
 }
 
@@ -1296,7 +1256,7 @@ impl NodeProcessing<'_, '_> {
                 visuals,
                 colliders,
                 resource_lookup,
-                Some(spawned_ent),
+                true,
                 meshes,
                 asset_server,
             ) else {

@@ -969,7 +969,7 @@ fn renderer_mesh(app: &mut App, root: Entity, mesh: &Handle<Mesh>) -> Option<Pro
                     true,
                     false,
                     &mut lookup,
-                    None,
+                    false,
                     &mut meshes,
                     &asset_server,
                 )
@@ -1054,37 +1054,4 @@ fn a_reloaded_mesh_a_mesh_renderer_converted_is_converted_again() {
 
     assert_drawable_without_joints(&app, drawn.handle().id());
     assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
-}
-
-#[test]
-fn a_scene_that_lets_a_shared_mesh_go_stops_counting_it() {
-    let mut app = app();
-    app.add_systems(Update, release_scene_meshes);
-    let roots = [scene_root(&mut app), scene_root(&mut app)];
-    let containers = [("primitive_a", roots[0]), ("primitive_b", roots[1])]
-        .map(|(primitive, root)| spawn_triangle(&mut app, root, primitive).0);
-    for root in roots {
-        give_context(&mut app, root);
-    }
-    app.update();
-    let shared_mesh = drawn_mesh(&mut app, "primitive_b");
-
-    // the container goes with its instance's nodes
-    let node_a = node(&mut app, "primitive_a");
-    app.world_mut().despawn(node_a);
-    app.world_mut().despawn(containers[0]);
-    settle(&mut app);
-
-    let counted = |app: &App, root| {
-        app.world()
-            .get::<SceneResourceLookup>(root)
-            .unwrap()
-            .mesh_ids_by_hash
-            .values()
-            .copied()
-            .collect::<Vec<_>>()
-    };
-    assert!(counted(&app, roots[0]).is_empty());
-    assert_eq!(counted(&app, roots[1]), vec![shared_mesh]);
-    assert!(app.world().resource::<Assets<Mesh>>().contains(shared_mesh));
 }
