@@ -10,6 +10,35 @@ The `creator_address` filter of `/api/places`, `/api/map/places` and `/api/desti
 
 `GET /api/places` also reads `only_served_creator`, a parameter of this node's own. As `true` beside `creator_address`, it narrows the filter to the column alone, so every row answered serves that wallet as its `creator_address`, and the page and `total` count nothing else; any other value, or the flag without `creator_address`, changes nothing. It reads `place_creator_idx` only. The tip screen in `apps/sites` (`fetchCreatorPlace`) asks with it, so the creator a derived place's `scene.json` names never selects the place it shows and cannot crowd the wallet's own place off the page. The screen applies the same comparison to the rows it receives, which covers a node that does not read the parameter.
 
+## Rebuilding on demand
+
+The `places-derive` job rebuilds every derived row on each full pass, every `PLACES_DERIVE_INTERVAL_SECS` (300 s by default), and rewrites the listing of a world this node publishes within about two seconds of a committed edit to that world. An operator who needs either sooner asks through the operator console (`/admin`): the routes below take the console session, need `OPS_WRITES_ENABLED` for the two requests, answer the console envelope `{ok, status, body}`, and record each request in the audit log under the signed-in wallet.
+
+| Route | What it does |
+| --- | --- |
+| `POST /admin/api/places/rebuild` | Asks for a full pass now: the same pass the interval runs, over the same scope, with the same prune. Answers `requestedGeneration`, `completedGeneration`, `pending`. |
+| `GET /admin/api/places/rebuild` | Reads the request state: `requestedGeneration`, `completedGeneration`, `requestedAt`, `completedAt`, `pending`, and `queuedWorlds`, the worlds whose listing still waits for its refresh. Open with writes off. |
+| `POST /admin/api/places/rebuild-world` | Body `{"world_name": "name.dcl.eth"}`. Queues that one world for the refresh a committed edit to it asks for. |
+
+Any process of the node accepts a request; the one that holds the `places-derive` lease runs it, and looks for a request every two seconds. The answer to a request means it is recorded, not that the pass ran. The pass is complete when the status read shows `pending: false` and a `completedGeneration` at or past the `requestedGeneration` the request answered. Each request raises the generation by one, and a pass acknowledges the generation it read before it started, so:
+
+- a request made while a pass is running is not covered by that pass and gets the next one;
+- several requests waiting together are answered by one pass;
+- a failed pass leaves the request pending. The job retries on its failure backoff, which grows to an hour, and the retry answers it; a new request starts a pass at once. `/admin/api/jobs` shows the job's last error.
+
+A request stays pending while no process runs the job: every process has `FLEET_JOBS_ENABLED` off, or the leaseholder runs an older version.
+
+The world route covers the worlds this node publishes: a world deployed to this node, whose row this node holds itself. The refresh rewrites its listing from the world's settings and its newest scene here, or removes the listing when the world is blocked or has no scene here. `queuedWorlds` returns to its previous value once the refresh ran. The route does not rebuild other worlds and says so:
+
+| Answer | Meaning |
+| --- | --- |
+| 200, `rebuild: "queued"` | The world is queued. |
+| 404, `world-not-found` | This node holds no world of that name. Nothing is queued. |
+| 409, `world-not-published-here` | This node mirrors the world from `mirrorSource`. Its listing, when it has one, is a row the places mirror writes on its own passes. Nothing is queued. |
+| 400, `invalid-world-name` | The name is empty or holds whitespace, a slash or a control character. |
+
+A full pass also reconciles every world this node publishes, so it covers a world whose listing should have been removed.
+
 ## Player counts
 
 Genesis City cards and the most-active sort use the player count recorded for each hot scene’s base parcel. World cards use the recorded world population. Both come from the latest presence snapshot, collected every five minutes by default and cached by Places for 30 seconds. The optional connected-wallet list comes from the scene or world room. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
