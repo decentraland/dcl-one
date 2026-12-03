@@ -65,6 +65,35 @@ are external. Explorer images: pipeline.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
 - `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
 
+## API process count
+
+Set `FLEET_API_PROCESSES` on every `serve` process, the primary included, to the number
+of `serve` processes the gateway spreads API requests over. It defaults to 1. Change it
+in the same rollout that changes the replica count.
+
+A limit on one identity that is kept in process memory is divided by it, rounded up and
+never below 1, so the node's total stays the configured value:
+
+- charge lookups per wallet (`GET /credits/authorize/{salt}`, 120 a minute);
+- uploads in flight per client address (`MAX_CONCURRENT_UPLOADS_PER_SOURCE`), for content
+  and worlds uploads;
+- upload bytes in flight per client address (`MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE`),
+  never below one maximum-size upload.
+
+The gateway does not pin a client to a process, so a divided limit is a ceiling: an uneven
+spread gives a client less than the configured value. With more processes than the limit
+has units, each process still admits one, and the node's total is the process count.
+
+Left unset with several processes, each process applies the whole limit and a client gets
+it once per process. Set higher than the processes that run, clients get less than the
+configured limits.
+
+Not divided: the limits kept in the shared store (`ops.rate_limit_buckets`), which are
+one budget for the node, and the upload totals that bound one process's memory and spool
+(`MAX_IN_FLIGHT_UPLOAD_BYTES`, `MAX_CONCURRENT_UPLOADS`, `MAX_IN_FLIGHT_UPLOAD_FILES`).
+The [fleet-wide limits decision](../../docs/adr/2026-12-02-fleet-wide-rate-limits.md)
+states which limit is of which kind.
+
 ## Magic account deletion
 
 Set `MAGIC_CLIENT_ID`, `MAGIC_SECRET_KEY_FILE`, and

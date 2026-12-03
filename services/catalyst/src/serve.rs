@@ -284,6 +284,15 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     ))
     .context("building the HTTP client")?;
 
+    // Before any state builds a limit divided among the API processes.
+    crate::shared::fleet_share::set_api_processes(config.node.fleet_api_processes);
+    if config.node.fleet_api_processes > 1 {
+        tracing::info!(
+            processes = config.node.fleet_api_processes,
+            "FLEET_API_PROCESSES: per-identity limits kept in process memory are divided by it"
+        );
+    }
+
     // Fleet-wide jobs run in one process at a time through leases in the
     // database; an API replica (FLEET_JOBS_ENABLED=false) stands them down.
     if !config.node.job_leases_enabled {

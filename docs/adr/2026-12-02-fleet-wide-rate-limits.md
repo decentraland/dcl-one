@@ -72,7 +72,11 @@ node's budget.
 - In-flight and concurrency limits per client, and limits on read routes, where a
   database write per request is not justified. These divide by a configured count
   of API processes, and the divided value is a ceiling because the gateway does not
-  pin a client to a process.
+  pin a client to a process. The count is `FLEET_API_PROCESSES` (default 1), set on
+  every `serve` process. A share rounds up and is never below 1, so with more
+  processes than a limit has units the node's total is the process count. It
+  divides charge lookups per wallet, and uploads and upload bytes in flight per
+  client address; the byte share never goes below one maximum-size upload.
 - The Cast presenter keeps its sessions in one process's memory. Its route runs
   on the primary, as the archipelago socket does, so its presentation cap and its
   one presentation per room hold for the node.
@@ -89,4 +93,6 @@ node's budget.
 
 The in-process limits move to shared buckets by area: Social writes, Shop writes,
 Explore and gatekeeper reports, and content deployments per pointer. The process
-count setting, the Cast route and the socket claims follow as separate changes.
+count setting divides the limits listed above. The Cast route and the socket claims
+follow as separate changes, and so does a budget for subgraph reads: no limit on
+them exists to divide, and a new one needs a measured request rate.
