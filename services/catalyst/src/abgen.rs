@@ -25,8 +25,8 @@
 //! configuration (the request is the same two strings for every entity), so none
 //! is the entity's: the row stays `queued`, its attempt uncounted, and all sending
 //! pauses with a delay that doubles from [`PAUSE_BASE`] to [`MAX_PAUSE`] and starts
-//! over after the next accepted send; any other answer (a status that is no success,
-//! refusal or service failure) ends the row `failed`, with the status and the error
+//! over after the next accepted send; any other answer (a status that is neither a
+//! success, a 4xx nor a 5xx) ends the row `failed`, with the status and the error
 //! type kept. `attempts` therefore counts claims: it grows only when a claim's
 //! outcome was never recorded, and a row claimed more than [`MAX_ATTEMPTS`] times
 //! that way ends `failed` unsent. One send is in flight at a time, at most one a
@@ -104,7 +104,7 @@ const RECONCILE_LIMIT: i64 = 100;
 const PASS_LIMIT: usize = 10;
 /// The least time between two sends.
 const SEND_GAP: Duration = Duration::from_secs(1);
-/// The first pause after a refused or failed send, doubling to [`MAX_PAUSE`].
+/// The first pause after a refused configuration or a retryable failure, doubling to [`MAX_PAUSE`].
 const PAUSE_BASE: Duration = Duration::from_secs(10);
 /// The longest pause of all sending.
 const MAX_PAUSE: Duration = Duration::from_secs(600);
@@ -184,7 +184,7 @@ const OLDEST_OPEN_AGE: GaugeFamily<0> = GaugeFamily::new(
 
 const FAILED: GaugeFamily<0> = GaugeFamily::new(
     "abgen_conversion_failed_rows",
-    "Entities the asset-bundle function refused individually, that were claimed past the attempt bound without a recorded outcome or that had no result after their last send; reported by the process holding the job.",
+    "Entities whose send got an answer that is neither an acceptance, a retryable failure nor a refused configuration, that were claimed past the attempt bound without a recorded outcome, or that had no result after their last send; reported by the process holding the job.",
     None,
     &[],
 );
@@ -388,7 +388,7 @@ struct Worker {
 /// What the send loop remembers between passes.
 #[derive(Default)]
 struct Pause {
-    /// No send before this, after a refused or failed send.
+    /// No send before this, after a refused configuration or a retryable failure.
     until: Option<Instant>,
     /// The last pause's length; zero after a send succeeded.
     delay: Duration,

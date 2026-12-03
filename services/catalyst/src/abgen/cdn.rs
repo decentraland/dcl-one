@@ -162,12 +162,15 @@ pub(super) mod fake {
     use axum::http::{HeaderMap, HeaderValue, StatusCode};
     use parking_lot::Mutex;
 
+    /// What the stand-in serves for one key: status, body and `Last-Modified`.
+    type Object = (u16, String, Option<String>);
+
     /// A local stand-in for the CDN: serves `manifest/<name>` from a table
     /// (status and body), 404 for what it does not hold, counting requests.
     #[derive(Clone, Default)]
     pub struct Fake {
         pub origin: String,
-        objects: Arc<Mutex<HashMap<String, (u16, String, Option<String>)>>>,
+        objects: Arc<Mutex<HashMap<String, Object>>>,
         hits: Arc<Mutex<Vec<String>>>,
         fallback: Arc<Mutex<u16>>,
     }

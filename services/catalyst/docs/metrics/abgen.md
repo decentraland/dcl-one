@@ -18,7 +18,7 @@ Only the serve process holding the job's lease reports the gauges, and it sets a
 it loses the lease. Query them with `max(...)` across serve replicas. A growing
 `abgen_conversion_oldest_open_age_seconds` means the function is unreachable, throttling or
 refusing the node's identity (a retried or blocked send keeps its row open and pauses sending, the pause doubling to ten minutes); `last_error` of the oldest open
-row says which. Failed rows are entities the function refused individually, that spent their
+row says which. Failed rows are entities whose send got an unexpected answer, that spent their
 claim attempts without a recorded outcome or that had no result after three sends; `last_error` says which. A sustained
 `abgen_conversion_awaiting_rows` at 50 stops sends until results appear: the function is slow, at
 its concurrency cap or dropping events. A rate of `unknown` verifications means the CDN does not

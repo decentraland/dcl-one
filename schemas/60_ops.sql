@@ -870,9 +870,9 @@ CREATE TABLE credits.usage_index_cursor (
 -- negated), never a `queued` or `sending` row. The sweep reads the table by a
 -- scan, which stays small: the node's active local scenes plus the open rows.
 -- A `failed` row waits for an operator's UPDATE back to 'queued' with attempts
--- and sends 0 and `queued_at` now. A claimed row whose entity the node would not serve (its id on
--- the content denylist, a world an operator blocked or one on the name deny
--- list) is not sent: it ends 'skipped', its attempt uncounted and the reason
+-- and sends 0 and `queued_at` now. A claimed row whose entity the node would not serve (its id or
+-- one of its pointers on the content denylist, a world an operator blocked or
+-- one on the name deny list, or an entity no longer active) is not sent: it ends 'skipped', its attempt uncounted and the reason
 -- in `last_error`, and the catch-up reconcile deletes it after an hour so the
 -- entity is queued and checked again. The reconcile does not queue a scene of
 -- an operator-blocked world (worlds.worlds.blocked_since), nor an entity whose
