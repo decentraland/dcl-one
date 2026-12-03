@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
-import { bugReportUrl } from '@explorer-core/lib/bugReport'
-import { isNativeHud, serviceUrl, siteRevision } from '@hud-host'
+import { openBugReport } from '../bugReport/BugReportDialog'
+import { serviceUrl, siteRevision } from '@hud-host'
 import type { EngineSession } from '../session/useEngineSession'
 import type { DebugSection } from './DebugPanel'
 
@@ -108,10 +108,7 @@ export function useDebugPanel(session: EngineSession) {
       case 'hud/deployment': return readDeployment()
       case 'hud/lobby': closeDebugPanel(); s.lobbyPage.toggle(); return 'Opened lobby'
       case 'hud/signout': closeDebugPanel(); s.logout(); return 'Signed out'
-      case 'hud/report':
-        if (isNativeHud()) s.nav('support')
-        else window.open(bugReportUrl(), '_blank', 'noopener')
-        return 'Requested the support page in your browser'
+      case 'hud/report': closeDebugPanel(); openBugReport('debug'); return 'Opened the bug report form'
       default: return s.runDebugCommand(line)
     }
   }, [])

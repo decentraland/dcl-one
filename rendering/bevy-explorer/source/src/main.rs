@@ -71,7 +71,8 @@ fn main() {
             let layer = bevy::log::tracing_subscriber::fmt::layer()
                 .with_writer(non_blocking)
                 .with_ansi(false)
-                .and_then(PerfLogLayer::new(&BENCHMARK_LOG));
+                .and_then(PerfLogLayer::new(&BENCHMARK_LOG))
+                .and_then(analytics::log_tail::layer());
             #[cfg(feature = "performance-profiler")]
             let layer =
                 layer.and_then(webgpu_build::perf::profiled_scopes::profiled_scopes_layer());

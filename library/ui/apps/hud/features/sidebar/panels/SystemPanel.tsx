@@ -1,9 +1,10 @@
 // SystemPanel — the panel the System button opens: the settings and, under a rule, the ways to get
 // help. The bar places it and closes it; the page actions and their keys come in by props, and a
-// row whose action the bar does not pass is not drawn. The help rows open their page in a new tab.
+// row whose action the bar does not pass is not drawn. Report Bug opens the bug report form; the
+// other help rows open their page in a new tab.
 
 import { Icon } from '../../../design'
-import { bugReportUrl } from '@explorer-core/lib/bugReport'
+import { openBugReport } from '../../bugReport/BugReportDialog'
 import { siteUrl } from '@hud-host'
 import settingsIcon from '../../../assets/sidebar-rail/system-settings.svg?no-inline'
 import controlsIcon from '../../../assets/sidebar-rail/system-controls.svg?no-inline'
@@ -52,7 +53,7 @@ export function SystemPanel({ settingsKey, controlsKey, onSettings, onControls, 
       <MenuDivider />
       <MenuList>
         <MenuRow icon={art(faqIcon)} label="FAQ" onClick={pick(() => openTab(siteUrl('/help/')))} />
-        <MenuRow icon={art(reportBugIcon)} label="Report Bug" onClick={pick(() => openTab(bugReportUrl()))} />
+        <MenuRow icon={art(reportBugIcon)} label="Report Bug" onClick={pick(() => openBugReport('system'))} />
         <MenuRow icon={art(supportIcon)} label="Contact Support" onClick={pick(() => openTab(siteUrl('/help/')))} />
         <MenuRow icon={art(discordIcon)} label="Discord" onClick={pick(() => openTab(DISCORD_URL))} />
       </MenuList>

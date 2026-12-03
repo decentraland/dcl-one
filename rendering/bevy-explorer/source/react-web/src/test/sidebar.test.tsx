@@ -1,5 +1,6 @@
-// react-web's own Sidebar behaviour: its Shop is the web Shop, and native opens support through the
-// engine. The shared Sidebar tests are library/ui/apps/hud/test/hosted/sidebar.test.tsx.
+// react-web's own Sidebar behaviour: its Shop is the web Shop, and the Session section's report
+// action opens the bug report form on either host. The shared Sidebar tests are
+// library/ui/apps/hud/test/hosted/sidebar.test.tsx.
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -7,6 +8,7 @@ import { Sidebar } from '@hud/features/sidebar/Sidebar'
 import { renderSettled, fakeSession } from '@hud/test/harness'
 import { DebugPanelHost } from '@hud/features/debug/DebugPanel'
 import { requestDebugPanel } from '@hud/features/debug/useDebugPanel'
+import { hasOpenPopup, resetPopups } from '@hud/design/popups'
 import * as boot from '../lib/bootMode'
 
 // Unity parity for the nav rail (unity-explorer DCL/UI/Sidebar/SidebarView.cs).
@@ -26,7 +28,7 @@ describe('Sidebar on react-web', () => {
 
 })
 
-it.each([true, false])('routes the Session support action through the host that can open a browser (native=%s)', async (native) => {
+it.each([true, false])('opens the bug report form from the Session section on either host (native=%s)', async (native) => {
   vi.spyOn(boot, 'isNativeHud').mockReturnValue(native)
   const open = vi.spyOn(window, 'open').mockReturnValue(null)
   const session = fakeSession()
@@ -35,11 +37,8 @@ it.each([true, false])('routes the Session support action through the host that 
   act(() => requestDebugPanel('Session', vi.fn()))
   const panel = within(await screen.findByRole('dialog', { name: 'Debug panel' }))
   await userEvent.click(await panel.findByRole('button', { name: 'Report a bug' }))
-  if (native) {
-    expect(session.nav).toHaveBeenCalledWith('support')
-    expect(open).not.toHaveBeenCalled()
-  } else {
-    expect(open).toHaveBeenCalledWith('https://decentraland.org/help/', '_blank', 'noopener')
-    expect(session.nav).not.toHaveBeenCalled()
-  }
+  expect(hasOpenPopup()).toBe(true)
+  expect(open).not.toHaveBeenCalled()
+  expect(session.nav).not.toHaveBeenCalled()
+  resetPopups()
 })
