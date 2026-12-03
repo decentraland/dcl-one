@@ -23,14 +23,14 @@ pub struct AvatarMatKey {
 /// capsule dither and base opacity are the same for every prop, and the player's own prop skips
 /// the dither by its mesh tag, so they are not part of the key.
 #[derive(PartialEq, Eq, Hash, Clone)]
-pub struct PropMatKey {
+pub(crate) struct PropMatKey {
     source: AssetId<StandardMaterial>,
     bounds: BoundsBits,
     oob: u32,
 }
 
 impl PropMatKey {
-    pub fn new(source: AssetId<StandardMaterial>, bounds: BoundsBits, oob: f32) -> Self {
+    pub(crate) fn new(source: AssetId<StandardMaterial>, bounds: BoundsBits, oob: f32) -> Self {
         Self {
             source,
             bounds,
