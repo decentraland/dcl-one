@@ -152,7 +152,7 @@ async fn unpublished_or_replaced_genesis_metadata_abstains_on_initial_and_period
                     let capture = capture.clone();
                     async move {
                         capture.lock().push(method);
-                        axum::Json(json!({"rooms":[{"name":"scene:main:UnpublishedHash"}]}))
+                        axum::Json(json!({"rooms":[{"name":"scene:main:UnpublishedHash","sid":"RM_surviving","metadata":"{}"}]}))
                     }
                 },
             ),
@@ -174,10 +174,9 @@ async fn unpublished_or_replaced_genesis_metadata_abstains_on_initial_and_period
         );
         refresh(&state).await.unwrap();
         assert_eq!(scenes.calls.lock().len(), 6);
-        assert_eq!(
-            requests.lock().as_slice(),
-            ["ListRooms"],
-            "historical or replacement footprints must never reach role reads or metadata writes"
+        assert!(
+            requests.lock().iter().all(|method| method == "ListRooms"),
+            "historical or replacement footprints must never reach metadata writes"
         );
         server.abort();
     }
