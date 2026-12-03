@@ -1717,6 +1717,17 @@ fn settings_keep_the_old_defaults_for_unset_or_zero_knobs() {
     );
 }
 
+/// The places' live headcounts ignore a snapshot older than two collector
+/// intervals; a node built without the configured interval assumes this one.
+#[test]
+fn the_places_live_counts_assume_the_collectors_default_interval() {
+    assert_eq!(
+        snapshot_interval(0),
+        crate::explore::places::live::DEFAULT_SNAPSHOT_INTERVAL
+    );
+    assert_eq!(snapshot_interval(60).as_secs(), 60);
+}
+
 #[test]
 fn the_schema_carries_the_snapshot_relations() {
     for table in [

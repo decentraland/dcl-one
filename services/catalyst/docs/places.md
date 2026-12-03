@@ -12,7 +12,18 @@ The `creator_address` filter of `/api/places`, `/api/map/places` and `/api/desti
 
 ## Player counts
 
-Genesis City cards and the most-active sort use the player count recorded for each hot scene’s base parcel. World cards use the recorded world population. Both come from the latest presence snapshot, collected every five minutes by default and cached by Places for 30 seconds. The optional connected-wallet list comes from the scene or world room. The catalogue’s `as_of` marks the catalogue mirror’s last pass.
+A row's `user_count` is the larger of two figures:
+
+- This node's own count: for a Genesis City place, the players recorded for the hot scene at its base parcel; for a world, the recorded world population. Both come from the latest presence snapshot, which the collector takes every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (300 s by default) and Places caches for 30 seconds. The snapshot covers the rooms of this node's comms and nothing else.
+- The mirrored count: the `user_count` the upstream places catalogue reported for the row at the mirror's last pass. A place derived from this node's content and a world this node hosts carry none.
+
+A row with one figure answers it, and a row with neither answers 0. The figures are never added, because the upstream count may already include this node's players. The counts therefore cover this node's own comms plus, on a mirror, what upstream last reported. They are not a network-wide sum: players on another operator's comms show only through the mirrored count, and a node that mirrors nothing shows its own players alone.
+
+A snapshot older than two collector intervals counts as none. When the collector is off, has stopped, or keeps failing (a failed pass doubles the wait, up to an hour), every row answers its mirrored count until a pass succeeds.
+
+`order_by=most_active` sorts on the same number the row shows, on `/api/places`, `/api/worlds`, `/api/map`, `/api/map/places` and `/api/destinations`. The destinations list the busiest first, ahead of the featured shelf; the other lists follow `order`.
+
+The optional connected-wallet list comes from the scene or world room; a room with more wallets than the row's count raises the count shown on that row. The catalogue's `as_of` marks the catalogue mirror's last pass.
 
 ## Like rates
 
@@ -46,7 +57,7 @@ The old places service computed `user_visits` differently:
 - It took a single scene-statistics entry per place: the entry for the base position, else the first of the place's positions that had one. This node merges the wallets of every pointer that maps to the place, so a wallet seen at two parcels of a place counts once.
 - It answered 0 for a place without a statistics entry. This node answers the mirrored figure when the place carries one.
 
-Live counts (`user_count`, `most_active`) read the latest collector pass in the same way and describe the same population.
+The local half of the live counts (`user_count`, `most_active`) reads the latest collector pass in the same way and describes the same population; [Player counts](#player-counts) covers how it combines with the mirrored figure.
 
 ## Moderation notices
 

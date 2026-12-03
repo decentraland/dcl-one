@@ -517,6 +517,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .filter(|r| !r.is_empty())
             .unwrap_or("main")
             .to_string(),
+        presence_snapshot_interval: presence::snapshot_interval(
+            config.presence.presence_snapshot_interval_secs,
+        ),
     };
     let explore_cors = explore::cors::Policy::upstream_with(&config.explore.explore_cors_origins)
         .map_err(|e| anyhow::anyhow!("EXPLORE_CORS_ORIGINS: {e}"))?;

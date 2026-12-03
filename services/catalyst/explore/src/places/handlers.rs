@@ -129,17 +129,17 @@ fn capped(key: &str, values: Vec<String>) -> Result<Vec<String>, ApiError> {
 /// (`order=asc`: emptiest first), the stored order on ties, then the requested
 /// page; `total` is the size of the set. An offset past the places with
 /// players answers nothing, total 0 (`:51-56`): `hot` is the hot-scenes
-/// length, the positions with players in the presence snapshot whatever the
-/// filters kept; without a snapshot the rows of the set with a mirrored
-/// headcount.
+/// length, the positions with players in this node's presence snapshot
+/// whatever the filters kept, or the rows of the set with players (their
+/// mirrored headcount included) when those are more.
 fn busiest_first(
     mut rows: Vec<PlaceRow>,
     (offset, limit): (usize, usize),
     desc: bool,
-    hot: Option<usize>,
+    hot: usize,
 ) -> (Vec<PlaceRow>, i64) {
     let count = |row: &PlaceRow| row.user_count.unwrap_or(0);
-    let hot = hot.unwrap_or_else(|| rows.iter().filter(|row| count(row) > 0).count());
+    let hot = hot.max(rows.iter().filter(|row| count(row) > 0).count());
     if offset > hot {
         return (vec![], 0);
     }
@@ -262,20 +262,9 @@ pub async fn get_place_list(
     let counts = state.live.live_user_counts().await;
     let most_active = matches!(filters.order_by, PlaceOrderBy::MostActive);
     let page = (casts::page(filters.offset), casts::page(filters.limit));
-    let mut hot = None;
     if most_active {
-        filters.active = if counts.snapshot {
-            let positions: Vec<String> = counts
-                .places
-                .iter()
-                .filter(|(_, n)| *n > 0)
-                .map(|(position, _)| position.clone())
-                .collect();
-            hot = Some(positions.len());
-            ActiveRows::Live(positions)
-        } else {
-            ActiveRows::Mirrored
-        };
+        live::apply_count_order(&mut filters, &counts);
+        filters.active = ActiveRows::Busiest;
         filters.order_by = PlaceOrderBy::LikeScore;
         filters.offset = 0;
         filters.limit = 100;
@@ -283,7 +272,7 @@ pub async fn get_place_list(
     let (mut data, mut total) = state.places.list_page(&filters).await?;
     live::fill_user_counts(&mut data, &counts);
     if most_active {
-        (data, total) = busiest_first(data, page, filters.order_desc, hot);
+        (data, total) = busiest_first(data, page, filters.order_desc, counts.places.len());
     }
     let realms =
         (get("with_realms_detail") == Some("true")).then_some(state.settings.realm_name.as_str());
@@ -388,9 +377,11 @@ pub async fn post_place_list_by_id(
     state
         .places
         .scope_to_viewer(&mut filters, user.as_deref(), false);
+    let counts = state.live.live_user_counts().await;
+    live::apply_count_order(&mut filters, &counts);
     let (mut data, _) = state.places.list_page(&filters).await?;
     let total = state.places.count_by_ids(&ids).await?;
-    live::fill_user_counts(&mut data, &*state.live.live_user_counts().await);
+    live::fill_user_counts(&mut data, &counts);
     Ok(Json(ApiDataTotal::ok(data, total)))
 }
 
@@ -1074,6 +1065,247 @@ mod tests {
             let body = response(state.clone(), &uri).await;
             assert_eq!(body["total"], 1, "{uri}: {body}");
             assert_eq!(body["data"][0]["id"], excluded, "{uri}");
+        }
+    }
+
+    /// A mirror that also runs the presence collector: a row answers the
+    /// larger of the mirrored headcount and this node's own, every
+    /// `most_active` list orders on the number it shows, and a snapshot the
+    /// collector stopped refreshing counts as none.
+    #[tokio::test]
+    async fn most_active_orders_every_list_on_the_headcount_it_shows() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let owner = "0x00000000000000000000000000000000000000a1";
+        let document = |extra: Value| {
+            let mut raw = json!({"owner": owner, "image": "https://example.com/card.png"});
+            raw.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            raw
+        };
+        // (title, position, mirrored headcount, this node's headcount); no
+        // position is a road, which the destinations leave out.
+        let places = [
+            ("Amber", "12,12", Some(5), Some(9)),
+            ("Birch", "20,20", Some(7), None),
+            ("Cedar", "30,30", None, Some(6)),
+            ("Dune", "40,40", Some(8), Some(3)),
+            ("Ember", "52,52", Some(1), None),
+        ];
+        let mut place_ids = Vec::new();
+        for (title, position, mirrored, _) in places {
+            let id = uuid::Uuid::new_v4().to_string();
+            // A place derived here carries no mirrored figure.
+            let (origin, raw) = match mirrored {
+                Some(n) => (
+                    "upstream",
+                    document(json!({"positions": [position], "user_count": n})),
+                ),
+                None => (
+                    "local",
+                    document(json!({"positions": [position], "source": "content"})),
+                ),
+            };
+            sqlx::query("INSERT INTO explore.place (id, base_position, title, origin, raw) VALUES ($1, $2, $3, $4, $5)")
+                .bind(&id).bind(position).bind(title).bind(origin).bind(raw)
+                .execute(&pool).await.unwrap();
+            place_ids.push(id);
+        }
+        // (title, name, mirrored headcount, this node's headcount); the world
+        // without a mirrored figure is one this node hosts.
+        let worlds = [
+            ("Fjord", "fjord.dcl.eth", Some(4), None),
+            ("Grove", "grove.dcl.eth", Some(2), Some(11)),
+            ("Haven", "haven.dcl.eth", None, Some(5)),
+            ("Isle", "isle.dcl.eth", Some(10), Some(1)),
+        ];
+        for (title, name, mirrored, _) in worlds {
+            match mirrored {
+                Some(n) => sqlx::query("INSERT INTO explore.place (id, base_position, title, raw) VALUES ($1, '0,0', $2, $3)")
+                    .bind(name).bind(title)
+                    .bind(document(json!({"world": true, "world_name": name, "user_count": n}))),
+                None => sqlx::query("INSERT INTO explore.place_world_local (id, world_name, world, base_position, title, raw) VALUES ($1, $1, true, '0,0', $2, $3)")
+                    .bind(name).bind(title).bind(document(json!({}))),
+            }
+            .execute(&pool).await.unwrap();
+        }
+        sqlx::raw_sql(
+            "INSERT INTO explore.mirror_state (mirror, source_url, last_complete_pass_at) VALUES
+                 ('places', 'https://places.example', timezone('UTC', now())),
+                 ('worlds', 'https://places.example', timezone('UTC', now()));
+             INSERT INTO presence.snapshots (taken_at) VALUES (timezone('UTC', now()));",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (_, position, _, local) in places {
+            let Some(n) = local else { continue };
+            let (x, y) = position.split_once(',').unwrap();
+            sqlx::query("INSERT INTO presence.hot_scene_snapshots (snapshot_id, scene_id, base_x, base_y, users_count) SELECT max(id), $1, $2::int, $3::int, $4 FROM presence.snapshots")
+                .bind(position).bind(x).bind(y).bind(n).execute(&pool).await.unwrap();
+        }
+        for (_, name, _, local) in worlds {
+            let Some(n) = local else { continue };
+            // The comms name a world as its owner spelled it.
+            sqlx::query("INSERT INTO presence.world_membership (snapshot_id, taken_at, world_name, addresses, count, live_users) SELECT max(id), timezone('UTC', now()), $1, '[]', 0, $2 FROM presence.snapshots")
+                .bind(name.to_uppercase()).bind(n).execute(&pool).await.unwrap();
+        }
+
+        // The counts are cached per state for 30 s: one state per phase.
+        let state = || {
+            let settings = crate::Settings {
+                places_upstream: Some(crate::MirrorSource::unchecked("https://places.example")),
+                worlds_upstream: Some(crate::MirrorSource::unchecked("https://places.example")),
+                ..crate::Settings::for_tests()
+            };
+            Arc::new(crate::ExploreState::new(pool.clone(), settings, None))
+        };
+        let shown = |body: &Value| -> Vec<(String, i64)> {
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    (
+                        row["title"].as_str().unwrap().to_string(),
+                        row["user_count"].as_i64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let named = |rows: &[(&str, i64)]| -> Vec<(String, i64)> {
+            rows.iter().map(|(t, n)| (t.to_string(), *n)).collect()
+        };
+        let by_ids = |state: SharedState| {
+            let body = serde_json::to_vec(&place_ids).unwrap();
+            async move {
+                let response = crate::router(state)
+                    .oneshot(
+                        Request::post("/api/places?order_by=most_active")
+                            .header("content-type", "application/json")
+                            .body(Body::from(body))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                // `getPlaceListById.ts` answers 201, as every upstream POST does.
+                assert_eq!(response.status(), axum::http::StatusCode::CREATED);
+                serde_json::from_slice::<Value>(
+                    &to_bytes(response.into_body(), 1024 * 1024).await.unwrap(),
+                )
+                .unwrap()
+            }
+        };
+
+        let live = state();
+        let merged_places = named(&[
+            ("Amber", 9),
+            ("Dune", 8),
+            ("Birch", 7),
+            ("Cedar", 6),
+            ("Ember", 1),
+        ]);
+        let body = response(live.clone(), "/api/places?order_by=most_active").await;
+        assert_eq!(
+            (shown(&body), &body["total"]),
+            (merged_places.clone(), &json!(5))
+        );
+        let body = response(live.clone(), "/api/places?order_by=most_active&order=asc").await;
+        assert_eq!(
+            shown(&body),
+            merged_places.iter().rev().cloned().collect::<Vec<_>>()
+        );
+        for uri in [
+            "/api/map/places?order_by=most_active",
+            "/api/places?order_by=most_active&limit=2&offset=0",
+        ] {
+            let body = response(live.clone(), uri).await;
+            let page = shown(&body);
+            assert_eq!(page, merged_places[..page.len()], "{uri}");
+        }
+        assert_eq!(shown(&by_ids(live.clone()).await), merged_places);
+        let merged_worlds = named(&[("Grove", 11), ("Isle", 10), ("Haven", 5), ("Fjord", 4)]);
+        let body = response(live.clone(), "/api/worlds?order_by=most_active").await;
+        assert_eq!(shown(&body), merged_worlds, "{body}");
+        // The direction holds for the merged figure as for the mirrored one.
+        let body = response(live.clone(), "/api/worlds?order_by=most_active&order=asc").await;
+        assert_eq!(
+            shown(&body),
+            merged_worlds.iter().rev().cloned().collect::<Vec<_>>()
+        );
+        let body = response(live.clone(), "/api/destinations?order_by=most_active").await;
+        assert_eq!(
+            shown(&body),
+            named(&[
+                ("Grove", 11),
+                ("Isle", 10),
+                ("Amber", 9),
+                ("Dune", 8),
+                ("Birch", 7),
+                ("Cedar", 6),
+                ("Haven", 5),
+                ("Fjord", 4),
+                ("Ember", 1),
+            ]),
+            "{body}"
+        );
+        // Another order shows the same figures.
+        let body = response(live.clone(), "/api/destinations").await;
+        let mut any_order = shown(&body);
+        any_order.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        assert_eq!(any_order.len(), 9);
+        assert_eq!(
+            any_order[..3],
+            named(&[("Grove", 11), ("Isle", 10), ("Amber", 9)])
+        );
+        let body = response(live, &format!("/api/places/{}", place_ids[1])).await;
+        assert_eq!(body["data"]["user_count"], 7, "mirrored, absent here");
+
+        // The collector stopped: past two intervals its snapshot is none,
+        // and the lists read as they do with no snapshot at all.
+        let mirrored_places = named(&[
+            ("Dune", 8),
+            ("Birch", 7),
+            ("Amber", 5),
+            ("Ember", 1),
+            ("Cedar", 0),
+        ]);
+        let mirrored_worlds = named(&[("Isle", 10), ("Fjord", 4), ("Grove", 2), ("Haven", 0)]);
+        let mirrored_destinations = named(&[
+            ("Isle", 10),
+            ("Dune", 8),
+            ("Birch", 7),
+            ("Amber", 5),
+            ("Fjord", 4),
+            ("Grove", 2),
+            ("Ember", 1),
+        ]);
+        for phase in ["stale", "none"] {
+            let sql = match phase {
+                "stale" => {
+                    "UPDATE presence.snapshots SET taken_at = taken_at - interval '11 minutes'"
+                }
+                _ => "DELETE FROM presence.snapshots",
+            };
+            sqlx::query(sql).execute(&pool).await.unwrap();
+            let state = state();
+            let body = response(state.clone(), "/api/places?order_by=most_active").await;
+            assert_eq!(shown(&body), mirrored_places, "{phase}");
+            let body = response(state.clone(), "/api/map/places?order_by=most_active").await;
+            assert_eq!(shown(&body), mirrored_places, "{phase}");
+            assert_eq!(
+                shown(&by_ids(state.clone()).await),
+                mirrored_places,
+                "{phase}"
+            );
+            let body = response(state.clone(), "/api/worlds?order_by=most_active").await;
+            assert_eq!(shown(&body), mirrored_worlds, "{phase}");
+            let body = response(state, "/api/destinations?order_by=most_active").await;
+            // The two rows without a headcount follow in the list's own order.
+            assert_eq!(shown(&body)[..7], mirrored_destinations, "{phase}");
+            assert_eq!(body["total"], 9, "{phase}");
         }
     }
 
@@ -1975,21 +2207,21 @@ mod tests {
         };
         let set = || vec![row(9.0, 1), row(1.0, 1), row(5.0, 3), row(2.0, 0)];
         let likes = |rows: &[PlaceRow]| rows.iter().map(|r| r.like_score).collect::<Vec<_>>();
-        let (rows, total) = busiest_first(set(), (0, 10), true, Some(3));
+        let (rows, total) = busiest_first(set(), (0, 10), true, 3);
         assert_eq!(
             (likes(&rows), total),
             (vec![Some(5.0), Some(9.0), Some(1.0), Some(2.0)], 4)
         );
-        let (page, total) = busiest_first(set(), (1, 1), true, Some(3));
+        let (page, total) = busiest_first(set(), (1, 1), true, 3);
         assert_eq!((page[0].like_score, page.len(), total), (Some(9.0), 1, 4));
         // `getPlaceMostActiveList.ts:51-56`: three places have players, so
         // offset 3 still pages the set and offset 4 answers nothing.
-        let (page, total) = busiest_first(set(), (3, 1), true, Some(3));
+        let (page, total) = busiest_first(set(), (3, 1), true, 3);
         assert_eq!((page[0].like_score, total), (Some(2.0), 4));
-        let (page, total) = busiest_first(set(), (4, 1), true, Some(3));
+        let (page, total) = busiest_first(set(), (4, 1), true, 3);
         assert_eq!((page.len(), total), (0, 0));
         // `order=asc`: the emptiest first, the stored order still breaking ties.
-        let (rows, total) = busiest_first(set(), (0, 10), false, Some(3));
+        let (rows, total) = busiest_first(set(), (0, 10), false, 3);
         assert_eq!(
             (likes(&rows), total),
             (vec![Some(2.0), Some(9.0), Some(1.0), Some(5.0)], 4)
@@ -1997,12 +2229,16 @@ mod tests {
         // A search kept one of the three places with players: page 2 of the
         // filtered set still pages it, as `offset` is held to `hotScenes.length`.
         let filtered = || vec![row(5.0, 3), row(2.0, 0), row(1.0, 0)];
-        let (page, total) = busiest_first(filtered(), (2, 1), true, Some(3));
+        let (page, total) = busiest_first(filtered(), (2, 1), true, 3);
         assert_eq!((page[0].like_score, page.len(), total), (Some(1.0), 1, 3));
         // Without a presence snapshot the mirrored headcounts of the set are
         // the only hot list there is.
-        let (page, total) = busiest_first(filtered(), (2, 1), true, None);
+        let (page, total) = busiest_first(filtered(), (2, 1), true, 0);
         assert_eq!((page.len(), total), (0, 0));
+        // A mirror whose own snapshot holds one position: the rows with a
+        // mirrored headcount are places with players too.
+        let (page, total) = busiest_first(set(), (3, 1), true, 1);
+        assert_eq!((page[0].like_score, total), (Some(2.0), 4));
     }
 
     #[test]

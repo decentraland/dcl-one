@@ -69,6 +69,16 @@ pub const SOURCE_NAME: &str = "presence-collector";
 pub const SOURCE_CONFIGURE: &str = "DATA_WRITES_ENABLED";
 pub const COLLECTOR_SWITCH: &str = "PRESENCE_COLLECTOR_ENABLED";
 
+/// `PRESENCE_SNAPSHOT_INTERVAL_SECS` as the collector runs it (0 is the
+/// default), which the places' live headcounts also bound a snapshot's age by.
+pub fn snapshot_interval(interval_secs: u64) -> Duration {
+    Duration::from_secs(if interval_secs == 0 {
+        DEFAULT_SNAPSHOT_INTERVAL_SECS
+    } else {
+        interval_secs
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// Whether this node records passes.
@@ -113,11 +123,7 @@ impl Settings {
         genesis_realm: Option<&str>,
         retention_days: Option<u32>,
     ) -> Self {
-        self.snapshot_interval = Duration::from_secs(if interval_secs == 0 {
-            DEFAULT_SNAPSHOT_INTERVAL_SECS
-        } else {
-            interval_secs
-        });
+        self.snapshot_interval = snapshot_interval(interval_secs);
         if let Some(realm) = genesis_realm.map(str::trim).filter(|r| !r.is_empty()) {
             self.genesis_realm = realm.to_string();
         }

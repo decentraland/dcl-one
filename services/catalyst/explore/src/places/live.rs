@@ -4,7 +4,11 @@
 //! both are in the process. Headcounts are the presence collector's latest
 //! snapshot (`presence.hot_scene_snapshots` by base parcel,
 //! `presence.world_membership`
-//! by world name, `live_users` when known), read once per 30 s. Connected
+//! by world name, `live_users` when known), read once per 30 s and only
+//! while it is fresh ([`STALE_AFTER_INTERVALS`]). They count this node's
+//! comms alone, so a row answers the larger of that figure and the mirrored
+//! one the catalogue carries ([`fill_user_counts`]): never the sum, since
+//! the upstream figure may already hold this node's players. Connected
 //! wallets come from the comms module's LiveKit rooms through
 //! [`Participants`], attached once comms is up (`main`), cached 30 s (15 s
 //! for an unknown answer), at most 16 lookups in flight; without comms the
@@ -21,6 +25,16 @@ use super::rows::{PlaceListFilters, PlaceRow};
 use crate::shared::cache::TtlMap;
 
 const COUNTS_TTL: Duration = Duration::from_secs(30);
+/// The collector's default interval (`PRESENCE_SNAPSHOT_INTERVAL_SECS`);
+/// `ExploreState` passes the configured one (`Live::with_snapshot_interval`).
+pub const DEFAULT_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(300);
+/// A snapshot older than this many collector intervals is no snapshot: a
+/// collector that stopped, or whose passes keep failing (their wait doubles
+/// up to an hour), must not pin its last headcounts. A pass starts one
+/// interval after the previous one ended and stamps its snapshot as it
+/// starts, so a healthy archive's latest snapshot is one interval and two
+/// passes old at most.
+pub const STALE_AFTER_INTERVALS: u32 = 2;
 const PARTICIPANTS_TTL: Duration = Duration::from_secs(30);
 const UNKNOWN_TTL: Duration = Duration::from_secs(15);
 const COMMS_CONCURRENCY: usize = 16;
@@ -31,38 +45,66 @@ pub trait Participants: Send + Sync {
     fn participants<'a>(&'a self, world: bool, key: &'a str) -> BoxFuture<'a, Option<Vec<String>>>;
 }
 
+/// This node's own headcounts: the rooms of its comms, nobody else's.
 #[derive(Debug, Clone, Default)]
 pub struct LiveUserCounts {
+    /// Players by base position; only positions with players.
     pub places: Vec<(String, i32)>,
+    /// Players by lowercase world name; only worlds with players.
     pub worlds: Vec<(String, i32)>,
-    /// Whether a presence snapshot exists: without one (the collector off)
-    /// the rows keep the mirrored `user_count` rather than reading 0.
-    pub snapshot: bool,
-    /// `places` by pointer and `worlds` by lowercase name, built once per
-    /// snapshot read for `fill_user_counts`.
+    /// The same two lists keyed, for `fill_user_counts`.
     by_place: HashMap<String, i32>,
-    by_world_lower: HashMap<String, i32>,
+    by_world: HashMap<String, i32>,
 }
 
 impl LiveUserCounts {
-    pub fn new(places: Vec<(String, i32)>, worlds: Vec<(String, i32)>, snapshot: bool) -> Self {
-        let by_place = places.iter().cloned().collect();
-        let by_world_lower = worlds
-            .iter()
-            .map(|(name, n)| (name.to_lowercase(), *n))
-            .collect();
+    /// One entry per key (world names lowercased, the larger count where two
+    /// spellings meet) and none without players, so the SQL order built from
+    /// the lists (`query::user_count_sql`) and `fill_user_counts` read the
+    /// same figure for every row.
+    pub fn new(places: Vec<(String, i32)>, worlds: Vec<(String, i32)>) -> Self {
+        fn keyed(pairs: impl Iterator<Item = (String, i32)>) -> HashMap<String, i32> {
+            let mut by_key: HashMap<String, i32> = HashMap::new();
+            for (key, n) in pairs.filter(|(_, n)| *n > 0) {
+                let held = by_key.entry(key).or_insert(n);
+                *held = (*held).max(n);
+            }
+            by_key
+        }
+        fn listed(by_key: &HashMap<String, i32>) -> Vec<(String, i32)> {
+            let mut list: Vec<(String, i32)> =
+                by_key.iter().map(|(k, n)| (k.clone(), *n)).collect();
+            list.sort_unstable();
+            list
+        }
+        let by_place = keyed(places.into_iter());
+        let by_world = keyed(worlds.into_iter().map(|(name, n)| (name.to_lowercase(), n)));
         Self {
-            places,
-            worlds,
-            snapshot,
+            places: listed(&by_place),
+            worlds: listed(&by_world),
             by_place,
-            by_world_lower,
+            by_world,
+        }
+    }
+
+    /// This node's figure for a row: a world by its lowercase name, a place
+    /// by its base position; `None` when the snapshot holds no players there.
+    fn local(&self, row: &PlaceRow, lower: &mut String) -> Option<i32> {
+        if row.world {
+            let name = row.world_name.as_deref().unwrap_or(&row.id);
+            lower.clear();
+            lower.extend(name.chars().flat_map(char::to_lowercase));
+            self.by_world.get(lower.as_str()).copied()
+        } else {
+            self.by_place.get(row.base_position.as_str()).copied()
         }
     }
 }
 
 pub struct Live {
     pool: PgPool,
+    /// The age past which the latest snapshot is ignored.
+    snapshot_max_age: Duration,
     counts: TtlMap<(), Arc<LiveUserCounts>>,
     participants: OnceLock<Arc<dyn Participants>>,
     known: TtlMap<(bool, String), Option<Vec<String>>>,
@@ -73,6 +115,7 @@ impl Live {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            snapshot_max_age: DEFAULT_SNAPSHOT_INTERVAL * STALE_AFTER_INTERVALS,
             counts: TtlMap::bounded(COUNTS_TTL, 1),
             participants: OnceLock::new(),
             known: TtlMap::bounded(PARTICIPANTS_TTL, 10_000),
@@ -80,21 +123,31 @@ impl Live {
         }
     }
 
+    /// The collector's configured interval, which bounds a snapshot's age.
+    pub fn with_snapshot_interval(mut self, interval: Duration) -> Self {
+        self.snapshot_max_age = interval.saturating_mul(STALE_AFTER_INTERVALS);
+        self
+    }
+
     /// Attaches the comms module (once; a second call is ignored).
     pub fn set_participants(&self, participants: Arc<dyn Participants>) {
         let _ = self.participants.set(participants);
     }
 
-    /// The latest presence snapshot's headcounts; empty when no snapshot
-    /// exists or the read fails (the old client's empty answer).
+    /// The latest presence snapshot's headcounts; empty when no fresh
+    /// snapshot exists or the read fails (the old client's empty answer).
     pub async fn live_user_counts(&self) -> Arc<LiveUserCounts> {
         if let Some(v) = self.counts.get_fresh(&()) {
             return v;
         }
-        let counts = Arc::new(read_counts(&self.pool).await.unwrap_or_else(|e| {
-            tracing::debug!(error = %e, "presence headcounts read failed");
-            LiveUserCounts::default()
-        }));
+        let counts = Arc::new(
+            read_counts(&self.pool, self.snapshot_max_age)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::debug!(error = %e, "presence headcounts read failed");
+                    LiveUserCounts::default()
+                }),
+        );
         self.counts.insert((), Arc::clone(&counts));
         counts
     }
@@ -144,16 +197,25 @@ impl Live {
     }
 }
 
-async fn read_counts(pool: &PgPool) -> Result<LiveUserCounts, sqlx::Error> {
+/// The headcounts of the latest snapshot, when it is no older than
+/// `max_age` by the database's clock; an older one reads as none.
+async fn read_counts(pool: &PgPool, max_age: Duration) -> Result<LiveUserCounts, sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
         .await?;
     let snapshot_id: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM presence.snapshots ORDER BY taken_at DESC, id DESC LIMIT 1",
+        "SELECT id FROM presence.snapshots \
+         WHERE taken_at >= timezone('UTC', now()) - make_interval(secs => $1) \
+         ORDER BY taken_at DESC, id DESC LIMIT 1",
     )
+    .bind(max_age.as_secs_f64())
     .fetch_optional(&mut *tx)
     .await?;
+    let Some(snapshot_id) = snapshot_id else {
+        tx.commit().await?;
+        return Ok(LiveUserCounts::default());
+    };
     let places: Vec<(String, i32)> = sqlx::query_as(
         "SELECT base_x::text || ',' || base_y::text, max(users_count) \
          FROM presence.hot_scene_snapshots \
@@ -165,16 +227,16 @@ async fn read_counts(pool: &PgPool) -> Result<LiveUserCounts, sqlx::Error> {
     .await?;
     let worlds: Vec<(String, i32)> = sqlx::query_as(
         "SELECT world_name, COALESCE(live_users, count) FROM presence.world_membership \
-         WHERE snapshot_id = $1 AND world_name <> ''",
+         WHERE snapshot_id = $1 AND world_name <> '' AND COALESCE(live_users, count) > 0",
     )
     .bind(snapshot_id)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(LiveUserCounts::new(places, worlds, snapshot_id.is_some()))
+    Ok(LiveUserCounts::new(places, worlds))
 }
 
-/// `most_active` orders by the live headcounts (the old
+/// `most_active` orders by the headcounts (the old
 /// `inject_live_user_counts`); other orders read none.
 pub async fn inject_live_user_counts(
     live: &Live,
@@ -188,41 +250,29 @@ pub async fn inject_live_user_counts(
     Some(counts)
 }
 
-/// Apply the same live ordering to legacy lists, maps and destinations.
-/// Without a presence snapshot the mirrored headcount leads the destinations
-/// (`Destination/model.ts:214-220`), as it does `GET /api/places`.
+/// Hands a `most_active` list this node's headcounts, so its SQL orders on
+/// the figure `fill_user_counts` then shows (`query::user_count_sql`): every
+/// route that lists under that order calls both with the same counts.
 pub fn apply_count_order(filters: &mut PlaceListFilters, counts: &LiveUserCounts) {
     if !matches!(filters.order_by, super::rows::PlaceOrderBy::MostActive) {
         return;
     }
     filters.place_user_counts = counts.places.clone();
     filters.world_user_counts = counts.worlds.clone();
-    if !counts.snapshot && filters.destinations_mode {
-        filters.active = super::rows::ActiveRows::Mirrored;
-    }
 }
 
-/// Every row's `user_count` from the headcounts (a world by its lowercase
-/// name, a place by its base position), 0 when absent; with no presence
-/// snapshot at all, the mirrored figure (0 when none).
+/// Every row's `user_count`: the larger of the mirrored figure it carries
+/// (none on a row derived here) and this node's own (a world by its
+/// lowercase name, a place by its base position), 0 with neither. Never the
+/// sum: the upstream figure may already count this node's players.
 pub fn fill_user_counts(rows: &mut [PlaceRow], counts: &LiveUserCounts) {
-    if !counts.snapshot {
-        for row in rows.iter_mut() {
-            row.user_count = Some(row.user_count.unwrap_or(0));
-        }
-        return;
-    }
     let mut lower = String::new();
     for row in rows.iter_mut() {
-        let count = if row.world {
-            let name = row.world_name.as_deref().unwrap_or(&row.id);
-            lower.clear();
-            lower.extend(name.chars().flat_map(char::to_lowercase));
-            counts.by_world_lower.get(lower.as_str())
-        } else {
-            counts.by_place.get(row.base_position.as_str())
-        };
-        row.user_count = Some(count.copied().unwrap_or(0));
+        let mirrored = row.user_count.unwrap_or(0);
+        row.user_count = Some(match counts.local(row, &mut lower) {
+            Some(local) => mirrored.max(local),
+            None => mirrored,
+        });
     }
 }
 
@@ -288,13 +338,12 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn genesis_counts_use_the_latest_hot_scene_population() {
+    const MAX_AGE: Duration = Duration::from_secs(600);
+
+    async fn presence_db(tag: &str) -> Option<crate::db::scratch::OwnedDatabase> {
         use crate::db::scratch::{OwnedDatabase, Schema};
 
-        let Some(db) = OwnedDatabase::new("places_hot_counts", Schema::Blank, 1).await else {
-            return;
-        };
+        let db = OwnedDatabase::new(tag, Schema::Blank, 1).await?;
         sqlx::raw_sql(include_str!(concat!(
             env!("DCL_ONE_ROOT"),
             "/schemas/34_presence.sql"
@@ -302,52 +351,127 @@ mod tests {
         .execute(&db.pool)
         .await
         .unwrap();
-        assert!(!read_counts(&db.pool).await.unwrap().snapshot);
+        Some(db)
+    }
+
+    #[tokio::test]
+    async fn genesis_counts_use_the_latest_hot_scene_population() {
+        let Some(db) = presence_db("places_hot_counts").await else {
+            return;
+        };
+        let none = read_counts(&db.pool, MAX_AGE).await.unwrap();
+        assert!(none.places.is_empty() && none.worlds.is_empty());
 
         sqlx::raw_sql(
-            "INSERT INTO presence.snapshots (taken_at) VALUES ('2026-01-01'), ('2026-01-02');
+            "INSERT INTO presence.snapshots (taken_at) VALUES
+                 (timezone('UTC', now()) - interval '4 minutes'),
+                 (timezone('UTC', now()) - interval '2 minutes');
              INSERT INTO presence.hot_scene_snapshots (snapshot_id, scene_id, base_x, base_y, users_count)
              VALUES (1, 'old', 8, 9, 7), (2, 'current', -3, -2, 2), (2, 'no-base', NULL, -2, 4),
                     (2, 'unknown', 1, 2, NULL), (2, 'empty', 2, 3, 0), (2, 'same-base', -3, -2, 1);
              INSERT INTO presence.scene_occupancy (snapshot_id, taken_at, pointer, addresses, count)
-             VALUES (2, '2026-01-02', '-3,-2', '[]', 0);
+             VALUES (2, timezone('UTC', now()), '-3,-2', '[]', 0);
              INSERT INTO presence.world_membership (snapshot_id, taken_at, world_name, addresses, count, live_users)
-             VALUES (2, '2026-01-02', 'world.dcl.eth', '[]', 0, 3);",
+             VALUES (1, timezone('UTC', now()), 'old.dcl.eth', '[]', 0, 9),
+                    (2, timezone('UTC', now()), 'World.dcl.eth', '[]', 0, 3),
+                    (2, timezone('UTC', now()), 'quiet.dcl.eth', '[]', 0, 0),
+                    (2, timezone('UTC', now()), 'roster.dcl.eth', '[\"0xa\"]', 1, NULL);",
         )
         .execute(&db.pool)
         .await
         .unwrap();
-        let counts = read_counts(&db.pool).await.unwrap();
-        assert!(counts.snapshot);
+        let counts = read_counts(&db.pool, MAX_AGE).await.unwrap();
         assert_eq!(counts.places, [("-3,-2".into(), 2)]);
-        assert_eq!(counts.worlds, [("world.dcl.eth".into(), 3)]);
+        assert_eq!(
+            counts.worlds,
+            [("roster.dcl.eth".into(), 1), ("world.dcl.eth".into(), 3)],
+            "lowercase names, only the worlds with players"
+        );
 
-        sqlx::query("INSERT INTO presence.snapshots (taken_at) VALUES ('2026-01-03')")
+        sqlx::query("INSERT INTO presence.snapshots (taken_at) VALUES (timezone('UTC', now()))")
             .execute(&db.pool)
             .await
             .unwrap();
-        let quiet = read_counts(&db.pool).await.unwrap();
-        assert!(quiet.snapshot);
+        let quiet = read_counts(&db.pool, MAX_AGE).await.unwrap();
         assert!(quiet.places.is_empty() && quiet.worlds.is_empty());
         db.drop().await;
     }
 
+    /// A collector that ran and then stopped: its last headcounts are not
+    /// this node's population any more, so the rows fall back to the
+    /// mirrored figure instead of keeping them.
+    #[tokio::test]
+    async fn a_snapshot_older_than_two_collector_intervals_reads_as_none() {
+        let Some(db) = presence_db("places_stale_counts").await else {
+            return;
+        };
+        sqlx::raw_sql(
+            "INSERT INTO presence.snapshots (taken_at)
+             VALUES (timezone('UTC', now()) - interval '11 minutes');
+             INSERT INTO presence.hot_scene_snapshots (snapshot_id, scene_id, base_x, base_y, users_count)
+             VALUES (1, 'left', 1, 2, 30);
+             INSERT INTO presence.world_membership (snapshot_id, taken_at, world_name, addresses, count, live_users)
+             VALUES (1, timezone('UTC', now()) - interval '11 minutes', 'left.dcl.eth', '[]', 0, 4);",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let stale = read_counts(&db.pool, MAX_AGE).await.unwrap();
+        assert!(stale.places.is_empty() && stale.worlds.is_empty());
+        let mut rows = vec![
+            row(false, "p", "1,2", None, Some(12)),
+            row(true, "w", "0,0", Some("left.dcl.eth"), None),
+        ];
+        fill_user_counts(&mut rows, &stale);
+        assert_eq!(
+            rows.iter().map(|r| r.user_count).collect::<Vec<_>>(),
+            [Some(12), Some(0)],
+            "the mirrored figure, not the stale headcount"
+        );
+
+        // The bound follows the collector's interval: the same snapshot is
+        // fresh for a node that collects every ten minutes.
+        let slow = Live::new(db.pool.clone()).with_snapshot_interval(Duration::from_secs(600));
+        assert_eq!(slow.live_user_counts().await.places, [("1,2".into(), 30)]);
+        let default = Live::new(db.pool.clone());
+        assert!(default.live_user_counts().await.places.is_empty());
+        db.drop().await;
+    }
+
     #[test]
-    fn counts_fill_by_position_or_lowercase_world_name() {
+    fn a_row_answers_the_larger_of_the_mirrored_and_the_local_headcount() {
         let counts = LiveUserCounts::new(
-            vec![("1,2".into(), 7)],
-            vec![("MyWorld.dcl.eth".into(), 3)],
-            true,
+            vec![("1,2".into(), 7), ("5,5".into(), 2)],
+            vec![("MyWorld.dcl.eth".into(), 3), ("busy.dcl.eth".into(), 8)],
         );
         let mut rows = vec![
+            // Derived here: no mirrored figure, this node's own.
             row(false, "p", "1,2", None, None),
             row(true, "w", "0,0", Some("myworld.DCL.eth"), None),
+            // Mirrored and absent from this node's snapshot: its players are
+            // on other operators' comms, and the mirrored figure stays.
             row(false, "q", "9,9", None, Some(40)),
+            row(true, "x", "0,0", Some("elsewhere.dcl.eth"), Some(6)),
+            // In both: the larger, never the sum.
+            row(false, "r", "5,5", None, Some(9)),
+            row(false, "s", "1,2", None, Some(4)),
+            row(true, "busy.dcl.eth", "0,0", None, Some(5)),
+            // In neither.
+            row(false, "t", "8,8", None, None),
         ];
         fill_user_counts(&mut rows, &counts);
         assert_eq!(
             rows.iter().map(|r| r.user_count).collect::<Vec<_>>(),
-            [Some(7), Some(3), Some(0)]
+            [
+                Some(7),
+                Some(3),
+                Some(40),
+                Some(6),
+                Some(9),
+                Some(7),
+                Some(8),
+                Some(0)
+            ]
         );
         let mut mirrored = vec![
             row(false, "q", "9,9", None, Some(40)),
@@ -361,26 +485,45 @@ mod tests {
         );
     }
 
+    /// The SQL order and `fill_user_counts` read one list: a key appears
+    /// once, a world under its lowercase name with the larger of two
+    /// spellings' counts, and an entry without players is no entry.
     #[test]
-    fn without_a_snapshot_the_mirrored_headcount_leads_the_destinations() {
+    fn the_headcounts_hold_one_entry_per_key_and_only_players() {
+        let counts = LiveUserCounts::new(
+            vec![("1,2".into(), 7), ("3,4".into(), 0), ("1,2".into(), 9)],
+            vec![
+                ("Twice.dcl.eth".into(), 2),
+                ("twice.DCL.eth".into(), 5),
+                ("empty.dcl.eth".into(), 0),
+            ],
+        );
+        assert_eq!(counts.places, [("1,2".into(), 9)]);
+        assert_eq!(counts.worlds, [("twice.dcl.eth".into(), 5)]);
+    }
+
+    #[test]
+    fn only_most_active_lists_carry_the_headcounts() {
         use super::super::rows::{ActiveRows, PlaceListFilters, PlaceOrderBy};
-        let filters = |destinations_mode| PlaceListFilters {
-            order_by: PlaceOrderBy::MostActive,
-            destinations_mode,
+        let counts = LiveUserCounts::new(vec![("1,2".into(), 7)], vec![("w.dcl.eth".into(), 2)]);
+        for destinations_mode in [true, false] {
+            let mut f = PlaceListFilters {
+                order_by: PlaceOrderBy::MostActive,
+                destinations_mode,
+                ..Default::default()
+            };
+            apply_count_order(&mut f, &counts);
+            assert_eq!(
+                (&f.place_user_counts, &f.world_user_counts, f.active),
+                (&counts.places, &counts.worlds, ActiveRows::All)
+            );
+        }
+        let mut f = PlaceListFilters {
+            destinations_mode: true,
             ..Default::default()
         };
-        let mut f = filters(true);
-        apply_count_order(&mut f, &LiveUserCounts::default());
-        assert_eq!(f.active, ActiveRows::Mirrored);
-        let mut f = filters(true);
-        apply_count_order(
-            &mut f,
-            &LiveUserCounts::new(vec![("1,2".into(), 7)], vec![], true),
-        );
-        assert_eq!((f.active, f.place_user_counts.len()), (ActiveRows::All, 1));
-        let mut f = filters(false);
-        apply_count_order(&mut f, &LiveUserCounts::default());
-        assert_eq!(f.active, ActiveRows::All, "the map keeps its order");
+        apply_count_order(&mut f, &counts);
+        assert!(f.place_user_counts.is_empty() && f.world_user_counts.is_empty());
     }
 
     /// The old `destinations_connected_tests`: omitted unless asked (the

@@ -314,15 +314,14 @@ impl From<PlaceRow> for WorldRow {
     }
 }
 
-/// The rows that lead `order_by=most_active`: on `GET /api/places` the base
-/// positions with players (`Place/model.ts:291-303,630`); without a presence
-/// snapshot, there and on the destinations, the mirrored headcount.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The rows that lead `order_by=most_active` on `GET /api/places`: the
+/// busiest first, the places with players (`Place/model.ts:291-303,630`)
+/// counted as every list counts them (`query::user_count_sql`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ActiveRows {
     #[default]
     All,
-    Live(Vec<String>),
-    Mirrored,
+    Busiest,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -369,6 +368,9 @@ pub struct PlaceListFilters {
     pub destinations_mode: bool,
     pub require_content_places: bool,
     pub require_content_worlds: bool,
+    /// This node's headcounts by base position and by lowercase world name
+    /// (`live::LiveUserCounts`), which `query::user_count_sql` merges with
+    /// the mirrored figure.
     pub place_user_counts: Vec<(String, i32)>,
     pub world_user_counts: Vec<(String, i32)>,
     /// Lowercased signer whose favorites/likes ride along in the page query.
@@ -417,9 +419,11 @@ impl PlaceOrderBy {
         }
     }
     /// The stored read of the raw key (schemas/10_explore.sql, both legs):
-    /// the `most_active` filter and the order of every value but the like
-    /// score, which `order_expr` renders. `user_visits` is the served value
-    /// (`USER_VISITS_SQL`), the mirrored figure before this node's count.
+    /// the order of every value but the like score, which `order_expr`
+    /// renders, and `most_active`, which `query::user_count_sql` merges with
+    /// this node's headcounts (the column alone is the mirrored figure).
+    /// `user_visits` is the served value (`USER_VISITS_SQL`), the mirrored
+    /// figure before this node's count.
     pub(super) fn column(self) -> &'static str {
         match self {
             Self::LikeScore => "like_score_num",

@@ -40,7 +40,7 @@ use crate::shared::errors::ApiError;
 use query::{
     Bind, bind_param, build_active_lead, build_live_user_count_order, build_order_by,
     build_where_from, destinations_lead_prefix, destinations_ranking_prefix,
-    like_score_recount_join, order_tail,
+    like_score_recount_join, order_tail, sorts_on_user_count, user_count_sql,
 };
 pub use rows::{
     ActiveRows, CategoryTarget, PlaceListFilters, PlaceOrderBy, PlaceRow, PlaceStatusRow, WorldRow,
@@ -251,9 +251,9 @@ impl PlacesComponent {
             return Ok((vec![], 0));
         }
         let source = self.scene_list_source(f, &scenes);
-        // The live-positions lead is `most_active`'s alone, which re-sorts
+        // The busiest-first lead is `most_active`'s alone, which re-sorts
         // and recounts its cut (`busiest_first`): no catalogue count for it.
-        let with_total = !matches!(f.active, ActiveRows::Live(_));
+        let with_total = matches!(f.active, ActiveRows::All);
         let (sql, binds, live_binds) = list_sql_from(f, with_total, source);
         let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
         for b in &binds {
@@ -763,7 +763,7 @@ fn page_bounds(f: &PlaceListFilters) -> (i64, i64) {
 }
 
 /// SQL for `list_page`: `binds` go first, then the search term when set, then
-/// `live_binds` (the live counts, then the active positions), then the
+/// `live_binds` (this node's headcounts, when the list sorts on them), then the
 /// lowercased viewer when `f.viewer` is set, then the
 /// page's limit and offset (`page_bounds`). A `page` CTE sorts and cuts the
 /// keys; the columns are read for the page alone. `with_total` adds
@@ -789,7 +789,6 @@ fn list_sql_from(
     } else {
         ""
     };
-    let order = f.order_by.order_expr();
     let dir = if f.order_desc { "DESC" } else { "ASC" };
     // `Place/model.ts:323-328,631`: `ts_rank_cd(textsearch, query) as rank`,
     // selected and sorted first when a search is set.
@@ -809,9 +808,20 @@ fn list_sql_from(
         .unwrap_or_default();
     let search_count = if f.search.is_some() { 1 } else { 0 };
     let live_start = binds.len() + search_count + 1;
-    let (live_prefix, mut live_binds) = build_live_user_count_order(f, live_start);
-    let (active_prefix, active_binds) = build_active_lead(f, live_start + live_binds.len());
-    live_binds.extend(active_binds);
+    // One headcount expression per list: what leads, what orders and what
+    // `live::fill_user_counts` then shows are the same figure.
+    let (user_count, live_binds) = if sorts_on_user_count(f) {
+        user_count_sql(f, live_start)
+    } else {
+        (String::new(), Vec::new())
+    };
+    let order = if matches!(f.order_by, PlaceOrderBy::MostActive) {
+        user_count.as_str()
+    } else {
+        f.order_by.order_expr()
+    };
+    let live_prefix = build_live_user_count_order(f, &user_count);
+    let active_prefix = build_active_lead(f, &user_count);
     let order_clause = build_order_by(
         &format!(
             "{active_prefix}{}",
@@ -1149,6 +1159,117 @@ mod list_sql_tests {
             "{like_score}"
         );
         assert!(!like_score.contains("CASE WHEN world THEN"), "{like_score}");
+    }
+
+    /// The order clause of every `most_active` list reads the headcount the
+    /// rows answer (`live::fill_user_counts`): the mirrored figure merged
+    /// with this node's own, in the requested direction, and the mirrored
+    /// column alone while this node has no headcounts.
+    #[test]
+    fn list_sql_orders_most_active_on_the_headcount() {
+        let tail = |f: &PlaceListFilters| {
+            let (sql, _, live_binds) = list_sql(f, false);
+            (
+                sql[sql.rfind("ORDER BY").unwrap()..].trim().to_string(),
+                live_binds.len(),
+            )
+        };
+        let merged = "GREATEST(COALESCE(user_count_num, 0), CASE WHEN world \
+                      THEN CASE lower(COALESCE(world_name, id)) WHEN $3 THEN $4::int END \
+                      ELSE CASE base_position WHEN $1 THEN $2::int END END)";
+        let counted = |f: PlaceListFilters| PlaceListFilters {
+            place_user_counts: vec![("1,1".into(), 5)],
+            world_user_counts: vec![("w.dcl.eth".into(), 2)],
+            ..f
+        };
+        let most_active = PlaceListFilters {
+            order_by: PlaceOrderBy::MostActive,
+            ..default_list()
+        };
+        // Worlds and map: the headcount is the order column.
+        assert_eq!(
+            tail(&counted(most_active.clone())),
+            (
+                format!("ORDER BY {merged} DESC NULLS LAST, deployed_at DESC, id ASC"),
+                4
+            )
+        );
+        let asc = PlaceListFilters {
+            order_desc: false,
+            ..most_active.clone()
+        };
+        assert_eq!(
+            tail(&counted(asc.clone())),
+            (
+                format!("ORDER BY {merged} ASC NULLS LAST, deployed_at DESC, id ASC"),
+                4
+            )
+        );
+        assert_eq!(
+            tail(&most_active),
+            (
+                "ORDER BY COALESCE(user_count_num, 0) DESC NULLS LAST, deployed_at DESC, id ASC"
+                    .to_string(),
+                0
+            )
+        );
+        assert_eq!(
+            tail(&asc),
+            (
+                "ORDER BY COALESCE(user_count_num, 0) ASC NULLS LAST, deployed_at DESC, id ASC"
+                    .to_string(),
+                0
+            )
+        );
+        // Destinations: it also leads, above the featured shelf.
+        let destinations = PlaceListFilters {
+            destinations_mode: true,
+            ..most_active
+        };
+        assert_eq!(
+            tail(&counted(destinations.clone())),
+            (
+                format!(
+                    "ORDER BY {merged} DESC, highlighted DESC, COALESCE(ranking_num, 0) DESC, \
+                     {merged} DESC NULLS LAST, COALESCE(updated_at_ts, deployed_at) DESC, id ASC"
+                ),
+                4
+            )
+        );
+        assert_eq!(
+            tail(&destinations),
+            (
+                "ORDER BY COALESCE(user_count_num, 0) DESC, highlighted DESC, \
+                 COALESCE(ranking_num, 0) DESC, COALESCE(user_count_num, 0) DESC NULLS LAST, \
+                 COALESCE(updated_at_ts, deployed_at) DESC, id ASC"
+                    .to_string(),
+                0
+            )
+        );
+        // `GET /api/places`: the busiest lead the like-score cut of each leg.
+        let busiest = PlaceListFilters {
+            active: ActiveRows::Busiest,
+            ..default_list()
+        };
+        let (sql, _, live_binds) = list_sql(&counted(busiest.clone()), false);
+        assert!(sql.contains("WITH cand AS ("), "{sql}");
+        assert_eq!(
+            sql.matches(&format!(
+                "ORDER BY {merged} DESC, CASE WHEN recount.imported"
+            ))
+            .count(),
+            5,
+            "{sql}"
+        );
+        assert_eq!(live_binds.len(), 4);
+        let (sql, _, live_binds) = list_sql(&busiest, false);
+        assert_eq!(
+            sql.matches("ORDER BY COALESCE(user_count_num, 0) DESC, CASE WHEN recount.imported")
+                .count(),
+            5,
+            "{sql}"
+        );
+        assert!(live_binds.is_empty());
     }
 
     #[test]
