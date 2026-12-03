@@ -45,7 +45,8 @@ use system_api_types::launch_options::LaunchOptions;
 use system_bridge::SystemBridgePlugin;
 use tween::TweenPlugin;
 use user_input::avatar_movement::{
-    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, FromConfig, GroundCollider,
+    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, DeliberatePenetration, FromConfig,
+    GroundCollider,
 };
 use wallet::{delegation::StorageDelegations, Wallet, WalletPlugin};
 
@@ -106,6 +107,7 @@ pub fn scene_runtime_resources(app: &mut App) {
         .init_resource::<CursorLocks>()
         .init_resource::<EngineMovementControl>()
         .init_resource::<AvatarMovementInfo>()
+        .init_resource::<DeliberatePenetration>()
         .init_asset::<Nft>()
         .init_resource::<StorageDelegations>()
         .add_event::<RpcCallEvent>()

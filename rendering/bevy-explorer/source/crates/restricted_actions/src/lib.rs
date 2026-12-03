@@ -80,7 +80,9 @@ use serde_json::{json, Value};
 use system_bridge::SystemApi;
 use teleport::handle_out_of_world;
 use ui_core::button::DuiButton;
-use user_input::avatar_movement::{ActivePlayerComponent, AvatarMovement, AvatarMovementInfo};
+use user_input::avatar_movement::{
+    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, PlayerPlacement,
+};
 use wallet::{browser_auth::remote_send_async, sign_request, Wallet};
 
 pub struct RestrictedActionsPlugin;
@@ -241,6 +243,7 @@ pub fn handle_player_move_requests(
     mut movement_control: ResMut<EngineMovementControl>,
     mut movement_info: ResMut<AvatarMovementInfo>,
     mut teleport_events: EventWriter<PlayerTeleported>,
+    mut placement: PlayerPlacement,
     time: Res<Time>,
 ) {
     // Engine dispatch clock, matching RendererSceneContext::last_sent. Constant
@@ -299,6 +302,7 @@ pub fn handle_player_move_requests(
                     &mut movement_control,
                     &mut movement_info,
                     &mut teleport_events,
+                    &mut placement,
                     now,
                 );
             }
@@ -355,6 +359,7 @@ pub fn handle_player_move_requests(
             &mut movement_control,
             &mut movement_info,
             &mut teleport_events,
+            &mut placement,
             now,
         );
     }
@@ -381,6 +386,7 @@ fn apply_player_move(
     movement_control: &mut EngineMovementControl,
     movement_info: &mut AvatarMovementInfo,
     teleport_events: &mut EventWriter<PlayerTeleported>,
+    placement: &mut PlayerPlacement,
     now: f64,
 ) {
     #[allow(
@@ -422,7 +428,7 @@ fn apply_player_move(
                 });
             } else {
                 player_transform.translation = world_target;
-                movement_control.deliberate_penetration = true;
+                placement.placed_at(world_target);
                 debug!("player teleported to {world_target}");
                 // Instant reposition → announce as a Pulse teleport so peers snap rather than lerp.
                 teleport_events.write(PlayerTeleported {
@@ -516,6 +522,7 @@ pub fn update_player_move(
     time: Res<Time>,
     mut movement_control: ResMut<EngineMovementControl>,
     mut movement_info: ResMut<AvatarMovementInfo>,
+    mut placement: PlayerPlacement,
 ) {
     let Ok((entity, mut transform, mut active, movement)) = player.single_mut() else {
         movement_info.0.walk_target = None;
@@ -551,7 +558,7 @@ pub fn update_player_move(
                 movement_control
                     .suppress_avatar_physics
                     .remove("player_move");
-                movement_control.deliberate_penetration = true;
+                placement.placed_at(active.target);
                 commands.entity(entity).remove::<ActivePlayerMove>();
             }
         }

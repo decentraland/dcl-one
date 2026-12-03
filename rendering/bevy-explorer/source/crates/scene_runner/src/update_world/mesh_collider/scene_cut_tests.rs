@@ -518,7 +518,8 @@ fn an_avatar_that_enters_the_scene_onto_higher_ground_is_let_in_and_lifted() {
 
     let stopped = DVec3::new(20.0 - f64::from(hit.toi), 0.0, -8.0);
     assert!(colliders.reaches_avatar(stopped));
-    let (push_min, _) = colliders.avatar_constraints(stopped, &HashSet::new());
+    let (push_min, _) =
+        colliders.avatar_constraints(stopped, ColliderFilter::Except(&HashSet::new()));
     assert!((push_min.y - 0.1).abs() < 1e-3, "{push_min}");
 }
 

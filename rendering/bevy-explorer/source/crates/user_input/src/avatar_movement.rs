@@ -2,6 +2,7 @@ use std::f32::consts::TAU;
 
 use bevy::{
     diagnostic::FrameCount,
+    ecs::system::SystemParam,
     math::DVec3,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -40,7 +41,8 @@ use scene_runner::{
     update_world::{
         avatar_modifier_area::InputModifier,
         mesh_collider::{
-            ColliderId, PreviousColliderTransform, SceneColliderData, GROUND_COLLISION_MASK,
+            ColliderFilter, ColliderId, PreviousColliderTransform, SceneColliderData,
+            GROUND_COLLISION_MASK,
         },
         AddCrdtInterfaceExt,
     },
@@ -74,6 +76,7 @@ impl Plugin for AvatarMovementPlugin {
         app.register_required_components::<RendererSceneContext, MovementPeriod>();
         app.init_resource::<CollisionPush>();
         app.init_resource::<CentralCollisions>();
+        app.init_resource::<DeliberatePenetration>();
         app.init_resource::<SceneDrivenAnimationFeedback>();
 
         app.add_systems(Update, broadcast_movement_info.in_set(SceneSets::Init));
@@ -652,6 +655,7 @@ pub(crate) fn apply_movement(
     mut last_step: ResMut<LastMovementStep>,
     movement_control: Res<EngineMovementControl>,
     central: Res<CentralCollisions>,
+    penetration: Res<DeliberatePenetration>,
 ) {
     let Ok((player, mut transform, mut dynamic_state, movement, mut ground)) = player.single_mut()
     else {
@@ -694,10 +698,10 @@ pub(crate) fn apply_movement(
     let mut velocity = requested.as_dvec3();
     let mut steps = 0;
 
-    // deliberately penetrating (placed here by movePlayerTo): don't move deeper into
-    // whatever we're inside, but otherwise let the scene walk us out
-    if movement_control.deliberate_penetration {
-        let (eject_min, eject_max) = movement_control.penetration_bounds;
+    // deliberately penetrating (placed here by movePlayerTo, or a collider appeared around
+    // us): don't move deeper into whatever we're inside, but otherwise let the scene walk us out
+    if !penetration.colliders.is_empty() {
+        let (eject_min, eject_max) = penetration.bounds;
         let floor = eject_min.cmpgt(DVec3::ZERO);
         let cap = eject_max.cmplt(DVec3::ZERO);
         velocity = DVec3::select(floor, velocity.max(DVec3::ZERO), velocity);
@@ -715,12 +719,14 @@ pub(crate) fn apply_movement(
                     velocity,
                     step_time,
                     ColliderLayer::ClPhysics as u32 | GROUND_COLLISION_MASK,
-                    movement_control.deliberate_penetration,
+                    false,
                     false,
                     disabled
                         .get(&e)
-                        .map(|d| d.iter().collect())
-                        .unwrap_or_default(),
+                        .into_iter()
+                        .chain(penetration.colliders.get(&e))
+                        .flatten()
+                        .collect(),
                     -PLAYER_COLLIDER_OVERLAP,
                 ) {
                     step_time = hit.toi as f64;
@@ -945,29 +951,127 @@ fn apply_ground_collider_movement(
     }
 }
 
-// below this required correction a deliberate penetration is considered resolved
-const DELIBERATE_PENETRATION_CLEAR: f64 = 1e-3;
-// consecutive resolved frames before the flag clears: a gltf reload (e.g. a scene
-// changing a chair's collision mask when the player sits) drops its colliders for a
-// frame before the replacements are registered
-const DELIBERATE_PENETRATION_CLEAR_FRAMES: u32 = 2;
+/// (scene entity -> collider ids) the player is inside without having walked in: the colliders
+/// `movePlayerTo` placed the player in (a chair's seat), and the ones put in place or switched
+/// on around the player (a level built after the player was moved to its spawn). They are left
+/// out of the push-out and of the sweep until the capsule clears them, so the player walks out
+/// through them and getting out is never a collision push. Every other collider acts as usual.
+/// A collider that moves onto the player does not join.
+#[derive(Resource, Default)]
+pub struct DeliberatePenetration {
+    colliders: HashMap<Entity, HashSet<ColliderId>>,
+    /// The per-axis push-out bounds (min, max) these colliders would give at the player's
+    /// position, refreshed each frame by `resolve_collisions`; `min.axis > 0` means the way out
+    /// is +axis. `apply_movement` stops the velocity that would take the player further in. A
+    /// collider across the capsule's centre line gives none.
+    bounds: (DVec3, DVec3),
+}
+
+/// Records the colliders `movePlayerTo` placed the player in.
+#[derive(SystemParam)]
+pub struct PlayerPlacement<'w, 's> {
+    scenes: Query<'w, 's, (Entity, &'static mut SceneColliderData)>,
+    penetration: ResMut<'w, DeliberatePenetration>,
+}
+
+impl PlayerPlacement<'_, '_> {
+    /// The player now stands at `translation` because a scene put it there: every collider it
+    /// overlaps enough to need correcting joins [`DeliberatePenetration`].
+    pub fn placed_at(&mut self, translation: Vec3) {
+        let translation = translation.as_dvec3();
+        for (scene, mut collider_data) in self.scenes.iter_mut() {
+            if !collider_data.reaches_avatar(translation) {
+                continue;
+            }
+            let inside =
+                collider_data.avatar_embedded(translation, ColliderFilter::Except(&HashSet::new()));
+            if !inside.is_empty() {
+                debug!("placed inside {inside:?}");
+                self.penetration
+                    .colliders
+                    .entry(scene)
+                    .or_default()
+                    .extend(inside);
+            }
+        }
+    }
+}
 
 // (scene entity -> collider ids) intersecting the avatar's central segment, at the
-// post-depenetration position. Computed once in `resolve_collisions`; `apply_movement`
-// excludes them from the sweep since they can't be resolved by pushing out, and the next
-// `resolve_collisions` leaves the lift out of them out of the collision push.
+// post-depenetration position, that are not in `DeliberatePenetration`: a collider that came to
+// be there some other way, such as one that moved onto the player. Computed once in
+// `resolve_collisions`; `apply_movement` excludes them from the sweep since they can't be
+// resolved by pushing out. Unlike `DeliberatePenetration`'s, they push again as soon as they
+// no longer cross the centre line.
 #[derive(Resource, Default)]
 pub struct CentralCollisions(HashMap<Entity, HashSet<ColliderId>>);
 
-/// The offset that moves an avatar standing at `translation` out of the scenes' colliders,
-/// leaving out each scene's colliders in `ignore`, and the least and greatest offsets the
-/// colliders allow.
-fn depenetration(
-    scenes: &mut Query<(Entity, &mut SceneColliderData)>,
-    translation: DVec3,
-    ignore: &HashMap<Entity, HashSet<ColliderId>>,
-) -> (DVec3, DVec3, DVec3) {
+fn resolve_collisions(
+    mut player: Query<&mut Transform, With<PrimaryUser>>,
+    mut scenes: Query<(Entity, &mut SceneColliderData)>,
+    mut push: ResMut<CollisionPush>,
+    time: Res<Time>,
+    movement_control: Res<EngineMovementControl>,
+    mut central: ResMut<CentralCollisions>,
+    mut penetration: ResMut<DeliberatePenetration>,
+) {
+    if !movement_control.suppress_clipping.is_empty()
+        || !movement_control.suppress_avatar_physics.is_empty()
+    {
+        // a collider that appears while collisions are off is not one that appeared around a
+        // player it would have pushed; `movePlayerTo` records what it leaves the player inside
+        for (_, mut collider_data) in scenes.iter_mut() {
+            if collider_data.has_appeared() {
+                collider_data.take_appeared();
+            }
+        }
+        return;
+    }
+
+    let Ok(mut transform) = player.single_mut() else {
+        return;
+    };
+
+    // A collider leaves the deliberate penetration once the capsule is out of the push-out's
+    // reach of it, so nothing is left to nudge the player out as a push. One that goes for a
+    // frame (a gltf reload drops its colliders before it registers the replacements under the
+    // same ids) leaves and comes back as one that appeared around the player.
+    let translation = transform.translation.as_dvec3();
+    let mut inside = std::mem::take(&mut penetration.colliders);
+    let mut bounds = (DVec3::NEG_INFINITY, DVec3::INFINITY);
+    for (scene, mut collider_data) in scenes.iter_mut() {
+        let was_inside = inside.remove(&scene);
+        // read before the mutable calls, so a scene with nothing to do is not marked changed
+        if was_inside.is_none() && !collider_data.has_appeared() {
+            continue;
+        }
+        let appeared = collider_data.take_appeared();
+        if !collider_data.reaches_avatar(translation) {
+            continue;
+        }
+
+        let mut scene_inside = was_inside.unwrap_or_default();
+        if !scene_inside.is_empty() {
+            let touching = collider_data.avatar_touching(translation);
+            scene_inside.retain(|id| touching.contains(id));
+        }
+        if !appeared.is_empty() {
+            scene_inside.extend(
+                collider_data.avatar_embedded(translation, ColliderFilter::Only(&appeared)),
+            );
+        }
+        if scene_inside.is_empty() {
+            continue;
+        }
+
+        let (scene_min, scene_max) =
+            collider_data.avatar_constraints(translation, ColliderFilter::Only(&scene_inside));
+        bounds = (bounds.0.max(scene_min), bounds.1.min(scene_max));
+        penetration.colliders.insert(scene, scene_inside);
+    }
+    penetration.bounds = bounds;
     let none = HashSet::new();
+
     let mut constraint_min = DVec3::NEG_INFINITY;
     let mut constraint_max = DVec3::INFINITY;
 
@@ -984,8 +1088,10 @@ fn depenetration(
                 continue;
             }
             // Note: collisions that intersect the avatar central segment are automatically excluded here
-            let (scene_min, scene_max) =
-                collider_data.avatar_constraints(position, ignore.get(&scene).unwrap_or(&none));
+            let (scene_min, scene_max) = collider_data.avatar_constraints(
+                position,
+                ColliderFilter::Except(penetration.colliders.get(&scene).unwrap_or(&none)),
+            );
 
             constraint_min = constraint_min.max(scene_min + current_offset);
             constraint_max = constraint_max.min(scene_max + current_offset);
@@ -1010,35 +1116,9 @@ fn depenetration(
         iteration += 1;
     }
 
-    (current_offset, constraint_min, constraint_max)
-}
-
-fn resolve_collisions(
-    mut player: Query<(&mut Transform, &ActivePlayerComponent<AvatarMovement>), With<PrimaryUser>>,
-    mut scenes: Query<(Entity, &mut SceneColliderData)>,
-    mut push: ResMut<CollisionPush>,
-    time: Res<Time>,
-    mut movement_control: ResMut<EngineMovementControl>,
-    mut central: ResMut<CentralCollisions>,
-    mut resolved_frames: Local<u32>,
-) {
-    if !movement_control.suppress_clipping.is_empty()
-        || !movement_control.suppress_avatar_physics.is_empty()
-    {
-        return;
-    }
-
-    let Ok((mut transform, movement)) = player.single_mut() else {
-        return;
-    };
-
-    let translation = transform.translation.as_dvec3();
-    let (current_offset, constraint_min, constraint_max) =
-        depenetration(&mut scenes, translation, &HashMap::new());
-
     if (constraint_min, constraint_max) != (DVec3::NEG_INFINITY, DVec3::INFINITY) {
         debug!(
-            "constraining {:.7} to ({:.7}, {:.7}) -> {:.7}",
+            "constraining {:.7} to ({:.7}, {:.7}) -> {:.7} ({iteration} iterations)",
             transform.translation,
             constraint_min,
             constraint_max,
@@ -1046,45 +1126,27 @@ fn resolve_collisions(
         );
     }
 
-    let resolved = current_offset.length() < DELIBERATE_PENETRATION_CLEAR;
+    let current_offset = current_offset.as_vec3();
 
-    if movement_control.deliberate_penetration {
-        movement_control.penetration_bounds = (constraint_min, constraint_max);
-        // vertical only, and only once the scene starts moving us: a floor sink
-        // self-heals on the first step, a chair seat pops us up when we stand
-        let v = movement.component.velocity;
-        let moving = v.x != 0.0 || v.z != 0.0 || v.y > 0.0;
-        if moving {
-            transform.translation.y += current_offset.y as f32;
-        }
+    if current_offset != Vec3::ZERO {
+        push.0 = current_offset;
         debug!(
-            "deliberate penetration: offset {current_offset:.4} moving {moving} bounds ({constraint_min:.4}, {constraint_max:.4})"
-        );
-    } else if current_offset != DVec3::ZERO {
-        // The colliders the player stood embedded in were left out of the solve and of the last
-        // sweep, so a step can carry the player partly out of one, and the solve then lifts it
-        // out. That lift is the player's own movement, not a collider's push: only the rest
-        // reaches `external_velocity`.
-        let pushed = if central.0.is_empty() {
-            current_offset
-        } else {
-            depenetration(&mut scenes, translation, &central.0).0
-        };
-        push.0 = pushed.as_vec3();
-        debug!(
-            "depenetration {:.4}, external velocity {:.4}",
-            current_offset,
-            push.0 / time.delta_secs()
+            "depenetration external velocity {:.4}",
+            current_offset / time.delta_secs()
         );
 
-        transform.translation += current_offset.as_vec3();
+        transform.translation += current_offset;
     }
 
     central.0 = scenes
         .iter_mut()
         .filter(|(_, collider_data)| collider_data.reaches_avatar(transform.translation.as_dvec3()))
         .flat_map(|(scene, mut collider_data)| {
-            let results = collider_data.avatar_central_collisions(transform.translation.as_dvec3());
+            let mut results =
+                collider_data.avatar_central_collisions(transform.translation.as_dvec3());
+            if let Some(inside) = penetration.colliders.get(&scene) {
+                results.retain(|id| !inside.contains(id));
+            }
             if results.is_empty() {
                 None
             } else {
@@ -1092,18 +1154,6 @@ fn resolve_collisions(
             }
         })
         .collect();
-
-    // the solve ignores colliders that intersect the central segment, so a deeply
-    // embedded collider looks resolved until we start walking out of it
-    if movement_control.deliberate_penetration && resolved && central.0.is_empty() {
-        *resolved_frames += 1;
-        if *resolved_frames >= DELIBERATE_PENETRATION_CLEAR_FRAMES {
-            debug!("deliberate penetration cleared");
-            movement_control.deliberate_penetration = false;
-        }
-    } else {
-        *resolved_frames = 0;
-    }
 }
 
 fn broadcast_movement_info(
@@ -1243,6 +1293,7 @@ mod tests {
             .init_resource::<AvatarMovementInfo>()
             .init_resource::<LastMovementStep>()
             .init_resource::<CentralCollisions>()
+            .init_resource::<DeliberatePenetration>()
             .insert_resource(EngineMovementControl {
                 accept_movement_after: -1.0,
                 ..default()

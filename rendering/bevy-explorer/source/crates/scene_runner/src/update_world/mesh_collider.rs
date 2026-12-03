@@ -275,6 +275,8 @@ struct ColliderState {
     large_enough: bool,
     /// it lies within the scene's bounds
     in_bounds: bool,
+    /// [`SceneColliderData::update_collider_transform`] has put it where its entity is
+    placed: bool,
 }
 
 #[derive(Component, Default)]
@@ -293,7 +295,38 @@ pub struct SceneColliderData {
     disabled: HashSet<ColliderHandle>,
     bounds: ColliderBounds,
     volume: SceneVolume,
+    /// Colliders put in place for the first time, or switched back on, since
+    /// [`Self::take_appeared`]: the ones that can have come up around a player without moving.
+    appeared: HashSet<ColliderId>,
 }
+
+/// Which colliders an avatar query takes in.
+#[derive(Clone, Copy)]
+pub enum ColliderFilter<'a> {
+    Except(&'a HashSet<ColliderId>),
+    Only(&'a HashSet<ColliderId>),
+}
+
+impl ColliderFilter<'_> {
+    fn admits(self, id: &ColliderId) -> bool {
+        match self {
+            ColliderFilter::Except(ids) => !ids.contains(id),
+            ColliderFilter::Only(ids) => ids.contains(id),
+        }
+    }
+}
+
+/// How a collider meets an avatar's capsule.
+enum AvatarOverlap {
+    /// it crosses the capsule's centre line, so no offset moves the avatar out of it
+    Central,
+    /// this offset moves the avatar out of it
+    Correction(DVec3),
+}
+
+/// An avatar overlaps a collider enough to need correcting when the push-out is longer than this,
+/// in metres. Standing on a collider or brushing one is less.
+const AVATAR_EMBEDDED_CORRECTION: f64 = 1e-3;
 
 /// Collider changes the bvh has not taken in yet, and the stamp of the last change on each
 /// collision layer. Each method records both, so neither can be done without the other.
@@ -464,6 +497,7 @@ impl SceneColliderData {
                 scale: Vec3::ONE,
                 large_enough: true,
                 in_bounds: true,
+                placed: false,
             },
         );
 
@@ -626,6 +660,12 @@ impl SceneColliderData {
                 state_mut.large_enough = large_enough;
                 state_mut.in_bounds = collider.is_sensor() || self.bounds.contains(collider);
                 let enabled = state_mut.large_enough && state_mut.in_bounds;
+                // a new collider is where its entity is from here on: it has appeared there, not
+                // moved there, and so has one that is switched back on
+                if enabled && (!state_mut.placed || !collider.is_enabled()) {
+                    self.appeared.insert(id.to_owned());
+                }
+                state_mut.placed = true;
                 if enabled != collider.is_enabled() {
                     collider.set_enabled(enabled);
                     // the bvh skips a collider that is off, so one turned off has to leave it
@@ -1244,17 +1284,43 @@ impl SceneColliderData {
         results
     }
 
+    /// How the collider `handle` meets the capsule of an avatar standing at `translation`; `None`
+    /// when it is out of the push-out's reach.
+    fn avatar_overlap(&self, translation: DVec3, handle: ColliderHandle) -> Option<AvatarOverlap> {
+        let collided = self.collider_set.get(handle).unwrap();
+        let result = parry::query::closest_points(
+            &Isometry::from(Vector::from(translation)),
+            &avatar_centre_line(),
+            collided.position(),
+            collided.shape(),
+            PLAYER_COLLIDER_RADIUS as f64,
+        );
+
+        let Ok(result) = result else {
+            panic!("{result:?}");
+        };
+
+        match result {
+            parry::query::ClosestPoints::Intersecting => Some(AvatarOverlap::Central),
+            parry::query::ClosestPoints::WithinMargin(opoint, opoint1) => {
+                let offset = DVec3::from(opoint1 - opoint);
+                (offset != DVec3::ZERO).then(|| {
+                    AvatarOverlap::Correction(
+                        offset - offset.normalize() * PLAYER_COLLIDER_RADIUS as f64,
+                    )
+                })
+            }
+            parry::query::ClosestPoints::Disjoint => None,
+        }
+    }
+
     /// The least and greatest offsets that move an avatar standing at `translation` out of the
-    /// colliders it overlaps, leaving out the colliders in `ignore`.
+    /// colliders `filter` takes in. A collider across the capsule's centre line gives none.
     pub fn avatar_constraints(
         &mut self,
         translation: DVec3,
-        ignore: &HashSet<ColliderId>,
+        filter: ColliderFilter,
     ) -> (DVec3, DVec3) {
-        self.update_bvh();
-
-        let avatar_inner_segment = avatar_centre_line();
-
         let mut constraint_min = DVec3::NEG_INFINITY;
         let mut constraint_max = DVec3::INFINITY;
 
@@ -1262,47 +1328,80 @@ impl SceneColliderData {
             translation,
             PLAYER_COLLIDER_RADIUS + PLAYER_COLLIDER_OVERLAP,
             |slf, h| {
-                if slf.get_id(h).is_some_and(|id| ignore.contains(id)) {
+                if !slf.get_id(h).is_some_and(|id| filter.admits(id)) {
                     return;
                 }
-                let collided = slf.collider_set.get(h).unwrap();
-                let result = parry::query::closest_points(
-                    &Isometry::from(Vector::from(translation)),
-                    &avatar_inner_segment,
-                    collided.position(),
-                    collided.shape(),
-                    PLAYER_COLLIDER_RADIUS as f64,
-                );
+                if let Some(AvatarOverlap::Correction(correction)) =
+                    slf.avatar_overlap(translation, h)
+                {
+                    let mask_pos = correction.cmpgt(DVec3::ZERO);
+                    let active_pos = DVec3::select(mask_pos, correction, DVec3::NEG_INFINITY);
+                    constraint_min = constraint_min.max(active_pos);
 
-                let Ok(result) = result else {
-                    panic!("{result:?}");
-                };
-
-                match result {
-                    parry::query::ClosestPoints::Intersecting => (),
-                    parry::query::ClosestPoints::WithinMargin(opoint, opoint1) => {
-                        let offset = DVec3::from(opoint1 - opoint);
-                        if offset != DVec3::ZERO {
-                            let required_offset =
-                                offset.normalize() * PLAYER_COLLIDER_RADIUS as f64;
-                            let correction = offset - required_offset;
-
-                            let mask_pos = correction.cmpgt(DVec3::ZERO);
-                            let active_pos =
-                                DVec3::select(mask_pos, correction, DVec3::NEG_INFINITY);
-                            constraint_min = constraint_min.max(active_pos);
-
-                            let mask_neg = correction.cmplt(DVec3::ZERO);
-                            let active_neg = DVec3::select(mask_neg, correction, DVec3::INFINITY);
-                            constraint_max = constraint_max.min(active_neg);
-                        }
-                    }
-                    parry::query::ClosestPoints::Disjoint => (),
+                    let mask_neg = correction.cmplt(DVec3::ZERO);
+                    let active_neg = DVec3::select(mask_neg, correction, DVec3::INFINITY);
+                    constraint_max = constraint_max.min(active_neg);
                 }
             },
         );
 
         (constraint_min, constraint_max)
+    }
+
+    /// The colliders `filter` takes in that an avatar standing at `translation` overlaps enough
+    /// to need correcting: across the capsule's centre line, or with a push-out of more than
+    /// [`AVATAR_EMBEDDED_CORRECTION`].
+    pub fn avatar_embedded(
+        &mut self,
+        translation: DVec3,
+        filter: ColliderFilter,
+    ) -> HashSet<ColliderId> {
+        let mut results = HashSet::new();
+        self.avatar_intersections(
+            translation,
+            PLAYER_COLLIDER_RADIUS + PLAYER_COLLIDER_OVERLAP,
+            |slf, h| {
+                let Some(id) = slf.get_id(h).filter(|id| filter.admits(id)) else {
+                    return;
+                };
+                let embedded = match slf.avatar_overlap(translation, h) {
+                    Some(AvatarOverlap::Central) => true,
+                    Some(AvatarOverlap::Correction(correction)) => {
+                        correction.length() > AVATAR_EMBEDDED_CORRECTION
+                    }
+                    None => false,
+                };
+                if embedded {
+                    results.insert(id.clone());
+                }
+            },
+        );
+
+        results
+    }
+
+    /// The colliders within the push-out's reach of an avatar standing at `translation`.
+    pub fn avatar_touching(&mut self, translation: DVec3) -> HashSet<ColliderId> {
+        let mut results = HashSet::new();
+        self.avatar_intersections(
+            translation,
+            PLAYER_COLLIDER_RADIUS + PLAYER_COLLIDER_OVERLAP,
+            |slf, h| {
+                results.insert(slf.get_id(h).unwrap().clone());
+            },
+        );
+
+        results
+    }
+
+    /// Whether a collider has appeared since [`Self::take_appeared`].
+    pub fn has_appeared(&self) -> bool {
+        !self.appeared.is_empty()
+    }
+
+    /// The colliders put in place for the first time, or switched back on, since the last call.
+    pub fn take_appeared(&mut self) -> HashSet<ColliderId> {
+        std::mem::take(&mut self.appeared)
     }
 
     /// Project `origin` onto a specific collider's shape and return the
@@ -1389,6 +1488,7 @@ impl SceneColliderData {
 
         self.scaled_collider.remove_by_left(id);
         self.collider_state.remove(id);
+        self.appeared.remove(id);
 
         if self.changes.removed.len() >= PENDING_REMOVALS_BEFORE_FLUSH {
             self.update_bvh();
