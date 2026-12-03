@@ -19,6 +19,26 @@ pub struct AvatarMatKey {
     oob: u32,
 }
 
+/// An emote prop's scene material: the glb material it copies, and its avatar's bounds. The
+/// capsule dither and base opacity are the same for every prop, and the player's own prop skips
+/// the dither by its mesh tag, so they are not part of the key.
+#[derive(PartialEq, Eq, Hash, Clone)]
+pub struct PropMatKey {
+    source: AssetId<StandardMaterial>,
+    bounds: BoundsBits,
+    oob: u32,
+}
+
+impl PropMatKey {
+    pub fn new(source: AssetId<StandardMaterial>, bounds: BoundsBits, oob: f32) -> Self {
+        Self {
+            source,
+            bounds,
+            oob: oob.to_bits(),
+        }
+    }
+}
+
 #[derive(PartialEq, Eq, Hash, Clone)]
 pub struct AvatarMaskKey {
     texture: AssetId<Image>,

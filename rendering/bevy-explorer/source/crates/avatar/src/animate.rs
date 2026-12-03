@@ -26,6 +26,7 @@ use collectibles::{
 #[cfg(feature = "explorer")]
 use common::rpc::{RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin};
 use common::{
+    asset_cache::AssetCache,
     dynamics::landed,
     sets::SceneSets,
     structs::{
@@ -50,6 +51,7 @@ use scene_material::{
 use scene_runner::{asset_preload::plugin::PreloadedGltf, permissions::Permission};
 
 use crate::{
+    material_cache::{bounds_bits, PropMatKey},
     process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
     AVATAR_DITHER_BASE_OPACITY,
 };
@@ -1201,6 +1203,7 @@ struct PlayParams<'w, 's> {
     meshes: ResMut<'w, Assets<Mesh>>,
     std_materials: Res<'w, Assets<StandardMaterial>>,
     scene_materials: ResMut<'w, Assets<SceneMaterial>>,
+    prop_materials: ResMut<'w, AssetCache<PropMatKey, SceneMaterial>>,
     config: Res<'w, AppConfig>,
     #[cfg(feature = "explorer")]
     preloaded_gltfs: Query<'w, 's, &'static PreloadedGltf>,
@@ -1424,17 +1427,20 @@ fn ensure_prop(
         if !materials_loaded {
             return PropState::Loading;
         }
-        let bound = SceneBound::new(&render.bounds, params.config.graphics.oob)
+        let oob = params.config.graphics.oob;
+        let bound = SceneBound::new(&render.bounds, oob)
             .with_base_opacity(AVATAR_DITHER_BASE_OPACITY)
             .with_capsule_dither();
+        let bounds = bounds_bits(&render.bounds);
         // the body's camera dither switch alone: a per-draw value, no pipeline of its own
         let tag = if render.disable_dither {
             SCENE_MATERIAL_NO_DITHERING_MESH_TAG
         } else {
             0
         };
-        // one scene material for each of the glb's materials
-        let mut prop_materials = HashMap::new();
+        // one scene material for each of the glb's materials and the avatar's bounds, shared by
+        // every prop that draws it: each material asset is its own bind group, so a copy per
+        // prop would break the batch
         for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
             // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
             if let Ok((mesh, material)) = params.prop_meshes.get(spawned_ent) {
@@ -1442,14 +1448,11 @@ fn ensure_prop(
                 let base = material.and_then(|material| params.std_materials.get(material));
                 let mut mesh = commands.entity(spawned_ent);
                 if let (Some(material), Some(base)) = (material, base) {
-                    let scene_material = prop_materials
-                        .entry(material.id())
-                        .or_insert_with(|| {
-                            params
-                                .scene_materials
-                                .add(gltf_scene_material(base, bound.clone()))
-                        })
-                        .clone();
+                    let scene_material = params.prop_materials.get_or_add(
+                        PropMatKey::new(material.id(), bounds.clone(), oob),
+                        &mut params.scene_materials,
+                        || gltf_scene_material(base, bound.clone()),
+                    );
                     mesh.try_remove::<MeshMaterial3d<StandardMaterial>>();
                     // before the material, so the scene material's own tag bits add to it
                     mesh.try_insert(MeshTag(tag));
@@ -2704,10 +2707,7 @@ mod prop_tests {
             render::{mesh::PrimitiveTopology, view::VisibilityClass},
         };
 
-        use crate::tests::{
-            app_with_avatar_scenes_and, gltf_with_scene, register_test_emote_gltf,
-            render_definition, TEST_BODY_SHAPE,
-        };
+        use crate::tests::{app_with_avatar_scenes_and, gltf_with_scene, register_test_emote_gltf};
 
         let mut app = app_with_avatar_scenes_and(extend);
         app.init_asset::<AnimationClip>()
@@ -2762,6 +2762,14 @@ mod prop_tests {
         gltf.named_animations.insert("Glide_Avatar".into(), clip);
         let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
         register_test_emote_gltf(world, PROP_EMOTE, gltf);
+        spawn_prop_avatar(world, bounds, primary, upper_body);
+        (app, lit_id)
+    }
+
+    /// An avatar with `bounds` playing the prop emote, on the upper body when `upper_body`. It is
+    /// the player's own when `primary`.
+    fn spawn_prop_avatar(world: &mut World, bounds: SceneBounds, primary: bool, upper_body: bool) {
+        use crate::tests::{render_definition, TEST_BODY_SHAPE};
 
         let playback = EmotePlayback {
             urn: EmoteUrn::new(PROP_EMOTE).unwrap(),
@@ -2804,7 +2812,6 @@ mod prop_tests {
             },
             ChildOf(avatar),
         ));
-        (app, lit_id)
     }
 
     fn prop_material(app: &App, mesh: Entity) -> &SceneMaterial {
@@ -2949,6 +2956,36 @@ mod prop_tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn avatars_with_the_same_bounds_share_their_props_scene_materials() {
+        use scene_material::BoundRegion;
+
+        let (mut app, _) = prop_app(SceneBounds::unbounded(), false);
+        let scene = SceneBounds::rect(&BoundRegion::new(IVec2::new(10, 10), IVec2::new(11, 12), 6));
+        let world = app.world_mut();
+        spawn_prop_avatar(world, SceneBounds::unbounded(), false, false);
+        // the player's own prop differs only by its mesh tag
+        spawn_prop_avatar(world, SceneBounds::unbounded(), true, false);
+        spawn_prop_avatar(world, scene, false, false);
+        app.update();
+        app.update();
+
+        let materials = |app: &mut App, name: &str| {
+            app.world_mut()
+                .query::<(&Name, &MeshMaterial3d<SceneMaterial>)>()
+                .iter(app.world())
+                .filter(|(n, _)| n.as_str() == name)
+                .map(|(_, material)| material.id())
+                .collect::<HashSet<_>>()
+        };
+        // one material for the three unbounded props, one for the scene-placed avatar's: a copy
+        // per prop would be a bind group, and a batch break, each
+        for name in ["Glider", "Trim"] {
+            assert_eq!(materials(&mut app, name).len(), 2, "{name}");
+        }
+        assert_eq!(app.world().resource::<Assets<SceneMaterial>>().len(), 4);
     }
 
     #[test]

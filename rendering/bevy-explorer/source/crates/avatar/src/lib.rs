@@ -145,7 +145,7 @@ use scene_runner::{
 
 use crate::{
     animate::{AvatarAnimPlayer, LOWER_BODY_BONES, LOWER_BODY_MASK_GROUP},
-    material_cache::{bounds_bits, AvatarMaskKey, AvatarMatKey, BoundsBits},
+    material_cache::{bounds_bits, AvatarMaskKey, AvatarMatKey, BoundsBits, PropMatKey},
 };
 #[cfg(feature = "explorer")]
 use crate::{
@@ -197,11 +197,13 @@ impl Plugin for AvatarRenderPlugin {
         app.add_plugins(spring_bones::SpringBonesPlugin);
         app.init_resource::<AssetCache<AvatarMatKey, SceneMaterial>>();
         app.init_resource::<AssetCache<AvatarMaskKey, MaskMaterial>>();
+        app.init_resource::<AssetCache<PropMatKey, SceneMaterial>>();
         app.add_systems(
             PostUpdate,
             (
                 clean_asset_cache::<AvatarMatKey, SceneMaterial>,
                 clean_asset_cache::<AvatarMaskKey, MaskMaterial>,
+                clean_asset_cache::<PropMatKey, SceneMaterial>,
             ),
         );
         app.add_systems(

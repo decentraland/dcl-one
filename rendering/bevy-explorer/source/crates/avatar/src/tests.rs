@@ -1167,6 +1167,7 @@ fn avatar_scenes_app_and(app: App, extend: impl FnOnce(&mut App)) -> App {
         .init_asset::<AnimationGraph>()
         .init_resource::<AssetCache<AvatarMatKey, SceneMaterial>>()
         .init_resource::<AssetCache<AvatarMaskKey, MaskMaterial>>()
+        .init_resource::<AssetCache<crate::material_cache::PropMatKey, SceneMaterial>>()
         .init_resource::<crate::processing_timing::AvatarProcessingRun>();
     extend(&mut app);
     app.finish();
