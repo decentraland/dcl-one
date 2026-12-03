@@ -2,7 +2,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { SHOP_QUERY_KEYS } from "../../checkout/lib/after-purchase";
+import { SHOP_QUERY_KEYS } from "@shop/checkout/lib/after-purchase";
 import { createDemo, DemoShell } from "../../checkout/demo";
 import { APPROVAL_REVERTED, APPROVAL_STILL_PENDING, TxPendingError, TxRevertedError } from "../../market/lib/tx";
 import { TRADE_ASSET, type Trade } from "../../market/lib/trades";
@@ -60,6 +60,7 @@ async function buy(land?: typeof LAND) {
     for (const key of [...Object.values(stale), ...Object.values(untouched)]) pageQueries!.setQueryData(key, null);
   });
   // Enabled once the listing and the wallet's network are read.
+  expect(screen.getByRole("dialog", { name: "Buy Parcel 1,2" })).toHaveProperty("tagName", "DIALOG");
   await vi.waitFor(() => expect(screen.getByTestId("order-buy")).toBeEnabled());
   await act(async () => fireEvent.click(screen.getByTestId("order-buy")));
 }
