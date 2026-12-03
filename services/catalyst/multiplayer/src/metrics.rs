@@ -7,14 +7,17 @@
 //!   and each guard's refusal;
 //! - `multiplayer_stops_total{reason}`: `empty`, `superseded`, `completed`, `failed`
 //!   (a failed or stuck pod deleted after its cooldown), `malformed`, `stale_room` (a Genesis
-//!   room named with a realm name the node no longer has), `misplaced`, and each realm refusal;
+//!   room named with a realm name the gatekeeper confirms the node no longer has), `misplaced`,
+//!   and each realm refusal;
 //! - `multiplayer_mints_total{kind,outcome}`: one per kind asked, `ok` or `fail`;
 //! - `multiplayer_mint_refusals_total{error}`: the contract's error codes;
 //! - `multiplayer_reconcile_total{outcome}`: `ok` or `error`;
 //! - `multiplayer_token_reviews_total{source}`: mint tokens resolved by `review` or
 //!   `cache`;
 //! - `multiplayer_upstream_failures_total{kind}`: reads that failed: `roster`, `content`,
-//!   `occupied`, `adapter`, `adapter_refused`; a steady rate is a pod that cannot stop or join;
+//!   `occupied`, `adapter`, `adapter_refused`; a steady rate is a pod that cannot stop or join.
+//!   `realm_mismatch` counts each Genesis room the gatekeeper names with another realm name than
+//!   this controller read from `/about`: while it rises no Genesis room is started;
 //! - `multiplayer_scene_pods`: the managed pods seen by the last pass;
 //! - `multiplayer_occupied_failures_total`: pods found failed or stuck while their room
 //!   had players (or its roster could not be read), counted by the replica that stamped
@@ -150,7 +153,7 @@ pub fn token_review(source: &'static str) {
 }
 
 /// A gatekeeper or content read that failed: `roster`, `content`, `occupied`, `adapter`,
-/// `adapter_refused`.
+/// `adapter_refused`, or disagreed on a Genesis room's name: `realm_mismatch`.
 pub fn read_failure(kind: &'static str) {
     UPSTREAM_FAILURES.handle([kind]).increment(1);
 }

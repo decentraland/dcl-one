@@ -147,29 +147,58 @@ impl Gatekeeper {
         scene_id: &str,
         room: &str,
     ) -> Result<Vec<String>, GatekeeperError> {
+        let (named, wallets) = self.read_scene_room(realm, scene_id).await?;
+        if named != room {
+            return Err(GatekeeperError::Unavailable(
+                "the roster names another room".into(),
+            ));
+        }
+        Ok(wallets)
+    }
+
+    /// The room the gatekeeper names for scene `scene_id` in `realm`, and the wallets in it,
+    /// read as strictly as [`Self::roster`].
+    pub async fn scene_room(
+        &self,
+        realm: &str,
+        scene_id: &str,
+    ) -> Result<(String, Vec<String>), GatekeeperError> {
+        let answer = self.read_scene_room(realm, scene_id).await;
+        if matches!(answer, Err(GatekeeperError::Unavailable(_))) {
+            crate::metrics::read_failure("roster");
+        }
+        answer
+    }
+
+    async fn read_scene_room(
+        &self,
+        realm: &str,
+        scene_id: &str,
+    ) -> Result<(String, Vec<String>), GatekeeperError> {
         let mut url = self.url(SCENE_ROOMS_PATH);
         url.path_segments_mut()
             .map_err(|_| GatekeeperError::Unavailable("the gatekeeper url has no path".into()))?
             .push(realm)
             .push(scene_id);
         let body = self.signed_get(url).await?;
-        if body.get("room").and_then(Value::as_str) != Some(room) {
-            return Err(GatekeeperError::Unavailable(
-                "the roster names another room".into(),
-            ));
-        }
+        let room = body
+            .get("room")
+            .and_then(Value::as_str)
+            .ok_or_else(|| GatekeeperError::Unavailable("the roster names no room".into()))?
+            .to_owned();
         let participants = body
             .get("participants")
             .and_then(Value::as_array)
             .ok_or_else(|| GatekeeperError::Unavailable("the roster has no participants".into()))?;
-        participants
+        let wallets = participants
             .iter()
             .map(|p| {
                 p.as_str().map(str::to_owned).ok_or_else(|| {
                     GatekeeperError::Unavailable("a participant is not a string".into())
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((room, wallets))
     }
 
     /// Every canonical scene room LiveKit counts a participant in, complete or an error. A

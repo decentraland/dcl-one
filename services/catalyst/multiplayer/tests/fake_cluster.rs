@@ -1850,8 +1850,8 @@ async fn a_node_named_otherwise_hosts_its_own_genesis_rooms_only() {
     assert_eq!(w.pods.len(), 2);
 }
 
-/// A pod whose Genesis room carries a realm name the node no longer has is stopped, and its
-/// token mints nothing.
+/// A pod whose Genesis room carries a realm name neither the node nor the gatekeeper has any
+/// more is stopped, and its token mints nothing.
 #[tokio::test]
 async fn a_pod_named_for_another_node_realm_is_stopped() {
     let h = harness().await;
@@ -1878,13 +1878,62 @@ async fn a_pod_named_for_another_node_realm_is_stopped() {
     let response = Arc::new(minter).router().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
+    // The gatekeeper names the room as the renamed node does: the pod is stale.
+    h.world.lock().node_realm = renamed.clone();
     let controller = harness_controller(&h).with_genesis_room_realm(renamed);
     controller.reconcile().await.unwrap();
     assert!(h.pod(SCENE_A).is_none(), "the stale pod was stopped");
+    let w = h.world.lock();
     assert!(
-        h.world.lock().pods.is_empty(),
+        w.pods.values().all(|pod| {
+            pod["metadata"]["annotations"]["multiplayer.decentraland.org/room"]
+                .as_str()
+                .unwrap()
+                .starts_with("scene:other:")
+        }),
         "nothing started for scene:main rooms"
     );
+}
+
+/// The controller read another realm name than the gatekeeper names Genesis rooms with: a
+/// configuration fault, never proof that a room is empty.
+#[tokio::test]
+async fn a_realm_name_the_gatekeeper_does_not_share_stops_no_occupied_pod() {
+    let h = harness().await;
+    h.controller.handle_event(&join(SCENE_A)).await;
+    h.controller.handle_event(&join(SCENE_B)).await;
+    let uid = h.pod(SCENE_A).unwrap()["metadata"]["uid"].clone();
+    let misread =
+        harness_controller(&h).with_genesis_room_realm(GenesisRoomRealm::new("other").unwrap());
+    misread.reconcile().await.unwrap();
+    assert!(
+        h.pod(SCENE_A).is_some() && h.pod(SCENE_B).is_some(),
+        "players keep their pods"
+    );
+    assert!(empty_since(&h, SCENE_A).is_null());
+    assert_eq!(
+        h.world.lock().pods.len(),
+        2,
+        "nothing started under the misread name"
+    );
+
+    // A gatekeeper that cannot answer confirms nothing.
+    h.world.lock().roster_down = true;
+    misread.reconcile().await.unwrap();
+    assert!(h.pod(SCENE_A).is_some() && h.pod(SCENE_B).is_some());
+    h.world.lock().roster_down = false;
+
+    // An emptied room still goes the usual way: stamped, then stopped after the grace period.
+    h.world.lock().rooms.insert("1,2".into(), vec![]);
+    misread.reconcile().await.unwrap();
+    assert!(empty_since(&h, SCENE_A).is_string());
+    assert_eq!(h.pod(SCENE_A).unwrap()["metadata"]["uid"], uid);
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE] = json!("2026-01-01T00:00:00Z");
+    });
+    misread.reconcile().await.unwrap();
+    assert!(h.pod(SCENE_A).is_none());
+    assert!(h.pod(SCENE_B).is_some());
 }
 
 /// The node's realm name is read from its `/about` at startup; one no Genesis room can carry

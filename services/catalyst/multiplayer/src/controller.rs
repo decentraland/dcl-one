@@ -3,7 +3,9 @@
 //! memory: a join clears the pod's `room-empty-since`, a leave reads the roster and stamps it,
 //! and each reconciliation pass rebuilds everything from the pods, the content servers and the
 //! gatekeeper's strict rosters and occupied-room list, since the event feed is at most once. A
-//! roster LiveKit could not answer is an error, never an empty room.
+//! roster LiveKit could not answer is an error, never an empty room. Nor is a Genesis room the
+//! gatekeeper names with another realm name than this controller read: those pods are kept, no
+//! room is started under either name, and `realm_mismatch` counts it.
 //!
 //! While a room has players the controller never gives up on its scene. A failed pod is kept,
 //! stamped `failed-at`, for the failure cooldown: its deterministic name holds both replicas
@@ -702,6 +704,7 @@ impl Controller {
                     .filter_map(|r| {
                         let target = Target::of(&r.realm, &r.scene_id, &self.genesis)?;
                         if target.room != r.room {
+                            metrics::read_failure("realm_mismatch");
                             tracing::warn!(
                                 room = r.room,
                                 expected = target.room,
@@ -808,14 +811,13 @@ impl Controller {
                 reason: refusal.label(),
             };
         }
-        // A room named with another realm name (the node's changed) is no room players are in,
-        // and its roster would never read.
-        if Target::of(&target.realm, &target.entity_hash, &self.genesis).map(|t| t.room)
-            != Some(target.room.clone())
-        {
-            return Decision::Stop {
-                reason: "stale_room",
-            };
+        // A room this controller would name otherwise: the gatekeeper says which name is stale.
+        let canonical =
+            Target::of(&target.realm, &target.entity_hash, &self.genesis).map(|t| t.room);
+        if canonical.as_deref() != Some(target.room.as_str()) {
+            return self
+                .decide_renamed(pod, name, &target, canonical, now)
+                .await;
         }
         // Once stamped, the stamp decides: the kubelet restarts the supervisor and a later exit
         // hides the 78.
@@ -897,6 +899,70 @@ impl Controller {
                         Decision::Nothing
                     }
                 }
+            }
+        }
+    }
+
+    /// A pod whose room is not the one this controller names for its scene. Only a gatekeeper
+    /// that names the scene's room as this controller does proves the pod stale. One that names
+    /// the pod's room means the two read different realm names: the pod is kept and the roster
+    /// alone stamps and stops it. Any other answer, or none, changes nothing.
+    async fn decide_renamed(
+        &self,
+        pod: &k8s_openapi::api::core::v1::Pod,
+        name: &str,
+        target: &Target,
+        canonical: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Decision {
+        // No room can carry this realm and scene: nothing to confirm.
+        let Some(canonical) = canonical else {
+            return Decision::Stop {
+                reason: "stale_room",
+            };
+        };
+        match self
+            .gatekeeper
+            .scene_room(&target.realm, &target.entity_hash)
+            .await
+        {
+            Ok((room, _)) if room == canonical => Decision::Stop {
+                reason: "stale_room",
+            },
+            Ok((room, wallets)) if room == target.room => {
+                metrics::read_failure("realm_mismatch");
+                tracing::warn!(
+                    pod = name,
+                    room = target.room,
+                    expected = canonical,
+                    "the gatekeeper names this pod's room otherwise than this controller: do the node's realm names agree?"
+                );
+                let since = pods::empty_since(pod);
+                if wallets.is_empty() {
+                    Decision::Empty {
+                        stop: since.is_some_and(|t| t + self.grace <= now),
+                        stamped: since.is_some(),
+                        reason: "empty",
+                    }
+                } else {
+                    Decision::Occupied {
+                        clear: since.is_some(),
+                        crash_looping: pods::crash_looping(pod),
+                    }
+                }
+            }
+            Ok((room, _)) => {
+                tracing::warn!(
+                    pod = name,
+                    room = target.room,
+                    named = room,
+                    "the gatekeeper names a third room for this pod's scene"
+                );
+                Decision::Nothing
+            }
+            Err(error) => {
+                tracing::warn!(%error, pod = name, "confirming the pod's room name");
+                Decision::Nothing
             }
         }
     }
