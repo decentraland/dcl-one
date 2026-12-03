@@ -5,9 +5,10 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { createShopClient, type ShopClient } from "@shop/api/shop";
 import { marketplaceOn } from "../../market/testing-flags";
-import { catalogClient, catalogTransport, COLLECTION, CREATOR, PRIMARY_WEARABLE, ShopHarness, catalogRow, type CatalogScenario, type SessionKind } from "@ui/shop/discovery/fixtures";
+import { catalogClient, catalogTransport, fixtureHost, COLLECTION, CREATOR, PRIMARY_WEARABLE, ShopHarness, catalogRow, type CatalogScenario, type SessionKind } from "@ui/shop/discovery/fixtures";
 import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import Items from "./Items";
 
@@ -172,6 +173,53 @@ describe("the collectibles grid", () => {
     await waitFor(() => expect(lastUrl(client).searchParams.get("sortBy")).toBe("cheapest"));
     fireEvent.click(screen.getByRole("button", { name: "Remove Smart filter" }));
     await waitFor(() => expect(screen.getByTestId("where").textContent).not.toContain("smart"));
+  });
+
+  it.each(["signedOut", "web3"] as const)("waits for the wallet before requesting the %s listings on a cold navigation", async (session) => {
+    onTestFinished(marketplaceOn());
+    const client = catalogClient();
+    const page = (resolving: boolean) => (
+      <ShopHarness path="/shop/*" entry="/shop/items?rarities=epic" client={client}>
+        <ShopWalletProvider host={{ ...fixtureHost(resolving ? "signedOut" : session), resolving }}>
+          <Items />
+        </ShopWalletProvider>
+      </ShopHarness>
+    );
+    const view = render(page(true));
+    expect(screen.getByTestId("browse-count-skeleton")).toBeTruthy();
+    expect(client.calls.filter((call) => call.url.includes("/catalog/unified"))).toHaveLength(0);
+
+    view.rerender(page(false));
+    await screen.findAllByTestId("card");
+    const reads = client.calls.filter((call) => call.url.includes("/catalog/unified"));
+    expect(reads).toHaveLength(1);
+    const filters = new URL(reads[0]!.url).searchParams;
+    expect(filters.get("rarity")).toBe("epic");
+    expect(filters.get("listingType")).toBe(session === "web3" ? null : "primary");
+  });
+
+  it("offers a retry for a timed-out catalogue without showing the database diagnostic", async () => {
+    const fixture = catalogTransport();
+    let timedOut = true;
+    const client = createShopClient({
+      base: "http://shop.test",
+      mode: "canonical",
+      signer: null,
+      transport: async (request) => {
+        if (timedOut && request.url.includes("/catalog/unified")) {
+          return { status: 503, body: JSON.stringify({ error: "Service Unavailable", message: "the read ran past its 10 s statement bound: narrow the filters or the page window" }) };
+        }
+        return fixture(request);
+      },
+    });
+    items("/shop/items", { client });
+    const notice = await screen.findByTestId("index-notice");
+    expect(notice).toHaveTextContent("Collectibles is temporarily unavailable.");
+    expect(notice).not.toHaveTextContent(/statement bound|page window/);
+    timedOut = false;
+    fireEvent.click(within(notice).getByRole("button", { name: /try again/i }));
+    expect((await screen.findAllByTestId("card")).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("index-notice")).toBeNull();
   });
 
   it("narrows by type with checkboxes, as decentraland.org's Shop, and puts the Marketplace's filters after its own", async () => {

@@ -216,6 +216,7 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "search.retry": "Try again",
 
   "freshness.indexing": "This list is still being indexed ({source}). What you see may be incomplete, not sold out.",
+  "freshness.temporarilyUnavailable": "{what} is temporarily unavailable.",
   "freshness.unavailable": "{what} is unavailable right now: {reason}",
   "freshness.asOf": "Updated {ago}",
   "freshness.lagging": "Listings may be up to {ago} behind the chain.",
