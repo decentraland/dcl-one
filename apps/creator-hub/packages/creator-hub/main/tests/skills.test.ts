@@ -40,6 +40,7 @@ function setup() {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
@@ -89,7 +90,6 @@ describe('linkSkillsIntoProject', () => {
 
     expect(unlink).not.toHaveBeenCalled();
     expect(symlink).not.toHaveBeenCalled();
-    vi.restoreAllMocks();
   });
 
   it('leaves per-skill links that already point at the cache in place', () => {
@@ -103,7 +103,35 @@ describe('linkSkillsIntoProject', () => {
 
     expect(unlink).not.toHaveBeenCalled();
     expect(symlink).not.toHaveBeenCalled();
-    vi.restoreAllMocks();
+  });
+
+  it('restores a removed gitignore entry for a link that already points at the cache', () => {
+    const { cache, project } = setup();
+    linkSkillsIntoProject(project, cache, noop);
+    for (const agentDir of ['.claude', '.agents']) {
+      fs.rmSync(path.join(project, agentDir, '.gitignore'));
+    }
+
+    linkSkillsIntoProject(project, cache, noop);
+
+    for (const agentDir of ['.claude', '.agents']) {
+      const gitignore = fs.readFileSync(path.join(project, agentDir, '.gitignore'), 'utf8');
+      expect(gitignore.split('\n')).toContain('skills');
+    }
+  });
+
+  it('restores a removed gitignore entry for per-skill links that already point at the cache', () => {
+    const { cache, project } = setup();
+    const skills = path.join(project, '.claude', 'skills');
+    fs.mkdirSync(path.join(skills, 'my-skill'), { recursive: true });
+    linkSkillsIntoProject(project, cache, noop);
+    fs.writeFileSync(path.join(skills, '.gitignore'), 'skill-a\n');
+
+    linkSkillsIntoProject(project, cache, noop);
+
+    expect(fs.readFileSync(path.join(skills, '.gitignore'), 'utf8').split('\n')).toEqual(
+      expect.arrayContaining(['skill-a', 'skill-b']),
+    );
   });
 
   it('repoints one of its links that points elsewhere in the cache', () => {

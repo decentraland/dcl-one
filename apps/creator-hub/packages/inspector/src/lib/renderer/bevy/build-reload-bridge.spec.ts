@@ -28,17 +28,19 @@ describe('isEditorOutput', () => {
 });
 
 describe('isOutsideSceneCode', () => {
-  it('should recognise files under a dot-folder in any slash style', () => {
+  it('should recognise files under a tool folder in any slash style', () => {
     expect(isOutsideSceneCode('.agents/skills/promote-scene/scripts/video/src/Root.tsx')).toBe(
       true,
     );
     expect(isOutsideSceneCode('.claude\\skills\\a\\index.ts')).toBe(true);
-    expect(isOutsideSceneCode('./src/.generated/types.ts')).toBe(true);
+    expect(isOutsideSceneCode('./.git/HEAD')).toBe(true);
+    expect(isOutsideSceneCode('.editor/thumbnail.png')).toBe(true);
   });
 
-  it('should not claim scene code', () => {
+  it('should not claim scene code, including code under other dot-folders', () => {
     expect(isOutsideSceneCode(CODE)).toBe(false);
     expect(isOutsideSceneCode(UI_ROOT)).toBe(false);
+    expect(isOutsideSceneCode('./src/.generated/types.ts')).toBe(false);
   });
 
   it('should not judge an absolute path, which may pass through a hidden folder above the scene', () => {
@@ -170,7 +172,7 @@ describe('createBuildReloadBridge', () => {
     });
   });
 
-  describe('when a rebuild was triggered only by files under a dot-folder', () => {
+  describe('when a rebuild was triggered only by files under a tool folder', () => {
     it('should not reload', () => {
       cycle('.agents/skills/a/index.ts', '.claude/skills/a/index.ts');
       vi.advanceTimersByTime(QUIET_MS * 2);

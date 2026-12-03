@@ -21,7 +21,7 @@ const COMPOSITE_FILE_MAX_BYTES = 16 * 1024 * 1024 // 16 MB — sanity cap on han
  * changes, so a read can catch it half-written. Such a read fails to parse; wait this long and
  * read it once more before reporting the composite as broken.
  */
-export const PARTIAL_READ_RETRY_MS = 100
+const PARTIAL_READ_RETRY_MS = 100
 
 async function readComposite(
   components: CompositeComponents,

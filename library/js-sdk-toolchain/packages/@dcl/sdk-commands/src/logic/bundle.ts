@@ -748,10 +748,16 @@ export async function generateInitializeScriptsModule(
 }
 
 /**
- * The bundle watcher's `ignored` test. Besides dependencies and build output it skips every
- * file and folder whose name starts with a dot (`.git`, `.claude`, `.agents`, `.editor`), as
- * `.dclignore` does for the published scene: no scene code lives there, and tools that sync
- * into them, such as agent skills, would otherwise rebuild the scene on every sync.
+ * Folders that version control, editors and coding agents keep in a scene. The bundle watcher
+ * skips them: no scene code lives there, and tools that sync into them, such as the agent skills
+ * Creator Hub links into `.claude/skills` and `.agents/skills`, would otherwise rebuild the scene
+ * on every sync. Other dot-named folders stay watched, since scene code may import from them.
+ */
+export const BUNDLE_WATCH_IGNORED_FOLDERS: ReadonlySet<string> = new Set(['.git', '.claude', '.agents', '.editor'])
+
+/**
+ * The bundle watcher's `ignored` test: dependencies, build output, generated files and the
+ * tool folders in `BUNDLE_WATCH_IGNORED_FOLDERS`, judged on the path relative to the scene root.
  */
 export function bundleWatchIgnored(root: string, outputFile: string) {
   return (file: string) => {
@@ -764,7 +770,7 @@ export function bundleWatchIgnored(root: string, outputFile: string) {
     return (
       parts.includes('node_modules') ||
       parts.includes('dist') ||
-      parts.some((part) => part.startsWith('.')) ||
+      parts.some((part) => BUNDLE_WATCH_IGNORED_FOLDERS.has(part)) ||
       absolute.endsWith('.crdt') ||
       absolute.endsWith('.d.ts') ||
       absolute === outputFile

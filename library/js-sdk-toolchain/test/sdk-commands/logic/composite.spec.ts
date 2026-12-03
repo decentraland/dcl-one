@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'fs'
 import os from 'os'
 import path from 'path'
 import { createFsComponent } from '../../../packages/@dcl/sdk-commands/src/components/fs'
-import { getAllComposites, PARTIAL_READ_RETRY_MS } from '../../../packages/@dcl/sdk-commands/src/logic/composite'
+import { getAllComposites } from '../../../packages/@dcl/sdk-commands/src/logic/composite'
 
 const COMPOSITE = JSON.stringify({ version: 1, components: [] })
 
@@ -49,18 +49,18 @@ describe('getAllComposites', () => {
   })
 
   describe('when a composite stays unreadable', () => {
-    let started: number
+    let readFile: jest.SpyInstance
     let result: Awaited<ReturnType<typeof getAllComposites>>
 
     beforeEach(async () => {
       await fs.writeFile(path.join(directory, 'assets', 'scene', 'main.composite'), '{ not json')
-      started = Date.now()
+      readFile = jest.spyOn(fs, 'readFile')
       result = await getAllComposites(components(), directory)
     })
 
-    it('should report it after one more read', () => {
+    it('should read it once more and then report it', () => {
+      expect(readFile.mock.calls.filter(([filePath]) => filePath.endsWith('main.composite'))).toHaveLength(2)
       expect(result.withErrors).toBe(true)
-      expect(Date.now() - started).toBeGreaterThanOrEqual(PARTIAL_READ_RETRY_MS - 5)
     })
   })
 })

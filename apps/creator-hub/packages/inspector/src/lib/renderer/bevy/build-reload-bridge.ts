@@ -37,16 +37,22 @@ export function isEditorOutput(file: string): boolean {
 }
 
 /**
- * Is this trigger under a folder or file whose name starts with a dot (`.claude/`,
- * `.agents/`, `.git/`)? Nothing there is part of the scene bundle; agent skills synced into
- * those folders would otherwise reload the scene. Only a scene-relative path is judged: an
- * absolute one (the host could not strip the scene root) may pass through a hidden folder
- * above the scene, and must still reload.
+ * Version control, editor and agent folders, the same list `@dcl/sdk-commands` keeps out of
+ * its bundle watcher. Other dot-named folders may hold code the scene imports.
+ */
+const TOOL_FOLDERS = new Set(['.git', '.claude', '.agents', '.editor']);
+
+/**
+ * Is this trigger under a tool folder (`.claude/`, `.agents/`, `.git/`, `.editor/`)? Nothing
+ * there is part of the scene bundle; agent skills synced into those folders would otherwise
+ * reload the scene. Only a scene-relative path is judged: an absolute one (the host could not
+ * strip the scene root) may pass through one of those folders above the scene, and must
+ * still reload.
  */
 export function isOutsideSceneCode(file: string): boolean {
   const normalized = file.replace(/\\/g, '/').replace(/^\.\//, '');
   if (normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized)) return false;
-  return normalized.split('/').some(part => part.startsWith('.') && part !== '..');
+  return normalized.split('/').some(part => TOOL_FOLDERS.has(part));
 }
 
 export interface BuildReloadBridgeOptions {

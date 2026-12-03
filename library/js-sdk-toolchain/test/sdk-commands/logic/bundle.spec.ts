@@ -67,12 +67,19 @@ describe('bundleWatchIgnored', () => {
     expect(ignored(path.join(root, 'assets', 'scene', 'main.composite'))).toBe(false)
   })
 
-  it('skips folders that start with a dot, such as synced agent skills', () => {
+  it('skips version control, editor and agent folders, such as synced agent skills', () => {
     expect(ignored(path.join(root, '.claude'))).toBe(true)
+    expect(ignored(path.join(root, '.claude', 'skills', 'add-3d-models', 'SKILL.md'))).toBe(true)
     expect(ignored(path.join(root, '.agents', 'skills', 'promote-scene', 'scripts', 'video', 'src', 'Root.tsx'))).toBe(
       true
     )
-    expect(ignored(path.join(root, 'assets', '.cache', 'thing.ts'))).toBe(true)
+    expect(ignored(path.join(root, '.git', 'HEAD'))).toBe(true)
+    expect(ignored(path.join(root, '.editor', 'thumbnail.png'))).toBe(true)
+  })
+
+  it('watches other folders that start with a dot, which scene code may import from', () => {
+    expect(ignored(path.join(root, 'src', '.generated', 'index.ts'))).toBe(false)
+    expect(ignored(path.join(root, '.shared', 'utils.ts'))).toBe(false)
   })
 
   it('skips dependencies, build output and generated files', () => {

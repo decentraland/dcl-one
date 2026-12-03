@@ -388,7 +388,10 @@ function linkAgentDir(
       logger(`${agentDir}/skills is a user-made symlink — leaving it alone`);
       return;
     }
-    if (linksTo(skillsPath, cacheSkillsDir)) return;
+    if (linksTo(skillsPath, cacheSkillsDir)) {
+      ensureGitignored(dir, 'skills'); // restore the entry if the user removed it
+      return;
+    }
     removeLink(skillsPath); // ours from a previous open, and the cache moved since
   }
   if (!fs.existsSync(skillsPath)) {
@@ -411,7 +414,10 @@ function linkAgentDir(
     const linkPath = path.join(skillsPath, name);
     if (isSymlink(linkPath)) {
       if (!isOwnedLink(linkPath, cacheSkillsDir)) continue; // their symlink
-      if (linksTo(linkPath, path.join(cacheSkillsDir, name))) continue;
+      if (linksTo(linkPath, path.join(cacheSkillsDir, name))) {
+        ensureGitignored(skillsPath, name);
+        continue;
+      }
       removeLink(linkPath);
     } else if (fs.existsSync(linkPath)) {
       continue; // their own skill of the same name
