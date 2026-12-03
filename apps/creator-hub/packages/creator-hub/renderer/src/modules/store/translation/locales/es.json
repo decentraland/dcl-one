@@ -289,7 +289,7 @@
     },
     "results": "{count} {count, plural, one {escena} other {escenas}}",
     "parcel_count": "{parcels} {parcels, plural, one {parcela} other {parcelas}}",
-    "saving": "Guardando...",
+    "loading": "Cargando...",
     "badges": {
       "published": "Publicado"
     }

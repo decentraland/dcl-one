@@ -11,6 +11,7 @@ import { isRoot, useEntityComponent } from '../../../hooks/sdk/useEntityComponen
 import { CAMERA, PLAYER, ROOT } from '../../../lib/sdk/tree';
 import { type SdkContextEvents, type SdkContextValue } from '../../../lib/sdk/context';
 import { getAssetByModel } from '../../../lib/logic/catalog';
+import { DEFAULT_BODY_SHAPE, getBaseOutfitUrns } from '../../../lib/logic/wearables';
 import { analytics, Event } from '../../../lib/logic/analytics';
 import { useAppSelector } from '../../../redux/hooks';
 import { selectCustomAssets } from '../../../redux/app';
@@ -73,8 +74,8 @@ export default React.memo(
     useChange(handleUpdate, [entity]);
 
     const handleAddComponent = useCallback(
-      (componentId: number, componentName: string, value?: any) => {
-        addComponent(entity, componentId, value);
+      (componentId: number, componentName: string) => {
+        addComponent(entity, componentId);
         const { src: gltfSrc } = sdk.components.GltfContainer.getOrNull(entity) ?? { src: '' };
         const asset = getAssetByModel(gltfSrc);
         analytics.track(Event.ADD_COMPONENT, {
@@ -89,8 +90,8 @@ export default React.memo(
     const availableComponents = getAvailableComponents(entity);
 
     const handleClickAddComponent = useCallback(
-      (componentId: number, componentName: string, value?: any) => {
-        handleAddComponent(componentId, componentName, value);
+      (componentId: number, componentName: string) => {
+        handleAddComponent(componentId, componentName);
       },
       [handleAddComponent],
     );
@@ -105,12 +106,10 @@ export default React.memo(
         label: string,
         config: TooltipConfig,
         rules: ComponentRules = {},
-        value?: any,
       ): ComponentOption => ({
         id: component.componentId,
         value: label,
-        onClick: () =>
-          handleClickAddComponent(component.componentId, component.componentName, value),
+        onClick: () => handleClickAddComponent(component.componentId, component.componentName),
         ...getComponentConfig(
           component.componentId,
           config,
@@ -119,6 +118,40 @@ export default React.memo(
           availableComponents,
         ),
       });
+
+      // The Player takes only the components a scene can write to every visitor's avatar.
+      if (entity === PLAYER) {
+        return [
+          { header: 'Player' },
+          createOption(
+            sdk.components.AvatarShape,
+            'Avatar Shape',
+            {
+              description:
+                "Changes how each visitor's avatar looks while they are in this scene: body, colours and wearables. Only they see it, and fields you leave unset keep their own look.",
+              link: 'https://docs.decentraland.org/creator/sdk7/interactivity/avatars/scene-wearables/',
+            },
+            {},
+            { id: '', wearables: [], emotes: [] },
+          ),
+          createOption(sdk.components.AvatarLocomotionSettings, 'Locomotion Settings', {
+            description:
+              'Changes how fast the player walks, jogs and runs, how high they jump and how they glide while they are in this scene. Fields you leave empty keep the default.',
+            link: 'https://docs.decentraland.org/creator/sdk7/interactivity/avatars/locomotion/',
+          }),
+          createOption(
+            sdk.components.InputModifier,
+            'Input Modifier',
+            {
+              description:
+                'Freezes the player, or stops them from walking, running, jumping, gliding or emoting, while they are in this scene.',
+              link: 'https://docs.decentraland.org/creator/sdk7/interactivity/avatars/locomotion/#restrict-locomotion',
+            },
+            {},
+            { mode: { $case: 'standard', standard: {} } },
+          ),
+        ];
+      }
 
       const options: ComponentOption[] = [
         { header: '3D Content' },
@@ -197,30 +230,16 @@ export default React.memo(
             'Momentarily replace the default camera with a virtual camera on the position of this entity.',
           link: 'https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/camera#using-virtual-cameras',
         }),
-        createOption(
-          sdk.components.AvatarModifierArea,
-          'Avatar Modifier Area',
-          {
-            description:
-              "Changes how avatars behave or appear for players inside a region centered on this entity. The entity's scale sets the size of the region, and effects revert when players walk out.",
-            link: 'https://docs.decentraland.org/creator/scenes-sdk7/interactivity/player-avatar#avatar-modifier-areas',
-          },
-          {},
-          // Default modifier is Hide Avatars (AvatarModifierType.AMT_HIDE_AVATARS = 0)
-          { modifiers: [0], excludeIds: [] },
-        ),
-        createOption(
-          sdk.components.CameraModeArea,
-          'Camera Modifier Area',
-          {
-            description:
-              "Forces the player's camera into first or third person inside a region centered on this entity. The entity's scale sets the size of the region, and the previous camera mode is restored when players walk out.",
-            link: 'https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/camera#1st-and-3rd-person-camera-modes',
-          },
-          {},
-          // Default mode is First Person (CameraType.CT_FIRST_PERSON = 0)
-          { mode: 0 },
-        ),
+        createOption(sdk.components.AvatarModifierArea, 'Avatar Modifier Area', {
+          description:
+            "Changes how avatars behave or appear for players inside a region centered on this entity. The entity's scale sets the size of the region, and effects revert when players walk out.",
+          link: 'https://docs.decentraland.org/creator/scenes-sdk7/interactivity/player-avatar#avatar-modifier-areas',
+        }),
+        createOption(sdk.components.CameraModeArea, 'Camera Modifier Area', {
+          description:
+            "Forces the player's camera into first or third person inside a region centered on this entity. The entity's scale sets the size of the region, and the previous camera mode is restored when players walk out.",
+          link: 'https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/camera#1st-and-3rd-person-camera-modes',
+        }),
         createOption(sdk.components.MeshCollider, 'Mesh Collider', {
           description:
             'MeshCollider defines the collision properties of an item, based on its invisible collision geometry. Collisions serve to make an item clickable or to block the player from walking through an item',
@@ -256,6 +275,24 @@ export default React.memo(
             'Make an entity automatically reorient its rotation to always face the camera, as in retro 3D games that used 2D sprites.',
           link: 'https://docs.decentraland.org/creator/scenes-sdk7/3d-content-essentials/entity-positioning#face-the-player',
         }),
+        createOption(
+          sdk.components.AvatarShape,
+          'Avatar Shape (NPC)',
+          {
+            description:
+              'Draws an avatar on this entity, for example an NPC. Set its name, body, colours and wearables, from the scene, the base avatars or the catalog.',
+            link: 'https://docs.decentraland.org/creator/sdk7/interactivity/avatars/npc-avatars/',
+          },
+          {},
+          // explorers leave most empty slots empty, so a new NPC starts in the base outfit
+          {
+            id: '',
+            name: 'NPC',
+            bodyShape: DEFAULT_BODY_SHAPE,
+            wearables: getBaseOutfitUrns(DEFAULT_BODY_SHAPE),
+            emotes: [],
+          },
+        ),
         createOption(sdk.components.AvatarAttach, 'Avatar Attach', {
           description:
             'Repositions an Entity to maintain the same position and rotation relative to an avatar anchor point. Entities with this component are not rendered in the canvas. Note: The Transform component is ignored - nest the item under a parent to offset from the anchor point.',
@@ -292,8 +329,6 @@ export default React.memo(
           {
             conflictsWith: [sdk.components.NftShape.componentId],
           },
-          // Default font should be Sans Serif (Font.F_SANS_SERIF = 0)
-          { font: 0, text: '' },
         ),
         createOption(sdk.components.PointerEvents, 'Pointer Events', {
           description:
@@ -361,7 +396,7 @@ export default React.memo(
       }
 
       return options;
-    }, [sdk, availableComponents, handleClickAddComponent]);
+    }, [sdk, entity, availableComponents, handleClickAddComponent]);
 
     const quitEditMode = useCallback(() => setEditMode(false), []);
     const enterEditMode = useCallback(() => setEditMode(true), []);
@@ -401,7 +436,8 @@ export default React.memo(
             ) : null}
           </div>
           <div className="RightContent">
-            {componentOptions.some(option => !option.header) && !isRoot(entity) ? (
+            {componentOptions.some(option => !option.header) &&
+            (!isRoot(entity) || entity === PLAYER) ? (
               <Dropdown
                 className="AddComponent"
                 menuAlign="right"
