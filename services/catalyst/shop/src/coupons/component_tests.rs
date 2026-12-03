@@ -522,8 +522,6 @@ fn a_row_naming_a_manager_no_longer_deployed_has_no_slot_to_read() {
 /// The instant the database tests validate at.
 pub(crate) const NOW_FOR_DB: i64 = NOW;
 
-/// A coupon whose signature verifies against the current manager, and its
-/// signer, for the database tests of the component.
 /// A coupon signed by the wallet of `seed` for `collection`, `discount` ppm,
 /// effective at `effective` (unix ms) until a week after [`NOW_FOR_DB`]: what
 /// the coupon import's tests carry in their upstream's listings.
@@ -540,6 +538,16 @@ pub(crate) fn signed_for(
     signed(value, seed)
 }
 
+/// [`signed_for`] with its `checks.salt` set to `salt` (a full 32-byte hex).
+pub(crate) fn signed_with_salt(seed: u8, collection: &str, salt: &str) -> (CouponCreation, String) {
+    let mut value = body("");
+    value["collections"] = json!([collection]);
+    value["checks"]["salt"] = json!(salt);
+    signed(value, seed)
+}
+
+/// A coupon whose signature verifies against the current manager, and its
+/// signer, for the database tests of the component.
 pub(crate) fn fixture_for_db() -> (CouponCreation, String) {
     signed(body("0x0000000000000000000000000000000000000000"), 77)
 }

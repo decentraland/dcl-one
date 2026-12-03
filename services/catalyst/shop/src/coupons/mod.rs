@@ -241,16 +241,20 @@ pub async fn get_coupon(State(state): State<SharedState>, Path(id): Path<String>
     }
 }
 
-/// Attaches `coupon-state-refresh` when an RPC endpoint serves a coupon
-/// chain: one bounded batch of the due coupons per tick.
-pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
-    let served = state
+/// Whether a `TRADE_RPC_URLS` entry serves a chain that has coupon contracts.
+pub(crate) fn serves_a_coupon_chain(state: &MarketplaceState) -> bool {
+    state
         .settings
         .market
         .trade_rpc_urls
         .iter()
-        .any(|(chain, _)| !coupon_contracts(chain).is_empty());
-    if !served {
+        .any(|(chain, _)| !coupon_contracts(chain).is_empty())
+}
+
+/// Attaches `coupon-state-refresh` when an RPC endpoint serves a coupon
+/// chain: one bounded batch of the due coupons per tick.
+pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
+    if !serves_a_coupon_chain(state) {
         tracing::info!(
             "no TRADE_RPC_URLS entry serves a coupon chain: coupon-state-refresh is off; stored coupon states stay as last read"
         );

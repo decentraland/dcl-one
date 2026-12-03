@@ -116,8 +116,11 @@ impl CouponUpstream for HttpUpstream {
         );
         let (body, _) =
             crate::market::trades::fetch_json(&self.state, &url, BODY_CAP, REQUEST_TIMEOUT).await?;
-        match body.get("data") {
-            Some(Value::Array(rows)) => Ok(rows.clone()),
+        match body {
+            Value::Object(mut answer) => match answer.remove("data") {
+                Some(Value::Array(rows)) => Ok(rows),
+                _ => Err("the listings answer has no data list".to_string()),
+            },
             _ => Err("the listings answer has no data list".to_string()),
         }
     }
@@ -354,18 +357,78 @@ pub fn fingerprint(rows: &[Value]) -> String {
     hex::encode(alloy_primitives::keccak256(joined.as_bytes()))
 }
 
+/// The `checks` fields the coupon's signature covers. Anything else the
+/// upstream adds (an `allowedProof`, which no coupon signs) is never stored.
+const SIGNED_CHECKS: [&str; 8] = [
+    "uses",
+    "expiration",
+    "effective",
+    "salt",
+    "contractSignatureIndex",
+    "signerSignatureIndex",
+    "allowedRoot",
+    "externalChecks",
+];
+
+/// A hex word as it was signed: a `bytes32` left-padded, lowercase. Anything
+/// that isn't hex of at most 32 bytes is kept as sent, for the checks to refuse.
+fn signed_word(value: &Value) -> Value {
+    let Some(text) = value.as_str() else {
+        return value.clone();
+    };
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    if digits.is_empty() || digits.len() > 64 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return value.clone();
+    }
+    Value::String(format!("0x{:0>64}", digits.to_ascii_lowercase()))
+}
+
+/// A time as it was signed: whole seconds (the coupon signs seconds), in the
+/// milliseconds the creation body carries. Anything else is kept as sent.
+fn signed_time(value: &Value) -> Value {
+    match value.as_i64() {
+        Some(ms) => Value::from(ms.div_euclid(1000) * 1000),
+        None => value.clone(),
+    }
+}
+
+/// `checks` holding only what the signature covers, each in its signed form.
+fn signed_checks(checks: &Value) -> Value {
+    let Some(sent) = checks.as_object() else {
+        return checks.clone();
+    };
+    let mut kept = Map::new();
+    for name in SIGNED_CHECKS {
+        let Some(value) = sent.get(name) else {
+            continue;
+        };
+        let value = match name {
+            "salt" | "allowedRoot" => signed_word(value),
+            "effective" | "expiration" => signed_time(value),
+            _ => value.clone(),
+        };
+        kept.insert(name.to_string(), value);
+    }
+    Value::Object(kept)
+}
+
 /// The creation body a row's inline coupon makes, exactly the fields
 /// `POST /v1/coupons` takes: the chain and network from the row, the rest
-/// from the coupon (its `checks` as sent). A missing field is left out, for
-/// the schema check to refuse.
+/// from the coupon, its `checks` reduced to what the signature covers in the
+/// form it was signed in, so what is stored and served is what the creator
+/// signed. A missing field is left out, for the schema check to refuse.
 pub fn project(row: &Value) -> Option<Value> {
     let coupon = row.get("coupon")?.as_object()?;
+    let checks = coupon.get("checks").map(signed_checks);
     let mut body = Map::new();
     for (to, value) in [
         ("signer", coupon.get("signer")),
         ("chainId", row.get("chainId")),
         ("network", row.get("network")),
-        ("checks", coupon.get("checks")),
+        ("checks", checks.as_ref()),
         ("couponAddress", coupon.get("couponAddress")),
         ("discountType", coupon.get("discountType")),
         ("discount", coupon.get("discount")),
@@ -518,7 +581,14 @@ impl Tick<'_> {
             }
             if !rows.is_empty() {
                 let print = fingerprint(&rows);
-                if state.last_page_skip.is_some_and(|prev| prev != skip)
+                // Compared only where the page after a whole one was asked for: a tick resuming
+                // inside a page reads an overlapping window, which listings added ahead can make
+                // read the same without the upstream ignoring anything.
+                let page = i64::try_from(self.page_size).unwrap_or(i64::MAX);
+                let after_whole_page = state
+                    .last_page_skip
+                    .is_some_and(|prev| skip >= prev.saturating_add(page));
+                if after_whole_page
                     && state.last_page_fingerprint.as_deref() == Some(print.as_str())
                 {
                     let why = format!(
@@ -703,13 +773,7 @@ pub fn spawn_job(state: &Arc<MarketplaceState>, jobs: &Jobs) {
         );
         return;
     }
-    let served = state
-        .settings
-        .market
-        .trade_rpc_urls
-        .iter()
-        .any(|(chain, _)| !coupon_contracts(chain).is_empty());
-    if !served {
+    if !super::serves_a_coupon_chain(state) {
         tracing::info!(
             "no TRADE_RPC_URLS entry serves a coupon chain: coupon-sync is off; no coupon can be checked"
         );

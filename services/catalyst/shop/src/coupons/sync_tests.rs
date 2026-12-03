@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::{Budget, CouponUpstream, SyncError, SyncState, Tick, load_state};
-use crate::coupons::component_tests::{NOW_FOR_DB, signed_for};
+use crate::coupons::component_tests::{NOW_FOR_DB, signed_for, signed_with_salt};
 use crate::coupons::types::{CouponChainIndexes, CouponChainState, CouponCreation};
 use crate::coupons::{ChainReadError, CouponChainReader, CouponsComponent};
 use crate::market::listings::checks_json;
@@ -494,7 +494,7 @@ async fn an_upstream_that_ignores_skip_fails_the_pass() {
     }
 }
 
-/// On one page: malformed creations beside a valid one, and a malformed copy
+/// On one page: malformed creations beside valid ones (a field the signature doesn't cover is dropped), and a malformed copy
 /// of a coupon before a valid copy of it. Only valid candidates reach the
 /// manager, and the valid copy is not taken for a duplicate.
 #[tokio::test]
@@ -534,17 +534,24 @@ async fn malformed_rows_are_refused_locally_and_never_shadow_a_valid_copy() {
         ctx: None,
     };
     let report = run.tick().await.unwrap();
+    // A field the signature doesn't cover is dropped, not stored: B's copy with one is B as signed.
     assert_eq!(
         (report.refused, report.imported, report.no_coupon),
-        (4, 1, 1)
+        (3, 2, 1)
     );
     assert_eq!(
         manager.asked(),
-        1,
-        "only the valid candidate reached the manager"
+        2,
+        "only the valid candidates reached the manager"
     );
     assert!(stored_for(&db.pool, &a.signer).await);
-    assert!(!stored_for(&db.pool, &b.signer).await);
+    assert!(stored_for(&db.pool, &b.signer).await);
+    assert!(
+        stored_checks(&db.pool, &b.signer)
+            .await
+            .get("surprise")
+            .is_none()
+    );
     db.drop().await;
 }
 
@@ -664,7 +671,7 @@ async fn a_superseded_pass_writes_nothing_over_its_successor() {
 
     // failure: the same page answered at another offset
     let print = super::fingerprint(&[json!({ "tradeId": "no-coupon" })]);
-    sqlx::query("UPDATE shop.coupon_sync_state SET next_row = 5, last_page_skip = 0, last_page_fingerprint = $1")
+    sqlx::query("UPDATE shop.coupon_sync_state SET next_row = 10, last_page_skip = 0, last_page_fingerprint = $1")
         .bind(&print)
         .execute(&db.pool)
         .await
@@ -975,5 +982,88 @@ async fn the_post_committing_between_the_held_lookup_and_the_insert_wins_and_the
         announced, 0,
         "the POST's coupon is the producer's to judge, as any POST's"
     );
+    db.drop().await;
+}
+
+async fn stored_checks(pool: &PgPool, signer: &str) -> Value {
+    sqlx::query_scalar("SELECT checks FROM shop.coupons WHERE signer = $1")
+        .bind(signer.to_lowercase())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// What the upstream adds to `checks` beyond what the coupon signs, or how it spells a signed value,
+/// never reaches storage: only the signed fields are kept, each in its signed form.
+#[tokio::test]
+async fn only_what_the_coupon_signed_is_stored_whatever_the_upstream_adds_or_respells() {
+    let Some(db) = Db::create().await else { return };
+    let collection = format!("0x{:040x}", 0xc0_0000 + 23u32);
+    let salt = format!("0x{}11", "00".repeat(31));
+    let (coupon, signer) = signed_with_salt(23, &collection, &salt);
+    sqlx::query(
+        "INSERT INTO shop.collections (network, contract_address, chain_id, name, creator, owner, urn, is_completed, is_approved, is_editable, created_at, updated_at, reviewed_at, mirrored_at) \
+         VALUES ('matic', $1, 137, 'Mine', $2, $2, 'urn:x', true, true, false, 1, 1, 1, timezone('UTC', now()))",
+    )
+    .bind(&collection)
+    .bind(&signer)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut row = listing("a", &coupon);
+    // an unsigned proof of any size, a short and upper-case salt, and a time off by 999 ms
+    row["coupon"]["checks"]["allowedProof"] = json!(vec![format!("0x{}", "ab".repeat(32)); 500]);
+    row["coupon"]["checks"]["salt"] = json!("0X11");
+    let effective = row["coupon"]["checks"]["effective"].as_i64().unwrap();
+    row["coupon"]["checks"]["effective"] = json!(effective + 999);
+    let manager = Arc::new(Manager::default());
+    let component = CouponsComponent::new(db.pool.clone(), manager.clone());
+    let feed = Feed::of(vec![row]);
+    let run = Run {
+        pool: &db.pool,
+        component: &component,
+        feed: &feed,
+        page_size: 10,
+        budget: UNBOUNDED,
+        serves: &serves_all,
+        ctx: None,
+    };
+    assert_eq!(run.tick().await.unwrap().imported, 1);
+    let checks = stored_checks(&db.pool, &signer).await;
+    assert!(checks.get("allowedProof").is_none(), "{checks}");
+    assert_eq!(checks["salt"], json!(salt));
+    assert_eq!(checks["effective"], json!(effective));
+    db.drop().await;
+}
+
+/// A tick resuming inside a page reads an overlapping window: listings added ahead can make it read the
+/// same listings as the page before at another offset, which is not an upstream ignoring skip.
+#[tokio::test]
+async fn listings_added_ahead_of_a_page_left_midway_do_not_fail_the_pass() {
+    let Some(db) = Db::create().await else { return };
+    let a = creator_coupon(&db.pool, 24, NOW_FOR_DB).await;
+    let b = creator_coupon(&db.pool, 25, NOW_FOR_DB).await;
+    let x = creator_coupon(&db.pool, 26, NOW_FOR_DB).await;
+    let manager = Arc::new(Manager::default());
+    let component = CouponsComponent::new(db.pool.clone(), manager.clone());
+    let feed = Feed::of(vec![listing("a", &a), listing("b", &b)]);
+    let run = Run {
+        pool: &db.pool,
+        component: &component,
+        feed: &feed,
+        page_size: 2,
+        budget: Budget {
+            pages: None,
+            validations: Some(1),
+        },
+        serves: &serves_all,
+        ctx: None,
+    };
+    assert!(run.tick().await.unwrap().partial);
+    assert_eq!(load_state(&db.pool).await.unwrap().unwrap().next_row, 1);
+    // one listing added ahead: the window from row 1 reads [a, b] again
+    feed.rows.lock().unwrap().insert(0, listing("x", &x));
+    let resumed = run.tick().await;
+    assert!(!matches!(resumed, Err(SyncError::Failed(_))), "{resumed:?}");
     db.drop().await;
 }
