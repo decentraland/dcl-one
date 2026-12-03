@@ -1,20 +1,35 @@
 //! Movement and jump input against a scene's emote that waits to start (`SceneEmoteRequest`),
 //! through the input modifier pick and `drop_scene_emote_on_input`, in their plugin order, and
 //! the movement step's ground record. The player stands on the scene's parcel, near its border
-//! with a neighbour's, and the movement scene drives them.
+//! with a neighbour's, and the movement scene drives them. The last test checks the plugin's
+//! order of the drop against the request's tracking and `animate`.
 
 use std::time::Duration;
 
 use avatar::animate::{SceneEmoteDropped, SceneEmoteRequest};
-use bevy::time::{TimePlugin, TimeUpdateStrategy};
+use bevy::{
+    ecs::{
+        schedule::{
+            graph::{DiGraph, Direction},
+            NodeId, ScheduleLabel,
+        },
+        system::ScheduleSystem,
+    },
+    time::{TimePlugin, TimeUpdateStrategy},
+};
 use common::{inputs::InputMap, structs::EmoteCommand};
 use dcl_component::proto_components::sdk::components::{
     pb_input_modifier::{self, StandardInput},
     PbInputModifier,
 };
+use dcl_component::ComponentNameRegistry;
 use dcl_types::SceneId;
 use input_manager::{CumulativeAxisData, InputPriorities};
-use scene_runner::initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers};
+use scene_runner::{
+    initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
+    update_world::CrdtExtractors,
+    SceneLoopSchedule,
+};
 
 use super::*;
 
@@ -33,6 +48,12 @@ impl Harness {
     /// The player on the ground on the scene's parcel (0, 0), 0.1 m from the neighbour's (1, 0),
     /// with the movement scene's last tick applied.
     fn new() -> Self {
+        Self::with_movement_step(record_ground_steps)
+    }
+
+    /// As `new`, with `movement_step` recording the ground after the frame's input check, as the
+    /// movement step runs in `PostUpdate`.
+    fn with_movement_step<M>(movement_step: impl IntoScheduleConfigs<ScheduleSystem, M>) -> Self {
         let mut app = App::new();
         app.add_plugins(TimePlugin)
             .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
@@ -46,6 +67,9 @@ impl Harness {
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<CumulativeAxisData>()
             .init_resource::<InputPriorities>()
+            .init_resource::<AvatarMovementInfo>()
+            .init_resource::<LastMovementStep>()
+            .init_resource::<CentralCollisions>()
             .add_systems(
                 Update,
                 (
@@ -54,7 +78,7 @@ impl Harness {
                 )
                     .chain(),
             )
-            .add_systems(PostUpdate, record_ground_steps);
+            .add_systems(PostUpdate, movement_step);
         let player = spawn_player(&mut app, 0.0);
         let scene = spawn_scene(&mut app, "scene", IVec2::ZERO);
         let neighbour = spawn_scene(&mut app, "neighbour", IVec2::X);
@@ -153,6 +177,8 @@ fn spawn_player(app: &mut App, ground_height: f32) -> Entity {
                 ..default()
             },
             movement,
+            Transform::default(),
+            GroundCollider::default(),
         ))
         .id();
     app.insert_resource(PrimaryPlayerRes(player));
@@ -402,7 +428,10 @@ fn a_jump_press_in_the_air_drops_a_scene_emote_while_an_air_jump_or_the_glide_is
 /// it does nothing; past the coyote window it is an air jump.
 #[test]
 fn a_press_just_off_a_ledge_keeps_a_scene_emote_while_ground_jumps_are_disabled() {
-    for (off_the_ground, drops) in [(139, false), (141, true)] {
+    for (off_the_ground, drops) in [
+        (JUMP_COYOTE_TIME - 0.001, false),
+        (JUMP_COYOTE_TIME + 0.001, true),
+    ] {
         let mut harness = Harness::new();
         harness.input_modifier(
             harness.scene,
@@ -416,11 +445,11 @@ fn a_press_just_off_a_ledge_keeps_a_scene_emote_while_ground_jumps_are_disabled(
         harness.update();
         harness.airborne(true, false);
         harness.press(JUMP);
-        harness.update_after(Duration::from_millis(off_the_ground));
+        harness.update_after(Duration::from_secs_f64(off_the_ground));
         assert_eq!(
             harness.dropped(),
             drops,
-            "{off_the_ground} ms off the ground"
+            "{off_the_ground} s off the ground"
         );
     }
 }
@@ -449,4 +478,133 @@ fn a_new_player_in_the_air_has_no_coyote_window() {
     harness.update();
 
     assert!(harness.dropped());
+}
+
+/// The movement step (`apply_movement`) records the player's last step on the ground as they walk
+/// off a ledge, so with ground jumps disabled a press just after keeps the emote and one past the
+/// coyote window drops it.
+#[test]
+fn walking_off_a_ledge_opens_the_coyote_window_at_the_last_step_on_the_ground() {
+    for (after_the_take_off, drops) in [(FRAME, false), (Duration::from_millis(200), true)] {
+        let mut harness = Harness::with_movement_step(apply_movement);
+        harness.input_modifier(
+            harness.scene,
+            StandardInput {
+                disable_jump: Some(true),
+                ..default()
+            },
+        );
+        // a ledge 2 m high ending at z -8, the player on it 1 m before its end, walking off it
+        let mut colliders = SceneColliderData::default();
+        colliders.set_wall(
+            &ColliderId::new(SceneEntityId::ROOT, None, 0),
+            Vec3::new(8.0, 1.5, -12.0),
+            Vec3::new(8.0, 0.5, 4.0),
+            Quat::IDENTITY,
+        );
+        harness.app.world_mut().spawn(colliders);
+        let mut player = harness.app.world_mut().entity_mut(harness.player);
+        *player.get_mut::<Transform>().unwrap() = Transform::from_xyz(8.0, 2.0, -9.0);
+        player
+            .get_mut::<ActivePlayerComponent<AvatarMovement>>()
+            .unwrap()
+            .component
+            .velocity = Vec3::new(0.0, 0.0, 4.0);
+        harness.update();
+        let on_the_ground = |harness: &Harness| {
+            let dynamics = harness
+                .app
+                .world()
+                .get::<AvatarDynamicState>(harness.player)
+                .unwrap();
+            landed(dynamics.ground_height)
+        };
+        assert!(on_the_ground(&harness));
+        harness.scene_emote();
+
+        let mut frames = 0;
+        while on_the_ground(&harness) {
+            frames += 1;
+            assert!(frames < 50, "the player never walked off the ledge");
+            harness.update();
+        }
+        assert!(!harness.dropped());
+
+        harness.press(JUMP);
+        harness.update_after(after_the_take_off);
+        assert_eq!(
+            harness.dropped(),
+            drops,
+            "{after_the_take_off:?} after the take-off"
+        );
+    }
+}
+
+/// The systems under `node`: itself, or the systems in a set and its subsets.
+fn systems_under(hierarchy: &DiGraph, node: NodeId) -> Vec<NodeId> {
+    if node.is_system() {
+        return vec![node];
+    }
+    hierarchy
+        .neighbors_directed(node, Direction::Outgoing)
+        .flat_map(|child| systems_under(hierarchy, child))
+        .collect()
+}
+
+/// Whether the schedule orders the system named `before` ahead of the one named `after`, through
+/// the ordering of their sets too.
+fn ordered(schedule: &Schedule, before: &str, after: &str) -> bool {
+    let graph = schedule.graph();
+    let node = |name: &str| {
+        let suffix = format!("::{name}");
+        graph
+            .systems()
+            .find(|(_, system, _)| system.name().ends_with(&suffix))
+            .unwrap_or_else(|| panic!("no system {name}"))
+            .0
+    };
+    let hierarchy = graph.hierarchy().graph();
+    let mut successors: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+    for (from, to) in graph.dependency().graph().all_edges() {
+        let to = systems_under(hierarchy, to);
+        for system in systems_under(hierarchy, from) {
+            successors
+                .entry(system)
+                .or_default()
+                .extend(to.iter().copied());
+        }
+    }
+    let target = node(after);
+    let mut stack = vec![node(before)];
+    let mut seen = HashSet::new();
+    while let Some(system) = stack.pop() {
+        if system == target {
+            return true;
+        }
+        if seen.insert(system) {
+            stack.extend(successors.get(&system).into_iter().flatten());
+        }
+    }
+    false
+}
+
+/// The movement plugin drops the request after its tracking ends the requests whose clip has
+/// started, so a playing emote is not ended, and before `animate` takes the command.
+#[test]
+fn the_plugin_drops_a_scene_emote_between_its_tracking_and_animate() {
+    let mut app = App::new();
+    app.init_resource::<CrdtExtractors>()
+        .init_resource::<ComponentNameRegistry>()
+        .init_resource::<SceneLoopSchedule>()
+        .add_plugins(AvatarMovementPlugin)
+        // unordered here: only the movement plugin orders the drop against them
+        .add_systems(Update, (track_scene_emote_request, animate));
+    let schedule = app.get_schedule(Update.intern()).unwrap();
+
+    assert!(ordered(
+        schedule,
+        "track_scene_emote_request",
+        "drop_scene_emote_on_input"
+    ));
+    assert!(ordered(schedule, "drop_scene_emote_on_input", "animate"));
 }

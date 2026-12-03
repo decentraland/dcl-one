@@ -638,7 +638,7 @@ mod tests {
         area: PbAvatarModifierArea,
     ) -> (Vec<(String, common::structs::PermissionType)>, bool) {
         use crate::{
-            initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
+            initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
             permissions::{publish_permissions_in_force, PermissionManager, PermissionsInForce},
         };
         use common::structs::{AppConfig, PermissionUsed, PrimaryCamera, PrimaryUser};
@@ -662,43 +662,8 @@ mod tests {
         app.insert_resource(PrimaryPlayerRes(player));
         app.world_mut().spawn(PrimaryCamera::default());
 
-        let mut scene = |hash: &str, parcel: IVec2| {
-            let scene = app.world_mut().spawn_empty().id();
-            let context = RendererSceneContext::new(
-                SceneId::DUMMY,
-                hash.to_owned(),
-                "storage_root".to_owned(),
-                false,
-                0,
-                "title".to_owned(),
-                parcel,
-                HashSet::from_iter([parcel]),
-                vec![],
-                Default::default(),
-                vec![],
-                scene,
-                0.0,
-                false,
-                "sdk_version",
-                false,
-                false,
-            );
-            app.world_mut().entity_mut(scene).insert(context);
-            app.world_mut()
-                .resource_mut::<LiveScenes>()
-                .scenes
-                .insert(hash.to_owned(), scene);
-            app.world_mut().resource_mut::<ScenePointers>().insert(
-                parcel,
-                PointerResult::Exists {
-                    hash: hash.to_owned(),
-                    urn: None,
-                },
-            );
-            scene
-        };
-        scene("parcel", IVec2::ZERO);
-        let neighbour = scene("neighbour", IVec2::new(1, 0));
+        spawn_scene(&mut app, "parcel", IVec2::ZERO);
+        let neighbour = spawn_scene(&mut app, "neighbour", IVec2::new(1, 0));
         app.world_mut().spawn((
             SceneEntity {
                 root: neighbour,
@@ -725,64 +690,21 @@ mod tests {
         )
     }
 
-    #[test]
-    fn a_scene_disabling_only_jogging_air_jumps_or_gliding_is_in_force() {
-        use crate::{
-            initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
-            permissions::PermissionManager,
-        };
-        use common::structs::{AppConfig, PermissionUsed};
-        use dcl_component::proto_components::sdk::components::pb_input_modifier::StandardInput;
+    /// A live scene with `hash` on `parcel`, the one its pointer names.
+    fn spawn_scene(app: &mut App, hash: &str, parcel: IVec2) -> Entity {
+        use crate::initialize_scene::{LiveScenes, PointerResult, ScenePointers};
         use dcl_types::SceneId;
 
-        let mut app = App::new();
-        app.init_resource::<ScenePointers>()
-            .init_resource::<LiveScenes>()
-            .init_resource::<PortableScenes>()
-            .init_resource::<AppConfig>()
-            .init_resource::<CurrentRealm>()
-            .init_resource::<PermissionManager>()
-            .add_event::<PermissionUsed>()
-            .add_systems(Update, update_avatar_modifier_area);
-        let player = app
-            .world_mut()
-            .spawn((
-                PrimaryUser::default(),
-                GlobalTransform::from_xyz(8.0, 0.0, -8.0),
-            ))
-            .id();
-        app.insert_resource(PrimaryPlayerRes(player));
-
-        // the scene the player stands in, with an input modifier on its player entity
         let scene = app.world_mut().spawn_empty().id();
-        let scene_player = app
-            .world_mut()
-            .spawn((
-                SceneEntity {
-                    root: scene,
-                    scene_id: SceneId::DUMMY,
-                    id: SceneEntityId::PLAYER,
-                },
-                InputModifier(Some(PbInputModifier {
-                    mode: Some(pb_input_modifier::Mode::Standard(StandardInput {
-                        disable_jog: Some(true),
-                        disable_double_jump: Some(true),
-                        disable_gliding: Some(true),
-                        ..Default::default()
-                    })),
-                })),
-                GlobalTransform::default(),
-            ))
-            .id();
-        let mut context = RendererSceneContext::new(
+        let context = RendererSceneContext::new(
             SceneId::DUMMY,
-            "parcel".to_owned(),
+            hash.to_owned(),
             "storage_root".to_owned(),
             false,
             0,
             "title".to_owned(),
-            IVec2::ZERO,
-            HashSet::from_iter([IVec2::ZERO]),
+            parcel,
+            HashSet::from_iter([parcel]),
             vec![],
             Default::default(),
             vec![],
@@ -793,25 +715,87 @@ mod tests {
             false,
             false,
         );
-        context.associate_bevy_entity(SceneEntityId::PLAYER, scene_player);
         app.world_mut().entity_mut(scene).insert(context);
         app.world_mut()
             .resource_mut::<LiveScenes>()
             .scenes
-            .insert("parcel".to_owned(), scene);
+            .insert(hash.to_owned(), scene);
         app.world_mut().resource_mut::<ScenePointers>().insert(
-            IVec2::ZERO,
+            parcel,
             PointerResult::Exists {
-                hash: "parcel".to_owned(),
+                hash: hash.to_owned(),
                 urn: None,
             },
         );
+        scene
+    }
 
-        for _ in 0..4 {
-            app.update();
+    #[test]
+    fn a_scene_disabling_only_jogging_air_jumps_or_gliding_is_in_force() {
+        use crate::{
+            initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
+            permissions::PermissionManager,
+        };
+        use common::structs::{AppConfig, PermissionUsed};
+        use dcl_component::proto_components::sdk::components::pb_input_modifier::StandardInput;
+        use dcl_types::SceneId;
+
+        let flags: [(&str, fn(&mut StandardInput)); 3] = [
+            ("jog", |input| input.disable_jog = Some(true)),
+            ("double jump", |input| {
+                input.disable_double_jump = Some(true)
+            }),
+            ("gliding", |input| input.disable_gliding = Some(true)),
+        ];
+        for (flag, disable) in flags {
+            let mut app = App::new();
+            app.init_resource::<ScenePointers>()
+                .init_resource::<LiveScenes>()
+                .init_resource::<PortableScenes>()
+                .init_resource::<AppConfig>()
+                .init_resource::<CurrentRealm>()
+                .init_resource::<PermissionManager>()
+                .add_event::<PermissionUsed>()
+                .add_systems(Update, update_avatar_modifier_area);
+            let player = app
+                .world_mut()
+                .spawn((
+                    PrimaryUser::default(),
+                    GlobalTransform::from_xyz(8.0, 0.0, -8.0),
+                ))
+                .id();
+            app.insert_resource(PrimaryPlayerRes(player));
+
+            // the scene the player stands in, with an input modifier on its player entity that
+            // disables `flag` alone
+            let scene = spawn_scene(&mut app, "parcel", IVec2::ZERO);
+            let mut standard = StandardInput::default();
+            disable(&mut standard);
+            let scene_player = app
+                .world_mut()
+                .spawn((
+                    SceneEntity {
+                        root: scene,
+                        scene_id: SceneId::DUMMY,
+                        id: SceneEntityId::PLAYER,
+                    },
+                    InputModifier(Some(PbInputModifier {
+                        mode: Some(pb_input_modifier::Mode::Standard(standard)),
+                    })),
+                    GlobalTransform::default(),
+                ))
+                .id();
+            app.world_mut()
+                .get_mut::<RendererSceneContext>(scene)
+                .unwrap()
+                .associate_bevy_entity(SceneEntityId::PLAYER, scene_player);
+
+            for _ in 0..4 {
+                app.update();
+            }
+            let modifiers = app.world().get::<PlayerModifiers>(player).unwrap();
+            assert_eq!(modifiers.locomotion_scenes, [scene], "{flag}");
         }
-        let modifiers = app.world().get::<PlayerModifiers>(player).unwrap();
-        assert_eq!(modifiers.locomotion_scenes, [scene]);
     }
 
     #[test]

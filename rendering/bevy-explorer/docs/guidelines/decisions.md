@@ -1468,8 +1468,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene requested that has not started, its clip still loading included, is dropped on input that
   would move the player, as in Unity, and the input counts as the movement scene acts on it
   (`drop_scene_emote_on_input`, `crates/user_input`):
-  - In the air only a new jump press drops it, as the movement scene air-jumps and glides on a
-    press; Unity counts a jump held from the take-off.
+  - In the air a jump held from the take-off does not drop it, as the movement scene air-jumps
+    and glides on a new press only; the movement axis and a new press still do. Unity counts the
+    held jump too.
+  - The drop reads the ground time the previous frame's movement step recorded, so its coyote
+    window starts up to a frame before the movement scene's: with ground jumps disabled, a press
+    at the window's end can drop the emote though the scene still counts it as a ground jump and
+    does not jump.
   - While the engine moves the player itself (`movePlayerTo`), input moves nothing and drops
     nothing; Unity reads its input axes then too.
   - The check reads the input and the input modifier, not the movement scene's jump state: with
