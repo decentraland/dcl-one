@@ -166,7 +166,9 @@ describe("layer boundaries", () => {
       }
     }
     expect(found.sort()).toEqual([]);
-  });
+    // Reads every file of every layer once for each other layer's root; a loaded runner takes
+    // more than the default 5 s.
+  }, 30_000);
 
   it("only the routes layer holds SSR entry points and route modules", () => {
     const routes = byName.get("routes")!;
