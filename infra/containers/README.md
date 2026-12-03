@@ -48,8 +48,13 @@ are external. Explorer images: pipeline.
   mount `serve`'s blob volume at `/data` and a writable `/tmp`. It also needs `DATABASE_URL` (after
   `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
   host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
-  `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. It scrapes at
-  `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`). Set
+  `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
+  `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`), answers `/metrics` and its health checks: `/health`
+  and `/health/live` while the process is up, and `/health/ready` with 200 once the worker has reached
+  the database and 503 with the reason before that, while the database is unreachable and after a
+  renderer that could not start. A probe or a scraper outside the pod cannot reach a loopback address:
+  set the bind to the pod's (`0.0.0.0:5009`), as for Pulse and the message router, and restrict access
+  to that port. Set
   `PROFILE_IMAGES_RENDER_ENABLED=true` on `serve` only where such a worker runs: `serve` then queues a
   picture nobody stored and waits for the worker, and answers 503 while none draws it. Each such wait holds
   one of `serve`'s 16 picture productions for up to 25 s, so with the switch on and the worker down,

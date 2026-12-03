@@ -1020,8 +1020,14 @@ def project(config, postgres_only=False):
                                                'api-build': 'process_completed_successfully'})
     if avatar_render_bin():
         # The API never starts the renderer: this worker draws what it queues (runtime_env tells it one runs).
-        processes['profile-images'] = process('profile-images', {'postgres': 'process_healthy',
-                                                                 'api-build': 'process_completed_successfully'})
+        worker = process('profile-images', {'postgres': 'process_healthy',
+                                            'api-build': 'process_completed_successfully'})
+        if 'ingress_port' in config:
+            # Ready once it has reached the database, and not while its renderer cannot start.
+            worker['readiness_probe'] = {
+                'http_get': {'host': '127.0.0.1', 'port': config['ingress_port'] + PROFILE_IMAGES_METRICS_OFFSET,
+                             'path': '/health/ready'}, 'period_seconds': 2, 'failure_threshold': 300}
+        processes['profile-images'] = worker
     return {'version': '0.5', 'processes': processes}
 
 

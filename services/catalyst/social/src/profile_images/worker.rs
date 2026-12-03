@@ -10,7 +10,8 @@
 //!
 //! The worker does not scale itself. Capacity is the number of workers on
 //! the database, which whatever deploys them sets from the backlog
-//! ([`FAMILIES`]: the open jobs and the age of the oldest due one).
+//! ([`FAMILIES`]: the open jobs and the age of the oldest due one). What
+//! deploys them can also ask whether a worker is able to draw ([`Health`]).
 //!
 //! Before a job reaches the renderer the worker looks at its entity
 //! ([`Worker::judge`]): a replaced profile, pictures already stored, a
@@ -34,6 +35,7 @@
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use dcl_metrics::{Descriptor, Unit};
@@ -133,6 +135,67 @@ impl WorkerSettings {
     pub const FAULT_PAUSE: Duration = Duration::from_secs(60);
 }
 
+/// Whether a worker can draw, for its readiness probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    /// The loop has not reached the database yet.
+    Starting,
+    Ready,
+    /// The loop's last statement on the job table failed.
+    DatabaseUnreachable,
+    /// The last renderer could not start (no binary, no graphics device):
+    /// the worker claims nothing for a while and tries again.
+    RendererCannotStart,
+}
+
+impl Readiness {
+    pub fn is_ready(self) -> bool {
+        self == Self::Ready
+    }
+
+    /// What the probe answers.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Ready => "ready",
+            Self::DatabaseUnreachable => "the database is unreachable",
+            Self::RendererCannotStart => "the avatar renderer cannot start",
+        }
+    }
+}
+
+/// What a worker's loop last learnt about its database and its renderer.
+/// The process's readiness route reads it; it is made before the worker so
+/// the route can answer while the worker is still starting.
+#[derive(Debug, Default)]
+pub struct Health {
+    /// 0 not known yet, 1 reached, 2 failed.
+    database: AtomicU8,
+    renderer_failed: AtomicBool,
+}
+
+impl Health {
+    pub fn readiness(&self) -> Readiness {
+        match self.database.load(Ordering::Relaxed) {
+            0 => Readiness::Starting,
+            1 if self.renderer_failed.load(Ordering::Relaxed) => Readiness::RendererCannotStart,
+            1 => Readiness::Ready,
+            _ => Readiness::DatabaseUnreachable,
+        }
+    }
+
+    /// The loop's last statement on the job table went through, or did not.
+    pub fn database(&self, reached: bool) {
+        self.database
+            .store(if reached { 1 } else { 2 }, Ordering::Relaxed);
+    }
+
+    /// The last run's renderer started, or could not.
+    pub fn renderer(&self, started: bool) {
+        self.renderer_failed.store(!started, Ordering::Relaxed);
+    }
+}
+
 /// What the deployment and the stores say about a claimed entity.
 #[derive(Debug, sqlx::FromRow)]
 struct Seen {
@@ -163,6 +226,7 @@ pub struct Worker {
     /// The claim token and the jobs of the run in progress: what a stopping
     /// worker gives back.
     holding: Mutex<Option<(uuid::Uuid, Vec<String>)>>,
+    health: Arc<Health>,
 }
 
 impl Worker {
@@ -183,7 +247,20 @@ impl Worker {
                 ..settings
             },
             holding: Mutex::new(None),
+            health: Arc::default(),
         }
+    }
+
+    /// The worker reporting into `health`, which a readiness route already
+    /// reads.
+    #[must_use]
+    pub fn with_health(mut self, health: Arc<Health>) -> Self {
+        self.health = health;
+        self
+    }
+
+    pub fn health(&self) -> Arc<Health> {
+        self.health.clone()
     }
 
     /// Draws until `cancel` fires, then gives the run in progress the
@@ -203,8 +280,12 @@ impl Worker {
             // What turns the deployments' jobs on: a worker serves this database.
             if seen.is_none_or(|at| at.elapsed() >= SEEN_EVERY) {
                 match jobs::worker_seen(&self.pool).await {
-                    Ok(()) => seen = Some(Instant::now()),
+                    Ok(()) => {
+                        seen = Some(Instant::now());
+                        self.health.database(true);
+                    }
                     Err(e) => {
+                        self.health.database(false);
                         tracing::warn!(error = %e, "recording the profile image worker failed")
                     }
                 }
@@ -234,6 +315,13 @@ impl Worker {
                 biased;
                 () = cancel.cancelled() => break,
                 Some(ended) = runs.join_next(), if !runs.is_empty() => {
+                    // Whether the renderer starts, as far as the last run
+                    // that reached it shows.
+                    match &ended {
+                        Ok(Some(Fault::NotStarted)) => self.health.renderer(false),
+                        Ok(_) => self.health.renderer(true),
+                        Err(_) => {}
+                    }
                     match ended {
                         Ok(Some(Fault::NotStarted)) => {
                             paused = Some(Instant::now() + self.settings.fault_pause);
@@ -347,14 +435,16 @@ impl Worker {
 
     async fn claim(&self, take: Take, limit: usize) -> Result<Vec<Claimed>, sqlx::Error> {
         let lease = self.renderer.time_limit(limit) + LEASE_MARGIN;
-        jobs::claim(
+        let claimed = jobs::claim(
             &self.pool,
             jobs::now(),
             lease,
             take,
             i64::try_from(limit).unwrap_or(i64::MAX),
         )
-        .await
+        .await;
+        self.health.database(claimed.is_ok());
+        claimed
     }
 
     /// Works one claim off; answers how the renderer failed, if it did.

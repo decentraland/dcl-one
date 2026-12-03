@@ -1,9 +1,16 @@
-//! Profile picture drawing in a process of its own, with a private metrics
-//! listener: the worker of the profile image jobs
+//! Profile picture drawing in a process of its own, with a listener for its
+//! metrics and health checks: the worker of the profile image jobs
 //! (`social::profile_images::worker`). It needs what `serve` has no use for,
 //! the avatar renderer and a GPU or a software Vulkan, and seconds per
 //! avatar, so it runs beside `serve` on the same database and blob store.
+//!
+//! The listener (`PROFILE_IMAGES_METRICS_BIND`) answers `/metrics`, `/health`
+//! (`OK` while the process is up), `/health/live` (`alive`) and
+//! `/health/ready`: 200 once the worker's loop has reached the database, 503
+//! with the reason before that, while the database is unreachable and after
+//! a renderer that could not start, until one starts again.
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -20,12 +27,26 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
     config.node.init_tracing();
     tracing::info!("{}", catalyst_config::posture::startup_line(&config));
     config.resolve_secret_files()?;
-    let metrics_bind = dcl_metrics::loopback_bind(
-        "PROFILE_IMAGES_METRICS_BIND",
-        &config.node.profile_images_metrics_bind,
+    // Loopback by default. A cluster that probes or scrapes the worker from
+    // outside its pod sets another address, as for Pulse and the message
+    // router, and restricts access to it.
+    let metrics_bind: SocketAddr = config
+        .node
+        .profile_images_metrics_bind
+        .parse()
+        .with_context(|| {
+            format!(
+                "PROFILE_IMAGES_METRICS_BIND `{}`",
+                config.node.profile_images_metrics_bind
+            )
+        })?;
+    let health = Arc::new(worker::Health::default());
+    registry()?.listen_with(
+        dcl_metrics::PrometheusBuilder::new(),
+        metrics_bind,
+        health_routes(health.clone()),
     )?;
-    registry()?.listen(dcl_metrics::PrometheusBuilder::new(), metrics_bind)?;
-    tracing::info!(%metrics_bind, "profile-images /metrics listening");
+    tracing::info!(%metrics_bind, "profile-images /metrics and /health listening");
 
     let content_public_url = content::Settings::from_config(&config).content_public_url;
     let raw = crate::settings::profile_images_raw(&config, content_public_url);
@@ -72,13 +93,16 @@ pub async fn run(mut config: Config) -> anyhow::Result<()> {
         "profile-images worker started"
     );
     let renderer = AvatarRenderer::new(render, settings.content_public_url.clone());
-    let worker = Arc::new(Worker::new(
-        pool.clone(),
-        storage,
-        cache,
-        Arc::new(renderer),
-        worker_settings,
-    ));
+    let worker = Arc::new(
+        Worker::new(
+            pool.clone(),
+            storage,
+            cache,
+            Arc::new(renderer),
+            worker_settings,
+        )
+        .with_health(health),
+    );
 
     let cancel = CancellationToken::new();
     let running = tokio::spawn(worker.run(cancel.clone()));
@@ -112,13 +136,93 @@ pub async fn backfill(
     }
 }
 
-/// The worker's families: it runs no leased job and serves no HTTP.
+/// The worker's families: it runs no leased job and serves no HTTP but its
+/// own listener's.
 fn registry() -> anyhow::Result<dcl_metrics::Registry> {
     dcl_metrics::Registry::new(&[worker::FAMILIES])
 }
 
+/// The probes beside `/metrics` and `/health`: `/health/live` while the
+/// process answers, `/health/ready` while the worker can draw.
+fn health_routes(health: Arc<worker::Health>) -> axum::Router {
+    use crate::shared::routing::get;
+    axum::Router::new()
+        .route("/health/live", get(|| async { "alive" }))
+        .route(
+            "/health/ready",
+            get(move || {
+                let readiness = health.readiness();
+                async move {
+                    let code = if readiness.is_ready() {
+                        axum::http::StatusCode::OK
+                    } else {
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    };
+                    (code, readiness.label())
+                }
+            }),
+        )
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    use crate::social::profile_images::worker::Health;
+
+    async fn ask(app: &axum::Router, path: &str) -> (StatusCode, String) {
+        let response = app
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_worker_is_alive_at_once_and_ready_only_while_it_can_draw() {
+        let health = Arc::new(Health::default());
+        let app = super::health_routes(health.clone());
+        assert_eq!(
+            ask(&app, "/health/live").await,
+            (StatusCode::OK, "alive".into())
+        );
+        assert_eq!(
+            ask(&app, "/health/ready").await,
+            (StatusCode::SERVICE_UNAVAILABLE, "starting".into())
+        );
+        health.database(true);
+        assert_eq!(
+            ask(&app, "/health/ready").await,
+            (StatusCode::OK, "ready".into())
+        );
+        health.renderer(false);
+        assert_eq!(
+            ask(&app, "/health/ready").await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the avatar renderer cannot start".into()
+            )
+        );
+        health.renderer(true);
+        health.database(false);
+        assert_eq!(
+            ask(&app, "/health/ready").await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the database is unreachable".into()
+            )
+        );
+        // Still alive: a restart would not mend the database.
+        assert_eq!(ask(&app, "/health/live").await.0, StatusCode::OK);
+    }
+
     #[test]
     fn the_worker_registry_declares_its_families() {
         let recorder = super::registry()

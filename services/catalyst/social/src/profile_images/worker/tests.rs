@@ -889,6 +889,67 @@ async fn a_run_that_panics_keeps_its_claim_counted_and_is_not_given_back_at_a_st
     assert_eq!((state.as_str(), attempts), ("rendering", 1));
 }
 
+/// Waits until the worker reports `wanted`.
+async fn reports(health: &Health, wanted: Readiness) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while health.readiness() != wanted {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "the worker reports {wanted:?}, not {:?}",
+            health.readiness()
+        )
+    });
+}
+
+#[tokio::test]
+async fn readiness_follows_the_database_and_the_renderer() {
+    let Some(f) = fixture(Stub::default(), 1).await else {
+        return;
+    };
+    let health = f.worker.health();
+    assert_eq!(health.readiness(), Readiness::Starting);
+    assert!(!health.readiness().is_ready());
+
+    // The loop reaches the database with nothing to draw: ready.
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(f.worker.clone().run(cancel.clone()));
+    reports(&health, Readiness::Ready).await;
+
+    // A renderer that cannot start: not ready, for as long as none starts.
+    *f.stub.fault.lock() = Some(Fault::NotStarted);
+    let broken = entity("a");
+    deploy(&f.pool, &broken, Some(&avatar()), 1).await;
+    reports(&health, Readiness::RendererCannotStart).await;
+    assert_eq!(
+        health.readiness().label(),
+        "the avatar renderer cannot start"
+    );
+
+    // The host mends. After its pause the worker draws the next job, and a
+    // renderer that started makes it ready again.
+    *f.stub.fault.lock() = None;
+    let next = entity("b");
+    deploy(&f.pool, &next, Some(&avatar()), 2).await;
+    reports(&health, Readiness::Ready).await;
+    assert_eq!(status(&f.pool, &next).await, "done");
+
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("the worker stops")
+        .unwrap();
+
+    // A claim that cannot reach the database.
+    f.pool.close().await;
+    let mut runs = JoinSet::new();
+    assert!(f.worker.fill(&mut runs).await.is_err());
+    assert_eq!(health.readiness(), Readiness::DatabaseUnreachable);
+}
+
 #[test]
 fn the_avatar_hash_covers_what_a_picture_shows() {
     let base = json!({
