@@ -84,10 +84,11 @@ describe('updateUnguardedProtocol', () => {
 
     it('should stop npm after 30 seconds', async () => {
       vi.useFakeTimers();
-      let reject: (error: Error) => void = () => undefined;
-      const kill = vi.fn(async () => reject(new Error('killed')));
+      // as in bin.ts, stopping the process settles wait() without an error
+      let settle: () => void = () => undefined;
+      const kill = vi.fn(async () => settle());
       mocks.run.mockReturnValue({
-        wait: vi.fn(() => new Promise((_, fail) => (reject = fail))),
+        wait: vi.fn(() => new Promise<void>(done => (settle = done))),
         kill,
       });
 

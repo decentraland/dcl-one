@@ -79,6 +79,12 @@ export async function updateUnguardedProtocol(projectPath: string): Promise<bool
   }, PROTOCOL_UPDATE_TIMEOUT_MS);
   try {
     await updateCommand.wait();
+    // stopping npm settles wait() without an error
+    if (killed) {
+      await killed;
+      log.warn(`[npm] Timed out updating @dcl/protocol in ${projectPath}`);
+      return false;
+    }
     return true;
   } catch (error) {
     await killed;
