@@ -755,6 +755,108 @@ async fn a_keyless_reclaim_rearm_left_pending_is_swept_and_sent_again() {
     db.drop().await;
 }
 
+/// The row as the claim-time fence sees it: status, recorded hash and stamp.
+async fn claim_state(pool: &PgPool, id: i64) -> (String, Option<String>, chrono::NaiveDateTime) {
+    sqlx::query_as("SELECT status, tx_hash, updated_at FROM shop.escrow_actions WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The claim time alone fences a slow claimant out of a stale re-arm the
+/// reconciler took over. Between the takeover and the new claimant's record
+/// the row is still `pending` with no `tx_hash`, as the slow claimant left
+/// it; only `updated_at`, rewritten by the takeover, tells them apart. The
+/// slow claimant, resuming with its old stamp, fails its record, broadcasts
+/// nothing and leaves the row as the new claimant holds it, which then
+/// sends once. For a keyed and a keyless reclaim alike.
+#[tokio::test]
+async fn the_claim_time_alone_fences_a_slow_claimant_out_of_a_taken_over_rearm() {
+    let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_takeover_fence").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    let signer = state.transaction.direct_signer().unwrap();
+
+    for (key, byte) in [(Some("reclaim:fence"), 30), (None, 31)] {
+        let id = seeded_reclaim(
+            &db.pool,
+            key.unwrap_or("reclaim:fence-keyless"),
+            ESCROW,
+            Some(vec![some_hash(byte)]),
+        )
+        .await;
+        if key.is_none() {
+            sqlx::query("UPDATE shop.escrow_actions SET idempotency_key = NULL WHERE id = $1")
+                .bind(id)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        let sent_before = chain.accepted_hashes().len();
+        let read = dead_reclaim_row(&db.pool, id).await;
+        assert!(rearm_dead_reclaim(&db.pool, &read).await.unwrap().is_some());
+        let slow_at = age_rearm(&db.pool, id).await;
+
+        let stale = dead_reclaim_row(&db.pool, id).await;
+        let taken_at = rearm_dead_reclaim(&db.pool, &stale)
+            .await
+            .unwrap()
+            .expect("the stale re-arm is taken over");
+        assert_ne!(taken_at, slow_at);
+        assert_eq!(
+            claim_state(&db.pool, id).await,
+            ("pending".to_string(), None, taken_at),
+            "{key:?}: taken over, nothing recorded yet"
+        );
+
+        let late = recorded::send_recorded(
+            &db.pool,
+            signer,
+            Ledger::EscrowActions,
+            id,
+            slow_at,
+            any_call(),
+        )
+        .await;
+        assert!(
+            matches!(late, Err(ApiError::Conflict(_))),
+            "{key:?}: {late:?}"
+        );
+        assert_eq!(
+            chain.accepted_hashes().len(),
+            sent_before,
+            "{key:?}: the slow claimant broadcast nothing"
+        );
+        assert_eq!(
+            claim_state(&db.pool, id).await,
+            ("pending".to_string(), None, taken_at),
+            "{key:?}: the row is still the new claimant's"
+        );
+
+        let sent = recorded::send_recorded(
+            &db.pool,
+            signer,
+            Ledger::EscrowActions,
+            id,
+            taken_at,
+            any_call(),
+        )
+        .await
+        .expect("the new claimant sends");
+        assert_eq!(
+            chain.accepted_hashes().len(),
+            sent_before + 1,
+            "{key:?}: sent once"
+        );
+        let (status, tx_hash, _) = claim_state(&db.pool, id).await;
+        assert_eq!((status.as_str(), tx_hash), ("sent", Some(sent)), "{key:?}");
+    }
+    db.drop().await;
+}
+
 /// A settled escrow action replays its hash only to a request naming the
 /// same action and item: the stored token id is compared in canonical
 /// decimal, and another token or action under the key gets a 409.
