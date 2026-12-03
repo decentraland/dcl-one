@@ -244,6 +244,23 @@ describe('CLAIM NAME in the web shell', () => {
     }
   })
 
+  it('clears only the NAME of an ended checkout the buyer allowed on the web, and reads no malformed permission', async () => {
+    serve()
+    const released = { v: 1, buyer: BUYER, name: 'Other', mode: 'live', items: [], state: 'pending', operation: 'old', hold: 'label' } as const
+    let rows: unknown[] = [released]
+    answerShell(undefined, { readJournal: async () => ({ v: 1, buyer: BUYER, operations: rows }) })
+    const known = new ObservedNamePurchases()
+    await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('held')
+    rows = [{ ...released, retry: 'web' }]
+    await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('clear')
+    rows = [{ ...released, retry: 'web' }, { ...released, name: 'Third', operation: 'new', hold: undefined }]
+    await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('held')
+    rows = [{ ...released, retry: 'web', hold: undefined }]
+    await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('unreadable')
+    rows = [{ ...released, retry: 'later' }]
+    await expect(nameFallbackStatus(BUYER, 'other', known)).resolves.toBe('unreadable')
+  })
+
   it('narrows only the holds present in a fresh journal and rechecks on web Continue', async () => {
     serve()
     const released = { v: 1, buyer: BUYER, name: 'Other', mode: 'live', items: [], state: 'pending', operation: 'old', hold: 'label' } as const

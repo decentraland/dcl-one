@@ -107,7 +107,7 @@ export type ShopPurchaseStep =
   /** A mainnet NAME's review; `enough`: the Ethereum MANA balance covers its price. */
   | { step: 'nameMana'; name: string; buyer: string; balance: bigint; enough: boolean; result?: undefined }
   | { step: 'nameMana'; name: string; buyer: string; hash: string; result: 'registered'; balance?: bigint }
-  /** A mainnet NAME's End checkout confirmation; `ended`: the checkout already ended, and this removes the NAME's hold. */
+  /** A mainnet NAME's End checkout confirmation; `ended`: the checkout already ended, and this allows buying it on the web. */
   | { step: 'nameExit'; name: string; buyer: string; stage: 'approve' | 'register'; hash: string | null; message: string; ended?: true }
   | { step: 'namePending'; message: string; nameTransaction: { step: 'approve' | 'register'; hash: string | null; name: string; buyer: string }; ended?: true }
   | { step: 'nameApproved'; name: string; buyer: string; message?: string }
@@ -174,7 +174,7 @@ export interface ShopPurchaseDialogProps {
   view: ShopPurchaseStep
   /** CANCEL, CLOSE or CONTINUE SHOPPING. */
   onClose: () => void
-  /** END CHECKOUT, or REMOVE HOLD after a mainnet NAME's checkout ended. */
+  /** END CHECKOUT, or BUY ON WEB after a mainnet NAME's checkout ended. */
   onEndCheckout?: () => void
   /** A mainnet NAME transaction's explorer page, from its host: null for a hash it can't link. */
   txUrl?: (hash: string) => string | null
@@ -265,18 +265,18 @@ export function ShopPurchaseDialog({
   switch (view.step) {
     case 'nameExit':
       return (
-        <ShopModal label={view.ended ? 'Remove this hold?' : 'End this checkout?'} actions={<>
+        <ShopModal label={view.ended ? 'Buy on the web?' : 'End this checkout?'} actions={<>
           <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>
-          <ArmedButton size="dialog" onClick={onEndCheckout}>{view.ended ? 'Remove hold' : 'End checkout'}</ArmedButton>
+          <ArmedButton size="dialog" onClick={onEndCheckout}>{view.ended ? 'Buy on web' : 'End checkout'}</ArmedButton>
         </>}>
-          <ShopModalHeader><h2 className={styles.title}>{view.ended ? 'Remove the hold on' : 'End checkout for'} {view.name}.dcl.eth?</h2></ShopModalHeader>
+          <ShopModalHeader><h2 className={styles.title}>{view.ended ? `Buy ${view.name}.dcl.eth on the web?` : `End checkout for ${view.name}.dcl.eth?`}</h2></ShopModalHeader>
           <div className={styles.texts}>
             <p className={styles.message} role="alert">{view.message}</p>
             {txLink(view.hash, 'View transaction on Etherscan')}
             <p className={styles.message}>If your wallet still shows the request for {view.buyer} on Ethereum Mainnet, reject it there.</p>
             <p className={styles.message}>{view.stage === 'approve' ? 'A later approval can set your controller allowance to 100 MANA and cost ETH gas.'
               : 'A later registration can still charge 100 MANA plus ETH gas. A failed registration can also cost gas.'}</p>
-            <p className={styles.message}>{view.ended ? 'A new checkout for this NAME can fail and cost gas if the original request lands first.'
+            <p className={styles.message}>{view.ended ? 'If the original request lands first, a purchase on the web can fail and cost gas. We keep following the original request here.'
               : 'This NAME stays on hold. Each additional checkout can incur its own charges and fees.'}</p>
           </div>
         </ShopModal>
@@ -323,7 +323,7 @@ export function ShopPurchaseDialog({
         <ShopModal label="Pending Ethereum transaction" actions={<>
           <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>
           <Button appearance="hud" size="dialog" onClick={onCheckAgain}>Check again</Button>
-          {onEndCheckout && <Button appearance="hud" variant="dark" size="dialog" onClick={onEndCheckout}>{view.ended ? 'Remove hold' : 'End checkout'}</Button>}
+          {onEndCheckout && <Button appearance="hud" variant="dark" size="dialog" onClick={onEndCheckout}>{view.ended ? 'Buy on web' : 'End checkout'}</Button>}
         </>}>
           <ShopModalHeader><h2 className={styles.title}>{view.message}</h2></ShopModalHeader>
           <div className={styles.texts}>

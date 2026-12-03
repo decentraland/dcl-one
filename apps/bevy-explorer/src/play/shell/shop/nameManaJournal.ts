@@ -1,6 +1,6 @@
 // One shell checkout holds the buyer's mainnet MANA allowance to the NAME controller until its last
 // wallet request resolves or the buyer explicitly releases the grant. A released request keeps its label held
-// until it resolves or the buyer removes that hold too.
+// until it resolves; the buyer can separately allow buying that label on the web, recorded outside this journal.
 import { nameManaCalls } from '@shop/names/mana'
 import { landNetwork } from '@shop/land/contracts'
 import { NAME_PRICE_IN_WEI, nameTokenIdOf } from '@shop/names/name'
@@ -33,8 +33,7 @@ export interface OwnershipObservation {
 export type ExitBasis = 'hashless' | 'missing' | 'unfinalized'
 export interface NameRecord {
   v: 2
-  /** The buyer ended this checkout at `at`, and removed the label's hold at `unheld`. */
-  released?: { attempt: string; hash: string | null; basis: ExitBasis; at: number; unheld?: number }
+  released?: { attempt: string; hash: string | null; basis: ExitBasis; at: number }
   ownership?: OwnershipObservation
   chain: 1
   method: 'mana'
@@ -54,7 +53,7 @@ export interface NameRecord {
 
 export function nameState(op: NameRecord): ShopNameOperation['state'] {
   const last = op.handoffs.at(-1)
-  if (last?.outcome === 'pending') return op.released?.unheld === undefined ? 'pending' : 'cancelled'
+  if (last?.outcome === 'pending') return 'pending'
   if (last?.outcome === 'reverted') return 'failed'
   if (last?.outcome === 'rejected' || op.ended) return 'cancelled'
   if (last?.step === 'register' && last.outcome === 'confirmed') return 'succeeded'
@@ -62,9 +61,11 @@ export function nameState(op: NameRecord): ShopNameOperation['state'] {
   return op.released ? 'cancelled' : 'reviewing'
 }
 
-export function nameSnapshot(op: NameRecord): ShopNameOperation & { createdAt: number } {
+/** `web`: the buyer allowed buying this ended checkout's NAME on the web while its request is still followed here. */
+export function nameSnapshot(op: NameRecord, web = false): ShopNameOperation & { createdAt: number } {
   const hash = op.handoffs.find(step => step.step === 'register')?.hash
-  return { v: 1, buyer: op.buyer, operation: op.id, mode: 'live', name: op.name, items: [], state: nameState(op), ...(op.released && nameState(op) === 'pending' ? { hold: 'label' as const } : {}), createdAt: op.createdAt, ...(hash ? { txHash: hash } : {}) }
+  const held = op.released && nameState(op) === 'pending' ? { hold: 'label' as const, ...(web ? { retry: 'web' as const } : {}) } : {}
+  return { v: 1, buyer: op.buyer, operation: op.id, mode: 'live', name: op.name, items: [], state: nameState(op), ...held, createdAt: op.createdAt, ...(hash ? { txHash: hash } : {}) }
 }
 
 export function holdsName(op: NameRecord, label: string) {
@@ -81,6 +82,8 @@ function prefix(buyer: string): string {
   if (!ADDRESS.test(buyer) || buyer !== buyer.toLowerCase()) throw storageError()
   return `dcl:shop:name-mana:v1:1:${buyer}:${network.mana}:${network.nameController}:`
 }
+// Outside the journal's prefix, so no journal read or write ever sees it.
+const webKey = (op: NameRecord) => `dcl:shop:name-mana-web:v1:1:${op.buyer}:${network.mana}:${network.nameController}:${op.id}`
 function validate(op: NameRecord, buyer: string, id: string): void {
   if (op?.v !== 2 || op.method !== 'mana' || op.chain !== CHAIN.ETHEREUM || op.buyer !== buyer || !UUID.test(id) || op.id !== id ||
       typeof op.name !== 'string' || !NAME.test(op.name) || op.label !== op.name.toLowerCase() || op.tokenId !== nameTokenIdOf(op.name) ||
@@ -99,7 +102,7 @@ function validate(op: NameRecord, buyer: string, id: string): void {
   const last = op.handoffs.at(-1)!
   const release = op.released
   if (release !== undefined && (!release || op.ended || release.attempt !== last.id ||
-      !Number.isSafeInteger(release.at) || (release.unheld !== undefined && !Number.isSafeInteger(release.unheld)) || (release.basis === 'hashless' ? release.hash !== null :
+      !Number.isSafeInteger(release.at) || (release.basis === 'hashless' ? release.hash !== null :
       !['missing', 'unfinalized'].includes(release.basis) || !last.hash || release.hash !== last.hash))) throw storageError()
   const owner = op.ownership
   if (owner !== undefined && (!release || !owner || typeof owner.height !== 'string' || !/^0x(0|[1-9a-f][0-9a-f]*)$/.test(owner.height) ||
@@ -149,6 +152,23 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
     const release = await webLock(locks() ?? undefined, prefix(buyer), wait)
     if (!release) throw storageError()
     try { return await use(list(buyer)) } finally { release() }
+  }
+  // The buyer's consent to `use` the unresolved attempt it was shown, rechecked under the grant lock: the same attempt and
+  // hash, and a hashless one only from its sender (with no answer awaiting storage) or once that sender is gone.
+  async function consented<T>(record: NameRecord, basis: ExitBasis, current: () => boolean, use: (op: NameRecord) => T) {
+    return locked(record.buyer, async rows => {
+      const op = rows.find(row => row.id === record.id)
+      const h = op?.handoffs.at(-1)
+      const expected = record.handoffs.at(-1)!
+      const key = attemptKey(record)
+      const unlock = basis === 'hashless' && !owned.has(key) ? await tryOwnerLock(key) : undefined
+      if (unlock === null) throw new NameSenderUnavailable()
+      try {
+        if (!op || !h || !current() || op.label !== record.label || h.id !== expected.id ||
+            h.outcome !== 'pending' || h.hash !== expected.hash || (h.hash === null) !== (basis === 'hashless')) throw shopBusy()
+        return use(op)
+      } finally { unlock?.() }
+    })
   }
   return {
     // Ordinary shop.status is best-effort. Only a locked read can authorize a fallback.
@@ -220,35 +240,44 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
       return answer
     },
     async release(record: NameRecord, basis: ExitBasis, now: number, current: () => boolean) {
-      return locked(record.buyer, async rows => {
-        const op = rows.find(row => row.id === record.id)
-        const h = op?.handoffs.at(-1)
-        const expected = record.handoffs.at(-1)!
-        const key = attemptKey(record)
-        // The owner checks its own pending binding. Other tabs must first prove the owner is gone.
-        const unlock = basis === 'hashless' && !owned.has(key) ? await tryOwnerLock(key) : undefined
-        if (unlock === null) throw new NameSenderUnavailable()
-        try {
-          if (!op || !h || !current() || op.label !== record.label || h.id !== expected.id ||
-              h.outcome !== 'pending' || h.hash !== expected.hash || (h.hash === null) !== (basis === 'hashless')) throw shopBusy()
-          if (!op.released) {
-            op.released = { attempt: h.id, hash: h.hash, basis, at: now }
-            save(op)
-          }
-          return op
-        } finally { unlock?.() }
-      })
-    },
-    // A second consent: the label is no longer held, though the original request can still land.
-    async unhold(record: NameRecord, now: number, current: () => boolean) {
-      return locked(record.buyer, rows => {
-        const op = rows.find(row => row.id === record.id)
-        const h = op?.handoffs.at(-1)
-        if (!op?.released || !h || !current() || h.id !== record.handoffs.at(-1)!.id || nameState(op) !== 'pending') throw shopBusy()
-        op.released.unheld = now
-        save(op)
+      return consented(record, basis, current, op => {
+        if (!op.released) {
+          op.released = { attempt: op.handoffs.at(-1)!.id, hash: op.handoffs.at(-1)!.hash, basis, at: now }
+          save(op)
+        }
         return op
       })
+    },
+    // A second consent, for an ended checkout's NAME on the web: the record and its label hold are unchanged.
+    async allowWeb(record: NameRecord, basis: ExitBasis, now: number, current: () => boolean) {
+      return consented(record, basis, current, op => {
+        const s = storage()
+        if (!op.released || nameState(op) !== 'pending' || !s) throw shopBusy()
+        const h = op.handoffs.at(-1)!
+        const raw = JSON.stringify({ attempt: h.id, hash: h.hash, at: now })
+        try {
+          s.setItem(webKey(op), raw)
+          if (s.getItem(webKey(op)) !== raw) throw storageError()
+        } catch { throw storageError() }
+        return op
+      })
+    },
+    /** Whether the buyer allowed the web for this exact unresolved attempt; a hash bound since needs a new consent. */
+    allowsWeb(op: NameRecord) {
+      const h = op.handoffs.at(-1)
+      if (!op.released || nameState(op) !== 'pending' || !h) return false
+      try {
+        const allowed = JSON.parse(storage()?.getItem(webKey(op)) ?? 'null') as { attempt?: unknown; hash?: unknown } | null
+        return allowed?.attempt === h.id && allowed.hash === h.hash
+      } catch { return false }
+    },
+    /** Whether this browser holds no journal record of the buyer's, damaged ones included; throws without storage. */
+    empty(buyer: string) {
+      const s = storage()
+      if (!s) throw storageError()
+      const base = prefix(buyer)
+      for (let i = 0; i < s.length; i++) if (s.key(i)?.startsWith(base)) return false
+      return true
     },
     async observe(record: NameRecord, observation: OwnershipObservation) {
       return locked(record.buyer, rows => {
@@ -271,6 +300,8 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
           h.outcome = change.outcome
         } else {
           if (h.hash && h.hash !== change.hash) throw storageError()
+          // One transaction settles one attempt: a hash another attempt already holds is never attributed twice.
+          if (rows.some(row => row.handoffs.some(other => other !== h && other.hash === change.hash))) throw storageError()
           h.hash = change.hash
         }
         save(op)

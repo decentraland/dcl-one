@@ -1231,7 +1231,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     const who = signedIn()
     if (!who) return { v: SHOP_PROTOCOL, buyer: null, operations: [] }
     const records = await liveNames.status({ buyer: who.buyer, login: loginKey(who.login) })
-    return { v: SHOP_PROTOCOL, buyer: who.buyer, operations: records.map(nameSnapshot) }
+    return { v: SHOP_PROTOCOL, buyer: who.buyer, operations: records.map(liveNames.snapshot) }
   }
   /** BUY NAME (./namePurchase): its own operations, in memory only, in the same dialog as the items'. */
   const names = createNamePurchase({
@@ -3550,7 +3550,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     // Legacy status is best-effort. Only nameStatus attests that the durable journal was read.
     let live: ReturnType<typeof nameSnapshot>[] = []
     if (who) {
-      try { live = liveNames.peek(who.buyer).map(nameSnapshot) } catch { /* Item status remains available. */ }
+      try { live = liveNames.peek(who.buyer).map(liveNames.snapshot) } catch { /* Item status remains available. */ }
     }
     const after = signedIn()
     if (who && (!after || loginKey(after.login) !== loginKey(who.login))) throw new Error('Your sign-in changed.')

@@ -79,7 +79,8 @@ export async function nameFallbackStatus(buyer: string | null, label: string, kn
       present.add(op.operation)
     }
     for (const op of journal) known.observe(op)
-    const holdsLabel = (op: ShopNameOperation) => op.hold !== 'label' || op.name.toLowerCase() === label.toLowerCase()
+    // An ended checkout holds only its NAME, and not even that once the buyer allowed buying it on the web.
+    const holdsLabel = (op: ShopNameOperation) => op.hold !== 'label' || (op.name.toLowerCase() === label.toLowerCase() && op.retry !== 'web')
     const active = journal.some(op => !isTerminal(op.state) && holdsLabel(op))
     let registered = false
     for (const op of known.forBuyer(buyer)) {

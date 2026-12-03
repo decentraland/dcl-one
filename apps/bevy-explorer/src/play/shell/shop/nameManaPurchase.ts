@@ -61,8 +61,9 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     const code = await ctx.code(session.buyer)
     return accountCodeKind(code) === 'eoa' && current(session) && ctx.enabled() && ctx.sender(session.buyer) === provider
   }
+  const snapshot = (record: NameRecord) => nameSnapshot(record, journal.allowsWeb(record))
   const publish = (record: NameRecord) => {
-    if (ctx.session()?.buyer === record.buyer) ctx.post({ ...nameSnapshot(record), type: SHOP_EVENT })
+    if (ctx.session()?.buyer === record.buyer) ctx.post({ ...snapshot(record), type: SHOP_EVENT })
   }
   const watching = new Set<string>()
   const openViews = new WeakMap<object, { id: string; display(record: NameRecord): Promise<void> }>()
@@ -136,12 +137,41 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       retryBinding(answer)
     }, 15_000)
   }
+  // A proven refusal the journal couldn't save yet: this page keeps it, and retries it for that exact attempt.
+  type Refusal = { buyer: string; id: string; attempt: string; releaseOwner: () => void }
+  const refusals = new Map<string, Refusal>()
+  async function settleRefusal(refusal: Refusal) {
+    const stopped = await journal.update(refusal.buyer, refusal.id, refusal.attempt, { hash: null, outcome: 'rejected' }) ??
+      (await journal.read(refusal.buyer)).find(op => op.id === refusal.id)
+    // Saved, settled otherwise, or no longer in the journal: in each case the proof is no longer needed.
+    if (refusals.get(refusal.attempt) === refusal && (!stopped || stopped.handoffs.every(h => h.id !== refusal.attempt || h.outcome !== 'pending'))) {
+      refusals.delete(refusal.attempt)
+      refusal.releaseOwner()
+      if (stopped) publish(stopped)
+    }
+    return stopped
+  }
+  function retryRefusal(refusal: Refusal) {
+    window.setTimeout(async () => {
+      if (refusals.get(refusal.attempt) !== refusal) return
+      await settleRefusal(refusal).catch(() => undefined)
+      if (refusals.get(refusal.attempt) === refusal) retryRefusal(refusal)
+      else {
+        const holder = ctx.slot.holder()
+        const view = holder && openViews.get(holder)
+        const saved = (await journal.read(refusal.buyer).catch(() => [])).find(op => op.id === refusal.id)
+        if (saved && view?.id === saved.id && ctx.session()?.buyer === saved.buyer) await view.display(saved)
+      }
+    }, 15_000)
+  }
   function pendingMessage(saved: NameRecord, checked?: Evidence) {
     const last = saved.handoffs.at(-1)!
     if (saved.released) {
       if (saved.ownership?.owner === saved.buyer) return `At finalized Ethereum block ${BigInt(saved.ownership.height)}, this NAME was registered to your address.`
+      if (journal.allowsWeb(saved)) return 'You can buy this NAME on the website. We keep following the original request here.'
       return 'You ended this checkout. This NAME stays on hold while we follow the original request.'
     }
+    if (!last.hash && refusals.has(last.id)) return 'This request never reached your wallet. Check again to save that.'
     if (!last.hash) return 'We couldn’t confirm this request went out.'
     if (checked === 'missing') return 'Ethereum returned no receipt for this transaction.'
     if (checked === 'unfinalized') return 'This transaction was found and is awaiting Ethereum finality.'
@@ -154,9 +184,11 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       rows.forEach(watch)
       return rows
     },
+    snapshot,
     async status(session: Session) {
-      // Every checkout is written under a Web Lock to storage, so a browser without either has none.
-      const rows = ctx.storage() && ctx.locks() ? await journal.read(session.buyer) : []
+      // Every record is written under a Web Lock, so without Web Locks a browser can only hold records another session
+      // wrote: none of this buyer's means none to report, and any means they can't be read here. No storage: unreadable.
+      const rows = ctx.locks() ? await journal.read(session.buyer) : journal.empty(session.buyer) ? [] : await journal.read(session.buyer)
       if (!current(session)) throw new Error('Your sign-in changed.')
       rows.forEach(watch)
       return rows
@@ -205,6 +237,12 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
             return latest
           }
           const check = async () => {
+            const refusal = refusals.get(last.id)
+            if (refusal) {
+              const stopped = await settleRefusal(refusal).catch(() => undefined)
+              await display(stopped ?? saved)
+              return
+            }
             const answer = bindings.get(last.id)
             if (answer) {
               try { await bind(answer) } catch {
@@ -224,16 +262,16 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           const unboundAnswer = last.hash ? undefined : bindings.get(last.id)
           const basis: ExitBasis | undefined = last.hash
             ? checked === 'missing' || checked === 'unfinalized' ? checked : undefined
-            : unboundAnswer ? undefined : 'hashless'
+            : unboundAnswer || refusals.has(last.id) ? undefined : 'hashless'
           const consentCurrent = () => active() && !(basis === 'hashless' && bindings.has(last.id))
-          const unhold = () => {
-            if (!active() || !saved.released) return
+          const allowWeb = () => {
+            if (!consentCurrent() || !saved.released || !basis) return
             ctx.slot.show(op, { step: 'nameExit', name, buyer, stage: last.step, hash: last.hash, message: pendingMessage(saved, checked), ended: true }, {
               onClose: close,
               onEndCheckout: () => {
                 if (!active()) return
-                void journal.unhold(saved, ctx.now(), active).then(report)
-                  .catch(() => reload().then(fresh => display(fresh)).catch(() => say('Reopen the NAME to check this request.')))
+                void journal.allowWeb(saved, basis, ctx.now(), consentCurrent).then(report)
+                  .catch(error => reload().then(fresh => display(fresh, undefined, error instanceof NameSenderUnavailable)).catch(() => say('Reopen the NAME to check this request.')))
               }
             })
           }
@@ -250,9 +288,10 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           }
           const message = unboundAnswer ? 'Your wallet returned a transaction hash. Check again to retry saving it and check the receipt.'
             : anotherSender ? 'Open this NAME in the Explorer tab that sent the wallet request, or check again here after it saves the result.' : pendingMessage(saved, checked)
+          const exit = anotherSender || !basis ? undefined : !saved.released ? warn : journal.allowsWeb(saved) ? undefined : allowWeb
           ctx.slot.show(op, { step: 'namePending', message, nameTransaction: { step: last.step, hash: last.hash ?? unboundAnswer?.hash ?? null, name, buyer }, ...(saved.released ? { ended: true as const } : {}) }, {
             onClose: close, onCheckAgain: () => void check().catch(() => say('Reopen the Shop to check your pending NAME purchase.')),
-            ...(saved.released ? { onEndCheckout: unhold } : !anotherSender && basis ? { onEndCheckout: warn } : {})
+            ...(exit ? { onEndCheckout: exit } : {})
           })
         } else if (op.state === 'reviewing') {
           try { await review() } catch {
@@ -264,9 +303,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           const balance = await ctx.balance(buyer).catch(() => undefined)
           if (active() && balance !== undefined) ctx.slot.show(op, { step: 'nameMana', name, buyer, result: 'registered', hash, balance }, { onClose: close })
         } else {
-          say(op.state === 'failed' ? 'The Ethereum transaction failed. A network fee may have been charged.'
-            : saved.released?.unheld !== undefined ? 'This NAME is no longer on hold. If the original request still lands, it can charge MANA and ETH gas.'
-            : 'Registration cancelled. Any previous MANA approval may still be active.')
+          say(op.state === 'failed' ? 'The Ethereum transaction failed. A network fee may have been charged.' : 'Registration cancelled. Any previous MANA approval may still be active.')
         }
       }
       function endCheckout() {
@@ -319,12 +356,15 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
             if (!releaseOwner) throw new RefusedBeforeWallet('This tab could not reserve the wallet request.')
             hash = await sendNameHandoff(handed, provider, () => active() && ctx.enabled() && ctx.sender(buyer) === provider, journal)
           } catch (e) {
-            releaseOwner?.()
-            // Only a rejection of the wallet handoff itself proves that it was unsent.
+            // Only a rejection of the wallet handoff itself proves that it was unsent. The sender keeps that proof, and its
+            // claim on the attempt, until the rejection is saved.
             if (e instanceof RefusedBeforeWallet || isWalletRefusal(e)) {
-              const stopped = await journal.update(buyer, id, attempt, { hash: null, outcome: 'rejected' })
+              const refusal: Refusal = { buyer, id, attempt, releaseOwner: releaseOwner ?? (() => {}) }
+              refusals.set(attempt, refusal)
+              const stopped = await settleRefusal(refusal).catch(() => { retryRefusal(refusal); return undefined })
               if (stopped) await report(stopped)
-            }
+              else await display(handed)
+            } else releaseOwner?.()
             return
           }
           const answer = { buyer, id, attempt, hash, releaseOwner }
