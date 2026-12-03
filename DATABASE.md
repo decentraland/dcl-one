@@ -233,6 +233,56 @@ a read. The `catalyst-jobs` crate is its only writer.
   newer one starts, also for a rollback.
 - Not imported: the TS import does not read or write this table.
 
+Operating the leases:
+
+- Replacing the process that runs fleet jobs: stop it, then start the new
+  one. Two such processes on one namespace are safe for every transaction
+  that makes the check, and the standby takes each lease at its next poll.
+  What the check does not cover can overlap for the pass in flight when the
+  lease moves: a request already on its way to an upstream, an email being
+  sent. A stopped process ends its session, so its locks are free at once;
+  one that lost only its session notices within about two keepalives.
+- Who holds what, from any session of the database:
+
+  ```sql
+  SELECT f.name, f.generation, f.backend_pid AS claimed_by, f.claimed_at,
+         l.pid AS held_by, a.client_addr, a.backend_start
+  FROM ops.job_lease_fence f
+  LEFT JOIN pg_locks l
+         ON l.locktype = 'advisory' AND l.granted AND l.objsubid = 2
+        AND l.database = (SELECT oid FROM pg_database
+                          WHERE datname = current_database())
+        AND l.classid = hashtext(f.namespace)::oid
+        AND l.objid = f.name_hash::oid
+  LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+  WHERE f.namespace = 'catalyst'
+  ORDER BY f.name;
+  ```
+
+  `held_by` is empty while a job waits out a retry after a failed pass, and
+  for a name nobody runs. A healthy fleet shows one `held_by` per
+  process that runs fleet jobs, equal to `claimed_by` on the rows it holds.
+- A takeover raises `generation` on every lease the new holder takes, and so
+  does a retry after a failed pass; the value only says which claim is the
+  latest. Each process reports `dcl_job_leases_held` and
+  `dcl_job_lease_session_faults_total{reason}`, and logs `lease acquired` and
+  `lease lost; stopping and standing by` per job.
+- A pass refused by the check fails with an error that says the lease was
+  taken again. One such failure per running pass is what a takeover looks
+  like. Refusals that repeat on a process that reports its leases held mean
+  another process is claiming the same names: check that every process uses
+  one `JOB_LEASE_NAMESPACE` and that none reaches the database through a
+  pooler in transaction mode.
+- Covered by tests: two `catalyst index` processes over one database, where
+  the standby claims nothing, a killed holder's leases are claimed by the
+  other process and a lost lease session is claimed again
+  (`tests/fleet_lease_takeover.rs`); a pass whose lease session died after
+  its read, refused once the other instance wrote
+  (`a_pass_whose_lease_session_died_mid_pass_writes_nothing_after_the_takeover`
+  in `catalyst-jobs`); and one stale-fence test per fenced job. The credits
+  revocation send, which claims its row before it transmits and does not use
+  the fence, has `overlapping_passes_over_one_pending_row_send_once`.
+
 Shop mirrors and the fence:
 
 - `collections-mirror` and `items-mirror` check it in each page's upsert and
