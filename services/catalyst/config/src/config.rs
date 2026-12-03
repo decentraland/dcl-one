@@ -777,7 +777,13 @@ impl Config {
                 }) {
                     continue;
                 }
-                argv.push(format!("--{long}={value}"));
+                if matches!(arg.get_action(), clap::ArgAction::SetTrue) {
+                    if value == "true" {
+                        argv.push(format!("--{long}"));
+                    }
+                } else {
+                    argv.push(format!("--{long}={value}"));
+                }
             }
             argv.extend(flags);
             argv

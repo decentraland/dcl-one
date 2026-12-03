@@ -1,8 +1,9 @@
 //! The `Settings Snapshot` event: the settings whose value differs from their default. It is
 //! queued at startup (`reason: startup`) and again once a change has settled (`reason: changed`).
 //! Every registered setting is reported except the ones in [`EXCLUDED`] and the ones whose
-//! choices are filled in at runtime. It reads the saved settings, not the host page's session
-//! overrides. `/settings_snapshot` and its debug panel section show the same result live.
+//! choices are filled in at runtime. It reports the values in effect, a run's overrides (launch
+//! flags, console commands, the host) included. `/settings_snapshot` and its debug panel section
+//! show the same result live.
 
 use std::time::Duration;
 
@@ -74,8 +75,8 @@ pub(crate) fn snapshot(settings: &Settings) -> ChangedSettings {
 }
 
 /// The settings that are not [`EXCLUDED`] and whose value differs from their default, by name:
-/// the variant's name when the setting has named variants, else the number. Unset (negative)
-/// values are skipped.
+/// the variant's name when the setting has named variants ("Other" for a value that is none of
+/// them), else the number. Unset (negative) values are skipped.
 fn changed_settings<'a>(settings: impl IntoIterator<Item = &'a SettingInfo>) -> ChangedSettings {
     let mut changed = std::collections::BTreeMap::new();
     for setting in settings {
@@ -90,6 +91,7 @@ fn changed_settings<'a>(settings: impl IntoIterator<Item = &'a SettingInfo>) -> 
             .flatten();
         let value = match variant {
             Some(variant) => serde_json::Value::from(variant.name.clone()),
+            None if !setting.named_variants.is_empty() => serde_json::Value::from("Other"),
             None => serde_json::Value::from(step_number(setting.value, setting.step_size)),
         };
         changed.insert(setting.name.clone(), value);
@@ -234,11 +236,11 @@ mod tests {
         );
     }
 
-    // A named setting whose value is past its variants is a plain number.
+    // A named setting whose value is none of its variants (one past them) is "Other".
     #[test]
-    fn a_value_outside_the_variants_is_a_number() {
-        let changed = changed_settings(&[setting("Anti-aliasing", 9.0, 2.0, &["Off", "On"])]);
-        assert_eq!(changed["Anti-aliasing"], serde_json::json!(9.0));
+    fn a_value_past_the_variants_is_other() {
+        let changed = changed_settings(&[setting("Anti-aliasing", 2.0, 1.0, &["Off", "On"])]);
+        assert_eq!(changed["Anti-aliasing"], serde_json::json!("Other"));
     }
 
     fn map(value: i32) -> ChangedSettings {

@@ -11596,7 +11596,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/graphicsPresets.ts",
-      "sha256": "f7d3f2f20ae6de674a88aa6ddce522986e6d1ea68337acd8cdd2750dcee3bb20"
+      "sha256": "d21d5677824634f6255a15dba8def3a4fea73dfd2729bafb5a48d761847950c9"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/itemPurchase.ts",
@@ -11972,7 +11972,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSettings.test.ts",
-      "sha256": "776cf27d5be91cacfc0339406cd1548722b4480d76b7f1f315a7dd745065eb3a"
+      "sha256": "b18aa39833b8fbd1b7a068b3e5431d03f1b17064cb5fc6a5408b3b453ca4bb05"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSettingsStream.test.ts",
@@ -12317,7 +12317,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "029adc4e87bceb0382d1136a0e491e76c7d9cbc6c7d8d0552dd5c078f3336718"
+      "sha256": "9866238691ad22c1e28476a1c5e70d5b5bbb8c104179e1d9ea8318370a78cc80"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -12641,7 +12641,7 @@
     },
     {
       "path": "library/explorer-core/features/session/loadingProgress.ts",
-      "sha256": "9abef79e6f52915108ce9bc7aa8498a37ad89a2c446a3d00305c1f5060874383"
+      "sha256": "b916f4cf8ef006e243b72b1b5849fd8f4caca022b0f3bf63c753c238b33edc1c"
     },
     {
       "path": "library/explorer-core/features/session/sessionAnalytics.ts",
@@ -13053,7 +13053,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "75f0a3f929f20faad9ad681bcce326b211a97d7b764d5b94a7c612133c0a3018"
+      "sha256": "d5f3c11ce316b1bcb6629b160b0f1e3dccec5d81c43cc6b84f4636788d17c2fd"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -15109,7 +15109,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/error/ConnectivityFeedback.tsx",
-      "sha256": "8b2e3e6e7f743b608a01c743c8be31f424e233706b98bd93961a7651a7e68811"
+      "sha256": "44b084827c3e033419aa772d1a9c61c6ff208c0d7941a0735d8bd1180fe2b7f9"
     },
     {
       "path": "library/ui/apps/hud/features/error/CrashModal.module.css",
@@ -15893,7 +15893,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/settings/SettingsPanel.tsx",
-      "sha256": "58990cc16defc02e77a2edfe92d2aa9635c6453637150b46008637a5e59ce5f3"
+      "sha256": "154d37716ed73500ea7a10aad63100665e72389de2078110e4098c0302adea36"
     },
     {
       "path": "library/ui/apps/hud/features/settings/askBeforeLeaving.ts",
@@ -16097,7 +16097,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/voiceChat/VoiceChatPanel.tsx",
-      "sha256": "0d9e13d8b8ae7e90a4e5dbdd997c8d32fa6e78db636b9f614b12d936e9d50447"
+      "sha256": "de7be565829e8ede05f156c6607ef3def67b03d069afefc9b8080049ffff0b37"
     },
     {
       "path": "library/ui/apps/hud/features/voiceChat/callGate.ts",
@@ -16413,7 +16413,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/connectivity.test.tsx",
-      "sha256": "f0666dcef0fb5dcd57a83f088f10a55a6d7a5c46c4c1527a988621694a69e3c7"
+      "sha256": "a6793b083939ba5e5248739abf13cf3091c4f1face3b18a343a9136c73df5356"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
@@ -16549,7 +16549,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
-      "sha256": "9e1aedba8464d036a7d4c967a26ecfd894a8da709c420243d60ebdf98a7d7bb8"
+      "sha256": "9c9c8d13617e16bee76194f5fc26462bdcb8826ba18b5244fa5a7423c97890ea"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
@@ -16705,7 +16705,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.clicks.test.tsx",
-      "sha256": "717ae5583df73da3cd2e1e3c3235cde567684ef5af79ed61edf23a4060909427"
+      "sha256": "56c879ae851133627dbf0c3245256c96beda22a6eb9007a6c69e16164cc0d58d"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/settings.test.tsx",
@@ -16749,7 +16749,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/voiceChat.test.tsx",
-      "sha256": "f33f6ccb840dd127a1b323a4a50db9f08e60916da1d048ffeafee37ad0593ccc"
+      "sha256": "dbeb6a6ba0dc35e70050599a24b62e5dac1e8803da765a9dfb78a5a771dadcf5"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/voiceChatToasts.test.tsx",
@@ -19465,11 +19465,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "58e67928dccc915b3f87ec14dd03baf880990d640b20bc413a8c094ec9240771"
+      "sha256": "4c4226edf149be7a35181eb47520aff0682a96590c93326456d0b03b34beea78"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "311c380fc5a41a546aabceff453bd6e405cbcf9d6fcf1acc4169fe629897b3ab"
+      "sha256": "c4feca12b51a46acf0f7807e4afc98320d68aae8692e75df2e0bfb62ec5cdecf"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -23375,6 +23375,21 @@
     {
       "from": "library/ui/apps/hud/App.tsx",
       "to": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/exitApplication.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/exitApplication.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/exitApplication.ts",
       "kind": "test:runtime"
     },
     {

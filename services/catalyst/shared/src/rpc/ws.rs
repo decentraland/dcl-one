@@ -1103,10 +1103,20 @@ mod guarded_tests {
 
     #[tokio::test(start_paused = true)]
     async fn ordinary_stream_delivers_the_next_update_after_guarded_item_expiry() {
-        for stall in ["queue", "ready", "guard"] {
+        for stall in ["byte admission", "queue", "ready", "guard"] {
             let sink = SinkState::new(stall != "queue");
             sink.ready.store(stall != "ready", Ordering::SeqCst);
             let output = transport(sink.clone());
+            let reserved = if stall == "byte admission" {
+                Some(
+                    output
+                        .guarded_budget
+                        .reserve(GUARDED_CAPACITY * MAX_GUARDED_MESSAGE_BYTES)
+                        .await,
+                )
+            } else {
+                None
+            };
             if stall == "queue" {
                 output.send(vec![99]).await.unwrap();
                 settle().await;
@@ -1136,6 +1146,8 @@ mod guarded_tests {
             settle().await;
             assert!(!task.is_finished(), "ordinary stream ended during {stall}");
             assert_eq!(handler.pending_ack_count(), 0, "expired item needs no ACK");
+            drop(reserved);
+            assert_eq!(output.guarded_budget.used(), 0);
             sink.ready.store(true, Ordering::SeqCst);
             sink.release();
             yielder.r#yield(value(2)).await.unwrap();

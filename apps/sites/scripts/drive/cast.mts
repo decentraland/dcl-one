@@ -207,6 +207,8 @@ async function startMedia(dir: string, ports: Ports): Promise<string> {
       // No node_ip: LiveKit offers the interface addresses, as tooling/dev.py; a loopback candidate never connected.
       "keys:",
       `  ${LIVEKIT_KEY}: ${LIVEKIT_SECRET}`,
+      "api:",
+      "  enable_psrpc_for_get_list_participants: true",
       "webhook:",
       `  api_key: ${LIVEKIT_KEY}`,
       "  urls:",
@@ -263,6 +265,7 @@ async function startNode(dir: string, ports: Ports, databaseUrl: string, livekit
     // next pass; the stream link needs that place.
     PLACES_DERIVE_INTERVAL_SECS: "2",
     LIVEKIT_HOST: livekit,
+    LIVEKIT_LIVE_PARTICIPANTS_API_URL: `http://127.0.0.1:${ports.livekit}`,
     LIVEKIT_API_KEY: LIVEKIT_KEY,
     LIVEKIT_API_SECRET: LIVEKIT_SECRET,
     CAST_BOT_BIN: castBot,

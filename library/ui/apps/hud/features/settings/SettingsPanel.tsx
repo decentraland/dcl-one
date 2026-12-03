@@ -197,7 +197,8 @@ function valueText(s: Setting): string {
 function Control({ s, onSet, describedBy }: { s: Setting; onSet: (name: string, value: number) => void; describedBy?: string }): React.JSX.Element {
   // A negative value is the engine saying the setting is not known yet (e.g. a server-owned
   // one before the service answers): shown, but not editable. A disabled one shows its value,
-  // greyed out.
+  // greyed out. A choice one past the list is a value none of them is (a run's `--fps 1000`):
+  // Other.
   const unset = s.value < 0
   const locked = unset || s.disabled
   if (isBinary(s)) {
@@ -210,6 +211,7 @@ function Control({ s, onSet, describedBy }: { s: Setting; onSet: (name: string, 
         value={unset ? '' : String(s.value)}
         disabled={locked}
         options={s.namedVariants.map((v, i) => ({ value: String(i), label: v.name }))}
+        placeholder={unset ? undefined : 'Other'}
         onChange={(v) => onSet(s.name, Number(v))}
         aria-label={s.name}
         aria-describedby={describedBy}

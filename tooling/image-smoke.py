@@ -107,7 +107,7 @@ def main():
                 fetch(process.argv[1], {signal: AbortSignal.timeout(30000)}).then(async r => {
                     if (!r.ok) process.exit(1);
                     const data = Buffer.from(await r.arrayBuffer());
-                    console.log(JSON.stringify({bytes: data.length, cacheControl: r.headers.get('cache-control'),
+                    console.log(JSON.stringify({bytes: data.length, cacheControl: r.headers.get('cache-control'), etag: r.headers.get('etag'), lastModified: r.headers.get('last-modified'),
                         sha256: require('crypto').createHash('sha256').update(data).digest('hex'),
                         body: process.argv[2] === 'json' ? JSON.parse(data.toString())
                             : process.argv[2] === 'text' ? data.toString() : null}));
@@ -139,9 +139,14 @@ def main():
                      'service_worker.js', 'preview_realm.js'):
             delivered = get(sites_url + '/play/' + path)
             assert delivered and delivered['sha256'] == play['files'][path], f'Sites serves different Explorer bytes: {path}'
+            # Revalidated files of a fixed length (the JS glue) change between builds: the validator
+            # names the bytes, never the size and the image's one modification time.
+            assert delivered['etag'] == f'W/"{play["files"][path][:32]}"', f"Sites must validate {path} by its bytes: {delivered['etag']}"
+            # The image's one modification time is a validator too, for a cache that revalidates by date.
+            assert delivered['lastModified'] is None, f"Sites must send {path} without a date: {delivered['lastModified']}"
         print(f"Sites serves verified Bevy producer {play['build_revision']}")
         # The avatar preview from the same build: its page revalidates, the files it loads are
-        # content-hashed and immutable (react-router-serve's /assets/).
+        # content-hashed and immutable (the Sites server's /assets/).
         page = get(sites_url + '/avatar-preview/', body='text')
         assert page and page['sha256'] == play['files']['avatar-preview/index.html'], 'Sites serves a different avatar preview page'
         assert 'max-age=0' in (page['cacheControl'] or ''), f"The avatar preview page must revalidate: {page['cacheControl']}"

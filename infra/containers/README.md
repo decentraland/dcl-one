@@ -420,6 +420,43 @@ Cast upgrade:
 - The first start of the stream key listener (`comms-streaming-key-listener`) checks every active stream key and revokes each key whose scene was deployed again or removed since the key was made. Expect one burst of owner notices after the deploy.
 - After the deploy, watch the rate of 5xx answers of `POST /livekit-webhook`: a Cast join guard that fails now answers 5xx, and LiveKit sends the event again.
 
+Durable webhook upgrade: drain old webhook writers before enabling the shared
+PostgreSQL admission path. For self-hosted LiveKit, verify the deployed version
+and configure `api.enable_psrpc_for_get_list_participants: true` before setting
+`LIVEKIT_LIVE_PARTICIPANTS_API_URL` to the exact HTTP API endpoint Catalyst uses.
+That application setting is an operator declaration, not a remote configuration
+check. Re-establish the capability when the endpoint or server implementation
+changes. The checked source contract covers LiveKit 1.13.10 and the development
+package 1.13.11. The development launcher configures both sides. A serve with
+configured LiveKit credentials and Social writes enabled refuses to start if the declaration is missing or disagrees with its RoomService API
+URL. Configure every webhook receiver before restarting it. A provider outage
+after startup leaves session replacements retryable.
+`ListRooms` cannot establish a room incarnation. A returning participant with a
+new SID requires the live reader even when the previous session has left. Do not
+remove that check or treat a stored inventory as current to clear a 503. Confirm
+the server mode and application declaration on every receiving replica, then
+exercise a reconnect against that endpoint. An unknown managed-server capability
+remains a deployment blocker.
+
+Pending webhook receipts retain the receiver set selected when admitted. To
+recover a stuck handoff, inspect `required_receivers`, `accepted_receivers`,
+`retry_at` and incomplete rows in `social.livekit_webhook_effects` for that event.
+Restore the missing Social badge or Shop credit receiver's write switch and
+connectivity on a recovery replica; complementary replicas may finish different
+required receivers. Preserve the event ID and recorded acceptance. Confirm that
+the receipt becomes completed and let normal retention cleanup release its
+reservation. Disabling an owner after admission does not cancel its obligation.
+Do not delete a pending receipt, clear its receiver mask or mark it completed to
+recover space. Permanently retiring an owner requires a separately reviewed
+policy for its outstanding obligations.
+
+Before the webhook migration, inspect the sizes and estimated rows of
+`social.community_voice_chat_users` and
+`social.private_voice_chat_participants`. Step `0103` rewrites these tables for
+their volatile UUID stamp default while holding an exclusive table lock. Include
+the rewrite, WAL and lock wait in the maintenance plan; the schema runner must
+preserve existing membership and remain resumable after a failed attempt.
+
 Community place id upgrade: after the new binaries replace every old API replica, run
 `psql -v ON_ERROR_STOP=1 -f schemas/releases/community-place-ids-lowercase.sql`
 with the administrative role. It merges community place rows whose ids differ only in case

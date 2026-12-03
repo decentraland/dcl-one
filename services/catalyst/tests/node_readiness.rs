@@ -162,6 +162,7 @@ async fn api_standby_finishes_a_persisted_place_removal_after_primary_loss() {
             .env("ARCHIPELAGO_CONTROL_V4_AUDIENCE", "cleanup-fixture")
             .env("JOB_LEASE_NAMESPACE", db.name())
             .env("LIVEKIT_HOST", "http://127.0.0.1:1")
+            .env("LIVEKIT_LIVE_PARTICIPANTS_API_URL", "http://127.0.0.1:1")
             .env("LIVEKIT_API_KEY", "cleanup-fixture")
             .env("LIVEKIT_API_SECRET", "cleanup-test-secret");
         (cmd.spawn().unwrap(), url)

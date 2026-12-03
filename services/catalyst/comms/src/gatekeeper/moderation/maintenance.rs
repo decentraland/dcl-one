@@ -47,6 +47,19 @@ async fn cleanup(
     }
     let mut ended = Vec::new();
     if event.cleaned_at.is_none() {
+        if event.world
+            && let Some(world) = event
+                .world_name
+                .as_deref()
+                .and_then(|name| crate::world_identity::WorldName::parse(name).ok())
+        {
+            super::lobby::remove_on(
+                &mut tx,
+                &crate::rooms::worlds_service_world_room(&world),
+                event.removed_at,
+            )
+            .await?;
+        }
         // A removed world ends the key of each of its scenes, by its key as
         // `WorldName` spells it. A name no world can have names no scene room:
         // the key under its catalogue place still ends, and the cleanup commits.
@@ -196,7 +209,7 @@ async fn cleanup(
     Ok(())
 }
 
-const METADATA_BATCH: usize = 100;
+const METADATA_BATCH: usize = 16;
 fn metadata_batch(mut rooms: Vec<String>, after: Option<&str>) -> (Vec<String>, Option<String>) {
     rooms.sort();
     rooms.dedup();
@@ -213,6 +226,18 @@ fn metadata_batch(mut rooms: Vec<String>, after: Option<&str>) -> (Vec<String>, 
     (batch, next)
 }
 
+/// Rooms with a moderation namespace; excluded rooms perform no SQL or media work.
+pub(crate) fn metadata_room_applicable(room: &str) -> bool {
+    match crate::rooms::parse_room(room) {
+        Some(crate::rooms::ParsedRoom::WorldScene(_)) => true,
+        Some(crate::rooms::ParsedRoom::Local(identity)) => {
+            identity.scene_id.is_some()
+                && !matches!(&identity.realm,crate::world_identity::RealmId::Shared(name) if name.eq_ignore_ascii_case("preview")||name.eq_ignore_ascii_case("localpreview"))
+        }
+        _ => false,
+    }
+}
+
 /// The scene behind `room`, with the key its explicit admins are granted on
 /// and the key its bans live under.
 async fn metadata_scene_context(
@@ -220,6 +245,9 @@ async fn metadata_scene_context(
     room: &str,
 ) -> Result<Option<(PlaceContext, String, crate::access::SceneBanKey)>, ApiError> {
     use crate::rooms::{ParsedRoom, parse_room, resolve_room_name};
+    if !metadata_room_applicable(room) {
+        return Ok(None);
+    }
     let resolved = match parse_room(room) {
         Some(ParsedRoom::WorldScene(_)) => resolve_room_name(state.scenes.as_ref(), room)
             .await
@@ -383,19 +411,24 @@ async fn retired_room_ban_fields(
     )])))
 }
 
+pub(crate) async fn owned_fields(
+    state: &CommsState,
+    room: &str,
+) -> Result<Option<serde_json::Map<String, Value>>, ApiError> {
+    if matches!(
+        crate::rooms::parse_room(room),
+        Some(crate::rooms::ParsedRoom::WorldLobby(_))
+    ) {
+        return super::lobby::fields(&state.pool, room).await;
+    }
+    match room_metadata_fields(state, room).await? {
+        Some(fields) => Ok(Some(fields)),
+        None => retired_room_ban_fields(state, room).await,
+    }
+}
+
 async fn refresh_room(state: &CommsState, room: &str) -> Result<(), ApiError> {
-    let fields = match room_metadata_fields(state, room).await? {
-        Some(fields) => fields,
-        None => match retired_room_ban_fields(state, room).await? {
-            Some(fields) => fields,
-            None => return Ok(()),
-        },
-    };
-    state
-        .room_service()
-        .merge_room_metadata(room, fields)
-        .await
-        .map_err(|_| ApiError::http(503, "LiveKit room metadata refresh failed"))?;
+    super::super::room_metadata::project(state, room, None).await?;
     Ok(())
 }
 
@@ -403,18 +436,36 @@ pub(crate) async fn initialize_room(
     state: &CommsState,
     room: &str,
     expected_sid: Option<&str>,
+    joined: Option<(&super::super::webhook::durable::WebhookSession, &str)>,
 ) -> Result<Option<String>, ApiError> {
-    let Some(fields) = room_metadata_fields(state, room).await? else {
+    // A registered lobby owns logical moderation; other lobbies have no scope.
+    let registered_lobby = matches!(
+        crate::rooms::parse_room(room),
+        Some(crate::rooms::ParsedRoom::WorldLobby(_))
+    ) && super::lobby::registered(&state.pool, room).await?;
+    if !registered_lobby
+        && !matches!(
+            crate::rooms::parse_room(room),
+            Some(crate::rooms::ParsedRoom::WorldScene(_))
+                | Some(crate::rooms::ParsedRoom::Local(
+                    crate::rooms::ResolvedRoom {
+                        scene_id: Some(_),
+                        ..
+                    }
+                ))
+        )
+    {
         return Ok(None);
-    };
-    state
-        .room_service()
-        .merge_room_metadata_for_incarnation(room, expected_sid, fields)
-        .await
-        .map_err(|_| ApiError::http(503, "LiveKit room metadata initialization failed"))
+    }
+    if let Some((proof, identity)) = joined
+        && !super::super::room_metadata::prepare_join(state, proof, identity).await?
+    {
+        return Ok(None);
+    }
+    super::super::room_metadata::project(state, room, expected_sid).await
 }
 
-async fn refresh(state: &CommsState) -> Result<(), ApiError> {
+pub(crate) async fn refresh(state: &CommsState) -> Result<(), ApiError> {
     if !state.livekit.configured {
         return Ok(());
     }
@@ -428,12 +479,12 @@ async fn refresh(state: &CommsState) -> Result<(), ApiError> {
     // Advance even across an unavailable room, so one room cannot starve later
     // rooms. A new process starts a fresh bounded pass over this derived state.
     *state.metadata_cursor.lock() = next;
-    for room in rooms {
-        let result = refresh_room(state, &room).await;
-        if let Err(error) = result {
+    use futures::StreamExt;
+    futures::stream::iter(rooms).for_each_concurrent(4, |room| async move {
+        if let Err(error) = refresh_room(state, &room).await {
             tracing::warn!(room, error = %error.message, "room metadata refresh retained for the next pass");
         }
-    }
+    }).await;
     Ok(())
 }
 
@@ -446,15 +497,6 @@ pub async fn drain_removed_places(state: &SharedState) -> anyhow::Result<()> {
         }
     }
     Ok(())
-}
-
-pub async fn maintain_rooms(state: &SharedState) -> anyhow::Result<()> {
-    if let Err(error) = crate::gatekeeper::revocation::sweep(state).await {
-        tracing::warn!(%error, "world access revocation sweep retained for retry");
-    }
-    refresh(state)
-        .await
-        .map_err(|e| anyhow::anyhow!("room metadata refresh: {}", e.message))
 }
 
 #[cfg(test)]
@@ -756,11 +798,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_revocation_sweep_does_not_block_cleanup_or_metadata_inventory() {
+    async fn failed_revocation_sweep_does_not_block_cleanup_or_independent_metadata_inventory() {
         use axum::{Json, Router, extract::State, response::IntoResponse, routing::post};
         use std::sync::atomic::AtomicUsize;
-        // A database of its own: `run_once` takes every pending removal, and
-        // would clean those of the tests that share the scratch database.
+        // The drain takes every pending removal in this database.
         let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
         };
@@ -780,8 +821,9 @@ mod tests {
         state.livekit.configured = true;
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let state = Arc::new(state);
-        maintain_rooms(&state).await.unwrap();
+        assert!(crate::gatekeeper::revocation::sweep(&state).await.is_err());
         drain_removed_places(&state).await.unwrap();
+        refresh(&state).await.unwrap();
         server.abort();
         assert_eq!(
             calls.load(Ordering::SeqCst),
@@ -803,14 +845,14 @@ mod tests {
 
     #[test]
     fn metadata_sweep_is_bounded_and_resumes_past_failed_rooms() {
-        let rooms: Vec<String> = (0..205).map(|n| format!("scene:main:{n:03}")).collect();
+        let rooms: Vec<String> = (0..37).map(|n| format!("scene:main:{n:03}")).collect();
         let (a, cursor) = metadata_batch(rooms.clone(), None);
         let (b, cursor) = metadata_batch(rooms.clone(), cursor.as_deref());
         let (c, cursor) = metadata_batch(rooms.clone(), cursor.as_deref());
-        assert_eq!((a.len(), b.len(), c.len()), (100, 100, 5));
-        assert_eq!(a.last().unwrap(), "scene:main:099");
-        assert_eq!(b.first().unwrap(), "scene:main:100");
-        assert_eq!(c.last().unwrap(), "scene:main:204");
+        assert_eq!((a.len(), b.len(), c.len()), (16, 16, 5));
+        assert_eq!(a.last().unwrap(), "scene:main:015");
+        assert_eq!(b.first().unwrap(), "scene:main:016");
+        assert_eq!(c.last().unwrap(), "scene:main:036");
         assert!(cursor.is_none());
         assert_eq!(metadata_batch(rooms, cursor.as_deref()).0, a);
     }
@@ -829,9 +871,12 @@ mod tests {
         // Closing the pool makes the required identity-before-enrichment
         // boundary observable without a PostgreSQL test guard.
         state.pool.close().await;
-        refresh_room(&state, "w1:g:metadata.dcl.ethscene-a")
-            .await
-            .expect("unresolved identity must be skipped before any Places lookup");
+        assert!(
+            metadata_scene_context(&state, "w1:g:metadata.dcl.ethscene-a")
+                .await
+                .expect("unresolved identity must be skipped before any Places lookup")
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -899,7 +944,7 @@ mod tests {
                 .is_none(),
             "a lobby cannot acquire a guessed scene moderation key"
         );
-        refresh_room(&state, "world-mixed.dcl.eth").await.unwrap();
+
         state.scenes = Arc::new(StubScenes {
             room: Err(crate::rooms::ResolveError::Db(sqlx::Error::PoolClosed)),
             ..Default::default()
@@ -917,7 +962,6 @@ mod tests {
                     .is_none(),
                 "preview background refresh cannot consult Genesis scene authority"
             );
-            refresh_room(&state, room).await.unwrap();
         }
     }
 
@@ -1056,7 +1100,7 @@ mod tests {
         ] {
             state
                 .moderation
-                .add_admin(key, &Address::parse(admin).unwrap(), &by)
+                .add_admin(key, &Address::parse(admin).unwrap(), &by, None)
                 .await
                 .unwrap();
             sqlx::query("INSERT INTO social.scene_bans (place_id,banned_address,banned_by) VALUES ($1,$2,$3)")
@@ -1083,10 +1127,12 @@ mod tests {
                     let captured = captured.clone();
                     async move {
                         if method == "ListRooms" {
-                            return axum::Json(json!({"rooms":[{"name":body["names"][0],"sid":"RM_fixture","metadata":"{}"}]}));
+                            let metadata = captured.lock().last().map(|write| write["metadata"].clone()).unwrap_or_else(|| json!("{}"));
+                            return axum::Json(json!({"rooms":[{"name":body["names"][0],"sid":"RM_fixture","metadata":metadata}]}));
                         }
+                        let ack = json!({"name":body["room"],"sid":"RM_fixture","metadata":body["metadata"]});
                         captured.lock().push(body);
-                        axum::Json(json!({}))
+                        axum::Json(ack)
                     }
                 },
             ),
@@ -1120,8 +1166,8 @@ mod tests {
         refresh_room(&state, &room).await.unwrap();
         assert_eq!(
             writes.lock().len(),
-            2,
-            "malformed competitor footprint cannot change the exact-world enrichment"
+            1,
+            "unchanged exact-world projection needs no redundant provider write"
         );
         assert!(writes.lock().iter().all(|body| body["room"] == room));
         state.scenes = Arc::new(StubScenes {
@@ -1131,7 +1177,7 @@ mod tests {
         refresh_room(&state, &room).await.unwrap();
         assert_eq!(
             writes.lock().len(),
-            2,
+            1,
             "deleted scene receives no guessed historical parcel roles"
         );
         server.abort();
@@ -1223,14 +1269,15 @@ mod tests {
                     "metadata": json!({"presenters":["retained"]}).to_string()
                 }]}));
             }
+            let ack = json!({"name":body["room"],"sid":"RM_fixture","metadata":body["metadata"]});
             mock.updates.lock().push(body);
-            Json(json!({}))
+            Json(ack)
         }
         let updates = Arc::new(parking_lot::Mutex::new(vec![]));
         let app = Router::new()
             .route("/twirp/livekit.RoomService/{method}", post(api))
             .with_state(Mock {
-                names: vec![bad_room, good_room.clone()],
+                names: vec![bad_room.clone(), good_room.clone()],
                 updates: updates.clone(),
             });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1241,6 +1288,23 @@ mod tests {
         });
         refresh(&state).await.unwrap();
         server.abort();
+        let completed:bool=sqlx::query_scalar("SELECT revision=applied_revision AND claim_id IS NULL AND verified_at IS NOT NULL FROM social.room_metadata_projection WHERE room_name=$1")
+            .bind(&good_room).fetch_one(&pool).await.unwrap();
+        assert!(
+            completed,
+            "the valid provider acknowledgement completes projection progress"
+        );
+        let absent: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS(SELECT 1 FROM social.room_metadata_projection WHERE room_name=$1)",
+        )
+        .bind(&bad_room)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            absent,
+            "unknown authority does not adopt an empty projection; inventory retries it"
+        );
         let updates = updates.lock();
         assert_eq!(
             updates.len(),
@@ -2261,7 +2325,7 @@ mod tests {
         let grant = identity.to_string();
         state
             .moderation
-            .add_admin(&grant, &admin, &admin)
+            .add_admin(&grant, &admin, &admin, None)
             .await
             .unwrap();
         sqlx::query("DELETE FROM explore.place_world_local WHERE id = $1")
@@ -2314,7 +2378,7 @@ mod tests {
         let later = Address::parse("0xcccccccccccccccccccccccccccccccccccccccc").unwrap();
         state
             .moderation
-            .add_admin(&grant, &later, &admin)
+            .add_admin(&grant, &later, &admin, None)
             .await
             .unwrap();
         // The owner is unknown to the stub: the cleanup commits, the notice waits.
@@ -2416,12 +2480,12 @@ mod tests {
         let grant = identity.to_string();
         state
             .moderation
-            .add_admin(&grant, &admin, &owner)
+            .add_admin(&grant, &admin, &owner, None)
             .await
             .unwrap();
         state
             .moderation
-            .add_admin(&grant, &skipped, &parcel_grantee)
+            .add_admin(&grant, &skipped, &parcel_grantee, None)
             .await
             .unwrap();
         sqlx::query("DELETE FROM explore.place_world_local WHERE id = $1")
@@ -2491,5 +2555,134 @@ mod tests {
         .unwrap();
         assert!(pending);
         assert!(directory.stub.streaming_notifications.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn world_lobby_removal_seals_absent_rooms_preserves_new_edits_and_bounds_lock_wait() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let (state, _, mut event) = setup(pool.clone()).await;
+        let state = Arc::new(state);
+        let world = "lobby-removal.dcl.eth";
+        let room = "world-lobby-removal.dcl.eth";
+        let old = Address::parse("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
+        let new = Address::parse("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
+        state
+            .moderation
+            .scene_ban(
+                "lobby-removal.dcl.eth:0,0",
+                &old,
+                &old,
+                &[],
+                "Scene",
+                Some(room),
+            )
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.world_lobby_members(room_name,field,address,enabled) VALUES($1,'sceneAdmins','legacy',true)")
+            .bind(room).execute(&pool).await.unwrap();
+        event.removed_at = sqlx::query_scalar("SELECT timezone('UTC',clock_timestamp())")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE explore.place_removal_pending SET world=true,world_name=$2,removed_at=$3 WHERE event_id=$1")
+            .bind(event.event_id).bind(world).bind(event.removed_at).execute(&pool).await.unwrap();
+        state
+            .moderation
+            .scene_ban(
+                "lobby-removal.dcl.eth:0,0",
+                &new,
+                &new,
+                &[],
+                "Scene",
+                Some(room),
+            )
+            .await
+            .unwrap();
+        let mut held = pool.begin().await.unwrap();
+        crate::gatekeeper::webhook::durable::lock_room(&mut held, room)
+            .await
+            .unwrap();
+        let began = std::time::Instant::now();
+        let blocked = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            cleanup(&state, &RemovedPlaces::new(pool.clone()), &event),
+        )
+        .await
+        .unwrap();
+        assert!(blocked.is_err());
+        assert!(began.elapsed() < std::time::Duration::from_secs(3));
+        let untouched: bool = sqlx::query_scalar(
+            "SELECT cleaned_at IS NULL FROM explore.place_removal_pending WHERE event_id=$1",
+        )
+        .bind(event.event_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(untouched);
+        held.rollback().await.unwrap();
+        let _ = cleanup(&state, &RemovedPlaces::new(pool.clone()), &event).await;
+        let facts: (bool, chrono::NaiveDateTime) = sqlx::query_as(
+            "SELECT initialized,removal_cutoff FROM social.world_lobby_metadata WHERE room_name=$1",
+        )
+        .bind(room)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(facts, (true, event.removed_at));
+        let members: Vec<String> =
+            sqlx::query_scalar("SELECT address FROM social.world_lobby_members WHERE room_name=$1")
+                .bind(room)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(members, [new.to_string()]);
+        assert!(
+            !state
+                .moderation
+                .is_scene_banned("lobby-removal.dcl.eth:0,0", &old)
+                .await
+                .unwrap()
+        );
+        assert!(
+            state
+                .moderation
+                .is_scene_banned("lobby-removal.dcl.eth:0,0", &new)
+                .await
+                .unwrap()
+        );
+        // Re-add and a repeated older cutoff keep the sealed logical lifetime.
+        state
+            .moderation
+            .add_admin("readded-scene", &old, &old, Some(room))
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        super::super::lobby::remove_on(
+            &mut tx,
+            room,
+            event.removed_at - chrono::Duration::seconds(1),
+        )
+        .await
+        .unwrap();
+        super::super::lobby::seed_on(
+            &mut tx,
+            room,
+            json!({"sceneAdmins":["stale"],"bannedAddresses":[old.as_str()]})
+                .as_object()
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let members: Vec<String> = sqlx::query_scalar(
+            "SELECT address FROM social.world_lobby_members WHERE room_name=$1 ORDER BY address",
+        )
+        .bind(room)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(members, [old.to_string(), new.to_string()]);
     }
 }

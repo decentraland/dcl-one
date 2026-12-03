@@ -247,10 +247,8 @@ mod tests {
             .unwrap();
         tokio::time::sleep(Duration::from_millis(800)).await;
         let held = read_horizon(&pool, scope(60)).await.unwrap();
-        assert!(
-            held.ms == started - 1 && held.lag_ms >= 750,
-            "the store lock holder holds it: {held:?} from {started}"
-        );
+        assert_eq!(held.ms, started - 1, "the store lock holder holds it");
+        assert!(held.lag_ms >= 750, "{held:?}");
         assert!(!held.clamped);
 
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -308,10 +306,8 @@ mod tests {
         let (young, before) = open(&pool).await;
         tokio::time::sleep(Duration::from_millis(400)).await;
         let held = read_horizon(&pool, WRITERS).await.unwrap();
-        assert!(
-            held.ms == before - 1 && held.lag_ms >= 350,
-            "{held:?} from {before}"
-        );
+        assert_eq!(held.ms, before - 1, "the young transaction holds it");
+        assert!(held.lag_ms >= 350, "{held:?}");
         assert!(!held.clamped);
         young.rollback().await.unwrap();
     }
@@ -362,10 +358,13 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(
-            held.ms == started - 1 && held.lag_ms >= 750,
-            "the waiting writer holds it, the batch does not: {held:?} from {started}"
+        assert_eq!(
+            held.ms,
+            started - 1,
+            "the waiting writer holds it, the batch does not"
         );
+        assert!(held.lag_ms >= 750, "{held:?}");
+        assert!(!held.clamped);
 
         batch.rollback().await.unwrap();
         waiting.await.unwrap().rollback().await.unwrap();
