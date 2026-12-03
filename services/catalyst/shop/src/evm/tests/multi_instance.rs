@@ -22,7 +22,7 @@ use super::*;
 use crate::credits::Credits;
 use crate::credits::settlement::Revoker;
 use crate::evm::chain::ChainComponent;
-use crate::evm::fake_chain::{CallAnswer, ChainTx, FakeChain};
+use crate::evm::fake_chain::{CallAnswer, ChainTx, FakeChain, signed};
 use crate::test_db::OwnDatabase;
 
 const POLYGON: u64 = 137;
@@ -291,16 +291,101 @@ async fn ledgers(pool: &PgPool, users: &[PrivateKeySigner]) -> Ledgers {
 }
 
 /// The hash `key`'s row recorded for a send that did not reach the node.
-async fn recorded_unsent(pool: &PgPool, table: &str, key: &str) -> String {
-    let (status, hash): (String, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT status, tx_hash FROM {table} WHERE idempotency_key = $1"
-    )))
-    .bind(key)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert_eq!(status, "sent", "{key} is recorded before its send");
-    hash.unwrap_or_else(|| panic!("{key} recorded no hash"))
+/// A transaction recorded and never sent, as its row stores it.
+struct Recorded {
+    table: &'static str,
+    key: &'static str,
+    chain: Arc<FakeChain>,
+    hash: String,
+    from: Address,
+    nonce: u64,
+}
+
+impl Recorded {
+    async fn read(
+        pool: &PgPool,
+        table: &'static str,
+        key: &'static str,
+        chain: &Arc<FakeChain>,
+    ) -> Self {
+        let (status, hash, raw): (String, Option<String>, Option<String>) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT status, tx_hash, signed_tx FROM {table} WHERE idempotency_key = $1"
+            )))
+            .bind(key)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "sent", "{key} is recorded before its send");
+        let hash = hash.unwrap_or_else(|| panic!("{key} recorded no hash"));
+        let raw = raw.unwrap_or_else(|| panic!("{key} recorded no bytes"));
+        let (own, from, nonce) = signed(&raw).unwrap_or_else(|| panic!("{key}'s bytes decode"));
+        assert_eq!(
+            format!("{own:#x}"),
+            hash.to_lowercase(),
+            "{key}'s bytes hash to its hash"
+        );
+        Self {
+            table,
+            key,
+            chain: chain.clone(),
+            hash,
+            from,
+            nonce,
+        }
+    }
+
+    /// Another transaction holds this one's nonce on its chain.
+    fn displaced(&self) -> bool {
+        self.chain
+            .holder(self.from, self.nonce)
+            .is_some_and(|holder| format!("{holder:#x}") != self.hash.to_lowercase())
+    }
+
+    fn mined(&self) -> bool {
+        self.chain
+            .mined()
+            .iter()
+            .any(|tx| format!("{:#x}", tx.hash) == self.hash.to_lowercase())
+    }
+
+    /// Whether its key's row still holds it, and whether the row released it
+    /// as dead.
+    async fn state(&self, pool: &PgPool) -> (bool, bool) {
+        let (final_hash, released): (Option<String>, Option<Vec<String>>) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT tx_hash, released_tx_hashes FROM {} WHERE idempotency_key = $1",
+                self.table
+            )))
+            .bind(self.key)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        (
+            final_hash.as_deref() == Some(self.hash.as_str()),
+            released.unwrap_or_default().contains(&self.hash),
+        )
+    }
+}
+
+/// The recorded transactions signed at one nonce of one wallet on one
+/// chain, by the nonces their rows actually store: at most one of each
+/// group can ever mine.
+fn shared_nonces(recorded: &[Recorded]) -> Vec<Vec<&Recorded>> {
+    let mut groups: Vec<Vec<&Recorded>> = Vec::new();
+    for one in recorded {
+        match groups.iter_mut().find(|group| {
+            let first = group[0];
+            Arc::ptr_eq(&first.chain, &one.chain)
+                && first.from == one.from
+                && first.nonce == one.nonce
+        }) {
+            Some(group) => group.push(one),
+            None => groups.push(vec![one]),
+        }
+    }
+    groups.retain(|group| group.len() > 1);
+    groups
 }
 
 async fn relayed(pool: &PgPool, user: &PrivateKeySigner) -> bool {
@@ -339,27 +424,6 @@ fn passes(tasks: &mut JoinSet<()>, a: &Instance, b: &Instance) {
             revoker.run_pass(None).await.expect("revocation pass");
         });
     }
-}
-
-/// For each transaction recorded and never sent: whether its key's row
-/// still holds it, and whether the row released it as dead.
-async fn unsent_states(pool: &PgPool, unsent: &[(&str, &str, String)]) -> Vec<(bool, bool)> {
-    let mut states = Vec::new();
-    for (table, key, hash) in unsent {
-        let (final_hash, released): (Option<String>, Option<Vec<String>>) =
-            sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT tx_hash, released_tx_hashes FROM {table} WHERE idempotency_key = $1"
-            )))
-            .bind(key)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-        states.push((
-            final_hash.as_deref() == Some(hash.as_str()),
-            released.unwrap_or_default().contains(hash),
-        ));
-    }
-    states
 }
 
 /// The hashes both chains mined.
@@ -491,6 +555,9 @@ async fn two_instances_send_every_money_operation_once() {
     }
     stopped.abort();
     let _ = stopped.await;
+    // A send that finishes on its own after its caller stops learns here
+    // that the node never took it.
+    polygon.lose_stalled();
     // A broker buy and a NAME transfer are recorded, and their sends lost.
     polygon.drop_next_sends(1);
     find("buy-1").post(&a).await;
@@ -500,15 +567,15 @@ async fn two_instances_send_every_money_operation_once() {
         polygon.mined().is_empty() && ethereum.mined().is_empty(),
         "nothing reached either node yet"
     );
-    let unsent = [
-        ("shop.escrow_actions", "release-1"),
-        ("shop.broker_purchases", "buy-1"),
-        ("shop.name_transfers", "transfer-1"),
+    let recorded = [
+        Recorded::read(&db.pool, "shop.escrow_actions", "release-1", &polygon).await,
+        Recorded::read(&db.pool, "shop.broker_purchases", "buy-1", &polygon).await,
+        Recorded::read(&db.pool, "shop.name_transfers", "transfer-1", &ethereum).await,
     ];
-    let mut recorded = Vec::new();
-    for (table, key) in unsent {
-        recorded.push((table, key, recorded_unsent(&db.pool, table, key).await));
-    }
+    // Whether two of them share a nonce depends on how the signer picks
+    // one for a send after a lost one; the checks below follow the nonces
+    // the rows store.
+    let shared = shared_nonces(&recorded);
 
     // Both instances take every request at once, beside overlapping passes.
     // The first two NAME sends the node takes lose their answers (no relay
@@ -544,10 +611,12 @@ async fn two_instances_send_every_money_operation_once() {
         polygon.unmined() + ethereum.unmined() > 0,
         "mining was held but nothing waited for it"
     );
-    assert!(
-        polygon.unknown_while_held() + ethereum.unknown_while_held() > 0,
-        "no pass looked up a recorded send while another held its nonce"
-    );
+    if recorded.iter().any(Recorded::displaced) {
+        assert!(
+            polygon.unknown_while_held() + ethereum.unknown_while_held() > 0,
+            "no pass looked up a recorded send while another held its nonce"
+        );
+    }
     for chain in [&polygon, &ethereum] {
         chain.hold_mining(false);
     }
@@ -560,23 +629,33 @@ async fn two_instances_send_every_money_operation_once() {
             // Until now no nonce was final, so no recorded send may have been
             // released as dead, though two of them hold one nonce of one
             // wallet and cannot both have mined.
-            let states = unsent_states(&db.pool, &recorded).await;
-            assert!(
-                states.iter().all(|(_, released)| !released),
-                "a send was released before its nonce was final: {states:?}"
-            );
-            assert!(
-                recorded
-                    .iter()
-                    .any(|(.., hash)| !mined_hashes(&polygon, &ethereum).contains(hash)),
-                "no recorded send is left waiting for finality: {states:?}"
-            );
+            for one in &recorded {
+                let (_, released) = one.state(&db.pool).await;
+                assert!(
+                    !released,
+                    "{} was released before its nonce was final",
+                    one.key
+                );
+            }
+            for group in &shared {
+                let keys: Vec<_> = group.iter().map(|one| one.key).collect();
+                assert!(
+                    group.iter().filter(|one| one.mined()).count() <= 1,
+                    "{keys:?} share a nonce and more than one mined"
+                );
+                assert!(
+                    group.iter().any(|one| !one.mined() && one.displaced()),
+                    "{keys:?} share a nonce, yet none waits for finality"
+                );
+            }
             for chain in [&polygon, &ethereum] {
                 chain.lag_finality(0);
             }
             finality_checked = true;
         }
-        if ledgers(&db.pool, &users).await.unsettled.is_empty() {
+        // The finality check runs even when every row settled before it,
+        // as when no recorded send lost its nonce.
+        if finality_checked && ledgers(&db.pool, &users).await.unsettled.is_empty() {
             break;
         }
         age_dead_looks(&db.pool).await;
@@ -645,13 +724,32 @@ async fn two_instances_send_every_money_operation_once() {
         operations,
         "one mined effect per operation leg"
     );
-    // Each transaction recorded but never sent either went out later from
-    // its recorded bytes or was released as dead and replaced.
-    let states = unsent_states(&db.pool, &recorded).await;
-    assert!(
-        states.iter().all(|(holds, released)| holds ^ released),
-        "a recorded send is neither its key's final transaction nor released: {states:?}"
-    );
+    // Each transaction recorded but never sent went out later from its
+    // recorded bytes if its nonce was still free, and was released as dead
+    // and replaced if another transaction took it.
+    for one in &recorded {
+        let state = one.state(&db.pool).await;
+        let expected = if one.displaced() {
+            (false, true)
+        } else {
+            assert!(one.mined(), "{} holds its nonce but never mined", one.key);
+            (true, false)
+        };
+        assert_eq!(
+            state, expected,
+            "{} (nonce {}): (row holds it, released)",
+            one.key, one.nonce
+        );
+    }
+    // Recorded sends that share a nonce: at most one mined (none, when a
+    // later send took the nonce first), and the others were released.
+    for group in &shared {
+        let keys: Vec<_> = group.iter().map(|one| one.key).collect();
+        assert!(
+            group.iter().filter(|one| one.mined()).count() <= 1,
+            "{keys:?} share a nonce and more than one mined"
+        );
+    }
 
     a.state.pool.close().await;
     b.state.pool.close().await;

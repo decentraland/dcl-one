@@ -30,7 +30,7 @@
 //! ([`FakeChain::accepted_from`]), so tests can tell their clients apart.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use alloy_consensus::{SignableTransaction, Transaction as _, TxEnvelope};
@@ -40,6 +40,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::routing::post;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 /// A transaction the node accepted.
 #[derive(Debug, Clone)]
@@ -141,6 +142,9 @@ pub(crate) struct FakeChain {
     lost: AtomicU32,
     stall_sends: AtomicU32,
     stalled: AtomicU32,
+    /// Set by [`Self::lose_stalled`]: hanging sends end, never taken.
+    stall_over: AtomicBool,
+    stall_ended: Notify,
     calls: CallHandler,
     logs: LogsHandler,
 }
@@ -155,6 +159,8 @@ impl FakeChain {
             lost: AtomicU32::new(0),
             stall_sends: AtomicU32::new(0),
             stalled: AtomicU32::new(0),
+            stall_over: AtomicBool::new(false),
+            stall_ended: Notify::new(),
             calls: Box::new(|_, _| None),
             logs: Box::new(|_| Vec::new()),
         }
@@ -213,8 +219,8 @@ impl FakeChain {
         self.lost.load(Ordering::SeqCst)
     }
 
-    /// The next `n` sends are never answered and never taken: their callers
-    /// hang until they are stopped.
+    /// The next `n` sends are never taken, and hang unanswered until their
+    /// callers stop or [`Self::lose_stalled`] ends them.
     pub(crate) fn stall_next_sends(&self, n: u32) {
         self.stall_sends.store(n, Ordering::SeqCst);
     }
@@ -222,6 +228,23 @@ impl FakeChain {
     /// How many sends are hanging ([`Self::stall_next_sends`]).
     pub(crate) fn stalled(&self) -> u32 {
         self.stalled.load(Ordering::SeqCst)
+    }
+
+    /// Ends the hanging sends with a timeout, so a caller still waiting
+    /// learns its send was lost; none of them is taken.
+    pub(crate) fn lose_stalled(&self) {
+        self.stall_over.store(true, Ordering::SeqCst);
+        self.stall_ended.notify_waiters();
+    }
+
+    /// The transaction the node holds at `from`'s `nonce`, mined or pending.
+    pub(crate) fn holder(&self, from: Address, nonce: u64) -> Option<B256> {
+        self.ledger
+            .lock()
+            .unwrap()
+            .held
+            .get(&(from, nonce))
+            .copied()
     }
 
     /// While on, accepted transactions stay pending: known to lookups and
@@ -305,15 +328,27 @@ impl FakeChain {
         }
         if take(&self.stall_sends) {
             self.stalled.fetch_add(1, Ordering::SeqCst);
-            std::future::pending::<()>().await;
+            loop {
+                let ended = self.stall_ended.notified();
+                if self.stall_over.load(Ordering::SeqCst) {
+                    return Err("upstream request timeout".into());
+                }
+                ended.await;
+            }
         }
         if take(&self.drop_sends) {
             return Err("upstream request timeout".into());
         }
         let nonce = envelope.nonce();
         let mut ledger = self.ledger.lock().unwrap();
-        if ledger.txs.contains_key(&hash) {
-            return Err("already known".into());
+        if let Some(known) = ledger.txs.get(&hash) {
+            // A node drops mined transactions from its pool, so it answers
+            // their bytes by the nonce they used.
+            return Err(if known.block.is_some() {
+                "nonce too low".into()
+            } else {
+                "already known".into()
+            });
         }
         if let Some(holder) = ledger.held.get(&(from, nonce)).copied() {
             let mined = ledger.txs.get(&holder).is_some_and(|tx| tx.block.is_some());
@@ -406,6 +441,33 @@ impl FakeChain {
     fn head(&self) -> u64 {
         self.ledger.lock().unwrap().mined.len() as u64
     }
+
+    /// The block a tag or number names: `finalized` and `safe` are
+    /// [`Self::lag_finality`] blocks below the head; a number past the head
+    /// is the head (this chain has no missing blocks to answer `null` for).
+    fn block_number(&self, tag: &Value) -> u64 {
+        let ledger = self.ledger.lock().unwrap();
+        let head = ledger.mined.len() as u64;
+        match tag.as_str() {
+            Some("finalized" | "safe") => head.saturating_sub(ledger.finality_lag),
+            Some("earliest") => 0,
+            Some(number) if number.starts_with("0x") => {
+                u64::from_str_radix(&number[2..], 16).map_or(head, |n| n.min(head))
+            }
+            _ => head,
+        }
+    }
+}
+
+/// A signed transaction's hash, sender and nonce.
+pub(crate) fn signed(raw_hex: &str) -> Option<(B256, Address, u64)> {
+    let bytes = hex::decode(raw_hex.trim().trim_start_matches("0x")).ok()?;
+    let envelope = TxEnvelope::decode_2718(&mut &bytes[..]).ok()?;
+    Some((
+        alloy_primitives::keccak256(&bytes),
+        sender(&envelope)?,
+        envelope.nonce(),
+    ))
 }
 
 /// The recovered signer of a decoded transaction.
@@ -446,7 +508,7 @@ async fn answer(chain: &FakeChain, caller: &str, req: Value) -> Json<Value> {
         "eth_chainId" => Ok(json!(format!("{:#x}", chain.chain_id))),
         "eth_blockNumber" => Ok(json!(format!("{:#x}", chain.head()))),
         "eth_getBlockByNumber" => Ok(json!({
-            "number": format!("{:#x}", chain.head()),
+            "number": format!("{:#x}", chain.block_number(&params[0])),
             "baseFeePerGas": "0x3b9aca00",
             "timestamp": "0x6553f100",
         })),
@@ -519,7 +581,6 @@ mod tests {
         let signer = signer_over(&url);
         let to = Address::repeat_byte(0x11);
 
-        chain.lag_pending(0);
         chain.lag_pending(2);
         let first = signer.send_direct_call(to, Bytes::from_static(&[1])).await;
         assert!(first.is_ok(), "{first:?}");
@@ -577,7 +638,45 @@ mod tests {
 
         chain.hold_mining(false);
         assert_eq!((pending(), latest(), finalized()), (2, 2, 1));
+        assert_eq!(
+            [json!("latest"), json!("finalized"), json!("0x1")].map(|tag| chain.block_number(&tag)),
+            [2, 1, 1],
+            "blocks by tag"
+        );
         chain.lag_finality(0);
         assert_eq!(finalized(), 2);
+    }
+
+    /// Bytes sent again are "already known" while pending and "nonce too
+    /// low" once mined, as a node that dropped them from its pool answers;
+    /// neither is a second transaction at the nonce.
+    #[tokio::test]
+    async fn the_same_bytes_sent_again_are_not_a_violation() {
+        use alloy_consensus::TxLegacy;
+        use alloy_eips::eip2718::Encodable2718;
+        use alloy_primitives::{TxKind, U256};
+        use alloy_signer::SignerSync;
+
+        let chain = FakeChain::new(137);
+        let key = PrivateKeySigner::random();
+        let tx = TxLegacy {
+            chain_id: Some(137),
+            nonce: 0,
+            gas_price: 1,
+            gas_limit: 21_000,
+            to: TxKind::Call(Address::repeat_byte(0x11)),
+            value: U256::ZERO,
+            input: Bytes::new(),
+        };
+        let signature = key.sign_hash_sync(&tx.signature_hash()).unwrap();
+        let raw = hex::encode(TxEnvelope::from(tx.into_signed(signature)).encoded_2718());
+
+        chain.hold_mining(true);
+        assert!(chain.send(&raw, "").await.is_ok());
+        assert_eq!(chain.send(&raw, "").await, Err("already known".into()));
+        chain.hold_mining(false);
+        assert_eq!(chain.send(&raw, "").await, Err("nonce too low".into()));
+        assert!(chain.violations().is_empty());
+        assert_eq!(chain.mined().len(), 1);
     }
 }
