@@ -49,6 +49,7 @@ use wallet::{
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
+const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
 
 // The shared launch params (realm, position, preview, base domain, pulse server, content
 // server, and whatever gets added later — accepted here automatically) plus the headless-only
@@ -425,6 +426,11 @@ fn main() -> AppExit {
     // Headless is always a server: a lost JS sidecar must restart the whole engine (the
     // desktop client and the scene_runner tests leave this false).
     dcl_deno_ipc::EXIT_ON_SIDECAR_LOSS.store(true, std::sync::atomic::Ordering::SeqCst);
+    // V8 sizes a young generation for a browser tab; each scene isolate on a server commits its
+    // semi-spaces in full while idle
+    if std::env::var_os(dcl_deno_ipc::SCENE_V8_FLAGS_ENV).is_none() {
+        std::env::set_var(dcl_deno_ipc::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
+    }
     init_runtime().unwrap();
 
     println!(
