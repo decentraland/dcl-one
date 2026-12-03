@@ -4,7 +4,8 @@
 //! their receipts and moves them to the status the receipt implies. Escrow
 //! actions and NAME transfers recorded with their signed bytes are re-sent
 //! from them first, and released once they provably can never mine
-//! (`super::recorded`).
+//! (`super::recorded`). Keyless escrow actions left `pending` with nothing
+//! recorded, which no claim can take over, are marked `error`.
 
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use chrono::NaiveDateTime;
 use sqlx::Row;
 
 use super::calls::PurchaseMode;
+use super::claims::RECORDED_PENDING_TAKEOVER_SECS;
 use super::recorded::{self, Ledger, Recheck};
 use crate::evm::signer::{DirectSigner, ReceiptOutcome};
 use crate::evm::{State, now};
@@ -130,21 +132,51 @@ pub async fn reconcile_once(
                 continue;
             }
         };
-        if let Some(new_status) = next_broker_status(&status, mode, outcome) {
-            sqlx::query(
-                "UPDATE shop.broker_purchases SET status = $2, updated_at = timezone('UTC', now()) \
-                 WHERE idempotency_key = $1 AND status = $3",
+        if let Some(new_status) = next_broker_status(&status, mode, outcome)
+            && advance_broker(
+                &state.pool,
+                &key,
+                &status,
+                new_status,
+                tx_hash.as_deref(),
+                forward_tx_hash.as_deref(),
             )
-            .bind(&key)
-            .bind(new_status)
-            .bind(&status)
-            .execute(&state.pool)
-            .await?;
+            .await?
+        {
             advanced += 1;
             tracing::info!(idempotency_key = %key, from = %status, to = %new_status, tx_hash = %hash, "reconcile: broker buy advanced from receipt");
         }
     }
     Ok(advanced)
+}
+
+/// Moves a broker buy from the status this pass read to the one its receipt
+/// implies, only while the row still names the transactions the receipt was
+/// read for. A buy released as dead and sent again under the same key holds a
+/// new transaction in the same status: the old one's receipt (a revert, which
+/// would open a refund beside the live buy) is not its outcome. `false` when
+/// the row moved on.
+async fn advance_broker(
+    pool: &sqlx::PgPool,
+    key: &str,
+    from: &str,
+    to: &str,
+    tx_hash: Option<&str>,
+    forward_tx_hash: Option<&str>,
+) -> sqlx::Result<bool> {
+    let moved = sqlx::query(
+        "UPDATE shop.broker_purchases SET status = $2, updated_at = timezone('UTC', now()) \
+         WHERE idempotency_key = $1 AND status = $3 \
+           AND tx_hash IS NOT DISTINCT FROM $4 AND forward_tx_hash IS NOT DISTINCT FROM $5",
+    )
+    .bind(key)
+    .bind(to)
+    .bind(from)
+    .bind(tx_hash)
+    .bind(forward_tx_hash)
+    .execute(pool)
+    .await?;
+    Ok(moved.rows_affected() > 0)
 }
 
 pub async fn reconcile_name_transfers_once(
@@ -160,7 +192,54 @@ pub async fn reconcile_escrow_actions_once(
     signer: &DirectSigner,
     pass_clock: NaiveDateTime,
 ) -> Result<u64, sqlx::Error> {
-    reconcile_recorded_once(state, signer, Ledger::EscrowActions, pass_clock).await
+    let chain = crate::types::chain_id_column(signer.chain_id())?;
+    // A failure here only delays the sweep to the next pass; the receipt
+    // reconciliation below still runs.
+    let failed = fail_stale_keyless_escrow_actions(&state.pool, chain)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "reconcile: stale keyless escrow sweep failed; will retry next tick");
+            0
+        });
+    Ok(failed + reconcile_recorded_once(state, signer, Ledger::EscrowActions, pass_clock).await?)
+}
+
+/// Marks `error` the keyless escrow actions (`idempotency_key IS NULL`) left
+/// `pending` with no recorded transaction for longer than
+/// [`RECORDED_PENDING_TAKEOVER_SECS`] on the database clock, which stamped
+/// their insert: their caller stopped
+/// before recording, so nothing was sent, and with no key no claim can ever
+/// take them over. Only `write_ahead` rows: one kept from before that rule may
+/// have been sent before its record. Fenced like the record, so a caller
+/// still signing then records and sends nothing. At most [`DUE_BATCH`] rows
+/// per pass, through `escrow_actions_keyless_pending_idx`.
+async fn fail_stale_keyless_escrow_actions(
+    pool: &sqlx::PgPool,
+    chain: i64,
+) -> Result<u64, sqlx::Error> {
+    let failed = sqlx::query(
+        "UPDATE shop.escrow_actions SET status = 'error', updated_at = timezone('UTC', now()) \
+         WHERE id IN (\
+           SELECT id FROM shop.escrow_actions \
+           WHERE status = 'pending' AND idempotency_key IS NULL AND write_ahead AND tx_hash IS NULL \
+             AND chain_id = $1 AND updated_at < timezone('UTC', now()) - make_interval(secs => $2) \
+           ORDER BY id LIMIT $3) \
+           AND status = 'pending' AND idempotency_key IS NULL AND write_ahead AND tx_hash IS NULL \
+           AND updated_at < timezone('UTC', now()) - make_interval(secs => $2)",
+    )
+    .bind(chain)
+    .bind(f64::from(RECORDED_PENDING_TAKEOVER_SECS))
+    .bind(DUE_BATCH)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if failed > 0 {
+        tracing::warn!(
+            failed,
+            "reconcile: keyless escrow actions left pending with nothing recorded marked 'error'"
+        );
+    }
+    Ok(failed)
 }
 
 /// Settles the due `sent` rows of a one-leg ledger. A row recorded with its
@@ -253,6 +332,71 @@ pub async fn run_pass(state: &Arc<State>, ctx: &JobContext) -> anyhow::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A buy released as dead and sent again keeps its key and its status
+    /// with a new transaction: the receipt of the one it replaced settles
+    /// nothing.
+    #[tokio::test]
+    async fn a_receipt_of_a_replaced_transaction_does_not_move_the_buy() {
+        let Some(db) = crate::test_db::OwnDatabase::create("broker_receipt_fence").await else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO shop.broker_purchases \
+             (idempotency_key, collection, escrow_address, price_wei, chain_id, mode, status, tx_hash, forward_tx_hash) VALUES \
+             ('buy', '0x00', '0x00', 0, 137, 'primary', 'sent', '0xnew', NULL), \
+             ('forward', '0x00', '0x00', 0, 137, 'primary', 'forwarding', '0xbuy', '0xnew-forward')",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let status = async |key: &str| -> String {
+            sqlx::query_scalar(
+                "SELECT status FROM shop.broker_purchases WHERE idempotency_key = $1",
+            )
+            .bind(key)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        };
+        let advance = async |key: &str, from: &str, to: &str, tx: &str, forward: Option<&str>| {
+            advance_broker(&db.pool, key, from, to, Some(tx), forward)
+                .await
+                .unwrap()
+        };
+
+        assert!(!advance("buy", "sent", "reverted", "0xold", None).await);
+        assert_eq!(status("buy").await, "sent");
+        assert!(advance("buy", "sent", "confirmed", "0xnew", None).await);
+        assert_eq!(status("buy").await, "confirmed");
+        // The status moved on: the same receipt read by an overlapping pass.
+        assert!(!advance("buy", "sent", "confirmed", "0xnew", None).await);
+
+        assert!(
+            !advance(
+                "forward",
+                "forwarding",
+                "reverted",
+                "0xbuy",
+                Some("0xold-forward")
+            )
+            .await
+        );
+        assert!(!advance("forward", "forwarding", "reverted", "0xbuy", None).await);
+        assert_eq!(status("forward").await, "forwarding");
+        assert!(
+            advance(
+                "forward",
+                "forwarding",
+                "confirmed",
+                "0xbuy",
+                Some("0xnew-forward")
+            )
+            .await
+        );
+        assert_eq!(status("forward").await, "confirmed");
+        db.drop().await;
+    }
 
     #[tokio::test]
     async fn receipt_sweeps_resume_and_retry_a_blocked_prefix() {

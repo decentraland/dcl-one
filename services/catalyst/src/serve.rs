@@ -15,6 +15,8 @@ use crate::{
 
 #[path = "serve_adapters.rs"]
 mod adapters;
+#[path = "serve_authority.rs"]
+mod authority;
 #[path = "serve_health.rs"]
 mod health;
 #[path = "serve_lifecycle.rs"]
@@ -66,6 +68,52 @@ mod worlds_comms_tests {
             "dev credentials"
         );
         assert!(!worlds_comms_online(&livekit(true, "")), "no signaling URL");
+    }
+}
+
+#[cfg(test)]
+mod webhook_startup_tests {
+    #[tokio::test]
+    async fn serve_refuses_an_unknown_live_reader_before_database_connection() {
+        // Serve installs process-global tracing and metrics. Isolate its real
+        // startup path from the other tests' registries.
+        const CHILD: &str = "CATALYST_WEBHOOK_STARTUP_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "serve::webhook_startup_tests::serve_refuses_an_unknown_live_reader_before_database_connection",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = listener.local_addr().unwrap().to_string();
+        drop(listener);
+        let config = crate::config::Config::parse_env_for_tests([
+            ("DATABASE_URL", "not-a-postgres-url"),
+            ("SERVE_METRICS_BIND", bind.as_str()),
+            ("LIVEKIT_API_KEY", "APItest"),
+            ("LIVEKIT_API_SECRET", "test-secret"),
+            ("SOCIAL_WRITES_ENABLED", "true"),
+        ])
+        .unwrap();
+        let error = format!("{:#}", super::serve(config).await.unwrap_err());
+        assert!(
+            error.contains("LIVEKIT_LIVE_PARTICIPANTS_API_URL"),
+            "{error}"
+        );
+        assert!(!error.contains("DATABASE_URL"), "{error}");
     }
 }
 
@@ -176,6 +224,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         tracing::warn!("{warning}");
     }
     config.resolve_secret_files()?;
+    let comms_settings = comms_settings(&config)?;
     config.content.eth_rpc_url()?;
     let sync_settings = SyncSettings::from_config(&config)?;
     let pool = db::connect_pool(
@@ -209,6 +258,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             })?,
     );
 
+    storage.denylist().bind_authority(pool.clone());
+
     // ONE SyncStatus: the orchestrator writes it, /about and /status read it.
     let sync_status = Arc::new(content::SyncStatus::default());
     let content = Arc::new(content::ContentState::with_sync(
@@ -241,7 +292,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if !config.node.fleet_jobs_enabled {
         tracing::info!("FLEET_JOBS_ENABLED=false: fleet jobs stand down in this process");
     }
-    let jobs = Arc::new(crate::settings::jobs_from_config(&config, &pool));
+    let jobs = Arc::new(crate::settings::jobs_from_config(&config, &pool)?);
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
     // Every process mirrors the sync leader's state from the database into its
@@ -388,6 +439,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "PUBLIC_URL is unset: place report upload URLs and asset links use the bind address"
         );
     }
+    if let Some(warning) = catalyst_config::posture::unscored_votes(&config) {
+        tracing::warn!("{warning}");
+    }
     let explore_settings = explore::Settings {
         content_public_url: content.settings.content_public_url.clone(),
         asset_rewrite_base: explore::Settings::asset_rewrite_base_for(
@@ -438,6 +492,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .collect(),
         places_base_url: config.explore.places_base_url.trim().to_string(),
         places_moderation_webhook: config.explore.places_moderation_webhook.clone(),
+        places_ingestion_webhook: config.explore.places_ingestion_webhook.clone(),
         snapshot_score_url: Some(config.explore.snapshot_score_url.trim().to_string())
             .filter(|u| !u.is_empty()),
         events_base_url: config
@@ -537,7 +592,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let about_comms =
         about_comms.map(|settings| Arc::new(content::about_comms::AboutCommsState::new(settings)));
 
-    let comms_settings = comms_settings(&config)?;
     let mut worlds_settings = worlds::Settings::from_config(&config)
         .with_global_scenes_urn(config.worlds_content.global_scenes_urn.as_deref());
     worlds_settings.realm_name_strip_ens = config.worlds_content.worlds_realm_name_strip_ens;
@@ -661,6 +715,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         });
     }
     spawn_staging_sweep(&jobs, storage.clone());
+    spawn_rate_limit_sweep(&jobs, pool.clone());
     // Expired partial uploads (content::partial_deployments) are reclaimed
     // only where they can be made: a node taking local writes.
     if config.writes.content_writes() {
@@ -900,6 +955,20 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .load_withheld()
         .await
         .context("loading camera_reel.withheld_blobs")?;
+    let camera_projection = camera_reel.clone();
+    jobs.spawn_periodic(
+        "camera-withheld-reload",
+        jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
+        move |_ctx| {
+            let state = camera_projection.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), state.load_withheld())
+                    .await
+                    .context("camera moderation reload timed out")??;
+                Ok(())
+            }
+        },
+    );
     camera_reel.spawn_ranking_job(&jobs);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
@@ -1220,6 +1289,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         outfits.eip1654.clone(),
     ));
     subscriptions.spawn_jobs(&jobs);
+    stage5_ops.credits.credits.spawn_packs_reload(&jobs);
     stage5_ops.credits.start_receipts(
         shop::credits::receipts::Sender {
             mailer: Arc::new(adapters::ShopMailer(social.notifications.email.clone())),
@@ -1273,10 +1343,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .gatekeeper
             .set_platform_moderator_flags(social.communities.flags.clone());
     }
-    social
-        .communities
-        .referral
-        .set_denylist(explorer_api.denylist.clone());
     communities::ranking::spawn_jobs(&social.communities, &jobs);
     communities::compliance::spawn_job(&social.communities, &jobs);
     // A permission, access-setting or block edit reaches the running rooms
@@ -1289,6 +1355,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .add_revocation_sink(Arc::new(worlds::core::CommsRoomRevocations(
             comms_stage.gatekeeper.clone(),
         )));
+    // The Registry's world manifest of a world held here comes from the worlds core.
+    explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
     // A community exit re-decides admission to the worlds listing it.
     social
         .communities
@@ -1329,6 +1397,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         }
     });
     comms_stage.gatekeeper.spawn_jobs(&jobs);
+    authority::spawn(
+        &jobs,
+        &pool,
+        &comms_stage.gatekeeper,
+        stage5.scene_host.clone(),
+    );
     social.media.spawn_jobs(&jobs);
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);
@@ -1570,7 +1644,24 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             snapshot_gen,
         },
     );
+    jobs.verify_lease_names().await?;
     run_http(addr, app, connector_lifecycle, &jobs).await
+}
+
+/// Shared rate limit buckets that are full again, deleted by one process.
+fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
+    use crate::shared::fleet_limit;
+    jobs.spawn_periodic_leased(
+        fleet_limit::SWEEP_JOB,
+        jobs::PeriodicCfg::every(fleet_limit::SWEEP_INTERVAL),
+        move |_ctx| {
+            let pool = pool.clone();
+            async move {
+                fleet_limit::sweep(&pool).await?;
+                Ok(())
+            }
+        },
+    );
 }
 
 /// Staging files of blob writers that died before their rename, swept by one

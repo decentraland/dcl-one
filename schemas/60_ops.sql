@@ -43,6 +43,44 @@ CREATE TABLE ops.process_jobs (
 );
 CREATE INDEX process_jobs_sampled_at_idx ON ops.process_jobs (sampled_at);
 
+-- The fencing generation of each fleet job lease (`catalyst-jobs`, `Leases`).
+-- The process that takes a lease raises `generation` on the session holding
+-- the lease's advisory lock; a transaction of a pass run under that lease
+-- reads its row FOR SHARE just before it commits and refuses a generation
+-- other than its own, so no write of a pass commits after its successor's
+-- claim. One row per lease name ever taken in a namespace. `name_hash` is the
+-- name's 32-bit lock key (`hashtext(name)`): two names of a namespace with one
+-- key would share one lock, and the second to claim is refused. `backend_pid`
+-- and `claimed_at` are diagnostics only.
+CREATE TABLE ops.job_lease_fence (
+    namespace text NOT NULL,
+    name text NOT NULL,
+    name_hash integer NOT NULL,
+    generation bigint NOT NULL CHECK (generation > 0),
+    backend_pid integer NOT NULL,
+    claimed_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp()),
+    PRIMARY KEY (namespace, name),
+    CONSTRAINT job_lease_fence_one_name_per_lock_key UNIQUE (namespace, name_hash)
+);
+
+-- Rate limit buckets every process of the node shares
+-- (`shared::fleet_limit`): one row per (limit, key) that has spent tokens.
+-- `full_at` is when the bucket is back to full, so a row whose `full_at` has
+-- passed and no row are the same bucket; the sweep deletes those. One
+-- conditional upsert per admitted spend, by primary key; the index orders
+-- the sweep. Rows are disposable: losing them re-opens the budgets once. The
+-- database clock supplies the time, so processes share it. No FK: a key is
+-- a wallet, a client address or a pair the limit's owner names.
+CREATE TABLE ops.rate_limit_buckets (
+    scope text NOT NULL,
+    key text NOT NULL,
+    full_at timestamp without time zone NOT NULL,
+    CONSTRAINT rate_limit_buckets_pkey PRIMARY KEY (scope, key),
+    CONSTRAINT rate_limit_buckets_scope_check CHECK (length(scope) BETWEEN 1 AND 64),
+    CONSTRAINT rate_limit_buckets_key_check CHECK (octet_length(key) <= 512)
+);
+CREATE INDEX rate_limit_buckets_full_at_idx ON ops.rate_limit_buckets (full_at);
+
 -- ══════════════════════════════════════════════════════════════════════════
 -- credits
 -- ══════════════════════════════════════════════════════════════════════════
@@ -997,3 +1035,48 @@ CREATE TRIGGER goal_grants_balance_notify
 CREATE TRIGGER usages_balance_notify
     AFTER INSERT ON credits.usages
     FOR EACH ROW EXECUTE FUNCTION credits.notify_balance_of_sender();
+
+-- Commit-ordered publication marker for this owner's display cache.
+CREATE TABLE credits.packs_revision (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
+);
+
+CREATE FUNCTION credits.advance_packs_revision() RETURNS trigger AS $$
+BEGIN
+    IF TG_NARGS = 0 THEN RETURN NULL; END IF;
+    -- Empty DML and unchanged updates never acquire the singleton row lock.
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT FROM changed_new) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT FROM changed_old) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF NOT EXISTS (SELECT to_jsonb(r) FROM changed_new r
+                       EXCEPT ALL SELECT to_jsonb(r) FROM changed_old r) THEN
+            RETURN NULL;
+        END IF;
+    END IF;
+    INSERT INTO credits.packs_revision (singleton, revision) VALUES (true, 1)
+    ON CONFLICT (singleton) DO UPDATE SET revision = credits.packs_revision.revision + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER packs_packs_revision_changed
+    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON credits.packs
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision();
+CREATE TRIGGER packs_packs_revision_changed_truncate
+    AFTER TRUNCATE ON credits.packs
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');
+CREATE TRIGGER packs_packs_revision_changed_insert
+    AFTER INSERT ON credits.packs
+    REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');
+CREATE TRIGGER packs_packs_revision_changed_update
+    AFTER UPDATE ON credits.packs
+    REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');
+CREATE TRIGGER packs_packs_revision_changed_delete
+    AFTER DELETE ON credits.packs
+    REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');

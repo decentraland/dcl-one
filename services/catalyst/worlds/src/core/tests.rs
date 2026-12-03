@@ -2133,6 +2133,110 @@ async fn store_png(f: &Fixture) -> String {
 }
 
 #[tokio::test]
+async fn thumbnail_publication_reuses_one_connection_and_propagates_authority_failure() {
+    let Some(database) = crate::db::scratch::OwnedDatabase::new(
+        "world-thumbnail-authority",
+        crate::db::scratch::Schema::Full,
+        1,
+    )
+    .await
+    else {
+        return;
+    };
+    let f = fixture_on_pool(
+        database.pool.clone(),
+        PersonalWorldsPolicy::disabled(),
+        None,
+        None,
+        test_settings(),
+        "",
+    )
+    .await;
+    f.storage.denylist().bind_authority(f.pool.clone());
+    let owner = Wallet::random().address;
+    let thumb = store_png(&f).await;
+    let world = world_name();
+    let entity = scene_entity(&world, "Thumbnail world", &thumb, "0,0", &["0,0"]);
+    let entity_id = hash_bytes_v1(entity.to_string().as_bytes());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        deploy(
+            &f,
+            &world,
+            &owner,
+            &entity_id,
+            &entity,
+            &["0,0"],
+            &Deploy::Owner,
+        ),
+    )
+    .await
+    .expect("thumbnail authority must reuse the sole held connection")
+    .unwrap();
+    let settings = store::get_world_settings(&f.pool, &world)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settings.thumbnail_hash.as_deref(), Some(thumb.as_str()));
+
+    // A failed authority read must not turn a valid image into an absent setting
+    // and then commit the publication. Keep the lock held through that assertion.
+    sqlx::query("SET statement_timeout = '100ms'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let writer = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*f.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut held = writer.begin().await.unwrap();
+    sqlx::query("LOCK TABLE content.denylist IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let failed_world = world_name();
+    let entity = scene_entity(
+        &failed_world,
+        "Unavailable authority",
+        &thumb,
+        "0,0",
+        &["0,0"],
+    );
+    let entity_id = hash_bytes_v1(entity.to_string().as_bytes());
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        deploy(
+            &f,
+            &failed_world,
+            &owner,
+            &entity_id,
+            &entity,
+            &["0,0"],
+            &Deploy::Owner,
+        ),
+    )
+    .await
+    .expect("the caller's shorter authority timeout stays bounded")
+    .unwrap_err();
+    assert_eq!(error.status(), 500);
+    assert!(
+        store::get_world_settings(&f.pool, &failed_world)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(timeout, "100ms");
+    held.rollback().await.unwrap();
+    writer.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
 async fn deploy_populates_settings_and_read_surfaces() {
     let Some(f) = fixture().await else { return };
     let (world, owner) = (world_name(), Wallet::random().address);
@@ -4164,6 +4268,136 @@ async fn manifest_keeps_total_order_limit_and_empty_worlds_in_one_query() {
     .await;
     assert_eq!(body["total"], 513);
     assert_eq!(body["spawn_coordinate"], json!({ "x": "0", "y": "0" }));
+}
+
+async fn insert_scene(
+    pool: &PgPool,
+    world: &WorldName,
+    entity_id: &str,
+    parcels: &[String],
+    mirror_source: Option<&str>,
+) {
+    sqlx::query(
+        "INSERT INTO worlds.world_scenes \
+         (world_name, entity_id, deployment_auth_chain, entity, deployer, parcels, size, \
+          mirror_source) \
+         VALUES ($1, $2, '[]', '{}', 'owner', $3, 0, $4)",
+    )
+    .bind(world.key())
+    .bind(entity_id)
+    .bind(parcels)
+    .bind(mirror_source)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The Registry route's layout lists every occupied parcel of the world's
+/// local scenes, which the worlds route's capped list does not; a world held
+/// only as a mirrored copy is not its to answer; a blocked world, a refused
+/// name and a world without a scene have no parcel.
+#[tokio::test]
+async fn the_registry_layout_is_local_uncapped_and_empty_for_refused_worlds() {
+    let Some(f) = fixture().await else { return };
+    let denylist = crate::content::Denylist::default();
+    denylist.add("denied");
+    let layout = async |world: &WorldName| {
+        super::manifest::registry_layout(&f.state, world.display(), &denylist)
+            .await
+            .unwrap()
+    };
+
+    let own = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name, spawn_coordinates) VALUES ($1, '-2,0')")
+        .bind(own.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let line: Vec<String> = (-3..510).rev().map(|i| format!("{i},0")).collect();
+    insert_scene(&f.pool, &own, "kept", &line, None).await;
+    insert_scene(&f.pool, &own, "denied", &["800,0".to_string()], None).await;
+    insert_scene(
+        &f.pool,
+        &own,
+        "copy",
+        &["900,0".to_string()],
+        Some("https://worlds.example"),
+    )
+    .await;
+    let ours = layout(&own).await.expect("a world held here");
+    assert_eq!(ours.total, 513);
+    assert_eq!(
+        ours.parcels,
+        (-3..510).map(|i| format!("{i},0")).collect::<Vec<_>>(),
+        "every parcel, ordered by x, without the mirrored and the denied scene"
+    );
+    assert_eq!(ours.spawn_coordinates.as_deref(), Some("-2,0"));
+    let route = store::world_manifest(&f.pool, &own).await.unwrap().unwrap();
+    assert_eq!(route.total, 515, "the worlds route counts every scene");
+    assert_eq!(route.parcels.len(), 500, "and lists the first 500");
+
+    let bare = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(bare.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let empty = layout(&bare).await.expect("a world held here");
+    assert_eq!((empty.total, empty.parcels.len()), (0, 0));
+
+    let blocked = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name, blocked_since) VALUES ($1, now())")
+        .bind(blocked.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    insert_scene(&f.pool, &blocked, "scene", &["0,0".to_string()], None).await;
+    let refused = layout(&blocked).await.expect("a world held here");
+    assert_eq!((refused.total, refused.parcels.len()), (0, 0));
+
+    let banned = world_name();
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1)")
+        .bind(banned.key())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    insert_scene(&f.pool, &banned, "scene", &["0,0".to_string()], None).await;
+    {
+        let _deny = DenyListed::seed(&f.state.names, vec![banned.label().to_string()]);
+        let refused = layout(&banned).await.expect("answered, not forwarded");
+        assert_eq!((refused.total, refused.parcels.len()), (0, 0));
+    }
+    assert_eq!(layout(&banned).await.unwrap().total, 1);
+
+    let mirrored = world_name();
+    sqlx::query(
+        "INSERT INTO worlds.worlds (name, mirror_source) \
+         VALUES ($1, 'https://worlds.example')",
+    )
+    .bind(mirrored.key())
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    insert_scene(
+        &f.pool,
+        &mirrored,
+        "scene",
+        &["0,0".to_string()],
+        Some("https://worlds.example"),
+    )
+    .await;
+    assert!(
+        super::manifest::registry_layout(&f.state, mirrored.display(), &denylist)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        super::manifest::registry_layout(&f.state, world_name().display(), &denylist)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -9063,21 +9297,24 @@ async fn concurrent_publishes_cannot_overrun_the_allowance_together() {
         .await
         .unwrap();
     let mut publishes = Vec::new();
+    let mut publisher_pids = Vec::new();
     for ((world, charge), tag) in [&a, &b].into_iter().zip(charges).zip(['c', 'e']) {
         let (id, entity) = (cid(tag), scene_at(1, &["0,0"]));
         f.storage
             .store(&id, bytes::Bytes::from(entity.to_string()))
             .await
             .unwrap();
-        let (pool, storage, world, owner) = (
-            f.pool.clone(),
-            f.storage.clone(),
-            world.clone(),
-            owner.clone(),
+        let mut conn = f.pool.acquire().await.unwrap();
+        publisher_pids.push(
+            sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap(),
         );
+        let (storage, world, owner) = (f.storage.clone(), world.clone(), owner.clone());
         publishes.push(tokio::spawn(async move {
-            store::deploy_scene(
-                &pool,
+            store::deploy_scene_with_on(
+                &mut conn,
                 &storage,
                 SceneDeployment {
                     world: &world,
@@ -9093,14 +9330,38 @@ async fn concurrent_publishes_cannot_overrun_the_allowance_together() {
                     quota: Some(&charge),
                     name_check: None,
                 },
+                None,
             )
             .await
         }));
     }
-    wait_for_lock(&f.pool, blocker, 2).await;
+    // The first publisher holds the catalogue revision row before waiting on quota;
+    // the second can wait on that publisher. Observe these exact sessions through
+    // the whole blocking chain, rather than requiring both to wait directly on quota.
+    assert!(
+        crate::shared::test_wait::until(async || {
+            sqlx::query_scalar::<_, i64>(
+                "WITH RECURSIVE blocked(pid) AS (
+                    SELECT $1::integer
+                    UNION
+                    SELECT a.pid FROM pg_stat_activity a
+                    JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))
+                    WHERE a.wait_event_type = 'Lock'
+                ) SELECT count(*) FROM blocked WHERE pid = ANY($2)",
+            )
+            .bind(blocker)
+            .bind(&publisher_pids)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap()
+                == 2
+        })
+        .await,
+        "both publishers must depend on the held quota lock"
+    );
     assert!(
         publishes.iter().all(|p| !p.is_finished()),
-        "both wait for the lock"
+        "both publishers remain blocked"
     );
     held.commit().await.unwrap();
 

@@ -52,6 +52,8 @@ export const NOTIFICATIONS_COPY = {
     withEmail:
       "If you'd like to update your email address, edit it below. Make sure to check for the confirmation email in your inbox afterwards!",
     pendingApproval: "This email address is awaiting confirmation.",
+    saved: "Your email settings were saved.",
+    resending: "Sending confirmation email…",
     confirmationSent: "Confirmation email sent, check your inbox.",
     confirmedDescription: "Your email has been confirmed.",
     submit: "Submit",

@@ -62,6 +62,7 @@ integrated web client, Sites supplies its origin's service URLs at boot.
 On desktop, native HTTP Fetch from the bundled bridge or an operator-selected
 `--system-scene` can reach loopback and LAN services outside preview, including through
 an explicit HTTP service override. The HTTP client blocks link-local and metadata addresses.
+
 Ordinary and authoritative hosted scenes use their own address policies. Native scene
 WebSockets follow the same rule as native Fetch: preview (on desktop or on an authoritative
 server launched in preview), the bundled bridge and an operator-selected `--system-scene` on
@@ -69,6 +70,9 @@ desktop may use `ws://` and reach loopback and LAN addresses; every other scene,
 every non-preview scene on the authoritative server, needs `wss://` to a public address.
 Link-local and metadata addresses stay blocked in every mode. TLS
 certificates are checked against the operating system's trust store.
+
+Native scene Fetch ignores automatic proxy settings, including proxy environment variables.
+It requires a direct connection on networks that mandate an HTTP proxy.
 
 Use HTTPS for remote deployments. Plain HTTP sends signed headers and any request
 credentials in cleartext.
@@ -115,6 +119,8 @@ corepack pnpm@12.21.0 --dir react-web install --frozen-lockfile --ignore-scripts
 corepack pnpm@12.21.0 --dir react-web/bridge-scene install --frozen-lockfile --ignore-scripts
 corepack pnpm@12.21.0 --dir react-web/bridge-scene --filter @dcl/hashing build
 corepack pnpm@12.21.0 --dir react-web run bundle:native
+corepack pnpm@12.21.0 --dir movement-scene install --frozen-lockfile --ignore-scripts
+corepack pnpm@12.21.0 --dir movement-scene run export-native
 cargo build --release --locked --package dcl_deno_ipc
 cargo build --release --locked
 ```
@@ -157,7 +163,8 @@ the transfer traces. The web client continues to use the browser's Network panel
 ## Web
 
 `just wasm` builds the wasm package and the sandbox worker bundle, then starts the page dev
-server and the bridge. The page boots the engine from `deploy/web/engine/pkg/`. Kill any stale
+server and the bridge and movement scenes' live previews (:8100, :8101), which the page runs in
+place of the exports a build ships. The page boots the engine from `deploy/web/engine/pkg/`. Kill any stale
 dev server on the ports first; a reused one serves the old build.
 
 For the distributable, run `make web` in repository-root `apps/bevy-explorer`
@@ -330,20 +337,32 @@ State, in every build:
   two runs compare the same crowd; `seed` alone goes back to a new crowd each time.
   `cap <n>` sets Max Avatars for the session only (1 to 1025), past the setting's range (1 to 100), and
   `cap all` sets no cap, as the player's Unlimited Avatars setting does, so real players and scene avatars hide no demo avatar: either wins
-  over the Max Avatars and Unlimited Avatars settings, which it neither changes nor saves, until `cap` alone goes back
-  to the setting. The reply is JSON: `count`, `built` (demo avatars whose build finished), `shown` (not
+  over the Max Avatars and Unlimited Avatars settings, which show it disabled while the config file keeps the player's
+  values, until `cap` alone goes back to the setting. The reply is JSON: `count`, `built` (demo avatars whose build finished), `shown` (not
   hidden) and `drawn` (a mesh in some view this frame), `cap` (the one in force, `"all"` for none), `sessionCap`
   (what `cap` set, else `null`),
   `layout`, `seed`, `maleOnly`, `wearables`, `catalog` (its size), `emote`; the avatars a `clear` or `remove-random`
   removes are not counted in its own reply. The Avatar debug section of the debug panel shows
   the counts and sets the cap, layout and seed. The E2E package's `avatar-sweep` drives it.
 - `/spring_bones [true|false]`: spring bones, the swing of a wearable's own bones (hair, tails,
-  capes): `enabled` (the Jiggle Bones setting, which an argument sets and saves),
+  capes): `enabled` (an argument sets it for this run: the Jiggle Bones setting shows it
+  disabled, and the config file keeps the player's),
   `simulated_avatars` of at most `max_simulated_avatars`, `simulated_chains`, and for the player's
   built avatar `player_simulated`, `chains`, `joints` (spring bones in them) and `longest_chain`,
   each `null` with a reason in `unavailable` until the avatar is built. The player is simulated
   first, then the avatars nearest the camera and in front of it. The Spring bones debug section
   reads it.
+- `/run_overrides [clear <field>|clear all]`: the values this run uses in place of the
+  player's, as JSON `{"overrides": [{"field", "run", "player"}], "summary"}` (no avatar cap is
+  `"all"`; the debug panel's Run overrides section shows `summary` and clears them all): from the settings launch flags (`--fps`,
+  `--vsync`, `--no_fog`, `--threads`, `--impost`, `--impost_multi`, `--bake`, `--sysinfo`,
+  `--scene_log_to_console`), the console commands that set a setting (`/fps`, `/scene_threads`,
+  `/fog`, `/impost`, `/impost_multisample`, `/spring_bones`, `/avatar_demo cap`) and the host
+  (`/session_graphics`). Their settings show the run's value, disabled; the config file keeps
+  the player's, and a preset or setting changed meanwhile changes the player's. A field has one
+  override: a later one replaces the earlier (the host's `/session_graphics fps 30` replaces
+  `--fps`), and `clear`, or ending the later one, gives the player's value back, not the earlier
+  one's.
 - `/chat_history [count]`: the last chat messages sent and received (200 kept), oldest first,
   with the sender's address and `messageId`, and `total` counting every message so far. Commands,
   emote markers and direct messages are left out; `/dm_history` has those.
@@ -422,7 +441,7 @@ State, in every build:
   `not_connected`, unless the realm has no multiplayer by design or the world is held. `/connectivity_retry` requests immediate recovery and a new
   reachability check; terminal admission failures and intentional pauses stay stopped.
   The Connectivity debug section exposes both. The HUD's Connection Lost alert has Retry and
-  Exit Application buttons; recovery dismisses it, while Exit signs out through the existing session flow.
+  Exit Application buttons; recovery dismisses it, while Exit leaves the Explorer and the alert stays up meanwhile.
   `sessionEnded` opens Session Ended.
   Room states share the same calculation as voice and room diagnostics: first admission is
   `connecting`, a refused dial is `failed`, and pauses and terminal refusals retain their
@@ -693,10 +712,11 @@ The HUD and input:
   left, or 0 to 1 of the window with `--normalized`. It replies JSON: `x` and `y` in pixels,
   `normalized`, `button`, `screen` and, on the web, `input` (`trusted` or `synthetic`).
 - `/hover_entity <entity> [--bounds] [--frames N] [--timeout-frames N]`, `/hover_entity --clear`
-  and `/click_entity <entity> [--bounds] [--button pointer|primary|secondary] [--event
-  click|down|up] [--timeout-frames N]`: hover or click a scene entity of the active scene by id
-  through the pointer pipeline, on native and web alike. The pointer ray is aimed from the camera
-  at the entity, and a click presses the key or mouse button bound to the action. The reply is
+  and `/click_entity <entity> [--bounds] [--button <action>] [--event click|down|up]
+  [--timeout-frames N]`: hover or click a scene entity of the active scene by id through the
+  pointer pipeline, on native and web alike. The pointer ray is aimed from the camera at the
+  entity, and a click presses the key or mouse button bound to the action, any scene input action
+  by its lowercase SDK name (`pointer`, the default, `primary`, `jump`, `action_3`, ...). The reply is
   JSON: `hit` (`entity`, `container`, `scene`, `playerDistance`, `cameraDistance`, or `null`), the
   hover `entries`, the pointer `events` the scene got (`event`, `button`, `tick`) and a `diagnosis`
   (`null`, `blocked by entity <id>`, `entity not live`, `input held by the HUD`,
@@ -706,6 +726,12 @@ The HUD and input:
   shorter than its frames plus 3, whatever `--timeout-frames` says.
   A blocked outcome is a resolved reply with `diagnosis` set, not a failure.
   [Interaction](interaction.md) has every option and reply field.
+- `/debug_pointer [true|false]` (preview only): show, hide or (without an argument) toggle the
+  pointer target in the debug overlay, and reply JSON with what the pointer targets now: `kind`
+  (`scene_entity`, `ui`, `avatar`, `nothing`), `container`, `scene`, `mesh`, `inPlayerScene`,
+  `hitPoint`, `playerDistance`, `cameraDistance`, `entries`, `rayFromScreenCenter`,
+  `aimedByCommand` and `ray`. It
+  presses and hovers nothing ([Interaction](interaction.md#reading-the-pointer-target)).
 - `/raycast_stats` (JSON: the capped tier's `budgetMs`, `ran`, `deferred` and `spentMs`, and the
   uncapped tier's `uncappedRan` and `uncappedSpentMs`, each for its last frame with raycasts to
   cast) and `/raycast_budget [ms|auto]` (show the capped budget, a tenth of the target frame, or
@@ -801,6 +827,10 @@ of the contract.
 - **The bridge scene's build output is not what the engine loads.** After any bridge-scene
   source change run `pnpm run export-native` (native) or `pnpm run bundle` (web) from
   `react-web/bridge-scene/`, or the client runs the stale scene from the exported folder.
+  The movement scene is the same: a native run loads `assets/movement-scene` when it exists
+  (`pnpm run export-native` in `movement-scene/`), else the world `movecontroller.dcl.eth`; to
+  run a scene under development without exporting, pass `--portables` with its preview server.
+  The web dev server needs neither export: it runs both scenes' live previews.
 - **Local SDK builds install through overrides, never `file:` paths** in a scene's
   `package.json`. The `@dcl/sdk` tarball carries internal `file:` references that break once
   moved.
