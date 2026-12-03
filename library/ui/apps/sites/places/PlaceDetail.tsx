@@ -5,6 +5,7 @@ import { CardActionButton } from '../../../components/CardActionButton/CardActio
 import { WebSelect } from '../../../components/InputField/InputFieldWebControls'
 import { JumpInCTA } from '../../../components/JumpInCTA/JumpInCTA'
 import { Modal } from '../../../components/Modal/Modal'
+import { Spinner } from '../../../components/Spinner/Spinner'
 import { textClasses } from '../../../text-styles'
 import {
   GeneralCopy,
@@ -163,6 +164,7 @@ function usePlaceRating({
   const liked = mine.liked !== undefined ? mine.liked : (viewer?.liked ?? null)
   const favorite = mine.favorite ?? viewer?.favorite ?? false
   const unknown = Boolean(account) && !viewer
+  const loading = unknown && !onViewerRetry
   const id = place.id
   const like = (value: boolean) => {
     if (unknown) return onViewerRetry?.()
@@ -181,7 +183,12 @@ function usePlaceRating({
   }
   const favorites = place.favorites ?? 0
   return (
-    <div className={styles.rating} role="group" aria-label="Rate and save this place">
+    <div
+      className={styles.rating}
+      role="group"
+      aria-label="Rate and save this place"
+      aria-busy={loading || undefined}
+    >
       <CardActionButton
         aria-label="Like"
         aria-disabled={unknown || undefined}
@@ -203,6 +210,7 @@ function usePlaceRating({
         onClick={save}
         icon={favorite ? <GeneralFavoritesFilled {...glyph} /> : <GeneralFavorites {...glyph} />}
       />
+      {loading && <Spinner size={16} variant="light" label="Loading saved place actions" />}
       <p className={styles.ratingCounts}>
         {place.approval != null && <span>{place.approval}% likes</span>}
         <span>

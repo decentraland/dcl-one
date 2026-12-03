@@ -8,6 +8,7 @@ import {
   GeneralLike,
   GeneralLikeFilled,
   MenusShare,
+  Spinner,
   type PlaceCardData,
 } from "@dcl/one-ui";
 
@@ -50,6 +51,10 @@ export function PlaceCardActions({
     if (!identity) return openSignIn();
     if (client.isMutating({ mutationKey })) return;
     if (!query.data) {
+      if (query.isFetching) {
+        onNotice({ message: "Loading your saved place actions. Try again in a moment." });
+        return;
+      }
       void query.refetch({ cancelRefetch: false }).then((result) => {
         if (result.isError) onNotice({ message: "Could not load your saved place actions. Try again.", error: true });
       });
@@ -89,9 +94,10 @@ export function PlaceCardActions({
             key={label}
             aria-label={`${label} ${card.title}`}
             aria-pressed={pressed[label]}
+            aria-busy={(!data && query.isFetching) || undefined}
             aria-disabled={(Boolean(identity) && !data) || saving || undefined}
             onClick={() => toggle(label)}
-            icon={<Icon size={24} aria-hidden="true" />}
+            icon={!data && query.isFetching ? <Spinner variant="light" size={24} aria-hidden="true" /> : <Icon size={24} aria-hidden="true" />}
           />
         );
       })}

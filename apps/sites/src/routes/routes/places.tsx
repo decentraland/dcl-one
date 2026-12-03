@@ -249,7 +249,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     setNotice({ ...message, id: ++nextNotice.current });
   }
   const renderActions = (card: PlaceCardData, reached: boolean, knownFavorite = false) => (
-    <PlaceCardActions key={identity?.signer ?? "guest"} card={card} identity={identity} reached={reached} knownFavorite={knownFavorite} onNotice={showNotice} />
+    <PlaceCardActions key={identity?.signer.toLowerCase() ?? "guest"} card={card} identity={identity} reached={reached} knownFavorite={knownFavorite} onNotice={showNotice} />
   );
 
   // A document the server answered 503 shows the error at once for the view it was asked for; Retry, not

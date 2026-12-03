@@ -18625,7 +18625,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "sha256": "9f2a39f0fc7646a089017e123c654aaf0251943e607696e0fbb4b470c6500963"
+      "sha256": "9147baf6f3ad7d091a5aaf5c5ad79a2c88ae8146b7c886a4dbea6b52bbfbebef"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceGrid.module.css",
@@ -68748,6 +68748,21 @@
     {
       "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
       "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
       "kind": "test:runtime"
     },
     {

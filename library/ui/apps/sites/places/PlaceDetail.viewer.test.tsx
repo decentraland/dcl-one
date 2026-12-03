@@ -243,6 +243,12 @@ describe('PlaceDetail rating and saving', () => {
     })
 
     it('should mark all toggles unavailable before their states arrive', () => {
+      expect(
+        screen.getByRole('group', { name: 'Rate and save this place', busy: true })
+      ).toBeInTheDocument()
+      expect(
+        screen.getByRole('progressbar', { name: 'Loading saved place actions' })
+      ).toBeInTheDocument()
       expect(pressed()).toEqual([null, null, null])
       for (const name of ['Like', 'Dislike', 'Favorite']) {
         expect(button(name)).toHaveAttribute('aria-disabled', 'true')

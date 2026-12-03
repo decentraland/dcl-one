@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type InfiniteData, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { createRoutesStub, useLocation, Outlet, RouterContextProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
+import { loadPlaceRating, loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
 import { destination } from "@/data/lib/catalyst/places/destination.fixture";
-import { fetchDestinations, type Destination, type DestinationParams } from "@/data/lib/catalyst/places/destinations";
+import { placesKeys } from "@/data/lib/catalyst/places/discover";
+import { fetchDestinations, type DestinationPage, type Destination, type DestinationParams } from "@/data/lib/catalyst/places/destinations";
 import { pageSid } from "@/core/lib/telemetry/session";
 import { usePrivateQueryLifecycle } from "@/features/components/chrome/usePrivateQueryLifecycle";
 import { openSignIn } from "@/features/components/auth/signin-store";
@@ -27,7 +28,7 @@ vi.hoisted(() =>
 );
 const auth = vi.hoisted(() => ({ current: { isConnected: false, identity: null as null | { signer: string } } }));
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => auth.current }));
-vi.mock("@/data/lib/catalyst/places/interactions", () => ({ loadPlaceViewer: vi.fn(), savePlaceFavorite: vi.fn(), savePlaceLike: vi.fn() }));
+vi.mock("@/data/lib/catalyst/places/interactions", () => ({ loadPlaceRating: vi.fn(), loadPlaceViewer: vi.fn(), savePlaceFavorite: vi.fn(), savePlaceLike: vi.fn() }));
 vi.mock("@/features/components/auth/signin-store", () => ({ openSignIn: vi.fn() }));
 vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn(), page: vi.fn() }));
 vi.mock("@/features/components/chrome/SitesLayout", () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
@@ -154,8 +155,9 @@ describe("Places page", () => {
     async function openGrid(signedIn: boolean) {
       if (signedIn) auth.current = { isConnected: true, identity: { signer: MEMBER } };
       serve({ browse: [destination({ id: "gallery", title: "Gallery", like_rate: 0.91 })] });
-      renderPage();
+      const { client } = renderPage();
       await screen.findByRole("link", { name: "Gallery" });
+      return client;
     }
 
     it("leaves existing likes and favourites intact when tapped before the signed viewer is known", async () => {
@@ -173,6 +175,8 @@ describe("Places page", () => {
       expect(like.getAttribute("aria-disabled")).toBe("true");
       fireEvent.click(like);
       fireEvent.click(favorite);
+      expect(like.getAttribute("aria-busy")).toBe("true");
+      expect(screen.getByText("Loading your saved place actions. Try again in a moment.")).toBeTruthy();
       expect(loadPlaceViewer).toHaveBeenCalledTimes(1);
       await act(() => read.resolve({ liked: true, favorite: true }));
       await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("true"));
@@ -218,7 +222,12 @@ describe("Places page", () => {
       const write = deferred<void>();
       vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: false });
       vi.mocked(savePlaceLike).mockReturnValue(write.promise);
-      await openGrid(true);
+      const client = await openGrid(true);
+      const key = placesKeys.browse({ category: "all", search: "" });
+      const secondPage = { data: [destination({ id: "neighbor", title: "Neighbor" })], total: 2, copy: null };
+      act(() => client.setQueryData<InfiniteData<DestinationPage>>(key, (feed) =>
+        feed && { ...feed, pages: [...feed.pages, secondPage], pageParams: [0, 48] }));
+
       const like = action("Like");
       act(() => like.focus());
       await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("false"));
@@ -227,10 +236,34 @@ describe("Places page", () => {
       expect(document.activeElement).toBe(like);
       fireEvent.click(like);
       expect(savePlaceLike).toHaveBeenCalledTimes(1);
-      serve({ browse: [destination({ id: "gallery", title: "Gallery", like_rate: 0.92 })] });
+      vi.mocked(fetchDestinations).mockClear();
+      await client.invalidateQueries({ queryKey: key, refetchType: "none" });
+      vi.mocked(loadPlaceRating).mockResolvedValue(0.92);
       await act(() => write.resolve());
       expect(await screen.findByText("92%")).toBeTruthy();
+      const feed = client.getQueryData<InfiniteData<DestinationPage>>(key);
+      expect(feed?.pageParams).toEqual([0, 48]);
+      expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+      expect(feed?.pages.map((page) => page.data.map((row) => row.id))).toEqual([["gallery"], ["neighbor"]]);
+      expect(fetchDestinations).not.toHaveBeenCalled();
+      expect(loadPlaceRating).toHaveBeenCalledTimes(1);
       expect(document.activeElement).toBe(like);
+    });
+
+    it("preserves a successful vote and the last known rating when the public rating cannot load", async () => {
+      vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: false });
+      vi.mocked(savePlaceLike).mockResolvedValue({});
+      vi.mocked(loadPlaceRating).mockRejectedValue(new Error("offline"));
+      await openGrid(true);
+      const like = action("Like");
+      fireEvent.focus(like);
+      await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("false"));
+      vi.mocked(fetchDestinations).mockClear();
+      fireEvent.click(like);
+      await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("true"));
+      expect(screen.getByText("91%")).toBeTruthy();
+      expect(fetchDestinations).not.toHaveBeenCalled();
+      expect(loadPlaceRating).toHaveBeenCalledTimes(1);
     });
 
     it("asks a guest to sign in and leaves their vote and save untouched", async () => {
