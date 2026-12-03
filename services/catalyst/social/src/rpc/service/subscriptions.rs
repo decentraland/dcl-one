@@ -311,7 +311,7 @@ impl SocialServiceImpl {
                             .yield_guarded_for(
                                 update.clone(),
                                 guard,
-                                std::time::Duration::from_secs(60),
+                                crate::rpc::private_rings::recovery_window(&ctx),
                             )
                             .await
                     }

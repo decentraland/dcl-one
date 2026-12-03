@@ -168,14 +168,17 @@ pub struct RawSettings {
     pub realm_name: Option<String>,
 }
 
+const BAN_REMOVAL_JOB: &str = "comms-livekit-ban-removal";
+const STREAMING_CLEANUP_JOB: &str = "comms-streaming-cleanup";
 const PLACE_REMOVAL_JOB: &str = "comms-place-removal";
+const VOICE_EXPIRATION_JOB: &str = "comms-voice-expiration";
 
 /// Leases an API replica configured for durable cleanup can acquire.
 pub const CLEANUP_JOBS: &[&str] = &[
-    "comms-livekit-ban-removal",
-    "comms-streaming-cleanup",
+    BAN_REMOVAL_JOB,
+    STREAMING_CLEANUP_JOB,
     PLACE_REMOVAL_JOB,
-    "comms-voice-expiration",
+    VOICE_EXPIRATION_JOB,
 ];
 
 impl RawSettings {
@@ -982,7 +985,7 @@ impl CommsState {
         );
         let state = self.clone();
         jobs.spawn_periodic_leased(
-            "comms-voice-expiration",
+            VOICE_EXPIRATION_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
             move |_ctx| {

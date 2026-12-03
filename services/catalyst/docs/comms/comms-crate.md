@@ -528,7 +528,8 @@ unanswered private calls and signals peers on the existing Social subject.
 Each receiving replica checks its own open private-voice subscriptions. Ordinary
 rings use the live socket path. At delivery, a recovered ring checks that the
 original call is still pending for this recipient and within its lifetime.
-The incoming-call lookup on socket reconnect also checks expiry. If a
+The incoming-call lookup on socket reconnect also checks expiry. Recovery
+and the lookup hide a call when either party has blocked the other. If a
 catch-up signal is lost, the caller can redial. See the [private-ring decision](../../../../docs/adr/2026-12-02-pending-private-call-rings.md).
 
 The pinned source starts its standalone RPC listener only after Redis connects

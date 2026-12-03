@@ -612,7 +612,7 @@ async fn run_batch(state: &CommsState) -> Result<()> {
 
 pub(super) fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
     let state = state.clone();
-    jobs.spawn_leased("comms-livekit-ban-removal",move |ctx| {
+    jobs.spawn_leased(super::BAN_REMOVAL_JOB,move |ctx| {
         let state=state.clone();
         async move {
             let mut passes=0u64;

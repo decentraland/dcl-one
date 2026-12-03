@@ -418,20 +418,22 @@ async fn announce_private_ring_catch_up(bus: &dyn NatsBus, source: Uuid) {
     let bytes = Event::PrivateRingCatchUp {}
         .encode(source)
         .expect("fixed catch-up envelope");
+    let mut retried_local_rejection = false;
     loop {
         wait_for_ready(bus).await;
         match bus.publish(SOCIAL_EVENTS_SUBJECT, bytes.clone()).await {
             PublishOutcome::Submitted => return,
             // A revision can invalidate readiness between the check and submission.
-            PublishOutcome::NoConnection => {
-                tokio::time::sleep(super::private_rings::CATCH_UP_COOLDOWN).await
-            }
+            PublishOutcome::NoConnection => {}
+            // A locally rejected hint cannot have started a peer scan.
+            PublishOutcome::Failed if !retried_local_rejection => retried_local_rejection = true,
             PublishOutcome::Failed | PublishOutcome::Unconfirmed => {
                 dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "bus")
                     .increment(1);
                 return;
             }
         }
+        tokio::time::sleep(super::private_rings::CATCH_UP_COOLDOWN).await;
     }
 }
 
@@ -539,6 +541,10 @@ impl State {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "tests/private_ring_hint.rs"]
+mod private_ring_hint;
 
 #[cfg(test)]
 mod tests {

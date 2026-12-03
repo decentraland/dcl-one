@@ -569,7 +569,14 @@ async fn reconnect_only_recovers_current_unanswered_calls() {
     );
     link.set_link(false);
     let mut silent = Vec::new();
-    for terminal in ["expired", "ended", "accepted", "rejected"] {
+    for terminal in [
+        "expired",
+        "ended",
+        "accepted",
+        "rejected",
+        "caller-blocked",
+        "callee-blocked",
+    ] {
         let caller = addr("caller");
         let callee = addr(terminal);
         let stream = receiver
@@ -592,6 +599,8 @@ async fn reconnect_only_recovers_current_unanswered_calls() {
             "rejected" => ops::reject_private_voice_chat(&origin.ctx, &callee, id)
                 .await
                 .unwrap(),
+            "caller-blocked" => origin.ctx.db().block_user(&callee, &caller).await.unwrap(),
+            "callee-blocked" => origin.ctx.db().block_user(&caller, &callee).await.unwrap(),
             _ => unreachable!(),
         }
         silent.push((terminal, stream));
@@ -607,8 +616,8 @@ async fn reconnect_only_recovers_current_unanswered_calls() {
     let id = ops::start_private_voice_chat(&origin.ctx, &addr("caller"), &callee)
         .await
         .unwrap();
-    // The five starts plus three terminal updates have all passed the disconnected receiver.
-    assert!(crate::shared::test_wait::until(async || broker.published().len() == 8).await);
+    // The seven starts and three terminal updates passed the disconnected receiver.
+    assert!(crate::shared::test_wait::until(async || broker.published().len() == 10).await);
     link.set_link(true);
     let ring = tokio::time::timeout(Duration::from_secs(5), pending.recv())
         .await
@@ -621,6 +630,58 @@ async fn reconnect_only_recovers_current_unanswered_calls() {
         assert_eq!(stream.len(), 0, "reconnect replayed an {terminal} call");
     }
     jobs.shutdown(Duration::from_secs(2)).await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn a_staged_drpc_ring_uses_the_configured_call_lifetime() {
+    let Some(database) = crate::db::scratch::OwnedDatabase::new(
+        "ring_deadline",
+        crate::db::scratch::Schema::Full,
+        4,
+    )
+    .await
+    else {
+        return;
+    };
+    let state = State::new(
+        database.pool.clone(),
+        Settings {
+            private_voice_chat_expiration_ms: 120_000,
+            ..Default::default()
+        },
+        None,
+        Arc::new(FakeVoiceRooms::new(database.pool.clone())),
+    );
+    let ctx = &state.ctx;
+    let callee = addr("ring-deadline");
+    let caller = addr("caller");
+    let id = VoiceDb::new(database.pool.clone(), Default::default())
+        .seed_pending_private_call(&caller, &callee)
+        .await
+        .unwrap();
+    let pubsub = ctx.pubsub();
+    pubsub.enable_ring_recovery(4);
+    let mut updates = SocialServiceImpl
+        .subscribe_to_private_voice_chat_updates(procedure_ctx(ctx, &callee, 1), Default::default())
+        .await
+        .unwrap();
+    let page = pubsub.private_subscription_page(0, pubsub.last_private_subscription(), 1);
+    let sub = &page[0].1;
+    let ring = PrivateVoiceChatUpdate {
+        call_id: id.to_string(),
+        caller: Some(User { address: caller }),
+        status: PrivateVoiceChatStatus::VoiceChatRequested as i32,
+        ..Default::default()
+    };
+    sub.recover(&ring);
+    assert!(crate::shared::test_wait::until(async || sub.staged_candidate().is_some()).await);
+    backdate(ctx.db(), id, 61_000).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    assert_eq!(next_update(&mut updates).await, ring);
+    drop((updates, state));
     database.drop().await;
 }
 
@@ -732,7 +793,6 @@ async fn a_queued_private_ring_is_rechecked_after_terminal_changes_and_lock_cont
     );
     ctx.pubsub().enable_ring_recovery(4);
     let callee = addr("queued-callee");
-    let caller = addr("queued-caller");
     let mut stream = ctx
         .pubsub()
         .subscribe_updates::<PrivateVoiceChatUpdate>(&callee);
@@ -740,7 +800,16 @@ async fn a_queued_private_ring_is_rechecked_after_terminal_changes_and_lock_cont
         ctx.pubsub()
             .private_subscription_page(0, ctx.pubsub().last_private_subscription(), 256);
     let sub = &subscriptions[0].1;
-    for terminal in ["end", "accept", "expiry", "busy", "budget"] {
+    for terminal in [
+        "end",
+        "accept",
+        "expiry",
+        "caller-blocked",
+        "callee-blocked",
+        "busy",
+        "budget",
+    ] {
+        let caller = addr("queued-caller");
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES($1,$2,$3)")
             .bind(id).bind(&caller).bind(&callee).execute(&database.pool).await.unwrap();
@@ -775,6 +844,8 @@ async fn a_queued_private_ring_is_rechecked_after_terminal_changes_and_lock_cont
                 sqlx::query("UPDATE social.private_voice_chats SET created_at=created_at-interval '2 minutes' WHERE id=$1")
                     .bind(id).execute(&mut *tx).await.unwrap();
             }
+            "caller-blocked" => ctx.db().block_user(&callee, &caller).await.unwrap(),
+            "callee-blocked" => ctx.db().block_user(&caller, &callee).await.unwrap(),
             "busy" => {
                 sqlx::query("SELECT id FROM social.private_voice_chats WHERE id=$1 FOR UPDATE")
                     .bind(id)
@@ -820,7 +891,7 @@ async fn a_queued_private_ring_is_rechecked_after_terminal_changes_and_lock_cont
     }
     let scrape = recorder.handle().render();
     assert!(scrape.contains(
-        r#"social_private_ring_recovery_misses_total{reason="not_pending",stage="guard"} 4"#
+        r#"social_private_ring_recovery_misses_total{reason="not_pending",stage="guard"} 6"#
     ));
     assert!(scrape.contains(
         r#"social_private_ring_recovery_misses_total{reason="timeout",stage="guard"} 1"#

@@ -847,6 +847,32 @@ async fn a_private_call_runs_through_the_http_routes() {
         body,
         json!({ "data": { "callId": call_id, "callerAddress": a } })
     );
+    for (blocker, blocked) in [(&a, &b), (&b, &a)] {
+        rig.ctx.db().block_user(blocker, blocked).await.unwrap();
+        let (status, body) = rig
+            .call(
+                "GET",
+                "/v1/private-voice-chats/incoming",
+                Some(&b_key),
+                None,
+            )
+            .await;
+        let message = format!("The incoming voice chat for the address {b} was not found");
+        assert_eq!(
+            (status, body),
+            (StatusCode::NOT_FOUND, error("Not Found", &message))
+        );
+        let reply = SocialServiceImpl
+            .get_incoming_private_voice_chat_request(procedure_ctx(&rig.ctx, &b, 55))
+            .await
+            .unwrap();
+        assert!(matches!(
+            reply.response,
+            Some(get_incoming_private_voice_chat_request_response::Response::NotFound(err))
+                if err.message.as_deref() == Some(message.as_str())
+        ));
+        rig.ctx.db().unblock_user(blocker, blocked).await.unwrap();
+    }
     let (status, body) = rig
         .call(
             "GET",

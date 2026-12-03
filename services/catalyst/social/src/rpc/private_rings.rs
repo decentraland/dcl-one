@@ -1,6 +1,7 @@
 //! Repairs missed incoming calls on the replica holding each private subscription.
 use super::{
-    context::Context, drpc::stream_protocol::DeliveryGuard, proto::v2::*, pubsub::RingClaim,
+    context::Context, db::INCOMING_PRIVATE_CALL, drpc::stream_protocol::DeliveryGuard,
+    proto::v2::*, pubsub::RingClaim,
 };
 use crate::comms::gatekeeper::bus::NatsBus;
 use crate::metrics::PRIVATE_RING_RECOVERY_MISSES;
@@ -62,13 +63,14 @@ async fn recover_subscriptions(ctx: &Context, bus: &dyn NatsBus, budget: &Semaph
         let next = (page.len() == PAGE && *last < through).then_some(*last);
         super::fanout::wait_for_ready(bus).await;
         let addresses: Vec<_> = page.iter().map(|(_, sub)| sub.address.as_str()).collect();
-        let query = sqlx::query_as::<_, (Uuid, String, String)>(
+        let query = sqlx::query_as::<_, (Uuid, String, String)>(sqlx::AssertSqlSafe(format!(
             "SELECT DISTINCT ON (callee_address) id, caller_address, callee_address
-             FROM social.private_voice_chats c WHERE callee_address = ANY($1)
-               AND EXTRACT(EPOCH FROM ((statement_timestamp() AT TIME ZONE 'UTC') - c.created_at)) * 1000 < $2::bigint
-               AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=c.id)
+             FROM social.private_voice_chats c WHERE callee_address = ANY($1) AND {INCOMING_PRIVATE_CALL}
              ORDER BY callee_address, created_at DESC, id"
-        ).bind(&addresses).bind(ctx.voice_settings().private_voice_chat_expiration_ms).fetch_all(ctx.db().pool());
+        )))
+        .bind(&addresses)
+        .bind(ctx.voice_settings().private_voice_chat_expiration_ms)
+        .fetch_all(ctx.db().pool());
         let read = async {
             let _slot = budget.acquire().await.expect("ring budget stays open");
             if bus.is_ready() {
@@ -155,12 +157,15 @@ async fn claim_pending(
     let locked: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM social.private_voice_chats WHERE id=$1 AND callee_address=$2 FOR SHARE SKIP LOCKED",
     ).bind(id).bind(callee).fetch_optional(&mut *tx).await?;
-    // A fresh statement sees the participants inserted by a just-finished accept.
-    let pending = locked.is_some() && sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM social.private_voice_chats c WHERE c.id=$1
-           AND EXTRACT(EPOCH FROM ((statement_timestamp() AT TIME ZONE 'UTC') - c.created_at)) * 1000 < $2::bigint
-           AND NOT EXISTS(SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=c.id))"
-    ).bind(id).bind(ctx.voice_settings().private_voice_chat_expiration_ms).fetch_one(&mut *tx).await?;
+    // A fresh statement sees accepts and blocks committed since the page was read.
+    let pending = locked.is_some()
+        && sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS(SELECT 1 FROM social.private_voice_chats c WHERE c.id=$1 AND {INCOMING_PRIVATE_CALL})"
+        )))
+        .bind(id)
+        .bind(ctx.voice_settings().private_voice_chat_expiration_ms)
+        .fetch_one(&mut *tx)
+        .await?;
     if !pending {
         PRIVATE_RING_RECOVERY_MISSES
             .handle(["not_pending", "guard"])

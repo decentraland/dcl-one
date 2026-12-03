@@ -3327,10 +3327,12 @@ It reads up to 256 subscriptions per page in registration order. A pass ends
 at the greatest registration it saw at the start. Only those subscriptions
 receive the result. The read probes the callee index and the participant
 primary key and compares creation time against PostgreSQL's UTC clock and
-the configured call lifetime. There is one page query in flight, with 25 ms
-between full pages. A timeout skips that page. Concurrent hints can schedule
-one further pass after a one-second cooldown. Idle sockets generate no polling
-queries.
+the configured call lifetime. The page, delivery check and incoming-call
+lookup each probe the `social.blocks` primary key with the caller and callee
+in both orders. Either party's current block hides the call. There is one
+page query in flight, with 25 ms between full pages. A timeout skips that page.
+Concurrent hints can schedule one further pass after a one-second cooldown.
+Idle sockets generate no polling queries.
 
 Each recovered ring takes a shared row lock with `SKIP LOCKED` at transport
 handoff and checks participants and age in a fresh `READ COMMITTED` statement.
@@ -3345,7 +3347,8 @@ and database-clock expiry when the client reconnects.
 page read (`page`) or delivery check (`guard`) once. The reason is `timeout`
 when the deadline or pool acquisition times out, and `error` for other SQL
 errors. A guard also counts `not_pending` when its row is missing, locked or
-belongs to another recipient, or when the call has expired or been answered.
+belongs to another recipient, when the call has expired or been answered, or
+when either party has blocked the other.
 
 At 10,000 open private subscriptions a catch-up pass takes 40 page queries.
 The default call lifetime is 60 seconds. Production recovery latency and
