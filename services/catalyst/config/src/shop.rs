@@ -247,7 +247,9 @@ pub struct MarketplaceConfig {
     /// Walk the Committee contracts' MemberSet logs into `shop.committee_event` on the Polygon chain
     /// `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names, over that chain's `TRADE_RPC_URLS` entry, else
     /// `RPC_ENDPOINT_POLYGON` where it is the chain `ETH_NETWORK` pairs.
-    #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
+    /// On unless turned off: the builder reads the curation committee from this index
+    /// alone, and answers 503 everywhere it needs one while no node publishes it.
+    #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub marketplace_committee_index_enabled: bool,
 
     /// Walk the Polygon Third Party Registry for approved providers and publishing slots.
@@ -937,10 +939,13 @@ mod tests {
             !c.marketplace.marketplace_nft_index_enabled
                 && !c.marketplace.marketplace_trade_events_index_enabled
                 && !c.marketplace.marketplace_sales_index_enabled
-                && !c.marketplace.marketplace_committee_index_enabled
                 && !c.marketplace.marketplace_third_party_registry_index_enabled
                 && !c.marketplace.marketplace_collections_index_enabled,
             "the chain indexes are opt-in"
+        );
+        assert!(
+            c.marketplace.marketplace_committee_index_enabled,
+            "the committee index is on unless turned off: the builder reads the curation committee from it alone"
         );
         assert_eq!(
             (

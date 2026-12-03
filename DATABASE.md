@@ -7343,7 +7343,10 @@ holds a connection must never wait for another, or concurrent curation writes
 starve the pool. Either way an index with no current publication, an
 unreadable one, or more than 1,000 members answers 503, never an empty
 committee. Shop's walk stays optional for a node that serves no builder;
-a node that serves one needs it (`MARKETPLACE_COMMITTEE_INDEX_ENABLED`).
+a node that serves one needs it, so `MARKETPLACE_COMMITTEE_INDEX_ENABLED` is
+on unless turned off. `serve` warns at startup when the walk is off, has no
+JSON-RPC endpoint for its Polygon chain, or walks another chain than the
+builder reads: the three ways every committee decision answers 503.
 
 ## Third-party registry
 
