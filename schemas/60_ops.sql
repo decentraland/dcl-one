@@ -775,41 +775,55 @@ CREATE TABLE credits.usage_index_cursor (
 
 -- The asset-bundle conversion queue (src/abgen.rs): one row per entity this
 -- node published itself, handed at least once to the abgen function named by
--- ABGEN_LAMBDA_FUNCTION. The leased `abgen-conversion` job inserts the rows
--- (a reconcile over content.local_entities with content.deployments, and
--- worlds.world_scenes; the publish path is untouched), claims one due row at
--- a time and invokes the function; `attempts` fences a late finish. A
--- refused configuration (no credentials, 401, 403, 404) leaves a row 'queued'
--- with its attempt uncounted and the reason in `last_error`. `kind` picks the
--- content address the function receives: 'content' for a Genesis scene,
--- 'world' for a world scene. No FK: the entity lives in the content
--- or worlds schema. A `sent` or `failed` row stays while its entity is
--- active, so the reconcile, which inserts an entity only while it has no row,
--- never sends it again; the catch-up reconcile deletes, a bounded batch at a
--- time, the terminal rows of entities that are no longer active (the queueing
--- predicates, negated), never a `queued` or `sending` row. The sweep reads
--- the table by a scan, which stays small: the node's active local scenes
--- plus the open rows. A `failed` row waits for an operator's UPDATE back to
--- 'queued' with attempts 0. A claimed row whose entity the node would not
--- serve (its id on the content denylist, a world an operator blocked or one
--- on the name deny list) is not sent: it ends 'skipped', its attempt
--- uncounted and the reason in `last_error`, and the catch-up reconcile deletes
--- it after an hour so the entity is queued and checked again. The reconcile
--- does not queue a scene of an operator-blocked world
--- (worlds.worlds.blocked_since).
+-- ABGEN_LAMBDA_FUNCTION and then verified on the asset-bundle CDN. The leased
+-- `abgen-conversion` job inserts the rows (a reconcile over
+-- content.local_entities with content.deployments, and worlds.world_scenes;
+-- the publish path is untouched), claims one due row at a time and invokes the
+-- function; `attempts` fences a late finish. A refused configuration (no
+-- credentials, 401, 403, 404) leaves a row 'queued' with its attempt uncounted
+-- and the reason in `last_error`. `kind` picks the content address the
+-- function receives: 'content' for a Genesis scene, 'world' for a world
+-- scene. No FK: the entity lives in the content or worlds schema.
+--
+-- Status 'sent' means the function accepted the event (HTTP 202), not that
+-- the conversion ran: the job then reads the CDN for the entity's manifests.
+-- `sent_at` is when the last send was accepted, `sends` counts the accepted
+-- sends, and for a 'sent' row `next_attempt_at` is the time of its next check.
+-- A result found ends the row 'converted'; none by the end of a verification
+-- window queues the row for another send (`attempts` back to 0) until the
+-- sends are spent, then it ends 'failed'. A check that could not tell (a CDN
+-- error) is not counted. Every state change is a conditional UPDATE: the
+-- claim's `attempts` fences a send's outcome, `sends` fences a verification.
+--
+-- A 'sent', 'converted' or 'failed' row stays while its entity is active, so
+-- the reconcile, which inserts an entity only while it has no row, never
+-- sends it again; the catch-up reconcile deletes, a bounded batch at a time,
+-- those rows of entities that are no longer active (the queueing predicates,
+-- negated), never a `queued` or `sending` row. The sweep reads the table by a
+-- scan, which stays small: the node's active local scenes plus the open rows.
+-- A `failed` row waits for an operator's UPDATE back to 'queued' with attempts
+-- and sends 0. A claimed row whose entity the node would not serve (its id on
+-- the content denylist, a world an operator blocked or one on the name deny
+-- list) is not sent: it ends 'skipped', its attempt uncounted and the reason
+-- in `last_error`, and the catch-up reconcile deletes it after an hour so the
+-- entity is queued and checked again. The reconcile does not queue a scene of
+-- an operator-blocked world (worlds.worlds.blocked_since).
 CREATE TABLE ops.abgen_conversion (
     entity_id text NOT NULL,
     kind text NOT NULL,
     status text NOT NULL DEFAULT 'queued',
     attempts integer NOT NULL DEFAULT 0,
+    sends integer NOT NULL DEFAULT 0,
+    sent_at timestamp without time zone,
     next_attempt_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     last_error text,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT abgen_conversion_pkey PRIMARY KEY (entity_id),
     CONSTRAINT abgen_conversion_kind_check CHECK (kind IN ('content', 'world')),
-    CONSTRAINT abgen_conversion_status_check CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'skipped')),
-    CONSTRAINT abgen_conversion_attempts_check CHECK (attempts >= 0)
+    CONSTRAINT abgen_conversion_status_check CHECK (status IN ('queued', 'sending', 'sent', 'converted', 'failed', 'skipped')),
+    CONSTRAINT abgen_conversion_attempts_check CHECK (attempts >= 0),
+    CONSTRAINT abgen_conversion_sends_check CHECK (sends >= 0)
 );
 
 -- The claim (status IN ('queued', 'sending') AND next_attempt_at <= $now ORDER
@@ -818,7 +832,12 @@ CREATE TABLE ops.abgen_conversion (
 -- the size of the backlog while sent rows accumulate.
 CREATE INDEX abgen_conversion_due_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
     WHERE status IN ('queued', 'sending');
--- The failed-rows gauge (count(*) WHERE status = 'failed').
+-- The verification pass (status = 'sent' AND next_attempt_at <= $now ORDER BY
+-- next_attempt_at, entity_id LIMIT n), the count of rows awaiting
+-- verification and the send gate's count of them.
+CREATE INDEX abgen_conversion_verify_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
+    WHERE status = 'sent';
+-- The failed-rows count (count(*) WHERE status = 'failed').
 CREATE INDEX abgen_conversion_failed_idx ON ops.abgen_conversion USING btree (entity_id)
     WHERE status = 'failed';
 -- ==== end section: ops ====

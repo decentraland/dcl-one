@@ -83,8 +83,9 @@ pub struct AdminConfig {
     /// scene this node published itself is queued in `ops.abgen_conversion`
     /// and handed to that function by an asynchronous invocation
     /// (src/abgen.rs); it needs `PUBLIC_URL`, which the function reads the
-    /// entity from, and AWS credentials in the environment. Unset or empty,
-    /// nothing is queued or invoked.
+    /// entity from, `ABGEN_UPSTREAM_AB_CDN`, which the node reads to verify
+    /// each conversion, and AWS credentials in the environment. Unset or
+    /// empty, nothing is queued or invoked.
     #[arg(long, env = "ABGEN_LAMBDA_FUNCTION")]
     pub abgen_lambda_function: Option<String>,
 

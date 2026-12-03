@@ -26,7 +26,8 @@ builds the content address the function receives. The function accepts only cont
 own allowlist, by exact host match, so a change of the node's public host reaches that allowlist
 first: otherwise every send is still answered 202 and every conversion fails inside the function.
 The node refuses to start with the setting and
-no `PUBLIC_URL`, or a value that is not a Lambda function ARN, or no AWS credentials.
+no `PUBLIC_URL`, no `ABGEN_UPSTREAM_AB_CDN`, or a value that is not a Lambda function ARN, or no AWS
+credentials.
 
 **The queue is a Postgres table, `ops.abgen_conversion`, one row per entity.** A leased job
 (`abgen-conversion`, one `serve` process) fills it with a reconcile over `content.local_entities`
@@ -66,6 +67,32 @@ A process stopped mid-send, or a `finish` that fails after a 202, sends the enti
 claim expires; if that was the row's last allowed attempt, the row ends `failed`, for an operator
 to requeue. The function treats a repeated entity as already converted.
 
+**A 202 is acceptance, and the node verifies the result.** Lambda retries a failed asynchronous
+event twice and then drops it, and nothing tells the node, so `sent` only means the event was
+accepted. The leased job reads the upstream asset-bundle CDN (`ABGEN_UPSTREAM_AB_CDN`, over HTTP
+with the node's guarded client, no credentials, and not through the node's own `/ab-cdn` route,
+which caches an absent answer) for the manifests `manifest/<entityId>_mac.json` and
+`manifest/<entityId>_windows.json`. The converter writes a platform's manifest after that
+platform's bundles, also for a scene with no convertible model, and a world scene uses the same
+keys, so both manifests answering 200 with an `exitCode` of 0 or 12 means the conversion
+finished. A failure tombstone has another code and is not a result. The Bevy lane's manifest is not
+read: its failure does not fail the job. The first check comes five minutes after the send, then
+one every five minutes, a few rows at a time and a bounded number of requests a second. A result
+found ends the row `converted`. None an hour after the send queues the row for another send; after
+three sends the row ends `failed` ("no result appeared after 3 sends") and counts in
+`abgen_conversion_failed_rows`, for an operator. A 404 or 403 means not yet. Any other answer, a
+transport error or an unreadable manifest is unknown: nothing is counted, the row is checked again
+later, and a window that passed without an answer sends nothing again. While 50 rows await a
+result no row is claimed, so a backlog reaches the function at the pace it converts, not as a
+queue of events that Lambda may drop. A verified row is kept while its entity is active and swept
+with the entity, as a `sent` row is.
+
+**A read-only route reports the counts.** `GET /abgen-conversion/status` answers
+`{"enabled", "open", "oldestOpenAgeSeconds", "awaitingVerification", "failed"}`, counts only, with no
+entity id and no error text, unauthenticated and cached for ten seconds, on every `serve` replica
+from the table. A scheduled check outside the node can ask whether conversions are stuck without
+credentials.
+
 **The node publishes to no message bus.** Delivery is a call to the function that converts.
 
 ## Consequences
@@ -82,5 +109,20 @@ to requeue. The function treats a repeated entity as already converted.
   unreachable function costs one bounded send each five seconds. How many conversions run at once is
   the dedicated function's reserved concurrency, not the send gap; events above it wait in Lambda.
 - Moving the node's public host needs the function's content host allowlist updated first.
-- The `abgen_conversion_*` series report sends by outcome, the open rows and the oldest open row's
-  age ([metrics](../../services/catalyst/docs/metrics/abgen.md)).
+- The `abgen_conversion_*` series report sends and verifications by outcome, the open rows, the
+  rows awaiting a result, the oldest open row's age and the failed rows
+  ([metrics](../../services/catalyst/docs/metrics/abgen.md)).
+- Verification depends on an external CDN, so the [design feasibility gate](../design-feasibility.md)
+  applies. Outcome: a conversion that fails after Lambda's retries ends `failed` and is visible,
+  not silent. Workload: tens of local publishes a day and a backlog sent at one a second, verified
+  at most five rows a tick (about one request a second) with at most 50 rows awaiting. Signal:
+  the converter's own manifest per platform, an object the converter writes last, read
+  with a size-capped `GET`; the keys are the converter's output, not a
+  third party's contract. Availability: the CDN is the one `/ab-cdn` already reads; when it does
+  not answer, rows stay `sent`, nothing is resent or failed, and `abgen_conversion_verifications_total`
+  counts `unknown`. Platforms: the two the converter publishes; a third platform or a moved key
+  changes the check with the converter. Falsification: a function dropping every event ends each row
+  `failed` after three sends and about three hours; a function that is only slow stays under the
+  50-row gate and converts inside the window.
+- A conversion may finish after its window: the resend is then a repeat of an entity the function
+  treats as already converted.

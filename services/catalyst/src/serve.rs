@@ -1571,6 +1571,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
                 http_client.clone(),
             )),
             ops_admin,
+            abgen_status: crate::abgen::status_router(&config, &pool),
             snapshot_gen,
         },
     );
