@@ -317,10 +317,13 @@ async fn save_state(
     .bind(&state.last_error)
     .execute(&mut *tx)
     .await?;
+    // Only a lease another acquisition claimed is `Fenced`; a check that failed is a database
+    // error, which the job reports (and backs off on), never a handoff.
     if let Some(ctx) = ctx {
-        ctx.check_fence(&mut tx)
-            .await
-            .map_err(|e| SyncError::Fenced(e.to_string()))?;
+        ctx.check_fence(&mut tx).await.map_err(|e| match e {
+            crate::jobs::FenceError::Database(db) => SyncError::Db(db),
+            stale @ crate::jobs::FenceError::Fenced { .. } => SyncError::Fenced(stale.to_string()),
+        })?;
     }
     tx.commit().await?;
     Ok(())
@@ -483,7 +486,10 @@ impl Tick<'_> {
         let mut validations_left = self.budget.validations;
         let mut seen: HashSet<String> = state.attempted.iter().cloned().collect();
         loop {
-            if pages_left == Some(0) {
+            // A spent budget of either kind stops before another page is asked for: a page read now
+            // would be thrown away, and a failed read would turn a tick that ended on its budget into
+            // an error.
+            if pages_left == Some(0) || validations_left == Some(0) {
                 return self.stop_partial(&mut state, report).await;
             }
             let skip = state.next_row;

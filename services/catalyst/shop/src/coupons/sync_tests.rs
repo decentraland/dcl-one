@@ -54,10 +54,14 @@ enum Answer {
     ReadFails,
 }
 
+type Hook = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
 #[derive(Default)]
 struct Manager {
     by_signer: Mutex<HashMap<String, Answer>>,
     asked: AtomicUsize,
+    /// Run once, inside the first index read: what happens between the import's held lookup and its insert.
+    before_answer: tokio::sync::Mutex<Option<Hook>>,
 }
 
 impl Manager {
@@ -89,6 +93,10 @@ impl CouponChainReader for Manager {
         signer: &str,
     ) -> Result<CouponChainIndexes, ChainReadError> {
         self.asked.fetch_add(1, Ordering::SeqCst);
+        let hook = self.before_answer.lock().await.take();
+        if let Some(hook) = hook {
+            hook.await;
+        }
         let answer = self
             .by_signer
             .lock()
@@ -128,6 +136,8 @@ struct Feed {
     rows: Mutex<Vec<Value>>,
     ignore_skip: bool,
     pages: AtomicUsize,
+    /// Every offset asked for, in order.
+    skips: Mutex<Vec<u64>>,
 }
 
 impl Feed {
@@ -143,6 +153,7 @@ impl Feed {
 impl CouponUpstream for Feed {
     async fn page(&self, skip: u64, first: usize) -> Result<Vec<Value>, String> {
         self.pages.fetch_add(1, Ordering::SeqCst);
+        self.skips.lock().unwrap().push(skip);
         let rows = self.rows.lock().unwrap();
         let start = if self.ignore_skip {
             0
@@ -255,6 +266,29 @@ async fn stored_for(pool: &PgPool, signer: &str) -> bool {
         .await
         .unwrap()
         == 1
+}
+
+/// A job context under a lease this process holds, its namespace.
+async fn leased_ctx(pool: &PgPool) -> (crate::jobs::Jobs, crate::jobs::JobContext, String) {
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let jobs = crate::jobs::Jobs::with_leases(
+        pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    jobs.spawn_leased("coupon-sync", move |ctx: crate::jobs::JobContext| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send(ctx.clone());
+            ctx.cancel.cancelled().await;
+            Ok(())
+        }
+    });
+    let ctx = rx.recv().await.expect("the leased body ran");
+    (jobs, ctx, namespace)
 }
 
 /// A job context under a lease another process has since claimed.
@@ -724,5 +758,222 @@ async fn a_coupon_the_post_stored_first_is_held_for_the_import() {
     let report = run.tick().await.unwrap();
     assert_eq!((report.held, report.imported), (1, 0));
     assert_eq!(stored(&db.pool).await, 1);
+    db.drop().await;
+}
+
+/// With the validation budget spent on a full page, the tick stops before asking for the next page; the
+/// next tick asks from the cursor. A tick that spends it on the last row of a short page completes.
+#[tokio::test]
+async fn a_spent_validation_budget_stops_before_the_next_page_and_a_short_page_still_completes() {
+    let Some(db) = Db::create().await else { return };
+    let a = creator_coupon(&db.pool, 16, NOW_FOR_DB).await;
+    let b = creator_coupon(&db.pool, 17, NOW_FOR_DB).await;
+    let manager = Arc::new(Manager::default());
+    let component = CouponsComponent::new(db.pool.clone(), manager.clone());
+    let feed = Feed::of(vec![listing("a", &a), listing("b", &b)]);
+    let run = Run {
+        pool: &db.pool,
+        component: &component,
+        feed: &feed,
+        page_size: 1,
+        budget: Budget {
+            pages: None,
+            validations: Some(1),
+        },
+        serves: &serves_all,
+        ctx: None,
+    };
+    let skips = || feed.skips.lock().unwrap().clone();
+    assert!(run.tick().await.unwrap().partial);
+    assert_eq!(
+        skips(),
+        vec![0],
+        "no page asked for after the budget was spent"
+    );
+    assert_eq!(load_state(&db.pool).await.unwrap().unwrap().next_row, 1);
+    assert!(run.tick().await.unwrap().partial);
+    assert_eq!(skips(), vec![0, 1]);
+    assert!(stored_for(&db.pool, &b.signer).await);
+    let last = run.tick().await.unwrap();
+    assert!(last.completed);
+    assert_eq!(skips(), vec![0, 1, 2]);
+
+    // the last validation spent on the last row of a short page: the pass completes in that tick
+    let Some(db2) = Db::create().await else {
+        return;
+    };
+    let c = creator_coupon(&db2.pool, 18, NOW_FOR_DB).await;
+    let component2 = CouponsComponent::new(db2.pool.clone(), manager.clone());
+    let short = Feed::of(vec![listing("c", &c)]);
+    let run2 = Run {
+        pool: &db2.pool,
+        component: &component2,
+        feed: &short,
+        page_size: 10,
+        budget: Budget {
+            pages: None,
+            validations: Some(1),
+        },
+        serves: &serves_all,
+        ctx: None,
+    };
+    let done = run2.tick().await.unwrap();
+    assert!(done.completed && !done.partial);
+    assert_eq!(short.skips.lock().unwrap().clone(), vec![0]);
+    db.drop().await;
+    db2.drop().await;
+}
+
+/// Budget one, listings A, A, B, A's manager read failing: the successor skips the second A (asked this
+/// pass already), reaches B, and the next pass asks about A again.
+#[tokio::test]
+async fn a_coupon_asked_about_this_pass_is_not_asked_again_by_the_successor() {
+    let Some(db) = Db::create().await else { return };
+    let a = creator_coupon(&db.pool, 19, NOW_FOR_DB).await;
+    let b = creator_coupon(&db.pool, 20, NOW_FOR_DB).await;
+    let manager = Arc::new(Manager::default());
+    manager.set(&a.signer, Answer::ReadFails);
+    let component = CouponsComponent::new(db.pool.clone(), manager.clone());
+    let feed = Feed::of(vec![listing("a1", &a), listing("a2", &a), listing("b", &b)]);
+    let run = Run {
+        pool: &db.pool,
+        component: &component,
+        feed: &feed,
+        page_size: 10,
+        budget: Budget {
+            pages: None,
+            validations: Some(1),
+        },
+        serves: &serves_all,
+        ctx: None,
+    };
+    let first = run.tick().await.unwrap();
+    assert_eq!((first.retry, first.partial), (1, true));
+    assert_eq!(manager.asked(), 1);
+    // the successor (a new worker: only what was stored)
+    let second = run.tick().await.unwrap();
+    assert_eq!(
+        (second.duplicates, second.imported, second.completed),
+        (1, 1, true)
+    );
+    assert_eq!(
+        manager.asked(),
+        2,
+        "the second A is not asked about again this pass"
+    );
+    assert!(stored_for(&db.pool, &b.signer).await);
+    manager.set(&a.signer, Answer::Accepts);
+    let pass2 = run.tick().await.unwrap();
+    assert_eq!(pass2.imported, 1);
+    assert_eq!(manager.asked(), 3);
+    assert!(stored_for(&db.pool, &a.signer).await);
+    db.drop().await;
+}
+
+/// A fence check that fails (the database, not another acquisition) rolls the write back and is
+/// reported as the database's error, on a checkpoint and on an admission: never as a handoff.
+#[tokio::test]
+async fn a_failed_fence_read_rolls_back_and_is_an_error_not_a_handoff() {
+    let Some(db) = Db::create().await else { return };
+    let a = creator_coupon(&db.pool, 21, NOW_FOR_DB).await;
+    let manager = Arc::new(Manager::default());
+    let component = CouponsComponent::new(db.pool.clone(), manager.clone());
+    let (_jobs, ctx, _) = leased_ctx(&db.pool).await;
+    let feed = Feed::of(vec![listing("a", &a)]);
+    let run = Run {
+        pool: &db.pool,
+        component: &component,
+        feed: &feed,
+        page_size: 10,
+        budget: UNBOUNDED,
+        serves: &serves_all,
+        ctx: Some(&ctx),
+    };
+    sqlx::query("ALTER TABLE ops.job_lease_fence RENAME TO job_lease_fence_away")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    // the checkpoint that starts the pass
+    let checkpoint = run.tick().await;
+    assert!(
+        matches!(checkpoint, Err(SyncError::Db(_))),
+        "{checkpoint:?}"
+    );
+    assert!(load_state(&db.pool).await.unwrap().is_none(), "rolled back");
+
+    // the admission, on a pass a successor started
+    let empty = Feed::default();
+    Run {
+        feed: &empty,
+        budget: Budget {
+            pages: Some(0),
+            validations: None,
+        },
+        ctx: None,
+        ..run
+    }
+    .tick()
+    .await
+    .unwrap();
+    let before = load_state(&db.pool).await.unwrap().unwrap();
+    let admission = run.tick().await;
+    assert!(matches!(admission, Err(SyncError::Db(_))), "{admission:?}");
+    assert_eq!(stored(&db.pool).await, 0, "the coupon's insert rolled back");
+    assert_eq!(load_state(&db.pool).await.unwrap().unwrap(), before);
+    sqlx::query("ALTER TABLE ops.job_lease_fence_away RENAME TO job_lease_fence")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    db.drop().await;
+}
+
+/// The public POST commits between the import's held lookup and its insert: one coupon and one state
+/// row, the import's outcome held after the one manager read it paid for, and the coupon announced as
+/// a POST's is (the import closes nothing it didn't store).
+#[tokio::test]
+async fn the_post_committing_between_the_held_lookup_and_the_insert_wins_and_the_import_holds() {
+    let Some(db) = Db::create().await else { return };
+    let a = creator_coupon(&db.pool, 22, NOW_FOR_DB - 3 * DAY).await;
+    let row = listing("a", &a);
+    let manager = Arc::new(Manager::default());
+    let post = CouponsComponent::new(db.pool.clone(), Arc::new(Manager::default()));
+    let creation: CouponCreation = serde_json::from_value(super::project(&row).unwrap()).unwrap();
+    let signer = creation.signer.clone();
+    *manager.before_answer.lock().await = Some(Box::pin(async move {
+        post.add_coupon(creation, &signer, NOW_FOR_DB)
+            .await
+            .unwrap();
+    }));
+    let component = CouponsComponent::new(db.pool.clone(), manager.clone());
+    let feed = Feed::of(vec![row]);
+    let run = Run {
+        pool: &db.pool,
+        component: &component,
+        feed: &feed,
+        page_size: 10,
+        budget: UNBOUNDED,
+        serves: &serves_all,
+        ctx: None,
+    };
+    let report = run.tick().await.unwrap();
+    assert_eq!(
+        (report.held, report.imported, report.validations),
+        (1, 0, 1)
+    );
+    assert_eq!(stored(&db.pool).await, 1);
+    let states: i64 = sqlx::query_scalar("SELECT count(*) FROM shop.coupon_state")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(states, 1);
+    let announced: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM shop.coupon_favorites_announcement")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        announced, 0,
+        "the POST's coupon is the producer's to judge, as any POST's"
+    );
     db.drop().await;
 }

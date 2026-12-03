@@ -539,10 +539,15 @@ impl CouponsComponent {
                 .await?;
             }
             // Last before the commit: a pass whose lease another process took stores nothing.
+            // Only a lease another acquisition claimed is `Fenced`; a check that failed is the
+            // database's error, not proof the pass is stale.
             if let Some(ctx) = job.ctx {
-                ctx.check_fence(&mut tx)
-                    .await
-                    .map_err(|e| CouponError::Fenced(e.to_string()))?;
+                ctx.check_fence(&mut tx).await.map_err(|e| match e {
+                    crate::jobs::FenceError::Database(db) => CouponError::Db(db),
+                    stale @ crate::jobs::FenceError::Fenced { .. } => {
+                        CouponError::Fenced(stale.to_string())
+                    }
+                })?;
             }
         }
         tx.commit().await?;
