@@ -552,6 +552,16 @@ The project uses a specific release strategy to ensure electron-updater works co
 - **Other packages (Asset Packs, Inspector)** are ALWAYS marked as pre-releases to prevent electron-updater from accidentally downloading the wrong package type
 - This separation ensures that users only get Creator Hub app updates through the auto-update mechanism
 
+### Versioning
+
+A release run picks the next Creator Hub version from the commits since the last `creator-hub@X.Y.Z` tag that touch the app's paths (`creator-hub-desktop.yml`, `change_path`):
+
+- a commit whose message starts with `major` or `breaking` raises the major version (`0.61.0` → `1.0.0`);
+- one that starts with `minor` or `feat` raises the minor version;
+- anything else raises the patch version.
+
+The conventional `feat!:` form does not raise the major version. To release a new major version, merge a pull request whose squash title starts with `major:`, then start the release run.
+
 ### Asset Distribution
 
 Asset Packs follows a controlled deployment model:
