@@ -2,7 +2,7 @@ use std::f32::consts::TAU;
 
 use bevy::{
     diagnostic::FrameCount,
-    math::DVec3,
+    math::{DVec2, DVec3},
     platform::collections::{HashMap, HashSet},
     prelude::*,
 };
@@ -266,18 +266,25 @@ pub struct AvatarMovement {
     pub tilt_roll: f32,
 }
 
-/// m/s, the fastest a scene's velocity moves the player. The movement scene caps the velocity it
-/// sends at the same speed (`MAX_SPEED` in `movement-scene/src/constants.ts`).
+/// m/s, the fastest a scene's velocity moves the player horizontally, and separately vertically.
+/// The movement scene caps the velocity it sends the same way (`MAX_SPEED` in
+/// `movement-scene/src/constants.ts`).
 const MAX_SCENE_SPEED: f32 = 50.0;
 
 impl AvatarMovement {
-    /// The velocity a movement step applies: the scene's, at most `MAX_SCENE_SPEED`, or zero when
-    /// it is not finite.
+    /// The velocity a movement step applies: the scene's, with its horizontal part at most
+    /// `MAX_SCENE_SPEED` in the same direction and its vertical part at most `MAX_SCENE_SPEED`, or
+    /// zero when it is not finite.
     fn requested_velocity(&self) -> Vec3 {
-        Some(self.velocity)
-            .filter(|velocity| velocity.is_finite())
-            .unwrap_or(Vec3::ZERO)
-            .clamp_length_max(MAX_SCENE_SPEED)
+        let Some(velocity) = Some(self.velocity).filter(|velocity| velocity.is_finite()) else {
+            return Vec3::ZERO;
+        };
+        // in f64: an f32 length overflows above about 1.8e19 m/s, and the clamp then gives zero
+        let horizontal = DVec2::new(velocity.x.into(), velocity.z.into())
+            .clamp_length_max(MAX_SCENE_SPEED.into())
+            .as_vec2();
+        let vertical = velocity.y.clamp(-MAX_SCENE_SPEED, MAX_SCENE_SPEED);
+        Vec3::new(horizontal.x, vertical, horizontal.y)
     }
 }
 
@@ -604,11 +611,23 @@ pub fn apply_impulses(
     }
 }
 
-/// A scene's impulse or force, or none when it is not finite: summed into `external_velocity`, a
-/// NaN would reach every scene's movement info and stay in a movement scene's push speed.
+/// The most one component of a scene's impulse (m/s) or force (m/s²) adds, far past any real push:
+/// summed over a scene's entities and the frames between its updates, bounded pushes can't
+/// overflow to infinity.
+const MAX_PUSH_COMPONENT: f32 = 1e6;
+
+/// A scene's impulse or force, bounded by `MAX_PUSH_COMPONENT`, or none when it is not finite:
+/// summed into `external_velocity`, an infinity or NaN would reach every scene's movement info and
+/// stay in a movement scene's push speed.
 fn finite_push(vector: Option<Vector3>) -> Vector3 {
+    let bound = |v: f32| v.clamp(-MAX_PUSH_COMPONENT, MAX_PUSH_COMPONENT);
     vector
         .filter(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())
+        .map(|v| Vector3 {
+            x: bound(v.x),
+            y: bound(v.y),
+            z: bound(v.z),
+        })
         .unwrap_or_default()
 }
 
@@ -1300,22 +1319,40 @@ mod tests {
 
     #[test]
     fn a_scene_velocity_over_the_cap_moves_the_player_at_the_cap() {
-        let fast = Vec3::new(300.0, 0.0, 400.0);
-        let movement = AvatarMovement {
-            velocity: fast,
-            ..default()
+        let requested = |velocity: Vec3| {
+            AvatarMovement {
+                velocity,
+                ..default()
+            }
+            .requested_velocity()
         };
-        let capped = movement.requested_velocity();
+        let fast = Vec3::new(300.0, 0.0, 400.0);
+        let capped = requested(fast);
         assert!((capped.length() - MAX_SCENE_SPEED).abs() < 1e-4, "{capped}");
         assert!(
             capped.normalize().abs_diff_eq(fast.normalize(), 1e-6),
             "{capped}"
         );
-        let slow = AvatarMovement {
-            velocity: Vec3::new(3.0, 1.0, -4.0),
-            ..default()
-        };
-        assert_eq!(slow.requested_velocity(), slow.velocity);
+        // horizontal and vertical are capped apart: a vertical cap leaves the horizontal part alone
+        let falling = requested(Vec3::new(30.0, -500.0, 40.0));
+        assert_eq!(falling, Vec3::new(30.0, -MAX_SCENE_SPEED, 40.0));
+        assert_eq!(
+            requested(Vec3::new(0.0, 500.0, 0.0)),
+            Vec3::Y * MAX_SCENE_SPEED
+        );
+        let both = requested(Vec3::new(300.0, -500.0, 400.0));
+        assert!(
+            both.abs_diff_eq(capped.with_y(-MAX_SCENE_SPEED), 1e-4),
+            "{both}"
+        );
+        // a length that overflows f32 still keeps the horizontal direction
+        let huge = requested(Vec3::new(3e30, 1e30, 4e30));
+        assert!(
+            huge.abs_diff_eq(capped.with_y(MAX_SCENE_SPEED), 1e-4),
+            "{huge}"
+        );
+        let slow = Vec3::new(3.0, 1.0, -4.0);
+        assert_eq!(requested(slow), slow);
 
         let start = Vec3::new(8.0, 0.0, -8.0);
         let moved = |velocity: Vec3| {
@@ -1346,6 +1383,27 @@ mod tests {
                 assert_eq!(finite_push(Some(push)), Vector3::default(), "{push:?}");
             }
         }
+    }
+
+    #[test]
+    fn huge_scene_pushes_add_up_to_a_finite_velocity() {
+        let huge = Vector3 {
+            x: 3e38,
+            y: -3e38,
+            z: 1.0,
+        };
+        let bounded = finite_push(Some(huge));
+        assert_eq!(
+            bounded,
+            Vector3 {
+                x: MAX_PUSH_COMPONENT,
+                y: -MAX_PUSH_COMPONENT,
+                z: 1.0,
+            }
+        );
+        // two such impulses in one frame, as `apply_impulses` sums them, stay finite
+        let sum = bounded + finite_push(Some(huge));
+        assert!(sum.x.is_finite() && sum.y.is_finite(), "{sum:?}");
     }
 
     #[test]
