@@ -246,14 +246,15 @@ pub async fn get_scene_adapter(
     let token = token
         .to_jwt()
         .map_err(|e| ApiError::internal(format!("livekit token: {e}")))?;
-    // A scene admin joining a room that is casting becomes a presenter; off
-    // the response, bounded, and never a reason to refuse the join (upstream
-    // logs it).
+    // Capture the presenter's edit fence inline within 250 ms, then check
+    // admin authority in the background. Failure skips this best-effort
+    // promotion without refusing the join.
     crate::gatekeeper::streaming::cast::spawn_admin_presenter_on_join(
         state.clone(),
         resolved.room.clone(),
         identity.clone(),
-    );
+    )
+    .await;
     Ok(Json(SceneAdapterResponse {
         adapter: build_adapter_url(&state.livekit.client_url, &token),
     }))

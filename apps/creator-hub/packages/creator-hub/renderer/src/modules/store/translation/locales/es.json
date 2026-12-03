@@ -60,6 +60,10 @@
     "realm_restarted": "La escena se detuvo inesperadamente y se recargó. Es posible que los cambios de los últimos segundos no se hayan guardado.",
     "realm_restart_failed": "No se pudo reiniciar la escena. Se intentará de nuevo.",
     "header": {
+      "save_status": {
+        "saving": "Guardando...",
+        "saved": "Todos los cambios guardados"
+      },
       "actions": {
         "code": "Código",
         "optimize": "Optimizar",
@@ -602,6 +606,7 @@
             "max_scene_size_exceeded": "Tu escena excede el tamaño máximo permitido.\nReducí la cantidad o el tamaño de los assets e intentá de nuevo.",
             "deploy_state_lost": "Se perdió el seguimiento de la publicación, que aún podría completarse.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
             "deploy_request_timeout": "La publicación no terminó en 60 minutos y aún podría estar en curso.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
+            "registry_unreachable": "Tu escena se subió, pero el servicio de asset bundles no responde, así que no se puede confirmar su procesamiento.\nRevisa tu conexión a internet y luego revisa la escena en la sección Gestionar.",
             "unknown": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
             "invalid_creator_wallet": "El creador debe ser una dirección de billetera Ethereum válida."
           },
@@ -819,6 +824,7 @@
         "auto_restart": "Creator Hub se reiniciará automáticamente después de la actualización.",
         "downloading": "Descargando... {progress}%",
         "install": "Instalar ahora",
+        "installing": "Instalando…",
         "update": "Actualizar ahora",
         "check": "Buscar actualizaciones",
         "checking": "Buscando actualizaciones...",
