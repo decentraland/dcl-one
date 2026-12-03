@@ -25,6 +25,7 @@ Any process of the node accepts a request; the one that holds the `places-derive
 - a request made while a pass is running is not covered by that pass and gets the next one;
 - several requests waiting together are answered by one pass;
 - a failed pass leaves the request pending. The job retries on its failure backoff, which grows to an hour, and the retry answers it; a new request starts a pass at once. `/admin/api/jobs` shows the job's last error.
+- a pass whose points-of-interest sync fails still counts as complete: the catalogue was rebuilt, and the job reports the sync's error.
 
 A request stays pending while no process runs the job: every process has `FLEET_JOBS_ENABLED` off, or the leaseholder runs an older version.
 

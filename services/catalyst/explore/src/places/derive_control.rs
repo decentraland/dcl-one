@@ -541,6 +541,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_control_row_leaves_the_interval_passes_running() {
+        let Some(db) = owned("derive_control_missing").await else {
+            return;
+        };
+        let pool = db.pool.clone();
+        sqlx::query("DROP TABLE explore.place_derive_control")
+            .execute(&pool)
+            .await
+            .unwrap();
+        scene(&pool, "bafyrebuildmissing", "64,64").await;
+        let jobs = job(&pool).await;
+        stamp(&pool, "64,64").await;
+        // The polls fail and ask for nothing.
+        tokio::time::sleep(POLL_INTERVAL + Duration::from_millis(500)).await;
+        assert_eq!(passes_now(&jobs), 1);
+        jobs.shutdown(Duration::from_secs(3)).await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn a_world_request_queues_a_world_this_node_holds_and_no_other() {
         let Some(db) = owned("derive_control_world").await else {
             return;
