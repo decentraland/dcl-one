@@ -1577,6 +1577,42 @@ A second run notes the table is gone. Until it runs,
 `approvalData` answers 409 for a collection whose only cheque is in that
 table.
 
+### Retired item history replay
+
+The node proves no item URN unused: a third-party item URN is decided by the
+builder's own items ("Builder items workload",
+[ADR](docs/adr/2026-12-03-builder-item-urn-uniqueness.md)). No binary reads or
+writes `content.item_history_replay`, `content.item_history_replay_peers` or
+`content.item_history_coverage`, and no `SYNC_ITEM_REPLAY_*` setting exists.
+Fresh databases don't have the three tables. Step
+`0109_content_item_history_replay_retired` records that the serving binary
+runs no pass.
+
+Rollout, in order:
+
+1. Deploy the binary without the replay on every replica and run its
+   `catalyst schema migrate`, which records step
+   `0109_content_item_history_replay_retired`. Confirm no `serve` of the old
+   build is left: its sync leader still walks its peers' item history and
+   writes the three tables.
+2. Take a restore point: back up the database and test the restore. The drop
+   is not reversible without that backup.
+3. Run the release once, with the administrative role:
+
+   ```sh
+   psql "$DATABASE_URL" -X -f schemas/releases/content-item-history-replay-retired.sql
+   ```
+
+The release refuses, changing nothing, a database without
+`meta.schema_steps`, one where step `0109_content_item_history_replay_retired`
+is not recorded, one that holds only some of the three tables, and one whose
+`content.item_history_replay_peers` moved a checkpoint in the last ten minutes
+(an old sync leader still walking). It runs in one transaction and waits at
+most 10 s for its locks. A second run notes the tables are gone. An old
+`serve` started after the drop fails its bootstrap on the missing relations;
+an old build's `catalyst schema migrate` re-creates them empty, and the
+release drops them again. Do not reset a database.
+
 ## Builder chain state workload
 
 The builder derives a collection's chain state on read and never stores it
@@ -1773,10 +1809,9 @@ The builder answers a collection's body and its two listings from
   row, takes an advisory lock on the name (standard) or URN (third party) it
   claims, and checks that no other collection has it. A third-party save
   that changes the collection's URN moves its items' URNs to the new prefix
-  in the same transaction, and first refuses (409) when an item would take a
-  URN that `content.active_pointers` names with an active
-  `content.deployments` entity (`deleter_deployment IS NULL`), one pointer
-  probe per item of the collection. A save that creates a collection also
+  in the same transaction, reading no content table: the claimed URN is free
+  of every other third-party collection, so the moved items keep their own
+  URNs. A save that creates a collection also
   counts its owner's drafts ("Drafts held per wallet" below).
 
 Invariants:
@@ -1935,7 +1970,7 @@ Workload, at about 116,000 items, 51,700 collections and 420,000 content rows
 | one item by id with its chain merge | primary keys | under 0.3 ms |
 | a save's contents for 198 files, and the upload record cleanup | `item_contents_pkey`, `item_contents_hash_idx` | under 10 ms warm |
 | the catalyst's entity at each listed item's URN (12,665 items, 1,500,000 synthetic deployments, 6,000 at the items' URNs, cold cache) | `active_pointers_pointer_ops_idx` per item, `deployments_entity_id_key` per hit | about 1.6 s for the whole collection; one item 0.5 ms |
-| the third-party URN check's entity probe | `active_pointers_pointer_ops_idx`, `deployments_entity_id_key` | 0.5 ms |
+| a stranger's entity probe for an uncurated third-party item | `active_pointers_pointer_ops_idx`, `deployments_entity_id_key` | 0.5 ms |
 
 Invariants:
 
@@ -1949,17 +1984,13 @@ Invariants:
   A match answers `in_catalyst` true and, for a third-party item, approved,
   published and `catalyst_content_hash` = `metadata.merkleProof.entityHash`;
   no match answers the node's own records, never 503. The third-party save
-  that claims a new URN refuses a URN with an active entity (409) and takes
-  one without only when the process is its own content authority or
-  `content::sync::item_coverage::item_history_coverage` answers covered for
-  both item types, read before the last entity probe; otherwise 503 and
-  nothing written. A third-party collection save that changes the
-  collection's URN refuses (409) to move an item onto a URN with an active
-  entity ("Builder collection listings workload"). A signer with no role
+  that claims a URN reads no content table: another item of the provider
+  holds it or it is free (409 or written). A third-party collection save
+  that changes the collection's URN moves its items without reading content
+  either ("Builder collection listings workload"). A signer with no role
   reads an uncurated item of a published third-party collection by id only
-  when an active entity holds its URN; when none does, the same coverage
-  rule answers 503 before the refusal (403). The builder never writes
-  these tables.
+  when an active entity holds its URN; when none does, the read refuses
+  (403), never 503. The builder never writes these tables.
 - Bounds. A collection's or an address's items answer at most 20,000 rows
   per response, `GET /v1/items` 1,000; an upload carries at most 256 parts,
   empty ones included, and 20 MiB in all; a video upload one part of at most
@@ -8760,171 +8791,6 @@ The upgrade requires stopping old writers and finishing offline imports before
 the coordinated startup, so identities cannot retire before this backfill.
 Noncanonical imported rooms and scenes already retired before the upgrade
 remain outside exact recovery; pending authority stays retryable where available.
-
-## Content item history coverage
-
-The sync leader proves, per item type, that the node holds every wearable and
-emote deployment its peers offer. The proof lets a caller treat a missing item
-as absent from the node's peers, as observed when the last full pass started.
-It never proves global absence. Without a current proof, a missing item is
-unknown.
-
-Workload and invariants:
-
-- Job `item-history-replay` runs in the process that holds the `sync` lease,
-  after the bootstrap. It doesn't run without leases
-  (`JOB_LEASES_ENABLED=false`), without a sync worker, on a node with
-  `CREATE_WRITES_ENABLED=false` (no builder write reads the coverage there),
-  or when `SYNC_ENTITY_TYPES` leaves out both `wearable` and `emote`.
-- Each pass reads every peer's `/pointer-changes` filtered to
-  `entityType=emote&entityType=wearable`, ascending by `local_timestamp`, from
-  `SYNC_FROM_TIMESTAMP_MS`. It pages by the `from`/`lastId` keyset, one request
-  at a time per peer, `SYNC_ITEM_REPLAY_PAGE_PAUSE_MS` apart (default 200, 50
-  to 1000). Up to `SYNC_ITEM_REPLAY_CONCURRENCY` peers (default 8, 1 to 32)
-  are read at once, each from its own checkpoint.
-- For each page, one batched probe of `content.deployments`
-  (`deployments_entity_id_key`) finds the entities the node doesn't hold. Only
-  those go to the leader's deployer, which applies its download and flush
-  limits. A second probe after the drain counts every entity still missing,
-  every record that doesn't parse, and every implausible timestamp as debt.
-  A recorded failure in `content.failed_deployments` is debt, not
-  acceptance. A page that doesn't advance the keyset also adds debt and ends
-  that peer's walk. So does a page that still fails once its retry wait
-  (5 seconds, doubling) passes 5 minutes, after about 5 minutes of retries,
-  while the other peers go on: the pass completes with debt, and a later pass
-  reads that peer again.
-- The replay never reads or writes `content.server_sync_cursors`,
-  `content.processed_snapshots` or the sync properties in
-  `content.system_properties`. Existing deployment rows are never rewritten.
-- A pass starts `SYNC_ITEM_REPLAY_INTERVAL_SECS` after the previous one
-  started, or as soon as it ends when it took longer. The setting takes 0,
-  the default, which turns the replay off and leaves item coverage unknown,
-  or 600 to 1440; the node refuses to start with any other
-  value. A pass never starts while another runs.
-- Every pass starts from the floor again, so a deployment a peer commits
-  after a pass read past it is recovered by the next pass. Coverage stays
-  continuous while the next pass completes within 30 minutes of the previous
-  start: the larger of the interval and a pass, plus a pass, must fit in the
-  30-minute staleness window. A source takes about 2 minutes at the default
-  pause and 4.5 minutes at the largest, and a pass that reads every source at
-  once lasts about as long as its slowest one. With more sources than
-  `SYNC_ITEM_REPLAY_CONCURRENCY`, a pass lasts about as many source walks as
-  each reader takes in turn. At the default pause and 1200 seconds a pass of
-  one source walk per reader leaves about 8 minutes for a slow pass, and
-  coverage stays continuous up to five walks per reader (40 sources at the
-  default concurrency); at the smallest interval, up to seven. When a
-  completed pass is longer than that allows, the replay logs a warning with
-  its length and the number of sources, and readers get `Stale` for part of
-  every cycle.
-- Passes stay full. A pass that read only past the previous pass's newest
-  `localTimestamp` would be cheaper, but it would date its proof from a start
-  it didn't reread: a deployment a peer commits late, with a timestamp below
-  where the previous pass stopped, would stay hidden under a fresh proof.
-  Coverage measures freshness from the start of a pass that read the whole
-  history, so the replay rereads it.
-
-`content.item_history_replay` holds one row: the pass in progress, with its
-scope (algorithm, sorted peer set, sorted item types, history floor), its
-start and the operator's stop switch.
-
-`content.item_history_replay_peers` holds one row per peer of that pass: the
-keyset to resume at, whether its walk is finished, its debt and the newest
-`localTimestamp` it read. Workload: as many rows as sources (tens at most),
-each updated once per page of its peer (at most about five times a second at
-the smallest page pause), all replaced when a pass starts and deleted when it
-completes. Invariants:
-
-- every row belongs to the pass in progress: its `pass_started_at` is the
-  pass row's, and the rows name exactly the pass's peers;
-- a row moves only forward: each checkpoint and each finish is a
-  compare-and-set on that peer's previous checkpoint, and a finished row
-  changes no more;
-- the pass completes only when every row is finished, in the transaction
-  that writes the coverage row (the rows' debt summed, their newest
-  `localTimestamp`) and clears both tables.
-
-A restarted or new leader resumes a recorded pass of the same scope whose
-rows name exactly its peers, under its original start, each peer from its own
-checkpoint. Otherwise it starts a new pass: it deletes the coverage row of any
-other scope and replaces the peer rows.
-
-`content.item_history_coverage` holds one row: the last completed pass, its
-scope, start, completion, debt, newest `localTimestamp`, and the lease session
-that wrote it (`lease_namespace`, `lease_pid`, `lease_backend_start`). The
-writer replaces it in the transaction that closes the pass; the next pass
-records its own start when it begins reading.
-
-Every checkpoint is one statement conditioned on `pg_locks` showing the
-advisory lock `(hashtext(namespace), hashtext('sync'))` granted to the
-writer's lease session. A pass's start and its completion each write in one
-transaction whose first write is so conditioned, and roll back when it isn't.
-The coverage row records that session's pid and
-`pg_stat_activity.backend_start`.
-
-Reader: `content::sync::item_coverage::item_history_coverage(conn,
-entity_type)` runs one statement: the coverage row joined to the lock's live
-holder. It answers `Covered { as_of }` (the pass start, UTC) only when all of
-these hold. Otherwise it answers `Unknown` with the reason:
-
-| Condition | Unknown reason |
-| --- | --- |
-| A coverage row exists | `NoRecord` |
-| `algorithm` is the reader's `ALGORITHM` (1) | `Algorithm` |
-| `entity_types` holds the type | `ExcludedType` |
-| `history_floor_ms` is 0 | `HistoryFloor` |
-| `debt` is 0 | `Debt` |
-| The live holder's pid and `backend_start` equal the recorded ones | `OwnerMismatch` |
-| The pass started at most 30 minutes ago (`STALE_AFTER`) | `Stale` |
-
-`OwnerMismatch` covers a lost lease, a takeover by another process, and a
-binary that writes no coverage, at once and regardless of age. A caller that
-reads entities in the same `REPEATABLE READ` transaction reads them from the
-snapshot the answer was taken in.
-
-Roles: the sync leader and every reader (the builder's third-party URN check)
-must connect as the same database role, or the readers' role must hold
-`pg_read_all_stats`. PostgreSQL shows a role without it the `backend_start`
-of its own role's sessions only, so a reader of another role reads every
-coverage as `OwnerMismatch` (test
-`a_reader_connected_as_the_leaders_role_sees_its_coverage_and_another_role_does_not`).
-The lease and the reader's check use the database session's pid and start
-time, so the node must reach PostgreSQL directly or through a pooler in
-session mode: a transaction-mode pooler hands one server backend to several
-clients and breaks the advisory lease itself.
-
-A process that serves unsynced with an empty `SYNC_SOURCE` (an island or a
-journey node) holds the whole of its content.
-`SyncStatus::is_own_content_authority` is true only there, and that process
-needs no replay.
-
-To stop the replay without a restart, run
-`INSERT INTO content.item_history_replay (stopped) VALUES (true) ON CONFLICT
-(id) DO UPDATE SET stopped = true`. To resume it, set `stopped` to false. The
-replay checks the switch before each page. The operator console's sync pause
-holds it too. A pass held for more than 30 minutes completes stale.
-
-Cost, measured on November 20, 2026 against the public
-`peer.decentraland.org` with one sequential client: the whole item history was
-160 pages of 500 deltas (79,702 deltas: 78,539 wearable, 1,163 emote),
-80,888,104 response bytes and 101.7 seconds. The median page took 0.44 s and
-the slowest 16.9 s. Every pass fetches every page again: the probe before
-download skips only the entities the node holds, not the pages. A pass on a
-node that holds everything adds about 32 seconds of page pauses, so it takes
-about 2 minutes and downloads no entity. Estimated from the measurement, the
-daily `/pointer-changes` traffic pulled from each source catalyst is:
-
-| `SYNC_ITEM_REPLAY_INTERVAL_SECS` | Passes a day | Traffic a day | Requests a day |
-| --- | --- | --- | --- |
-| 600 (smallest) | 144 | about 11.6 GB | about 23,000 |
-| 1200 | 72 | about 5.8 GB | about 11,500 |
-| 1440 (largest) | 60 | about 4.9 GB | about 9,600 |
-| 0 (off, default) | 0 | 0 | 0 |
-
-A builder node that syncs from several catalysts reads each of them in every
-pass, so its total is that times the number of sources. A content mirror
-without creator writes runs no pass. The page pause changes the
-pass length, not the traffic. Entity downloads on a node that lacks items
-aren't measured here.
 
 ## Shop reconciliation and availability sweeps
 
