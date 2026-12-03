@@ -1506,10 +1506,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   frame upside down for that pass: the protected oval sits near the top of what the player sees,
   so the sky above the avatar stays bright and the bottom darkens across its width.
   `lobby_vignette.wgsl` measures the oval's centre and reaches from the top for the same picture.
-- **The Holidays fire is drawn by one shader, without a particle simulation.** Unity runs nine
-  particle systems for the hearth's glow, flames and sparks and the six candle flames. Here each
-  is a mesh of one quad per particle moved by the frame's time (`lobby_fire.wgsl`), with Unity's
-  rate, lifetime, speed, size, lift and its size, colour and opacity over life. The turbulence
+- **The Holidays fire is drawn by one shader, not by the engine's particle systems.** Unity runs
+  nine particle systems for the hearth's glow, flames and sparks and the six candle flames. The
+  engine's own (`crates/particle_system`) belong to scenes: an emitter needs a scene entity
+  (`ContainerEntity`) under a scene's `RendererSceneContext`, and only the scenes the player
+  stands in are simulated. The stage's entities belong to no scene, so they cannot hold one.
+  Here each is a mesh of one quad per particle moved by the frame's time (`lobby_fire.wgsl`),
+  with Unity's rate, lifetime, speed, size, lift and its size, colour and opacity over life. The
+  turbulence
   is a scrolling value noise sampled where the particle is, not Unity's noise module integrated
   over its path, and the particles do not spin, so the flames' motion differs in detail.
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's

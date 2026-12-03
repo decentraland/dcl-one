@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { SettingsPanel, resetSettingsTab } from '../../features/settings/SettingsPanel'
+import { NO_STAGE_CHOICE } from '@explorer-core/engine/lobbyStage'
 import type { Setting } from '@explorer-core/engine/protocol'
 import type { SettingsState } from '../../features/session/useEngineSession'
 import { fakeProfileState, fakeSession } from '../harness'
@@ -256,6 +257,19 @@ describe('compact settings', () => {
     cleanup()
     render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', offered: ['game-world', 'halloween-2026', 'holidays-2026'], set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
     expect(screen.getByRole('tab', { name: 'General' })).toHaveAttribute('aria-selected', 'true')
+  })
+})
+
+describe('the Lobby tab reset', () => {
+  beforeEach(() => resetSettingsTab())
+
+  it("clears the player's choice instead of storing the look that is the default today", async () => {
+    const set = vi.fn()
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list: [SELECT], set: vi.fn() }
+    render(<SettingsPanel lobbyStage={{ preset: 'game-world', offered: ['holidays-2026', 'game-world'], set }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Lobby' }))
+    await userEvent.click(screen.getByRole('button', { name: /Reset all defaults/i }))
+    expect(set).toHaveBeenCalledExactlyOnceWith({ preset: NO_STAGE_CHOICE })
   })
 })
 

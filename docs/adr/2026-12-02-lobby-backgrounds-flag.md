@@ -39,7 +39,8 @@ a release of either client.
     offered in the engine's order, whose first is Game World.
 - **The stored choice is kept.** The look on show is the stored choice while it is on
   offer, else the first look offered. Only an explicit pick writes the stored choice, so a
-  look that is offered again later is shown again. Settings → Lobby lists the looks on
+  look that is offered again later is shown again. Reset on the Lobby tab clears it, so the
+  player follows the default again. Settings → Lobby lists the looks on
   offer in the resolved order.
 - **No stage before the answer.** The system scene draws no stage until the engine has
   answered, and tells the HUD the offer (`lobbyStagePresets`). The HUD remembers the last

@@ -89,7 +89,6 @@ describe('home in the session', () => {
     try {
       const h = renderSession()
       await enterAsGuest(h)
-      // nothing offered is known yet: no look, and the scene is told the stored choice
       expect(h.session().lobbyStage).toMatchObject({ preset: null, offered: [] })
       act(() => h.session().setEngineViewport('lobby', { x: 0, y: 0, width: 10, height: 10 }, 1))
       expect(h.driver.last('engineViewport')).toMatchObject({ region: 'lobby', stagePreset: 'halloween-2026' })
@@ -100,7 +99,6 @@ describe('home in the session', () => {
       expect(localStorage.getItem(PREF.lobbyStagePreset)).toBe('halloween-2026')
       expect(JSON.parse(localStorage.getItem(PREF.lobbyStageOffered)!)).toEqual(['holidays-2026', 'game-world'])
 
-      // offered again, the stored look is back
       act(() => h.driver.emit({ kind: 'lobbyStagePresets', ids: ['game-world', 'halloween-2026', 'holidays-2026'] }))
       await waitFor(() => expect(h.session().lobbyStage.preset).toBe('halloween-2026'))
 
@@ -109,7 +107,6 @@ describe('home in the session', () => {
       expect(localStorage.getItem(PREF.lobbyStagePreset)).toBe('game-world')
       expect(h.driver.last('engineViewport')).toMatchObject({ region: 'lobby', stagePreset: 'game-world' })
 
-      // an answer with no look in it changes nothing
       act(() => h.driver.emit({ kind: 'lobbyStagePresets', ids: [] }))
       expect(h.session().lobbyStage.offered).toEqual(['game-world', 'halloween-2026', 'holidays-2026'])
     } finally {

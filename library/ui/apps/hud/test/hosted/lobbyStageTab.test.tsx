@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 import { chosenStagePreset, knownStagePresets } from '@explorer-core/engine/lobbyStage'
 import { LobbyStageTab, fadeTo } from '../../features/settings/LobbyStageTab'
 
@@ -66,9 +66,6 @@ describe('the look on show', () => {
 })
 
 describe("the preview's fade", () => {
-  beforeEach(() => vi.useFakeTimers())
-  afterEach(() => vi.useRealTimers())
-
   const preview = (): HTMLElement => screen.getAllByRole('img').find((el) => el.tagName === 'DIV')!
   const pictures = (): (string | null)[] => [...preview().querySelectorAll('img')].map((img) => img.getAttribute('src'))
 
@@ -81,9 +78,10 @@ describe("the preview's fade", () => {
     expect(pictures()).toHaveLength(2)
     expect(pictures()[0]).toBe(chosen)
     const hovered = pictures()[1]
-    act(() => vi.advanceTimersByTime(149))
-    expect(pictures()).toHaveLength(2)
-    act(() => vi.advanceTimersByTime(1))
+    const incoming = preview().querySelectorAll('img')[1]
+    fireEvent.animationEnd(incoming)
+    // jsdom has no AnimationEvent, so React listens for the prefixed name there
+    fireEvent(incoming, new Event('webkitAnimationEnd', { bubbles: true }))
     expect(pictures()).toEqual([hovered])
   })
 

@@ -15,12 +15,12 @@ pub struct StageProp {
     /// Degrees, applied about z, then x, then y.
     pub rotation: Vec3,
     pub scale: Vec3,
-    pub lights: &'static [PropLight],
-    pub fires: &'static [PropFire],
+    pub(crate) lights: &'static [PropLight],
+    pub(crate) fires: &'static [PropFire],
 }
 
 /// A point light in its prop's frame. It casts no shadows.
-pub struct PropLight {
+pub(crate) struct PropLight {
     pub position: Vec3,
     pub color: Color,
     /// The source's intensity; with `flicker` the keys replace it.
@@ -32,7 +32,7 @@ pub struct PropLight {
     pub flicker: Option<&'static [(f32, f32)]>,
 }
 
-pub struct PropFire {
+pub(crate) struct PropFire {
     /// In its prop's frame.
     pub position: Vec3,
     pub emitter: &'static FireEmitter,
@@ -40,7 +40,7 @@ pub struct PropFire {
 
 /// Glowing particles that rise from a box. Sizes, speeds and the box are in the prop's units, so
 /// they grow with its scale.
-pub struct FireEmitter {
+pub(crate) struct FireEmitter {
     /// Particles a second.
     pub rate: f32,
     /// Seconds (min, max).
@@ -64,7 +64,7 @@ pub struct FireEmitter {
 }
 
 /// Snow that falls over the backdrop where its mask is white.
-pub struct Snow {
+pub(crate) struct Snow {
     /// The backdrop's size; red is where snow shows.
     pub mask: &'static str,
     /// A tile of flakes on black: red is each flake's centre, green the glow around it.
@@ -84,7 +84,7 @@ pub struct Snow {
 pub struct StagePreset {
     pub id: &'static str,
     /// The name the feature flag and the settings page call it by.
-    pub name: &'static str,
+    pub(crate) name: &'static str,
     pub backdrop: &'static str,
     /// Screen height, from the bottom, where the floor has fully dissolved into the backdrop.
     pub blend_screen_height: f32,
@@ -103,12 +103,12 @@ pub struct StagePreset {
     pub light_color: Color,
     pub light_intensity: f32,
     pub vignette: Vignette,
-    pub snow: Option<Snow>,
+    pub(crate) snow: Option<Snow>,
     /// The share of the view's ambient light the props take, 0..1. The avatar takes all of it.
-    pub prop_ambient: f32,
+    pub(crate) prop_ambient: f32,
     /// Whether the props are placed again for a frame wider than the look is composed for
     /// (`seat`), so they keep their places over the backdrop's picture.
-    pub seat_props: bool,
+    pub(crate) seat_props: bool,
     pub props: &'static [StageProp],
 }
 
@@ -543,13 +543,13 @@ pub fn preset(id: &str) -> &'static StagePreset {
     PRESETS.iter().find(|p| p.id == id).unwrap_or(&PRESETS[0])
 }
 
-pub const AVAILABILITY_FLAG: &str = "alfa-lobby-backgrounds";
+pub(crate) const AVAILABILITY_FLAG: &str = "alfa-lobby-backgrounds";
 const AVAILABILITY_VARIANT: &str = "config";
 
 /// The flag's payload: `{"default":"Game World","available":["Game World","Halloween 2026"]}`,
 /// both optional, looks by display name.
 #[derive(Debug, Default, PartialEq)]
-pub struct Availability {
+pub(crate) struct Availability {
     pub default: Option<String>,
     pub available: Option<Vec<String>>,
 }
@@ -557,7 +557,7 @@ pub struct Availability {
 /// The flag's payload, or None when the flag carries none: its variant is not `config`, the
 /// payload is not JSON, is empty, or does not parse. Neither the flag being on nor the variant
 /// being enabled is asked for; the variant's name decides.
-pub fn availability(flags: &FeatureFlags) -> Option<Availability> {
+pub(crate) fn availability(flags: &FeatureFlags) -> Option<Availability> {
     variant_availability(flags.variant(AVAILABILITY_FLAG).as_ref())
 }
 
@@ -613,7 +613,7 @@ fn parse_availability(raw: &str) -> Result<Option<Availability>, ()> {
 }
 
 /// The looks a session offers, the default one first.
-pub fn offered(config: Option<&Availability>) -> Vec<&'static StagePreset> {
+pub(crate) fn offered(config: Option<&Availability>) -> Vec<&'static StagePreset> {
     let names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
     resolve(&names, config)
         .into_iter()
@@ -670,7 +670,7 @@ fn filter<'a>(names: &[&'a str], available: Option<&[String]>) -> Vec<&'a str> {
 
 /// A flicker's intensity at `seconds`: eased from each key to the next, as a curve whose keys
 /// have flat tangents, and looping after the last key.
-pub fn flicker(keys: &[(f32, f32)], seconds: f32) -> f32 {
+pub(crate) fn flicker(keys: &[(f32, f32)], seconds: f32) -> f32 {
     let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
         return 0.0;
     };

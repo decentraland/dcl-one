@@ -1397,8 +1397,8 @@ export interface EngineViewportRequest {
   /** Avatar preview region only: the box (same units) the page shows the preview in; the scene draws none
    *  of the preview outside it. Absent: all of `rect`. */
   clip?: { x: number; y: number; width: number; height: number }
-  /** The player's stored choice, a `LOBBY_STAGE_PRESETS` id; lobby region only. The scene shows it
-   *  while the session offers it, else the session's default look. */
+  /** The player's stored choice, a `LOBBY_STAGE_PRESETS` id or `NO_STAGE_CHOICE`; lobby region only.
+   *  The scene shows it while the session offers it, else the session's default look. */
   stagePreset?: string
   /** Lobby region only: the pages that borrow the stage leave the avatar still. */
   idleEmotes?: boolean

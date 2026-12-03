@@ -3,6 +3,7 @@
 // told the offer. The engine's ECS is a fake that keeps components as plain records.
 import { describe, expect, it, vi } from 'vitest'
 import type { Ctx } from '../../bridge-scene/src/bridge'
+import { NO_STAGE_CHOICE } from '@explorer-core/engine/lobbyStage'
 import type { PageToScene, SceneToPage } from '@explorer-core/engine/protocol'
 
 const ecs = vi.hoisted(() => {
@@ -112,7 +113,6 @@ describe('the lobby stage and the looks on offer', () => {
     expect(h.shown()).toEqual(['holidays-2026'])
     expect(h.told()).toEqual([['holidays-2026', 'game-world']])
 
-    // a choice on offer shows; one that is not leaves the default up
     h.report('game-world')
     expect(h.shown()).toEqual(['holidays-2026', 'game-world'])
     h.report('halloween-2026')
@@ -131,6 +131,16 @@ describe('the lobby stage and the looks on offer', () => {
     await settled()
     fresh.report()
     expect(fresh.shown()).toEqual(['holidays-2026'])
+  })
+
+  it('goes back to the default look when the page clears its choice', async () => {
+    const h = await openLobby(async () => ['holidays-2026', 'game-world'])
+    await settled()
+    h.report('game-world')
+    h.report()
+    expect(h.shown()).toEqual(['game-world'])
+    h.report(NO_STAGE_CHOICE)
+    expect(h.shown()).toEqual(['game-world', 'holidays-2026'])
   })
 
   it('offers every look with an engine that predates the call, fails it or names none', async () => {

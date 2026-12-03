@@ -27,7 +27,7 @@
   object-fit: cover;
 }
 .previewIncoming {
-  animation: previewFadeIn 150ms linear both;
+  animation: previewFadeIn var(--dur-lobby-preview) linear both;
 }
 @keyframes previewFadeIn {
   from {

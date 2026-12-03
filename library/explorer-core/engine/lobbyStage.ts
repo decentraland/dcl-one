@@ -24,6 +24,9 @@ export function knownStagePresets(ids: unknown): string[] {
   return known
 }
 
+/** As the stored choice: the player has none, so the session's default look shows. */
+export const NO_STAGE_CHOICE = ''
+
 /** The look on show: the stored choice while it is on offer, else the first one offered (the
  *  default). The stored choice is left as it is, so a look offered again later is shown again. */
 export function chosenStagePreset(stored: string | null | undefined, offered: readonly string[]): string | null {

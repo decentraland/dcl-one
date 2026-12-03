@@ -256,7 +256,8 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       the look at once. It lists the looks the `alfa-lobby-backgrounds` feature flag offers, the
       flag's default first; without the flag (a local page) Game World, Halloween 2026 and Holidays
       2026, Game World being the default. A stored look that is not on offer shows the default, and
-      comes back when it is offered again. No stage is drawn until the engine has read its flags;
+      comes back when it is offered again. Reset shows the default and clears the stored look, so
+      a later default is followed. No stage is drawn until the engine has read its flags;
       a first start shows the stand-in without a backdrop picture until then. Holidays 2026: snow
       falls only in the painted window, the hearth and the six candles burn, and their light on the
       props and the avatar flickers.

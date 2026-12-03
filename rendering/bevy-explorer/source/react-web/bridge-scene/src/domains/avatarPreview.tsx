@@ -409,14 +409,12 @@ function showStage(): void {
   stageUp = true
   greeted = false
   flavourIn = nextFlavour()
-  // drawn once the engine has said which looks it offers (`loadOfferedPresets`)
   if (offeredPresets == null) return
   BevyApi.setLobbyStage?.({ preset: stagePreset, layer: LAYER, feet: LOBBY_FEET }).catch((e) => {
     console.error('[avatarPreview] lobby stage', e)
   })
 }
 
-// Settles the look on show from the page's choice and what is on offer; true when it changed.
 function settleStagePreset(): boolean {
   if (offeredPresets == null) return false
   const next = chosenStagePreset(wantedPreset, offeredPresets)

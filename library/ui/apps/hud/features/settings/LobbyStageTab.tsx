@@ -1,12 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import checkmark from '../../assets/lobby/checkmark-green.png'
 import { lobbyStagePreset } from '@explorer-core/engine/lobbyStage'
 import { STAGE_BACKDROPS } from '../lobby/stageBackdrops'
 import { moveFocus } from '../../lib/arrowKeys'
 import styles from './LobbyStageTab.module.css'
-
-/** As `previewFadeIn` in the stylesheet. */
-const PREVIEW_FADE_MS = 150
 
 type PreviewFade = { target: string | null; base: string | null; incoming: string | null }
 
@@ -26,12 +23,6 @@ export function LobbyStageTab({ preset, offered, onPick }: { preset: string | nu
   const shown = hovered ?? chosen
   const [fade, setFade] = useState<PreviewFade>({ target: shown, base: shown, incoming: null })
   if (fade.target !== shown) setFade(fadeTo(fade, shown))
-  const incoming = fade.incoming
-  useEffect(() => {
-    if (incoming == null) return
-    const settle = setTimeout(() => setFade((now) => (now.incoming !== incoming ? now : { target: now.target, base: incoming, incoming: null })), PREVIEW_FADE_MS)
-    return () => clearTimeout(settle)
-  }, [incoming])
   return (
     <div className={styles.tab}>
       <h2 className={styles.title}>Background</h2>
@@ -39,7 +30,13 @@ export function LobbyStageTab({ preset, offered, onPick }: { preset: string | nu
         <div className={styles.preview} role="img" aria-label={lobbyStagePreset(shown).name}>
           <img className={styles.previewPicture} src={STAGE_BACKDROPS[fade.base]} alt="" />
           {fade.incoming != null && (
-            <img key={fade.incoming} className={`${styles.previewPicture} ${styles.previewIncoming}`} src={STAGE_BACKDROPS[fade.incoming]} alt="" />
+            <img
+              key={fade.incoming}
+              className={`${styles.previewPicture} ${styles.previewIncoming}`}
+              src={STAGE_BACKDROPS[fade.incoming]}
+              alt=""
+              onAnimationEnd={() => setFade((now) => (now.incoming == null ? now : { target: now.target, base: now.incoming, incoming: null }))}
+            />
           )}
         </div>
       )}

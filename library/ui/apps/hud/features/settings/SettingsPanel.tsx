@@ -7,6 +7,7 @@ import { Slider, Switch, Tooltip } from '@dcl/one-ui'
 import { memo, useEffect, useId, useMemo, useState } from 'react'
 import { Select, Tabs, showConfirm } from '../../design'
 import { MainMenuShell } from '../menu/MainMenuShell'
+import { NO_STAGE_CHOICE } from '@explorer-core/engine/lobbyStage'
 import type { Setting } from '@explorer-core/engine/protocol'
 import type { BindingsState, EngineSession, ProfileState, SettingsState } from '../session/useEngineSession'
 import { KeyBindingsTab } from './KeyBindingsTab'
@@ -365,7 +366,7 @@ export function SettingsPanel({ settings, bindings, profile, lobbyStage, compact
         confirmLabel: 'Reset'
       }).then((ok) => ok && bindings.reset())
     }
-    if (activeTab === LOBBY_TAB && lobbyStage.offered[0] != null) lobbyStage.set({ preset: lobbyStage.offered[0] })
+    if (activeTab === LOBBY_TAB) lobbyStage.set({ preset: NO_STAGE_CHOICE })
     if (asksHere) setAskBeforeLeaving(false)
     if (isChat) {
       setAutoTranslateDefault(false)

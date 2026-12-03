@@ -29,6 +29,7 @@ use common::{
     rpc::RpcResultSender,
     sets::{PostUpdateSets, SceneSets},
     structs::{sun_cascades, AppConfig, StageCamera, StageLight, MIN_CASCADE},
+    util::DespawnWith,
 };
 use scene_runner::{initialize_scene::SuperUserScene, renderer_context::RendererSceneContext};
 use system_bridge::{settings::NewCameraEvent, LobbyStage, SystemApi};
@@ -190,29 +191,35 @@ struct Mossy {
 #[derive(Resource, Default)]
 struct Offered(Option<Vec<String>>);
 
+/// A `getLobbyStagePresets` call waiting for the feature flags, as an entity of its own that is
+/// despawned with the system scene that asked (`DespawnWith`).
+#[derive(Component)]
+struct OfferRequest(RpcResultSender<Vec<String>>);
+
 /// Tells the system scene which looks this session offers, the default one first. The answer
 /// waits for the feature flags and is then kept: a session's offer does not change.
 fn answer_offered(
+    mut commands: Commands,
     mut requests: EventReader<SystemApi>,
     flags: Option<Res<FeatureFlags>>,
-    mut waiting: Local<Vec<RpcResultSender<Vec<String>>>>,
+    roots: Query<Entity, SystemRoot>,
+    waiting: Query<(Entity, &OfferRequest)>,
     mut offered: ResMut<Offered>,
 ) {
-    for request in requests.read() {
-        if let SystemApi::GetLobbyStagePresets(sender) = request {
-            waiting.push(sender.clone());
-        }
-    }
-    if waiting.is_empty() {
+    let asked: Vec<_> = requests
+        .read()
+        .filter_map(|request| match request {
+            SystemApi::GetLobbyStagePresets(sender) => Some(sender.clone()),
+            _ => None,
+        })
+        .collect();
+    if asked.is_empty() && waiting.is_empty() {
         return;
     }
-    if offered.0.is_none() {
-        if flags
-            .as_ref()
-            .is_some_and(|flags| flags.source() == FlagsSource::Pending)
-        {
-            return;
-        }
+    let settled = flags
+        .as_ref()
+        .is_none_or(|flags| flags.source() != FlagsSource::Pending);
+    if offered.0.is_none() && settled {
         let config = flags
             .as_ref()
             .and_then(|flags| presets::availability(flags));
@@ -224,10 +231,21 @@ fn answer_offered(
         );
     }
     let Some(ids) = offered.0.as_ref() else {
+        let Some(root) = roots.iter().next() else {
+            warn!("getLobbyStagePresets: no system scene");
+            return;
+        };
+        for sender in asked {
+            commands.spawn((OfferRequest(sender), DespawnWith(root)));
+        }
         return;
     };
-    for sender in waiting.drain(..) {
+    for sender in &asked {
         sender.send(ids.clone());
+    }
+    for (entity, request) in &waiting {
+        request.0.send(ids.clone());
+        commands.entity(entity).try_despawn();
     }
 }
 
@@ -450,7 +468,7 @@ pub fn key_light_illuminance(intensity: f32, exposure: f32) -> f32 {
 
 /// A point light's lumens for a source intensity, by the same rule: a surface a metre away comes
 /// out at the intensity times its albedo. The light spreads its lumens over the whole sphere.
-pub fn point_light_lumens(intensity: f32, exposure: f32) -> f32 {
+fn point_light_lumens(intensity: f32, exposure: f32) -> f32 {
     intensity * 4.0 * PI * PI / exposure
 }
 
@@ -829,7 +847,7 @@ fn moss_rocks(
 }
 
 /// The widest frame a look's props and backdrop are composed for.
-pub const COMPOSED_ASPECT: f32 = 1.89;
+const COMPOSED_ASPECT: f32 = 1.89;
 /// Metres behind the avatar a prop placed again stops: past the podium's back edge.
 const SEAT_BEHIND_AVATAR: f32 = 0.8;
 
@@ -845,7 +863,7 @@ const SEAT_BEHIND_AVATAR: f32 = 0.8;
 ///
 /// `camera` and `flat_forward` are in the stage's frame, whose origin the avatar stands over;
 /// `pitch` is how far the camera looks below the horizon.
-pub fn seat(
+fn seat(
     position: Vec3,
     scale: Vec3,
     camera: Vec3,
