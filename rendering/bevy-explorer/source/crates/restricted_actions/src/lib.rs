@@ -87,6 +87,15 @@ pub struct RestrictedActionsPlugin;
 
 impl Plugin for RestrictedActionsPlugin {
     fn build(&self, app: &mut App) {
+        // In the pass that received them, not after the loop: natively the loop ends in the
+        // sleep to the frame deadline.
+        app.world_mut()
+            .resource_mut::<scene_runner::SceneLoopSchedule>()
+            .add_systems(
+                (send_scene_messages, comms::publish_outgoing_messages)
+                    .chain()
+                    .in_set(common::sets::SceneLoopSets::Lifecycle),
+            );
         app.add_event::<RpcCallEvent>();
         app.add_event::<ReturnedToWorld>();
         app.add_systems(
@@ -111,7 +120,6 @@ impl Plugin for RestrictedActionsPlugin {
                     event_player_disconnected,
                     event_player_moved_scene,
                     event_scene_ready,
-                    send_scene_messages,
                     teleport::landing_systems(),
                     announce_returned_to_world.after(handle_out_of_world),
                     open_nft_dialog,
