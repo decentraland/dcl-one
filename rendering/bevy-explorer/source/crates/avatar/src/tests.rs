@@ -1139,7 +1139,7 @@ pub(crate) fn app_with_avatar_scenes() -> App {
     avatar_scenes_app(App::new())
 }
 
-pub(crate) fn avatar_scenes_app(app: App) -> App {
+fn avatar_scenes_app(app: App) -> App {
     let mut app = emote_downloads_app(app);
     app.add_plugins((TransformPlugin, ScenePlugin))
         .register_type::<Name>()

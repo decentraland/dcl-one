@@ -1364,12 +1364,6 @@ enum PropState {
     },
 }
 
-/// Reference, base and mask geometry, which an emote's glb carries but its prop does not show.
-pub(crate) fn hidden_prop_part(name: &Name) -> bool {
-    let name = name.as_str().to_ascii_lowercase();
-    name.contains("_reference") || name.ends_with("_basemesh") || name.starts_with("m_mask_")
-}
-
 /// The emote's prop scene, spawned under `avatar` on first sight and set up once loaded, held in
 /// `extras` (keyed by avatar) across frames.
 ///
@@ -1438,9 +1432,15 @@ fn ensure_prop(
                 }
             }
             if let Ok((maybe_name, transform, parent)) = params.prop_details.get(spawned_ent) {
-                if let Some(name) = maybe_name.filter(|name| hidden_prop_part(name)) {
-                    commands.entity(spawned_ent).try_insert(Visibility::Hidden);
-                    debug!("hiding emote prop `{name}` due to name");
+                // Reference, base and mask geometry is not part of the visible prop.
+                if let Some(name) = maybe_name.map(Name::as_str).map(str::to_ascii_lowercase) {
+                    if name.contains("_reference")
+                        || name.ends_with("_basemesh")
+                        || name.starts_with("m_mask_")
+                    {
+                        commands.entity(spawned_ent).try_insert(Visibility::Hidden);
+                        debug!("hiding emote prop `{name}` due to name");
+                    }
                 }
 
                 if parent.parent() == wrapper {
