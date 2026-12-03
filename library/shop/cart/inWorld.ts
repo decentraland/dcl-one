@@ -834,11 +834,11 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
     });
 
   /**
-   * What storage holds under `key`, by parseRecord's strict read: `missing` (no cart), `whole`, or `partial` for bytes that
-   * don't read whole (not JSON, not a record, or any line it can't take, every line included). `blocked` when storage
-   * refused the read.
+   * What storage holds under `key`, by parseRecord's strict read: the record and its bytes when it reads whole; `missing`
+   * (no cart); `partial` for bytes that don't (not JSON, not a record, or any line it can't take, every line included);
+   * `blocked` when storage refused the read.
    */
-  const strictState = (key: string): "missing" | "whole" | "partial" | "blocked" => {
+  const strictRead = (key: string): { record: CartRecord; raw: string } | "missing" | "partial" | "blocked" => {
     let raw: string | null;
     try {
       raw = readStored(key);
@@ -846,11 +846,13 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       return "blocked";
     }
     if (raw === null) return "missing";
+    let record: CartRecord | null;
     try {
-      return parseRecord(raw, true) !== null ? "whole" : "partial";
+      record = parseRecord(raw, true);
     } catch {
       return "partial";
     }
+    return record ? { record, raw } : "partial";
   };
   const checkoutSnapshot = (who: string): Promise<CheckoutSnapshot | "unsaved" | "unreadable"> =>
     lock((): CheckoutSnapshot | "unsaved" | "unreadable" => {
@@ -860,19 +862,27 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       if (pending.get(key)?.length) return "unsaved";
       // Read whole, or not bought: bytes the display read shows only in part, or not at all (a malformed line left out, every
       // line malformed, not JSON), are neither bought nor written back from that read, and keep what storage holds. Only a
-      // change of the cart rewrites them.
-      const state = strictState(key);
-      if (state === "partial") return "unreadable";
-      if (state !== "whole") return "unsaved";
-      let record = storedRecord(buyer);
-      if (!record || record.lines.length === 0) return "unsaved";
-      // Last written by an older page: written again, whole (its taken-out and transfer history with it), with a stamp.
+      // change of the cart rewrites them. What is bought is exactly what that one strict read found, never a second read.
+      const read = strictRead(key);
+      if (read === "partial") return "unreadable";
+      if (typeof read === "string") return "unsaved";
+      let record = read.record;
+      if (record.lines.length === 0) return "unsaved";
+      // Last written by an older page: written again, whole (its taken-out and transfer history with it), with a stamp; only
+      // if storage still holds what was read (without Web Locks another tab may have written since), and read back strictly.
       if (!record.stamp) {
+        try {
+          if (readStored(key) !== read.raw) return "unsaved";
+        } catch {
+          return "unsaved";
+        }
         if (!commitRecord(buyer, record)) return "unsaved";
-        record = storedRecord(buyer);
-        if (!record?.stamp || record.lines.length === 0) return "unsaved";
+        const again = strictRead(key);
+        if (again === "partial") return "unreadable";
+        if (typeof again === "string" || !again.record.stamp || again.record.lines.length === 0) return "unsaved";
+        record = again.record;
       }
-      return { lines: cartRequestLines(record.lines), stamp: record.stamp };
+      return { lines: cartRequestLines(record.lines), stamp: record.stamp! };
     });
 
   const cart: InWorldCart = {

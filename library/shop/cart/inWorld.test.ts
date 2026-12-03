@@ -276,6 +276,42 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
     expect(readCartStamp({ getItem: () => { throw new Error("blocked"); } }, A)).toBe("unreadable");
   });
 
+  it("buys what one strict read found, and never writes over a record another writer left meanwhile", async () => {
+    const line = { contract: CONTRACT, itemId: "1", quantity: 2, name: "Item 1", rarity: "epic", creator: A, credits: 10, available: null, addedAt: 1 };
+    const broken = JSON.stringify({ v: 2, lines: [line, { ...line, itemId: "2", quantity: 0 }], applied: [] });
+    // A storage whose cart, once the checkout has read it, is replaced by another writer's (no Web Locks between them).
+    const racing = (first: string) => {
+      const storage = memory();
+      storage.setItem(key, first);
+      let armed = false;
+      const wrapped: CartStorage = {
+        getItem: (k) => {
+          const v = storage.getItem(k);
+          if (armed && k === key) {
+            armed = false;
+            storage.setItem(key, broken);
+          }
+          return v;
+        },
+        setItem: (k, v) => storage.setItem(k, v),
+        removeItem: (k) => storage.removeItem(k)
+      };
+      return { storage, wrapped, arm: () => (armed = true) };
+    };
+    // Stamped: the snapshot is the read's, nothing is written, and the other writer's bytes stay (admission then sees the stamp moved).
+    const stamped = racing(JSON.stringify({ v: 2, lines: [line], applied: [], stamp: "0f3a9c2e-0000-4000-8000-0000000000aa" }));
+    const c1 = cart(stamped.wrapped);
+    stamped.arm();
+    expect(await c1.checkoutSnapshot(A)).toEqual({ lines: [{ contract: CONTRACT, itemId: "1", quantity: 2 }], stamp: "0f3a9c2e-0000-4000-8000-0000000000aa" });
+    expect(stamped.storage.getItem(key)).toBe(broken);
+    // Unstamped: storage no longer holds what was read, so it isn't stamped over, and nothing is bought.
+    const older = racing(JSON.stringify({ v: 2, lines: [line], applied: [] }));
+    const c2 = cart(older.wrapped);
+    older.arm();
+    expect(await c2.checkoutSnapshot(A)).toBe("unsaved");
+    expect(older.storage.getItem(key)).toBe(broken);
+  });
+
   it("refuses an empty cart: there is nothing to buy", async () => {
     const c = cart(memory());
     expect(await c.checkoutSnapshot(A)).toBe("unsaved");
