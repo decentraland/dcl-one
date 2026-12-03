@@ -2,7 +2,10 @@ import type { Entity, IEngine } from '@dcl/ecs';
 import { Engine } from '@dcl/ecs';
 
 import { createComponents } from '../components';
-import addComponent from './add-component';
+import { PLAYER } from '../tree';
+import { CoreComponents } from '../components/types';
+import { DEFAULT_BODY_SHAPE, getBaseOutfitUrns } from '../../logic/wearables';
+import addComponent, { getInitialValue } from './add-component';
 
 describe('addComponent', () => {
   let engine: IEngine;
@@ -89,6 +92,36 @@ describe('addComponent', () => {
 
     it('should keep the given value', () => {
       expect(components.TextShape.get(entity)).toMatchObject({ font: 2, text: 'Hello' });
+    });
+  });
+
+  describe('when an AvatarShape is added to the Player', () => {
+    it('should leave every visitor their own look', () => {
+      expect(getInitialValue(CoreComponents.AVATAR_SHAPE, PLAYER)).toEqual({
+        id: '',
+        wearables: [],
+        emotes: [],
+      });
+    });
+  });
+
+  describe('when an AvatarShape is added to any other entity', () => {
+    it('should start an NPC in the base outfit', () => {
+      expect(getInitialValue(CoreComponents.AVATAR_SHAPE, 512 as Entity)).toEqual({
+        id: '',
+        name: 'NPC',
+        bodyShape: DEFAULT_BODY_SHAPE,
+        wearables: getBaseOutfitUrns(DEFAULT_BODY_SHAPE),
+        emotes: [],
+      });
+    });
+  });
+
+  describe('when an InputModifier is added', () => {
+    it('should start in the standard mode', () => {
+      expect(getInitialValue(CoreComponents.INPUT_MODIFIER)).toEqual({
+        mode: { $case: 'standard', standard: {} },
+      });
     });
   });
 });
