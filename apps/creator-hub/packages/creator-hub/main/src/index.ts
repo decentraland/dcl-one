@@ -17,6 +17,7 @@ import log from 'electron-log/main';
 
 import { restoreOrCreateMainWindow } from '/@/mainWindow';
 import { delay } from '/shared/utils';
+import { SKIP_CLEANUP_REARM_MS } from '/shared/types/settings';
 import { FORCE_KILL_TIMEOUT_MS, killAllUtilityProcesses } from '/@/modules/bin';
 import { initIpc } from '/@/modules/ipc';
 import { deployServer, killAllPreviews } from '/@/modules/cli';
@@ -201,7 +202,6 @@ export function setSkipBeforeQuitCleanup() {
 const QUIT_CLEANUP_TIMEOUT_MS = FORCE_KILL_TIMEOUT_MS + 1500;
 const TELEMETRY_FLUSH_TIMEOUT_MS = 1000;
 const PENDING_STOP_TIMEOUT_MS = QUIT_CLEANUP_TIMEOUT_MS;
-const SKIP_CLEANUP_REARM_MS = 5000;
 
 export async function killAll() {
   const promises: Promise<unknown>[] = [

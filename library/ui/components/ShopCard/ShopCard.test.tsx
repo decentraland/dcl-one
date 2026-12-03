@@ -117,8 +117,13 @@ describe('ShopCard', () => {
     })
 
     it('should show the discount', () => {
-      expect(screen.getByText('-20%')).toBeInTheDocument()
+      expect(screen.getByText('-20%').parentElement).toHaveTextContent('🔥-20%')
     })
+
+    it('should keep the flame out of the accessible text', () => {
+      expect(screen.getByText('🔥')).toHaveAttribute('aria-hidden', 'true')
+    })
+
   })
 
   describe('when the rarity is missing', () => {

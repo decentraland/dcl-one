@@ -295,14 +295,14 @@ mod tests {
                 .unwrap()
         };
         let id = derived().id;
-        super::super::derive::upsert_page(&pool, vec![derived()])
+        super::super::derive::upsert_page(&pool, vec![derived()], None)
             .await
             .unwrap();
         assert_eq!(categories(&pool, &id).await, ["game"]);
         mirror(&pool, &["60,61"]).await;
         sync(&pool).await.unwrap();
         assert_eq!(categories(&pool, &id).await, ["game", "poi"]);
-        super::super::derive::upsert_page(&pool, vec![derived()])
+        super::super::derive::upsert_page(&pool, vec![derived()], None)
             .await
             .unwrap();
         assert_eq!(categories(&pool, &id).await, ["game", "poi"]);
