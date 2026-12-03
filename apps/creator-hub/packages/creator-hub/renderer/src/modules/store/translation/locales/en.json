@@ -823,6 +823,7 @@
         "auto_restart": "Creator Hub will auto-restart after the update.",
         "downloading": "Downloading... {progress}%",
         "install": "Install now",
+        "installing": "Installing…",
         "update": "Update now",
         "check": "Check for updates",
         "checking": "Checking for updates...",
