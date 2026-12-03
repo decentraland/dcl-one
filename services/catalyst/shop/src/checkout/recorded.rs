@@ -17,7 +17,6 @@ use chrono::NaiveDateTime;
 use sqlx::PgPool;
 
 use super::calls::BrokerCall;
-use super::reconcile::MAX_RELEASED_RECLAIM_TXS;
 use crate::evm::errors::ApiError;
 use crate::evm::signer::{DirectSigner, Rebroadcast, ReceiptOutcome, SignedTx};
 
@@ -356,9 +355,10 @@ async fn clear_dead_look(
 /// item again under the same key. A reclaim's grant is left as it is: the
 /// item is still in escrow, and the reconciler sends the reclaim again
 /// (`super::reconcile`, which says when), as the admin reclaim does when
-/// called again with the same key. A reclaim released with
-/// [`MAX_RELEASED_RECLAIM_TXS`] transactions is not sent again
-/// automatically; that release is logged once, for an operator.
+/// called again with the same key. A released reclaim the reconciler will
+/// not send again (`super::reconcile::reclaim_not_retried`: at the cap,
+/// too old, or an admin grant reclaim whose grant is not revoked) is logged
+/// once here, with the reason, for an operator.
 async fn release_dead(
     pool: &PgPool,
     ledger: Ledger,
@@ -411,22 +411,34 @@ async fn release_dead(
     let Some((action, regranted, released)) = released else {
         return Ok(false);
     };
-    tracing::error!(
-        row_id = id,
-        ledger = ledger.noun(),
-        tx_hash = %tx_hash,
-        action = action.as_deref().unwrap_or(""),
-        regranted_usage_grants = regranted.as_deref().unwrap_or(""),
-        "recorded transaction can never mine; row released to 'error' for its key to send again"
-    );
-    if action.as_deref() == Some("reclaim")
-        && released.is_some_and(|released| released >= MAX_RELEASED_RECLAIM_TXS)
-    {
-        tracing::error!(
+    let not_retried = if action.as_deref() == Some("reclaim") {
+        match super::reconcile::reclaim_not_retried(pool, id).await {
+            Ok(reason) => reason,
+            Err(e) => {
+                tracing::warn!(row_id = id, error = %e, "could not tell whether the released reclaim is retried");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    match not_retried {
+        Some(reason) => tracing::error!(
             row_id = id,
+            ledger = ledger.noun(),
+            tx_hash = %tx_hash,
             released,
-            "escrow reclaim released as dead too many times; it is not sent again automatically (DATABASE.md, reclaims left in escrow)"
-        );
+            reason = %reason,
+            "recorded escrow reclaim can never mine; row released to 'error' and not sent again automatically (DATABASE.md, reclaims left in escrow)"
+        ),
+        None => tracing::error!(
+            row_id = id,
+            ledger = ledger.noun(),
+            tx_hash = %tx_hash,
+            action = action.as_deref().unwrap_or(""),
+            regranted_usage_grants = regranted.as_deref().unwrap_or(""),
+            "recorded transaction can never mine; row released to 'error' to be sent again"
+        ),
     }
     Ok(true)
 }

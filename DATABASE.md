@@ -8630,10 +8630,14 @@ Invariants:
   - holds fewer than three released hashes (`MAX_RELEASED_RECLAIM_TXS`,
     counted over the row's life: its first send, every retry and every admin
     re-arm);
-  - is not back in `error` with as many released hashes as
-    `retry_released_count` (set by the reconciler's re-arm): that retry
-    failed before its record, for instance because its estimate reverted
-    once the item left escrow by another path, and is not tried again;
+  - is not stopped with as many released hashes as `retry_released_count`.
+    A retry whose gas estimate reverts (the contract refuses the reclaim as
+    it stands, for instance because the item left escrow by another path)
+    sets it to the row's released hashes, fenced on the row still being the
+    `error` that retry left. Any other failure before the record (an RPC or
+    transport error, the nonce lock, fees, a released hash's receipt lookup)
+    leaves the row retryable after the settle grace, and a crash before the
+    stop only means one more retry;
   - was claimed (`created_at`) at most seven days ago by the database clock;
   - if keyed `admin:reclaim:{escrow_ref}`, has its grant (the newest
     `shop.usage_grants` row with that `escrow_ref`) `revoked`. The admin
@@ -8647,14 +8651,16 @@ Invariants:
   and nothing is re-armed while broadcasting is paused. Only rows naming
   `LANDILER_ESCROW_ADDRESS` are selected, so rows naming another escrow never
   fill the batch; each pass counts them (same index) and logs the count when
-  it changes. A row whose columns do not parse is logged and left alone. A
-  database error is logged and never stops the rest of the pass.
-- The reconciler's re-arm (`error` to `pending`, `retry_released_count` set
-  to the released hashes, `updated_at` set to the database clock and
-  returned as the claim time) is fenced on the row still being `error` with
-  no `tx_hash` and the `updated_at` the pass read. Every write to a column
-  the filter reads also sets `updated_at` (the grant's `revoked` is final and
-  `created_at` never changes), so the row is still the one the pass
+  it changes in this process (the last count is kept in process memory, so
+  each replica and each restart logs it once). A row whose columns do not
+  parse is logged and left alone. A database error is logged and never stops
+  the rest of the pass.
+- The reconciler's re-arm (`error` to `pending`, `updated_at` set to the
+  database clock and returned as the claim time) is fenced on the row still
+  being `error` with no `tx_hash` and the `updated_at` the pass read. Every
+  write to a column the filter reads (a release, a stop after a reverted
+  estimate, a restore) also sets `updated_at` (the grant's `revoked` is
+  final and `created_at` never changes), so the row is still the one the pass
   admitted. The admin reclaim re-arms the same key fenced on `error` too, so
   of two passes, or a pass and the admin, exactly one re-arms it and the
   other changes nothing (the admin answers 409 while the row is `pending`).
@@ -8664,8 +8670,11 @@ Invariants:
   request with the same key, as a `sent` one does, so an admin grant
   reclaim (or release) whose send the reconciler completed still finishes
   its grant and refund writes.
-- A reclaim released with its third hash, and a retry that failed before
-  its record, are logged once, as errors; nothing logs them again.
+- Every reclaim the reconciler stops sending is logged once, as an error,
+  with its reason: one released at the cap, claimed more than seven days
+  ago, or keyed `admin:reclaim:` with its grant not `revoked`, when it is
+  released; one whose retry's estimate reverted, when it is stopped. Rows
+  naming another escrow are counted as above.
 
 Runbook: reclaims left in escrow. List the reclaims released as dead that
 the reconciler has not sent again for more than ten minutes, and those a

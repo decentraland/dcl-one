@@ -1,7 +1,7 @@
 //! The reconciler sends again an escrow reclaim released as dead
 //! (`checkout::reconcile::retry_dead_reclaims`), fenced like any re-armed
 //! claim, while it has fewer than `MAX_RELEASED_RECLAIM_TXS` released
-//! transactions, its retry has not failed before its record, it is at most
+//! transactions, its last retry's gas estimate did not revert, it is at most
 //! seven days old and, for an admin grant reclaim, its grant is revoked.
 
 use std::sync::atomic::Ordering::SeqCst;
@@ -166,7 +166,7 @@ async fn a_released_reclaim_that_mined_after_all_is_restored_not_resent() {
 /// that failed before its record (no released hash), a row naming another
 /// escrow, an admin grant reclaim whose grant is still active, and every row
 /// while broadcasting is paused. An admin grant reclaim whose grant is
-/// revoked is sent again.
+/// revoked, and a reclaim sent without a key, are sent again.
 #[tokio::test]
 async fn only_retryable_reclaims_are_sent_again() {
     let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_left").await else {
@@ -206,6 +206,14 @@ async fn only_retryable_reclaims_are_sent_again() {
         old,
     ];
     let retryable = seeded_reclaim(&db.pool, "admin:reclaim:revoked-ref", ESCROW, one(10)).await;
+    // A reclaim sent without a key has no caller to retry it: the reconciler
+    // sends it again.
+    let keyless = seeded_reclaim(&db.pool, "reclaim:keyless", ESCROW, one(14)).await;
+    sqlx::query("UPDATE shop.escrow_actions SET idempotency_key = NULL WHERE id = $1")
+        .bind(keyless)
+        .execute(&db.pool)
+        .await
+        .unwrap();
     state
         .relayer_control
         .set_enabled(false, "operator")
@@ -214,7 +222,7 @@ async fn only_retryable_reclaims_are_sent_again() {
 
     assert_eq!(escrow_pass(&state).await, 0);
     assert!(chain.accepted_hashes().is_empty(), "nothing was sent");
-    for id in left.iter().copied().chain([retryable]) {
+    for id in left.iter().copied().chain([retryable, keyless]) {
         assert_eq!(action_status(&db.pool, id).await, "error", "row {id}");
     }
 
@@ -226,10 +234,11 @@ async fn only_retryable_reclaims_are_sent_again() {
     escrow_pass(&state).await;
     assert_eq!(
         chain.accepted_hashes().len(),
-        1,
-        "only the retryable row is sent once broadcasting resumes"
+        2,
+        "only the retryable rows are sent once broadcasting resumes"
     );
     assert_ne!(action_status(&db.pool, retryable).await, "error");
+    assert_ne!(action_status(&db.pool, keyless).await, "error");
     for id in left {
         assert_eq!(action_status(&db.pool, id).await, "error", "row {id}");
     }
@@ -338,34 +347,64 @@ async fn the_admin_reclaim_does_not_resend_a_row_the_reconciler_rearmed() {
     db.drop().await;
 }
 
-/// A retry that fails before its record leaves the row `error` with the
-/// released transactions it was re-armed with, and the reconciler does not
-/// try it again.
+async fn retry_released_count(pool: &PgPool, id: i64) -> Option<i32> {
+    sqlx::query_scalar("SELECT retry_released_count FROM shop.escrow_actions WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A retry that fails before its record on a transient fault (here, the
+/// relayer's nonce read) leaves the row retryable, and the next pass after
+/// the settle grace sends it.
 #[tokio::test]
-async fn a_retry_that_fails_before_its_record_is_not_tried_again() {
-    let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_stop").await else {
+async fn a_retry_that_fails_on_a_transient_fault_is_tried_again() {
+    let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_transient").await else {
         return;
     };
     let chain = Arc::new(ScriptedChain::default());
     let state = scripted_escrow_state(&db.pool, chain.clone()).await;
-    let key = "reclaim:stop";
-    let id = seeded_reclaim(&db.pool, key, ESCROW, Some(vec![some_hash(3)])).await;
+    let id = seeded_reclaim(
+        &db.pool,
+        "reclaim:transient",
+        ESCROW,
+        Some(vec![some_hash(3)]),
+    )
+    .await;
 
     chain.fail_nonce_reads.store(1_000, SeqCst);
     assert_eq!(escrow_pass(&state).await, 0);
     chain.fail_nonce_reads.store(0, SeqCst);
-    let (status, tx_hash, retried): (String, Option<String>, Option<i32>) = sqlx::query_as(
-        "SELECT status, tx_hash, retry_released_count FROM shop.escrow_actions WHERE id = $1",
-    )
-    .bind(id)
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
+    assert_eq!(action_status(&db.pool, id).await, "error");
     assert_eq!(
-        (status.as_str(), tx_hash, retried),
-        ("error", None, Some(1)),
-        "the retry failed before its record"
+        retry_released_count(&db.pool, id).await,
+        None,
+        "not stopped"
     );
+    assert!(chain.accepted_hashes().is_empty());
+
+    escrow_pass(&state).await;
+    assert_eq!(chain.accepted_hashes().len(), 1, "tried again and sent");
+    assert_ne!(action_status(&db.pool, id).await, "error");
+    db.drop().await;
+}
+
+/// A retry whose gas estimate reverts (the contract refuses the reclaim as
+/// it stands) is stopped: the reconciler does not try it again.
+#[tokio::test]
+async fn a_retry_whose_estimate_reverts_is_not_tried_again() {
+    let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_revert").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    let id = seeded_reclaim(&db.pool, "reclaim:revert", ESCROW, Some(vec![some_hash(3)])).await;
+
+    chain.revert_estimates.store(1, SeqCst);
+    assert_eq!(escrow_pass(&state).await, 0);
+    assert_eq!(action_status(&db.pool, id).await, "error");
+    assert_eq!(retry_released_count(&db.pool, id).await, Some(1), "stopped");
 
     escrow_pass(&state).await;
     assert!(chain.accepted_hashes().is_empty(), "not tried again");

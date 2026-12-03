@@ -217,10 +217,10 @@ const DEAD_RECLAIM: &str =
 /// The reclaims released as dead that the reconciler sends again, besides
 /// [`DEAD_RECLAIM`] (`$1` the cap, `$2` the age bound in days):
 /// - fewer than [`MAX_RELEASED_RECLAIM_TXS`] released transactions;
-/// - not back in `error` with the same released transactions as when the
-///   reconciler last re-armed it (`retry_released_count`): that retry failed
-///   before its record (for instance, its estimate reverted because the item
-///   left escrow by another path), and is not tried again;
+/// - not stopped with the released transactions it holds
+///   (`retry_released_count`): the reconciler's last retry had its gas
+///   estimate reverted (for instance, the item left escrow by another path),
+///   and is not tried again until another transaction is released;
 /// - claimed at most [`recorded::DEAD_RELEASE_MAX_AGE_DAYS`] ago by the
 ///   database clock (`created_at`; a released row has no `recorded_at`), so
 ///   an old reclaim is never sent long after it was asked for;
@@ -338,7 +338,7 @@ async fn retry_dead_reclaims(
                 retried += 1;
                 tracing::warn!(row_id = row.id, tx_hash = %tx_hash, "reconcile: reclaim released as dead sent again");
             }
-            Err(e) => report_failed_retry(&state.pool, row.id, &e).await,
+            Err(e) => report_failed_retry(&state.pool, row.id, claimed_at, &e).await,
         }
     }
     retried
@@ -370,14 +370,15 @@ async fn dead_reclaims(
 
 /// The number of otherwise retryable reclaims released as dead that name
 /// another escrow than the configured one, by chain id, as this process last
-/// logged it.
+/// logged it. It lives in process memory only: each replica, and each
+/// restart, logs the current count once.
 static FOREIGN_RECLAIMS_LOGGED: std::sync::Mutex<std::collections::BTreeMap<i64, i64>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// Logs the reclaims released as dead that name another escrow than the
 /// configured one: the retry never selects them (a reclaim is sent only to
 /// the configured escrow), so they are an operator's. Logged when their
-/// count changes, not on every pass.
+/// count changes in this process, not on every pass.
 async fn report_foreign_reclaims(pool: &sqlx::PgPool, chain: i64, escrow_hex: &str) {
     let count: Result<i64, sqlx::Error> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM shop.escrow_actions \
@@ -407,23 +408,76 @@ async fn report_foreign_reclaims(pool: &sqlx::PgPool, chain: i64, escrow_hex: &s
     }
 }
 
-/// Logs a retry that did not send. A retry that failed before its record
-/// left the row `error` with the released transactions it was re-armed
-/// with, so [`RETRYABLE_RECLAIM`] no longer admits it: logged once, as an
-/// error, for an operator.
-async fn report_failed_retry(pool: &sqlx::PgPool, id: i64, error: &crate::evm::errors::ApiError) {
-    let stopped: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
-        "SELECT status = 'error' AND retry_released_count = cardinality(released_tx_hashes) \
-         FROM shop.escrow_actions WHERE id = $1",
+/// Logs a retry that did not send, and stops retrying a reclaim whose
+/// gas estimate reverted: the contract refuses the reclaim as it stands (for
+/// instance, the item left escrow by another path), so it is an operator's.
+/// The stop sets `retry_released_count` to the row's released transactions,
+/// fenced on the row still being the `error` this claim's failure left
+/// (`updated_at` at or after the claim time). Any other failure (an RPC or
+/// transport error, the nonce lock, fees, a released hash's receipt lookup)
+/// leaves the row retryable after the settle grace. A crash before the stop
+/// is written only means one more retry, whose estimate reverts again.
+async fn report_failed_retry(
+    pool: &sqlx::PgPool,
+    id: i64,
+    claimed_at: NaiveDateTime,
+    error: &crate::evm::errors::ApiError,
+) {
+    if !matches!(error, crate::evm::errors::ApiError::RelayReverted(_)) {
+        tracing::warn!(row_id = id, error = %error, "reconcile: reclaim released as dead not sent by this pass; it is retried after the settle grace, or its recorded transaction is re-sent by the sweep");
+        return;
+    }
+    let stopped: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
+        "UPDATE shop.escrow_actions \
+         SET retry_released_count = cardinality(released_tx_hashes), \
+             updated_at = timezone('UTC', now()) \
+         WHERE id = $1 AND status = 'error' AND tx_hash IS NULL AND updated_at >= $2 \
+         RETURNING id",
     )
     .bind(id)
+    .bind(claimed_at)
     .fetch_optional(pool)
     .await;
-    if let Ok(Some(true)) = stopped {
-        tracing::error!(row_id = id, error = %error, "reconcile: reclaim released as dead failed again before its record; it is not sent again automatically (DATABASE.md, reclaims left in escrow)");
-    } else {
-        tracing::warn!(row_id = id, error = %error, "reconcile: reclaim released as dead not sent by this pass; a recorded transaction is re-sent by the sweep");
+    match stopped {
+        Ok(Some(_)) => {
+            tracing::error!(row_id = id, error = %error, "reconcile: the gas estimate of a reclaim released as dead reverted; it is not sent again automatically (DATABASE.md, reclaims left in escrow)");
+        }
+        Ok(None) => {
+            tracing::warn!(row_id = id, error = %error, "reconcile: the gas estimate of a reclaim released as dead reverted, but the row moved on");
+        }
+        Err(e) => {
+            tracing::warn!(row_id = id, error = %error, db_error = %e, "reconcile: the gas estimate of a reclaim released as dead reverted; recording the stop failed, so it is tried again");
+        }
     }
+}
+
+/// Why the reconciler will not send a released reclaim again, if it will
+/// not: logged once, when the reclaim is released (`recorded::release_dead`).
+/// A row naming another escrow is reported by the retry itself.
+pub(crate) async fn reclaim_not_retried(
+    pool: &sqlx::PgPool,
+    id: i64,
+) -> Result<Option<String>, sqlx::Error> {
+    let reason: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT CASE \
+           WHEN cardinality(released_tx_hashes) >= $1 \
+             THEN 'it holds the most released transactions the reconciler retries' \
+           WHEN created_at < timezone('UTC', now()) - make_interval(days => $2) \
+             THEN 'it was claimed longer ago than the reconciler retries' \
+           WHEN starts_with(idempotency_key, 'admin:reclaim:') \
+                AND (SELECT g.status FROM shop.usage_grants g \
+                     WHERE g.escrow_ref = substring(idempotency_key FROM 15) \
+                     ORDER BY g.id DESC LIMIT 1) IS DISTINCT FROM 'revoked' \
+             THEN 'its admin grant reclaim waits for the operator: the grant is not revoked' \
+         END \
+         FROM shop.escrow_actions WHERE id = $3",
+    )
+    .bind(MAX_RELEASED_RECLAIM_TXS)
+    .bind(recorded::DEAD_RELEASE_MAX_AGE_DAYS)
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(reason.flatten())
 }
 
 /// The reclaim call the row describes, if it still names the configured
@@ -453,13 +507,12 @@ fn reclaim_call(
 
 /// Re-arms a reclaim released as dead for this pass to send, as a claim of
 /// its key does: `error` to `pending`, with a new claim time that fences the
-/// record and the failure mark of [`recorded::send_recorded`], and
-/// `retry_released_count` set to its released transactions. Fenced on the
-/// row still being `error` with nothing recorded and the `updated_at` this
-/// pass read. Every write to the columns [`RETRYABLE_RECLAIM`] reads changes
-/// `updated_at` too (a release appends a hash, a re-arm sets the count, a
-/// restore removes a hash; the grant's `revoked` is final and `created_at`
-/// never changes), so the row is still the one this pass admitted. Of two
+/// record and the failure mark of [`recorded::send_recorded`]. Fenced on
+/// the row still being `error` with nothing recorded and the `updated_at`
+/// this pass read. Every write to the columns [`RETRYABLE_RECLAIM`] reads
+/// changes `updated_at` too (a release appends a hash, a stop after a
+/// reverted estimate sets the count, a restore removes a hash; the grant's
+/// `revoked` is final and `created_at` never changes), so the row is still the one this pass admitted. Of two
 /// overlapping passes, or a pass and the admin reclaim re-arming the same
 /// key (fenced on `error` too), exactly one re-arms it; the others change
 /// nothing. The claim time is the database's, returned by the statement.
@@ -469,7 +522,6 @@ pub(crate) async fn rearm_dead_reclaim(
 ) -> Result<Option<NaiveDateTime>, sqlx::Error> {
     sqlx::query_scalar(
         "UPDATE shop.escrow_actions SET status = 'pending', \
-           retry_released_count = cardinality(released_tx_hashes), \
            updated_at = timezone('UTC', now()) \
          WHERE id = $1 AND status = 'error' AND tx_hash IS NULL AND updated_at = $2 \
          RETURNING updated_at",
