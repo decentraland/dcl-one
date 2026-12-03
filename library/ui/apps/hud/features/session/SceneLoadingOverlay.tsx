@@ -2,7 +2,7 @@
 // Driven by the bridge scene's getSceneLoadingUIStream relay. Layout follows unity-explorer's
 // SceneLoadingScreenView: a top bar with LOADING N% over a progress line, and a tips carousel.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { LoadingTipAudiences, SceneLoadingState } from '@explorer-core/engine/protocol'
 import { keyHintFor, useBindingsSnapshot, type BindingsSnapshot } from '../../lib/bindingLabels'
 import { launchCount } from '@explorer-core/lib/launchCount'
@@ -67,8 +67,7 @@ function TipAction({ action, snap }: { action: NonNullable<LoadingTip['action']>
 
 function TipsCarousel({ flagged }: { flagged: LoadingTipAudiences | null }): React.JSX.Element {
   // Chosen once per loading screen: tips the flags list later show from the next one.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const tips = useMemo(() => tipsFor(launchCount(), flagged), [])
+  const [tips] = useState(() => tipsFor(launchCount(), flagged))
   // Each loading screen picks up after the last tip shown.
   const [index, setIndex] = useState(() => (readLastTip() + 1) % tips.length)
   const [shown, setShown] = useState(index)

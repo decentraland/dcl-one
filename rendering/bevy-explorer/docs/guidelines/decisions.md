@@ -1506,7 +1506,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   variant lists the tips for new players and for players on their third launch or later, read as
   unity-explorer reads it: the variant need not be enabled, keys match in any case, and keys this
   client has no tip for are left out. When an audience's list has none left, the HUD shows its
-  own list for that audience, which matches the flag's live value (read 2026-12-02); unity-explorer
+  own list for that audience, which mirrors the flag's value; unity-explorer
   falls back to its older tips there, filtered by `alfa-loading-screen-tips` or
   `alfa-temporal-loading-screen-tip`. Neither of those flags is read, and the older tips are not
   ported. The tips are asked once the bridge scene is up and answered once the flags are read, so

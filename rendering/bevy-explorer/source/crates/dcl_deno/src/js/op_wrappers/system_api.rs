@@ -361,11 +361,12 @@ pub async fn op_get_official_wallets(state: Rc<RefCell<OpState>>) -> Result<Vec<
 }
 
 #[op2]
-#[serde]
 pub async fn op_get_loading_tips(
     state: Rc<RefCell<OpState>>,
-) -> Result<Option<LoadingTipAudiences>, OpError> {
-    Ok(dcl_js::system_api::op_get_loading_tips(state).await?)
+) -> Result<JsPlain<Option<LoadingTipAudiences>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_get_loading_tips(state).await?,
+    ))
 }
 
 #[op2]

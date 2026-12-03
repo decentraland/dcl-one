@@ -15,14 +15,15 @@ use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use serde::Deserialize;
 use system_bridge::{LoadingTipAudiences, SystemApi};
 
-pub const AUDIENCE_TIPS: &str = "alfa-audience-loading-screen-tips";
+const AUDIENCE_TIPS: &str = "alfa-audience-loading-screen-tips";
 const VARIANT: &str = "tips";
 
 pub struct LoadingTipsPlugin;
 
 impl Plugin for LoadingTipsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, answer_loading_tips);
+        app.init_resource::<WaitingForFlags>()
+            .add_systems(Update, answer_loading_tips);
         app.add_console_command::<LoadingTipsCommand, _>(loading_tips_command)
             .add_debug_section(DebugSection {
                 title: "Loading tips",
@@ -55,7 +56,7 @@ struct Audience {
 
 /// The tips a flag variant lists, or None when it is not the `tips` variant with a readable JSON
 /// payload.
-pub fn audiences(variant: Option<&FlagVariant>) -> Option<LoadingTipAudiences> {
+fn audiences(variant: Option<&FlagVariant>) -> Option<LoadingTipAudiences> {
     let payload = variant.filter(|v| v.name == VARIANT)?.payload.as_ref()?;
     if !payload.kind.eq_ignore_ascii_case("json") || payload.value.is_empty() {
         return None;
@@ -72,39 +73,26 @@ pub fn audiences(variant: Option<&FlagVariant>) -> Option<LoadingTipAudiences> {
     })
 }
 
-/// Answers the system scene once the feature flags have settled. A session's flags don't change,
-/// so the answer is worked out once.
+/// The system scene's requests that came in while the feature flags were still being read.
+#[derive(Resource, Default)]
+struct WaitingForFlags(Vec<RpcResultSender<Option<LoadingTipAudiences>>>);
+
+/// Answers the system scene once the feature flags have settled.
 fn answer_loading_tips(
     mut requests: EventReader<SystemApi>,
-    flags: Option<Res<FeatureFlags>>,
-    mut waiting: Local<Vec<RpcResultSender<Option<LoadingTipAudiences>>>>,
-    mut answer: Local<Option<Option<LoadingTipAudiences>>>,
+    flags: Res<FeatureFlags>,
+    mut waiting: ResMut<WaitingForFlags>,
 ) {
     for request in requests.read() {
         if let SystemApi::GetLoadingTips(sender) = request {
-            waiting.push(sender.clone());
+            waiting.0.push(sender.clone());
         }
     }
-    if waiting.is_empty() {
+    if waiting.0.is_empty() || flags.source() == FlagsSource::Pending {
         return;
     }
-    if answer.is_none() {
-        if flags
-            .as_ref()
-            .is_some_and(|flags| flags.source() == FlagsSource::Pending)
-        {
-            return;
-        }
-        *answer = Some(
-            flags
-                .as_ref()
-                .and_then(|flags| audiences(flags.variant(AUDIENCE_TIPS).as_ref())),
-        );
-    }
-    let Some(tips) = answer.as_ref() else {
-        return;
-    };
-    for sender in waiting.drain(..) {
+    let tips = audiences(flags.variant(AUDIENCE_TIPS).as_ref());
+    for sender in waiting.0.drain(..) {
         sender.send(tips.clone());
     }
 }
@@ -114,24 +102,17 @@ fn answer_loading_tips(
 #[command(name = "/loading_tips")]
 struct LoadingTipsCommand;
 
-fn loading_tips_command(
-    mut cmd: ConsoleCommand<LoadingTipsCommand>,
-    flags: Option<Res<FeatureFlags>>,
-) {
+fn loading_tips_command(mut cmd: ConsoleCommand<LoadingTipsCommand>, flags: Res<FeatureFlags>) {
     let Some(Ok(_)) = cmd.take() else {
         return;
     };
-    let source = flags.as_ref().map(|flags| flags.source());
-    let tips = flags
-        .as_ref()
-        .and_then(|flags| audiences(flags.variant(AUDIENCE_TIPS).as_ref()));
+    let tips = audiences(flags.variant(AUDIENCE_TIPS).as_ref());
     cmd.reply_ok(
         serde_json::json!({
-            "flags": source.map(|source| source.as_str()),
+            "flags": flags.source().as_str(),
             "newUsers": tips.as_ref().map(|tips| &tips.new_users),
             "returningUsers": tips.as_ref().map(|tips| &tips.returning_users),
             "unavailable": {
-                "flags": "no feature flags in this build",
                 "": "the flag lists no tips (not read yet, off, or no `tips` variant with a JSON payload): the HUD shows its built-in tips",
             },
         })
@@ -220,6 +201,55 @@ mod tests {
         let mut no_payload = variant("tips", true, "json", LIVE);
         no_payload.payload = None;
         assert_eq!(audiences(Some(&no_payload)), None);
+    }
+
+    /// The flags as they are once read, here forced off with `ff` `-*` (it reads nothing).
+    fn settled_flags() -> FeatureFlags {
+        let mut app = App::new();
+        app.init_resource::<common::structs::AppConfig>()
+            .add_plugins(common::feature_flags::FeatureFlagsPlugin {
+                overrides: Some("-*".to_owned()),
+            });
+        app.update();
+        app.world_mut().remove_resource::<FeatureFlags>().unwrap()
+    }
+
+    fn ask(app: &mut App) -> common::rpc::RpcResultReceiver<Option<LoadingTipAudiences>> {
+        let (sender, answer) = RpcResultSender::channel();
+        app.world_mut()
+            .send_event(SystemApi::GetLoadingTips(sender));
+        answer
+    }
+
+    #[test]
+    fn a_request_waits_for_the_flags_and_is_answered_once() {
+        let mut app = App::new();
+        app.add_event::<SystemApi>()
+            .insert_resource(FeatureFlags::default())
+            .init_resource::<WaitingForFlags>()
+            .add_systems(Update, answer_loading_tips);
+        assert_eq!(
+            app.world().resource::<FeatureFlags>().source(),
+            FlagsSource::Pending
+        );
+        let mut early = ask(&mut app);
+        app.update();
+        app.update();
+        assert!(early.try_recv().is_err());
+        assert_eq!(app.world().resource::<WaitingForFlags>().0.len(), 1);
+
+        // the flags settle: the waiting request is answered, and nothing is left waiting
+        let flags = settled_flags();
+        assert_eq!(flags.source(), FlagsSource::Ignored);
+        app.world_mut().insert_resource(flags);
+        app.update();
+        assert_eq!(early.try_recv().ok(), Some(None));
+        assert!(app.world().resource::<WaitingForFlags>().0.is_empty());
+
+        // once settled, a request is answered on the frame it comes in
+        let mut late = ask(&mut app);
+        app.update();
+        assert_eq!(late.try_recv().ok(), Some(None));
     }
 
     #[test]
