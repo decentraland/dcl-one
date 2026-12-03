@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { unifiedListingToItem } from "@shop/discovery/api";
-import { COLLECTION, PRIMARY_WEARABLE, STORE_EMOTE } from "@ui/shop/discovery/fixtures";
+import { COLLECTION, PRIMARY_WEARABLE, STORE_EMOTE } from "../fixtures";
 import { outfitRefKey, parseOutfit, parseOutfitImport, resolveOutfitItem, toggleOutfitItem, type OutfitItemRef } from "./outfits";
 
 // Item 7 on Polygon, and the Ethereum item at the same address and ID.
