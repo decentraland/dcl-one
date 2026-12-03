@@ -226,14 +226,5 @@ export const SERVICES: ServiceDef[] = [
     "path": "",
     "gatewayVirtualHost": null,
     "gatewayDirect": null
-  },
-  {
-    "name": "multiplayerServer",
-    "value": "websocket",
-    "scheme": "wss",
-    "sub": "multiplayer-server",
-    "path": "",
-    "gatewayVirtualHost": null,
-    "gatewayDirect": null
   }
 ]

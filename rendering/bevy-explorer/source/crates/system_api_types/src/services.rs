@@ -183,9 +183,13 @@ impl Service {
     /// Whether the web build can point the service elsewhere. The web page signs in at its own
     /// origin's `/auth` and hands the engine the identity, so the browser sign-in services are
     /// not the wasm's to redirect: they have no web param and no row in the HUD's table.
-    /// Nor have the headless-only services.
+    /// Nor have the headless-only services, nor the multiplayer server: no gateway routes it, so
+    /// on web it is always the base domain's.
     pub const fn has_web_param(self) -> bool {
-        !matches!(self, Service::AuthApi | Service::AuthPage) && !self.headless_only()
+        !matches!(
+            self,
+            Service::AuthApi | Service::AuthPage | Service::MultiplayerServer
+        ) && !self.headless_only()
     }
 
     pub fn flag(self) -> String {

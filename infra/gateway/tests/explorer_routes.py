@@ -106,7 +106,9 @@ def check(rows, root):
     # Not served by the gateway yet, so the engine and the web page both reach the public host
     # (decentraland/dcl-one#631): abgen's CDN, whose Bevy variants `/ab-cdn` refuses.
     ungated = {"abgenCdn"}
-    excluded = {"authPage", "reels", "storage", "credits", "ethereumRpc", "socialRpc", "pulseServer"} | ungated
+    excluded = {
+        "authPage", "reels", "storage", "credits", "ethereumRpc", "socialRpc", "pulseServer", "multiplayerServer",
+    } | ungated
     # The web page alone reaches these on the public host, and hands that base to its engine.
     # The gateway still routes them for an engine launched with a gateway: the feature-flags
     # service, which picks a player's rollout group from the id each request carries.
