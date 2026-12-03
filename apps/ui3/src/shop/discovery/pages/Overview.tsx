@@ -6,7 +6,7 @@ import { useEffect } from "react";
 import { preload } from "react-dom";
 import { Link } from "react-router";
 
-import { Button } from "@dcl/one-ui";
+import { Button, ShopGiftStrip } from "@dcl/one-ui";
 import { SHOP_BASE } from "../../routes";
 import { useCampaignHero } from "../components/CampaignBanner";
 import heroDesktop from "../frames/assets/hero-credits-outfits.webp?url";
@@ -101,6 +101,7 @@ export default function Overview() {
   return (
     <div className="shop-overview" data-testid="overview">
       <Hero />
+      <ShopGiftStrip />
 
       {dealItems.length >= MIN_DEALS ? <Rail title={t("overview.bestDeals")} items={dealItems} source="deals" viewAllTo={`${SHOP_BASE}/items?deals=true`} testId="best-deals-rail" /> : null}
 

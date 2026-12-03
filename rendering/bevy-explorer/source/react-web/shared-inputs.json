@@ -6119,6 +6119,14 @@
           "kind": "regular"
         },
         {
+          "name": "ShopGiftStrip.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "ShopGiftStrip.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopHeldCredits.module.css",
           "kind": "regular"
         },
@@ -15851,6 +15859,14 @@
       "sha256": "a868984af63358b66c0c5d86daa035fa9e0a125b7d381fe4a37f1434bcc5c1b3"
     },
     {
+      "path": "library/ui/apps/shop/ShopGiftStrip.module.css",
+      "sha256": "3fb9b7f6b8a84b9a97e84a7425cf3fb6611964adf4688e565d20452c409ae533"
+    },
+    {
+      "path": "library/ui/apps/shop/ShopGiftStrip.tsx",
+      "sha256": "d702601fdc4b60045b3e1675336d55ccac0d070cb5001dfd19746b90b6490ff7"
+    },
+    {
       "path": "library/ui/apps/shop/ShopHeldCredits.module.css",
       "sha256": "873bf2593193d0e60d58b875a8b6f998d9d9bf6794816fb006f285510b3f843e"
     },
@@ -15892,7 +15908,7 @@
     },
     {
       "path": "library/ui/apps/shop/index.ts",
-      "sha256": "093a99b0b729dcc66e1ff4d09ca1c6c824c9f45ae92f436d8426579e1fbfe901"
+      "sha256": "995f9c2be4e767e3e5300ad95b68fc5340f970fd258e0118e8151f477594bb3b"
     },
     {
       "path": "library/ui/apps/sites/CopyAddress.module.css",
@@ -17588,7 +17604,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.module.css",
-      "sha256": "3db772b93549da16b62a8724667199b2c5f11b9ad138ffe834040a1a15b58633"
+      "sha256": "6cca9ec50c42ec4965151b6d566b80451470346adbcf14105eae1b4fa4280a7e"
     },
     {
       "path": "library/ui/components/Button/Button.module.css.d.ts",
@@ -17596,7 +17612,7 @@
     },
     {
       "path": "library/ui/components/Button/Button.tsx",
-      "sha256": "ab0e75a03ff5552d97cc7af2b3661ee118c76137adf2ba50f30a3f63ae767b51"
+      "sha256": "d9264229f43244fc40b5b2462a4b48bda323a7d343e725da82907c4dba812291"
     },
     {
       "path": "library/ui/components/CardActionButton/CardActionButton.module.css",
@@ -55540,6 +55556,36 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopGiftStrip.tsx",
+      "to": "library/ui/apps/shop/ShopGiftStrip.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopGiftStrip.tsx",
+      "to": "library/ui/apps/shop/ShopGiftStrip.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopGiftStrip.tsx",
+      "to": "library/ui/apps/shop/ShopGiftStrip.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopGiftStrip.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopGiftStrip.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopGiftStrip.tsx",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/shop/ShopHeldCredits.tsx",
       "to": "library/ui/apps/shop/ShopHeldCredits.module.css",
       "kind": "native:runtime"
@@ -55747,6 +55793,21 @@
     {
       "from": "library/ui/apps/shop/index.ts",
       "to": "library/ui/apps/shop/ShopFooter.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopGiftStrip.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopGiftStrip.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/index.ts",
+      "to": "library/ui/apps/shop/ShopGiftStrip.tsx",
       "kind": "test:runtime"
     },
     {
@@ -73882,6 +73943,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/shop/ShopFooter.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/shop/ShopGiftStrip.tsx",
       "kind": "type"
     },
     {

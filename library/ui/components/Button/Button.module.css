@@ -134,6 +134,22 @@
     --button-hover: var(--dcl-neutrals-pearl);
     --button-pressed: var(--dcl-neutrals-gray);
   }
+  /* A white pill for promotional banners, with sentence-case purple text. */
+  .root[data-variant='promotion'] {
+    --button-height: 52px;
+    --button-background: var(--dcl-neutrals-white);
+    --button-color: var(--dcl-brand-violet);
+    --button-hover: var(--dcl-neutrals-snow);
+    --button-pressed: var(--dcl-neutrals-snow);
+    padding-inline: 20px;
+    border: 0;
+    border-radius: var(--dcl-radius-full);
+    font-family: Arial, sans-serif;
+    font-size: 16px;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
   /* Not in Figma: a button set in running text (`inline`), read as a link. Like a native button it takes the
      text's font but not its letter spacing, sits on the text's baseline and keeps its label on one line. */
   .root[data-variant='inline'] {

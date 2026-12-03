@@ -23,6 +23,7 @@ type Variant =
   | 'tertiary'
   | 'quaternary'
   | 'inverse'
+  | 'promotion'
   | 'iconOnly'
   | 'inline'
 type NativeProps =
