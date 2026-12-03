@@ -879,6 +879,14 @@ describe('lobby profile menu and visit', () => {
     await waitFor(() => expect(session.logout).toHaveBeenCalledOnce())
   })
 
+  it('opens the bug report form from Report a Bug', async () => {
+    render(lobbyWithPopups(fakeSession()))
+    fireEvent.click(screen.getByRole('button', { name: /guest|test/i, expanded: false }))
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Profile menu' })).getByRole('menuitem', { name: 'Report a Bug' }))
+    expect(await screen.findByRole('dialog', { name: 'Report a bug' })).toBeInTheDocument()
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
   it('asks before signing out, and Cancel keeps the session', async () => {
     const session = fakeSession()
     render(lobbyWithPopups(session))

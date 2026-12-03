@@ -9,7 +9,7 @@ import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
-import type { PlatformBanNotice, PortableInfo, PortableState, SatelliteView, ShopRefusal, WorldAccessVerdict } from '@explorer-core/engine/generated'
+import type { BugReport, BugReportResult, PlatformBanNotice, PortableInfo, PortableState, SatelliteView, ShopRefusal, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track } from '@explorer-core/lib/analytics'
@@ -107,6 +107,7 @@ import type {
   SatelliteTileMessage,
   PlaceMessage,
   WorldAccessMessage,
+  BugReportResultMessage,
   SignedPlace,
   HoverAction,
   MinimapRotation,
@@ -1077,11 +1078,13 @@ const AUTH_PROFILE_WAIT_MS = 30_000
 export const BRIDGE_CALL_TIMEOUT_MS = 30_000
 /** A slower world access check is `failed`: Jump in shows and the world decides on arrival. */
 export const WORLD_ACCESS_TIMEOUT_MS = 8_000
+/** Longer than the engine's own 20 s send timeout, so its answer wins when it has one. */
+export const BUG_REPORT_TIMEOUT_MS = 30_000
 export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
 // camera-reel-service deletes the photo and its thumbnail from S3 in turn, up to 15 s each.
 export const GALLERY_DELETE_TIMEOUT_MS = 60_000
 
-type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage
+type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | BugReportResultMessage | GiftingPageMessage
 
 export type LoginStatus =
   | 'loading'
@@ -1278,6 +1281,9 @@ export interface EngineSession {
   profile: ProfileState
   notifications: NotificationsState
   runDebugCommand: (line: string) => Promise<string>
+  /** Sends a bug report through the engine (`SystemApi::SendBugReport`); `failed` when the engine
+   *  does not answer within BUG_REPORT_TIMEOUT_MS. */
+  sendBugReport: (report: BugReport) => Promise<BugReportResult>
   skybox: SkyboxState
   emotes: EmotesState
   backpack: BackpackState
@@ -2884,6 +2890,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'satelliteTile':
         case 'place':
         case 'worldAccess':
+        case 'bugReportResult':
         case 'giftingPage': {
           const resolve = bridgePendingRef.current.get(msg.requestId)
           bridgePendingRef.current.delete(msg.requestId)
@@ -3701,6 +3708,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   )
   const readSignedPlace = useCallback(
     async (id: string): Promise<SignedPlace | null> => (await bridgeCall('place', (requestId) => ({ kind: 'getPlace', requestId, id })))?.place ?? null,
+    [bridgeCall]
+  )
+  const sendBugReport = useCallback(
+    async (report: BugReport): Promise<BugReportResult> =>
+      (await bridgeCall('bugReportResult', (requestId) => ({ kind: 'sendBugReport', requestId, report }), BUG_REPORT_TIMEOUT_MS))?.result ?? {
+        status: 'failed',
+        reason: 'the engine did not answer'
+      },
     [bridgeCall]
   )
   const worldAccess = useCallback(
@@ -5750,6 +5765,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       dismissSaveError: dismissProfileSaveError
     },
     runDebugCommand,
+    sendBugReport,
     skybox: {
       open: skyboxOpen,
       toggle: toggleSkybox,

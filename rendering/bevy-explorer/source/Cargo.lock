@@ -696,7 +696,6 @@ dependencies = [
  "serde",
  "serde_json",
  "system_bridge",
- "tokio",
  "uuid",
  "wallet",
 ]

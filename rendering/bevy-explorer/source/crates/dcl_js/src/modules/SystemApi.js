@@ -343,6 +343,11 @@ module.exports.getWorldAccess = async function(world) {
     return await Deno.core.ops.op_get_world_access(world)
 }
 
+// a BugReport (library/explorer-core/engine/generated) → a BugReportResult
+module.exports.sendBugReport = async function(report) {
+    return await Deno.core.ops.op_send_bug_report(report)
+}
+
 // get system actions as a stream
 // type SystemAction = {
 //   action: string,

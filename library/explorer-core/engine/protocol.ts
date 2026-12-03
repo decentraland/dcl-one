@@ -26,6 +26,8 @@ import type {
   VoiceChatState,
   WelcomeState,
   WorldAccessVerdict,
+  BugReport,
+  BugReportResult,
   ItemPurchaseItem,
   ItemPurchaseState,
   ShopRefusal,
@@ -320,6 +322,7 @@ export type PageToScene =
   | QuitRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
+  | SendBugReportRequest
   | WatchMapPlayersRequest
   | WatchSkyTimeRequest
   | SetPhotoModeRequest
@@ -2084,6 +2087,19 @@ export interface WorldAccessMessage {
   access: WorldAccessVerdict
 }
 
+/** A player's bug report for Sentry User Feedback (`SystemApi::SendBugReport`). */
+export interface SendBugReportRequest {
+  kind: 'sendBugReport'
+  requestId: number
+  report: BugReport
+}
+
+export interface BugReportResultMessage {
+  kind: 'bugReportResult'
+  requestId: number
+  result: BugReportResult
+}
+
 /** Native only: the web page has nothing to close. */
 export interface QuitRequest {
   kind: 'quit'
@@ -2800,6 +2816,7 @@ export type SceneToPage =
   | BridgeReadyMessage
   | PlaceMessage
   | WorldAccessMessage
+  | BugReportResultMessage
   | { kind: 'connectivity'; state: ConnectivitySnapshot }
   /** The time of day for the Skybox menu, while the page watches it (`watchSkyTime`). */
   | { kind: 'skyTime'; state: SkyTime }

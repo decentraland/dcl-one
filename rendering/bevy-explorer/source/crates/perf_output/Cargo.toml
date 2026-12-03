@@ -1,7 +1,7 @@
 # A crate of its own for a build reason: its end-to-end test (tests/run.rs) installs a process-wide
 # logger and panic hook, and it needs only `bevy` (with the `wgpu` it renders with) and `common`, so
-# it builds and runs without linking V8, CEF or ffmpeg. The app and `analytics` (its credential
-# scrub, for the bug report log tail) are its consumers.
+# it builds and runs without linking V8, CEF or ffmpeg. The app and `analytics` (its layer, for the
+# bug report log tail) are its consumers.
 [package]
 name = "perf_output"
 version = "0.1.0"

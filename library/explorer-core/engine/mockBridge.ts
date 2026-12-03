@@ -1580,6 +1580,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       setTimeout(() => reply({ kind: 'worldAccess', requestId: msg.requestId, access: 'allowed' }), 300)
       return
     }
+    if (msg.kind === 'sendBugReport') {
+      setTimeout(() => reply({ kind: 'bugReportResult', requestId: msg.requestId, result: { status: 'sent', id: 'mock-report' } }), 600)
+      return
+    }
     if (msg.kind === 'getEventPlaces') {
       reply({ kind: 'eventPlaces', request: msg.request, places: mockEventPlaces(msg.placeIds) })
       return

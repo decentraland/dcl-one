@@ -174,6 +174,8 @@ pub enum SystemApi {
     SetLobbyStage(Option<LobbyStage>),
     /// Whether the local user may enter the named world (`name.dcl.eth`).
     GetWorldAccess(String, RpcResultSender<WorldAccessVerdict>),
+    /// Send a player's bug report to Sentry User Feedback (`analytics::bug_report`).
+    SendBugReport(BugReport, RpcResultSender<BugReportResult>),
     /// Credential-free resolved service endpoints.
     GetServiceUrls(RpcResultSender<Vec<(String, String)>>),
     /// The official wallets the nametags mark, lowercase `0x` addresses.

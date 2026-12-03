@@ -1,6 +1,6 @@
 // The bug report form the HUD's Report Bug entries open: a description, an optional email and the
 // choice to attach the session's details and log. The engine sends it to Sentry User Feedback
-// (`/bug_report`). A refusal (a build without a destination, a report the engine cannot take) offers
+// (`SystemApi::SendBugReport`, through the session's `sendBugReport`). A refusal (a build without a destination, a report the engine cannot take) offers
 // the help page only; a failure (no engine yet, Sentry unreachable) offers another try as well.
 
 import { useEffect, useId, useState } from 'react'
@@ -9,14 +9,12 @@ import { ModalShell, TextArea, TextInput, openPopup, showConfirm } from '../../d
 import {
   BUG_REPORT_CONTACT_MAX,
   BUG_REPORT_MESSAGE_MAX,
-  bugReportUrl,
   isContactEmail,
-  sendBugReport,
   type BugReportResult,
   type BugReportSource
 } from '@explorer-core/lib/bugReport'
-import { isNativeHud } from '@hud-host'
 import { useSession } from '../session/SessionContext'
+import { openHelpPage } from './helpPage'
 import styles from './BugReportDialog.module.css'
 
 type Status = 'editing' | 'sending' | BugReportResult['status']
@@ -61,23 +59,24 @@ export function BugReportDialog({
   const sending = status === 'sending'
   const canSend = message.trim() !== '' && !contactInvalid && editing
 
-  // only the form holds text to lose; the result screens close freely
+  // typed text is lost on close while it is not sent: on the form, while sending and on the failed
+  // screen, which keeps it for another try; the other result screens close freely
+  const unsent = status === 'editing' || status === 'sending' || status === 'failed'
   useEffect(() => {
-    onTyped?.(editing && (message.trim() !== '' || trimmedContact !== ''))
-  }, [onTyped, editing, message, trimmedContact])
+    onTyped?.(unsent && (message.trim() !== '' || trimmedContact !== ''))
+  }, [onTyped, unsent, message, trimmedContact])
 
   const openHelp = (): void => {
     onClose()
-    if (isNativeHud()) session.nav('support')
-    else window.open(bugReportUrl(), '_blank', 'noopener')
+    openHelpPage(session)
   }
 
   const send = async (): Promise<void> => {
     setStatus('sending')
-    const result = await sendBugReport(session.runDebugCommand, {
+    const result = await session.sendBugReport({
       message: message.trim(),
       ...(trimmedContact !== '' && { contact: trimmedContact }),
-      includeLogs: includeDetails,
+      includeSessionDetails: includeDetails,
       source
     })
     if (result.status !== 'sent') console.warn(`[hud] bug report ${result.status}: ${result.reason}`)

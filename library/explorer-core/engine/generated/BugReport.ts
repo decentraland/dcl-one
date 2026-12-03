@@ -2,8 +2,8 @@
 import type { BugReportSource } from "./BugReportSource";
 
 /**
- * A player's bug report, as the HUD's form hands it to the engine (`/bug_report`, one base64
- * token of this JSON) for Sentry User Feedback.
+ * A player's bug report, as the HUD's form hands it to the engine (`SystemApi::SendBugReport`)
+ * for Sentry User Feedback.
  */
 export type BugReport = { 
 /**
@@ -15,9 +15,10 @@ message: string,
  */
 contact?: string, 
 /**
- * Attach the newest lines of the session's log.
+ * The player's consent to send the session's details with the report: the wallet, realm,
+ * position, session id, feature flags, changed settings and the newest lines of its log.
  */
-includeLogs: boolean, 
+includeSessionDetails: boolean, 
 /**
  * The HUD entry the form was opened from.
  */

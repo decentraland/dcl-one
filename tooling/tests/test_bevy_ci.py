@@ -701,7 +701,7 @@ class WorkflowTest(unittest.TestCase):
                       "github.run_attempt == '1'\n", main)
         self.assertTrue(main.rstrip().endswith('    timeout-minutes: 45\n    needs:\n      - changes'))
         self.assertFalse([name for name, body in jobs.items() if re.search(r'^\s+- web-pr-target$', body, re.M)])
-        for line in ('runs-on', 'BEVY_SEGMENT_WRITE_KEY', 'toolchain', 'targets', 'components', 'working-directory: rendering'):
+        for line in ('runs-on', 'BEVY_SEGMENT_WRITE_KEY', 'BEVY_SENTRY_DSN', 'toolchain', 'targets', 'components', 'working-directory: rendering'):
             mine = re.search(rf'^ +{line}.*$', main, re.M).group().strip()
             self.assertIn(mine, [found.strip() for found in re.findall(rf'^ +{line}.*$', web, re.M)], line)
         self.assertIn('    permissions:\n      contents: read\n', main)

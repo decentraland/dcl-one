@@ -90,7 +90,7 @@ the key ships with the next web build on `main` and the next desktop `workflow_d
 of the compiled engine's cache key, so that build recompiles the WASM.
 
 Bug reports: the HUD's Report Bug entries open a form whose report the engine sends to Sentry User
-Feedback, with the session's details and the newest megabyte of its log while the player leaves
+Feedback (`SystemApi::SendBugReport`), with the session's details and the newest megabyte of its log while the player leaves
 the box ticked (`crates/analytics/src/bug_report.rs`). The project is `BEVY_SENTRY_DSN`, a repository
 variable compiled in and part of the same cache key; a build without it has the form offer the help
 page instead.

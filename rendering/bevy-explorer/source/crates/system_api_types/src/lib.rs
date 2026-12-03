@@ -646,8 +646,8 @@ pub struct AnalyticsEvent {
     pub properties: serde_json::Value,
 }
 
-/// A player's bug report, as the HUD's form hands it to the engine (`/bug_report`, one base64
-/// token of this JSON) for Sentry User Feedback.
+/// A player's bug report, as the HUD's form hands it to the engine (`SystemApi::SendBugReport`)
+/// for Sentry User Feedback.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(ts_rs::TS)]
@@ -659,8 +659,9 @@ pub struct BugReport {
     #[serde(default)]
     #[ts(optional)]
     pub contact: Option<String>,
-    /// Attach the newest lines of the session's log.
-    pub include_logs: bool,
+    /// The player's consent to send the session's details with the report: the wallet, realm,
+    /// position, session id, feature flags, changed settings and the newest lines of its log.
+    pub include_session_details: bool,
     /// The HUD entry the form was opened from.
     pub source: BugReportSource,
 }
@@ -677,7 +678,7 @@ pub enum BugReportSource {
     Debug,
 }
 
-/// The engine's answer to `/bug_report`: sent with Sentry's event id; refused, when sending it
+/// The engine's answer to a bug report: sent with Sentry's event id; refused, when sending it
 /// again cannot help (the build has no destination, the report is malformed); or failed, when
 /// Sentry could not be reached or answered with an error.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

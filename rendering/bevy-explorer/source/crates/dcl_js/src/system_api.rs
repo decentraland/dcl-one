@@ -15,8 +15,8 @@ use std::{cell::RefCell, collections::HashMap, marker::PhantomData, rc::Rc, sync
 use strum::IntoEnumIterator;
 use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AvatarModifierState, AvatarShapeNametag,
-    BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage, ChatReactionData,
-    CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
+    BlockUpdateData, BlockedUserData, BlockingStatusData, BugReport, BugReportResult, ChatMessage,
+    ChatReactionData, CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
     DmHistoryEntryData, DmUserStateData, FriendConnectivityEvent, FriendData, FriendRequestData,
     FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
     ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData,
@@ -499,6 +499,20 @@ pub async fn op_get_world_access(
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
         .send(SystemApi::GetWorldAccess(world, sx))?;
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
+pub async fn op_send_bug_report(
+    state: Rc<RefCell<impl State>>,
+    report: BugReport,
+) -> Result<BugReportResult, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::SendBugReport(report, sx))?;
 
     rx.await.map_err(|e| anyhow::anyhow!(e))
 }

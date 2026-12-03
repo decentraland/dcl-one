@@ -239,6 +239,7 @@ export function fakeSession(): EngineSession {
     profile: fakeProfileState(),
     notifications: { list: [], unread: 0, open: false, toggle: vi.fn(), markAllRead: vi.fn() },
     runDebugCommand: vi.fn(),
+    sendBugReport: vi.fn(async () => ({ status: 'sent' as const, id: 'e1' })),
     skybox: { open: false, toggle: vi.fn(), close: vi.fn(), hours: 10, progressing: true, sceneLocked: false, setHours: vi.fn(), setProgressing: vi.fn() },
     emotes: { list: [], open: false, toggle: vi.fn(), play: vi.fn(), equip: vi.fn() },
     backpack: { list: [], total: 0, loading: false, failed: false, query: vi.fn(), retry: vi.fn(), equipped: [], setColor: vi.fn(), open: false, toggle: vi.fn(), equip: vi.fn(), saveError: null, retrySave: vi.fn(), revertSave: vi.fn(), preview: vi.fn(), focus: vi.fn(), stage: vi.fn(), nametag: vi.fn(), emote: vi.fn(), rotate: vi.fn(), zoom: vi.fn(), scroll: vi.fn(), pan: vi.fn(), outfitsLoaded: true, outfitOperation: null, outfitEquipping: null, forceRender: [], setForceRender: vi.fn(), outfits: [], outfitSlots: 5, warnAboutClearingExtraOutfits: false, saveOutfit: vi.fn(), deleteOutfit: vi.fn(), outfitError: null, dismissOutfitError: vi.fn(), equipOutfit: vi.fn(), previewOutfit: vi.fn(), restoreOutfitPreview: vi.fn(), showOutfits: vi.fn(), outfitHistory: { canUndo: false, canRedo: false, rolling: false }, randomizeOutfit: vi.fn(), undoOutfit: vi.fn(), redoOutfit: vi.fn() },

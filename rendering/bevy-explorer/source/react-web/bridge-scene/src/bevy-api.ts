@@ -36,6 +36,8 @@ import type {
   LobbyStage,
   MapPinInfo,
   WorldAccessVerdict,
+  BugReport,
+  BugReportResult,
   PermanentPermissionItem,
   PermissionRequestEvent,
   PhotoModeState,
@@ -164,6 +166,8 @@ export type BevyApiInterface = {
   quit?: () => void
   /** Whether the local user may enter a world (`name.dcl.eth`), by the realm change's own check. */
   getWorldAccess?: (world: string) => Promise<WorldAccessVerdict>
+  /** Send a player's bug report to Sentry User Feedback; absent on an engine without it. */
+  sendBugReport?: (report: BugReport) => Promise<BugReportResult>
   /** Pin the home scene the engine boots into and the HUD's home actions go to. */
   setHomeScene: (home: { realm: string; parcel: { x: number; y: number } }) => Promise<void>
   clearHomeScene: () => Promise<void>

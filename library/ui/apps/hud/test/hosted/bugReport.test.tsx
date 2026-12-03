@@ -1,22 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { bugReportUrl } from '@explorer-core/lib/bugReport'
+import { bugReportUrl, type BugReportResult } from '@explorer-core/lib/bugReport'
 import { PopupHost, hasOpenPopup, resetPopups } from '../../design/popups'
 import { BugReportDialog, openBugReport } from '../../features/bugReport/BugReportDialog'
 import { DebugPanelHost } from '../../features/debug/DebugPanel'
 import { requestDebugPanel } from '../../features/debug/useDebugPanel'
+import { SceneLoadingOverlay } from '../../features/session/SceneLoadingOverlay'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { fakeSession } from '../harness'
 
 const native = vi.hoisted(() => ({ on: false }))
 vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), isNativeHud: () => native.on }))
 
-// The form the Report Bug entries open, against an engine console that answers as `/bug_report`
-// does (BugReportResult), refuses or is not there.
-function form(reply: (line: string) => Promise<string>) {
+// The form the Report Bug entries open, against a session whose engine answers as
+// `SystemApi::SendBugReport` does: sent, refused or failed.
+function form(answer: () => Promise<BugReportResult>) {
   const session = fakeSession()
-  session.runDebugCommand = vi.fn(reply)
+  session.sendBugReport = vi.fn(answer)
   const onClose = vi.fn()
   render(
     <SessionProvider value={session}>
@@ -26,10 +27,9 @@ function form(reply: (line: string) => Promise<string>) {
   return { session, onClose }
 }
 
-const payload = (line: string): Record<string, unknown> =>
-  JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(line.split(' ')[1]), (c) => c.charCodeAt(0))))
 const description = () => screen.getByRole('textbox', { name: 'What happened?' })
-const sent = async () => '{"status":"sent","id":"e1"}'
+const sent = async (): Promise<BugReportResult> => ({ status: 'sent', id: 'e1' })
+const failed = async (): Promise<BugReportResult> => ({ status: 'failed', reason: 'Sentry answered 503' })
 
 afterEach(() => {
   native.on = false
@@ -39,7 +39,7 @@ afterEach(() => {
 
 describe('Bug report form', () => {
   it('sends only with a description and a valid or empty email, and says it is sending', async () => {
-    let answer: (reply: string) => void = () => {}
+    let answer: (result: BugReportResult) => void = () => {}
     const { session } = form(() => new Promise((resolve) => { answer = resolve }))
     const send = screen.getByRole('button', { name: 'Send' })
     expect(send).toBeDisabled()
@@ -56,9 +56,13 @@ describe('Bug report form', () => {
     await userEvent.click(send)
     expect(screen.getByText('Sending the report…')).toHaveAttribute('role', 'status')
     expect(screen.getByRole('button', { name: 'Sending…' })).toBeDisabled()
-    const line = vi.mocked(session.runDebugCommand).mock.calls[0][0]
-    expect(payload(line)).toEqual({ message: 'stuck in a wall', contact: 'player@example.com', includeLogs: false, source: 'system' })
-    await act(async () => answer('{"status":"sent","id":"e1"}'))
+    expect(session.sendBugReport).toHaveBeenCalledWith({
+      message: 'stuck in a wall',
+      contact: 'player@example.com',
+      includeSessionDetails: false,
+      source: 'system'
+    })
+    await act(async () => answer({ status: 'sent', id: 'e1' }))
     expect(screen.getByRole('dialog', { name: 'Report sent' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Done' })).toHaveFocus()
   })
@@ -68,12 +72,12 @@ describe('Bug report form', () => {
     await userEvent.type(description(), 'no sound')
     await userEvent.type(screen.getByRole('textbox', { name: /^Email/ }), '   ')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(payload(vi.mocked(session.runDebugCommand).mock.calls[0][0])).toEqual({ message: 'no sound', includeLogs: true, source: 'system' })
+    expect(session.sendBugReport).toHaveBeenCalledWith({ message: 'no sound', includeSessionDetails: true, source: 'system' })
   })
 
   it('offers another try and the help page when sending fails', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
-    const { session, onClose } = form(async () => '{"status":"failed","reason":"Sentry answered 503"}')
+    const { session, onClose } = form(failed)
     await userEvent.type(description(), 'no sound')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
     expect(await screen.findByRole('dialog', { name: 'Report not sent' })).toBeInTheDocument()
@@ -89,7 +93,7 @@ describe('Bug report form', () => {
   it('offers only the help page when the engine refuses, through the engine on the native host', async () => {
     native.on = true
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
-    const { session } = form(async () => '{"status":"refused","reason":"this build has no bug report destination"}')
+    const { session } = form(async () => ({ status: 'refused', reason: 'this build has no bug report destination' }))
     await userEvent.type(description(), 'no sound')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Report not sent' }))
@@ -101,9 +105,9 @@ describe('Bug report form', () => {
 })
 
 describe('Bug report popup', () => {
-  function host() {
+  function host(answer: () => Promise<BugReportResult> = sent) {
     const session = fakeSession()
-    session.runDebugCommand = vi.fn(sent)
+    session.sendBugReport = vi.fn(answer)
     render(
       <SessionProvider value={session}>
         <PopupHost />
@@ -124,6 +128,16 @@ describe('Bug report popup', () => {
     expect(hasOpenPopup()).toBe(false)
   })
 
+  it('still asks on the failed screen, which keeps the text for another try', async () => {
+    host(failed)
+    act(() => openBugReport('system'))
+    await userEvent.type(await screen.findByRole('textbox', { name: 'What happened?' }), 'lag')
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('dialog', { name: 'Report not sent' })
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(await screen.findByRole('dialog', { name: 'Discard this report?' })).toBeInTheDocument()
+  })
+
   it('opens from the debug panel Session section', async () => {
     const session = host()
     session.runDebugCommand = vi.fn(async (line) => (line === '/debug_panel' ? '[]' : 'false'))
@@ -133,5 +147,12 @@ describe('Bug report popup', () => {
     await userEvent.click(await panel.findByRole('button', { name: 'Report a bug' }))
     expect(await screen.findByRole('dialog', { name: 'Report a bug' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog', { name: 'Debug panel' })).toBeNull()
+  })
+
+  it("opens from the loading screen's bug button", async () => {
+    host()
+    render(<SceneLoadingOverlay scene={null} progress={10} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Report a bug' }))
+    expect(await screen.findByRole('dialog', { name: 'Report a bug' })).toBeInTheDocument()
   })
 })

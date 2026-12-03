@@ -121,8 +121,8 @@ on the shared `ErrorPopup`; `?mockconnectivity=session-ended` opens Session Ende
 Connection Error needs its 2 minutes). Their contract is tier-1, in `library/ui/apps/hud/test/hosted/loadingFailure.test.tsx`.
 
 Not yet baselined: the bug report form (`features/bugReport/BugReportDialog.tsx`, opened by Report Bug in the
-System panel, the lobby's profile menu, the loading screen and the debug panel's Session section). `?mock=1` has no
-engine console, so a send there always ends on "Report not sent". Its contract is tier-1:
+System panel, the lobby's profile menu, the loading screen and the debug panel's Session section). `?mock=1` answers
+every report as sent. Its contract is tier-1:
 `library/ui/apps/hud/test/hosted/bugReport.test.tsx`, `library/explorer-core/lib/bugReport.test.ts`.
 
 Not yet baselined: the integrated-GPU guide (`features/gate/IntegratedGpuGuide.tsx`, opened over the
@@ -852,8 +852,9 @@ Expectations:
 
 The Report Bug entries (the System panel, the lobby's profile menu, the loading screen, the debug panel's Session
 section) open one form (`features/bugReport/BugReportDialog.tsx`); the engine sends it to Sentry User Feedback
-(`/bug_report`, `crates/analytics/src/bug_report.rs`, [ADR](../../../../docs/adr/2026-12-03-explorer-bug-reports-to-sentry.md)).
-The report and the engine's answer are generated types (`BugReport`, `BugReportResult`). Expectations:
+(`SystemApi::SendBugReport` through the bridge scene's `domains/bugReport.ts`, `crates/analytics/src/bug_report.rs`,
+[ADR](../../../../docs/adr/2026-12-03-explorer-bug-reports-to-sentry.md)). The report and the engine's answer are generated
+types (`BugReport`, `BugReportResult`). Expectations:
 
 - **Send** needs a description and an empty or valid email; while it waits the button reads "Sending…" and a status
   line says so.
@@ -861,11 +862,12 @@ The report and the engine's answer are generated types (`BugReport`, `BugReportR
   changed settings and the newest megabyte of the log (INFO and above, credentials redacted). Without them only the
   words, the email, the version and the entry go.
 - **Outcomes:** sent → "Report sent"; refused (no `BEVY_SENTRY_DSN` in the build, a report the engine cannot take) →
-  the help page only; failed (no engine, Sentry unreachable, a send within 10 s of the last) → Try again or the help
-  page. The help page opens through the engine on the native host.
-- **Closing** a form with typed text asks first (Cancel, ×, Escape); a backdrop click does nothing then. The result
-  screens close freely.
+  the help page only; failed (no answer within 30 s, Sentry unreachable, a send within 10 s of one Sentry took) → Try
+  again or the help page. The help page opens through the engine on the native host.
+- **Closing** with typed text that is not sent (the form, while sending, the failed screen) asks first (Cancel, ×,
+  Escape); a backdrop click does nothing then. The other result screens close freely.
 - The engine's debug panel section "Bug reports" shows the destination, the log held and the session's sent and
   failed counts.
-- Tests: `library/ui/apps/hud/test/hosted/bugReport.test.tsx`, `library/explorer-core/lib/bugReport.test.ts`, and the
-  engine's `cargo test -p analytics` (`bug_report`, `log_tail`).
+- Tests: `library/ui/apps/hud/test/hosted/bugReport.test.tsx` (the form, the popup and the debug panel and loading
+  entries), `library/ui/apps/hud/test/hosted/lobby.test.tsx` (the lobby entry), `library/explorer-core/lib/bugReport.test.ts`,
+  and the engine's `cargo test -p analytics` (`bug_report`, `log_tail`).

@@ -1,11 +1,8 @@
-//! `/bug_report <base64>`: a player's bug report, sent to Sentry User Feedback. The payload is one
-//! base64 token (the console splits on whitespace) of a [`BugReport`]; the reply is always a
-//! [`BugReportResult`]. Both are generated into the HUD's bindings, so the form and the engine
-//! share one definition. The player's words, the build and where the form was opened always go;
+//! A player's bug report (`SystemApi::SendBugReport`), sent to Sentry User Feedback; the answer is
+//! a [`BugReportResult`]. The player's words, the build and where the form was opened always go;
 //! the session's details (wallet, realm, position, flags, settings) and the newest lines of its
 //! log ([`crate::log_tail`]) go only when the player leaves the box ticked.
 
-use base64::Engine;
 use bevy::{prelude::*, tasks::IoTaskPool};
 use bevy_console::ConsoleCommand;
 use chrono::{DateTime, Utc};
@@ -13,7 +10,7 @@ use common::{
     feature_flags::{FeatureFlags, FlagsSource},
     util::{reqwest_client, TaskCompat},
 };
-use console::{AddDebugSection, DebugSection, DoAddConsoleCommand, PendingConsoleResponses};
+use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
 use serde_json::{json, Value};
 use std::{
     sync::{
@@ -22,7 +19,7 @@ use std::{
     },
     time::Duration,
 };
-use system_bridge::{settings::Settings, BugReport, BugReportResult, BugReportSource};
+use system_bridge::{settings::Settings, BugReport, BugReportResult, BugReportSource, SystemApi};
 use uuid::Uuid;
 
 use crate::{
@@ -33,14 +30,15 @@ use crate::{
 };
 
 /// The Sentry project bug reports go to, as its client key (DSN). Unset or empty, every report
-/// is refused and the HUD offers the help page instead.
+/// is refused, no log tail is kept, and the HUD offers the help page instead.
 const DSN: Option<&str> = option_env!("BEVY_SENTRY_DSN");
 
 /// Sentry's own limit on a feedback message.
 const MESSAGE_MAX_CHARS: usize = 4096;
 /// The longest email address there is.
 const CONTACT_MAX_CHARS: usize = 254;
-/// The shortest time between two sends, so a HUD stuck in a loop cannot post megabyte envelopes.
+/// After a report Sentry took, the time before the next one is sent, so a HUD stuck in a loop
+/// cannot post megabyte envelopes. A failed send does not count.
 const SEND_INTERVAL: Duration = Duration::from_secs(10);
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(20);
@@ -50,7 +48,7 @@ pub(crate) struct BugReportPlugin;
 impl Plugin for BugReportPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BugReportState>()
-            .add_console_command::<BugReportCommand, _>(bug_report_cmd)
+            .add_systems(Update, send_bug_reports)
             .add_console_command::<BugReportDebug, _>(bug_report_debug)
             .add_debug_section(DebugSection {
                 title: "Bug reports",
@@ -67,10 +65,16 @@ impl Plugin for BugReportPlugin {
     }
 }
 
-/// The session's sends: when the last one started, and how they ended.
+/// Whether this build has somewhere to send reports.
+pub(crate) fn destination_configured() -> bool {
+    Dsn::configured().is_some()
+}
+
+/// The session's sends: when the last one started and how many had failed then, and how they
+/// ended.
 #[derive(Resource, Default)]
 struct BugReportState {
-    last_send: Option<Duration>,
+    last_send: Option<(Duration, u32)>,
     outcomes: Arc<Outcomes>,
 }
 
@@ -78,6 +82,17 @@ struct BugReportState {
 struct Outcomes {
     sent: AtomicU32,
     failed: AtomicU32,
+}
+
+impl BugReportState {
+    /// Whether a send at `now` must wait: the last one started under [`SEND_INTERVAL`] ago and has
+    /// not failed (it is in flight, or Sentry took it).
+    fn must_wait(&self, now: Duration) -> bool {
+        self.last_send.is_some_and(|(at, failed_then)| {
+            now.saturating_sub(at) < SEND_INTERVAL
+                && self.outcomes.failed.load(Ordering::Relaxed) == failed_then
+        })
+    }
 }
 
 /// The bug report destination, the log held for a report and this session's outcomes
@@ -102,13 +117,6 @@ fn bug_report_debug(mut cmd: ConsoleCommand<BugReportDebug>, state: Res<BugRepor
     );
 }
 
-/// Send a bug report to Sentry: base64 of a JSON `{message, contact?, includeLogs, source}`
-#[derive(clap::Parser, ConsoleCommand)]
-#[command(name = "/bug_report")]
-struct BugReportCommand {
-    payload: String,
-}
-
 /// Where a DSN sends envelopes, and the key that authorizes them.
 #[derive(Debug, PartialEq)]
 struct Dsn {
@@ -117,12 +125,10 @@ struct Dsn {
 }
 
 impl Dsn {
-    /// `{scheme}://{public_key}@{host}[/{path}]/{project_id}`.
+    /// `https://{public_key}@{host}[/{path}]/{project_id}`: only https, since a report can carry
+    /// the session's log.
     fn parse(dsn: &str) -> Option<Self> {
-        let (scheme, rest) = dsn.trim().split_once("://")?;
-        if scheme != "https" && scheme != "http" {
-            return None;
-        }
+        let rest = dsn.trim().strip_prefix("https://")?;
         let (public_key, rest) = rest.split_once('@')?;
         let public_key = public_key.split(':').next()?;
         let (host_and_path, project_id) = rest.trim_end_matches('/').rsplit_once('/')?;
@@ -134,7 +140,7 @@ impl Dsn {
             return None;
         }
         Some(Self {
-            envelope_url: format!("{scheme}://{host_and_path}/api/{project_id}/envelope/"),
+            envelope_url: format!("https://{host_and_path}/api/{project_id}/envelope/"),
             public_key: public_key.to_owned(),
         })
     }
@@ -143,15 +149,32 @@ impl Dsn {
         DSN.filter(|dsn| !dsn.trim().is_empty())
             .and_then(Self::parse)
     }
+
+    /// Sentry's auth header, which keeps the key out of the URL and so out of any error that
+    /// prints the URL.
+    fn auth_header(&self) -> String {
+        format!(
+            "Sentry sentry_version=7, sentry_key={}, sentry_client=dcl-bevy-explorer/1",
+            self.public_key
+        )
+    }
 }
 
-/// The report the payload holds, trimmed, or why it cannot be sent as it is.
-fn decode(payload: &str) -> Result<BugReport, String> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(payload)
-        .map_err(|e| format!("not base64: {e}"))?;
-    let mut report: BugReport =
-        serde_json::from_slice(&bytes).map_err(|e| format!("not a bug report: {e}"))?;
+/// A plausible email: something, an at sign, a host with a dot, no spaces. The team only reads it.
+fn is_contact_email(value: &str) -> bool {
+    let Some((local, host)) = value.split_once('@') else {
+        return false;
+    };
+    !value.chars().any(char::is_whitespace)
+        && !local.is_empty()
+        && !host.contains('@')
+        && host
+            .split_once('.')
+            .is_some_and(|(name, tld)| !name.is_empty() && !tld.is_empty())
+}
+
+/// The report trimmed, or why it cannot be sent as it is.
+fn validate(mut report: BugReport) -> Result<BugReport, String> {
     report.message = report.message.trim().to_owned();
     report.contact = report
         .contact
@@ -165,14 +188,10 @@ fn decode(payload: &str) -> Result<BugReport, String> {
             "the description is longer than {MESSAGE_MAX_CHARS} characters"
         ));
     }
-    if report
-        .contact
-        .as_ref()
-        .is_some_and(|c| c.chars().count() > CONTACT_MAX_CHARS)
-    {
-        return Err(format!(
-            "the email is longer than {CONTACT_MAX_CHARS} characters"
-        ));
+    if let Some(contact) = &report.contact {
+        if contact.chars().count() > CONTACT_MAX_CHARS || !is_contact_email(contact) {
+            return Err("the email is not an email address".to_owned());
+        }
     }
     Ok(report)
 }
@@ -188,8 +207,7 @@ fn source_name(source: BugReportSource) -> &'static str {
 
 /// What the report says about the session besides the player's own words; sent only with the
 /// player's consent.
-struct SessionContext<'a> {
-    common: &'a SegmentEventCommonExplorerFields,
+struct SessionContext {
     feature_flags: Option<String>,
     settings_changed: serde_json::Map<String, Value>,
 }
@@ -274,16 +292,12 @@ fn push_item(out: &mut Vec<u8>, mut header: Value, payload: &[u8]) {
 async fn send(dsn: Dsn, body: Vec<u8>) -> Result<(), String> {
     let response = reqwest_client()
         .post(&dsn.envelope_url)
-        .query(&[
-            ("sentry_key", dsn.public_key.as_str()),
-            ("sentry_version", "7"),
-            ("sentry_client", "dcl-bevy-explorer/1"),
-        ])
+        .header("X-Sentry-Auth", dsn.auth_header())
         .body(body)
         .timeout(SEND_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("Sentry could not be reached: {e}"))?;
+        .map_err(|e| format!("Sentry could not be reached: {}", e.without_url()))?;
     let status = response.status();
     if status.is_success() {
         Ok(())
@@ -292,90 +306,80 @@ async fn send(dsn: Dsn, body: Vec<u8>) -> Result<(), String> {
     }
 }
 
-/// The reply's text: the result as JSON, which a plain enum of strings always serializes to.
-fn reply(result: &BugReportResult) -> String {
-    serde_json::to_string(result).unwrap_or_default()
-}
-
-fn bug_report_cmd(
-    mut input: ConsoleCommand<BugReportCommand>,
+fn send_bug_reports(
+    mut events: EventReader<SystemApi>,
     config: Res<SegmentConfig>,
     flags: Res<FeatureFlags>,
     settings: Res<Settings>,
     time: Res<Time<Real>>,
     mut state: ResMut<BugReportState>,
-    mut responses: ResMut<PendingConsoleResponses>,
 ) {
-    let Some(Ok(command)) = input.take() else {
-        return;
-    };
-    let report = match decode(&command.payload) {
-        Ok(report) => report,
-        Err(reason) => {
-            input.reply_ok(reply(&BugReportResult::Refused { reason }));
-            return;
+    for event in events.read() {
+        let SystemApi::SendBugReport(report, response) = event else {
+            continue;
+        };
+        let report = match validate(report.clone()) {
+            Ok(report) => report,
+            Err(reason) => {
+                response.send(BugReportResult::Refused { reason });
+                continue;
+            }
+        };
+        let Some(dsn) = Dsn::configured() else {
+            response.send(BugReportResult::Refused {
+                reason: "this build has no bug report destination (BEVY_SENTRY_DSN)".to_owned(),
+            });
+            continue;
+        };
+        let now = time.elapsed();
+        if state.must_wait(now) {
+            response.send(BugReportResult::Failed {
+                reason: "a report was sent moments ago; try again in a few seconds".to_owned(),
+            });
+            continue;
         }
-    };
-    let Some(dsn) = Dsn::configured() else {
-        input.reply_ok(reply(&BugReportResult::Refused {
-            reason: "this build has no bug report destination (BEVY_SENTRY_DSN)".to_owned(),
-        }));
-        return;
-    };
-    let now = time.elapsed();
-    if state
-        .last_send
-        .is_some_and(|last| now.saturating_sub(last) < SEND_INTERVAL)
-    {
-        input.reply_ok(reply(&BugReportResult::Failed {
-            reason: "a report was sent moments ago; try again in a few seconds".to_owned(),
-        }));
-        return;
+        state.last_send = Some((now, state.outcomes.failed.load(Ordering::Relaxed)));
+
+        let common = config.common();
+        let session = SessionContext {
+            feature_flags: (flags.source() != FlagsSource::Pending).then(|| flags.report()),
+            settings_changed: snapshot(&settings),
+        };
+        let log = report.include_session_details.then(log_tail);
+        let event_id = Uuid::new_v4().simple().to_string();
+        let body = envelope(
+            &report,
+            common,
+            log.as_deref().map(|log| (&session, log)),
+            &event_id,
+            Utc::now(),
+        );
+        info!(
+            "sending a bug report ({} bytes, session details {}) from {}",
+            body.len(),
+            report.include_session_details,
+            source_name(report.source)
+        );
+
+        let outcomes = state.outcomes.clone();
+        let response = response.clone();
+        IoTaskPool::get()
+            .spawn_compat(async move {
+                let result = match send(dsn, body).await {
+                    Ok(()) => {
+                        outcomes.sent.fetch_add(1, Ordering::Relaxed);
+                        BugReportResult::Sent { id: event_id }
+                    }
+                    Err(reason) => {
+                        outcomes.failed.fetch_add(1, Ordering::Relaxed);
+                        warn!("bug report not sent: {reason}");
+                        BugReportResult::Failed { reason }
+                    }
+                };
+                response.send(result);
+            })
+            .detach();
     }
-    state.last_send = Some(now);
-
-    let common = config.common();
-    let session = SessionContext {
-        common,
-        feature_flags: (flags.source() != FlagsSource::Pending).then(|| flags.report()),
-        settings_changed: snapshot(&settings),
-    };
-    let log = report.include_logs.then(log_tail);
-    let event_id = Uuid::new_v4().simple().to_string();
-    let body = envelope(
-        &report,
-        common,
-        log.as_deref().map(|log| (&session, log)),
-        &event_id,
-        Utc::now(),
-    );
-    info!(
-        "sending a bug report ({} bytes, session details {}) from {}",
-        body.len(),
-        report.include_logs,
-        source_name(report.source)
-    );
-
-    // the task counts its own outcome, so a send whose reply is never collected still counts
-    let outcomes = state.outcomes.clone();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    IoTaskPool::get()
-        .spawn_compat(async move {
-            let result = match send(dsn, body).await {
-                Ok(()) => {
-                    outcomes.sent.fetch_add(1, Ordering::Relaxed);
-                    BugReportResult::Sent { id: event_id }
-                }
-                Err(reason) => {
-                    outcomes.failed.fetch_add(1, Ordering::Relaxed);
-                    warn!("bug report not sent: {reason}");
-                    BugReportResult::Failed { reason }
-                }
-            };
-            let _ = tx.send(result);
-        })
-        .detach();
-    responses.push_oneshot(rx, |result| Ok(reply(&result)), input.take_responder());
 }
 
 #[cfg(test)]
@@ -384,12 +388,17 @@ mod tests {
 
     #[test]
     fn a_dsn_names_its_envelope_endpoint_and_key() {
+        let dsn = Dsn::parse("https://abc123@o1.ingest.example.io/42").unwrap();
         assert_eq!(
-            Dsn::parse("https://abc123@o1.ingest.example.io/42"),
-            Some(Dsn {
+            dsn,
+            Dsn {
                 envelope_url: "https://o1.ingest.example.io/api/42/envelope/".into(),
                 public_key: "abc123".into(),
-            })
+            }
+        );
+        assert_eq!(
+            dsn.auth_header(),
+            "Sentry sentry_version=7, sentry_key=abc123, sentry_client=dcl-bevy-explorer/1"
         );
         assert_eq!(
             Dsn::parse("https://key:secret@example.io/prefix/7/").map(|d| d.envelope_url),
@@ -398,6 +407,7 @@ mod tests {
         for bad in [
             "",
             "abc@example.io/1",
+            "http://abc@example.io/1",
             "ftp://abc@example.io/1",
             "https://example.io/1",
             "https://abc@example.io/project",
@@ -407,56 +417,63 @@ mod tests {
         }
     }
 
-    fn encoded(json: &str) -> String {
-        base64::engine::general_purpose::STANDARD.encode(json)
+    fn report(message: &str, contact: Option<&str>) -> BugReport {
+        BugReport {
+            message: message.into(),
+            contact: contact.map(Into::into),
+            include_session_details: true,
+            source: BugReportSource::System,
+        }
     }
 
     #[test]
-    fn a_report_needs_a_description_and_fields_within_their_limits() {
-        let report = decode(&encoded(
-            r#"{"message":"  fell through the floor ","contact":" ","includeLogs":true,"source":"system"}"#,
-        ))
-        .unwrap();
+    fn a_report_needs_a_description_and_a_valid_email_if_any() {
         assert_eq!(
-            report,
-            BugReport {
-                message: "fell through the floor".into(),
-                contact: None,
-                include_logs: true,
-                source: BugReportSource::System,
-            }
+            validate(report("  fell through the floor ", Some(" "))),
+            Ok(report("fell through the floor", None))
         );
-        let refused = |json: String| decode(&encoded(&json)).is_err();
-        assert!(refused(
-            r#"{"message":"  ","includeLogs":false,"source":"system"}"#.into()
-        ));
-        let long = "é".repeat(MESSAGE_MAX_CHARS + 1);
-        assert!(refused(format!(
-            r#"{{"message":"{long}","includeLogs":false,"source":"system"}}"#
-        )));
-        let contact = format!("{}@example.com", "a".repeat(CONTACT_MAX_CHARS));
-        assert!(refused(format!(
-            r#"{{"message":"x","contact":"{contact}","includeLogs":false,"source":"system"}}"#
-        )));
-        assert!(refused(
-            r#"{"message":"x","includeLogs":false,"source":"elsewhere"}"#.into()
-        ));
-        assert!(decode("not base64!").is_err());
+        assert!(validate(report("  ", None)).is_err());
+        assert!(validate(report(&"é".repeat(MESSAGE_MAX_CHARS + 1), None)).is_err());
+        for email in [
+            "player",
+            "player@example",
+            "two words@example.com",
+            "a@b@c.co",
+        ] {
+            assert!(validate(report("x", Some(email))).is_err(), "{email}");
+        }
+        let long = format!("{}@example.com", "a".repeat(CONTACT_MAX_CHARS));
+        assert!(validate(report("x", Some(&long))).is_err());
+        assert!(validate(report("x", Some("player@example.com"))).is_ok());
     }
 
-    // The reply the HUD reads (library/explorer-core/engine/generated/BugReportResult.ts).
+    // The answer the HUD reads (library/explorer-core/engine/generated/BugReportResult.ts).
     #[test]
-    fn the_reply_is_tagged_by_status() {
+    fn the_answer_is_tagged_by_status() {
         assert_eq!(
-            reply(&BugReportResult::Sent { id: "e1".into() }),
+            serde_json::to_string(&BugReportResult::Sent { id: "e1".into() }).unwrap(),
             r#"{"status":"sent","id":"e1"}"#
         );
         assert_eq!(
-            reply(&BugReportResult::Refused {
+            serde_json::to_string(&BugReportResult::Refused {
                 reason: "no".into()
-            }),
+            })
+            .unwrap(),
             r#"{"status":"refused","reason":"no"}"#
         );
+    }
+
+    // A send waits for the last one only while it is in flight or was taken, within the interval.
+    #[test]
+    fn only_a_send_that_did_not_fail_holds_the_next_one() {
+        let mut state = BugReportState::default();
+        let at = Duration::from_secs(100);
+        assert!(!state.must_wait(at));
+        state.last_send = Some((at, 0));
+        assert!(state.must_wait(at + Duration::from_secs(1)));
+        assert!(!state.must_wait(at + SEND_INTERVAL));
+        state.outcomes.failed.fetch_add(1, Ordering::Relaxed);
+        assert!(!state.must_wait(at + Duration::from_secs(1)));
     }
 
     fn lines(envelope: &[u8]) -> Vec<String> {
@@ -476,16 +493,10 @@ mod tests {
         common.dcl_eth_address = "0xabc".into();
         common.realm = "main".into();
         let session = SessionContext {
-            common: &common,
             feature_flags: Some("flag-a".into()),
             settings_changed: Default::default(),
         };
-        let report = BugReport {
-            message: "stuck".into(),
-            contact: Some("player@example.com".into()),
-            include_logs: true,
-            source: BugReportSource::System,
-        };
+        let report = report("stuck", Some("player@example.com"));
         let now = DateTime::parse_from_rfc3339("2026-12-03T10:00:00Z")
             .unwrap()
             .with_timezone(&Utc);

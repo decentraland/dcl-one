@@ -16,6 +16,7 @@ import { registerSession } from './domains/session'
 import { registerConnectivity } from './domains/connectivity'
 import { registerSkyTime } from './domains/skyTime'
 import { registerAnalytics } from './domains/analytics'
+import { registerBugReport } from './domains/bugReport'
 import { registerTextureOptimization } from './domains/textureOptimization'
 import { registerProfile } from './domains/profile'
 import { registerFriends } from './domains/friends'
@@ -69,6 +70,7 @@ export function main(): void {
     registerConnectivity(ctx)
     registerSkyTime(ctx)
     registerAnalytics(ctx)
+    registerBugReport(ctx)
     registerTextureOptimization(ctx)
     registerProfile(ctx)
     registerFriends(ctx)
