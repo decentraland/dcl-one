@@ -11,7 +11,7 @@ import { CHAIN } from '@shop/model/chain'
 import { NAME_PRICE_WEI } from '@shop/names/name'
 import { SHOP_EVENT, shopBusy, type ShopBuyNameRequest, type ShopOperationEvent, type ShopOperationState } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { checkNameEvidence, readNameOwnership, sendNameHandoff, type NameReadRpc } from './nameManaGuard'
-import { holdsName, type ExitBasis, InsufficientNameApproval, NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
+import { holdsName, type ExitBasis, InsufficientNameApproval, NameSenderUnavailable, NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
 import type { DialogSlot } from './purchase'
 
 type Evidence = Awaited<ReturnType<typeof checkNameEvidence>>
@@ -107,13 +107,12 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
   }
   // Keep the original wallet answer available for another storage attempt while this page lives.
   // The possibly-sent checkpoint already survives a reload even if saving the hash never succeeds.
-  type Binding = { buyer: string; id: string; attempt: string; hash: string; lock: Promise<(() => void) | null> }
+  type Binding = { buyer: string; id: string; attempt: string; hash: string; releaseOwner: () => void }
   const bindings = new Map<string, Binding>()
   async function bind(answer: Binding) {
-    const unlock = await answer.lock
     const saved = await journal.update(answer.buyer, answer.id, answer.attempt, { hash: answer.hash }) ??
       (await journal.read(answer.buyer)).find(op => op.id === answer.id)
-    if (saved?.handoffs.some(h => h.id === answer.attempt && h.hash === answer.hash) && bindings.delete(answer.attempt)) unlock?.()
+    if (saved?.handoffs.some(h => h.id === answer.attempt && h.hash === answer.hash) && bindings.delete(answer.attempt)) answer.releaseOwner()
     return saved
   }
   // One retry timer per original wallet answer. Persist it even if the dialog closed or
@@ -195,7 +194,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         await ctx.refresh()
         if (!await eligible(session, provider)) throw new NameReviewError('This wallet can’t register a NAME with Ethereum MANA here.')
       }
-      async function display(saved: NameRecord, checked?: Evidence) {
+      async function display(saved: NameRecord, checked?: Evidence, anotherSender = false) {
         record = saved
         op.state = nameState(saved)
         if (!active()) return
@@ -209,7 +208,14 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           }
           const check = async () => {
             const answer = bindings.get(last.id)
-            if (answer) await bind(answer)
+            if (answer) {
+              try { await bind(answer) } catch {
+                if (bindings.get(last.id) === answer) {
+                  await display(saved)
+                  return
+                }
+              }
+            }
             const latest = await reload()
             const evidence = await checkNameEvidence(latest, rpc).catch(() => 'pending' as const)
             await reconcile(latest, evidence)
@@ -229,14 +235,15 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
               onEndCheckout: () => {
                 if (!active()) return
                 void journal.release(saved, basis, ctx.now(), consentCurrent).then(report)
-                  .catch(() => reload().then(fresh => display(fresh)).catch(() => say('Reopen the NAME to check this request.')))
+                  .catch(error => reload().then(fresh => display(fresh, undefined, error instanceof NameSenderUnavailable)).catch(() => say('Reopen the NAME to check this request.')))
               }
             })
           }
-          const message = unboundAnswer ? 'Your wallet returned a transaction hash. Check again to save it and check the receipt.' : pendingMessage(saved, checked)
+          const message = unboundAnswer ? 'Your wallet returned a transaction hash. Check again to retry saving it and check the receipt.'
+            : anotherSender ? 'Open this NAME in the Explorer tab that sent the wallet request, or check again here after it saves the result.' : pendingMessage(saved, checked)
           ctx.slot.show(op, { step: 'pending', message, nameTransaction: { step: last.step, hash: last.hash ?? unboundAnswer?.hash ?? null, name, buyer } }, {
             onClose: close, onCheckAgain: () => void check().catch(() => say('Reopen the Shop to check your pending NAME purchase.')),
-            ...(saved.v === 2 && !saved.released && basis ? { onEndCheckout: warn } : {})
+            ...(saved.v === 2 && !saved.released && !anotherSender && basis ? { onEndCheckout: warn } : {})
           })
         } else if (op.state === 'reviewing') {
           try { await review() } catch {
@@ -296,9 +303,12 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           // Mark pending before awaiting the wallet. The original handler outlives the dialog and follows its own attempt.
           await display(handed)
           let hash: string
+          const releaseOwner = await journal.claimSender(handed)
           try {
+            if (!releaseOwner) throw new RefusedBeforeWallet('This tab could not reserve the wallet request.')
             hash = await sendNameHandoff(handed, provider, () => active() && ctx.enabled() && ctx.sender(buyer) === provider, journal)
           } catch (e) {
+            releaseOwner?.()
             // Only a rejection of the wallet handoff itself proves that it was unsent.
             if (e instanceof RefusedBeforeWallet || isWalletRefusal(e)) {
               const stopped = await journal.update(buyer, id, attempt, { hash: null, outcome: 'rejected' })
@@ -306,7 +316,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
             }
             return
           }
-          const answer = { buyer, id, attempt, hash, lock: journal.holdBinding(buyer, attempt) }
+          const answer = { buyer, id, attempt, hash, releaseOwner }
           bindings.set(attempt, answer)
           const holder = ctx.slot.holder()
           const open = holder && openViews.get(holder)

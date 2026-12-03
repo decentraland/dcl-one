@@ -596,6 +596,12 @@ describe('mainnet NAME registration', () => {
     const stale = slot.shown()!.handlers.onEndCheckout!
     deliver(hash)
     await vi.waitFor(() => expect(set.mock.calls.some(([, raw]) => JSON.parse(raw).handoffs[0].hash === hash)).toBe(true))
+    const beforeCheck = slot.shown()!.view
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(() => expect(slot.shown()!.view).not.toBe(beforeCheck))
+    expect(slot.shown()!.view).toMatchObject({ step: 'pending', nameTransaction: { hash }, message: expect.stringContaining('retry saving') })
+    expect(slot.shown()!.handlers.onCheckAgain).toBeTypeOf('function')
+    expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
     set.mockImplementation(write)
     stale()
     await vi.advanceTimersByTimeAsync(0)
@@ -617,6 +623,53 @@ describe('mainnet NAME registration', () => {
     slot.shown()!.handlers.onEndCheckout!()
     slot.shown()!.handlers.onEndCheckout!()
     await vi.waitFor(async () => expect((await journal.read(buyer))[0].released).toMatchObject({ basis: 'missing', hash }))
+  })
+
+  it('protects the hash from a sibling when only the sending tab loses lock access after dispatch', async () => {
+    const { ctx, terms, provider, slot } = setup('direct')
+    const locks = ctx.locks()
+    let down = false
+    const unavailable = vi.fn(() => Promise.reject(Error('locks unavailable')))
+    const writerLocks = { request: (key: string, opts: LockOptions, run: LockGrantedCallback<void>) =>
+      down ? unavailable() : locks.request(key, opts, run) } as LockManager
+    const writer = createLiveNamePurchase({ ...ctx, locks: () => writerLocks }, terms, async () => null)
+    const direct = provider.request.getMockImplementation()!
+    provider.request.mockImplementation(req => {
+      if (req.method === 'eth_sendTransaction') { down = true; return Promise.resolve(hash) }
+      return direct(req)
+    })
+    await writer.buy(request)
+    slot.shown()!.handlers.onConfirm!()
+    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ nameTransaction: { hash } }))
+    const sibling = nameManaJournal(ctx.storage, ctx.locks)
+    await vi.waitFor(() => expect(unavailable).toHaveBeenCalled())
+    const [durable] = await sibling.read(buyer)
+    expect(durable.handoffs[0].hash).toBeNull()
+    down = false
+    await expect(sibling.release(durable, 'hashless', Date.now(), () => true)).rejects.toThrow()
+    expect((await sibling.read(buyer))[0].released).toBeUndefined()
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(async () => expect((await sibling.read(buyer))[0].handoffs[0].hash).toBe(hash))
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(1)
+  })
+
+  it('requires sender ownership before sending and permits takeover after the owner leaves', async () => {
+    const { ctx, terms, provider, slot } = setup('direct')
+    const locks = ctx.locks()
+    const denied = { request: (key: string, opts: LockOptions, run: LockGrantedCallback<void>) =>
+      key.includes(':sender:') ? Promise.reject(Error('ownership unavailable')) : locks.request(key, opts, run) } as LockManager
+    const rail = createLiveNamePurchase({ ...ctx, locks: () => denied }, terms, async () => null)
+    await rail.buy(request)
+    slot.shown()!.handlers.onConfirm!()
+    const writer = nameManaJournal(ctx.storage, ctx.locks), sibling = nameManaJournal(ctx.storage, ctx.locks)
+    await vi.waitFor(async () => expect((await writer.read(buyer))[0]?.handoffs[0].outcome).toBe('rejected'))
+    expect(provider.request.mock.calls.some(([r]) => r.method === 'eth_sendTransaction')).toBe(false)
+    const pending = await writer.handoff(input(), async () => 'register')
+    const release = await writer.claimSender(pending)
+    expect(release).toBeTypeOf('function')
+    await expect(sibling.release(pending, 'hashless', Date.now(), () => true)).rejects.toThrow()
+    release!()
+    await vi.waitFor(async () => expect(await sibling.release(pending, 'hashless', Date.now(), () => true)).toMatchObject({ released: { basis: 'hashless' } }))
   })
 
   it('requires a durable pre-handoff record and retries a failed hash write after close', async ({ onTestFinished }) => {

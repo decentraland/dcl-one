@@ -70,6 +70,7 @@ export function holdsName(op: NameRecord, label: string) {
 export class InsufficientNameApproval extends Error {
   constructor() { super('Your previous approval is no longer sufficient. End this checkout and review again.') }
 }
+export class NameSenderUnavailable extends Error {}
 export class NameJournalError extends Error {}
 const storageError = () => new NameJournalError('This browser couldn’t read or save your Ethereum NAME purchase.')
 const damaged = () => new ShellError(SHOP_NAME_JOURNAL_DAMAGED, 'An Ethereum NAME checkout record is damaged.')
@@ -137,8 +138,10 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
       if (s?.getItem(key) !== raw) throw storageError()
     } catch { throw storageError() }
   }
-  // A wallet answer can outlive a failed journal write. Other tabs must see that this attempt has an answer.
-  const bindingLock = (buyer: string, attempt: string, wait: boolean) => webLock(locks() ?? undefined, prefix(buyer) + 'answer:' + attempt, wait)
+  // The sending tab can distinguish an unanswered prompt from an answer it still needs to save.
+  const owned = new Set<string>()
+  const attemptKey = (op: NameRecord) => prefix(op.buyer) + op.id + ':sender:' + op.handoffs.at(-1)!.id
+  const tryOwnerLock = (key: string) => webLock(locks() ?? undefined, key, false)
   async function locked<T>(buyer: string, use: (rows: NameRecord[]) => T | Promise<T>, wait = true): Promise<T> {
     const release = await webLock(locks() ?? undefined, prefix(buyer), wait)
     if (!release) throw storageError()
@@ -146,7 +149,13 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
   }
   return {
     // Ordinary shop.status is best-effort. Only a locked read can authorize a fallback.
-    holdBinding: (buyer: string, attempt: string) => bindingLock(buyer, attempt, true),
+    async claimSender(op: NameRecord) {
+      const key = attemptKey(op)
+      const unlock = await tryOwnerLock(key)
+      if (!unlock) return null
+      owned.add(key)
+      return () => { owned.delete(key); unlock() }
+    },
     peek: (buyer: string) => list(buyer, true),
     read: (buyer: string, wait = true) => locked(buyer, rows => rows, wait),
     async handoff(input: { buyer: string; name: string; id: string; attempt: string; now: number }, decide: () => Promise<NameStep>, assertCurrent?: () => void) {
@@ -199,9 +208,10 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
         const op = rows.find(row => row.id === record.id)
         const h = op?.handoffs.at(-1)
         const expected = record.handoffs.at(-1)!
-        // A writer may hold the answer lock while waiting for this grant. Never wait for it here.
-        const unlock = basis === 'hashless' ? await bindingLock(record.buyer, expected.id, false) : undefined
-        if (unlock === null) throw shopBusy()
+        const key = attemptKey(record)
+        // The owner checks its own pending binding. Other tabs must first prove the owner is gone.
+        const unlock = basis === 'hashless' && !owned.has(key) ? await tryOwnerLock(key) : undefined
+        if (unlock === null) throw new NameSenderUnavailable()
         try {
           if (!op || op.v !== 2 || !h || !current() || op.label !== record.label || h.id !== expected.id ||
               h.outcome !== 'pending' || h.hash !== expected.hash || (h.hash === null) !== (basis === 'hashless')) throw shopBusy()
