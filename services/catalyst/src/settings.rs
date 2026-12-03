@@ -50,6 +50,12 @@ pub(crate) fn market_settings(
             trades_sync_interval_secs: config.market_upstreams.trades_sync_interval_secs,
             trades_sync_pages_per_run: config.market_upstreams.trades_sync_pages_per_run,
             trades_serve_partial: config.market_upstreams.trades_serve_partial,
+            coupons_sync_upstream_url: config.market_upstreams.coupons_sync_upstream_url.clone(),
+            coupons_sync_interval_secs: config.market_upstreams.coupons_sync_interval_secs,
+            coupons_sync_pages_per_run: config.market_upstreams.coupons_sync_pages_per_run,
+            coupons_sync_validations_per_run: config
+                .market_upstreams
+                .coupons_sync_validations_per_run,
             profile_cdn_base_url: config.market_upstreams.profile_cdn_base_url.clone(),
             nft_worker_base_url: config.market_upstreams.nft_worker_base_url.clone(),
             explorer_escrow_grants_enabled: config.market_upstreams.explorer_escrow_grants_enabled,

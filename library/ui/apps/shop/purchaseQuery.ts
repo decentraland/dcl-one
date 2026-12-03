@@ -37,7 +37,7 @@ import {
 import { CREDITS_EVENT, CREDITS_METHODS, CREDITS_PROTOCOL, isCreditsEvent, parseCreditsCapabilities } from './creditsProtocol'
 import { readBalance } from './balance'
 import { inWorldCart } from './cartStore'
-import type { ReconcileEdit, ReconcileStart } from '@shop/cart/inWorld'
+import type { CheckoutSnapshot, ReconcileEdit, ReconcileStart } from '@shop/cart/inWorld'
 import type { PressedWith } from './ui/pressedWith'
 
 /** The shell loads its purchase code on the first shop request; give BUY that long too. */
@@ -107,8 +107,12 @@ export interface ShopPurchase {
   available: boolean
   /** Opens the shell's purchase dialog for `item`; `input` is how BUY was pressed. */
   buy(item: CatalogItem, input?: PressedWith): Promise<ShopOpening>
-  /** Opens the shell's purchase dialog for the cart's lines (CHECKOUT). */
-  checkout(lines: ShopLine[], input?: PressedWith): Promise<ShopOpening>
+  /**
+   * Opens the shell's purchase dialog for the cart as CHECKOUT read it (InWorldCart.checkoutSnapshot): its lines, at its stamp.
+   * A guest's cart has no stamp (`{ lines }`): the shell's dialog asks them to sign in, and nothing is bought from a cart without
+   * one, so their CHECKOUT after signing in reads their own cart again.
+   */
+  checkout(cart: CheckoutSnapshot | { lines: ShopLine[] }, input?: PressedWith): Promise<ShopOpening>
   /** Opens it for several items bought together, not from the cart (an outfit's BUY). */
   buyAll(lines: ShopLine[], input?: PressedWith): Promise<ShopOpening>
   /** Opens the shell's BUY NAME dialog for `name`, in the mode the shell's capabilities said (`unavailable` from a shell that predates NAMEs). */
@@ -322,12 +326,23 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
       stopCredits()
     }
   }, [queryClient])
-  const request = useCallback(async (items: ShopLine[], cart: boolean, input?: PressedWith): Promise<ShopOpening> => {
+  const request = useCallback(async (items: ShopLine[], cart: boolean, input?: PressedWith, stamp?: string): Promise<ShopOpening> => {
     if (!inShell || items.length === 0) return 'unavailable'
+    const capabilities = queryClient.getQueryData(purchaseQueries.capabilities().queryKey)
     // Receipts are said to take only to a shell that delivers them: an older one refuses a field it doesn't know.
     // And only from a page whose cart lock holds across tabs (Web Locks): receipts are taken under it alone.
-    const receipts = cart && queryClient.getQueryData(purchaseQueries.capabilities().queryKey)?.cartReceipts === true && inWorldCart.crossTab()
-    const request: ShopBuyRequest = { v: SHOP_PROTOCOL, items, method: 'credits', ...(cart ? { cart: true as const } : {}), ...(receipts ? { receipts: true as const } : {}), ...(input ? { input } : {}) }
+    const receipts = cart && capabilities?.cartReceipts === true && inWorldCart.crossTab()
+    // The cart's stamp, likewise, only to a shell that buys a cart at it.
+    const cartStamp = cart && stamp !== undefined && capabilities?.cartStamp === true ? stamp : undefined
+    const request: ShopBuyRequest = {
+      v: SHOP_PROTOCOL,
+      items,
+      method: 'credits',
+      ...(cart ? { cart: true as const } : {}),
+      ...(receipts ? { receipts: true as const } : {}),
+      ...(cartStamp !== undefined ? { cartStamp } : {}),
+      ...(input ? { input } : {})
+    }
     try {
       versioned(await shellRequest<ShopOperation>(SHOP_METHODS.buy, request, BUY_TIMEOUT_MS))
       return 'opened'
@@ -340,7 +355,10 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
       item.itemId == null ? Promise.resolve('unavailable') : request([{ contract: item.contractAddress.toLowerCase(), itemId: String(item.itemId), quantity: 1 }], false, input),
     [request]
   )
-  const checkout = useCallback((lines: ShopLine[], input?: PressedWith): Promise<ShopOpening> => request(lines, true, input), [request])
+  const checkout = useCallback(
+    (cart: CheckoutSnapshot | { lines: ShopLine[] }, input?: PressedWith): Promise<ShopOpening> => request(cart.lines, true, input, 'stamp' in cart ? cart.stamp : undefined),
+    [request]
+  )
   const buyAll = useCallback((lines: ShopLine[], input?: PressedWith): Promise<ShopOpening> => request(lines, false, input), [request])
   const buyName = useCallback(async (name: string, mode: ShopNamesMode, input?: PressedWith): Promise<ShopOpening> => {
     if (!inShell) return 'unavailable'

@@ -95,7 +95,11 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
   const category = offered.includes(filterState.category) ? filterState.category : "all";
   const status: FilterStatus = lockStatus ?? (STATUSES.includes(filterState.status as FilterStatus) ? (filterState.status as FilterStatus) : defaultStatus);
   const selectsNothing = contracts !== undefined && contracts.length === 0;
-  const isUnified = status === "on_sale";
+  // A deal is a discount on a listing, so every deal is on sale: Deals reads the listings feed whatever Status says,
+  // which matters while searching, where Status defaults to All (upstream's shop#575). The full catalogue cannot
+  // filter by discount, so routing there dropped the filter. Deals with Not for Sale selects nothing.
+  const dealsNotForSale = deals && status === "not_for_sale";
+  const isUnified = status === "on_sale" || deals;
   const min = priceMin && !Number.isNaN(Number(priceMin)) ? Number(priceMin) : undefined;
   const max = priceMax && !Number.isNaN(Number(priceMax)) ? Number(priceMax) : undefined;
   const wearableCategories = subCategory ? SUBCAT_MAP[subCategory] : undefined;
@@ -141,7 +145,9 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
     creators: creators.length ? creators : undefined,
     ...emote,
   };
-  const key = category === "names" || selectsNothing ? null : isUnified ? ["shop-items", unifiedFilters] : ["catalog-items", catalogFilters];
+  // The rollout is part of each page's identity: a page read with creator sales off has its sales stripped (and a
+  // catalogue page no overlay), so it must not be the answer once they are on, nor the other way round.
+  const key = category === "names" || selectsNothing || dealsNotForSale ? null : isUnified ? ["shop-items", { ...unifiedFilters, creatorSales }] : ["catalog-items", { ...catalogFilters, creatorSales }];
   const fetchPage = (skip: number, opts: Parameters<typeof fetchShopItems>[1]) =>
     isUnified ? fetchShopItems({ ...unifiedFilters, first: ITEMS_PAGE_SIZE, skip }, opts) : fetchCatalogItems({ ...catalogFilters, first: ITEMS_PAGE_SIZE, skip }, opts);
   return { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, wearableGenders, emote, creators, collection, sortOptions, sortOption, key, fetchPage };

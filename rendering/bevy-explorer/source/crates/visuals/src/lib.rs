@@ -42,9 +42,9 @@ use bevy_console::ConsoleCommand;
 use common::{
     sets::SetupSets,
     structs::{
-        sun_cascades, AppConfig, DofConfig, FogSetting, PrimaryCamera, PrimaryCameraRes,
-        PrimaryUser, SceneGlobalLight, StageLight, TimeOfDay, AMBIENT_BRIGHTNESS_DEFAULT,
-        PRIMARY_AVATAR_LIGHT_LAYER,
+        sun_cascades, AppConfig, ConfigValue, DofConfig, FogSetting, PrimaryCamera,
+        PrimaryCameraRes, PrimaryUser, SceneGlobalLight, StageLight, TimeOfDay,
+        AMBIENT_BRIGHTNESS_DEFAULT, PRIMARY_AVATAR_LIGHT_LAYER,
     },
 };
 use console::DoAddConsoleCommand;
@@ -63,9 +63,7 @@ use crate::{
     terrain::TerrainPlugin,
 };
 
-pub struct VisualsPlugin {
-    pub no_fog: bool,
-}
+pub struct VisualsPlugin;
 
 impl Plugin for VisualsPlugin {
     fn build(&self, app: &mut App) {
@@ -543,8 +541,8 @@ impl Default for FogDensity {
     }
 }
 
-/// switch the fog on or off, and optionally set its density per metre (default 0.0005):
-/// `/fog [true|false] [density]`
+/// switch the fog on or off for this run, and optionally set its density per metre (default
+/// 0.0005): `/fog [true|false] [density]`
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/fog")]
 struct FogConsoleCommand {
@@ -563,11 +561,11 @@ fn fog_console_command(
             fog_density.0 = density.max(0.0);
         }
 
-        config.graphics.fog = if activate {
+        config.override_for_run(ConfigValue::Fog(if activate {
             FogSetting::On
         } else {
             FogSetting::Off
-        };
+        }));
 
         input.reply_ok(format!(
             "fog {}, density {}",

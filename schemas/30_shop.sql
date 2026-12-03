@@ -37,6 +37,45 @@ CREATE TABLE shop.relayer_control (
 );
 INSERT INTO shop.relayer_control (singleton) VALUES (true);
 
+-- The last nonce a Shop direct signer attempted to send per chain and relayer
+-- wallet, read and written only inside that wallet's nonce-lock transaction
+-- (`pg_advisory_xact_lock`, `shop/src/evm/signer.rs`), so a write commits
+-- when the lock is released. `max_pending` is the highest `pending`
+-- transaction count read for the wallet and `pending_rose_at` the database
+-- clock when it last rose or a send was last signed at it above `last_nonce`
+-- (a gap fill raises `max_pending` to the count it brings instead):
+-- a `pending` count at or below `last_nonce` is taken as a lagging node while
+-- that is recent. One row per wallet and chain, one primary-key upsert per
+-- send.
+CREATE TABLE shop.relayer_nonces (
+    chain_id bigint NOT NULL,
+    address varchar(42) NOT NULL,
+    last_nonce bigint NOT NULL CHECK (last_nonce >= 0),
+    max_pending bigint NOT NULL CHECK (max_pending >= 0),
+    pending_rose_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    PRIMARY KEY (chain_id, address),
+    CONSTRAINT relayer_nonces_address_lowercase CHECK (address = lower(address))
+);
+
+-- The transaction a Shop direct signer attempted to send at each nonce of a
+-- relayer wallet, written in the same statement and lock transaction as
+-- `shop.relayer_nonces` (a gap fill replaces the row at its nonce). Before a
+-- gap fill the signer looks up the transactions stored from the `pending`
+-- count up and fills only a nonce whose transaction the node answers it does
+-- not know. Rows below the wallet's finalized transaction count are pruned
+-- every 64 nonces, so a wallet keeps its nonces from that count up plus those
+-- sent since the last prune.
+CREATE TABLE shop.relayer_sent_nonces (
+    chain_id bigint NOT NULL,
+    address varchar(42) NOT NULL,
+    nonce bigint NOT NULL CHECK (nonce >= 0),
+    tx_hash varchar(66) NOT NULL,
+    sent_at timestamp without time zone NOT NULL,
+    PRIMARY KEY (chain_id, address, nonce),
+    CONSTRAINT relayer_sent_nonces_address_lowercase CHECK (address = lower(address))
+);
+
 CREATE TYPE shop.trade_type AS ENUM ('bid', 'public_nft_order', 'public_item_order');
 CREATE TYPE shop.asset_direction_type AS ENUM ('sent', 'received');
 
@@ -1041,6 +1080,11 @@ CREATE INDEX legacy_order_updated_idx ON shop.legacy_order (updated_at DESC);
 -- (/v1/orders?status=open&sortBy=cheapest).
 CREATE INDEX legacy_order_open_idx ON shop.legacy_order (contract_address, price) WHERE status = 'open';
 CREATE INDEX legacy_order_open_price_idx ON shop.legacy_order (price) WHERE status = 'open';
+-- Every contract's open orders cheapest first with their expiry beside the
+-- price: the v1 catalogue's price prefix reads `status = 'open' AND
+-- expires_at > now ORDER BY price` and tests the expiry on the index entry, so
+-- an expired order costs no heap fetch.
+CREATE INDEX legacy_order_open_price_expiry_idx ON shop.legacy_order (price, expires_at) WHERE status = 'open';
 -- The next expiry in the catalogue's memo key, read on its publication snapshot.
 CREATE INDEX legacy_order_open_expiry_idx ON shop.legacy_order (network, expires_at) WHERE status = 'open';
 -- Unscoped token ID sorts walk this index in either direction.
@@ -16885,6 +16929,38 @@ CREATE TABLE shop.coupon_favorites_announcement (
     next_attempt_at timestamp(3) without time zone
 );
 
+-- The coupon import (shop::coupons::sync, `COUPONS_SYNC_UPSTREAM_URL`): the
+-- pass over the upstream's discounted listings and its cursor, the absolute
+-- row of the next unprocessed listing. `last_page_*` is the last page read
+-- (its offset and the hash of its ordered listing identities), to catch an
+-- upstream that answers the same page at another offset; `attempted` the
+-- candidate keys (hashed signatures) the coupon manager was asked about this
+-- pass. Workload: one row, written by the one leased job after each manager
+-- read and at the end of each page and tick (tens of writes a tick, every 15
+-- minutes), each write fenced on the job's lease.
+CREATE TABLE shop.coupon_sync_state (
+    id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    upstream_url text NOT NULL,
+    pass bigint NOT NULL DEFAULT 0,
+    next_row bigint NOT NULL DEFAULT 0 CHECK (next_row >= 0),
+    started_at timestamp(3) without time zone,
+    completed_at timestamp(3) without time zone,
+    failed boolean NOT NULL DEFAULT false,
+    partial boolean NOT NULL DEFAULT false,
+    last_page_skip bigint,
+    last_page_fingerprint text,
+    attempted text[] NOT NULL DEFAULT '{}',
+    rows bigint NOT NULL DEFAULT 0,
+    candidates bigint NOT NULL DEFAULT 0,
+    imported bigint NOT NULL DEFAULT 0,
+    held bigint NOT NULL DEFAULT 0,
+    refused bigint NOT NULL DEFAULT 0,
+    retry bigint NOT NULL DEFAULT 0,
+    no_rpc bigint NOT NULL DEFAULT 0,
+    last_error text,
+    updated_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3)
+);
+
 -- The market federation's signed-action log (src/marketplace/federation.rs,
 -- the old market_{bids,orders,trades}_local, market_cancellations and
 -- market_bid_acceptances folded into `kind`): each wallet-signed envelope of
@@ -16945,9 +17021,12 @@ CREATE INDEX fed_seen_nonces_expires_idx ON shop.fed_seen_nonces (expires_at);
 -- with its hash before it is broadcast, so a resume re-sends those bytes and
 -- signs no second transaction for the leg unless a finalized transaction
 -- holds the recorded one's nonce, so it can never mine: two such looks at
--- least ten minutes apart (the first kept in `dead_seen_at`) release the
--- leg, and its hash is kept in `released_tx_hashes` (buy) or
--- `released_forward_tx_hashes` (forward). `write_ahead` marks
+-- least ten minutes apart by the database clock (the first kept in
+-- `dead_seen_at`) release the leg, and its hash is kept in
+-- `released_tx_hashes` (buy) or `released_forward_tx_hashes` (forward),
+-- unless the leg was recorded (`recorded_at`, set with each record and
+-- cleared by a release; `created_at` for a leg recorded before that column)
+-- more than seven days ago. `write_ahead` marks
 -- a claim made under that rule: only such a claim with no recorded
 -- transaction is ever bought afresh.
 CREATE TABLE shop.broker_purchases (
@@ -16974,6 +17053,7 @@ CREATE TABLE shop.broker_purchases (
     dead_seen_at timestamp without time zone,
     released_tx_hashes text[],
     released_forward_tx_hashes text[],
+    recorded_at timestamp without time zone,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT broker_purchases_status_known
@@ -17005,6 +17085,19 @@ CREATE INDEX broker_purchases_unsettled_idx
 -- more than seven days ago; the same statement puts a usage grant marked
 -- `released` by this release back to `active`. A row recorded before these
 -- columns has no `signed_tx` and is settled from its receipt alone.
+-- `write_ahead` marks a row claimed under the record-before-send rule: one
+-- left `pending` with no `tx_hash` sent nothing, so after five minutes (on
+-- the database clock, which stamps every claim) a
+-- claim with its key (and the same action, collection, token, buyer and
+-- escrow) takes it over, and the reconciler marks a keyless one `error`. A
+-- row kept from before that rule stays false and is never taken over. The
+-- reconciler re-arms a released reclaim and sends it again while it holds
+-- fewer than three released hashes, was claimed at most seven days ago and,
+-- for an admin grant reclaim, its grant is `revoked`; it also takes over its
+-- own re-arm left `pending` that way. `retry_released_count` keeps how many
+-- it held when a retry's gas estimate reverted with the item no longer in
+-- escrow, and a row with that many is not retried again (other failures stay
+-- retryable).
 CREATE TABLE shop.escrow_actions (
     id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     action text NOT NULL,
@@ -17022,6 +17115,8 @@ CREATE TABLE shop.escrow_actions (
     dead_seen_at timestamp without time zone,
     released_tx_hashes text[],
     recorded_at timestamp without time zone,
+    write_ahead boolean NOT NULL DEFAULT false,
+    retry_released_count integer,
     CONSTRAINT escrow_actions_action_known CHECK (action IN ('reclaim', 'release')),
     CONSTRAINT escrow_actions_status_known CHECK (status IN ('pending', 'sent', 'confirmed', 'reverted', 'error'))
 );
@@ -17030,10 +17125,20 @@ CREATE UNIQUE INDEX escrow_actions_idempotency_key_uidx
     ON shop.escrow_actions (idempotency_key) WHERE idempotency_key IS NOT NULL;
 -- The reconciler's due set.
 CREATE INDEX escrow_actions_unsettled_idx ON shop.escrow_actions (id) WHERE status = 'sent';
+-- The reconciler's stale keyless claims: in-flight keyless rows only, so
+-- nearly empty.
+CREATE INDEX escrow_actions_keyless_pending_idx ON shop.escrow_actions (id)
+    WHERE status = 'pending' AND idempotency_key IS NULL;
+-- The reconciler's reclaims released as dead, to send again or report, and
+-- their re-arms in flight (to take over one left `pending`).
+CREATE INDEX escrow_actions_dead_reclaim_idx ON shop.escrow_actions (id)
+    WHERE action = 'reclaim' AND status IN ('error', 'pending')
+      AND cardinality(released_tx_hashes) > 0;
 
 -- Relayer-custodied NAME transfers (the manage/release leg of the NAME lease).
--- `signed_tx`, `dead_seen_at`, `released_tx_hashes` and `recorded_at` follow
--- shop.escrow_actions.
+-- `signed_tx`, `dead_seen_at`, `released_tx_hashes`, `recorded_at` and
+-- `write_ahead` follow shop.escrow_actions; a stale `write_ahead` claim is
+-- taken over only for the same registrar, token and recipient.
 CREATE TABLE shop.name_transfers (
     id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     idempotency_key text NOT NULL UNIQUE,
@@ -17050,6 +17155,7 @@ CREATE TABLE shop.name_transfers (
     dead_seen_at timestamp without time zone,
     released_tx_hashes text[],
     recorded_at timestamp without time zone,
+    write_ahead boolean NOT NULL DEFAULT false,
     CONSTRAINT name_transfers_status_known CHECK (status IN ('pending', 'sent', 'confirmed', 'reverted', 'error'))
 );
 
