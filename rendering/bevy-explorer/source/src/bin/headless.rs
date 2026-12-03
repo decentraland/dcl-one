@@ -346,7 +346,26 @@ fn spawn_stdin_reader() -> std::sync::mpsc::Receiver<ControlCommand> {
     rx
 }
 
+/// Transparent huge pages back the allocator's sparse arenas and V8's pages with 2 MiB pages, so on
+/// a node with THP set to `always` an idle engine and its scene host commit several times the
+/// memory they use. Turned off for this process before anything large is allocated; the JS
+/// sidecar inherits the setting. mimalloc means to do this itself (`allow_large_os_pages` off)
+/// but only acts when THP is already disabled.
+#[cfg(target_os = "linux")]
+fn disable_transparent_huge_pages() {
+    // SAFETY: PR_SET_THP_DISABLE takes integer arguments and changes no memory we hold
+    if unsafe { libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) } != 0 {
+        eprintln!(
+            "[headless] could not disable transparent huge pages: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
 fn main() -> AppExit {
+    #[cfg(target_os = "linux")]
+    disable_transparent_huge_pages();
+
     let session_time: chrono::DateTime<chrono::Utc> = chrono::DateTime::from_timestamp_millis(
         web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
