@@ -24,13 +24,15 @@ than once. Check here before correcting something surprising.
   adaptations of later upstream work.
 - **A preloaded emote prop shows up as an orphan scene at zero scale.** When a scene's
   `AssetLoad` glb has loaded and carries an avatar clip and meshes,
-  `crates/avatar/src/prop_warmup.rs` spawns its default scene once at the world origin, at zero
+  `crates/avatar/src/prop_warmup.rs` spawns its default scene at the world origin, at zero
   scale, with `NoFrustumCulling` on its meshes and without its lights, and despawns it after
-  `PROP_WARMUP_FRAMES`. The renderer asks for a mesh's pipelines only while a view draws it, so
-  this moves the prop's pipeline compile from its first play to the preload. Hiding the copy
-  instead (`Visibility::Hidden`) or culling it would skip the compile. It is hidden only until
-  it is set up, and shown only if every vertex it draws stays within `PROP_WARMUP_REACH` of the
-  origin: the glb comes from a scene, which must not be able to show it. The hover glow's
+  `PROP_WARMUP_FRAMES`. That happens once per loaded glb, and again only for a later preload of
+  a glb whose copy went early with its own preload. The renderer asks for a mesh's pipelines
+  only while a view draws it, so this moves the prop's pipeline compile from its first play to
+  the preload. Hiding the copy instead (`Visibility::Hidden`) or culling it would skip the
+  compile. It is hidden only until it is set up, and shown only if every vertex it draws stays
+  within `PROP_WARMUP_REACH` of the origin along each axis (a box, not a radius), checked once
+  per glb: the glb comes from a scene, which must not be able to show it. The hover glow's
   pipeline still compiles on the prop's first hover: the copy must not get `Highlight`, whose
   glow is drawn in screen space and would show at the origin. A scene texture camera that shows
   avatars on a layer other than 0 also compiles its pipelines on the prop's first play, since

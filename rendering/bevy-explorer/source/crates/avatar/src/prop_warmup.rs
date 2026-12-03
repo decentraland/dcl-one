@@ -14,8 +14,9 @@
 //! The copy sits at the world origin, outside any scene, and draws in every view, so the scene
 //! that ships the glb must not be able to make it visible. Its meshes are uploaded and it is
 //! shown only once every vertex it draws is known to stay within `PROP_WARMUP_REACH` of the
-//! origin; a glb whose copy would reach further, or whose vertices cannot be followed, is not
-//! drawn at all, and its meshes reach the GPU only if its prop is played.
+//! origin along each axis, checked once per glb; a glb whose copy would reach further, or whose
+//! vertices cannot be followed, is not drawn at all, and its meshes reach the GPU only if its
+//! prop is played.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -55,20 +56,31 @@ pub struct PropWarmupPlugin;
 
 impl Plugin for PropWarmupPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WarmedProps>().add_systems(
+        app.init_resource::<PropVerdicts>().add_systems(
             Update,
             (spawn_prop_warmups, end_prop_warmups).run_if(not(resource_exists::<NoRenderApp>)),
         );
     }
 }
 
-/// The glbs whose copy has been drawn to the end of its warm-up: their pipelines are cached, and
-/// a later preload of them is not drawn again. A glb loaded again is another asset.
+/// What the warm-up has found out about each glb, so that a later preload of it, such as the one
+/// of a replaced `AssetLoad`, neither checks nor draws it again for nothing. A glb loaded again is
+/// another asset.
 #[derive(Resource, Default)]
-struct WarmedProps(HashSet<AssetId<Gltf>>);
+struct PropVerdicts(HashMap<AssetId<Gltf>, PropVerdict>);
 
-/// On a preloaded glb whose prop has its own copy, has been warmed up by a copy, or is not
-/// drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PropVerdict {
+    /// Every vertex its copy draws stays within reach. A copy that goes early with its preload
+    /// leaves the glb to the next preload, whose copy is drawn without a second check.
+    WithinReach,
+    /// Its copy would reach further, or its vertices cannot be followed: it is never drawn.
+    OutOfReach,
+    /// A copy has been drawn to the end of its warm-up: its pipelines are cached.
+    Warmed,
+}
+
+/// On a preloaded glb whose prop has its own copy, or needs none.
 #[derive(Component)]
 struct PropWarmupSpawned;
 
@@ -81,30 +93,19 @@ struct PropWarmup {
     frames_left: Option<u32>,
 }
 
-type UnmarkedPreloads<'w, 's> =
-    Query<'w, 's, (Entity, &'static PreloadedGltf), Without<PropWarmupSpawned>>;
-
-/// Marks the preloads still waiting on `gltf`: a copy has warmed its prop up, or none will.
-fn mark_preloads_of(commands: &mut Commands, preloads: &UnmarkedPreloads, gltf: AssetId<Gltf>) {
-    for (preload, preloaded) in preloads {
-        if preloaded.handle.id() == gltf {
-            commands.entity(preload).try_insert(PropWarmupSpawned);
-        }
-    }
-}
-
 /// Spawn the prop of each newly loaded emote glb (what `Emote::prop_scene` plays: the default
 /// scene of a glb with meshes) at zero scale, at the world origin, hidden until it is set up. A
 /// glb without an avatar clip is no emote: a scene model drawn by `GltfContainer` with its own
 /// materials. A glb that several preloads hold is drawn once: a preload whose glb another
 /// preload's copy is drawing waits, and gets its own copy if that one goes early with its
-/// preload. A glb whose copy has been drawn to the end is not drawn again.
+/// preload. A glb whose copy has been drawn to the end, or that is out of reach, is not drawn
+/// again.
 fn spawn_prop_warmups(
     mut commands: Commands,
-    preloads: UnmarkedPreloads,
+    preloads: Query<(Entity, &PreloadedGltf), Without<PropWarmupSpawned>>,
     live_preloads: Query<(), With<PreloadedGltf>>,
     warmups: Query<(&PropWarmup, &DespawnWith)>,
-    warmed: Res<WarmedProps>,
+    verdicts: Res<PropVerdicts>,
     asset_server: Res<AssetServer>,
     gltfs: Res<Assets<Gltf>>,
     mut scene_spawner: ResMut<SceneSpawner>,
@@ -118,7 +119,9 @@ fn spawn_prop_warmups(
         .map(|(warmup, _)| warmup.gltf)
         .collect();
     for (preload, preloaded) in &preloads {
-        if warmed.0.contains(&preloaded.handle.id()) {
+        if let Some(PropVerdict::OutOfReach | PropVerdict::Warmed) =
+            verdicts.0.get(&preloaded.handle.id())
+        {
             commands.entity(preload).try_insert(PropWarmupSpawned);
             continue;
         }
@@ -164,18 +167,19 @@ fn spawn_prop_warmups(
     }
 }
 
-/// Check that every mesh the copy draws stays within reach, and drop the copy otherwise, before
-/// any of them is uploaded. Then make them drawable the way the played prop's are: uploaded, and
-/// drawn by every view (camera, prepass, shadow cascades) wherever they are, except the parts the
-/// prop hides. The glb's lights go: they would light the world around the origin while the copy
-/// is drawn.
+/// Check that every mesh the copy draws stays within reach, once per glb, and drop the copy
+/// otherwise, before any of them is uploaded. Then make them drawable the way the played prop's
+/// are: uploaded, and drawn by every view (camera, prepass, shadow cascades) wherever they are,
+/// except the parts the prop hides and the meshes under them. The glb's lights go: they would
+/// light the world around the origin while the copy is drawn.
 fn set_up_prop_warmup(
     trigger: Trigger<SceneInstanceReady>,
     mut commands: Commands,
     mut warmups: Query<&mut PropWarmup>,
-    preloads: UnmarkedPreloads,
+    mut verdicts: ResMut<PropVerdicts>,
     scene_spawner: Res<SceneSpawner>,
     names: Query<&Name>,
+    parents: Query<&ChildOf>,
     entity_meshes: Query<(&Mesh3d, Option<&SkinnedMesh>)>,
     lights: Query<(), Or<(With<DirectionalLight>, With<PointLight>, With<SpotLight>)>>,
     transforms: Query<&Transform>,
@@ -187,6 +191,14 @@ fn set_up_prop_warmup(
     let Ok(mut warmup) = warmups.get_mut(root) else {
         return;
     };
+    // a glb names its nodes, and the meshes a node draws are its children, named after the mesh
+    let under_hidden_part = |entity: Entity| {
+        std::iter::successors(Some(entity), |entity| {
+            parents.get(*entity).ok().map(ChildOf::parent)
+        })
+        .take_while(|entity| *entity != root)
+        .any(|entity| names.get(entity).is_ok_and(hidden_prop_part))
+    };
     let mut drawn = Vec::new();
     for entity in scene_spawner.iter_instance_entities(warmup.instance) {
         if lights.contains(entity) {
@@ -194,24 +206,32 @@ fn set_up_prop_warmup(
         } else if names.get(entity).is_ok_and(hidden_prop_part) {
             commands.entity(entity).try_insert(Visibility::Hidden);
         } else if let Ok((mesh, skin)) = entity_meshes.get(entity) {
-            drawn.push((entity, mesh.id(), skin));
+            if !under_hidden_part(entity) {
+                drawn.push((entity, mesh.id(), skin));
+            }
         }
     }
-    let globals = global_transforms(root, &transforms, &children);
-    let within_reach = drawn.iter().all(|(entity, mesh, skin)| {
-        meshes.get(*mesh).is_some_and(|mesh| {
-            drawn_within_reach(
-                mesh,
-                globals.get(entity),
-                *skin,
-                &globals,
-                &inverse_bindposes,
-            )
-        })
+    let verdict = *verdicts.0.entry(warmup.gltf).or_insert_with(|| {
+        let globals = global_transforms(root, &transforms, &children);
+        let within_reach = drawn.iter().all(|(entity, mesh, skin)| {
+            meshes.get(*mesh).is_some_and(|mesh| {
+                drawn_within_reach(
+                    mesh,
+                    globals.get(entity),
+                    *skin,
+                    &globals,
+                    &inverse_bindposes,
+                )
+            })
+        });
+        if within_reach {
+            PropVerdict::WithinReach
+        } else {
+            PropVerdict::OutOfReach
+        }
     });
-    if !within_reach {
+    if verdict == PropVerdict::OutOfReach {
         commands.entity(root).try_despawn();
-        mark_preloads_of(&mut commands, &preloads, warmup.gltf);
         return;
     }
     for (entity, mesh, _) in drawn {
@@ -358,8 +378,7 @@ fn uploaded_joint_weights(mesh: &Mesh, weights: &[[f32; 4]]) -> Vec<[f32; 4]> {
 fn end_prop_warmups(
     mut commands: Commands,
     mut warmups: Query<(Entity, &mut PropWarmup)>,
-    preloads: UnmarkedPreloads,
-    mut warmed: ResMut<WarmedProps>,
+    mut verdicts: ResMut<PropVerdicts>,
 ) {
     for (root, mut warmup) in &mut warmups {
         let Some(frames_left) = warmup.frames_left.as_mut() else {
@@ -371,8 +390,7 @@ fn end_prop_warmups(
         }
         // `DespawnWith` may have taken it in the same command flush
         commands.entity(root).try_despawn();
-        mark_preloads_of(&mut commands, &preloads, warmup.gltf);
-        warmed.0.insert(warmup.gltf);
+        verdicts.0.insert(warmup.gltf, PropVerdict::Warmed);
     }
 }
 
@@ -406,6 +424,8 @@ mod tests {
         /// joint attributes on a mesh no skin binds
         joints_without_skin: bool,
         morph_targets: bool,
+        /// the mesh of the base the prop hides
+        base_triangle: [[f32; 3]; 3],
     }
 
     impl Default for TestProp {
@@ -413,6 +433,7 @@ mod tests {
             Self {
                 armature: Transform::default(),
                 triangle: [[0.0; 3]; 3],
+                base_triangle: [[0.0; 3]; 3],
                 inverse_bindpose: None,
                 joint_weights: [1.0, 0.0, 0.0, 0.0],
                 joints_without_skin: false,
@@ -453,7 +474,7 @@ mod tests {
         }
         let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
         let prop_mesh = meshes.add(prop_mesh);
-        let base_mesh = meshes.add(triangle([[0.0; 3]; 3]));
+        let base_mesh = meshes.add(triangle(prop.base_triangle));
         let skin = prop.inverse_bindpose.map(|inverse_bindpose| {
             app.world_mut()
                 .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
@@ -479,11 +500,15 @@ mod tests {
                 joints: vec![bone],
             });
         }
-        scene.spawn((
-            Name::new("Avatar_BaseMesh"),
-            Mesh3d(base_mesh.clone()),
-            ChildOf(armature),
-        ));
+        // as a glb is spawned: the node carries the name, its mesh is a child named after the mesh
+        let base = scene
+            .spawn((
+                Name::new("Avatar_BaseMesh"),
+                Transform::default(),
+                ChildOf(armature),
+            ))
+            .id();
+        scene.spawn((Name::new("Body"), Mesh3d(base_mesh.clone()), ChildOf(base)));
         scene.spawn((DirectionalLight::default(), ChildOf(armature)));
         let scene = app
             .world_mut()
@@ -940,6 +965,81 @@ mod tests {
         app.update();
         assert_eq!(drawn_props(&mut app), 1);
         assert!(uploaded(&app, &prop_mesh));
+    }
+
+    #[test]
+    fn a_hidden_part_past_the_reach_leaves_its_prop_drawn() {
+        let mut app = app();
+        let prop = TestProp {
+            base_triangle: UNIT_TRIANGLE.map(|vertex| vertex.map(|axis| axis * 1e7)),
+            ..default()
+        };
+        let (_, prop_mesh, base_mesh) = preloaded_prop(&mut app, "Glide_Avatar", prop);
+        app.update();
+        app.update();
+        assert_eq!(drawn_props(&mut app), 1);
+        assert!(uploaded(&app, &prop_mesh));
+        assert!(!uploaded(&app, &base_mesh));
+    }
+
+    #[derive(Resource, Default)]
+    struct CopiesSpawned(usize);
+
+    fn count_copies(app: &mut App) {
+        app.init_resource::<CopiesSpawned>().add_observer(
+            |_: Trigger<OnAdd, PropWarmup>, mut spawned: ResMut<CopiesSpawned>| spawned.0 += 1,
+        );
+    }
+
+    #[test]
+    fn a_glb_out_of_reach_preloaded_again_is_not_spawned_again() {
+        let mut app = app();
+        count_copies(&mut app);
+        let prop = TestProp {
+            triangle: UNIT_TRIANGLE.map(|vertex| vertex.map(|axis| axis * 1e7)),
+            ..default()
+        };
+        let (first, prop_mesh, _) = preloaded_prop(&mut app, "Glide_Avatar", prop);
+        assert_never_drawn(&mut app, &prop_mesh);
+        assert_eq!(app.world().resource::<CopiesSpawned>().0, 1);
+
+        // an `AssetLoad` replaced by one with the same glb: its vertices are not checked again
+        let second = preload_again(&mut app, first);
+        app.world_mut().despawn(first);
+        assert_never_drawn(&mut app, &prop_mesh);
+        assert_eq!(app.world().resource::<CopiesSpawned>().0, 1);
+        assert!(app.world().get::<PropWarmupSpawned>(second).is_some());
+    }
+
+    #[test]
+    fn a_glb_whose_copy_goes_early_is_drawn_again_without_a_second_check() {
+        let mut app = app();
+        let (first, prop_mesh, _) = preloaded_emote(&mut app, "Glide_Avatar");
+        app.update();
+        app.update();
+        assert_eq!(drawn_props(&mut app), 1);
+
+        // nothing changes a glb's vertices once loaded; here they move past the reach, which a
+        // second check would see
+        let far = UNIT_TRIANGLE
+            .map(|vertex| vertex.map(|axis| axis * 1e7))
+            .to_vec();
+        app.world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .get_mut(&prop_mesh)
+            .unwrap()
+            .insert_attribute(Mesh::ATTRIBUTE_POSITION, far);
+
+        // an `AssetLoad` replaced by one with the same glb before the copy has counted down
+        let second = preload_again(&mut app, first);
+        app.world_mut().despawn(first);
+        app.update();
+        app.update();
+        app.update();
+        let copies = warmups(&mut app);
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].1, second);
+        assert_eq!(drawn_props(&mut app), 1);
     }
 
     thread_local! {
