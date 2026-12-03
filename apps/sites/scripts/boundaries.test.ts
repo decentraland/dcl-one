@@ -139,6 +139,7 @@ describe("layer boundaries", () => {
     expect(violations).toEqual([]);
   });
 
+  // Parses and prints every source file; on CI runners this passes the 5 s default.
   it("cross-layer filesystem coupling stays within the pinned inventory", () => {
     const roots = layers.map((l) => {
       const segs = path.relative(SITES, l.absRoot).split(path.sep);
@@ -166,8 +167,6 @@ describe("layer boundaries", () => {
       }
     }
     expect(found.sort()).toEqual([]);
-    // Reads every file of every layer once for each other layer's root; a loaded runner takes
-    // more than the default 5 s.
   }, 30_000);
 
   it("only the routes layer holds SSR entry points and route modules", () => {

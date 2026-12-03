@@ -305,6 +305,7 @@ export interface Ipc {
   'analytics.getProjectId': (path: string) => Promise<string>;
   'feedback.send': (report: FeedbackReport) => Promise<FeedbackDelivery>;
   'npm.install': (path: string, packages?: string[]) => Promise<void>;
+  'npm.updateUnguardedProtocol': (path: string) => Promise<boolean>;
   'npm.getOutdatedDeps': (path: string, packages?: string[]) => Promise<Outdated>;
   'npm.getContextFiles': (path: string) => Promise<void>;
   'skills.getProjectStatus': (path: string) => Promise<SkillsUpdateStatus>;
