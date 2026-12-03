@@ -1,3 +1,4 @@
+use crate::js::errors::{bail, type_error, OpError};
 use std::{cell::RefCell, rc::Rc};
 
 #[cfg(test)]
@@ -6,15 +7,11 @@ mod fetch_response_body_resource;
 
 use bevy::{asset::AsyncReadExt, prelude::debug};
 use deno_core::{
-    anyhow,
-    error::{type_error, AnyError},
+    error::AnyError,
     futures::{FutureExt, TryStreamExt},
-    op2, AsyncRefCell, BufView, ByteString, CancelFuture, CancelHandle, JsBuffer, OpDecl, OpState,
-    Resource, ResourceId,
+    op2, v8, AsyncRefCell, BufView, ByteString, CancelFuture, CancelHandle, JsBuffer, OpDecl,
+    OpState, Resource, ResourceId,
 };
-use deno_fetch::{FetchCancelHandle, FetchPermissions};
-use deno_net::NetPermissions;
-use deno_web::TimersPermission;
 use serde::{Deserialize, Serialize};
 
 // what sends a scene's requests, whichever engine runs it
@@ -28,57 +25,29 @@ use transport::{
 
 use dcl_types::{interface::crdt_context::CrdtContext, SceneResourceCounters};
 
-// We have to provide these perm structs for the deno extensions even though the ops we
-// actually expose don't route through them. They DENY rather than panic: the ops that
-// consult them (`deno_net`'s socket ops in particular) are registered on the runtime and
-// callable from JS, and a `panic!()` there unwinds across the V8 boundary -- which is
-// `panic_cannot_unwind`, i.e. an immediate process abort, not a catchable error. Scene
-// input must never be able to reach that, so refusing is the only safe answer.
-pub struct FP;
-impl FetchPermissions for FP {
-    fn check_net_url(&mut self, _: &deno_core::url::Url, _: &str) -> Result<(), AnyError> {
-        anyhow::bail!("network access is not available to scenes through this API")
+/// The cancel handle `op_fetch` returns alongside the request.
+struct FetchCancelHandle(Rc<CancelHandle>);
+
+impl Resource for FetchCancelHandle {
+    fn name(&self) -> std::borrow::Cow<'_, str> {
+        "fetchCancelHandle".into()
     }
 
-    fn check_read(&mut self, _: &std::path::Path, _: &str) -> Result<(), AnyError> {
-        anyhow::bail!("file access is not available to scenes")
+    fn close(self: Rc<Self>) {
+        self.0.cancel()
     }
-}
-
-pub struct TP;
-impl TimersPermission for TP {
-    fn allow_hrtime(&mut self) -> bool {
-        false
-    }
-}
-
-pub struct NP;
-impl NetPermissions for NP {
-    fn check_net<T: AsRef<str>>(
-        &mut self,
-        _host: &(T, Option<u16>),
-        _api_name: &str,
-    ) -> Result<(), AnyError> {
-        anyhow::bail!("raw socket access is not available to scenes")
-    }
-
-    fn check_read(&mut self, _p: &std::path::Path, _api_name: &str) -> Result<(), AnyError> {
-        anyhow::bail!("file access is not available to scenes")
-    }
-
-    fn check_write(&mut self, _p: &std::path::Path, _api_name: &str) -> Result<(), AnyError> {
-        anyhow::bail!("file access is not available to scenes")
-    }
-}
-
-// list of op declarations
-pub fn override_ops() -> Vec<OpDecl> {
-    vec![op_fetch::<FP>(), op_fetch_send(), op_fetch_custom_client()]
 }
 
 // list of op declarations
 pub fn ops() -> Vec<OpDecl> {
-    vec![op_signed_fetch_headers()]
+    vec![
+        op_fetch(),
+        op_fetch_send(),
+        op_fetch_promise_is_settled(),
+        op_utf8_to_byte_string(),
+        op_fetch_custom_client(),
+        op_signed_fetch_headers(),
+    ]
 }
 
 struct FetchRequestResource {
@@ -102,7 +71,7 @@ pub struct IsahcFetchReturn {
 
 #[op2]
 #[serde]
-pub fn op_fetch<FP>(
+pub fn op_fetch(
     state: &mut OpState,
     #[string] method: String,
     #[string] url: String,
@@ -111,10 +80,7 @@ pub fn op_fetch<FP>(
     has_body: bool,
     #[buffer] data: Option<JsBuffer>,
     #[smi] resource: Option<ResourceId>,
-) -> Result<IsahcFetchReturn, AnyError>
-where
-    FP: FetchPermissions + 'static,
-{
+) -> Result<IsahcFetchReturn, OpError> {
     debug!("op_fetch");
     // TODO scene permissions
 
@@ -130,7 +96,7 @@ where
             let body = state.resource_table.take_any(rid)?;
             (None, Some(ResourceToBodyAdapter::new(body)))
         }
-        (true, None, None) => return Err(type_error("missing fetch body")),
+        (true, None, None) => return Err(type_error("missing fetch body").into()),
     };
 
     // On the authoritative server redirects are never auto-followed, so a 3xx onto a private
@@ -189,17 +155,18 @@ pub struct FetchResponse {
     url: String,
     response_rid: ResourceId,
     content_length: Option<u64>,
-    pub remote_addr_ip: Option<String>,
-    pub remote_addr_port: Option<u16>,
-    pub error: Option<String>,
+    /// The client never decompresses, so the headers always describe the body.
+    body_decoded: bool,
+    /// Always `None`: a transport failure rejects the op instead.
+    error: Option<(String, String)>,
 }
 
-#[op2(async)]
+#[op2]
 #[serde]
 pub async fn op_fetch_send(
     state: Rc<RefCell<OpState>>,
     #[smi] rid: ResourceId,
-) -> Result<FetchResponse, AnyError> {
+) -> Result<FetchResponse, OpError> {
     // Copy the flag before taking the resource so failed storage requests count too.
     let is_storage = state
         .borrow()
@@ -215,7 +182,7 @@ pub async fn op_fetch_send(
         is_storage,
         started,
     );
-    result
+    Ok(result?)
 }
 
 async fn fetch_send_inner(
@@ -317,8 +284,7 @@ async fn send_request(
         url,
         response_rid,
         content_length,
-        remote_addr_ip: None,
-        remote_addr_port: None,
+        body_decoded: false,
         error: None,
     })
 }
@@ -363,12 +329,12 @@ struct SceneHttpClient(reqwest::Client);
 /// `socks*://` proxy needs no handling: the `socks` feature is off, so `reqwest::Proxy::http`
 /// rejects it before we get here.) `allow_private` (preview or a native system scene)
 /// permits the local network but never link-local / metadata.
-fn reject_non_public_proxy(proxy_url: &str, allow_private: bool) -> Result<(), AnyError> {
-    let url = deno_core::url::Url::parse(proxy_url)?;
+fn reject_non_public_proxy(proxy_url: &str, allow_private: bool) -> Result<(), OpError> {
+    let url = deno_core::url::Url::parse(proxy_url).map_err(|e| type_error(e.to_string()))?;
     if let Some(ip) = url.host_str().and_then(host_ip_literal) {
         let permitted = allow_private && common::util::is_private_lan(&ip);
         if !permitted && common::util::is_forbidden_ip(&ip) {
-            anyhow::bail!("custom fetch client proxy may not target a non-public address");
+            bail!("custom fetch client proxy may not target a non-public address");
         }
     }
     Ok(())
@@ -379,7 +345,7 @@ fn reject_non_public_proxy(proxy_url: &str, allow_private: bool) -> Result<(), A
 pub fn op_fetch_custom_client(
     state: &mut OpState,
     #[serde] args: CreateHttpClientOptions,
-) -> Result<ResourceId, AnyError> {
+) -> Result<ResourceId, OpError> {
     debug!("op_fetch_custom_client");
 
     // A custom client is scene-supplied transport configuration, and on the shared
@@ -398,17 +364,13 @@ pub fn op_fetch_custom_client(
     let allow_private = allow_private_network(state);
     if is_server {
         if args.proxy.is_some() {
-            anyhow::bail!("custom fetch clients may not set a proxy on the authoritative server");
+            bail!("custom fetch clients may not set a proxy on the authoritative server");
         }
         if !args.ca_certs.is_empty() {
-            anyhow::bail!(
-                "custom fetch clients may not add root certificates on the authoritative server"
-            );
+            bail!("custom fetch clients may not add root certificates on the authoritative server");
         }
         if args.cert_chain.is_some() || args.private_key.is_some() {
-            anyhow::bail!(
-                "custom fetch clients may not set a client identity on the authoritative server"
-            );
+            bail!("custom fetch clients may not set a client identity on the authoritative server");
         }
         // same transport rules as the default server client: no redirects, public-only DNS
         return Ok(state
@@ -444,16 +406,27 @@ pub fn op_fetch_custom_client(
     Ok(state.resource_table.add(ClientResource(builder.build()?)))
 }
 
-#[op2(async)]
+#[op2(fast)]
+fn op_fetch_promise_is_settled(promise: v8::Local<v8::Promise>) -> bool {
+    promise.state() != v8::PromiseState::Pending
+}
+
+#[op2]
+#[serde]
+fn op_utf8_to_byte_string(#[string] input: String) -> ByteString {
+    input.into()
+}
+
+#[op2]
 #[serde]
 pub fn op_signed_fetch_headers(
     state: Rc<RefCell<OpState>>,
     #[string] uri: String,
     #[string] method: Option<String>,
     #[string] body: Option<String>,
-) -> impl Future<Output = Result<Vec<(String, String)>, AnyError>> {
+) -> impl Future<Output = Result<Vec<(String, String)>, OpError>> {
     let rx = dcl_js::fetch::start_signed_fetch_headers(state, uri, method, body);
-    async move { dcl_js::fetch::finish_signed_fetch_headers(rx?).await }
+    async move { Ok(dcl_js::fetch::finish_signed_fetch_headers(rx?).await?) }
 }
 
 use core::future::Future;
@@ -462,7 +435,7 @@ use std::task::{Context, Poll};
 
 pub struct ResourceToBodyAdapter(
     Rc<dyn Resource>,
-    Option<Pin<Box<dyn Future<Output = Result<BufView, anyhow::Error>>>>>,
+    Option<Pin<Box<dyn Future<Output = Result<BufView, deno_error::JsErrorBox>>>>>,
 );
 
 impl ResourceToBodyAdapter {
@@ -542,9 +515,9 @@ mod upload_tests {
         }
         let script = runtime
             .load_side_es_module_from_code(
-                &deno_core::ModuleSpecifier::parse("ext:test/upload.js").unwrap(),
+                &deno_core::ModuleSpecifier::parse("file:///test/upload.js").unwrap(),
                 r#"
-                import { ReadableStream } from "ext:deno_web/06_streams.js";
+                const { ReadableStream } = Deno.core.loadExtScript("ext:deno_web/06_streams.js");
                 globalThis.cancelled = false;
                 globalThis.failure = "";
                 const body = new ReadableStream({ cancel() { globalThis.cancelled = true; } });

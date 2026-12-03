@@ -11,7 +11,7 @@ use tokio::{
 };
 
 fn client_runtime() -> JsRuntime {
-    let (mut runtime, _) =
+    let (runtime, _) =
         crate::js::create_runtime(false, false, "test-fetch-abort", Default::default());
     let state = runtime.op_state();
     let mut state = state.borrow_mut();
@@ -151,9 +151,9 @@ async fn abort_while_awaiting_permission_releases_the_call_before_a_reply() {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let script = runtime
         .load_side_es_module_from_code(
-            &deno_core::ModuleSpecifier::parse("ext:test/abort-upload.js").unwrap(),
+            &deno_core::ModuleSpecifier::parse("file:///test/abort-upload.js").unwrap(),
             format!(r#"
-                import {{ ReadableStream }} from "ext:deno_web/06_streams.js";
+                const {{ ReadableStream }} = Deno.core.loadExtScript("ext:deno_web/06_streams.js");
                 globalThis.controller = new AbortController();
                 const body = new ReadableStream({{cancel() {{ globalThis.uploadClosed = true; }} }});
                 fetch({origin:?}, {{method: "POST", body, signal: controller.signal}})
@@ -273,4 +273,31 @@ async fn abort_skips_a_queued_fetch_and_releases_an_active_body_read() {
     .expect("the next Fetch must proceed while the other four bodies are still held");
     result.unwrap();
     assert_released(&mut runtime);
+}
+
+#[tokio::test]
+async fn the_permission_prompt_names_the_parsed_origin() {
+    let mut runtime = client_runtime();
+    runtime
+        .execute_script(
+            "<test>",
+            "fetch('http://decentraland.org:x@127.0.0.1:8000/path?q=1').catch(() => {});
+             fetch('http://[::1]:80/').catch(() => {});",
+        )
+        .unwrap();
+    let calls = std::mem::take(runtime.op_state().borrow_mut().borrow_mut::<RpcCalls>());
+    let messages: Vec<_> = calls
+        .into_iter()
+        .map(|call| match call {
+            RpcCall::RequestGenericPermission { message, .. } => message,
+            _ => panic!("expected Fetch permission"),
+        })
+        .collect();
+    assert_eq!(
+        messages,
+        vec![
+            Some("http://127.0.0.1:8000".to_owned()),
+            Some("http://[::1]:80".to_owned()),
+        ]
+    );
 }

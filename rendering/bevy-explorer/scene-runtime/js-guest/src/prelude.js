@@ -59,6 +59,8 @@
                 ['EU_PLACES', 5],
                 ['EU_EVENTS', 6],
                 ['EU_ITEM_PURCHASE', 7],
+                ['EU_SHOP', 8],
+                ['EU_SHOP_NAMES', 9],
                 ['UNRECOGNIZED', -1],
             ]),
             OpenExplorerUiResult: enumOf([
@@ -70,6 +72,40 @@
                 ['REJECTED_NO_USER_GESTURE', 5],
                 ['UNRECOGNIZED', -1],
             ]),
+        },
+        // As V8's module: its enum, and a value that is not a string goes to the engine as "",
+        // so the engine alone decides the answer.
+        '~system/SceneCredits': {
+            GrantCreditsError: enumOf([
+                ['GCE_UNSPECIFIED', 0],
+                ['GCE_NOT_AVAILABLE', 1],
+                ['GCE_INVALID_REQUEST', 2],
+                ['GCE_RATE_LIMITED', 3],
+                ['GCE_UNAVAILABLE', 4],
+                ['GCE_NOT_AUTHORIZED', 5],
+                ['GCE_RECIPIENT_NOT_CONNECTED', 6],
+                ['GCE_PROGRAM_PAUSED', 7],
+                ['GCE_OUTSIDE_SCHEDULE', 8],
+                ['GCE_BUDGET_EXHAUSTED', 9],
+                ['GCE_PROGRAM_CAP_REACHED', 10],
+                ['GCE_PLAYER_CAP_REACHED', 11],
+                ['GCE_REQUIREMENT_NOT_MET', 12],
+                ['GCE_RECIPIENT_NOT_ELIGIBLE', 13],
+                ['UNRECOGNIZED', -1],
+            ]),
+            async grantCredits(body) {
+                const text = (value) => (typeof value === 'string' ? value : '');
+                const request = body ?? {};
+                return dcl.callMethod(
+                    'SceneCredits/GrantCredits',
+                    {
+                        programId: text(request.programId),
+                        recipient: text(request.recipient),
+                        outcomeId: text(request.outcomeId),
+                    },
+                    false,
+                );
+            },
         },
         // The host strips, signs and sends; the response's headers are a `Headers` here, as
         // they are from V8's module.

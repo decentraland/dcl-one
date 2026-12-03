@@ -18,6 +18,7 @@ let
     fileset = lib.fileset.unions (sharedFiles ++ (map (p: lib.fileset.maybeMissing (root + p)) [
       /rendering/bevy-explorer/source
       /rendering/bevy-explorer/vendor
+      /rendering/avatar-preview
       /library/protocol/proto
       # what the scene runtime in the package is built from (tooling/play-artifact.py, SCENE_RUNTIME)
       /rendering/bevy-explorer/scene-runtime/js-guest /rendering/bevy-explorer/scene-runtime/ui-nodes
@@ -62,7 +63,7 @@ in runCommand "foundation-built-play-web" {
   python ${contract}/tooling/play-artifact.py verify "$src" --root ${contract} \
     ${if builtins.getEnv "PLAY_ALLOW_UNOPTIMIZED" == "1" then "--trust-inputs" else "--production"}
   mkdir -p "$out"
-  for part in engine bridge-scene service_worker.js preview_realm.js sites-play.json; do
+  for part in engine bridge-scene movement-scene service_worker.js preview_realm.js avatar-preview sites-play.json; do
     cp -r "$src/$part" "$out/$part"
   done
 ''

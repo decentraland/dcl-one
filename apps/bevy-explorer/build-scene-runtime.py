@@ -100,16 +100,22 @@ def sdk(env):
     run('make', 'build', cwd=SDK, env=env)
 
 
+def sdk_lacks():
+    """What the SDK is not, of what the library's build needs: installed (sdk-commands' bundler, in
+    that package's folder or hoisted to the SDK's) and built (the generated components)."""
+    bundler = [SDK / 'packages/@dcl/sdk-commands/node_modules/esbuild', SDK / 'node_modules/esbuild']
+    needed = {'installed': any(path.exists() for path in bundler),
+              'built': (SDK / 'packages/@dcl/ecs/src/components/generated').exists()}
+    return [why for why, there in needed.items() if not there]
+
+
 def build(output, with_sdk):
     env = {**os.environ}
-    needed = {SDK / 'packages/@dcl/sdk-commands/node_modules/esbuild': 'installed',
-              SDK / 'packages/@dcl/ecs/src/components/generated': 'built'}
-    if with_sdk and not all(path.exists() for path in needed):
+    if with_sdk and sdk_lacks():
         sdk(env)
-    for path, why in needed.items():
-        if not path.exists():
-            raise SystemExit(f'The SDK in library/js-sdk-toolchain is not {why} (make install, then make build), '
-                             'or pass --sdk to have that done')
+    for why in sdk_lacks():
+        raise SystemExit(f'The SDK in library/js-sdk-toolchain is not {why} (make install, then make build), '
+                         'or pass --sdk to have that done')
     run('sh', RUNTIME / 'build_js_guest.sh', '--locked', cwd=RUNTIME, env=env)
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(RUNTIME / 'built/js_guest.wasm', output / 'js_guest.wasm')

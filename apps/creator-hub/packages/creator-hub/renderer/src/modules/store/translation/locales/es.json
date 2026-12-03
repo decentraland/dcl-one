@@ -15,7 +15,7 @@
     },
     "creator_fund_banner": {
       "title": "Creator Fund: Gana en Decentraland",
-      "description": "Atrae jugadores, haz que sigan jugando y cobra.",
+      "description": "Atrae jugadores, haz que sigan jugando y cobra en USDC.",
       "cta": "Más información",
       "close": "Cerrar"
     },
@@ -60,6 +60,10 @@
     "realm_restarted": "La escena se detuvo inesperadamente y se recargó. Es posible que los cambios de los últimos segundos no se hayan guardado.",
     "realm_restart_failed": "No se pudo reiniciar la escena. Se intentará de nuevo.",
     "header": {
+      "save_status": {
+        "saving": "Guardando...",
+        "saved": "Todos los cambios guardados"
+      },
       "actions": {
         "code": "Código",
         "optimize": "Optimizar",
@@ -130,6 +134,7 @@
         "title": "Historial de chats",
         "empty": "Aún no hay chats guardados.",
         "delete": "Eliminar chat",
+        "shared_stays": "Eliminar un chat aquí no borra lo que compartiste. Hazlo en Configuración → IA.",
         "now": "ahora mismo",
         "minutes": "hace {n} min",
         "hours": "hace {n} h",
@@ -195,11 +200,11 @@
         "card_body": "Comparte tus conversaciones con Decentraland para ayudar a mejorar el asistente. Un modelo de IA las lee para encontrar qué funciona y qué no. Antes de enviar nada, tu computadora quita claves, frases semilla, correos y otros datos personales comunes.",
         "signin_body": "Inicia sesión para compartir tus conversaciones y ayudar a mejorar el asistente.",
         "details_toggle": "Qué se comparte y qué no",
-        "details_shared": "Se comparte: lo que escribes, las respuestas del asistente, las herramientas que usó con sus nombres de archivo y comandos, el agente y el modelo, y cuánto tardó cada respuesta.",
+        "details_shared": "Se comparte: lo que escribes, las respuestas del asistente, las herramientas que usó con sus nombres de archivo y comandos, el agente y el modelo, cuánto tardó cada respuesta, tus valoraciones, y tu versión de Creator Hub y sistema operativo.",
         "details_not_shared": "No se comparte: imágenes, contenido de archivos, el nombre de tu escena ni las conversaciones que marques como no compartidas.",
-        "details_analysis": "Cómo se usan: un modelo de IA de un proveedor que trabaja para Decentraland resume cada conversación. El proveedor no guarda ninguna copia ni entrena con ellas. Guardamos los patrones que vemos entre muchos creadores para mejorar el asistente.",
+        "details_analysis": "Cómo se usan: un modelo de IA de un proveedor que trabaja para Decentraland resume cada conversación, bajo un acuerdo por el que el proveedor no guarda ninguna copia ni entrena con ellas. Guardamos los patrones que vemos entre muchos creadores para mejorar el asistente.",
         "details_publish": "El equipo comenta esos patrones. Los cambios que salgan de ellos pueden publicarse en las instrucciones, habilidades y documentación públicas del asistente, y en las descripciones de esos cambios. Una vez publicados, siguen siendo públicos aunque borres lo que compartiste.",
-        "details_control": "Puedes dejar de compartir o borrar todo lo compartido en cualquier momento desde Configuración. Dejar de compartir también detiene el análisis, y borrar también borra los resúmenes. Las conversaciones compartidas y sus resúmenes se guardan hasta 180 días.",
+        "details_control": "Puedes dejar de compartir o borrar todo lo compartido en cualquier momento desde Configuración. Dejar de compartir detiene el análisis y borra los resúmenes, pero conserva lo que ya compartiste hasta que caduque; borrar también lo elimina. Las conversaciones compartidas se guardan hasta 180 días, y los datos borrados pueden permanecer en copias de seguridad cifradas hasta 35 días.",
         "accept": "Compartir para ayudar",
         "decline": "No, gracias",
         "not_now": "Ahora no",
@@ -210,7 +215,10 @@
         "rate_down": "Mala respuesta",
         "menu_share_chat": "Compartir este chat",
         "menu_share_all": "Compartir todos los chats",
-        "menu_chat_erased": "Lo que este chat compartió se borró."
+        "menu_chat_erased": "Lo que este chat compartió se borró.",
+        "menu_chat_confirm": "¿Dejar de compartir este chat? Se borrará lo que ya compartió.",
+        "menu_chat_confirm_yes": "Dejar y borrar",
+        "menu_chat_confirm_no": "Seguir compartiendo"
       }
     },
     "publish": {
@@ -598,6 +606,7 @@
             "max_scene_size_exceeded": "Tu escena excede el tamaño máximo permitido.\nReducí la cantidad o el tamaño de los assets e intentá de nuevo.",
             "deploy_state_lost": "Se perdió el seguimiento de la publicación, que aún podría completarse.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
             "deploy_request_timeout": "La publicación no terminó en 60 minutos y aún podría estar en curso.\nRevisa la escena en la sección Gestionar antes de volver a publicar.",
+            "registry_unreachable": "Tu escena se subió, pero el servicio de asset bundles no responde, así que no se puede confirmar su procesamiento.\nRevisa tu conexión a internet y luego revisa la escena en la sección Gestionar.",
             "unknown": "Algo salió mal.\nPor favor, inténtalo de nuevo.",
             "invalid_creator_wallet": "El creador debe ser una dirección de billetera Ethereum válida."
           },
@@ -758,7 +767,7 @@
           "queued_empty": "No hay nada pendiente de enviar.",
           "delete": "Borrar todo lo que compartí",
           "deleting": "Borrando…",
-          "deleted": "Se borraron {count} turnos compartidos.",
+          "deleted": "{count, plural, one {Se borró # turno compartido.} other {Se borraron # turnos compartidos.}}",
           "delete_failed": "No se pudieron borrar tus conversaciones compartidas. Revisa tu conexión e inténtalo de nuevo.",
           "viewer_show": "Ver lo que compartí",
           "viewer_hide": "Ocultar lo que compartí",
@@ -815,6 +824,7 @@
         "auto_restart": "Creator Hub se reiniciará automáticamente después de la actualización.",
         "downloading": "Descargando... {progress}%",
         "install": "Instalar ahora",
+        "installing": "Instalando…",
         "update": "Actualizar ahora",
         "check": "Buscar actualizaciones",
         "checking": "Buscando actualizaciones...",
@@ -1890,12 +1900,10 @@
       },
       "filter": {
         "cycle": "Ciclo",
-        "all_cycles": "Todos los ciclos",
         "current_cycle": "Ciclo actual"
       },
       "leaderboard": {
         "sentence": "Los 20 lugares con los pagos más altos de este ciclo",
-        "sentence_all": "Los 20 lugares con mayores pagos en todos los ciclos",
         "rank": "Puesto",
         "place": "Lugar",
         "earned": "Ganado",
@@ -2002,19 +2010,22 @@
           "label": "Pagos",
           "cycle": "Ciclo",
           "status": "Estado",
-          "paid_places": "Lugares pagados",
+          "places": "Lugares",
           "amount": "Monto",
           "transaction": "Transacción",
-          "pending": "Pendiente",
           "paid": "Pagado",
+          "processing": "Procesando",
+          "not_eligible": "No elegible",
+          "not_eligible_tooltip": "No hubo suficiente actividad en el ciclo para ser elegible para recompensas.",
           "usdc": "{amount} USDC",
-          "view_transaction": "Ver la transacción en Etherscan"
+          "view_transaction": "Ver la transacción",
+          "cycle_error": "No se pudo cargar este ciclo."
         },
         "locked": "La configuración de la billetera de pagos se habilita el 25 de noviembre",
         "empty": {
           "title": "¡Tu camino de recompensas empieza aquí!",
-          "first_payout": "Tu primer pago llegará cuando termine el ciclo {cycle}.",
-          "body": "¡Sigue construyendo, reúne a los jugadores y crea experiencias a las que quieran volver!"
+          "first_payout": "Tu primer pago se hará cuando termine tu primer ciclo elegible.",
+          "processing": "Los pagos se están procesando y se pagarán antes del {date}."
         },
         "add": {
           "title": "Agregar billetera de pagos",

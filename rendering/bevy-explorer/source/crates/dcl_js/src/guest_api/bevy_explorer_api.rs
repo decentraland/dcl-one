@@ -30,6 +30,9 @@ const ANSWERED_AT_ONCE: &[&str] = &[
     "op_send_chat",
     "op_send_chat_reaction",
     "op_set_chat_bubble_text",
+    "op_set_avatar_shape_nametag",
+    "op_send_reaction",
+    "op_set_shop_request_refused",
     "op_bridge_to_page",
     "op_quit",
     "op_set_single_permission",
@@ -60,6 +63,8 @@ const ANSWERED_LATER: &[&str] = &[
     "op_login_new_success",
     "op_settings",
     "op_set_setting",
+    "op_get_settings_stream",
+    "op_read_settings_stream",
     "op_kernel_fetch_headers",
     "op_set_avatar",
     "op_deploy_outfits",
@@ -82,6 +87,8 @@ const ANSWERED_LATER: &[&str] = &[
     "op_read_chat_stream",
     "op_get_chat_reaction_stream",
     "op_read_chat_reaction_stream",
+    "op_get_reaction_stream",
+    "op_read_reaction_stream",
     "op_get_bridge_stream",
     "op_read_bridge_stream",
     "op_get_user_profile",
@@ -150,6 +157,8 @@ const ANSWERED_LATER: &[&str] = &[
     "op_read_map_pins_stream",
     "op_get_item_purchase_request_stream",
     "op_read_item_purchase_request_stream",
+    "op_get_shop_request_stream",
+    "op_read_shop_request_stream",
     "op_get_platform_ban_stream",
     "op_read_platform_ban_stream",
 ];
@@ -226,6 +235,11 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
         "op_set_setting" => {
             let (name, val) = given(args, 2)?;
             answered(system_api::op_set_setting(state, name, val).await)
+        }
+        "op_get_settings_stream" => answer(system_api::op_get_settings_stream(state).await),
+        "op_read_settings_stream" => {
+            let (rid,) = given(args, 1)?;
+            answered(system_api::op_read_settings_stream(state, rid).await)
         }
         "op_kernel_fetch_headers" => {
             let (uri, method, meta) = given(args, 3)?;
@@ -330,6 +344,21 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
                 system_api::op_set_chat_bubble_text(state, message_id, message);
                 done()
             }
+        }
+        "op_set_avatar_shape_nametag" => {
+            let (entity, nametag) = given(args, 2)?;
+            system_api::op_set_avatar_shape_nametag(state, entity, nametag);
+            done()
+        }
+        "op_get_reaction_stream" => answer(system_api::op_get_reaction_stream(state).await),
+        "op_read_reaction_stream" => {
+            let (rid,) = given(args, 1)?;
+            answered(system_api::op_read_reaction_stream(state, rid).await)
+        }
+        "op_send_reaction" => {
+            let (emoji,) = given(args, 1)?;
+            system_api::op_send_reaction(state, emoji);
+            done()
         }
         "op_bridge_to_page" => {
             let (msg,) = given(args, 1)?;
@@ -636,6 +665,18 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
         "op_read_item_purchase_request_stream" => {
             let (rid,) = given(args, 1)?;
             answered(system_api::op_read_item_purchase_request_stream(state, rid).await)
+        }
+        "op_get_shop_request_stream" => {
+            answer(system_api::op_get_shop_request_stream(state).await)
+        }
+        "op_read_shop_request_stream" => {
+            let (rid,) = given(args, 1)?;
+            answered(system_api::op_read_shop_request_stream(state, rid).await)
+        }
+        "op_set_shop_request_refused" => {
+            let (id, reason) = given(args, 2)?;
+            system_api::op_set_shop_request_refused(state, id, reason);
+            done()
         }
         "op_get_platform_ban_stream" => {
             answer(system_api::op_get_platform_ban_stream(state).await)

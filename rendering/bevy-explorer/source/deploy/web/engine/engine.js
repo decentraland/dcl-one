@@ -294,6 +294,10 @@ export async function initEngine() {
     // Set by a host page whose entry url asked for it (`sceneJs`), once the user has agreed.
     sceneJs: window.__bevySceneJs === true,
     onWorkerCrash: workerCrashHandler("sandbox"),
+    onScenePolicyMissing: (message) => {
+      window.reportEngineError?.(message, "sandbox policy");
+      window.__onScenePolicyMissing?.(message);
+    },
   });
   window.terminate_sandbox = sandboxes.terminate;
   window.spawn_and_init_sandbox = sandboxes.spawn;

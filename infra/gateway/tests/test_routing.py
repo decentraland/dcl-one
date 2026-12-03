@@ -68,6 +68,58 @@ class HostAliasTest(unittest.TestCase):
         mounts = set(re.findall(r'\.route\(\s*"/([^/"]+)', router))
         self.assertEqual(mounts, set(gateway.BADGES_MOUNTS))
 
+    def test_credits_host_serves_credits_servers_own_paths(self):
+        # credits-server's /credits/... paths are served at the same subpaths
+        # of the node's /credits mount: the pack list, the pack purchase (not
+        # the merchandise checkout at the mount's /checkout), its orders and
+        # the credit authorizations, as the rest of credits-server's surface.
+        for path in ["/credits", "/credits/packs", "/credits/checkout", "/credits/orders/ord_1",
+                     "/credits/orders/ord_1/cancel-return", "/credits/orders/ord_1/resume",
+                     "/credits/authorize", "/credits/authorize/batch",
+                     "/credits/authorize-publication", "/credits/iap/quote", "/users/0xab/credits",
+                     "/seasons"]:
+            with self.subTest(path=path):
+                self.assertEqual(route("credits.example.test", path), ("/credits" + path, path))
+
+    def test_credits_host_keeps_other_prefixed_paths(self):
+        # Stripe's webhook for credits-server is /credits/webhook, the node's
+        # mount's /webhook; a path already written for the node passes as sent.
+        # The node's own /packs/... and /checkout/{id} keep their prefixed form:
+        # credits-server's pack list and pack purchase are the bare paths alone.
+        for path in ["/credits/webhook", "/credits/credits/packs", "/credits/users/0xab/credits",
+                     "/credits/checkout-other", "/credits/packs/sku_1/intent",
+                     "/credits/packs/sku_1/mock-purchase", "/credits/checkout/chk_1"]:
+            with self.subTest(path=path):
+                self.assertEqual(route("credits.example.test", path), (path, path))
+
+    def test_credits_server_mounts_cover_the_credits_router(self):
+        # Every /credits/<x> route the node's credits mount serves, and every
+        # /credits/credits/<x> path the Shop's path table lists, is one of
+        # credits-server's own paths, so the credits host reaches it; one with
+        # subpaths is a mount, which takes any tail. No mount shares its first
+        # segment with a route of the node's own at the mount's root, whose
+        # prefixed form would be prefixed twice.
+        shop = Path(__file__).parents[3] / "services/catalyst/shop/src"
+        router = (shop / "credits/mod.rs").read_text()
+        table = (shop / "paths.rs").read_text()
+        paths = set(re.findall(r'\.route\(\s*"/credits/([^/"{]+)', router))
+        paths |= set(re.findall(r'/credits/credits/([a-z-]+)', table))
+        self.assertTrue(paths, "the credits router's /credits/... routes")
+        self.assertLessEqual(paths, set(gateway.CREDITS_SERVER_PATHS) | set(gateway.CREDITS_SERVER_MOUNTS))
+        deep = set(re.findall(r'\.route\(\s*"/credits/([^/"{]+)/', router))
+        deep |= set(re.findall(r'/credits/credits/([a-z-]+)/', table))
+        self.assertTrue(deep, "the credits router's /credits/<x>/... routes")
+        self.assertLessEqual(deep, set(gateway.CREDITS_SERVER_MOUNTS))
+        # The node's own routes include those of the routers the mount merges
+        # (the operator routes among them).
+        merged = re.findall(r'\.merge\(handlers::(\w+)::router\(\)\)', router)
+        self.assertIn("admin", merged, "the routers the credits mount merges")
+        sources = [router] + [(shop / f"credits/handlers/{name}.rs").read_text() for name in merged]
+        own = set().union(*(re.findall(r'\.route\(\s*"/([^/"{]+)/', src) for src in sources)) - {"credits"}
+        self.assertTrue(own, "the credits router's own /<x>/... routes")
+        self.assertIn("admin", own)
+        self.assertTrue(own.isdisjoint(gateway.CREDITS_SERVER_MOUNTS), own & set(gateway.CREDITS_SERVER_MOUNTS))
+
     def test_worlds_host_reaches_the_prefixed_worlds_routes(self):
         for path in ["/world/w.dcl.eth/settings", "/livekit-webhook", "/health/live",
                      "/contents/bafy", "/entities"]:
@@ -102,7 +154,8 @@ class HostAliasTest(unittest.TestCase):
         ]:
             with self.subTest(host=host, path=path):
                 uri, _ = nginx_map.route(config, host, path)
-                request = nginx_map.Request(maps, uri=uri, upstream_http_access_control_allow_origin="")
+                request = nginx_map.Request(maps, uri=uri, upstream_status="200",
+                                            upstream_http_access_control_allow_origin="")
                 self.assertEqual(request["cors_fallback"], expected)
 
     def test_auth_relay_socket_uses_the_affinity_upstream_for_both_mounts(self):
@@ -132,3 +185,55 @@ class AccountHostTest(unittest.TestCase):
         # The confirm request itself stays the node's on the apex host.
         self.assertEqual(nginx_map.route(config, "example.test", "/notifications/confirm-email")[0],
                          "/notifications/confirm-email")
+
+
+class CorsFallbackTest(unittest.TestCase):
+    """An answer without an allow-origin gets `*` from the gateway, except the builder's,
+    whose allow-list (`CORS_ORIGIN`) withholds it from an unlisted origin on purpose."""
+
+    def fallback(self, host, request_uri, upstream="", upstream_status="200"):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test"})
+        text = gateway.render(TABLE, cfg, "/mime.types")
+        uri, _ = nginx_map.route(text, host, request_uri)
+        request = nginx_map.Request(nginx_map.parse(text), uri=uri,
+                                    upstream_status=upstream_status,
+                                    upstream_http_access_control_allow_origin=upstream)
+        return request["cors_fallback"]
+
+    @staticmethod
+    def builder_root_routes():
+        """Every route of the builder's root mount (`api_routes` in builder/src/lib.rs), with sample parameters."""
+        source = (Path(__file__).parents[3] / "services/catalyst/builder/src/lib.rs").read_text()
+        table = source[source.index("fn api_routes()"):source.index("fn finish(")]
+        return sorted({re.sub(r"\{[^}]+\}", "x", path.replace("{address}", "0x" + "Ab" * 20))
+                       for path in re.findall(r'"(/v1/[^"]*)"', table)})
+
+    def test_the_builder_answers_keep_the_origins_the_node_decided(self):
+        routes = self.builder_root_routes()
+        self.assertIn("/v1/thirdParties/x/slots", routes)
+        self.assertIn("/v1/items/x/videos", routes)
+        for host, path in [("builder-api.example.test", "/v1/collections/x"),
+                           ("example.test", "/builder-api/v1/storage/contents/x"),
+                           *(("example.test", route) for route in routes)]:
+            with self.subTest(host=host, path=path):
+                self.assertEqual(self.fallback(host, path), "")
+                self.assertEqual(self.fallback(host, path, "https://create.example.test"), "")
+
+    def test_every_other_answer_without_an_origin_gets_the_wildcard(self):
+        for host, path in [("example.test", "/shop-api/v1/x"), ("example.test", "/v1/communities/x"),
+                           ("example.test", "/v1/collectionsx"),
+                           ("example.test", "/v1/cart/items"),
+                           ("places.example.test", "/api/places"), ("example.test", "/builder-apix/v1")]:
+            with self.subTest(host=host, path=path):
+                self.assertEqual(self.fallback(host, path), "*")
+                self.assertEqual(self.fallback(host, path, "https://a.example.test"), "")
+
+    def test_an_answer_the_gateway_wrote_itself_allows_every_origin(self):
+        """A 413, 429 or 503 nginx answers never reached the API, so no allow-list decided it:
+        without the wildcard a browser would read an opaque error instead of the refusal."""
+        for host, path in [("example.test", "/v1/collections/x"),
+                           ("example.test", "/v1/items/x/videos"),
+                           ("builder-api.example.test", "/v1/collections/x"),
+                           ("example.test", "/shop-api/v1/x")]:
+            with self.subTest(host=host, path=path):
+                self.assertEqual(self.fallback(host, path, upstream_status=""), "*")

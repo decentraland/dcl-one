@@ -1,7 +1,6 @@
-import {
+import type {
   Entity,
   IEngine,
-  InputAction,
   NativeCore,
   NativeUi,
   NativeUiHost,
@@ -9,6 +8,7 @@ import {
   PBUiInputResult,
   PointerEventsSystem
 } from '@dcl/ecs'
+import { InputAction } from '@dcl/ecs'
 import * as components from '@dcl/ecs/dist/components'
 import type { ReactEcs } from '../react-ecs'
 

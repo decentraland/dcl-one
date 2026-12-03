@@ -24,7 +24,8 @@
 // the engine's reply is waited for is sent nothing of that tick, where that SDK, which goes
 // through its transports as they are by then, sends it the tick's messages. The core wrote
 // them, and they are not here to hand on.
-import { Entity, EntityState, MAX_U16 } from '../../engine/entity'
+import type { Entity } from '../../engine/entity'
+import { EntityState, MAX_U16 } from '../../engine/entity'
 import type { ComponentDefinition } from '../../engine'
 import type { PreEngine } from '../../engine/types'
 import { componentNumberFromName } from '../../components/component-number'
@@ -34,10 +35,11 @@ import { DeleteComponent } from '../../serialization/crdt/deleteComponent'
 import { DeleteEntity } from '../../serialization/crdt/deleteEntity'
 import { PutComponentOperation } from '../../serialization/crdt/putComponent'
 import { AuthoritativePutComponentOperation } from '../../serialization/crdt/authoritativePutComponent'
-import { CrdtMessageType, CrdtMessageHeader, CrdtMessage } from '../../serialization/crdt/types'
+import type { CrdtMessageHeader, CrdtMessage } from '../../serialization/crdt/types'
+import { CrdtMessageType } from '../../serialization/crdt/types'
 import type { OnChangeFunction } from './index'
 import { listedComponents } from './listed'
-import { BuiltWith, NativeCore, NativeReceiving, ReceiveMessage, Transport } from './types'
+import type { BuiltWith, NativeCore, NativeReceiving, ReceiveMessage, Transport } from './types'
 
 /**
  * @internal

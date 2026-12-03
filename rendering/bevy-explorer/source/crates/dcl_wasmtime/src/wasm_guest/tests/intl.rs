@@ -184,7 +184,7 @@ fn intl_answers_what_v8_answers() {
         t('plural', () => ['en', 'ru', 'ar'].map((language) => [0, 1, 2, 5, 21].map((n) => new Intl.PluralRules(language).select(n)).join('/')).join(' '));
         t('plural ordinal', () => [1, 2, 3, 4, 11, 22].map((n) => new Intl.PluralRules('en', { type: 'ordinal' }).select(n)).join('/'));
         // sorted, as a translation library sorts them: the order they come in is in `what_differs_from_v8`
-        t('plural categories', () => ['en', 'ru', 'ar', 'ja'].map((language) => new Intl.PluralRules(language, { type: 'cardinal' }).resolvedOptions().pluralCategories.sort().join('/')).join(' '));
+        t('plural categories', () => ['en', 'ru', 'ar', 'ja'].map((language) => new Intl.PluralRules(language, { type: 'cardinal' }).resolvedOptions().pluralCategories.join('/')).join(' '));
         t('plural resolved', () => new Intl.PluralRules('en-US').resolvedOptions());
         t('plural fractions', () => [1.5, 1.0, 0.5].map((n) => new Intl.PluralRules('en').select(n)).join('/'));
         t('translated number', () => new Intl.NumberFormat('en', { minimumFractionDigits: 2 }).format(1000) + ' ' + new Intl.NumberFormat('es', { style: 'currency', currency: 'EUR' }).format(1000.5) + ' ' + new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' }).format(2));
@@ -243,8 +243,7 @@ fn answers(logs: &[String]) -> Vec<&str> {
 // NOT A COMPARISON: each engine held to what it is known to answer where the two differ, so
 // that a change in either is noticed. Three kinds. What the guest's `Intl` leaves undefined by
 // decision, for a scene to take its own fallback. Where ICU4X's patterns are not ICU's (a few
-// of the differences `crates/intl_host` is known to have). And two that are not the host's: V8
-// here lists plural categories in an order the specification has since changed, and the
+// of the differences `crates/intl_host` is known to have). And one that is not the host's: the
 // interpreter's own `Date` writes its time zone as an offset without the zone's name.
 #[test]
 #[ignore = "needs the guest built: see scene-runtime/README.md"]
@@ -259,7 +258,6 @@ fn what_differs_from_v8() {
         t('German day and month', () => july.toLocaleDateString('de-DE', { timeZone: 'UTC' }));
         t('zone name alone', () => new Intl.DateTimeFormat('en-US', { timeZoneName: 'short', timeZone: 'America/New_York' }).format(july));
         t('year and day', () => new Intl.DateTimeFormat('en-US', { year: 'numeric', day: 'numeric', timeZone: 'UTC' }).format(july));
-        t('plural categories', () => new Intl.PluralRules('ru').resolvedOptions().pluralCategories.join('/'));
         t('the zone in words', () => `${july.toString()} | ${november.toTimeString()}`);
     "#;
     let source = [HEAD, script, LOOP].concat();
@@ -273,7 +271,6 @@ fn what_differs_from_v8() {
             "German day and month => 04.07.2026",
             "zone name alone => 7/3/2026 EDT",
             "year and day => 7/4/2026",
-            "plural categories => one/few/many/other",
             "the zone in words => Sat Jul 04 2026 04:30:00 GMT+0100 | 18:05:09 GMT+0000",
         ]
     );
@@ -288,7 +285,6 @@ fn what_differs_from_v8() {
             "German day and month => 4.7.2026",
             "zone name alone => 7/3/2026, EDT",
             "year and day => 2026 (day: 4)",
-            "plural categories => few/many/one/other",
             "the zone in words => Sat Jul 04 2026 04:30:00 GMT+0100 (British Summer Time) | 18:05:09 GMT+0000 (Greenwich Mean Time)",
         ]
     );

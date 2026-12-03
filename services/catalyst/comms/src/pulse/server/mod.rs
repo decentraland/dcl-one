@@ -50,7 +50,8 @@ pub const DEFAULT_SIMULATION_STEPS: [u32; 3] = [50, 100, 200];
 
 pub const DEFAULT_RING_CAPACITY: usize = 20;
 
-pub const ENET_CAPACITY: usize = 4095;
+pub const ENET_CAPACITY_U32: u32 = 4095;
+pub const ENET_CAPACITY: usize = ENET_CAPACITY_U32 as usize;
 pub const WT_CAPACITY: usize = 4096;
 pub(super) const PEER_SLOT_CAPACITY: usize = ENET_CAPACITY + WT_CAPACITY;
 pub(super) const DEFAULT_MAX_PEERS: usize = ENET_CAPACITY;
@@ -241,7 +242,10 @@ pub struct PulseServer {
 
     /// Wallets (lowercase) that may hold a scene listener; `None` admits any
     /// authenticated wallet and is for embedded use only.
-    pub scene_listener_wallets: Option<std::collections::HashSet<String>>,
+    pub scene_listener_wallets: Option<HashSet<String>>,
+
+    /// Authenticated host wallets eligible for the scene-listener parcel budget exemption.
+    pub(super) authoritative_listener_wallets: HashSet<String>,
 
     /// Live connection limits and trusted source IPs. The whitelist also exempts the parcel
     /// budget and is read on every listener announcement, including established sessions.
@@ -332,6 +336,7 @@ impl PulseServer {
             max_realm_length: DEFAULT_MAX_REALM_LENGTH,
             max_scene_listener_parcels: scene_listener_max_parcels_from_env(),
             scene_listener_wallets: None,
+            authoritative_listener_wallets: HashSet::new(),
             ip_limiter_options: IpLimiterOptions::default(),
             ip_limiter: IpLimiter::default(),
             flag_snapshots: None,
@@ -674,7 +679,7 @@ impl PulseServer {
             };
         }
 
-        let enforce_budget = self.enforces_listener_budget(peer, &req.aoi);
+        let enforce_budget = self.enforces_listener_budget(peer, Some(&admitted.wallet), &req.aoi);
         let Some(listener) = self.build_listener(&req.aoi, enforce_budget) else {
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.connection_state = PeerConnectionState::PendingDisconnect;
@@ -729,7 +734,11 @@ impl PulseServer {
             return self.reject_gameplay(peer, DisconnectReason::DiscreteEventRateExceeded);
         }
 
-        let enforce_budget = self.enforces_listener_budget(peer, &req.aoi);
+        let wallet = self
+            .peers
+            .get(&peer)
+            .and_then(|state| state.wallet_id.as_deref());
+        let enforce_budget = self.enforces_listener_budget(peer, wallet, &req.aoi);
         let Some(updated) = self.build_listener(&req.aoi, enforce_budget) else {
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.connection_state = PeerConnectionState::PendingDisconnect;
@@ -782,7 +791,7 @@ impl PulseServer {
     /// rect is what keeps the cell set independent of rect order. No test can hold that ordering:
     /// a rect behind a world-covering union only ever contributes cells the union already holds,
     /// so moving `add_covering_cells` after the `continue` stays invisible in a single world.
-    /// With `enforce_budget` false (a whitelisted source IP) both charges, per realm and per
+    /// With `enforce_budget` false both charges, per realm and per
     /// rect area, are waived and every other rule still applies; the AoI size ceiling, the
     /// presize clamp and the world-coverage stop are then what bound the expansion.
     fn build_listener(
@@ -794,8 +803,9 @@ impl PulseServer {
             return None;
         }
 
-        let max_budget = self.max_scene_listener_parcels as i64;
-        let world_parcels = self.encoder.max_index_exclusive() as usize;
+        let max_budget = i64::try_from(self.max_scene_listener_parcels).unwrap_or(i64::MAX);
+        let realm_cost = i64::try_from(SCENE_LISTENER_REALM_BUDGET_COST).unwrap_or(i64::MAX);
+        let world_parcels = usize::try_from(self.encoder.max_index_exclusive()).unwrap_or(0);
         let mut budget: i64 = 0;
         let mut parcels_by_realm: HashMap<String, std::collections::HashSet<i32>> =
             HashMap::with_capacity(aoi.len());
@@ -816,7 +826,7 @@ impl PulseServer {
                 return None;
             }
 
-            budget += SCENE_LISTENER_REALM_BUDGET_COST as i64;
+            budget += realm_cost;
             if enforce_budget && budget > max_budget {
                 return None;
             }
@@ -839,8 +849,9 @@ impl PulseServer {
                 }
             }
 
-            let mut parcels =
-                std::collections::HashSet::with_capacity((realm_area as usize).min(world_parcels));
+            let mut parcels = std::collections::HashSet::with_capacity(
+                usize::try_from(realm_area).map_or(world_parcels, |a| a.min(world_parcels)),
+            );
             for r in &realm_aoi.parcel_rects {
                 self.cell_mapper.add_covering_cells(
                     &mut cell_keys,
@@ -864,16 +875,25 @@ impl PulseServer {
         Some(SceneListenerState::new(parcels_by_realm, cell_keys))
     }
 
-    /// Resolved once per announcement, handshake and update alike, from the address bound at
-    /// connect and the live list; a peer with no attributable address is never exempt, and an
-    /// AoI past `SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES` is priced whoever sends it.
-    fn enforces_listener_budget(&self, peer: u32, aoi: &[SceneListenerAoi]) -> bool {
-        let whitelisted = self
+    /// Both exemptions use the same encoded AoI ceiling. The handshake supplies its verified
+    /// root signer and updates use the same signer bound to the authenticated session.
+    /// `signer_address` and the configured host addresses are both normalized to lowercase.
+    fn enforces_listener_budget(
+        &self,
+        peer: u32,
+        wallet: Option<&str>,
+        aoi: &[SceneListenerAoi],
+    ) -> bool {
+        let trusted_host = wallet.is_some_and(|wallet| {
+            self.authoritative_listener_wallets
+                .contains(&wallet.to_ascii_lowercase())
+        });
+        let trusted_ip = self
             .peers
             .get(&peer)
             .and_then(|state| state.ip.as_deref())
             .is_some_and(|ip| self.ip_limiter_options.whitelist.contains(ip));
-        !whitelisted
+        !(trusted_ip || trusted_host)
             || aoi.iter().map(prost::Message::encoded_len).sum::<usize>()
                 > SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES
     }
@@ -1035,10 +1055,9 @@ impl PulseServer {
         let Some(current) = self.board.try_read(peer).cloned() else {
             return;
         };
-        if !current.is_emoting() {
+        let Some(active) = current.emote.clone().filter(|e| e.emote_id.is_some()) else {
             return;
-        }
-        let active = current.emote.clone().unwrap();
+        };
         let stop = crate::pulse::snapshot::PeerSnapshot {
             seq: self.board.last_seq(peer).wrapping_add(1),
             server_tick: now,
@@ -1267,7 +1286,7 @@ impl PulseServer {
         })
         .await?;
         tracing::info!(%bind, "catalyrst-pulse listening (enet)");
-        let transports = Transports::enet_only(enet, ENET_CAPACITY as u32);
+        let transports = Transports::enet_only(enet, ENET_CAPACITY_U32);
         self.serve(transports, tick_ms).await
     }
 
@@ -1302,9 +1321,9 @@ impl PulseServer {
                     tokio::task::spawn_blocking(move || WtHost::start(cfg)).await??;
                 tracing::info!(bind = %wt_bind, local = %host.local_addr(),
                     "catalyrst-pulse listening (webtransport)");
-                Transports::with_webtransport(enet, ENET_CAPACITY as u32, host, events)
+                Transports::with_webtransport(enet, ENET_CAPACITY_U32, host, events)
             }
-            None => Transports::enet_only(enet, ENET_CAPACITY as u32),
+            None => Transports::enet_only(enet, ENET_CAPACITY_U32),
         };
         self.run_inspected(transports, tick_ms, None, shutdown)
             .await
@@ -1386,7 +1405,7 @@ impl PulseServer {
                     if let Some(request) = request {
                         let mut snapshot = inspection::snapshot(&self, &request.wallet);
                         if let Some(snapshot) = snapshot.as_mut() {
-                            snapshot.inspected_at_tick = started.elapsed().as_millis() as u32;
+                            snapshot.inspected_at_tick = elapsed_tick(started);
                         }
                         let _ = request.reply.send(snapshot);
                     } else {
@@ -1399,7 +1418,7 @@ impl PulseServer {
                             self.receive_limit(&mut transports, peer as u32, kind).await?;
                         }
                         Some(Event::Connect { peer, ip, webtransport_connection }) => {
-                            let now = started.elapsed().as_millis() as u32;
+                            let now = elapsed_tick(started);
 
                             let ip = ip
                                 .or_else(|| transports.peer_ip(peer as u32))
@@ -1414,11 +1433,11 @@ impl PulseServer {
                         }
                         Some(Event::Receive { peer, channel, packet }) => {
                             let now_ms = chrono::Utc::now().timestamp_millis();
-                            let now = started.elapsed().as_millis() as u32;
+                            let now = elapsed_tick(started);
                             self.receive(&mut transports, peer as u32, channel, &packet.data, now_ms, now).await?;
                         }
                         Some(Event::Corrupt { peer }) => {
-                            let now = started.elapsed().as_millis() as u32;
+                            let now = elapsed_tick(started);
                             if self
                                 .corrupted_limiter
                                 .register_and_check_exhausted(peer as u32, now)
@@ -1465,7 +1484,7 @@ impl PulseServer {
                     let mut expired = self.application_relay.as_mut().map(|relay| relay.maintenance(instant)).unwrap_or_default();
                     expired.extend(self.silent_relay_scopes(&transports, instant));
                     self.deliver_application(&mut transports, expired, vec![]).await?;
-                    let now = started.elapsed().as_millis() as u32;
+                    let now = elapsed_tick(started);
                     self.run_tick(&mut transports, now).await?;
                     crate::pulse::metrics::simulation_tick(
                         tick_started.saturating_duration_since(scheduled),
@@ -1848,3 +1867,12 @@ impl PulseServer {
 
 #[cfg(test)]
 mod tests;
+
+/// Milliseconds since `started` as the u32 server tick.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the u32 millisecond tick keeps the low 32 bits by design; readers use wrapping_sub"
+)]
+fn elapsed_tick(started: std::time::Instant) -> u32 {
+    started.elapsed().as_millis() as u32
+}

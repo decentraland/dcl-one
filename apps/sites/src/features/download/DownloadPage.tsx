@@ -23,7 +23,7 @@ import iosLogo from "./assets/ios-logo.svg?url";
 import microsoftLogo from "./assets/microsoft-logo.svg?url";
 import styles from "./DownloadPage.module.css";
 
-const WearablePreview = lazy(() => import("@ui/wearable-preview/WearablePreview"));
+const WearablePreview = lazy(() => import("../wearable-preview/WearablePreview"));
 
 // The Explorer's download page. Signed out it shows only the
 // logo and Sign In; signed in, the site nav, the account's ready line and its avatar. The reference renders the
@@ -163,9 +163,9 @@ export default function DownloadPage({
             <a className={styles.logo} href="/" aria-label="Decentraland">
               <img src={logo} alt="" width={48} height={48} />
             </a>
-            <button type="button" className={styles.signIn} onClick={auth.onSignIn}>
+            <Button variant="outline" size="md" className={styles.signIn} onClick={auth.onSignIn}>
               Sign In
-            </button>
+            </Button>
           </>
         )}
         <div className={styles.desktop}>

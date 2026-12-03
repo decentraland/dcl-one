@@ -118,17 +118,15 @@ impl<S: State> SocketControl for Socket<S> {
             Outgoing::Text(text) => text.len(),
             Outgoing::Binary(bytes) => bytes.len(),
         };
-        let queued = queue(&link.outbound, &link.backlog, len, || match data {
+        queue(&link.outbound, &link.backlog, len, || match data {
             Outgoing::Text(text) => Message::text(text),
             Outgoing::Binary(bytes) => Message::binary(bytes),
         })
         .map_err(|error| error.to_string())?;
-        if queued {
-            count(&self.scene, |c| {
-                c.ws_msgs_out += 1;
-                c.ws_bytes_out += len as u64;
-            });
-        }
+        count(&self.scene, |c| {
+            c.ws_msgs_out += 1;
+            c.ws_bytes_out += len as u64;
+        });
         Ok(())
     }
 

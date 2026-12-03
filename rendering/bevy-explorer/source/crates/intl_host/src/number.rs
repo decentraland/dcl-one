@@ -12,12 +12,9 @@
 use crate::locale::{self, Keyword, Service};
 use crate::text::{joined, pieces_json, quoted, read, Object, Options, Piece, Runs, Text};
 use crate::{unknown, Defaults, ErrorKind, Failure};
-use fixed_decimal::{
-    CompactDecimal, Decimal, RoundingIncrement, Sign, SignedRoundingMode, UnsignedRoundingMode,
-};
+use fixed_decimal::{Decimal, RoundingIncrement, Sign, SignedRoundingMode, UnsignedRoundingMode};
 use icu::decimal::options::{DecimalFormatterOptions, GroupingStrategy};
-use icu::decimal::DecimalFormatter;
-use icu::experimental::compactdecimal::CompactDecimalFormatter;
+use icu::decimal::{CompactDecimalFormatter, DecimalFormatter};
 use icu::experimental::dimension::currency::formatter::CurrencyFormatter;
 use icu::experimental::dimension::currency::long_formatter::LongCurrencyFormatter;
 use icu::experimental::dimension::currency::options::Width as CurrencyWidth;
@@ -452,7 +449,6 @@ enum Style {
     },
     CurrencyName {
         formatter: Box<LongCurrencyFormatter>,
-        code: CurrencyCode,
     },
     Unit(Box<UnitsFormatter>),
     /// A unit ICU4X has no name for: the number is all there is.
@@ -685,7 +681,6 @@ impl NumberFormat {
                         .map_err(Failure::data)?;
                     Style::CurrencyName {
                         formatter: Box::new(formatter),
-                        code,
                     }
                 } else {
                     let width = if currency_display == "narrowSymbol" {
@@ -890,11 +885,11 @@ impl NumberFormat {
             Style::Currency {
                 formatter, code, ..
             } => Some((
-                formatter.format_fixed_decimal(&shown, *code).to_string(),
+                formatter.format_fixed_decimal(&shown, code).to_string(),
                 self.plain.format(&shown).to_string(),
             )),
-            Style::CurrencyName { formatter, code } => Some((
-                formatter.format_fixed_decimal(&shown, *code).to_string(),
+            Style::CurrencyName { formatter } => Some((
+                formatter.format_fixed_decimal(&shown).to_string(),
                 self.plain.format(&shown).to_string(),
             )),
             Style::Unit(formatter) => Some((
@@ -1011,8 +1006,7 @@ impl NumberFormat {
                 let mut pieces = self.digits_of(&significand);
                 let mut bare = significand.clone();
                 bare.sign = Sign::None;
-                let compact = CompactDecimal::from_significand_and_exponent(bare, exponent);
-                if let Ok(formatted) = formatter.format_compact_decimal(&compact) {
+                if let Ok(formatted) = formatter.format_with_exponent(&bare, exponent) {
                     let full = formatted.to_string();
                     match around(&full, &joined(&pieces), "compact") {
                         Some((mut prefix, suffix)) => {

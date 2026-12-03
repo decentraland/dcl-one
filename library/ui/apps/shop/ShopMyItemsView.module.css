@@ -1,0 +1,75 @@
+/* Page width and insets follow the Shop My Assets surface. */
+.root {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1760px;
+  margin: 0 auto;
+  padding: 28px 54px 80px;
+  min-height: calc(100vh - var(--shop-nav-h, 92px));
+  color: var(--dcl-neutrals-snow);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.signInGate {
+  --es-screen-h: auto;
+  --es-pad: var(--dcl-space-16, 16px) var(--dcl-space-32, 32px);
+  min-height: 618px;
+}
+
+.art {
+  width: 100%;
+  height: auto;
+}
+
+@media (max-width: 768px) {
+  .root {
+    padding: var(--dcl-space-16, 16px) var(--dcl-space-16, 16px) 56px;
+  }
+
+  .signInGate {
+    min-height: 0;
+  }
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 14px;
+}
+@media (max-width: 720px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.more {
+  display: flex;
+  justify-content: center;
+}
+.bids {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.bidControls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bidHint {
+  margin: 0;
+  color: var(--dcl-neutrals-gray);
+  font-size: 13px;
+}

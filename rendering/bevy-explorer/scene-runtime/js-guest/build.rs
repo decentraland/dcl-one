@@ -3,7 +3,7 @@ use std::{env, path::PathBuf, process::Command};
 // The services a scene reaches through `~system/*`. Their descriptors are all this guest
 // knows about them: it turns a call's argument into the request message, and the reply into an
 // object, by walking these.
-const APIS: [&str; 15] = [
+const APIS: [&str; 16] = [
     "adaptation_layer_helper",
     "comms_api",
     "communications_controller",
@@ -15,6 +15,7 @@ const APIS: [&str; 15] = [
     "restricted_actions",
     "runtime",
     "scene",
+    "scene_credits",
     "signed_fetch",
     "testing",
     "user_action_module",

@@ -205,7 +205,7 @@ impl Zone {
         let zone = self
             .id
             .with_offset(offset)
-            .at_date_time_iso(DateTime { date, time });
+            .at_date_time(DateTime { date, time });
         Ok(ZonedDateTime { date, time, zone })
     }
 }

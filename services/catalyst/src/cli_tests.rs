@@ -65,13 +65,15 @@ fn the_operator_database_urls_are_hidden() {
         for (sub, leaf) in [
             ("schema", "apply"),
             ("schema", "migrate"),
-            ("builder", "catalog"),
             ("storage", "gc"),
             ("camera-reel", "import"),
             ("content", "repair-profile-snapshots"),
             ("content", "import-denylist"),
             ("shop", "notice-rewind"),
             ("shop", "compare-sources"),
+            ("explore", "moderators-add"),
+            ("explore", "moderators-remove"),
+            ("explore", "moderators-list"),
         ] {
             let cmd = cli
                 .find_subcommand(sub)
@@ -88,7 +90,7 @@ fn the_operator_database_urls_are_hidden() {
             );
             seen += 1;
         }
-        assert_eq!(seen, 9);
+        assert_eq!(seen, 11);
     });
 }
 
@@ -192,6 +194,45 @@ fn import_denylist_takes_only_a_wallet() {
     });
 }
 
+/// `explore moderators-add` takes the address list as given (it is checked
+/// by the command, so a bad list writes nothing) and an operator wallet.
+#[test]
+fn moderators_add_takes_a_list_and_an_operator_wallet() {
+    on_a_wide_stack(|| {
+        let parse = |added_by: &str| {
+            <crate::Cli as clap::Parser>::try_parse_from([
+                "catalyst",
+                "explore",
+                "moderators-add",
+                "--database-url",
+                "postgres://example.invalid/db",
+                "--addresses",
+                "0x0000000000000000000000000000000000000001,0x0000000000000000000000000000000000000002",
+                "--added-by",
+                added_by,
+            ])
+        };
+        let cli = parse("0x00000000000000000000000000000000000000AA").unwrap();
+        let crate::Command::Explore {
+            command:
+                crate::ExploreCommand::ModeratorsAdd {
+                    addresses,
+                    added_by,
+                    ..
+                },
+        } = cli.command
+        else {
+            panic!("not moderators-add");
+        };
+        assert_eq!(
+            (addresses.matches(',').count(), added_by.as_str()),
+            (1, "0x00000000000000000000000000000000000000aa")
+        );
+        let err = parse("admin").err().unwrap();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    });
+}
+
 /// `notice-rewind` takes exactly one of `--from-block` (1 or more) and
 /// `--since` (after the epoch), and an explicit `--actor`.
 #[test]
@@ -246,4 +287,45 @@ fn notice_rewind_takes_one_starting_point_in_range() {
         assert_eq!(from_block, Some(10));
         assert_eq!(actor.as_deref(), Some("ops-oncall"));
     });
+}
+
+/// `storage gc` refuses while another run holds the fleet-wide run lock, and runs once it ends.
+#[tokio::test]
+async fn storage_gc_refuses_while_another_run_holds_the_run_lock() {
+    use catalyst::storage::gc;
+    // Advisory locks are per database: a fresh one keeps other tests' runs out.
+    let Some(pool) = catalyst_db::scratch::isolated_pool(4).await else {
+        eprintln!("skipping: CATALYST_TEST_DATABASE_URL not set");
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("catalyst-cli-gc-{}", std::process::id()));
+    let storage = catalyst::storage::Storage::from_config(&root)
+        .await
+        .unwrap();
+    let options = gc::GcOptions {
+        dry_run: true,
+        min_age: gc::MIN_ORPHAN_AGE,
+        allow_empty_reference_set: true,
+    };
+
+    let other = gc::try_lock_run(&pool)
+        .await
+        .unwrap()
+        .expect("a fresh database");
+    let refused = crate::storage_gc(&pool, &storage, &[], options)
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("another storage gc run is in progress"),
+        "{refused}"
+    );
+    other.rollback().await.unwrap();
+
+    let report = crate::storage_gc(&pool, &storage, &[], options)
+        .await
+        .unwrap();
+    assert!(report.dry_run);
+    let _ = std::fs::remove_dir_all(&root);
 }

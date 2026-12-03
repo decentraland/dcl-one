@@ -1,3 +1,4 @@
+use crate::js::errors::{bail, OpError};
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
@@ -11,7 +12,7 @@ use std::{
 use common::rpc::{RpcCall, RpcResultSender};
 use dcl_types::{RpcCalls, SceneResourceCounters};
 use deno_core::{
-    anyhow::{self, anyhow},
+    anyhow::anyhow,
     error::AnyError,
     futures::{future::LocalBoxFuture, FutureExt},
     op2, AsyncRefCell, CancelFuture, CancelHandle, OpDecl, OpState, RcRef, Resource, ResourceId,
@@ -39,7 +40,7 @@ const KIND_BINARY: u16 = 1;
 const KIND_CLOSE: u16 = 2;
 const KIND_ERROR: u16 = 3;
 
-pub fn ops() -> Vec<OpDecl> {
+pub(crate) fn ops() -> Vec<OpDecl> {
     vec![
         op_ws_create(),
         op_ws_connect(),
@@ -137,16 +138,16 @@ impl Drop for WsResource {
 /// itself is made by [`op_ws_connect`]; closing the returned resource cancels it.
 #[op2(fast)]
 #[smi]
-pub fn op_ws_create(
+fn op_ws_create(
     state: &mut OpState,
     #[string] url: String,
     #[string] protocols: String,
-) -> Result<ResourceId, AnyError> {
+) -> Result<ResourceId, OpError> {
     let result = create(state, &url, &protocols);
     if result.is_err() {
         count(state, |c| c.ws_refused += 1);
     }
-    result
+    Ok(result?)
 }
 
 fn create(state: &mut OpState, url: &str, protocols: &str) -> Result<ResourceId, AnyError> {
@@ -198,16 +199,16 @@ fn create(state: &mut OpState, url: &str, protocols: &str) -> Result<ResourceId,
 }
 
 fn get_resource(state: &OpState, rid: ResourceId) -> Result<Rc<WsResource>, AnyError> {
-    state.resource_table.get::<WsResource>(rid)
+    Ok(state.resource_table.get::<WsResource>(rid)?)
 }
 
 /// Completes the connection [`op_ws_create`] started and returns the agreed protocol.
-#[op2(async)]
+#[op2]
 #[string]
-pub async fn op_ws_connect(
+async fn op_ws_connect(
     state: Rc<RefCell<OpState>>,
     #[smi] rid: ResourceId,
-) -> Result<String, AnyError> {
+) -> Result<String, OpError> {
     let resource = get_resource(&state.borrow(), rid)?;
     let connect = resource
         .connect
@@ -223,26 +224,26 @@ pub async fn op_ws_connect(
         Ok(Ok(Err(ConnectError::Refused(e)))) => {
             resource.shut_down();
             count(&mut state.borrow_mut(), |c| c.ws_refused += 1);
-            return Err(e);
+            return Err(e.into());
         }
         Ok(Ok(Err(ConnectError::Failed(e)))) => {
             resource.shut_down();
             count(&mut state.borrow_mut(), |c| c.ws_failed += 1);
-            return Err(e);
+            return Err(e.into());
         }
         Ok(Err(_)) => {
             resource.shut_down();
             count(&mut state.borrow_mut(), |c| c.ws_failed += 1);
-            anyhow::bail!("WebSocket handshake failed");
+            bail!("WebSocket handshake failed");
         }
         Err(_) => {
             resource.shut_down();
-            anyhow::bail!("WebSocket was closed before the connection was established");
+            bail!("WebSocket was closed before the connection was established");
         }
     };
 
     let Some(slot) = resource.slot.borrow().clone() else {
-        anyhow::bail!("WebSocket was closed before the connection was established");
+        bail!("WebSocket was closed before the connection was established");
     };
     let handle = tokio::runtime::Handle::try_current()?;
     let (outbound_sx, outbound_rx) = mpsc::unbounded_channel();
@@ -277,15 +278,13 @@ fn send(
 ) -> Result<(), AnyError> {
     let resource = get_resource(state, rid)?;
     if resource.close_requested.get() {
-        anyhow::bail!("WebSocket is closing");
+        bail!("WebSocket is closing");
     }
     let outbound = resource.outbound.borrow();
     let outbound = outbound
         .as_ref()
         .ok_or_else(|| anyhow!("WebSocket is not open"))?;
-    if !queue(outbound, &resource.backlog, len, message)? {
-        return Ok(());
-    }
+    queue(outbound, &resource.backlog, len, message)?;
     count(state, |c| {
         c.ws_msgs_out += 1;
         c.ws_bytes_out += len as u64;
@@ -294,42 +293,46 @@ fn send(
 }
 
 #[op2(fast)]
-pub fn op_ws_send_text(
+fn op_ws_send_text(
     state: &mut OpState,
     #[smi] rid: ResourceId,
     #[string] data: String,
-) -> Result<(), AnyError> {
-    send(state, rid, data.len(), || Message::text(data))
+) -> Result<(), OpError> {
+    Ok(send(state, rid, data.len(), || Message::text(data))?)
 }
 
 #[op2]
-pub fn op_ws_send_binary(
+fn op_ws_send_binary(
     state: &mut OpState,
     #[smi] rid: ResourceId,
     #[anybuffer] data: &[u8],
-) -> Result<(), AnyError> {
-    send(state, rid, data.len(), || Message::binary(data.to_vec()))
+) -> Result<(), OpError> {
+    Ok(send(state, rid, data.len(), || {
+        Message::binary(data.to_vec())
+    })?)
 }
 
 #[op2(fast)]
-pub fn op_ws_send_binary_ab(
+fn op_ws_send_binary_ab(
     state: &mut OpState,
     #[smi] rid: ResourceId,
     #[arraybuffer] data: &[u8],
-) -> Result<(), AnyError> {
-    send(state, rid, data.len(), || Message::binary(data.to_vec()))
+) -> Result<(), OpError> {
+    Ok(send(state, rid, data.len(), || {
+        Message::binary(data.to_vec())
+    })?)
 }
 
 /// Starts the closing handshake once [`op_ws_connect`] has finished, even if the scene has
 /// not yet seen that result; before then it cancels the connection. The socket is dropped
 /// when the peer answers or after the close timeout.
 #[op2]
-pub fn op_ws_close(
+fn op_ws_close(
     state: &mut OpState,
     #[smi] rid: ResourceId,
     code: Option<f64>,
     #[string] reason: Option<String>,
-) -> Result<(), AnyError> {
+) -> Result<(), OpError> {
     let code = match code {
         None => None,
         Some(code)
@@ -338,12 +341,12 @@ pub fn op_ws_close(
             Some(code as u16)
         }
         Some(_) => {
-            anyhow::bail!("The close code must be either 1000 or in the range of 3000 to 4999.")
+            bail!("The close code must be either 1000 or in the range of 3000 to 4999.")
         }
     };
     let reason = reason.unwrap_or_default();
     if reason.len() > 123 {
-        anyhow::bail!("The close reason may not be longer than 123 bytes.");
+        bail!("The close reason may not be longer than 123 bytes.");
     }
     let resource = get_resource(state, rid)?;
     let outbound = resource.outbound.borrow().clone();
@@ -362,16 +365,16 @@ pub fn op_ws_close(
 
 /// Waits for the next event and returns its kind: 0 text, 1 binary, 2 close, 3 error. The
 /// payload, close code and reason or error are read with the getters below.
-#[op2(async)]
-pub async fn op_ws_next_event(
+#[op2]
+async fn op_ws_next_event(
     state: Rc<RefCell<OpState>>,
     #[smi] rid: ResourceId,
-) -> Result<u16, AnyError> {
+) -> Result<u16, OpError> {
     let resource = get_resource(&state.borrow(), rid)?;
     let event = {
         let mut inbound = RcRef::map(&resource, |r| &r.inbound).borrow_mut().await;
         let Some(receiver) = &mut *inbound else {
-            anyhow::bail!("WebSocket is not open");
+            bail!("WebSocket is not open");
         };
         receiver
             .recv()
@@ -411,21 +414,15 @@ pub async fn op_ws_next_event(
             KIND_CLOSE
         }
     };
-    if kind == KIND_CLOSE || kind == KIND_ERROR {
-        // the socket is finished: free what a scene that never closes the rid would hold
-        *RcRef::map(&resource, |r| &r.inbound).borrow_mut().await = None;
-        resource.text.borrow_mut().take();
-        resource.binary.borrow_mut().take();
-    }
     Ok(kind)
 }
 
 #[op2]
 #[serde]
-pub fn op_ws_get_buffer(
+fn op_ws_get_buffer(
     state: &mut OpState,
     #[smi] rid: ResourceId,
-) -> Result<Option<ToJsBuffer>, AnyError> {
+) -> Result<Option<ToJsBuffer>, OpError> {
     let resource = get_resource(state, rid)?;
     let data = resource.binary.borrow_mut().take();
     Ok(data.map(ToJsBuffer::from))
@@ -433,10 +430,10 @@ pub fn op_ws_get_buffer(
 
 #[op2]
 #[string]
-pub fn op_ws_get_buffer_as_string(
+fn op_ws_get_buffer_as_string(
     state: &mut OpState,
     #[smi] rid: ResourceId,
-) -> Result<Option<String>, AnyError> {
+) -> Result<Option<String>, OpError> {
     let resource = get_resource(state, rid)?;
     let text = resource.text.borrow_mut().take();
     Ok(text)
@@ -444,14 +441,14 @@ pub fn op_ws_get_buffer_as_string(
 
 #[op2(fast)]
 #[smi]
-pub fn op_ws_get_close_code(state: &mut OpState, #[smi] rid: ResourceId) -> Result<u32, AnyError> {
+fn op_ws_get_close_code(state: &mut OpState, #[smi] rid: ResourceId) -> Result<u32, OpError> {
     Ok(get_resource(state, rid)?.close_code.get().into())
 }
 
 /// The close reason after a close event, or the error message after an error event.
 #[op2]
 #[string]
-pub fn op_ws_get_error(state: &mut OpState, #[smi] rid: ResourceId) -> Result<String, AnyError> {
+fn op_ws_get_error(state: &mut OpState, #[smi] rid: ResourceId) -> Result<String, OpError> {
     let resource = get_resource(state, rid)?;
     let message = std::mem::take(&mut *resource.message.borrow_mut());
     Ok(message)
@@ -459,10 +456,7 @@ pub fn op_ws_get_error(state: &mut OpState, #[smi] rid: ResourceId) -> Result<St
 
 #[op2(fast)]
 #[smi]
-pub fn op_ws_get_buffered_amount(
-    state: &mut OpState,
-    #[smi] rid: ResourceId,
-) -> Result<u32, AnyError> {
+fn op_ws_get_buffered_amount(state: &mut OpState, #[smi] rid: ResourceId) -> Result<u32, OpError> {
     let buffered = get_resource(state, rid)?
         .backlog
         .bytes

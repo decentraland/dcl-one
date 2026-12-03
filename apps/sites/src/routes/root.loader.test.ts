@@ -10,7 +10,7 @@ afterEach(() => vi.unstubAllEnvs());
 const load = async () => {
   const context = new RouterContextProvider();
   markPublicResponse(context);
-  return loader({ request: new Request("https://example.test/"), params: {}, context } as never);
+  return loader({ request: new Request("http://localhost:5212/"), params: {}, context } as never);
 };
 
 it("hands the page the build revision the image sets", async () => {
@@ -31,6 +31,46 @@ it("hands the page the Pulse host the deployment sets", async () => {
 it("hands the page no Pulse host when the deployment sets none", async () => {
   vi.stubEnv("PUBLIC_PULSE_SERVER", "");
   expect((await load()).pulseServer).toBe("");
+});
+
+describe("when the root loader reads the node's network", () => {
+  const loadFrom = (url: string) => {
+    const context = new RouterContextProvider();
+    markPublicResponse(context);
+    return loader({ request: new Request(url), params: {}, context } as never);
+  };
+  let reads: string[];
+
+  beforeEach(() => {
+    reads = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        reads.push(String(input instanceof Request ? input.url : input));
+        return new Response(JSON.stringify({ configurations: { networkId: 11155111 } }), {
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["https://decentraland.org/create", "http://localhost:5212/create", "http://127.0.0.1:5212/create"])(
+    "should neither ask the node nor hand a network to a page on %s",
+    async (url) => {
+      expect((await loadFrom(url)).nodeNetworkId).toBeUndefined();
+      expect(reads).toEqual([]);
+    },
+  );
+
+  it.each([
+    "https://dcl.dev/create",
+    "https://dcl.live/",
+    "https://create.dcl.dev/",
+    "https://creators.example.test/create",
+  ])("should hand the page the network id of the node's about answer on %s", async (url) => {
+    expect((await loadFrom(url)).nodeNetworkId).toBe(11155111);
+  });
 });
 
 describe("when the shared locale is read for an Events request", () => {
@@ -96,5 +136,36 @@ describe("when the root loader names the Segment user", () => {
 
   it("should name no user on a shared-cacheable response", async () => {
     expect((await loadWith(`dcl_wallet_verified=${A}`, true)).analyticsUserId).toBeNull();
+  });
+});
+
+describe("when a signed-in visitor's wallet reaches the root loader", () => {
+  const WALLET = "0x00000000000000000000000000000000000000aa";
+  let context: RouterContextProvider;
+  const request = (path: string) =>
+    new Request(`https://example.test${path}`, { headers: { cookie: `dcl_wallet=${WALLET}` } });
+
+  beforeEach(() => { context = new RouterContextProvider(); });
+
+  it("should hand a private page the wallet", async () => {
+    const response = await loader({ request: request("/events"), params: {}, context } as never);
+    expect(response.wallet).toBe(WALLET);
+  });
+
+  describe("and the response is shared-cacheable", () => {
+    let response: Awaited<ReturnType<typeof loader>>;
+
+    beforeEach(async () => {
+      markPublicResponse(context);
+      response = await loader({ request: request("/docs/"), params: {}, context } as never);
+    });
+
+    it("should omit the wallet", () => {
+      expect(response.wallet).toBeNull();
+    });
+
+    it("should carry the address nowhere in the data", () => {
+      expect(JSON.stringify(response)).not.toContain(WALLET);
+    });
   });
 });

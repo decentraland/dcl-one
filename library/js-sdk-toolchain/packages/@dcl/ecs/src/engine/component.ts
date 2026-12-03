@@ -1,14 +1,14 @@
-import { ISchema } from '../schemas'
-import { ByteBuffer } from '../serialization/ByteBuffer'
-import {
+import type { ISchema } from '../schemas'
+import type { ByteBuffer } from '../serialization/ByteBuffer'
+import type {
   CrdtMessageBody,
   DeleteComponentMessageBody,
   ProcessMessageResultType,
   PutComponentMessageBody
 } from '../serialization/crdt'
 import type { NativeCore } from '../systems/crdt/types'
-import { Entity } from './entity'
-import { DeepReadonly, DeepReadonlySet } from './readonly'
+import type { Entity } from './entity'
+import type { DeepReadonly, DeepReadonlySet } from './readonly'
 
 /**
  * Component types are used to pick the wire protocol and the conflict resolution algorithm

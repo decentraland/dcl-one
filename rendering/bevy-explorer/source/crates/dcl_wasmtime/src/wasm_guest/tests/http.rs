@@ -324,7 +324,7 @@ fn the_network_refuses_non_public_addresses() {
             &format!("http://10.0.0.1/ {refused}"),
             &format!("http://169.254.169.254/latest/meta-data/ {refused}"),
             &format!("http://100.64.0.1/ {refused}"),
-            "file:///etc/passwd scheme `file` is not allowed",
+            "file:///etc/passwd fetch URL has no origin",
         ],
     );
 }

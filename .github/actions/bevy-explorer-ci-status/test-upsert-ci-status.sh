@@ -170,6 +170,38 @@ for section in automation inworld; do
 done
 pass "on-demand sections appended on update and on create"
 
+# --- 3c. sdk and protocol: appended to an explorer comment, alone on a pull request with no explorer build ---
+in_section() { awk -v s="<!-- ci:$1:start -->" -v e="<!-- ci:$1:end -->" '$0 == e { f = 0 } f; $0 == s { f = 1 }' <<< "$2"; }
+for section in sdk protocol; do
+  reset_store
+  run_upsert build "BUILD-FIRST" >/dev/null
+  run_upsert "$section" "$section-PREVIEW" >/dev/null
+  [ "$(count)" = 1 ] || fail "$section append: expected 1 comment"
+  BODY="$(body_of)"
+  grep -q 'BUILD-FIRST' <<< "$BODY" || fail "$section append: build content lost"
+  grep -q "$section-PREVIEW" <<< "$(in_section "$section" "$BODY")" || fail "$section append: content not in its section"
+  reset_store
+  OUT="$(run_upsert "$section" "$section-ALONE")"
+  grep -q 'updated (attempt 1)' <<< "$OUT" || fail "$section create: did not settle on attempt 1"
+  BODY="$(body_of)"
+  grep -q "$section-ALONE" <<< "$(in_section "$section" "$BODY")" || fail "$section create: content not in its section"
+  grep -q '<!-- ci:build:start -->' <<< "$BODY" && fail "$section create: seeded explorer sections that will never report"
+  run_upsert build "BUILD-LATER" >/dev/null
+  BODY="$(body_of)"
+  grep -q 'BUILD-LATER' <<< "$BODY" || fail "$section create: a later build section did not land"
+  grep -q "$section-ALONE" <<< "$(in_section "$section" "$BODY")" || fail "$section create: a later build section wiped the $section one"
+done
+# a library/protocol change reports both
+reset_store
+run_upsert sdk "sdk-BOTH" >/dev/null
+run_upsert protocol "protocol-BOTH" >/dev/null
+[ "$(count)" = 1 ] || fail "sdk with protocol: expected 1 comment"
+BODY="$(body_of)"
+for section in sdk protocol; do
+  [ "$(in_section "$section" "$BODY")" = "$section-BOTH" ] || fail "sdk with protocol: the $section section does not hold its own content"
+done
+pass "sdk and protocol sections appended to an explorer comment, alone without explorer sections, and together"
+
 # --- 4. marker-shaped body lines are stripped ------------------------------------------------
 reset_store
 run_upsert build "$(printf 'SAFE\n<!-- ci:tests:start -->\nALSO-SAFE')" >/dev/null
@@ -322,6 +354,19 @@ grep -q 'OLD-BUILD' <<< "$BODY" && fail "crlf: stale content still rendered"
 grep -q $'\r' <<< "$BODY" && fail "crlf: body still carries CR"
 pass "CRLF body replaced in place, no duplicate fences"
 
+# --- 10b. IF_SECTION_HAS writes only over a section that has the text -------------------------
+reset_store
+(cd "$WORK" && SECTION=build SECTION_BODY=NEW IF_SECTION_HAS=OLD bash "$UPSERT") >/dev/null
+[ "$(count)" = 0 ] || fail "if-has: wrote a comment that was not there"
+run_upsert build "OLD run 1" >/dev/null
+(cd "$WORK" && SECTION=tests SECTION_BODY=NEW IF_SECTION_HAS=OLD bash "$UPSERT") >/dev/null
+grep -q 'NEW' <<< "$(body_of)" && fail "if-has: wrote a section that does not have the text"
+(cd "$WORK" && SECTION=build SECTION_BODY=NEW IF_SECTION_HAS=OLD bash "$UPSERT") >/dev/null
+BODY="$(body_of)"
+grep -q 'NEW' <<< "$BODY" || fail "if-has: did not write a section that has the text"
+grep -q 'OLD' <<< "$BODY" && fail "if-has: the old content stays"
+pass "IF_SECTION_HAS writes only over a section that has the text"
+
 reset_store
 code=0
 (cd "$WORK" && SECTION=build SECTION_BODY=READ-FAILURE GH_FAIL_READ_EXIT=41 bash "$UPSERT") > "$WORK/read-failure.log" 2>&1 || code=$?
@@ -405,7 +450,8 @@ rm -rf "$WORK/empty" "$WORK/lint" "$WORK/spaced" && mkdir -p "$WORK/empty" "$WOR
 printf 'X\n' > "$WORK/lint/lint.md"
 printf 'X\n' > "$WORK/spaced/build tests.md"
 for spec in "empty||No section files in" "lint||Unknown section 'lint'" "spaced||Unknown section 'build tests'" \
-    "two|SECTION=build|not both" "two|SECTION_BODY=X|not both" "two|SECTION_BODY_FILE=x|not both"; do
+    "two|SECTION=build|not both" "two|SECTION_BODY=X|not both" "two|SECTION_BODY_FILE=x|not both" \
+    "two|IF_SECTION_HAS=x|SECTION only"; do
   IFS='|' read -r dir extra want <<< "$spec"
   reset_store
   rm -f "$WORK/calls"

@@ -5,15 +5,9 @@
 //! read's purpose (a statement sees one snapshot at any isolation level, so a
 //! read runs on a pooled connection or on a session the caller holds):
 //!
-//! - [`Purpose::Authorize`]: [`chain_walk::is_ready_on`]: the whole history
-//!   walked, every walked block folded and published (`folded_block =
-//!   last_block`), within [`chain_walk::READY_WINDOW`], bound to chain 1, out
-//!   of quarantine; or, between walking and publishing a pass, the same with
-//!   no NAME registrar event walked past the published fold, which is then
-//!   still every NAME's state. While a pass has walked a registrar transfer
-//!   it has not folded, the fold still names the former holder, so no
-//!   holder is authorized.
-//! - [`Purpose::Display`]: [`owned_items::Rule::Fresh`]: complete and
+//! - [`Purpose::Authorize`] requires a fresh publication for the served
+//!   chain and no registrar event beyond its folded height.
+//! - [`Purpose::Display`]: [`super::owned_items::Rule::Fresh`]: complete and
 //!   published within [`chain_walk::READY_WINDOW`].
 //!
 //! Every answer carries the [`Observation`] of its read. A memo files it
@@ -33,17 +27,23 @@ use crate::chain_index::names::{
 };
 
 use super::chain_walk::{self, CURSOR_COLUMNS, ChainNet, Cursor, INDEXER_NFT};
+use super::nft_index::Catalogue;
+#[cfg(test)]
 use super::nft_index::DCL_REGISTRAR;
-use super::owned_items;
 
 /// The nft index as the DCL NAME authority.
 pub struct IndexNames {
     pool: PgPool,
+    catalogue: Catalogue,
 }
 
 impl IndexNames {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self::for_catalogue(pool, Catalogue::Mainnet)
+    }
+
+    pub fn for_catalogue(pool: PgPool, catalogue: Catalogue) -> Self {
+        Self { pool, catalogue }
     }
 
     async fn conn(&self) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>, NamesError> {
@@ -54,36 +54,17 @@ impl IndexNames {
 /// Whether `cursor` may be trusted for `purpose` at `now`. `names_walked`:
 /// whether the walk holds a NAME registrar event past the published fold
 /// (a pass between walking and publishing it).
-pub(crate) fn holds(
+fn holds_on(
+    catalogue: Catalogue,
     cursor: &Cursor,
     names_walked: bool,
     purpose: Purpose,
     now: DateTime<Utc>,
 ) -> bool {
-    match purpose {
-        Purpose::Authorize => {
-            let ethereum = chain_walk::mainnet_chain(ChainNet::Ethereum);
-            if chain_walk::is_ready_on(cursor, ethereum, now) {
-                return true;
-            }
-            // Each pass commits its walk before it folds and publishes, so
-            // every new block opens a window in which the published fold
-            // trails the walk. The fold is still every NAME's state there
-            // when the walk holds no registrar event past it; otherwise it
-            // may name a former holder, and nobody is authorized.
-            !names_walked
-                && cursor.folded_block.is_some_and(|f| f < cursor.last_block)
-                && chain_walk::is_ready_on(
-                    &Cursor {
-                        folded_block: Some(cursor.last_block),
-                        ..cursor.clone()
-                    },
-                    ethereum,
-                    now,
-                )
-        }
-        Purpose::Display => owned_items::Rule::Fresh.holds(cursor, now),
-    }
+    cursor.indexer == INDEXER_NFT
+        && cursor.network == ChainNet::Ethereum.db_name()
+        && chain_walk::fresh_fold_on(cursor, catalogue.chain_id(ChainNet::Ethereum), now).is_some()
+        && (purpose == Purpose::Display || !names_walked)
 }
 
 /// The observation of a cursor that holds: its published fold.
@@ -102,8 +83,20 @@ fn not_established(purpose: Purpose) -> NamesError {
     })
 }
 
+/// A read of the index that did not answer: [`NamesError::Transient`] when
+/// asking again may clear it
+/// ([`crate::chain_index::names::transient_fault`]), else
+/// [`NamesError::Failed`].
 fn failed(e: sqlx::Error) -> NamesError {
-    NamesError::Failed(format!("ethereum nft index: {e}"))
+    failed_reading("ethereum nft index", e)
+}
+
+fn failed_reading(what: &str, e: sqlx::Error) -> NamesError {
+    if crate::chain_index::names::transient_fault(&e) {
+        NamesError::Transient(format!("{what}: {e}"))
+    } else {
+        NamesError::Failed(format!("{what}: {e}"))
+    }
 }
 
 /// The Ethereum nft cursor (`c`) as a NAME read selects it beside its rows,
@@ -136,18 +129,20 @@ fn cursor_of(rows: &[PgRow]) -> Result<Option<(Cursor, bool)>, NamesError> {
 
 /// `cursor` checked for `purpose` at `now`: its observation, or the refusal.
 fn checked(
+    catalogue: Catalogue,
     cursor: Option<(Cursor, bool)>,
     purpose: Purpose,
     now: DateTime<Utc>,
 ) -> Result<Observation, NamesError> {
     cursor
-        .filter(|(c, walked)| holds(c, *walked, purpose, now))
+        .filter(|(c, walked)| holds_on(catalogue, c, *walked, purpose, now))
         .and_then(|(c, _)| observation(&c))
         .ok_or_else(|| not_established(purpose))
 }
 
 /// The Ethereum cursor read on `conn`, checked for `purpose`.
 pub(crate) async fn check(
+    catalogue: Catalogue,
     conn: &mut PgConnection,
     purpose: Purpose,
     now: DateTime<Utc>,
@@ -157,18 +152,18 @@ pub(crate) async fn check(
         cursor = cursor_select("$2")
     )))
     .bind(INDEXER_NFT)
-    .bind(DCL_REGISTRAR)
+    .bind(catalogue.registrar())
     .fetch_all(conn)
     .await
-    .map_err(|e| NamesError::Failed(format!("ethereum nft cursor: {e}")))?;
-    checked(cursor_of(&rows)?, purpose, now)
+    .map_err(|e| failed_reading("ethereum nft cursor", e))?;
+    checked(catalogue, cursor_of(&rows)?, purpose, now)
 }
 
 /// The NAMEs the owners in `$1` (lowercased) hold, `$2` the registrar, `$3`
 /// now (unix ms): minted spelling, the price of the token's open, unexpired
 /// legacy order when its seller still holds it, and the subgraph's order key
 /// (by NFT id, `<contract>-<token id>` as text). One statement for
-/// [`owned_on`] and [`read_owned_names_of`].
+/// [`owned_on`], [`owned_of_on`] and [`read_owned_names_of`].
 const OWNED_NAMES_SQL: &str = "\
 SELECT n.owner, n.ens_subdomain AS name, n.contract_address AS name_contract, n.token_id::text AS name_token, \
        o.price::text AS price, n.contract_address || '-' || n.token_id::text AS sort_key \
@@ -189,6 +184,7 @@ fn owned_name(r: &PgRow) -> Option<OwnedName> {
 /// The NAMEs `owner` holds ([`OWNED_NAMES_SQL`]), read on `conn` in one
 /// statement with the cursor.
 async fn owned_on(
+    catalogue: Catalogue,
     conn: &mut PgConnection,
     owner: &str,
     purpose: Purpose,
@@ -203,13 +199,13 @@ async fn owned_on(
         cursor = cursor_select("$2")
     )))
     .bind(vec![owner.to_lowercase()])
-    .bind(DCL_REGISTRAR)
+    .bind(catalogue.registrar())
     .bind(now.timestamp_millis())
     .bind(INDEXER_NFT)
     .fetch_all(conn)
     .await
     .map_err(failed)?;
-    let observed = checked(cursor_of(&rows)?, purpose, now)?;
+    let observed = checked(catalogue, cursor_of(&rows)?, purpose, now)?;
     Ok(Answer {
         value: Arc::new(rows.iter().filter_map(owned_name).collect()),
         observation: Some(observed),
@@ -220,6 +216,7 @@ async fn owned_on(
 /// statement with the cursor (more than one holder is an ambiguity the
 /// caller refuses).
 async fn holders_on(
+    catalogue: Catalogue,
     conn: &mut PgConnection,
     labels: &[String],
     purpose: Purpose,
@@ -237,12 +234,12 @@ async fn holders_on(
         cursor = cursor_select("$2")
     )))
     .bind(labels)
-    .bind(DCL_REGISTRAR)
+    .bind(catalogue.registrar())
     .bind(INDEXER_NFT)
     .fetch_all(conn)
     .await
     .map_err(failed)?;
-    let observed = checked(cursor_of(&rows)?, purpose, now)?;
+    let observed = checked(catalogue, cursor_of(&rows)?, purpose, now)?;
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for r in &rows {
         if let (Some(label), Some(holder)) = (
@@ -260,6 +257,7 @@ async fn holders_on(
 /// profiles' and outfits' composite read): owner (lowercased) -> its NAMEs
 /// in the subgraph's order; an owner holding none is absent.
 pub(crate) async fn read_owned_names_of(
+    catalogue: Catalogue,
     conn: &mut PgConnection,
     owners: &[String],
 ) -> Result<HashMap<String, Vec<OwnedName>>, sqlx::Error> {
@@ -268,19 +266,65 @@ pub(crate) async fn read_owned_names_of(
         "SELECT x.* FROM ({OWNED_NAMES_SQL}) x ORDER BY x.owner, x.sort_key"
     )))
     .bind(&owners)
-    .bind(DCL_REGISTRAR)
+    .bind(catalogue.registrar())
     .bind(Utc::now().timestamp_millis())
     .fetch_all(conn)
     .await?;
+    Ok(group_by_owner(&rows))
+}
+
+/// The NAMEs of many `owners` ([`OWNED_NAMES_SQL`]), read on `conn` in one
+/// statement with the cursor: owner (lowercased) -> its NAMEs in the
+/// subgraph's order, every requested owner present.
+async fn owned_of_on(
+    catalogue: Catalogue,
+    conn: &mut PgConnection,
+    owners: &[String],
+    purpose: Purpose,
+) -> Result<Answer<HashMap<String, Arc<Vec<OwnedName>>>>, NamesError> {
+    let now = Utc::now();
+    let mut owners: Vec<String> = owners.iter().map(|o| o.to_lowercase()).collect();
+    owners.sort_unstable();
+    owners.dedup();
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {cursor}, x.owner, x.name, x.name_contract, x.name_token, x.price \
+         FROM shop.chain_cursor c \
+         LEFT JOIN LATERAL ({OWNED_NAMES_SQL}) x ON true \
+         WHERE c.indexer = $4 AND c.network = 'ethereum' \
+         ORDER BY x.owner, x.sort_key",
+        cursor = cursor_select("$2")
+    )))
+    .bind(&owners)
+    .bind(catalogue.registrar())
+    .bind(now.timestamp_millis())
+    .bind(INDEXER_NFT)
+    .fetch_all(conn)
+    .await
+    .map_err(failed)?;
+    let observed = checked(catalogue, cursor_of(&rows)?, purpose, now)?;
+    let mut grouped = group_by_owner(&rows);
+    Ok(Answer {
+        value: owners
+            .into_iter()
+            .map(|owner| {
+                let names = grouped.remove(&owner).unwrap_or_default();
+                (owner, Arc::new(names))
+            })
+            .collect(),
+        observation: Some(observed),
+    })
+}
+
+/// [`OWNED_NAMES_SQL`] rows (in owner, then subgraph order) grouped by the
+/// lowercased owner; a row without a NAME (an empty lateral) is skipped.
+fn group_by_owner(rows: &[PgRow]) -> HashMap<String, Vec<OwnedName>> {
     let mut out: HashMap<String, Vec<OwnedName>> = HashMap::new();
-    for r in &rows {
-        if let Some(name) = owned_name(r) {
-            out.entry(r.get::<String, _>("owner").to_lowercase())
-                .or_default()
-                .push(name);
+    for r in rows {
+        if let (Some(owner), Some(name)) = (r.get::<Option<String>, _>("owner"), owned_name(r)) {
+            out.entry(owner.to_lowercase()).or_default().push(name);
         }
     }
-    Ok(out)
+    out
 }
 
 /// One holder per label, or the ambiguity refused.
@@ -288,19 +332,21 @@ fn sole_holder(label: &str, holders: Option<&Vec<String>>) -> Result<Option<Stri
     match holders.map(Vec::as_slice) {
         None | Some([]) => Ok(None),
         Some([owner]) => Ok(Some(owner.clone())),
-        Some(_) => Err(NamesError::NotEstablished(format!(
+        Some(_) => Err(NamesError::Ambiguous(format!(
             "the DCL NAME {label} has more than one holder in the nft index once lowercased: its owner cannot be established"
         ))),
     }
 }
 
 async fn name_owner_on(
+    catalogue: Catalogue,
     conn: &mut PgConnection,
     label: &str,
     purpose: Purpose,
 ) -> Result<Answer<Option<String>>, NamesError> {
     let label = label.to_lowercase();
-    let (observed, holders) = holders_on(conn, std::slice::from_ref(&label), purpose).await?;
+    let (observed, holders) =
+        holders_on(catalogue, conn, std::slice::from_ref(&label), purpose).await?;
     Ok(Answer {
         value: sole_holder(&label, holders.get(&label))?,
         observation: Some(observed),
@@ -314,7 +360,7 @@ impl NameAuthority for IndexNames {
         owner: &str,
         purpose: Purpose,
     ) -> Result<Answer<Arc<Vec<OwnedName>>>, NamesError> {
-        owned_on(&mut *self.conn().await?, owner, purpose).await
+        owned_on(self.catalogue, &mut *self.conn().await?, owner, purpose).await
     }
 
     async fn owned_names_on(
@@ -323,7 +369,15 @@ impl NameAuthority for IndexNames {
         owner: &str,
         purpose: Purpose,
     ) -> Result<Answer<Arc<Vec<OwnedName>>>, NamesError> {
-        owned_on(conn, owner, purpose).await
+        owned_on(self.catalogue, conn, owner, purpose).await
+    }
+
+    async fn owned_names_of(
+        &self,
+        owners: &[String],
+        purpose: Purpose,
+    ) -> Result<Answer<HashMap<String, Arc<Vec<OwnedName>>>>, NamesError> {
+        owned_of_on(self.catalogue, &mut *self.conn().await?, owners, purpose).await
     }
 
     async fn name_owner(
@@ -331,7 +385,7 @@ impl NameAuthority for IndexNames {
         label: &str,
         purpose: Purpose,
     ) -> Result<Answer<Option<String>>, NamesError> {
-        name_owner_on(&mut *self.conn().await?, label, purpose).await
+        name_owner_on(self.catalogue, &mut *self.conn().await?, label, purpose).await
     }
 
     async fn name_owner_on(
@@ -340,7 +394,24 @@ impl NameAuthority for IndexNames {
         label: &str,
         purpose: Purpose,
     ) -> Result<Answer<Option<String>>, NamesError> {
-        name_owner_on(conn, label, purpose).await
+        name_owner_on(self.catalogue, conn, label, purpose).await
+    }
+
+    /// The Ethereum nft cursor held `FOR SHARE`
+    /// ([`crate::chain_index::names::hold_index_publication`]). No cursor is
+    /// no publication to authorize under, and a fold holding it past the
+    /// bounded wait is the index not being current yet: both are
+    /// [`NamesError::NotEstablished`], a retryable refusal.
+    async fn hold_publication_on(&self, conn: &mut PgConnection) -> Result<(), NamesError> {
+        use crate::chain_index::names::{PublicationHold, hold_index_publication};
+        match hold_index_publication(conn).await {
+            Ok(PublicationHold::Held) => Ok(()),
+            Ok(PublicationHold::Unpublished) => Err(not_established(Purpose::Authorize)),
+            Ok(PublicationHold::Busy) => Err(NamesError::NotEstablished(
+                "the ethereum nft index is publishing a fold: the DCL NAME publication cannot be held now".to_string(),
+            )),
+            Err(e) => Err(failed(e)),
+        }
     }
 
     /// An ambiguous label is left out of the map: unknown, never `None`.
@@ -352,7 +423,8 @@ impl NameAuthority for IndexNames {
         let mut labels: Vec<String> = labels.iter().map(|l| l.to_lowercase()).collect();
         labels.sort_unstable();
         labels.dedup();
-        let (observed, holders) = holders_on(&mut *self.conn().await?, &labels, purpose).await?;
+        let (observed, holders) =
+            holders_on(self.catalogue, &mut *self.conn().await?, &labels, purpose).await?;
         let mut out = HashMap::with_capacity(labels.len());
         for label in labels {
             match sole_holder(&label, holders.get(&label)) {
@@ -374,7 +446,14 @@ impl NameAuthority for IndexNames {
         purpose: Purpose,
     ) -> Result<bool, NamesError> {
         Ok(
-            match check(&mut *self.conn().await?, purpose, Utc::now()).await {
+            match check(
+                self.catalogue,
+                &mut *self.conn().await?,
+                purpose,
+                Utc::now(),
+            )
+            .await
+            {
                 Ok(now) => {
                     now.folded_block == observation.folded_block
                         && now.folded_at_us == observation.folded_at_us
@@ -452,6 +531,253 @@ mod tests {
         publish(&db.pool, &[ChainNet::Ethereum], false, Duration::ZERO).await;
         let names = IndexNames::new(db.pool.clone());
         Some((db, names))
+    }
+
+    /// A held publication holds back the walker: a cursor update (a fold's
+    /// publication, a withdrawal) waits for the holder's commit and commits
+    /// right after it. No cursor is no publication to hold.
+    #[tokio::test]
+    async fn a_held_publication_holds_back_the_walker_until_commit() {
+        let Some((db, names)) = published().await else {
+            return;
+        };
+        let mut tx = db.pool.begin().await.unwrap();
+        names.hold_publication_on(&mut tx).await.unwrap();
+        let pool = db.pool.clone();
+        let walker = tokio::spawn(async move {
+            sqlx::query(
+                "UPDATE shop.chain_cursor SET folded_block = NULL, folded_at = NULL \
+                 WHERE indexer = 'nft' AND network = 'ethereum'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!walker.is_finished(), "the withdrawal waits for the hold");
+        tx.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), walker)
+            .await
+            .expect("the withdrawal commits right after the hold ends")
+            .unwrap();
+        sqlx::query("DELETE FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'ethereum'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let mut conn = db.pool.acquire().await.unwrap();
+        assert!(matches!(
+            names.hold_publication_on(&mut conn).await,
+            Err(NamesError::NotEstablished(_))
+        ));
+        drop(conn);
+        db.drop().await;
+    }
+
+    /// A fold that holds the publication longer than the bounded wait leaves
+    /// the hold refused as the index not being current yet (retryable),
+    /// never a failed read, and the caller holds nothing past the wait.
+    #[tokio::test]
+    async fn a_fold_holding_the_publication_past_the_wait_is_not_established() {
+        let Some((db, names)) = published().await else {
+            return;
+        };
+        let mut fold = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'ethereum' FOR UPDATE")
+            .execute(&mut *fold)
+            .await
+            .unwrap();
+        let mut tx = db.pool.begin().await.unwrap();
+        let wait = crate::chain_index::names::HOLD_WAIT;
+        let started = std::time::Instant::now();
+        let held = tokio::time::timeout(
+            wait + Duration::from_secs(3),
+            names.hold_publication_on(&mut tx),
+        )
+        .await
+        .expect("the hold gives up after its bounded wait");
+        let waited = started.elapsed();
+        assert!(
+            matches!(held, Err(NamesError::NotEstablished(_))),
+            "{held:?}"
+        );
+        assert!(
+            waited >= wait && waited < wait + Duration::from_secs(3),
+            "{waited:?}"
+        );
+        drop(tx);
+        fold.rollback().await.unwrap();
+        db.drop().await;
+    }
+
+    /// The wait is bounded in all, not per lock: a share queued behind
+    /// another fold's `FOR UPDATE` waits first for that fold's place in the
+    /// queue, then for the fold itself once it has the row, and gives up
+    /// within [`crate::chain_index::names::HOLD_WAIT`] of starting, not a
+    /// bound per wait.
+    #[tokio::test]
+    async fn a_hold_queued_behind_another_fold_gives_up_within_the_wait() {
+        let Some((db, names)) = published().await else {
+            return;
+        };
+        const ROW: &str = "SELECT 1 FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'ethereum' FOR UPDATE";
+        let mut fold = db.pool.begin().await.unwrap();
+        sqlx::query(ROW).execute(&mut *fold).await.unwrap();
+        // A second fold queues behind the first, then keeps the row once
+        // the first commits, until released.
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let pool = db.pool.clone();
+        let queued = tokio::spawn(async move {
+            let mut next = pool.begin().await.unwrap();
+            sqlx::query(ROW).execute(&mut *next).await.unwrap();
+            let _ = released.await;
+            next.rollback().await.unwrap();
+        });
+        let waiting = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        };
+        for _ in 0..40 {
+            if waiting().await == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(waiting().await, 1, "the second fold is queued");
+        // The first fold commits 4 s into the hold's wait: a bound per lock
+        // would wait 4 s for the queue, then a full bound for the second.
+        let first = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            fold.commit().await.unwrap();
+        });
+        let mut tx = db.pool.begin().await.unwrap();
+        let wait = crate::chain_index::names::HOLD_WAIT;
+        let started = std::time::Instant::now();
+        let held = tokio::time::timeout(
+            wait + Duration::from_secs(8),
+            names.hold_publication_on(&mut tx),
+        )
+        .await
+        .expect("the hold gives up");
+        let waited = started.elapsed();
+        assert!(
+            matches!(held, Err(NamesError::NotEstablished(_))),
+            "{held:?}"
+        );
+        // About 5 s in all; a bound per lock would take about 9 s.
+        assert!(
+            waited >= wait && waited < wait + Duration::from_secs(3),
+            "{waited:?}"
+        );
+        drop(tx);
+        first.await.unwrap();
+        release.send(()).unwrap();
+        queued.await.unwrap();
+        db.drop().await;
+    }
+
+    /// A caller already under a shorter statement bound keeps it: the hold
+    /// behind a fold gives up at that bound, not at
+    /// [`crate::chain_index::names::HOLD_WAIT`].
+    #[tokio::test]
+    async fn a_hold_keeps_a_shorter_caller_bound() {
+        let Some((db, names)) = published().await else {
+            return;
+        };
+        let mut fold = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM shop.chain_cursor WHERE indexer = 'nft' AND network = 'ethereum' FOR UPDATE")
+            .execute(&mut *fold)
+            .await
+            .unwrap();
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL statement_timeout = '1s'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let held = tokio::time::timeout(
+            crate::chain_index::names::HOLD_WAIT * 2,
+            names.hold_publication_on(&mut tx),
+        )
+        .await
+        .expect("the hold gives up");
+        let waited = started.elapsed();
+        assert!(
+            matches!(held, Err(NamesError::NotEstablished(_))),
+            "{held:?}"
+        );
+        assert!(
+            waited >= Duration::from_secs(1) && waited < Duration::from_secs(4),
+            "{waited:?}"
+        );
+        drop(tx);
+        fold.rollback().await.unwrap();
+        db.drop().await;
+    }
+
+    /// A hold that got the row leaves the transaction's own statement bound
+    /// as it found it: the write that follows it runs under that bound, not
+    /// the hold's.
+    #[tokio::test]
+    async fn a_hold_restores_the_statement_bound() {
+        let Some((db, names)) = published().await else {
+            return;
+        };
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL statement_timeout = '42s'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        names.hold_publication_on(&mut tx).await.unwrap();
+        let bound: String = sqlx::query_scalar("SELECT current_setting('statement_timeout')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(bound, "42s");
+        tx.rollback().await.unwrap();
+        db.drop().await;
+    }
+
+    /// A read the database cuts short (here its statement bound, while a
+    /// migration holds the cursor table) is a transient fault, which a
+    /// write refuses as retryable, not a failed read. A failure asking
+    /// again cannot clear stays a failure.
+    #[tokio::test]
+    async fn a_read_the_database_cuts_short_is_transient() {
+        let Some((db, _)) = published().await else {
+            return;
+        };
+        let bounded = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                (*db.pool.connect_options())
+                    .clone()
+                    .options([("statement_timeout", "300")]),
+            )
+            .await
+            .unwrap();
+        let names = IndexNames::new(bounded.clone());
+        let mut migration = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.chain_cursor IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *migration)
+            .await
+            .unwrap();
+        for purpose in [Purpose::Authorize, Purpose::Display] {
+            let read = names.name_owner("alice", purpose).await;
+            assert!(matches!(read, Err(NamesError::Transient(_))), "{read:?}");
+        }
+        migration.rollback().await.unwrap();
+        sqlx::query("ALTER TABLE shop.nft RENAME TO nft_gone")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let read = names.name_owner("alice", Purpose::Authorize).await;
+        assert!(matches!(read, Err(NamesError::Failed(_))), "{read:?}");
+        bounded.close().await;
+        db.drop().await;
     }
 
     /// An authorization waits for the fold: a pass that walked a transfer
@@ -551,7 +877,7 @@ mod tests {
         mint(&db.pool, 3, B, "solo").await;
         assert!(matches!(
             names.name_owner("twin", Purpose::Authorize).await,
-            Err(NamesError::NotEstablished(_))
+            Err(NamesError::Ambiguous(_))
         ));
         let labels = ["Twin".to_string(), "solo".into(), "nobody".into()];
         let owners = names
@@ -614,6 +940,50 @@ mod tests {
                 ("zed", "9", Some("5000"))
             ]
         );
+
+        // Many wallets in one read: each list as its own read gives it, a
+        // wallet holding none present and empty, one observation for all.
+        const C: &str = "0xcccc000000000000000000000000000000000003";
+        let many = names
+            .owned_names_of(
+                &[
+                    A.to_uppercase().replace("0X", "0x"),
+                    B.into(),
+                    C.into(),
+                    A.into(),
+                ],
+                Purpose::Display,
+            )
+            .await
+            .unwrap();
+        assert_eq!(many.value.len(), 3);
+        assert_eq!(many.value[A], list);
+        assert_eq!(
+            many.value[B],
+            names.owned_names(B, Purpose::Display).await.unwrap().value
+        );
+        assert!(many.value[C].is_empty());
+        assert_eq!(
+            many.observation,
+            names
+                .owned_names(A, Purpose::Display)
+                .await
+                .unwrap()
+                .observation
+        );
+
+        // The batch is refused as each read is (a publication past the
+        // freshness window), never answered empty.
+        sqlx::query("UPDATE shop.chain_cursor SET folded_at = timezone('UTC', now()) - interval '31 minutes' WHERE indexer = 'nft' AND network = 'ethereum'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            names
+                .owned_names_of(&[A.into(), C.into()], Purpose::Display)
+                .await,
+            Err(NamesError::NotEstablished(_))
+        ));
         db.drop().await;
     }
 

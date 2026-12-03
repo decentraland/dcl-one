@@ -27,7 +27,7 @@ use crate::shared::query_params::{
     parse_pagination_with, parse_query_string,
 };
 
-use super::chain_walk::{ChainNet, INDEXER_NFT, cursor, is_ready};
+use super::chain_walk::{ChainNet, INDEXER_NFT, cursor, fresh_fold_on};
 use super::graph::{self, OwnedLand};
 use super::nft_reads::land_snapshot;
 use super::{SharedState, Source, bad_request, unavailable};
@@ -67,10 +67,11 @@ fn land_index_unavailable() -> Response {
 /// LAND read already holds, so the check takes no second connection from the
 /// pool and sees the state the read does. A database error is an error, not
 /// an index that is not ready.
-async fn nft_index_ready_on(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+async fn nft_index_ready_on(conn: &mut PgConnection, chain_id: i64) -> Result<bool, sqlx::Error> {
     Ok(cursor(conn, INDEXER_NFT, ChainNet::Ethereum)
         .await?
-        .is_some_and(|c| is_ready(&c, Utc::now())))
+        .and_then(|c| fresh_fold_on(&c, chain_id, Utc::now()))
+        .is_some())
 }
 
 /// The owner's parcels and estates, newest transfer first (the old
@@ -165,7 +166,7 @@ fn lands_page(base: &str, lands: &[OwnedLand], page: JsPagination) -> Response {
         .iter()
         .map(|l| land_element(base, l))
         .collect();
-    Json(json!({ "elements": elements, "totalAmount": lands.len() as i64, "pageNum": page.page_num, "pageSize": page.page_size })).into_response()
+    Json(json!({ "elements": elements, "totalAmount": crate::market::casts::len_i64(lands.len()), "pageNum": page.page_num, "pageSize": page.page_size })).into_response()
 }
 
 /// The owner's lands from the marketplace subgraph, paged here (the reader
@@ -209,7 +210,12 @@ pub async fn user_lands(
     };
     let land_ready = land.is_some();
     let nft_ready = match land.as_mut() {
-        Some(snapshot) => match nft_index_ready_on(&mut snapshot.tx).await {
+        Some(snapshot) => match nft_index_ready_on(
+            &mut snapshot.tx,
+            state.settings.market.indexes.chain_id_ethereum,
+        )
+        .await
+        {
             Ok(ready) => ready,
             Err(e) => {
                 tracing::error!(error = %e, "user lands: cannot read the nft index cursor");
@@ -236,8 +242,12 @@ pub async fn user_lands(
         Some((offset, limit)) => (offset, limit, None),
         None => match user_lands_count(&mut land.tx, net, &owner).await {
             Ok(total) => {
-                let r = page.range(total.max(0) as usize);
-                (r.start as i64, r.len() as i64, Some(total))
+                let r = page.range(crate::market::casts::page(total));
+                (
+                    crate::market::casts::len_i64(r.start),
+                    crate::market::casts::len_i64(r.len()),
+                    Some(total),
+                )
             }
             Err(e) => {
                 tracing::error!(error = %e, "user lands count failed");
@@ -278,8 +288,8 @@ pub async fn user_lands(
                 name: r.get("name"),
                 x: r.get("x"),
                 y: r.get("y"),
-                // `parse_land_data` stores an empty and a missing
-                // description alike (NULL), so a data record answers `""`.
+                // For parcels, parse_land_data stores empty and missing
+                // descriptions as NULL; has_data makes that answer an empty string.
                 description: r.get::<bool, _>("has_data").then(|| {
                     Some(
                         r.get::<Option<String>, _>("description")
@@ -445,11 +455,11 @@ async fn read_name_owner(
                     .map_err(|error| NameOwnerError::Store(error.to_string()))
             })
             .transpose(),
-        Err(NamesError::NotEstablished(message)) => {
+        Err(NamesError::NotEstablished(message) | NamesError::Ambiguous(message)) => {
             Err(NameOwnerError::Unavailable(source, message))
         }
         // A failed read, of either source, is lamb2's 502 for the name.
-        Err(NamesError::Failed(e)) => {
+        Err(NamesError::Failed(e) | NamesError::Transient(e)) => {
             tracing::warn!(name = %dcl_name, error = %e, "DCL NAME source failed");
             Err(NameOwnerError::Fetcher(dcl_name.to_string()))
         }

@@ -1,16 +1,13 @@
-import { ISchema } from '../schemas'
+import type { ISchema } from '../schemas'
 import { ReadWriteByteBuffer } from '../serialization/ByteBuffer'
-import {
-  AppendValueMessageBody,
-  AppendValueOperation,
-  CrdtMessageType,
-  ProcessMessageResultType
-} from '../serialization/crdt'
+import type { AppendValueMessageBody } from '../serialization/crdt'
+import { AppendValueOperation, CrdtMessageType, ProcessMessageResultType } from '../serialization/crdt'
 import type { NativeCore, NativeInput } from '../systems/crdt/types'
-import { ComponentType, GrowOnlyValueSetComponentDefinition, ValidateCallback } from './component'
+import type { GrowOnlyValueSetComponentDefinition, ValidateCallback } from './component'
+import { ComponentType } from './component'
 import { __DEV__ } from '../runtime/invariant'
-import { Entity } from './entity'
-import { DeepReadonly, DeepReadonlySet } from './readonly'
+import type { Entity } from './entity'
+import type { DeepReadonly, DeepReadonlySet } from './readonly'
 
 const emptyReadonlySet = freezeSet(new Set())
 const __GLOBAL_ENTITY = '__GLOBAL_ENTITY' as any as Entity

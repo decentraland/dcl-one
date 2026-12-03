@@ -9,8 +9,16 @@ pub const HEADER_BATCH: usize = 100;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RpcError {
+    #[error("{source}")]
+    Counted {
+        requests: usize,
+        source: Box<RpcError>,
+    },
     #[error("RPC request budget exhausted at range ending {upper}")]
     Budget { upper: u64, requests: usize },
+    /// The provider explicitly returned a null result for this numbered block.
+    #[error("eth_getBlockByNumber {0} returned null")]
+    BlockUnavailable(u64),
     #[error("rpc transport: {0}")]
     Transport(String),
     #[error("rpc returned an error that carries no usable block range: {0}")]
@@ -18,6 +26,8 @@ pub enum RpcError {
     /// An answer whose result is not the shape the method returns.
     #[error("rpc returned a malformed answer: {0}")]
     Malformed(String),
+    #[error(transparent)]
+    Provider(#[from] crate::http::jsonrpc::RpcError),
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -91,6 +101,7 @@ pub struct Rpc<'a> {
     sent: Option<&'a std::sync::atomic::AtomicUsize>,
     /// One read's own count, kept the same way beside `sent`.
     also: Option<&'a std::sync::atomic::AtomicUsize>,
+    strict_status: bool,
 }
 
 impl<'a> Rpc<'a> {
@@ -102,7 +113,19 @@ impl<'a> Rpc<'a> {
             url,
             sent: None,
             also: None,
+            strict_status: false,
         }
+    }
+
+    /// The endpoint's address.
+    pub fn url(&self) -> &'a str {
+        self.url
+    }
+
+    /// Preserve HTTP errors for callers that do not need range hints from their bodies.
+    pub fn with_strict_status(mut self) -> Self {
+        self.strict_status = true;
+        self
     }
 
     /// The same client, adding one to `sent` for every HTTP request it sends
@@ -146,8 +169,11 @@ impl<'a> Rpc<'a> {
     /// The whole envelope: the log readers act on the `error` message (a
     /// range hint), so the shared client hands it over unread.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.jsonrpc()
-            .envelope(method, params)
+        let rpc = self.jsonrpc();
+        if self.strict_status {
+            return Ok(rpc.envelope_strict_status(method, params).await?);
+        }
+        rpc.envelope(method, params)
             .await
             .map_err(|e| RpcError::Transport(format!("{method}: {e}")))
     }
@@ -168,9 +194,8 @@ impl<'a> Rpc<'a> {
         let number = block["number"]
             .as_str()
             .and_then(hex_to_i64)
-            .filter(|n| *n >= 0)
-            .ok_or_else(|| RpcError::Rpc("invalid finalized number".into()))?
-            as u64;
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| RpcError::Rpc("invalid finalized number".into()))?;
         let hash = block["hash"]
             .as_str()
             .filter(|h| {
@@ -194,12 +219,30 @@ impl<'a> Rpc<'a> {
 
     /// `eth_getBlockByNumber` without transactions: the hash and time of one block.
     pub async fn block_header(&self, number: u64) -> Result<BlockHeader, RpcError> {
+        // A numbered header has no log-range hints to recover from an HTTP
+        // error. In particular a 503 with a null body must remain retryable.
         let v = self
+            .with_strict_status()
             .call(
                 "eth_getBlockByNumber",
                 json!([format!("0x{number:x}"), false]),
             )
             .await?;
+        if v.get("id").and_then(Value::as_u64) != Some(1)
+            || v.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        {
+            return Err(RpcError::Malformed(
+                "unmatched block header response".into(),
+            ));
+        }
+        if v.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(RpcError::Rpc(format!(
+                "eth_getBlockByNumber {number} returned {v}"
+            )));
+        }
+        if v.get("result") == Some(&Value::Null) {
+            return Err(RpcError::BlockUnavailable(number));
+        }
         let block = v
             .get("result")
             .filter(|r| !r.is_null())
@@ -273,27 +316,8 @@ impl<'a> Rpc<'a> {
                     let Some(block) = item.get("result").filter(|r| !r.is_null()) else {
                         continue;
                     };
-                    let number = block
-                        .get("number")
-                        .and_then(Value::as_str)
-                        .and_then(hex_to_i64);
-                    let hash = block
-                        .get("hash")
-                        .and_then(Value::as_str)
-                        .map(str::to_ascii_lowercase);
-                    let timestamp = block
-                        .get("timestamp")
-                        .and_then(Value::as_str)
-                        .and_then(hex_to_i64);
-                    if let (Some(number), Some(hash), Some(timestamp)) = (number, hash, timestamp) {
-                        out.insert(
-                            number as u64,
-                            BlockHeader {
-                                number: number as u64,
-                                hash,
-                                timestamp,
-                            },
-                        );
+                    if let Some(header) = batch_header(block) {
+                        out.insert(header.number, header);
                     }
                 }
             }
@@ -374,9 +398,38 @@ impl<'a> Rpc<'a> {
     }
 }
 
+/// One batched `eth_getBlockByNumber` result; `None` drops it (a negative
+/// number included), and the single-block fallback refetches it.
+fn batch_header(block: &Value) -> Option<BlockHeader> {
+    let field = |k: &str| block.get(k).and_then(Value::as_str);
+    Some(BlockHeader {
+        number: field("number")
+            .and_then(hex_to_i64)
+            .and_then(|n| u64::try_from(n).ok())?,
+        hash: field("hash")?.to_ascii_lowercase(),
+        timestamp: field("timestamp").and_then(hex_to_i64)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batched_header_with_a_negative_number_is_dropped() {
+        let header = |number: &str| {
+            batch_header(&json!({ "number": number, "hash": "0xAB", "timestamp": "0x10" }))
+        };
+        assert_eq!(header("0x-5"), None);
+        assert_eq!(
+            header("0x5"),
+            Some(BlockHeader {
+                number: 5,
+                hash: "0xab".into(),
+                timestamp: 16,
+            })
+        );
+    }
 
     #[test]
     fn reads_the_upper_bound_the_rpc_suggests() {

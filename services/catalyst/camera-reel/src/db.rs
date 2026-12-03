@@ -17,6 +17,7 @@
 //! including scenes hidden from listings. The configured cache bounds and
 //! expiry apply to these world-name lookups.
 
+use crate::shared::casts::{count_u64, len_i64, saturating_i64};
 use std::time::Duration;
 
 use chrono::NaiveDateTime;
@@ -26,9 +27,6 @@ use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use super::dto::{Image, Metadata};
-use crate::shared::cache::{TtlCache, cache_get, cache_put};
-
-const SERVABLE_TTL: Duration = Duration::from_secs(60);
 
 #[cfg(test)]
 tokio::task_local! {
@@ -234,7 +232,6 @@ pub struct ImagePage {
 pub struct Database {
     pool: PgPool,
     api_url: String,
-    servable: std::sync::Arc<TtlCache<bool>>,
     world_places: Cache<String, Vec<String>>,
 }
 
@@ -261,7 +258,6 @@ impl Database {
         Self {
             pool,
             api_url: api_url.into(),
-            servable: Default::default(),
             world_places: Cache::builder()
                 .max_capacity(places_cache_max_size)
                 .time_to_live(Duration::from_secs(places_cache_ttl_seconds))
@@ -330,7 +326,7 @@ impl Database {
         let mut qb = QueryBuilder::new(format!("SELECT COUNT(*) FROM {TABLE}"));
         Self::push_filter(&mut qb, filter, public_only)?;
         let count = qb.build_query_scalar::<i64>().fetch_one(&self.pool).await?;
-        Ok(count as u64)
+        Ok(count_u64(count))
     }
 
     /// Page plus total in one statement; only a page past the end (or `limit`
@@ -361,7 +357,7 @@ impl Database {
         }
         let rows = qb.build().fetch_all(&self.pool).await?;
         let total = match rows.first() {
-            Some(first) => first.try_get::<i64, _>("total")? as u64,
+            Some(first) => count_u64(first.try_get::<i64, _>("total")?),
             None => self.get_images_count(&filter, public_only).await?,
         };
         let images = rows
@@ -373,7 +369,7 @@ impl Database {
             Page::After(_) => Some(
                 images
                     .last()
-                    .filter(|_| limit > 0 && images.len() as i64 >= limit)
+                    .filter(|_| limit > 0 && len_i64(images.len()) >= limit)
                     .map(|last| Cursor {
                         created_at: last.created_at,
                         id: last.id,
@@ -508,13 +504,13 @@ impl Database {
         .bind(&image.thumbnail_hash)
         .bind(image.is_public)
         .bind(Json(&image.metadata))
-        .bind(max_images.min(i64::MAX as u64) as i64)
+        .bind(saturating_i64(max_images))
         .bind(original_filename)
         .bind(image_content_type)
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(count.map(|c| c as u64))
+        Ok(count.map(count_u64))
     }
 
     /// A new upload may reuse bytes whose last photo was deleted. Only lift
@@ -550,8 +546,7 @@ impl Database {
              RETURNING w.hash",
         ).bind(&hashes).fetch_all(&mut *tx).await?;
         tx.commit().await?;
-        self.forget_servable(&image_hash);
-        self.forget_servable(&thumbnail_hash);
+
         Ok(BlobVerdict {
             withheld: Vec::new(),
             released,
@@ -681,16 +676,12 @@ impl Database {
             Vec::new()
         };
         tx.commit().await?;
-        if deleted {
-            self.forget_servable(&image_hash);
-            self.forget_servable(&thumbnail_hash);
-        }
         Ok(Some(DeletedImage {
             user_address,
             image_hash,
             thumbnail_hash,
             deleted,
-            remaining: remaining.max(0) as u64,
+            remaining: count_u64(remaining),
             withheld,
         }))
     }
@@ -698,12 +689,8 @@ impl Database {
     /// A hash is served only while a non-rejected row names it as image or
     /// thumbnail. Deviation from the old service, which served a hash no row
     /// referenced: over the shared store that rule would expose any content
-    /// file. Memoised for `SERVABLE_TTL`; review and delete writes drop the
-    /// entry.
+    /// file. The read observes committed review and deletion state on every replica.
     pub async fn hash_is_servable(&self, hash: &str) -> Result<bool, sqlx::Error> {
-        if let Some(servable) = cache_get(&self.servable, hash) {
-            return Ok(servable);
-        }
         let servable = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM camera_reel.images \
                             WHERE (image_hash = $1 OR thumbnail_hash = $1) AND review_status <> 'rejected')",
@@ -711,7 +698,6 @@ impl Database {
         .bind(hash)
         .fetch_one(&self.pool)
         .await?;
-        cache_put(&self.servable, hash.to_string(), servable, SERVABLE_TTL);
         Ok(servable)
     }
 
@@ -754,10 +740,6 @@ impl Database {
             hash: name.to_string(),
             content_type: None,
         }))
-    }
-
-    fn forget_servable(&self, hash: &str) {
-        self.servable.lock().unwrap().remove(hash);
     }
 
     /// `None`: no such image. `Some(false)`: not the owner's, unchanged.
@@ -836,16 +818,29 @@ impl Database {
             }
         };
         tx.commit().await?;
-        self.forget_servable(&image_hash);
-        self.forget_servable(&thumbnail_hash);
+
         Ok(Some(verdict))
     }
 
-    /// Every withheld hash, for the boot load of the shared denylist: the
-    /// whole relation, sized by moderation and deletes, read once per
-    /// process.
+    pub(crate) async fn withheld_revision(&self) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar("SELECT COALESCE((SELECT revision FROM camera_reel.withheld_revision WHERE singleton), 0)")
+            .fetch_one(&self.pool).await
+    }
+
+    /// The retained overlay, loaded only at startup or after a revision change.
     pub async fn withheld_hashes(&self) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar::<_, String>("SELECT hash FROM camera_reel.withheld_blobs ORDER BY hash")
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    /// Current verdict for the hashes touched by one committed local mutation.
+    pub(crate) async fn withheld_among(
+        &self,
+        hashes: &[String],
+    ) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar("SELECT hash FROM camera_reel.withheld_blobs WHERE hash=ANY($1)")
+            .bind(hashes)
             .fetch_all(&self.pool)
             .await
     }

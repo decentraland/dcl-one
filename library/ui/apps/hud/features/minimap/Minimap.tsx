@@ -13,7 +13,7 @@
 // i.e. on a chunk boundary.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { DclLogo, Kebab, Minus, Plus, showToast } from '../../design'
+import { Kebab, Minus, Plus, showToast } from '../../design'
 import { DEFAULT_REALM } from '@hud-host'
 import { DoubleChevron, PinOutline } from './icons'
 import tipIcon from '../../assets/donate/tip.png'
@@ -21,7 +21,6 @@ import { useDonate } from '../donate/useDonate'
 import { EngineViewport } from '../engine/EngineViewport'
 import { PARCEL_METERS, atlasPx, chunksInRect, isGenesisSatelliteView, parcelTileFor, type Chunk } from '@explorer-core/features/map/atlas'
 import { MARKER_ART, PANEL_ART } from '../map/mapArt'
-import { MaskIcon } from '../../design/MaskIcon'
 import { useMapLayerData } from '../map/useMapLayerData'
 import { mapLayers } from '@explorer-core/features/map/mapLayersStore'
 import { navigation } from '@explorer-core/features/map/navigation'
@@ -49,10 +48,12 @@ import {
 import { MinimapSettings } from './MinimapSettings'
 import { SceneRestrictions } from './SceneRestrictions'
 import type { MapState, MinimapState } from '../session/useEngineSession'
+import { useOptionalSession } from '../session/SessionContext'
 import type { EngineViewportRegion, MinimapStyle } from '@explorer-core/engine/protocol'
 import { hudInsetRef } from '../../lib/hudInset'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import styles from './Minimap.module.css'
+import { DclLogo, MaskIcon } from '@dcl/one-ui'
 
 /** Side of the square map, before --ui-scale: the panel's inner width (--minimap-map in the module). */
 const MAP_SIZE = 240
@@ -353,11 +354,12 @@ export const Minimap = memo(function Minimap({
     teleportToPlace(start.x, start.y)
   }, [home, teleportToPlace])
 
+  const fetchSatelliteTile = useOptionalSession()?.fetchSatelliteTile
   const tiles = useMemo(() => {
-    if (effectiveStyle === 'satellite') return <SatelliteTiles chunks={chunks} />
+    if (effectiveStyle === 'satellite') return <SatelliteTiles chunks={chunks} fetchTile={fetchSatelliteTile} />
     if (effectiveStyle === 'parcel') return <ParcelTiles tile={parcelTile} />
     return null
-  }, [effectiveStyle, chunks, parcelTile])
+  }, [effectiveStyle, chunks, parcelTile, fetchSatelliteTile])
 
   const cameraStyle = effectiveStyle === 'imposters'
   const cutout = open && cameraStyle && cameraReady

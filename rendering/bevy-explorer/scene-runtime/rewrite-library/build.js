@@ -4,14 +4,14 @@
 //   out/library.dev.js   the same, names and layout kept, for reading a stack
 //   out/library.inputs.json   the source files that went into it
 // esbuild is the SDK's own (sdk-commands' dependency, there once the SDK's packages are
-// installed); nothing is fetched.
+// installed, in its folder or hoisted above it); nothing is fetched.
 //   node build.js
 'use strict'
 const fs = require('fs')
 const path = require('path')
 // the SDK this is built from: the one in this repository, with its own esbuild
 const TOOLCHAIN = path.resolve(__dirname, '../../../../library/js-sdk-toolchain')
-const esbuild = require(TOOLCHAIN + '/packages/@dcl/sdk-commands/node_modules/esbuild')
+const esbuild = require(require.resolve('esbuild', { paths: [TOOLCHAIN + '/packages/@dcl/sdk-commands'] }))
 const OUT = path.join(__dirname, 'out')
 // the name the library has in a rewritten bundle (the rewrite refers to it: scene_rewrite/src/core.rs)
 const GLOBAL_NAME = '__dclCoreRetrofit'

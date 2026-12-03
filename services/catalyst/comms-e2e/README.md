@@ -238,10 +238,11 @@ scenario then waits for Pulse to accept a handshake again. It is hostile: it sto
 the stack. The command has 180 s to return, and the scenario refuses to start when the run's
 `--deadline` leaves less than 295 s for it, and looks once more right before the command starts:
 a command cut short between its stop and its start leaves Pulse down for the rest of the run,
-and ending it reaches only the process the scenario started, not what that process started. A command that fails or does not return is reported as
-the command's failure, and the stop is not judged. The command must also reach Pulse within the
-30 s Pulse keeps a connection that has not signed in, or the peer that never signs in is gone
-before the stop. The `pulse-silent-peer` scenarios put a peer behind a fault link, let ENet
+and ending it reaches only the process the scenario started, not what that process started.
+A command that fails or does not return is reported as the command's failure, and the stop is not
+judged. The command must also reach Pulse within the 30 s Pulse keeps a connection that has not
+signed in, or the peer that never signs in is gone before the stop. The `pulse-silent-peer`
+scenarios put a peer behind a fault link, let ENet
 measure the path's round trip for 5 s, then drop everything
 on the link both ways: an observer must see the peer leave within 8 s (ENet's 5 s bound, plus the
 ping that starts the count, the retransmission timer the bound is checked on and a tick), and
@@ -280,7 +281,7 @@ they use and the shape of each answer:
 |---|---|
 | `/world_state` | JSON: `inWorld`, `address`, `realmName`, `position` (`[x, y, z]`), `outOfWorld`, `arrivals` |
 | `/pulse_state` | JSON: `state` (`authenticated`, `connecting`, `waiting`, `terminal disconnect`, …), `resyncs`, traffic per second, and `uplink`: `stalled`, `held` (teleport, emote, input), `unacknowledgedReliable`, `probes` |
-| `/connectivity_state` | JSON: `rooms`, each with a `scope` (`realm`, `private_chat`) and a `state` (`connected`, `connecting`, `identity_conflict`, …) |
+| `/connectivity_state` | JSON: `rooms`, each with a `scope` (`realm`, `scene`, `private_chat`, `pulse`) and a `state` (`connected`, `connecting`, `not_connected`, `identity_conflict`, …) |
 | `/transport_state` | JSON: `total` and `transports`, each with a `type` (`Pulse`, `Archipelago`) and its `players` |
 | `/move_player_to x y z [seconds]` | Text. Moves the player at once, which Pulse sees as a teleport, or over the seconds given, which it sees as movement. Preview mode only, so the scenarios that move the player start the explorer with `--preview`. |
 | `/connected_players`, `/player_position`, `/get_user_data` | Text |

@@ -251,24 +251,16 @@ fn decentraland_app_arguments() -> Result<DecentralandArguments, UserError> {
     };
 
     if let Some(link) = &args.client.deep_link {
-        let place = platform::deeplink::parse_place_link(link).map_err(|e| {
-            error!("{link}: {e}");
-            UserError(USAGE_ERROR)
-        })?;
-        // explicit flags win over the link
-        args.launch.realm = args.launch.realm.take().or(place.realm);
-        args.launch.position = args.launch.position.take().or(place.position);
-        args.launch.base_domain = args.launch.base_domain.take().or(place.base_domain);
+        platform::deeplink::parse_place_link(link)
+            .map_err(|e| e.to_string())
+            .and_then(|place| apply_place_link(&mut args.launch, place))
+            .map_err(|e| {
+                error!("{link}: {e}");
+                UserError(USAGE_ERROR)
+            })?;
     }
 
-    if let Some(gateway) = &args.gateway {
-        common::base_domain::set_gateway(gateway).map_err(|e| {
-            error!("{e}");
-            UserError(USAGE_ERROR)
-        })?;
-    }
-
-    webgpu_build::launch::latch(&args.launch).map_err(|e| {
+    webgpu_build::launch::latch(&args.launch, None).map_err(|e| {
         error!("{e}");
         UserError(USAGE_ERROR)
     })?;
@@ -287,26 +279,66 @@ fn decentraland_app_arguments() -> Result<DecentralandArguments, UserError> {
     if args.client.system_scene.is_none() {
         args.client.system_scene = default_ui_scene();
     }
+    if args.launch.bundled_portables.is_none() {
+        args.launch.bundled_portables = bundled_realm(native_hud_roots(), MOVEMENT_SCENE);
+    }
     Ok(args)
 }
 
+/// A place link's launch options, under the explicit flags, which win. The link's gateway applies
+/// only without `--gateway`, and must then be one [`common::gateway::Gateway::parse_link`] accepts
+/// for the session's base domain.
+fn apply_place_link(
+    launch: &mut system_api_types::launch_options::LaunchOptions,
+    place: platform::deeplink::PlaceLink,
+) -> Result<(), String> {
+    launch.realm = launch.realm.take().or(place.realm);
+    launch.position = launch.position.take().or(place.position);
+    launch.base_domain = launch.base_domain.take().or(place.base_domain);
+    if launch.gateway.is_none() {
+        if let Some(gateway) = place.gateway {
+            let base_domain = common::base_domain::normalize(
+                launch
+                    .base_domain
+                    .as_deref()
+                    .unwrap_or(common::base_domain::DEFAULT),
+            );
+            common::gateway::Gateway::parse_link(&gateway, &base_domain)?;
+            launch.gateway = Some(gateway);
+        }
+    }
+    Ok(())
+}
+
 /// react HUD builds default to the bundled bridge-scene static export (a file realm, loaded with
-/// no server; `pnpm run bundle:native` in react-web generates it). Checked against the cwd
-/// (packaged runs) and the compile-time checkout dir (dev `cargo run` from any directory). If
-/// absent there is NO ui scene — the react HUD's built-in fallback relay covers login/chat/loading.
+/// no server; `pnpm run bundle:native` in react-web generates it). If absent there is NO ui
+/// scene — the react HUD's built-in fallback relay covers login/chat/loading.
 fn default_ui_scene() -> Option<String> {
     #[cfg(feature = "react-hud-cef")]
     {
-        for root in native_hud_roots() {
-            let local = root.join("assets/bridge-scene/BevyExplorerUI");
-            if local.join("about").is_file() {
-                return Some(local.to_string_lossy().into_owned());
-            }
-        }
-        None
+        bundled_realm(native_hud_roots(), "assets/bridge-scene/BevyExplorerUI")
     }
     #[cfg(not(feature = "react-hud-cef"))]
     None
+}
+
+/// The movement scene this build ships, the default portable when `--portables` is absent: its
+/// static export (`pnpm run export-native` in movement-scene writes it), a file realm like the
+/// bundled bridge scene. Absent, the engine's default stands (`DEFAULT_PORTABLES`, the movement
+/// scene's world).
+const MOVEMENT_SCENE: &str = "assets/movement-scene/MovementScene";
+
+/// A file realm the build ships, `realm` under the first of `roots` that has its `about`. The
+/// bridge scene and the movement scene both resolve here, so they share roots and order.
+fn bundled_realm(
+    roots: impl IntoIterator<Item = std::path::PathBuf>,
+    realm: &str,
+) -> Option<String> {
+    roots
+        .into_iter()
+        .map(|root| root.join(realm))
+        .find(|realm| realm.join("about").is_file())
+        .map(|realm| realm.to_string_lossy().into_owned())
 }
 
 #[inline(always)]
@@ -382,9 +414,8 @@ impl Display for UserError {
 
 impl Error for UserError {}
 
-// Roots to search for the bundled native HUD files: cwd, the executable's directory (packaged
-// layouts), and the dev checkout (`cargo run` from any directory).
-#[cfg(feature = "react-hud-cef")]
+// Roots to search for the bundled native HUD files and movement scene: cwd, the dev checkout
+// (`cargo run` from any directory), and the executable's directory (packaged layouts).
 fn native_hud_roots() -> Vec<std::path::PathBuf> {
     let mut roots = vec![
         std::path::PathBuf::from("."),
@@ -404,6 +435,27 @@ mod tests {
     use std::{ffi::OsString, path::Path};
 
     use super::*;
+
+    #[test]
+    fn the_first_root_with_an_exported_movement_scene_is_the_default_portable() {
+        let base = std::env::temp_dir().join(format!("bundled_movement_{}", std::process::id()));
+        let (empty, bundled, later) =
+            (base.join("empty"), base.join("bundled"), base.join("later"));
+        for root in [&bundled, &later] {
+            let realm = root.join("assets/movement-scene/MovementScene");
+            std::fs::create_dir_all(&realm).unwrap();
+            std::fs::write(realm.join("about"), "{}").unwrap();
+        }
+        std::fs::create_dir_all(empty.join("assets/movement-scene/MovementScene")).unwrap();
+        let found = bundled_realm([empty.clone(), bundled.clone(), later], MOVEMENT_SCENE);
+        let none = bundled_realm([empty], MOVEMENT_SCENE);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(
+            found.map(std::path::PathBuf::from),
+            Some(bundled.join("assets/movement-scene/MovementScene"))
+        );
+        assert_eq!(none, None);
+    }
 
     fn spelled(args: &[&str]) -> Vec<OsString> {
         harness_spellings(args.iter().map(OsString::from)).collect()
@@ -464,13 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn gateway_requires_a_native_flag() {
-        let link = DecentralandArguments::try_parse_from([
-            "explorer",
-            "decentraland://?position=1,2&gateway=https://other.test",
-        ])
-        .unwrap();
-        assert!(link.gateway.is_none());
+    fn gateway_is_a_launch_option() {
         let args = DecentralandArguments::try_parse_from([
             "explorer",
             "--gateway",
@@ -480,12 +526,61 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(
-            args.gateway.as_deref(),
+            args.launch.gateway.as_deref(),
             Some("https://gateway.example.test")
         );
         assert_eq!(
             args.launch.services.places.as_deref(),
             Some("https://custom.test/base")
+        );
+    }
+
+    #[test]
+    fn a_link_selects_only_a_decentraland_gateway_and_the_flag_wins() {
+        use system_api_types::launch_options::LaunchOptions;
+        let link = |raw: &str| platform::deeplink::parse_place_link(raw).unwrap();
+
+        let mut launch = LaunchOptions::default();
+        apply_place_link(
+            &mut launch,
+            link("decentraland://open?position=1,2&gateway=https://gateway.decentraland.org"),
+        )
+        .unwrap();
+        assert_eq!(
+            launch.gateway.as_deref(),
+            Some("https://gateway.decentraland.org")
+        );
+        assert_eq!(launch.position.as_deref(), Some("1,2"));
+
+        for raw in [
+            "decentraland://open?gateway=https://gateway.example.test",
+            // an org session never moves onto zone's gateway by link
+            "decentraland://open?gateway=https://gateway.decentraland.zone",
+        ] {
+            let refused = apply_place_link(&mut LaunchOptions::default(), link(raw)).unwrap_err();
+            assert!(refused.contains("--gateway"), "{raw}: {refused}");
+        }
+        let mut zone = LaunchOptions::default();
+        apply_place_link(
+            &mut zone,
+            link("decentraland://open?dclenv=zone&gateway=https://gateway.decentraland.zone"),
+        )
+        .unwrap();
+        assert_eq!(
+            zone.gateway.as_deref(),
+            Some("https://gateway.decentraland.zone")
+        );
+
+        // the flag wins, so the link's gateway is never applied nor refused
+        let mut flagged = LaunchOptions {
+            gateway: Some("https://gateway.example.test".to_owned()),
+            ..Default::default()
+        };
+        let foreign = link("decentraland://open?gateway=https://other.example.test");
+        apply_place_link(&mut flagged, foreign).unwrap();
+        assert_eq!(
+            flagged.gateway.as_deref(),
+            Some("https://gateway.example.test")
         );
     }
 
@@ -628,5 +723,14 @@ mod tests {
     fn the_flag_as_the_harness_spells_it_is_not_clap_s_own() {
         // why `harness_spellings` exists
         assert!(DecentralandArguments::try_parse_from(["x", "-logFile", "run.log"]).is_err());
+    }
+
+    #[test]
+    fn the_headless_only_service_flags_are_unknown_to_the_client() {
+        for flag in ["--storage", "--credits"] {
+            assert!(
+                DecentralandArguments::try_parse_from(["x", flag, "https://example.org"]).is_err()
+            );
+        }
     }
 }

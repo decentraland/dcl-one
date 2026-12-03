@@ -130,7 +130,8 @@ pub fn parse_target(
     let _ = parsed.set_username("");
     let _ = parsed.set_password(None);
     let uri: http::Uri = parsed.as_str().parse()?;
-    let origin = format!("{}://{host}:{port}", parsed.scheme());
+    let origin = common::util::prompt_origin(&parsed)
+        .ok_or_else(|| anyhow!("WebSocket URL has no origin"))?;
 
     if protocols.len() > MAX_PROTOCOLS_BYTES {
         anyhow::bail!("WebSocket protocols are longer than {MAX_PROTOCOLS_BYTES} bytes");

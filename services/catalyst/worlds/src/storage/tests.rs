@@ -1,5 +1,5 @@
 //! The storage contracts against the lib's scratch database
-//! (`CATALYST_TEST_DATABASE_URL`; skipped without it): the store's cache,
+//! (`CATALYST_TEST_DATABASE_URL`; skipped without it): the store's authoritative reads,
 //! listing, byte-identity and quota behaviour; the routes' authorization
 //! matrix (authoritative signer, scoped delegation, owner, covering and
 //! partial deployers, stranger, Genesis LAND authority); the DATABASE.md
@@ -7,6 +7,12 @@
 //! the Genesis scope); and the signed-fetch posture. Rows are scoped by
 //! fresh world names, wallets and Genesis parcels, so the tests share the
 //! database with the other lib tests.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -343,7 +349,7 @@ async fn sneaky_player_update(
 }
 
 #[tokio::test]
-async fn world_single_key_cache_hit_miss_and_write_invalidation() {
+async fn world_single_key_reads_committed_external_writes() {
     let Some(pool) = scratch().await else { return };
     let scope = ns(world_name().key(), "0,0");
     let store = Store::new(pool.clone(), cache_cfg(true));
@@ -362,7 +368,10 @@ async fn world_single_key_cache_hit_miss_and_write_invalidation() {
 
     sneaky_world_update(&pool, &scope, "k", &json!({"sneaky": true})).await;
     let cached = store.world_get(&scope, "k").await.unwrap().unwrap();
-    assert_eq!(&*cached, &*first, "second read must be served by the cache");
+    assert_eq!(
+        serde_json::from_str::<Value>(&cached).unwrap(),
+        json!({"sneaky": true})
+    );
 
     store
         .world_upsert_with_quota(&scope, "k", &ser(&json!({"a": 2})), LIMITS)
@@ -383,7 +392,7 @@ async fn world_single_key_cache_hit_miss_and_write_invalidation() {
 }
 
 #[tokio::test]
-async fn player_single_key_cache_hit_miss_and_write_invalidation() {
+async fn player_single_key_reads_committed_external_writes() {
     let Some(pool) = scratch().await else { return };
     let scope = ns(world_name().key(), "0,0");
     let player = address();
@@ -406,7 +415,10 @@ async fn player_single_key_cache_hit_miss_and_write_invalidation() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(&*cached, &*first, "second read must be served by the cache");
+    assert_eq!(
+        serde_json::from_str::<Value>(&cached).unwrap(),
+        json!("sneaky")
+    );
 
     store
         .player_upsert_with_quota(&scope, &player, "k", &ser(&json!("v2")), LIMITS)
@@ -466,6 +478,16 @@ async fn delete_all_paths_invalidate_their_scope() {
         .await
         .unwrap();
     assert!(store.player_get(&scope, &a, "k").await.unwrap().is_none());
+    assert_eq!(
+        store
+            .player_get(&scope, &b, "k")
+            .await
+            .unwrap()
+            .unwrap()
+            .as_ref(),
+        ser(&json!(b.as_str())),
+        "clearing one player preserves the other player's value"
+    );
     sqlx::query("DELETE FROM worlds.player_storage WHERE realm = $1 AND scene_namespace = $2 AND player_address = $3")
         .bind(scope.realm())
         .bind(scope.scene_namespace())
@@ -474,10 +496,14 @@ async fn delete_all_paths_invalidate_their_scope() {
         .await
         .unwrap();
     assert!(
-        store.player_get(&scope, &b, "k").await.unwrap().is_some(),
-        "per-player clear must not touch other players' cached values"
+        store.player_get(&scope, &b, "k").await.unwrap().is_none(),
+        "a direct SQL delete must be visible without local invalidation"
     );
 
+    store
+        .player_upsert_with_quota(&scope, &b, "k", "1", LIMITS)
+        .await
+        .unwrap();
     store.player_delete_all(&scope).await.unwrap();
     assert!(
         store.player_get(&scope, &b, "k").await.unwrap().is_none(),
@@ -2573,7 +2599,7 @@ async fn seed_genesis_scene(pool: &PgPool) -> (String, String, String, i32) {
          VALUES ('0x0', 'v3', 'scene', $1, $2::json, timezone('UTC', now()), $3, timezone('UTC', now()), '[]'::json) RETURNING id",
     )
     .bind(&id)
-    .bind(json!({ "scene": { "base": p2 } }))
+    .bind(json!({ "v": { "scene": { "base": p2 } } }))
     .bind(vec![p1.clone(), p2.clone()])
     .fetch_one(pool)
     .await
@@ -2590,7 +2616,7 @@ async fn seed_genesis_scene(pool: &PgPool) -> (String, String, String, i32) {
 }
 
 async fn remove_genesis_scene(pool: &PgPool, id: &str, dep_id: i32) {
-    sqlx::query("DELETE FROM social.scene_admins WHERE place_id = (SELECT entity_metadata #>> '{scene,base}' FROM content.deployments WHERE id = $1)")
+    sqlx::query("DELETE FROM social.scene_admins WHERE place_id = (SELECT entity_metadata #>> '{v,scene,base}' FROM content.deployments WHERE id = $1)")
         .bind(dep_id)
         .execute(pool)
         .await
@@ -2880,7 +2906,6 @@ async fn genesis_storage_admits_estate_owner_and_grants_from_the_land_index() {
         pool.clone(),
         crate::http::Outbound::for_tests(),
         settings,
-        None,
     ));
     let policy = Arc::new(
         Policy::new(pool.clone(), PersonalWorldsPolicy::disabled(), None)
@@ -2950,14 +2975,18 @@ async fn genesis_storage_admits_estate_owner_and_grants_from_the_land_index() {
     .unwrap();
 }
 
-/// With only the marketplace LAND reader, a Genesis request is the LAND
-/// owner's of the parcel it names: owning another footprint parcel grants
+/// A Genesis request is the LAND owner's of the parcel it names, read from
+/// the published land-authz index: owning another footprint parcel grants
 /// nothing, nor does a scene admin row.
 #[tokio::test]
 async fn genesis_land_ownership_counts_only_at_the_request_parcel() {
-    use axum::extract::State;
-    let Some(pool) = scratch().await else { return };
-    let (id, p1, p2, dep_id) = seed_genesis_scene(&pool).await;
+    // Readiness is global per network: a database of its own keeps this
+    // fixture from replacing a concurrent test's LAND source (the process
+    // sweep drops it, also after a panic).
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (id, p1, p2, _) = seed_genesis_scene(&pool).await;
     let (owner_key, admin_key) = (random_key(), random_key());
     sqlx::query(
         "INSERT INTO social.scene_admins (place_id, admin_address, added_by) VALUES ($1, $2, $3)",
@@ -2969,36 +2998,31 @@ async fn genesis_land_ownership_counts_only_at_the_request_parcel() {
     .await
     .unwrap();
 
-    // A subgraph where the owner holds p1 only.
-    let x = p1.split_once(',').unwrap().0;
-    let nfts = json!({ "data": { "nfts": [
-        { "searchParcelX": x.to_string(), "searchParcelY": "7", "owner": { "id": address_of(&owner_key) } },
-        { "searchParcelX": x.to_string(), "searchParcelY": "8", "owner": { "id": "0x1111111111111111111111111111111111111111" } },
-    ] } });
-    let subgraph = Router::new()
-        .route(
-            "/subgraph",
-            axum::routing::post(|State(nfts): State<Value>| async move { axum::Json(nfts) }),
-        )
-        .with_state(nfts);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, subgraph).await.unwrap() });
-    let market = crate::chain_index::ChainIndex::new(
+    // A published LAND index where the owner holds p1 only.
+    let settings = crate::land_authz::Settings::for_tests();
+    sqlx::query("INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, folded_block, folded_at, full_replay_started) VALUES ($1, $2, $3, 1, 1, timezone('UTC', now()), true)")
+        .bind(&settings.network).bind(&settings.land_registry).bind(&settings.estate_registry)
+        .execute(&pool).await.unwrap();
+    for (parcel, owner) in [
+        (&p1, address_of(&owner_key)),
+        (
+            &p2,
+            "0x1111111111111111111111111111111111111111".to_string(),
+        ),
+    ] {
+        let parcel = Parcel::parse(parcel).unwrap();
+        sqlx::query("INSERT INTO land_authz.token_right (token_address, token_id, x, y, owner, updated_block, updated_log) VALUES ($1, $2::int::numeric * 340282366920938463463374607431768211456 + $3::int::numeric, $2, $3, $4, 1, 0)")
+            .bind(&settings.land_registry).bind(parcel.x).bind(parcel.y).bind(&owner)
+            .execute(&pool).await.unwrap();
+    }
+    let land = Arc::new(crate::land_authz::LandAuthzState::new(
+        pool.clone(),
         crate::http::Outbound::for_tests(),
-        crate::chain_index::IndexSettings {
-            marketplace_subgraph_url: Some(format!("http://{addr}/subgraph")),
-            ..crate::chain_index::IndexSettings::for_tests()
-        },
-    );
-    market.allow_loopback_for_tests();
+        settings,
+    ));
     let policy = Arc::new(
-        Policy::new(
-            pool.clone(),
-            PersonalWorldsPolicy::disabled(),
-            Some(Arc::new(market)),
-        )
-        .with_subgraph_names(),
+        Policy::new(pool.clone(), PersonalWorldsPolicy::disabled(), None)
+            .with_land_authz(Some(land)),
     );
     let app = router(Arc::new(StorageState::new(
         pool.clone(),
@@ -3026,7 +3050,34 @@ async fn genesis_land_ownership_counts_only_at_the_request_parcel() {
         assert_eq!(status, expected, "{who}");
     }
 
-    remove_genesis_scene(&pool, &id, dep_id).await;
+    // Once the index walks an authorization event past its fold it decides
+    // nothing, with no operators URL configured either: a retryable 503,
+    // never a 401.
+    sqlx::query("UPDATE land_authz.index_cursor SET last_block = 2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) VALUES (2, 0, 0, $1, 'transfer', 1, $2)")
+        .bind(&crate::land_authz::Settings::for_tests().land_registry)
+        .bind(address_of(&admin_key))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app,
+        signed_request(
+            "put",
+            "/values/k",
+            &owner_key,
+            &scene_metadata("main", &p1, &id),
+            None,
+            Some(r#"{"value":2}"#),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["message"], super::errors::LAND_INDEX_NOT_READY_MSG);
 }
 
 /// Nested under `/world-storage`, a signature over the public path verifies
@@ -3736,7 +3787,7 @@ async fn seed_genesis(
          VALUES ('0x0', 'v3', 'scene', $1, $2::json, timezone('UTC', now()), $3, timezone('UTC', now()), '[]'::json) RETURNING id",
     )
     .bind(id)
-    .bind(json!({ "scene": { "base": pointers[0] }, "display": { "title": "Genesis" }, "logsPermissions": logs }))
+    .bind(json!({ "v": { "scene": { "base": pointers[0] }, "display": { "title": "Genesis" }, "logsPermissions": logs } }))
     .bind(pointers)
     .fetch_one(pool)
     .await
@@ -3793,7 +3844,6 @@ impl CollaboratorLandFixture {
             self.pool.clone(),
             crate::http::Outbound::for_tests(),
             crate::land_authz::Settings::for_tests(),
-            None,
         ));
         let policy = Policy::new(self.pool.clone(), PersonalWorldsPolicy::disabled(), None)
             .with_land_authz(Some(land));
@@ -4058,27 +4108,40 @@ async fn genesis_logs_permissions_follow_the_active_pointer() {
         );
     }
 
-    // While ordinary LAND readiness falls back during cursor advancement, a
-    // broken fallback is upstream's 401 for everyone: the owner lookup runs
-    // first and its failure answers before logsPermissions is read.
+    // While the attached index is between walking and publishing, it is the
+    // only LAND authority: a configured manager document that would grant is
+    // not read, and the answer is the index's 503 for everyone, before
+    // logsPermissions is consulted.
     sqlx::query("UPDATE land_authz.index_cursor SET last_block = 101")
         .execute(&pool)
         .await
         .unwrap();
-    let broken_source = fake_land_operators(&pointer, json!(null)).await;
+    sqlx::query("INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) VALUES (101, 0, 0, $1, 'transfer', 1, $2)")
+        .bind(&crate::land_authz::Settings::for_tests().land_registry)
+        .bind(address_of(OUTSIDER_KEY))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let granting_source = fake_land_operators(
+        &pointer,
+        json!({
+            "owner": address_of(&collab_key), "operator": null, "updateOperator": null,
+            "updateManagers": [address_of(OUTSIDER_KEY)], "approvedForAll": []
+        }),
+    )
+    .await;
     let land = Arc::new(crate::land_authz::LandAuthzState::new(
         pool.clone(),
         crate::http::Outbound::for_tests(),
         crate::land_authz::Settings::for_tests(),
-        None,
     ));
     let policy = Policy::new(pool.clone(), PersonalWorldsPolicy::disabled(), None)
         .with_land_authz(Some(land))
         .with_land_operators(Some(LandOperatorsReader::new(
             crate::http::Outbound::for_tests().allowing_private_hosts(),
-            &broken_source,
+            &granting_source,
         )));
-    let broken_app = router(Arc::new(StorageState::new(
+    let unready_app = router(Arc::new(StorageState::new(
         pool.clone(),
         Arc::new(policy),
         Settings::for_tests(None),
@@ -4086,14 +4149,18 @@ async fn genesis_logs_permissions_follow_the_active_pointer() {
     )));
     for key in [collab_key.as_str(), OUTSIDER_KEY] {
         let (status, body) = send(
-            &broken_app,
+            &unready_app,
             signed_request("get", "/values/g", key, &meta, None, None).await,
         )
         .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-        assert_eq!(body["message"], super::FAILED_TO_VERIFY_MSG);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["message"], super::errors::LAND_INDEX_NOT_READY_MSG);
     }
     sqlx::query("UPDATE land_authz.index_cursor SET last_block = 100")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM land_authz.authz_event WHERE block_number = 101")
         .execute(&pool)
         .await
         .unwrap();
@@ -4651,7 +4718,23 @@ async fn genesis_collaboration_requires_redeployment_after_any_parcel_ownership_
         .execute(pool).await.unwrap();
     sqlx::query("UPDATE land_authz.index_cursor SET folded_at = timezone('UTC', now()) - interval '31 minutes'")
         .execute(pool).await.unwrap();
-    assert_genesis_collaboration(&app, &key, &pointers[0], &new, false).await;
+    // A stale fold decides nothing for the attached index: the collaborator
+    // gets the index's 503, not a refusal.
+    let (status, body) = send(
+        &app,
+        signed_request(
+            "put",
+            "/values/epoch",
+            &key,
+            &scene_metadata("main", &pointers[0], &new),
+            None,
+            Some(r#"{"value":1}"#),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["message"], super::errors::LAND_INDEX_NOT_READY_MSG);
     // A stale history index does not prevent the independently configured
     // LAND document source from establishing the current owner's authority.
     let source = fake_land_operators(
@@ -5881,4 +5964,193 @@ async fn health_probes_answer_under_the_prefix() {
             .unwrap();
         assert_eq!(bytes.as_ref(), body.as_bytes(), "{probe}");
     }
+}
+
+#[tokio::test]
+async fn independent_storage_replicas_observe_writes_deletes_and_scope_clears() {
+    let Some(writer_pool) = scratch().await else {
+        return;
+    };
+    let reader_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with((*writer_pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let writer = Store::new(writer_pool, cache_cfg(true));
+    let reader = Store::new(reader_pool.clone(), cache_cfg(true));
+    let scope = ns(world_name().key(), "0,0");
+    let other = ns(world_name().key(), "0,0");
+    let (player, stranger) = (address(), address());
+    for value in ["1", "2"] {
+        writer
+            .world_upsert_with_quota(&scope, "k", value, LIMITS)
+            .await
+            .unwrap();
+        writer
+            .player_upsert_with_quota(&scope, &player, "k", value, LIMITS)
+            .await
+            .unwrap();
+        assert_eq!(
+            reader.world_get(&scope, "k").await.unwrap().as_deref(),
+            Some(value)
+        );
+        assert_eq!(
+            reader
+                .player_get(&scope, &player, "k")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(value)
+        );
+        assert!(
+            reader
+                .player_get(&scope, &stranger, "k")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(reader.world_get(&other, "k").await.unwrap().is_none());
+    }
+    writer.world_delete(&scope, "k").await.unwrap();
+    writer.player_delete(&scope, &player, "k").await.unwrap();
+    assert!(reader.world_get(&scope, "k").await.unwrap().is_none());
+    assert!(
+        reader
+            .player_get(&scope, &player, "k")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for key in ["a", "b"] {
+        writer
+            .world_upsert_with_quota(&scope, key, "3", LIMITS)
+            .await
+            .unwrap();
+        for who in [&player, &stranger] {
+            writer
+                .player_upsert_with_quota(&scope, who, key, "3", LIMITS)
+                .await
+                .unwrap();
+            assert!(reader.player_get(&scope, who, key).await.unwrap().is_some());
+        }
+        assert!(reader.world_get(&scope, key).await.unwrap().is_some());
+    }
+    writer
+        .player_delete_all_for_player(&scope, &player)
+        .await
+        .unwrap();
+    assert!(
+        reader
+            .player_get(&scope, &player, "a")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reader
+            .player_get(&scope, &stranger, "a")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    writer.player_delete_all(&scope).await.unwrap();
+    writer.world_delete_all(&scope).await.unwrap();
+    for key in ["a", "b"] {
+        assert!(reader.world_get(&scope, key).await.unwrap().is_none());
+        assert!(
+            reader
+                .player_get(&scope, &stranger, key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    writer
+        .world_upsert_with_quota(&scope, "restart", "4", LIMITS)
+        .await
+        .unwrap();
+    let restarted = Store::new(reader_pool.clone(), cache_cfg(true));
+    assert_eq!(
+        restarted
+            .world_get(&scope, "restart")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("4")
+    );
+    reader_pool.close().await;
+    assert!(restarted.world_get(&scope, "restart").await.is_err());
+}
+
+/// A new world scene identity is the id Places derives for the same
+/// deployment; a redeployment over that one scene keeps it. An id already on
+/// record is not given out again: the creating entity published once more
+/// gets a random identity, whether the first one moved to other parcels and
+/// is still active or was retired.
+#[tokio::test]
+async fn a_new_scene_identity_is_derived_from_the_deployment_that_creates_it() {
+    let Some(pool) = scratch().await else { return };
+    let world = world_name();
+    seed_world(&pool, &world, None).await;
+    let derived =
+        |entity: &str| crate::explore::places::world_deployment_place_id(world.key(), entity);
+
+    seed_scene(
+        &pool,
+        &world,
+        "bafkrei-first",
+        &["0,0", "0,1"],
+        Some("0,0"),
+        false,
+    )
+    .await;
+    let first = active_identity(&pool, &world, "0,0").await.unwrap();
+    assert_eq!(first, derived("bafkrei-first"));
+
+    // A moved base over the one scene it replaces is the same place.
+    redeploy(
+        &pool,
+        &world,
+        &["bafkrei-first"],
+        "bafkrei-second",
+        &["0,1", "0,2"],
+        Some("0,1"),
+    )
+    .await;
+    assert_eq!(active_identity(&pool, &world, "0,1").await, Some(first));
+
+    // The identity moved off 0,0. Its creating entity published again there
+    // overlaps nothing: the derived id is the active identity's, so this
+    // scene gets a random one and the moved identity is untouched.
+    seed_scene(&pool, &world, "bafkrei-first", &["0,0"], Some("0,0"), false).await;
+    let again = active_identity(&pool, &world, "0,0").await.unwrap();
+    assert_ne!(again, first);
+    assert_eq!(again.get_version_num(), 4);
+    assert_eq!(active_identity(&pool, &world, "0,1").await, Some(first));
+    delete_scene(&pool, &world, "bafkrei-first").await;
+
+    delete_scene(&pool, &world, "bafkrei-second").await;
+    assert_eq!(active_identity(&pool, &world, "0,1").await, None);
+
+    // The creating entity comes back: its derived id belongs to the retired
+    // identity, which stays retired.
+    seed_scene(
+        &pool,
+        &world,
+        "bafkrei-first",
+        &["0,0", "0,1"],
+        Some("0,0"),
+        false,
+    )
+    .await;
+    let returned = active_identity(&pool, &world, "0,0").await.unwrap();
+    assert_ne!(returned, first);
+    assert_eq!(returned.get_version_num(), 4);
+    let retired: bool =
+        sqlx::query_scalar("SELECT NOT active FROM explore.world_scene_place WHERE identity = $1")
+            .bind(first)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(retired);
 }

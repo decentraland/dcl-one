@@ -142,6 +142,7 @@ services! {
     "Intl" => intl,
     "BevyExplorerApi" => bevy_explorer_api,
     "LocalStorage" => local_storage,
+    "SceneCredits" => scene_credits,
 }
 
 const METHODS_PER_SERVICE: i32 = 256;

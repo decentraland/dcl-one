@@ -552,6 +552,7 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
             "a step extends an enum with ALTER TYPE ... ADD VALUE IF NOT EXISTS and changes a type in no other way",
         ),
         ("CREATE", "OR") if k(2) == "REPLACE" && k(3) == "FUNCTION" => Ok(StepStatement::Plain),
+        ("CREATE", "OR") if k(2) == "REPLACE" && k(3) == "TRIGGER" => Ok(StepStatement::Plain),
         ("CREATE", "FUNCTION") => match at(2).split_once('.') {
             Some((schema, name)) if hash_named_prefix(name).is_some() => {
                 Ok(StepStatement::CreateFunction {
@@ -1975,6 +1976,7 @@ mod tests {
             "ALTER TABLE a.t ALTER COLUMN c DROP NOT NULL",
             "ALTER TYPE a.kind ADD VALUE IF NOT EXISTS 'x'",
             "CREATE OR REPLACE FUNCTION a.f() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$",
+            "CREATE OR REPLACE TRIGGER a_t AFTER INSERT ON a.t FOR EACH ROW EXECUTE FUNCTION a.f()",
             "CREATE FUNCTION a.f_47d21316abf2(text) RETURNS int LANGUAGE sql RETURN 1",
             "UPDATE a.t SET c = 1 WHERE c IS NULL",
             "COMMENT ON COLUMN a.t.c IS 'x'",
@@ -2272,6 +2274,71 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sale_accounting_records_the_step_when_the_bid_fee_check_already_exists() {
+        use crate::scratch::{OwnedDatabase, Schema};
+
+        let Some(db) = OwnedDatabase::new("sale_step", Schema::Full, 2).await else {
+            return;
+        };
+        let pool = &db.pool;
+        let step = "0064_shop_sale_accounting";
+        let migration = parse_steps(crate::MIGRATIONS_SQL)
+            .into_iter()
+            .find(|migration| migration.name == step)
+            .unwrap();
+        // Start the fee column from its pre-0064 state, then apply the real step
+        // outside the ledger so its NOT VALID check exists when migrate runs.
+        sqlx::query("ALTER TABLE shop.sale_event DROP COLUMN bid_fee")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM meta.schema_steps WHERE step=$1")
+            .bind(step)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(migration.sql.as_str()))
+            .execute(pool)
+            .await
+            .unwrap();
+        let constraint = || {
+            sqlx::query_as::<_, (i64, bool)>(
+                "SELECT oid::bigint, convalidated FROM pg_constraint
+                 WHERE conrelid='shop.sale_event'::regclass AND conname='sale_event_bid_fee_check'",
+            )
+            .fetch_one(pool)
+        };
+        let before = constraint().await.unwrap();
+        assert!(!before.1, "0064 leaves validation to the operator");
+
+        let applied = migrate(pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        assert_eq!(applied.steps, [step]);
+        assert_eq!(constraint().await.unwrap(), before);
+        let receipt = || {
+            sqlx::query_as::<_, (String, bool, chrono::NaiveDateTime)>(
+                "SELECT sha256, created_fresh, applied_at FROM meta.schema_steps WHERE step=$1",
+            )
+            .bind(step)
+            .fetch_one(pool)
+        };
+        let recorded = receipt().await.unwrap();
+        assert_eq!(recorded.0, migration.sha256);
+        assert!(!recorded.1, "the runner records the step as migrated");
+
+        assert!(
+            migrate(pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(receipt().await.unwrap(), recorded);
+        assert_eq!(constraint().await.unwrap(), before);
+        db.drop().await;
     }
 
     /// A column a release added to an existing table arrives through a step:

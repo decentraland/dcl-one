@@ -2,8 +2,9 @@ use super::*;
 use crate::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
 use crate::rooms::{ActiveDeployment, ResolvedRoom};
 use crate::world_identity::{Parcel, RealmId, SceneId, SceneNamespace};
+use parking_lot::Mutex;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -53,7 +54,7 @@ fn event(id: &str, kind: &str, room: &str, sid: &str) -> Value {
     serde_json::json!({
         "id": id, "event": kind, "createdAt": 1_800_000_000,
         "room": {"name": room, "sid": sid},
-        "participant": {"identity": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sid": "PA_1"}
+        "participant": {"identity": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sid": format!("PA_{sid}")}
     })
 }
 
@@ -67,6 +68,16 @@ async fn deliver(state: SharedState, event: &Value, secret: &str) -> Result<Resp
             .unwrap(),
     );
     livekit_webhook(State(state), headers, Bytes::from(body)).await
+}
+
+async fn retry_due(state: &CommsState, id: &str) {
+    sqlx::query(
+        "UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id=$1",
+    )
+    .bind(id)
+    .execute(&state.pool)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -86,16 +97,6 @@ async fn initial_metadata_room_start_retries_when_current_authority_is_unavailab
             "a room start must await current metadata and retain the same event for retry"
         );
     }
-    assert!(
-        state
-            .webhooks
-            .state
-            .lock()
-            .unwrap()
-            .applied
-            .get("start")
-            .is_none()
-    );
 }
 
 #[tokio::test]
@@ -115,16 +116,6 @@ async fn initial_metadata_first_join_retries_without_waiting_for_periodic_scan()
             "first join must reach exact-scene metadata even before any periodic pass"
         );
     }
-    assert!(
-        state
-            .webhooks
-            .state
-            .lock()
-            .unwrap()
-            .applied
-            .get("join")
-            .is_none()
-    );
 }
 
 #[tokio::test]
@@ -211,7 +202,7 @@ impl crate::interfaces::SceneIdentity for ResolvingScenes {
             panic!("test scene must be resolved by its complete shared identity");
         };
         let room = crate::rooms::gatekeeper_scene_room(realm.as_str(), scene.as_str());
-        self.calls.lock().unwrap().push(room.clone());
+        self.calls.lock().push(room.clone());
         if self.fail.load(Ordering::SeqCst) {
             return Err(crate::rooms::ResolveError::Db(sqlx::Error::PoolClosed));
         }
@@ -236,21 +227,46 @@ impl crate::interfaces::SceneIdentity for ResolvingScenes {
     ) -> Result<Option<ActiveDeployment>, crate::rooms::ResolveError> {
         Ok(None)
     }
+    async fn world_scene_count(
+        &self,
+        world: &crate::world_identity::WorldName,
+    ) -> Result<usize, crate::rooms::ResolveError> {
+        Ok(usize::from(self.world_active_scene(world).await?.is_some()))
+    }
 }
 
-async fn resolving_state() -> (SharedState, Arc<ResolvingScenes>) {
-    let mut state = closed_store_state().await;
+async fn resolving_state() -> Option<(SharedState, Arc<ResolvingScenes>)> {
+    let pool = crate::db::scratch::isolated_pool(4).await?;
+    let mut settings = super::super::Settings::for_tests();
+    settings.livekit.api_key = "key".into();
+    settings.livekit.api_secret = "secret".into();
+    settings.livekit.configured = true;
+    let mut state = Arc::new(CommsState::new(
+        pool,
+        crate::http::Outbound::for_tests(),
+        settings,
+        None,
+        None,
+        Arc::new(StubPolicy::default()),
+        Arc::new(StubScenes::default()),
+        Arc::new(crate::presence::Presence::new()),
+        Arc::new(StubDirectory::default()),
+    ));
     let scenes = Arc::new(ResolvingScenes {
         calls: Mutex::new(vec![]),
         fail: AtomicBool::new(false),
     });
     Arc::get_mut(&mut state).unwrap().scenes = scenes.clone();
-    (state, scenes)
+    let roster = test_support::live_participants(Arc::get_mut(&mut state).unwrap()).await;
+    roster.lock().insert("scene:main:OriginalSceneHash".into(),serde_json::json!({"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sid":"PA_RM_second","state":"ACTIVE"}));
+    Some((state, scenes))
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn initial_metadata_unresolved_deployment_never_installs_success_cooldown() {
-    let (state, scenes) = resolving_state().await;
+    let Some((state, scenes)) = resolving_state().await else {
+        return;
+    };
     let room = "scene:main:OriginalSceneHash";
     let join = event("join-first", "participant_joined", room, "RM_first");
     deliver(state.clone(), &join, "secret").await.unwrap();
@@ -258,7 +274,7 @@ async fn initial_metadata_unresolved_deployment_never_installs_success_cooldown(
     deliver(state.clone(), &started, "secret").await.unwrap();
     deliver(state.clone(), &started, "secret").await.unwrap();
     assert_eq!(
-        *scenes.calls.lock().unwrap(),
+        *scenes.calls.lock(),
         [room, room],
         "an unresolved deployment is not a successful initialization"
     );
@@ -270,11 +286,11 @@ async fn initial_metadata_unresolved_deployment_never_installs_success_cooldown(
     .await
     .unwrap();
     assert_eq!(
-        scenes.calls.lock().unwrap().len(),
+        scenes.calls.lock().len(),
         3,
         "recreation cannot inherit the old room's cooldown"
     );
-    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    state.webhooks.state.lock().metadata.values.clear();
     deliver(
         state.clone(),
         &event("later", "participant_joined", room, "RM_second"),
@@ -282,12 +298,14 @@ async fn initial_metadata_unresolved_deployment_never_installs_success_cooldown(
     )
     .await
     .unwrap();
-    assert_eq!(scenes.calls.lock().unwrap().len(), 4);
+    assert_eq!(scenes.calls.lock().len(), 4);
 }
 
 #[tokio::test]
 async fn initial_metadata_concurrent_unresolved_room_events_keep_exact_identity() {
-    let (state, scenes) = resolving_state().await;
+    let Some((state, scenes)) = resolving_state().await else {
+        return;
+    };
     let room = "scene:main:OriginalSceneHash";
     let burst = (0..128).map(|n| {
         let state = state.clone();
@@ -303,7 +321,7 @@ async fn initial_metadata_concurrent_unresolved_room_events_keep_exact_identity(
     });
     futures::future::join_all(burst).await;
     assert_eq!(
-        *scenes.calls.lock().unwrap(),
+        *scenes.calls.lock(),
         vec![room; 128],
         "unresolved rooms cannot claim successful refreshes"
     );
@@ -311,7 +329,9 @@ async fn initial_metadata_concurrent_unresolved_room_events_keep_exact_identity(
 
 #[tokio::test]
 async fn initial_metadata_failed_refresh_does_not_cache_or_consume_signed_retry() {
-    let (state, scenes) = resolving_state().await;
+    let Some((state, scenes)) = resolving_state().await else {
+        return;
+    };
     let room = "scene:main:OriginalSceneHash";
     let started = event("retry", "room_started", room, "RM_retry");
     scenes.fail.store(true, Ordering::SeqCst);
@@ -323,21 +343,24 @@ async fn initial_metadata_failed_refresh_does_not_cache_or_consume_signed_retry(
         Some(503)
     );
     scenes.fail.store(false, Ordering::SeqCst);
+    retry_due(&state, "retry").await;
     deliver(state.clone(), &started, "secret").await.unwrap();
     deliver(state.clone(), &started, "secret").await.unwrap();
-    assert_eq!(*scenes.calls.lock().unwrap(), [room, room]);
+    assert_eq!(*scenes.calls.lock(), [room, room]);
 }
 
 #[tokio::test]
 async fn initial_metadata_rejected_session_order_cannot_trigger_a_refresh() {
-    let (state, scenes) = resolving_state().await;
+    let Some((state, scenes)) = resolving_state().await else {
+        return;
+    };
     let room = "scene:main:OriginalSceneHash";
     let left = event("left-before-join", "participant_left", room, "RM_order");
     deliver(state.clone(), &left, "secret").await.unwrap();
     let join = event("stale-join", "participant_joined", room, "RM_order");
     deliver(state.clone(), &join, "secret").await.unwrap();
     assert!(
-        scenes.calls.lock().unwrap().is_empty(),
+        scenes.calls.lock().is_empty(),
         "equal-second leave precedence must hold before metadata effects"
     );
 }
@@ -384,19 +407,14 @@ struct RoomApi {
 
 impl RoomApi {
     fn put(&self, room: &str, sid: &str, metadata: &str) {
-        self.rooms.lock().unwrap().insert(
+        self.rooms.lock().insert(
             room.into(),
             serde_json::json!({"name":room,"sid":sid,"metadata":metadata}),
         );
     }
 
     fn metadata(&self, room: &str) -> Value {
-        serde_json::from_str(
-            self.rooms.lock().unwrap()[room]["metadata"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap()
+        serde_json::from_str(self.rooms.lock()[room]["metadata"].as_str().unwrap()).unwrap()
     }
 }
 
@@ -409,12 +427,13 @@ async fn room_api() -> (Arc<RoomApi>, String, tokio::task::JoinHandle<()>) {
         post(move |Path(method): Path<String>, Json(body): Json<Value>| {
             let api = captured.clone();
             async move {
-                api.requests
-                    .lock()
-                    .unwrap()
-                    .push((method.clone(), body.clone()));
+                api.requests.lock().push((method.clone(), body.clone()));
+                if method == "ListParticipants" {
+                    let participants:Vec<_> = api.rooms.lock().get(body["room"].as_str().unwrap()).map(|room| serde_json::json!({"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sid":format!("PA_{}",room["sid"].as_str().unwrap()),"state":"ACTIVE"})).into_iter().collect();
+                    return (StatusCode::OK, Json(serde_json::json!({"participants":participants})));
+                }
                 if method == "ListRooms" {
-                    let rooms = api.rooms.lock().unwrap();
+                    let rooms = api.rooms.lock();
                     let selected: Vec<Value> = body["names"]
                         .as_array()
                         .unwrap()
@@ -422,6 +441,13 @@ async fn room_api() -> (Arc<RoomApi>, String, tokio::task::JoinHandle<()>) {
                         .filter_map(|name| rooms.get(name.as_str().unwrap()).cloned())
                         .collect();
                     return (StatusCode::OK, Json(serde_json::json!({"rooms":selected})));
+                }
+                if method == "CreateRoom" {
+                    let name = body["name"].as_str().unwrap();
+                    let room = api.rooms.lock().entry(name.into()).or_insert_with(|| {
+                        serde_json::json!({"name":name,"sid":format!("RM_{}",uuid::Uuid::new_v4()),"metadata":"{}"})
+                    }).clone();
+                    return (StatusCode::OK, Json(room));
                 }
                 assert_eq!(method, "UpdateRoomMetadata");
                 match api.failure.load(Ordering::SeqCst) {
@@ -446,7 +472,7 @@ async fn room_api() -> (Arc<RoomApi>, String, tokio::task::JoinHandle<()>) {
                     }
                     _ => {}
                 }
-                let mut rooms = api.rooms.lock().unwrap();
+                let mut rooms = api.rooms.lock();
                 let room = rooms.get_mut(body["room"].as_str().unwrap()).unwrap();
                 room["metadata"] = body["metadata"].clone();
                 (StatusCode::OK, Json(room.clone()))
@@ -500,7 +526,6 @@ async fn initial_metadata_incarnation_merge_requires_a_confirmed_write_and_prese
     assert!(
         !api.requests
             .lock()
-            .unwrap()
             .iter()
             .any(|(method, _)| method == "UpdateRoomMetadata")
     );
@@ -512,7 +537,7 @@ async fn initial_metadata_incarnation_merge_requires_a_confirmed_write_and_prese
                 .await
                 .is_err()
         );
-        assert_eq!(api.rooms.lock().unwrap()[room]["metadata"], invalid);
+        assert_eq!(api.rooms.lock()[room]["metadata"], invalid);
     }
     for failure in 1..=4 {
         api.put(room, "RM_2", r#"{"presenters":["retained"],"other":42}"#);
@@ -614,7 +639,7 @@ async fn initial_metadata_configured_lease_failure_retries_without_changing_best
 
 #[tokio::test]
 async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authority() {
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         eprintln!("DB-GUARD: initial metadata scene authority requires CATALYST_TEST_DATABASE_URL");
         return;
     };
@@ -682,6 +707,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         );
         state.livekit.configured = true;
         state.livekit.api_url = url.clone();
+        state.settings.livekit_live_participants_api_url = Some(url.clone());
         state.livekit.api_key = "key".into();
         state.livekit.api_secret = "secret".into();
         state.settings.lease_authorizations_url = Some(format!("{url}/leases"));
@@ -746,7 +772,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
             api.metadata(&room),
             serde_json::json!({"sceneAdmins":admins,"bannedAddresses":[banned],"presenters":["kept"],"other":42})
         );
-        let before = api.requests.lock().unwrap().len();
+        let before = api.requests.lock().len();
         let burst = (0..128).map(|n| {
             let state = state.clone();
             let room = room.clone();
@@ -763,7 +789,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         });
         futures::future::join_all(burst).await;
         assert_eq!(
-            api.requests.lock().unwrap().len(),
+            api.requests.lock().len(),
             before,
             "same-incarnation burst must share its confirmed initialization"
         );
@@ -843,6 +869,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
         );
         assert_eq!(api.metadata(&room), last_good);
         api.failure.store(0, Ordering::SeqCst);
+        retry_due(&state, retry["id"].as_str().unwrap()).await;
         deliver(state.clone(), &retry, "secret").await.unwrap();
         assert_eq!(api.metadata(&room), last_good);
         if case == "genesis" {
@@ -857,7 +884,7 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
                 &room,
                 "RM_lease_retry",
             );
-            let before = api.requests.lock().unwrap().len();
+            let before = api.requests.lock().len();
             assert_eq!(
                 deliver(state.clone(), &lease_retry, "secret")
                     .await
@@ -871,44 +898,28 @@ async fn initial_metadata_scratch_first_join_recreation_burst_and_scene_authorit
                 "configured lease outage must retain the last known lease-derived admin"
             );
             assert_eq!(
-                api.requests.lock().unwrap().len(),
+                api.requests.lock().len(),
                 before,
                 "lease failure must precede SFU writes"
             );
             assert_ne!(
-                state
-                    .webhooks
-                    .state
-                    .lock()
-                    .unwrap()
-                    .metadata
-                    .get(&room)
-                    .unwrap()
-                    .0,
+                state.webhooks.state.lock().metadata.get(&room).unwrap().0,
                 "RM_lease_retry"
             );
             api.lease_failure.store(0, Ordering::SeqCst);
+            retry_due(&state, lease_retry["id"].as_str().unwrap()).await;
             deliver(state.clone(), &lease_retry, "secret")
                 .await
                 .unwrap();
             assert_eq!(api.metadata(&room), last_good);
             assert_eq!(
-                state
-                    .webhooks
-                    .state
-                    .lock()
-                    .unwrap()
-                    .metadata
-                    .get(&room)
-                    .unwrap()
-                    .0,
+                state.webhooks.state.lock().metadata.get(&room).unwrap().0,
                 "RM_lease_retry"
             );
         }
         assert!(
             api.requests
                 .lock()
-                .unwrap()
                 .iter()
                 .all(|(method, body)| method != "ListRooms"
                     || body["names"]

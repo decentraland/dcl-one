@@ -2,8 +2,8 @@
 //! upstream comms-gatekeeper b42d45c7b `test/integration/cast/*` and
 //! `test/unit/cast/*`, against a local LiveKit Twirp fixture (rooms and
 //! ingresses in memory) and the scratch database.
+use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
@@ -19,11 +19,13 @@ use crate::world_identity::{Parcel, RealmId, SceneId, WorldName};
 
 const SCENE_SIGNER: &str = crate::gatekeeper::auth::SCENE_SIGNER;
 
+type PhysicalParticipants = HashMap<String, Vec<(String, i64, String)>>;
+
 #[derive(Default)]
 struct LiveKitFixture {
     rooms: Mutex<HashMap<String, String>>,
-    /// Connected participants per room: identity and join time (unix seconds).
-    participants: Mutex<HashMap<String, Vec<(String, i64)>>>,
+    /// Connected participants per room: identity, join time and physical SID.
+    participants: Mutex<PhysicalParticipants>,
     removed: Mutex<Vec<String>>,
     /// CreateIngress and CreateRoom answer 500 while set.
     fail_ingress: std::sync::atomic::AtomicBool,
@@ -44,7 +46,7 @@ struct LiveKitFixture {
 
 impl LiveKitFixture {
     fn metadata(&self, room: &str) -> Value {
-        let rooms = self.rooms.lock().unwrap();
+        let rooms = self.rooms.lock();
         rooms
             .get(room)
             .map(|m| serde_json::from_str(m).unwrap_or(Value::Null))
@@ -54,25 +56,25 @@ impl LiveKitFixture {
     fn set_metadata(&self, room: &str, metadata: Value) {
         self.rooms
             .lock()
-            .unwrap()
             .insert(room.to_owned(), metadata.to_string());
     }
 
     fn join(&self, room: &str, identity: &str, joined_at: i64) {
-        self.participants
-            .lock()
-            .unwrap()
-            .entry(room.to_owned())
-            .or_default()
-            .push((identity.to_owned(), joined_at));
+        self.join_session(room, identity, joined_at, &format!("PA_{}", Uuid::new_v4()));
+    }
+
+    fn join_session(&self, room: &str, identity: &str, joined_at: i64, sid: &str) {
+        let mut all = self.participants.lock();
+        let participants = all.entry(room.to_owned()).or_default();
+        participants.retain(|(id, _, _)| id != identity);
+        participants.push((identity.to_owned(), joined_at, sid.to_owned()));
     }
 
     fn connected(&self, room: &str) -> Vec<String> {
         self.participants
             .lock()
-            .unwrap()
             .get(room)
-            .map(|p| p.iter().map(|(id, _)| id.clone()).collect())
+            .map(|p| p.iter().map(|(id, _, _)| id.clone()).collect())
             .unwrap_or_default()
     }
 
@@ -113,7 +115,6 @@ impl LiveKitFixture {
                     let items: Vec<Value> = h
                         .ingress_status
                         .lock()
-                        .unwrap()
                         .get(&id)
                         .map(|status| json!({"ingressId": id, "state": {"status": status}}))
                         .into_iter()
@@ -140,7 +141,7 @@ impl LiveKitFixture {
             .route(
                 "/twirp/livekit.RoomService/ListRooms",
                 axum::routing::post(move |Json(body): Json<Value>| {
-                    let rooms = c.rooms.lock().unwrap().clone();
+                    let rooms = c.rooms.lock().clone();
                     async move {
                         let names: Vec<String> = body["names"]
                             .as_array()
@@ -161,7 +162,7 @@ impl LiveKitFixture {
                     let name = body["name"].as_str().unwrap().to_owned();
                     let failing = d.fail_rooms.load(Ordering::SeqCst);
                     if !failing {
-                        d.rooms.lock().unwrap().entry(name.clone()).or_default();
+                        d.rooms.lock().entry(name.clone()).or_default();
                     }
                     async move {
                         if failing {
@@ -178,7 +179,6 @@ impl LiveKitFixture {
                     let metadata = body["metadata"].as_str().unwrap().to_owned();
                     e.rooms
                         .lock()
-                        .unwrap()
                         .insert(name.clone(), metadata.clone());
                     async move { Json(json!({"name": name, "sid": "RM_cast", "metadata": metadata})) }
                 }),
@@ -192,11 +192,10 @@ impl LiveKitFixture {
                     let listed: Vec<Value> = f
                         .participants
                         .lock()
-                        .unwrap()
                         .get(&room)
                         .map(|p| {
                             p.iter()
-                                .map(|(id, at)| json!({"sid": format!("PA_{id}"), "identity": id, "metadata": "", "joinedAt": at.to_string()}))
+                                .map(|(id, at, sid)| json!({"sid": sid, "identity": id, "state":"ACTIVE", "metadata": "", "joinedAt": at.to_string()}))
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -214,10 +213,10 @@ impl LiveKitFixture {
                     let room = body["room"].as_str().unwrap().to_owned();
                     let identity = body["identity"].as_str().unwrap().to_owned();
                     let removed = (!g.fail_participants.load(Ordering::SeqCst)).then(|| {
-                        if let Some(p) = g.participants.lock().unwrap().get_mut(&room) {
-                            p.retain(|(id, _)| *id != identity);
+                        if let Some(p) = g.participants.lock().get_mut(&room) {
+                            p.retain(|(id, _, _)| *id != identity);
                         }
-                        g.removed.lock().unwrap().push(identity);
+                        g.removed.lock().push(identity);
                         Json(json!({}))
                     });
                     async move { removed.ok_or(StatusCode::INTERNAL_SERVER_ERROR) }
@@ -330,6 +329,12 @@ impl crate::interfaces::SceneIdentity for TwoScenes {
     ) -> Result<Option<ActiveDeployment>, crate::rooms::ResolveError> {
         Ok(self.world.deployment.clone())
     }
+    async fn world_scene_count(
+        &self,
+        world: &crate::world_identity::WorldName,
+    ) -> Result<usize, crate::rooms::ResolveError> {
+        Ok(usize::from(self.world_active_scene(world).await?.is_some()))
+    }
 }
 
 struct Harness {
@@ -389,6 +394,7 @@ async fn harness_tuned(
         });
     }
     state.policy = Arc::new(policy);
+    state.settings.livekit_live_participants_api_url = Some(url.clone());
     state.livekit.api_url = url;
     tune(&mut state);
     let state = Arc::new(state);
@@ -461,6 +467,17 @@ async fn seed_world(pool: &PgPool, world: &WorldName) {
         .execute(pool)
         .await
         .unwrap();
+}
+
+/// `world`'s catalogue place under `id`: a world mints keys only while listed.
+async fn seed_world_place(pool: &PgPool, id: &str, world: &WorldName) {
+    seed_place(
+        pool,
+        id,
+        json!({"world": true, "world_name": world.display(), "positions": ["0,0"]}),
+        "0,0",
+    )
+    .await;
 }
 
 /// A stream credential row as a stream link stores it.
@@ -932,7 +949,6 @@ async fn a_scene_admin_gets_a_stream_link_that_is_reused_until_it_expires() {
     h.livekit
         .ingress_status
         .lock()
-        .unwrap()
         .insert(ingress_id, "ENDPOINT_PUBLISHING".into());
     let (status, body) = h
         .signed(KEY, "GET", path, &scene_metadata(&scene), None)
@@ -981,7 +997,6 @@ async fn a_stale_streaming_flag_does_not_block_a_new_stream_link() {
         h.livekit
             .ingress_status
             .lock()
-            .unwrap()
             .insert(ingress_id.clone(), live.into());
         let (status, body) = h
             .signed(KEY, "GET", path, &scene_metadata(&scene), None)
@@ -991,7 +1006,7 @@ async fn a_stale_streaming_flag_does_not_block_a_new_stream_link() {
     assert_eq!(h.livekit.ingresses.load(Ordering::SeqCst), 1);
 
     // LiveKit no longer knows the ingress: the flag is stale, the credential replaced.
-    h.livekit.ingress_status.lock().unwrap().remove(&ingress_id);
+    h.livekit.ingress_status.lock().remove(&ingress_id);
     let (status, renewed) = h
         .signed(KEY, "GET", path, &scene_metadata(&scene), None)
         .await;
@@ -1052,12 +1067,14 @@ async fn a_world_scene_admin_gets_a_link_watchers_open_by_world_name() {
         body["watcherLink"],
         format!("https://cast.example/w/{}", world.display())
     );
-    // Untitled: the place id names it.
-    assert_eq!(body["placeName"], place_id.as_str());
+    // The key is the scene's, stored under its place; untitled, the place id names it.
+    let scene_place = room.deployment.as_ref().unwrap().place_key();
+    assert_eq!(body["placeId"], scene_place.as_str());
+    assert_eq!(body["placeName"], scene_place.as_str());
     let stored: String = sqlx::query_scalar(
         "SELECT room_id FROM social.scene_stream_access WHERE place_id = $1 AND active",
     )
-    .bind(&place_id)
+    .bind(&scene_place)
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -1412,6 +1429,649 @@ async fn a_viewer_watches_a_parcel_or_world_stream_unless_banned() {
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{location}");
     }
+}
+
+/// The harness resolver ([`StubScenes`]) with a world of `count` scenes.
+struct CountedScenes {
+    inner: StubScenes,
+    count: usize,
+}
+
+#[async_trait::async_trait]
+impl crate::interfaces::SceneIdentity for CountedScenes {
+    async fn classify_room(
+        &self,
+        room: &str,
+    ) -> Result<crate::rooms::RoomClassification, crate::rooms::ResolveError> {
+        self.inner.classify_room(room).await
+    }
+    async fn resolve(
+        &self,
+        request: crate::rooms::RoomRequest<'_>,
+    ) -> Result<ResolvedRoom, crate::rooms::ResolveError> {
+        self.inner.resolve(request).await
+    }
+    async fn world_scene(
+        &self,
+        world: &WorldName,
+        scene: &SceneId,
+    ) -> Result<Option<ActiveDeployment>, crate::rooms::ResolveError> {
+        self.inner.world_scene(world, scene).await
+    }
+    async fn world_active_scene(
+        &self,
+        world: &WorldName,
+    ) -> Result<Option<ActiveDeployment>, crate::rooms::ResolveError> {
+        self.inner.world_active_scene(world).await
+    }
+    async fn world_scene_count(
+        &self,
+        _world: &WorldName,
+    ) -> Result<usize, crate::rooms::ResolveError> {
+        Ok(self.count)
+    }
+}
+
+/// A world location names one scene: the one on the body's parcel, or the
+/// world's only scene; a multi-scene world needs the parcel (upstream's
+/// `fetchWorldSceneId`), and its stream link carries it, unless one scene
+/// room alone has a key (an older `/w/<world>` link). A parcel with no
+/// scene and a world lobby name none. The watcher reads that scene's key.
+#[tokio::test]
+async fn a_multi_scene_world_needs_the_parcel_to_watch_a_scene() {
+    let Some(pool) = scratch().await else { return };
+    let world = WorldName::parse(&format!("castmulti{}.dcl.eth", tag())).unwrap();
+    seed_world(&pool, &world).await;
+    seed_world_place(&pool, &format!("castmulti-place-{}", tag()), &world).await;
+    let scene_id = format!("bafkreimulti{}", tag());
+    let room = resolved_room(RealmId::World(world.clone()), &scene_id, "3,4");
+    let lobby = ResolvedRoom {
+        realm: RealmId::World(world.clone()),
+        scene_id: None,
+        deployment: None,
+        room: crate::rooms::worlds_service_world_room(&world),
+    };
+    let watch = |parcel: Option<&str>| {
+        let mut body = json!({"location": world.display(), "identity": "Viewer"});
+        if let Some(parcel) = parcel {
+            body["parcel"] = json!(parcel);
+        }
+        body
+    };
+    let metadata = json!({
+        "signer": SCENE_SIGNER,
+        "sceneId": scene_id,
+        "parcel": "3,4",
+        "realm": {"serverName": world.display(), "hostname": "worlds-content-server.example", "protocol": "v3"},
+    });
+    let viewer = random_key();
+    for (count, resolved) in [(1, &room), (2, &room), (1, &lobby)] {
+        let scenes = CountedScenes {
+            inner: StubScenes {
+                room: Ok(resolved.clone()),
+                scene: Ok(None),
+            },
+            count,
+        };
+        let h = harness_tuned(
+            pool.clone(),
+            None,
+            StubPolicy {
+                admin: PermissionDecision::Allowed,
+                ..Default::default()
+            },
+            None,
+            |state| state.scenes = Arc::new(scenes),
+        )
+        .await;
+        let watcher = |parcel: Option<&'static str>| {
+            let body = watch(parcel);
+            let h = &h;
+            let viewer = &viewer;
+            async move {
+                h.signed(
+                    viewer,
+                    "POST",
+                    "/cast/watcher-token",
+                    &viewer_metadata(),
+                    Some(body),
+                )
+                .await
+            }
+        };
+        if resolved.deployment.is_none() {
+            let (status, body) = watcher(None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "a lobby is no scene: {body}");
+            continue;
+        }
+        let (status, body) = h
+            .signed(KEY, "GET", "/cast/generate-stream-link", &metadata, None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let link = match count {
+            1 => format!("https://cast.example/w/{}", world.display()),
+            _ => format!("https://cast.example/w/{}/parcel/3,4", world.display()),
+        };
+        assert_eq!(body["watcherLink"], link);
+        let (status, body) = watcher(None).await;
+        match count {
+            1 => {
+                assert_eq!(status, StatusCode::OK, "the world's only scene: {body}");
+                assert_eq!(body["roomId"], room.room);
+            }
+            _ => {
+                // An old `/w/<world>` link reads the world's only keyed room.
+                assert_eq!(status, StatusCode::OK, "the only keyed room: {body}");
+                assert_eq!(body["roomId"], room.room);
+                // With a second keyed scene room, the parcel decides.
+                let other = crate::rooms::worlds_service_scene_room(
+                    &world,
+                    &crate::world_identity::SceneId::parse(&format!("bafkreiother{}", tag()))
+                        .unwrap(),
+                );
+                let place = format!("castmulti-other-{}", tag());
+                seed_access(&pool, &place, Some(&other), chrono::Duration::days(1)).await;
+                let (status, body) = watcher(None).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+                assert_eq!(
+                    body["error"],
+                    format!(
+                        "A parcel is required to resolve a scene in multi-scene world {}",
+                        world.display()
+                    )
+                );
+                sqlx::query(
+                    "UPDATE social.scene_stream_access SET active = false WHERE place_id = $1",
+                )
+                .bind(&place)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+        let (status, body) = watcher(Some("3,4")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["roomId"], room.room);
+        let (status, body) = watcher(Some("9,9")).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "no scene on the parcel: {body}"
+        );
+    }
+}
+
+/// The harness resolver ([`StubScenes`], scene A) with a second scene B of
+/// the same world: B's room and B's parcels resolve to B. With `b_unreadable`,
+/// B's room answers a store error.
+struct SceneAandB {
+    a: StubScenes,
+    b: ResolvedRoom,
+    b_unreadable: bool,
+}
+
+#[async_trait::async_trait]
+impl crate::interfaces::SceneIdentity for SceneAandB {
+    async fn classify_room(
+        &self,
+        room: &str,
+    ) -> Result<crate::rooms::RoomClassification, crate::rooms::ResolveError> {
+        self.a.classify_room(room).await
+    }
+    async fn resolve(
+        &self,
+        request: crate::rooms::RoomRequest<'_>,
+    ) -> Result<ResolvedRoom, crate::rooms::ResolveError> {
+        use crate::rooms::RoomRequest;
+        match &request {
+            RoomRequest::NamedWorldScene { room } if *room == self.b.room => {
+                if self.b_unreadable {
+                    return Err(crate::rooms::ResolveError::Db(sqlx::Error::PoolTimedOut));
+                }
+                return Ok(self.b.clone());
+            }
+            RoomRequest::Parcel { realm, parcel }
+                if **realm == self.b.realm
+                    && self
+                        .b
+                        .deployment
+                        .as_ref()
+                        .is_some_and(|d| d.parcels.contains(parcel)) =>
+            {
+                return Ok(self.b.clone());
+            }
+            _ => {}
+        }
+        self.a.resolve(request).await
+    }
+    async fn world_scene(
+        &self,
+        world: &WorldName,
+        scene: &SceneId,
+    ) -> Result<Option<ActiveDeployment>, crate::rooms::ResolveError> {
+        self.a.world_scene(world, scene).await
+    }
+    async fn world_active_scene(
+        &self,
+        world: &WorldName,
+    ) -> Result<Option<ActiveDeployment>, crate::rooms::ResolveError> {
+        self.a.world_active_scene(world).await
+    }
+    async fn world_scene_count(
+        &self,
+        world: &crate::world_identity::WorldName,
+    ) -> Result<usize, crate::rooms::ResolveError> {
+        self.a.world_scene_count(world).await
+    }
+}
+
+/// Scene A of a two-scene world, a harness whose resolver knows scene B too,
+/// A's signed metadata, and both places.
+async fn two_scene_world(
+    pool: &PgPool,
+    b_unreadable: bool,
+    bans: Option<StubBanStatus>,
+) -> (Harness, ResolvedRoom, ResolvedRoom, Value) {
+    two_scene_world_with(pool, b_unreadable, bans, false).await
+}
+
+/// [`two_scene_world`]; with `b_retired`, B is a scene retired within the
+/// eviction window: its room resolves, with no identity.
+async fn two_scene_world_with(
+    pool: &PgPool,
+    b_unreadable: bool,
+    bans: Option<StubBanStatus>,
+    b_retired: bool,
+) -> (Harness, ResolvedRoom, ResolvedRoom, Value) {
+    let world = WorldName::parse(&format!("casttwo{}.dcl.eth", tag())).unwrap();
+    seed_world(pool, &world).await;
+    seed_world_place(pool, &format!("casttwo-place-{}", tag()), &world).await;
+    let scene_a = format!("bafkreia{}", tag());
+    let a = resolved_room(RealmId::World(world.clone()), &scene_a, "3,4");
+    let mut b = resolved_room(
+        RealmId::World(world.clone()),
+        &format!("bafkreib{}", tag()),
+        "9,9",
+    );
+    if b_retired && let Some(deployment) = b.deployment.as_mut() {
+        deployment.namespace = None;
+    }
+    let scenes = SceneAandB {
+        a: StubScenes {
+            room: Ok(a.clone()),
+            scene: Ok(None),
+        },
+        b: b.clone(),
+        b_unreadable,
+    };
+    let h = harness_tuned(
+        pool.clone(),
+        None,
+        StubPolicy {
+            admin: PermissionDecision::Allowed,
+            ..Default::default()
+        },
+        bans,
+        |state| state.scenes = Arc::new(scenes),
+    )
+    .await;
+    let metadata = json!({
+        "signer": SCENE_SIGNER,
+        "sceneId": scene_a,
+        "parcel": "3,4",
+        "realm": {"serverName": world.display(), "hostname": "worlds-content-server.example", "protocol": "v3"},
+    });
+    (h, a, b, metadata)
+}
+
+fn place_of(room: &ResolvedRoom) -> String {
+    room.deployment.as_ref().unwrap().place_key()
+}
+
+/// A key under scene A's place that streams into another scene's room is
+/// revoked while idle by the flag, but not while LiveKit says its ingress is
+/// publishing (a lost `ingress_started`): A's stream link answers 409, mints
+/// nothing and raises the flag.
+#[tokio::test]
+async fn a_held_key_with_a_lost_start_is_kept_and_raised() {
+    let Some(pool) = scratch().await else { return };
+    let (h, a, b, metadata) = two_scene_world(&pool, false, None).await;
+    seed_access(
+        &pool,
+        &place_of(&b),
+        Some(&b.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let held = seed_access(
+        &pool,
+        &place_of(&a),
+        Some(&b.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let ingress: String = sqlx::query_scalar(
+        "SELECT ingress_id FROM social.scene_stream_access WHERE streaming_key = $1",
+    )
+    .bind(&held)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    h.livekit
+        .ingress_status
+        .lock()
+        .insert(ingress, "ENDPOINT_PUBLISHING".into());
+    let (status, body) = h
+        .signed(KEY, "GET", "/cast/generate-stream-link", &metadata, None)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(key_is_active(&pool, &held).await, "the live key stays");
+    let streaming: bool = sqlx::query_scalar(
+        "SELECT streaming FROM social.scene_stream_access WHERE streaming_key = $1",
+    )
+    .bind(&held)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(streaming, "the lost start is raised");
+    assert_eq!(h.livekit.ingresses.load(Ordering::SeqCst), 0);
+}
+
+/// A key under scene A's place that streams into the room of a scene
+/// retired within the eviction window is revoked, never moved under the
+/// retired scene's entity id, which no verb reaches.
+#[tokio::test]
+async fn a_held_key_of_a_retired_scene_is_revoked_not_moved() {
+    let Some(pool) = scratch().await else { return };
+    let (h, a, b, metadata) = two_scene_world_with(&pool, false, None, true).await;
+    let held = seed_access(
+        &pool,
+        &place_of(&a),
+        Some(&b.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    stream_link(&h, KEY, &metadata).await;
+    assert!(!key_is_active(&pool, &held).await, "revoked");
+    let place: String = sqlx::query_scalar(
+        "SELECT place_id FROM social.scene_stream_access WHERE streaming_key = $1",
+    )
+    .bind(&held)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(place, place_of(&a), "not moved");
+}
+
+/// A world with no catalogue place (blocked or removed) mints, resets and
+/// presents nothing; its scene's key can still be revoked.
+#[tokio::test]
+async fn an_unlisted_world_mints_nothing_and_still_revokes() {
+    let Some(pool) = scratch().await else { return };
+    let world = WorldName::parse(&format!("castblocked{}.dcl.eth", tag())).unwrap();
+    seed_world(&pool, &world).await;
+    let scene_id = format!("bafkreiblocked{}", tag());
+    let room = resolved_room(RealmId::World(world.clone()), &scene_id, "3,4");
+    let h = harness(
+        pool.clone(),
+        Some(room.clone()),
+        PermissionDecision::Allowed,
+        None,
+    )
+    .await;
+    let held = seed_access(
+        &pool,
+        &place_of(&room),
+        Some(&room.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let metadata = json!({
+        "signer": SCENE_SIGNER,
+        "sceneId": scene_id,
+        "parcel": "3,4",
+        "realm": {"serverName": world.display(), "hostname": "worlds-content-server.example", "protocol": "v3"},
+    });
+    for (method, path) in [
+        ("GET", "/cast/generate-stream-link"),
+        ("POST", "/scene-stream-access"),
+        ("PUT", "/scene-stream-access"),
+    ] {
+        let (status, body) = h.signed(KEY, method, path, &metadata, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {body}");
+    }
+    assert_eq!(h.livekit.ingresses.load(Ordering::SeqCst), 0);
+    let (status, body) = h
+        .signed(KEY, "GET", "/cast/presenters", &metadata, None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "presenters: {body}");
+    assert_eq!(
+        body["error"],
+        format!("No place found with id {}", place_of(&room))
+    );
+    // Once listed, the same scene presents.
+    seed_world_place(&pool, &format!("castblocked-place-{}", tag()), &world).await;
+    let (status, body) = h
+        .signed(KEY, "GET", "/cast/presenters", &metadata, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "listed: {body}");
+    // Disabled by a moderator: unlisted. By its owner's opt-out: still listed.
+    for (reason, expected) in [
+        ("moderation", StatusCode::NOT_FOUND),
+        ("opt_out", StatusCode::OK),
+    ] {
+        sqlx::query("UPDATE explore.place SET disabled = true, raw = raw || jsonb_build_object('disabled_reason', $2::text) WHERE world AND lower(world_name) = $1")
+            .bind(world.key())
+            .bind(reason)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, body) = h
+            .signed(KEY, "GET", "/cast/presenters", &metadata, None)
+            .await;
+        assert_eq!(status, expected, "{reason}: {body}");
+    }
+    sqlx::query("DELETE FROM explore.place WHERE world AND lower(world_name) = $1")
+        .bind(world.key())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = h
+        .signed(KEY, "DELETE", "/scene-stream-access", &metadata, None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(!key_is_active(&pool, &held).await);
+}
+
+/// A key under scene A's place that streams into scene B's room, while B
+/// has a key of its own, cannot move to B: A's stream link revokes it while
+/// idle and mints one ingress; while it is live, A's stream link and reset
+/// answer 409 and mint nothing.
+#[tokio::test]
+async fn a_held_key_that_cannot_move_is_revoked_while_idle_and_kept_while_live() {
+    let Some(pool) = scratch().await else { return };
+    let (h, a, b, metadata) = two_scene_world(&pool, false, None).await;
+    let b_own = seed_access(
+        &pool,
+        &place_of(&b),
+        Some(&b.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let held = seed_access(
+        &pool,
+        &place_of(&a),
+        Some(&b.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    sqlx::query("UPDATE social.scene_stream_access SET streaming = true WHERE streaming_key = $1")
+        .bind(&held)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (method, path) in [
+        ("GET", "/cast/generate-stream-link"),
+        ("PUT", "/scene-stream-access"),
+    ] {
+        let (status, body) = h.signed(KEY, method, path, &metadata, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {path}: {body}");
+    }
+    assert_eq!(
+        h.livekit.ingresses.load(Ordering::SeqCst),
+        0,
+        "nothing minted"
+    );
+    assert!(key_is_active(&pool, &held).await, "a live key stays");
+    sqlx::query("UPDATE social.scene_stream_access SET streaming = false WHERE streaming_key = $1")
+        .bind(&held)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let minted = stream_link(&h, KEY, &metadata).await;
+    assert!(
+        !key_is_active(&pool, &held).await,
+        "the idle key is revoked"
+    );
+    assert!(key_is_active(&pool, &b_own).await, "B's own key stays");
+    assert_eq!(
+        h.livekit.ingresses.load(Ordering::SeqCst),
+        1,
+        "one ingress minted"
+    );
+    let place: String = sqlx::query_scalar(
+        "SELECT place_id FROM social.scene_stream_access WHERE streaming_key = $1 AND active",
+    )
+    .bind(&minted)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(place, place_of(&a));
+}
+
+/// A held key with no room (and so no scene to move to) is revoked; a held
+/// key whose room's scene cannot be read keeps everything and the reset
+/// answers 503, not 500.
+#[tokio::test]
+async fn a_held_key_with_no_room_is_revoked_and_an_unreadable_scene_answers_503() {
+    let Some(pool) = scratch().await else { return };
+    let (h, a, _, metadata) = two_scene_world(&pool, false, None).await;
+    let roomless = seed_access(&pool, &place_of(&a), None, chrono::Duration::days(1)).await;
+    let minted = stream_link(&h, KEY, &metadata).await;
+    assert!(!key_is_active(&pool, &roomless).await, "revoked");
+    assert!(key_is_active(&pool, &minted).await);
+
+    let (h, a, b, metadata) = two_scene_world(&pool, true, None).await;
+    seed_access(
+        &pool,
+        &place_of(&a),
+        Some(&b.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let (status, body) = h
+        .signed(KEY, "PUT", "/scene-stream-access", &metadata, None)
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(h.livekit.ingresses.load(Ordering::SeqCst), 0);
+}
+
+/// A revocation answers 204 only for a key of its own scene that the
+/// request's recheck ended: a key under the scene's place that streams into
+/// another scene's room, revoked by that recheck, leaves the answer 404.
+#[tokio::test]
+async fn a_revocation_answers_404_when_its_recheck_ended_another_scenes_key() {
+    let Some(pool) = scratch().await else { return };
+    // Every wallet is banned, so the recheck revokes each key it reads.
+    let bans = Some(StubBanStatus(Ok(Some(Ban::Platform))));
+    let (h, a, b, metadata) = two_scene_world(&pool, false, bans).await;
+    let held = seed_access(
+        &pool,
+        &place_of(&a),
+        Some(&b.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let (status, body) = h
+        .signed(KEY, "DELETE", "/scene-stream-access", &metadata, None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(!key_is_active(&pool, &held).await, "the recheck revoked it");
+    let own = seed_access(
+        &pool,
+        &place_of(&a),
+        Some(&a.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let (status, body) = h
+        .signed(KEY, "DELETE", "/scene-stream-access", &metadata, None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "its own key: {body}");
+    assert!(!key_is_active(&pool, &own).await);
+}
+
+/// A key stored under the world's catalogue place before keys were per
+/// scene is the key of the scene whose room it streams into: a stream link
+/// reuses it while it holds, and replaces it under the scene's place once it
+/// has expired.
+#[tokio::test]
+async fn a_stream_link_reuses_then_replaces_a_world_key_minted_before_per_scene_keys() {
+    let Some(pool) = scratch().await else { return };
+    let world = WorldName::parse(&format!("castlegacy{}.dcl.eth", tag())).unwrap();
+    seed_world(&pool, &world).await;
+    let scene_id = format!("bafkreilegacy{}", tag());
+    let room = resolved_room(RealmId::World(world.clone()), &scene_id, "3,4");
+    let h = harness(
+        pool.clone(),
+        Some(room.clone()),
+        PermissionDecision::Allowed,
+        None,
+    )
+    .await;
+    let catalogue = format!("cast-legacy-{}", tag());
+    seed_world_place(&pool, &catalogue, &world).await;
+    let legacy = seed_access(
+        &pool,
+        &catalogue,
+        Some(&room.room),
+        chrono::Duration::days(1),
+    )
+    .await;
+    let metadata = json!({
+        "signer": SCENE_SIGNER,
+        "sceneId": scene_id,
+        "parcel": "3,4",
+        "realm": {"serverName": world.display(), "hostname": "worlds-content-server.example", "protocol": "v3"},
+    });
+    assert_eq!(stream_link(&h, KEY, &metadata).await, legacy, "reused");
+    assert!(key_is_active(&pool, &legacy).await);
+    sqlx::query(
+        "UPDATE social.scene_stream_access SET expiration_time = timezone('UTC', now()) - interval '1 minute' \
+         WHERE streaming_key = $1",
+    )
+    .bind(&legacy)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let replacement = stream_link(&h, KEY, &metadata).await;
+    assert_ne!(replacement, legacy);
+    assert!(
+        !key_is_active(&pool, &legacy).await,
+        "the expired key is replaced"
+    );
+    let place: String = sqlx::query_scalar(
+        "SELECT place_id FROM social.scene_stream_access WHERE streaming_key = $1 AND active",
+    )
+    .bind(&replacement)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        place,
+        room.deployment.as_ref().unwrap().place_key(),
+        "under the scene's place"
+    );
 }
 
 #[tokio::test]
@@ -1841,7 +2501,6 @@ async fn revoking_a_key_removes_the_cast_publishers_it_admitted() {
 
     crate::gatekeeper::streaming::cast::evict_revoked_publishers(
         &h.state,
-        &scene.place_id,
         &scene.room,
         Some(replacement),
     )
@@ -2452,7 +3111,9 @@ fn display_names_drop_invisible_characters_and_never_carry_another_wallet() {
 /// `streamer_token` mints them (a version 7 UUID carries the time).
 fn streamer_minted_ago(place: &str, age_ms: i64) -> String {
     let mut bytes = *Uuid::new_v4().as_bytes();
-    let ms = ((chrono::Utc::now().timestamp_millis() - age_ms) as u64).to_be_bytes();
+    let ms = u64::try_from(chrono::Utc::now().timestamp_millis() - age_ms)
+        .unwrap()
+        .to_be_bytes();
     bytes[..6].copy_from_slice(&ms[2..]);
     bytes[6] = (bytes[6] & 0x0f) | 0x70;
     format!(
@@ -2468,7 +3129,12 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
     let scene = genesis_scene();
     seed_genesis_place(&pool, &scene, None).await;
     let room = resolved_room(RealmId::Shared("main".into()), &scene.id, &scene.parcel);
-    let h = harness(pool.clone(), Some(room), PermissionDecision::Allowed, None).await;
+    let mut policy = land_policy(LandOperators {
+        owner: address_of(KEY),
+        ..Default::default()
+    });
+    policy.admin = PermissionDecision::Allowed;
+    let h = harness_with(pool.clone(), Some(room), policy, None).await;
     let key = seed_access(
         &pool,
         &scene.place_id,
@@ -2520,12 +3186,12 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
     // Through the LiveKit webhook: the old session of a full reconnect leaves
     // with DUPLICATE_IDENTITY and keeps the streamer; a real leave removes it,
     // and a rejoin with the live credential puts it back.
-    let event = |id: &str, kind: &str, at: i64, reason: Option<&str>| {
-        let mut participant = json!({"sid": format!("PA_{id}"), "identity": streamer});
+    let event = |id: &str, kind: &str, sid: &str, at: i64, reason: Option<&str>| {
+        let mut participant = json!({"sid": sid, "identity": streamer});
         if let Some(reason) = reason {
             participant["disconnectReason"] = json!(reason);
         }
-        json!({"id": id, "event": kind, "createdAt": at, "room": {"name": scene.room}, "participant": participant})
+        json!({"id": id, "event": kind, "createdAt": at, "room": {"name": scene.room,"sid":"RM_cast"}, "participant": participant})
     };
     let dispatch = crate::gatekeeper::webhook::dispatch_for_tests;
     let listed = |h: &Harness| {
@@ -2534,11 +3200,29 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
             .unwrap()
             .contains(&json!(streamer))
     };
+    let current_sid = format!("PA_current_{}", tag());
+    let previous_sid = format!("PA_previous_{}", tag());
+    let next_sid = format!("PA_next_{}", tag());
+    h.livekit
+        .join_session(&scene.room, &streamer, 99, &current_sid);
+    dispatch(
+        &h.state,
+        &event(
+            &format!("initial-{}", tag()),
+            "participant_joined",
+            &current_sid,
+            99,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
     dispatch(
         &h.state,
         &event(
             &format!("dup-{}", tag()),
             "participant_left",
+            &previous_sid,
             100,
             Some("DUPLICATE_IDENTITY"),
         ),
@@ -2554,6 +3238,7 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
         &event(
             &format!("left-{}", tag()),
             "participant_left",
+            &current_sid,
             101,
             Some("CLIENT_INITIATED"),
         ),
@@ -2561,9 +3246,17 @@ async fn streamer_presenters_stay_bounded_and_follow_the_streamers_session() {
     .await
     .unwrap();
     assert!(!listed(&h), "a streamer that left is no longer a presenter");
+    h.livekit
+        .join_session(&scene.room, &streamer, 102, &next_sid);
     dispatch(
         &h.state,
-        &event(&format!("join-{}", tag()), "participant_joined", 102, None),
+        &event(
+            &format!("join-{}", tag()),
+            "participant_joined",
+            &next_sid,
+            102,
+            None,
+        ),
     )
     .await
     .unwrap();
@@ -2711,9 +3404,12 @@ async fn an_orphaned_reset_becomes_a_revocation_after_an_hour() {
 /// publisher is still connected.
 async fn revoked_publisher_joins(h: &Harness, sid: &str) -> (StatusCode, bool) {
     // A preview room: its joins write no scene metadata.
-    let room = "scene:preview:bafkreicast";
+    let room = format!(
+        "scene:preview:bafkreicast{}",
+        h.state.livekit.api_url.rsplit(':').next().unwrap()
+    );
     let identity = format!("stream:place:{0}:{0}", Uuid::nil());
-    participant_joins(h, room, &identity, json!({}), sid).await
+    participant_joins(h, &room, &identity, json!({}), sid).await
 }
 
 /// `identity` joins `room` as session `sid` with the token `attributes`, and
@@ -2726,9 +3422,14 @@ async fn participant_joins(
     attributes: Value,
     sid: &str,
 ) -> (StatusCode, bool) {
-    h.livekit.join(room, identity, 100);
-    let body = json!({"id": format!("{sid}:{identity}"), "event": "participant_joined",
-        "createdAt": 100, "room": {"name": room},
+    // Provider SIDs are unique across participants, not just this helper's sequence.
+    let sid = format!("{sid}_{}", identity.rsplit(':').next().unwrap());
+    h.livekit.join_session(room, identity, 100, &sid);
+    let mut event_hash = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&(room, &sid, identity), &mut event_hash);
+    let event_id = format!("EV_{:016x}", std::hash::Hasher::finish(&event_hash));
+    let body = json!({"id": event_id, "event": "participant_joined",
+        "createdAt": 100, "room": {"name": room, "sid":"RM_cast"},
         "participant": {"sid": sid, "identity": identity, "attributes": attributes}})
     .to_string();
     let jwt = crate::gatekeeper::webhook::test_support::webhook_jwt(
@@ -2741,8 +3442,8 @@ async fn participant_joins(
     (status, connected)
 }
 
-/// LiveKit orders two joins of one identity in one second by session id
-/// alone, so the join guard also runs on the join the other one supersedes.
+/// Distinct physical joins within one emission second both run the guard;
+/// opaque SID spelling supplies no lifecycle order.
 #[tokio::test]
 async fn a_superseded_join_of_a_revoked_publisher_is_refused() {
     let Some(pool) = scratch().await else { return };
@@ -2768,6 +3469,17 @@ async fn a_failed_join_guard_is_not_acknowledged() {
         (StatusCode::INTERNAL_SERVER_ERROR, true)
     );
     h.livekit.fail_participants.store(false, Ordering::SeqCst);
+    assert_eq!(
+        revoked_publisher_joins(&h, "PA_a").await,
+        (StatusCode::SERVICE_UNAVAILABLE, true)
+    );
+    sqlx::query(
+        "UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE NOT completed AND session->>'room'=$1",
+    )
+    .bind(format!("scene:preview:bafkreicast{}", h.state.livekit.api_url.rsplit(':').next().unwrap()))
+    .execute(&h.state.pool)
+    .await
+    .unwrap();
     assert_eq!(
         revoked_publisher_joins(&h, "PA_a").await,
         (StatusCode::OK, false)
@@ -3009,7 +3721,7 @@ async fn removing_a_place_removes_the_publishers_of_its_key() {
 
     assert_revoked(&h, &key, &scene.room, &streamer).await;
     assert_eq!(h.livekit.metadata(&scene.room)["presenters"], json!([]));
-    assert!(h.livekit.removed.lock().unwrap().contains(&bot));
+    assert!(h.livekit.removed.lock().contains(&bot));
     // A later scene on this base parcel starts without the place's admins.
     let active: bool = sqlx::query_scalar(
         "SELECT active FROM social.scene_admins WHERE place_id = $1 AND admin_address = $2",
@@ -3046,7 +3758,7 @@ async fn a_streamer_that_joins_keeps_the_presenters_bounded() {
         .join(&scene.room, &minted[0], chrono::Utc::now().timestamp());
     let joined = json!({"id": format!("join-{}", tag()), "event": "participant_joined",
         "createdAt": 100, "room": {"name": scene.room},
-        "participant": {"sid": "PA_first", "identity": minted[0]}});
+        "participant": {"sid": format!("PA_first_{}", tag()), "identity": minted[0]}});
     crate::gatekeeper::webhook::dispatch_for_tests(&h.state, &joined)
         .await
         .unwrap();
@@ -3072,7 +3784,7 @@ async fn linked_ingress(h: &Harness, metadata: &Value, status: &str) -> (Uuid, S
 }
 
 fn report_ingress(h: &Harness, ingress: &str, status: &str) {
-    let mut reported = h.livekit.ingress_status.lock().unwrap();
+    let mut reported = h.livekit.ingress_status.lock();
     reported.insert(ingress.to_owned(), status.into());
 }
 
@@ -3564,7 +4276,7 @@ async fn removing_a_scene_admin_revokes_the_key_it_generated() {
 
     scene_admin(&h, KEY, "DELETE", &metadata, &admin).await;
     assert_revoked(&h, &key, &scene.room, &streamer).await;
-    let told = social.streaming_notifications.lock().unwrap();
+    let told = social.streaming_notifications.lock();
     assert!(
         told.iter()
             .all(|notice| notice.kind == StreamingNotificationKind::KeyRevoke)
@@ -3603,7 +4315,7 @@ async fn a_slow_ingress_delete_delays_neither_the_request_nor_the_notice() {
     assert!(!key_is_active(&pool, &key).await);
     settled(&pool, &scene.room).await;
     assert!(h.livekit.connected(&scene.room).is_empty());
-    assert_eq!(social.streaming_notifications.lock().unwrap().len(), 1);
+    assert_eq!(social.streaming_notifications.lock().len(), 1);
     let retry = "SELECT attempts = 1 AND NOT ingress_deleted \
                  FROM social.scene_stream_cleanup WHERE place_id = $1";
     let retry: bool = sqlx::query_scalar(retry)
@@ -3629,7 +4341,7 @@ async fn a_slow_ingress_delete_delays_neither_the_request_nor_the_notice() {
         .await
         .unwrap();
     assert_eq!(pending, 0);
-    assert_eq!(social.streaming_notifications.lock().unwrap().len(), 1);
+    assert_eq!(social.streaming_notifications.lock().len(), 1);
 }
 
 /// A platform ban revokes the keys the banned wallet generated; lifting the
@@ -3779,7 +4491,7 @@ async fn a_key_pass_that_is_cut_goes_on_with_the_next_key() {
         }
         active
     };
-    let cursor = std::sync::Mutex::new(String::new());
+    let cursor = parking_lot::Mutex::new(String::new());
     let pass = || recheck_keys(&h.state, Keys::After(&cursor));
 
     // The row of the second key is locked: its revocation waits.
@@ -3791,13 +4503,13 @@ async fn a_key_pass_that_is_cut_goes_on_with_the_next_key() {
     let cut = tokio::time::timeout(std::time::Duration::from_secs(2), pass()).await;
     assert!(cut.is_err(), "the pass ended");
     assert_eq!(active().await, [false, true, true]);
-    assert_eq!(*cursor.lock().unwrap(), "pass-2");
+    assert_eq!(*cursor.lock(), "pass-2");
     // The statement that waited can still run when the lock ends.
     held.rollback().await.unwrap();
 
     pass().await;
     assert!(!active().await[2], "the pass goes on");
-    assert_eq!(*cursor.lock().unwrap(), "", "the last page");
+    assert_eq!(*cursor.lock(), "", "the last page");
     pass().await;
     assert_eq!(active().await, [false, false, false]);
 }
@@ -4053,7 +4765,7 @@ async fn a_watcher_banned_since_its_token_is_refused_on_join() {
         .await
         .unwrap();
     for ((wallet, identity), stays) in watchers.iter().zip([true, false, false]) {
-        // The second join is the one LiveKit's order supersedes.
+        // Each SID is a new physical session, despite the equal emission second.
         for sid in ["PA_b", "PA_a"] {
             let attributes = json!({"dcl.castWatcher": wallet.as_str()});
             assert_eq!(

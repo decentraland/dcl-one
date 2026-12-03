@@ -1,25 +1,26 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   GeneralAddToCalendar,
-  GeneralBell,
-  GeneralClose,
   GeneralCopy,
   GeneralJumpIn,
   GeneralLive,
   GeneralMapPin,
   GeneralPlayers,
-  GeneralPublic
+  GeneralPublic,
+  GeneralReminderOff,
+  GeneralReminderOn
 } from '../../../foundations/icons'
-import { Button } from '../shared/Button/Button'
-import { Button as SharedButton } from '../../../components/Button/Button'
+import { Button } from '../../../components/Button/Button'
 import { EventCardHost } from '../../../components/EventCard/EventCard'
+import { Modal } from '../../../components/Modal/Modal'
 import { hostOf } from './cards'
 import type { EventCardCreator, EventCardTime, JumpIn, RemindControl } from './types'
-import { Dialog } from './Dialog'
 import { useEventsCopy } from './locale'
 import styles from './DetailModal.module.css'
 
 const reminderActionSize = { size: 'md', viewport: 'responsive' } as const
+/** Calendar and Copy beside the large Jump In, when no reminder sets the row's size. */
+const largeActionSize = { size: 'lg' } as const
 
 type Location = { label: string; world: boolean; jumpIn?: JumpIn }
 
@@ -73,24 +74,20 @@ function CopyLink({ url, responsive = false }: { url: string; responsive?: boole
       () => setState('failed')
     )
   }
-  const label = text('Copy link')
   return (
     <>
-      {responsive ? (
-        <SharedButton
-          {...reminderActionSize}
-          variant="secondaryLight"
-          iconOnly
-          aria-label={label}
-          startIcon={<GeneralCopy aria-hidden="true" />}
-          onClick={copy}
-        />
-      ) : (
-        <button type="button" className={styles.iconButton} aria-label={label} onClick={copy}>
-          <GeneralCopy size={20} aria-hidden="true" />
-        </button>
-      )}
-      <span role="status" className={state === 'idle' ? styles.visuallyHidden : styles.copyNotice}>
+      <Button
+        {...(responsive ? reminderActionSize : largeActionSize)}
+        variant="secondaryLight"
+        iconOnly
+        aria-label={text('Copy link')}
+        startIcon={<GeneralCopy aria-hidden="true" />}
+        onClick={copy}
+      />
+      <span
+        role="status"
+        className={state === 'idle' ? styles.visuallyHidden : styles.actionNotice}
+      >
         {state === 'copied'
           ? text('Copied!')
           : state === 'failed'
@@ -103,24 +100,17 @@ function CopyLink({ url, responsive = false }: { url: string; responsive?: boole
 
 function CalendarLink({ href, responsive }: { href: string; responsive: boolean }) {
   const { text } = useEventsCopy()
-  const link = {
-    href,
-    target: '_blank',
-    rel: 'noopener noreferrer',
-    'aria-label': text('Add to calendar')
-  }
-  return responsive ? (
-    <SharedButton
-      {...link}
-      {...reminderActionSize}
+  return (
+    <Button
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={text('Add to calendar')}
+      {...(responsive ? reminderActionSize : largeActionSize)}
       variant="secondaryLight"
       iconOnly
       startIcon={<GeneralAddToCalendar aria-hidden="true" />}
     />
-  ) : (
-    <a {...link} className={styles.iconButton}>
-      <GeneralAddToCalendar size={20} aria-hidden="true" />
-    </a>
   )
 }
 
@@ -155,42 +145,39 @@ function LocationChip({ location }: { location: Location }) {
 function JumpInButton({ jumpIn }: { jumpIn: JumpIn }) {
   const { text } = useEventsCopy()
   return (
-    <Button href={jumpIn.href} onClick={jumpIn.onJumpIn}>
+    <Button
+      size="lg"
+      href={jumpIn.href}
+      onClick={jumpIn.onJumpIn}
+      trailingIcon={<GeneralJumpIn size={20} aria-hidden="true" />}
+    >
       {text('Jump In')}
-      <GeneralJumpIn size={20} aria-hidden="true" />
     </Button>
   )
 }
 
+/** The cover with its title and actions over its bottom. The dialog's own hidden title names it. */
 function Hero({
-  titleId,
   title,
   image,
-  onClose,
   kicker,
   children
 }: {
-  titleId: string
   title: string
   image: string | null
-  onClose: () => void
   /** The line above the title: the live badge or the start. */
   kicker?: ReactNode
   children: ReactNode
 }) {
-  const { text } = useEventsCopy()
   return (
     <div className={styles.hero}>
       {image ? <img className={styles.heroImage} src={image} alt="" /> : null}
       <div className={styles.heroShade} aria-hidden="true" />
-      <button type="button" className={styles.close} aria-label={text('Close')} onClick={onClose}>
-        <GeneralClose size={24} aria-hidden="true" />
-      </button>
       <div className={styles.heroContent}>
         {kicker ? <div className={styles.kicker}>{kicker}</div> : null}
-        <h2 id={titleId} className={styles.title}>
+        <p className={styles.title} aria-hidden="true">
           {title}
-        </h2>
+        </p>
         {children}
       </div>
     </div>
@@ -200,7 +187,6 @@ function Hero({
 /** An event's detail: hero with its actions, then what to expect and the schedule. */
 function EventDetailModal(props: EventDetailModalProps) {
   const { text } = useEventsCopy()
-  const titleId = useId()
   const {
     live,
     when,
@@ -214,51 +200,66 @@ function EventDetailModal(props: EventDetailModalProps) {
     shareUrl
   } = props
   const reminder = live ? undefined : remind
+  const reminderSet = reminder?.active && !reminder.pending
+  const ReminderIcon = reminderSet ? GeneralReminderOn : GeneralReminderOff
   return (
-    <Dialog labelledBy={titleId} onClose={props.onClose}>
-      <Hero
-        titleId={titleId}
-        title={props.title}
-        image={props.image}
-        onClose={props.onClose}
-        kicker={
-          live ? (
-            <span className={styles.liveBadge}>
-              <GeneralLive size={16} aria-hidden="true" />
-              {text('LIVE')}
-            </span>
-          ) : when ? (
-            <time className={styles.when} dateTime={when.dateTime}>
-              {when.label}
-            </time>
-          ) : null
-        }
-      >
-        <div className={styles.meta}>
-          {creator ? <EventCardHost creator={hostOf(creator)} byLabel={text('By')} /> : null}
-          <LocationChip location={location} />
-        </div>
-        <div className={styles.actions}>
-          {live && jumpIn ? <JumpInButton jumpIn={jumpIn} /> : null}
-          {reminder ? (
-            <SharedButton
-              {...reminderActionSize}
-              variant={reminder.active ? 'primary' : 'secondaryLight'}
-              startIcon={<GeneralBell aria-hidden="true" />}
-              aria-pressed={reminder.active}
-              aria-disabled={reminder.pending}
-              onClick={reminder.onToggle}
-            >
-              {text('Remind me')}
-            </SharedButton>
-          ) : null}
-          {calendarHref ? (
-            <CalendarLink href={calendarHref} responsive={Boolean(reminder)} />
-          ) : null}
-          {shareUrl ? <CopyLink url={shareUrl} responsive={Boolean(reminder)} /> : null}
-          {props.actions}
-        </div>
-      </Hero>
+    <Modal
+      layout="detail"
+      title={props.title}
+      closeLabel={text('Close')}
+      onClose={props.onClose}
+      image={
+        <Hero
+          title={props.title}
+          image={props.image}
+          kicker={
+            live ? (
+              <span className={styles.liveBadge}>
+                <GeneralLive size={16} aria-hidden="true" />
+                {text('LIVE')}
+              </span>
+            ) : when ? (
+              <time className={styles.when} dateTime={when.dateTime}>
+                {when.label}
+              </time>
+            ) : null
+          }
+        >
+          <div className={styles.meta}>
+            {creator ? <EventCardHost creator={hostOf(creator)} byLabel={text('By')} /> : null}
+            <LocationChip location={location} />
+          </div>
+          <div className={styles.actions}>
+            {live && jumpIn ? <JumpInButton jumpIn={jumpIn} /> : null}
+            {reminder ? (
+              <Button
+                {...reminderActionSize}
+                variant={reminder.active ? 'primary' : 'secondaryLight'}
+                startIcon={<ReminderIcon aria-hidden="true" />}
+                aria-pressed={reminder.active}
+                aria-disabled={reminder.pending}
+                onClick={reminder.onToggle}
+              >
+                {text('Remind me')}
+              </Button>
+            ) : null}
+            {calendarHref ? (
+              <CalendarLink href={calendarHref} responsive={Boolean(reminder)} />
+            ) : null}
+            {shareUrl ? <CopyLink url={shareUrl} responsive={Boolean(reminder)} /> : null}
+            {props.actions}
+            {reminder ? (
+              <span
+                role="status"
+                className={reminderSet ? styles.actionNotice : styles.visuallyHidden}
+              >
+                {reminderSet ? text('Reminder set') : ''}
+              </span>
+            ) : null}
+          </div>
+        </Hero>
+      }
+    >
       <div className={styles.body}>
         {props.feedback}
         {description ? (
@@ -285,28 +286,34 @@ function EventDetailModal(props: EventDetailModalProps) {
           </div>
         ) : null}
       </div>
-    </Dialog>
+    </Modal>
   )
 }
 
 /** A place's detail: hero with Jump In, then about, location and who is there now. */
 function PlaceDetailModal(props: PlaceDetailModalProps) {
   const { text } = useEventsCopy()
-  const titleId = useId()
   const { creator, location, description, users, jumpIn, shareUrl } = props
   return (
-    <Dialog labelledBy={titleId} onClose={props.onClose}>
-      <Hero titleId={titleId} title={props.title} image={props.image} onClose={props.onClose}>
-        {creator ? (
-          <div className={styles.meta}>
-            <EventCardHost creator={hostOf(creator)} byLabel={text('By')} />
+    <Modal
+      layout="detail"
+      title={props.title}
+      closeLabel={text('Close')}
+      onClose={props.onClose}
+      image={
+        <Hero title={props.title} image={props.image}>
+          {creator ? (
+            <div className={styles.meta}>
+              <EventCardHost creator={hostOf(creator)} byLabel={text('By')} />
+            </div>
+          ) : null}
+          <div className={styles.actions}>
+            {jumpIn ? <JumpInButton jumpIn={jumpIn} /> : null}
+            <CopyLink url={shareUrl} />
           </div>
-        ) : null}
-        <div className={styles.actions}>
-          {jumpIn ? <JumpInButton jumpIn={jumpIn} /> : null}
-          <CopyLink url={shareUrl} />
-        </div>
-      </Hero>
+        </Hero>
+      }
+    >
       <div className={styles.body}>
         {description ? (
           <>
@@ -336,7 +343,7 @@ function PlaceDetailModal(props: PlaceDetailModalProps) {
           </>
         ) : null}
       </div>
-    </Dialog>
+    </Modal>
   )
 }
 

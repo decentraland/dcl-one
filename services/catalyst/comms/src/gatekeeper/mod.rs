@@ -77,7 +77,8 @@ pub mod webhook;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, Mutex, Weak};
+use parking_lot::Mutex;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::shared::routing::{delete, erase, get, patch, post, put};
@@ -107,6 +108,9 @@ pub struct RawSettings {
     pub livekit_host: String,
     /// `LIVEKIT_API_HOST`: the API base this process calls when it differs.
     pub livekit_api_host: Option<String>,
+    /// `LIVEKIT_LIVE_PARTICIPANTS_API_URL`: operator declaration of a live
+    /// participant reader. Default unknown; changing endpoint requires new evidence.
+    pub livekit_live_participants_api_url: Option<String>,
     /// `LIVEKIT_WS_URL`: the client-facing signaling URL when it differs.
     pub livekit_ws_url: Option<String>,
     pub livekit_api_key: String,
@@ -129,8 +133,10 @@ pub struct RawSettings {
     pub gatekeeper_auth_token: Option<String>,
     /// `COMMS_LAND_OPERATORS_URL`: a lambdas base whose
     /// `/parcels/{x}/{y}/operators` protects LAND owners/operators from scene
-    /// bans (the old `LAMBDAS_URL`); unset protects none (the old degraded
-    /// mode without a places database).
+    /// bans (the old `LAMBDAS_URL`), read only when the permission core has
+    /// no land-authz index attached (`catalyst serve` always attaches it);
+    /// unset there protects none (the old degraded mode without a places
+    /// database).
     pub land_operators_url: Option<String>,
     /// `LEASE_AUTHORIZATIONS_URL`: the linker-server lease document; unset
     /// lists no lease holder.
@@ -182,6 +188,8 @@ pub use crate::shared::livekit::LiveKit;
 #[derive(Clone)]
 pub struct Settings {
     pub livekit: LiveKit,
+    /// Resolved endpoint-specific live-reader capability; never inferred from a hostname.
+    pub livekit_live_participants_api_url: Option<String>,
     pub private_messages_room_id: String,
     pub authoritative_server_address: Option<Address>,
     pub moderator_token: Option<String>,
@@ -266,6 +274,30 @@ fn upstream_url(var: &str, raw: Option<&str>) -> anyhow::Result<Option<String>> 
 }
 
 impl Settings {
+    fn declares_live_participant_reads(&self, livekit: &LiveKit) -> bool {
+        livekit.configured
+            && self
+                .livekit_live_participants_api_url
+                .as_deref()
+                .is_some_and(|endpoint| {
+                    endpoint.trim_end_matches('/') == livekit.api_url.trim_end_matches('/')
+                })
+    }
+
+    /// Require the operator's endpoint-bound declaration before durable webhook
+    /// admission is enabled. This does not inspect the remote server's mode.
+    pub fn validate_webhook_startup(&self, social_writes_enabled: bool) -> anyhow::Result<()> {
+        if social_writes_enabled
+            && self.livekit.configured
+            && !self.declares_live_participant_reads(&self.livekit)
+        {
+            return Err(anyhow!(
+                "durable LiveKit webhook admission requires LIVEKIT_LIVE_PARTICIPANTS_API_URL to match the resolved RoomService API URL (LIVEKIT_API_HOST or LIVEKIT_HOST); verify api.enable_psrpc_for_get_list_participants=true on the self-hosted LiveKit deployment before declaring that endpoint (URL equality does not verify its mode)"
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the credentials the way the old binary did at startup: unset or
     /// placeholder LiveKit credentials refuse to start unless the dev opt-in
     /// is set; a non-wallet authoritative address is refused.
@@ -339,7 +371,12 @@ impl Settings {
             "LEASE_AUTHORIZATIONS_URL",
             raw.lease_authorizations_url.as_deref(),
         )?;
+        let livekit_live_participants_api_url = upstream_url(
+            "LIVEKIT_LIVE_PARTICIPANTS_API_URL",
+            raw.livekit_live_participants_api_url.as_deref(),
+        )?;
         Ok(Self {
+            livekit_live_participants_api_url,
             livekit: LiveKit {
                 api_key,
                 api_secret,
@@ -382,6 +419,7 @@ impl Settings {
     /// against a stub, every gate unset unless a test sets it.
     pub fn for_tests() -> Self {
         Self {
+            livekit_live_participants_api_url: None,
             livekit: LiveKit {
                 api_key: livekit::DEV_API_KEY.to_string(),
                 api_secret: livekit::DEV_API_SECRET.to_string(),
@@ -462,7 +500,7 @@ crate::shared::send_sync_once! {
         pub message_router: Option<Arc<message_router::MessageRouterAuthority>>,
         /// The world comms mints' throttle and capacity (`admission::world_mint`).
         pub world_mint: admission::world_mint::MintState,
-        pub(crate) world_access_cursor: std::sync::Mutex<Option<String>>,
+        pub(crate) world_access_cursor: parking_lot::Mutex<Option<String>>,
         /// The island feed's settings (`admission::cluster`); the subscriber starts with
         /// [`Self::start_island_feed`].
         pub cluster: admission::cluster::ClusterConfig,
@@ -485,7 +523,10 @@ crate::shared::send_sync_once! {
 pub type SharedState = Arc<CommsState>;
 
 impl CommsState {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the state takes each shared service it wires"
+    )]
     pub fn new(
         pool: PgPool,
         http: Outbound,
@@ -524,7 +565,7 @@ impl CommsState {
             relay_authority: None,
             message_router: None,
             world_mint: admission::world_mint::MintState::default(),
-            world_access_cursor: std::sync::Mutex::new(None),
+            world_access_cursor: parking_lot::Mutex::new(None),
             cluster: admission::cluster::ClusterConfig::default(),
             bus: Arc::new(bus::DisabledBus),
             assignments: None,
@@ -718,6 +759,7 @@ impl CommsState {
             identity_prefix,
             &self.settings.private_messages_room_id,
             self.livekit.clone(),
+            self.pool.clone(),
         )
         .map_err(|e| anyhow!("MESSAGE_ROUTER_KEY: {e}"))?;
         self.message_router = Some(Arc::new(authority));
@@ -837,6 +879,20 @@ impl CommsState {
             }),
         );
         self.presence.spawn_recovery(self.clone(), events, jobs);
+        webhook::spawn_recovery(self, jobs);
+    }
+
+    /// Admission evidence requires the live room reader, not the provider's
+    /// persisted inventory. The operator declaration is bound to the API URL;
+    /// matching it does not remotely verify the server configuration.
+    pub(crate) fn require_live_participant_reads(&self) -> Result<(), errors::ApiError> {
+        if !self.settings.declares_live_participant_reads(&self.livekit) {
+            return Err(errors::ApiError::http(
+                503,
+                "Live participant observation capability is unknown",
+            ));
+        }
+        Ok(())
     }
 
     pub fn room_service(&self) -> livekit::RoomServiceClient<'_> {
@@ -934,14 +990,14 @@ impl CommsState {
         );
         runtime.subscriber.attach_sockets(sockets);
         runtime.start(jobs);
-        *self.island_feed.lock().unwrap() = Arc::downgrade(&runtime.subscriber);
+        *self.island_feed.lock() = Arc::downgrade(&runtime.subscriber);
     }
 
     /// The connector's announcement that `session` of `wallet` holds a live socket: the running
     /// island subscriber asks Pulse for its current island and mints it. Without one (not
     /// started, idle without `NATS_URL`, or stopped) it does nothing.
     pub fn announce_session(&self, wallet: &str, session: &str) {
-        let subscriber = self.island_feed.lock().unwrap().upgrade();
+        let subscriber = self.island_feed.lock().upgrade();
         if let Some(subscriber) = subscriber {
             subscriber.announce_connect(wallet, session);
         }
@@ -950,7 +1006,7 @@ impl CommsState {
     /// The existing island subscriber authority, without extending its process lifetime.
     #[cfg(any(test, feature = "test-support"))]
     pub fn island_subscriber(&self) -> Weak<admission::cluster::subscriber::ClusterSubscriber> {
-        self.island_feed.lock().unwrap().clone()
+        self.island_feed.lock().clone()
     }
 
     /// A test-owned subscriber can exercise final delivery checks without spawning service jobs.
@@ -959,7 +1015,7 @@ impl CommsState {
         &self,
         subscriber: &Arc<admission::cluster::subscriber::ClusterSubscriber>,
     ) {
-        *self.island_feed.lock().unwrap() = Arc::downgrade(subscriber);
+        *self.island_feed.lock() = Arc::downgrade(subscriber);
     }
 }
 

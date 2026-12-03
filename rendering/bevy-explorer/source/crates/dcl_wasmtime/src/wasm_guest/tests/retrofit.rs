@@ -72,8 +72,8 @@ use dcl_component::{
         common::Vector3,
         sdk::components::{
             common::{InputAction, PointerEventType, RaycastHit},
-            PbBillboard, PbPointerEventsResult, PbTweenState, PbUiBackground, PbUiDropdown,
-            PbUiInput, PbUiText, PbUiTransform, TweenStateStatus,
+            scroll_position_value, PbBillboard, PbPointerEventsResult, PbTweenState,
+            PbUiBackground, PbUiDropdown, PbUiInput, PbUiText, PbUiTransform, TweenStateStatus,
         },
     },
     SceneComponentId, SceneEntityId,
@@ -142,7 +142,10 @@ fn play_in(place: In, source: &str, engine: Engine, ticks: usize) -> Played {
 /// bytes (a zero is written by one and left out by another), and what a user interface is held
 /// to is its values: the engine reads a value, and reads the two alike. A field this build has
 /// not is left out, as the engine leaves it. So are a `UiTransform`'s opacity of 1 and z-index
-/// of 0, which an older SDK's adapter does not write: the engine reads none as those.
+/// of 0, which an older SDK's adapter does not write: the engine reads none as those. And a
+/// scroll position that is not a number is written as one NaN: an interpreter writes the bits it
+/// has for its own (V8's, for the number it makes of `undefined`, are not the usual ones), and
+/// the engine reads a NaN whichever they are.
 fn by_value(line: &str) -> String {
     fn again<M: prost::Message + Default>(bytes: &[u8]) -> Option<Vec<u8>> {
         Some(M::decode(bytes).ok()?.encode_to_vec())
@@ -151,6 +154,17 @@ fn by_value(line: &str) -> String {
         let mut value = <PbUiTransform as prost::Message>::decode(bytes).ok()?;
         value.opacity = value.opacity.filter(|opacity| *opacity != 1.0);
         value.z_index = value.z_index.filter(|z_index| *z_index != 0);
+        if let Some(scroll_position_value::Value::Position(at)) = value
+            .scroll_position
+            .as_mut()
+            .and_then(|scroll| scroll.value.as_mut())
+        {
+            for coordinate in [&mut at.x, &mut at.y] {
+                if coordinate.is_nan() {
+                    *coordinate = f32::NAN;
+                }
+            }
+        }
         Some(prost::Message::encode_to_vec(&value))
     }
     let written = || {

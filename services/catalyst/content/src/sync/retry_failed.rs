@@ -7,6 +7,7 @@
 //! the due query excludes them, so a cycle moves only the rows it acts on. Plus
 //! the daily prune of records older than a TTL.
 
+use crate::shared::casts::ApproxF64;
 use futures::StreamExt;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -93,7 +94,7 @@ pub const UNDECIDED_RECORDS: &str = "content_failed_deployments_undecided";
 /// undecided (its first failure, which no re-report moves), between the base interval and a
 /// day: the wait doubles attempt by attempt.
 fn undecided_attempt(failure: &FailedDeployment, now_ms: i64) -> (u32, u64) {
-    let undecided_for = (now_ms - failure.failure_timestamp).max(0) as u64;
+    let undecided_for = (now_ms - failure.failure_timestamp).max(0).unsigned_abs();
     (
         failure.retry_count,
         undecided_for.clamp(BASE_RETRY_INTERVAL_MS, MAX_RETRY_INTERVAL_MS),
@@ -131,7 +132,7 @@ fn retried_record(
         reason,
         error_description: error.to_string(),
         retry_count,
-        next_retry_at: now_ms + wait_ms as i64,
+        next_retry_at: now_ms + crate::shared::casts::saturating_i64(wait_ms),
         ..failure.clone()
     }
 }
@@ -227,6 +228,25 @@ impl RetryFailedDeployments {
         }
     }
 
+    /// Sets `dcl_content_server_failed_deployments` to the rows of `content.failed_deployments`.
+    async fn count_failed_deployments(&self) {
+        match self.failed_store.count_all().await {
+            Ok(rows) => crate::sync::metrics::failed_deployments(rows),
+            Err(e) => warn!(error = %e, "Failed to count failed deployments"),
+        }
+    }
+
+    /// Exports `dcl_content_server_failed_deployments` while this process retries: counted now,
+    /// as the legacy content server did at its start, then once per cycle, and zeroed when the
+    /// guard drops (the lease moved or the process stops), so only the process that retries
+    /// reports the rows and a fleet `sum()` counts them once. A guard from an earlier worker of
+    /// this process that drops later leaves the gauge alone.
+    pub async fn export_failed_deployments(&self) -> crate::sync::metrics::FailedDeploymentsExport {
+        let export = crate::sync::metrics::FailedDeploymentsExport::start();
+        self.count_failed_deployments().await;
+        export
+    }
+
     /// One cycle: `now` is fixed once, so a record re-reported during the cycle (deadline moved
     /// past `now`) or recorded fresh (deadline at the epoch, before the cursor) waits for the next
     /// cycle, and the keyset cursor moves forward even when a re-report fails to land. Each page
@@ -239,9 +259,10 @@ impl RetryFailedDeployments {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let evicted = self.evict_exhausted(now_ms).await;
         match self.failed_store.count_undecided().await {
-            Ok(undecided) => metrics::gauge!(UNDECIDED_RECORDS).set(undecided as f64),
+            Ok(undecided) => dcl_metrics::gauge!(UNDECIDED_RECORDS).set(undecided.approx_f64()),
             Err(e) => warn!(error = %e, "Failed to count undecided failed deployments"),
         }
+        self.count_failed_deployments().await;
         let waiting = self.failed_store.count_waiting(now_ms).await?;
 
         let retry_concurrency = self.config.retry_concurrency.max(1);
@@ -319,6 +340,7 @@ impl RetryFailedDeployments {
                             self.deployer.as_ref(),
                             RemoteDeployment {
                                 entity_id: &failure.entity_id,
+                                entity_type: &failure.entity_type,
                                 auth_chain: &failure.auth_chain,
                                 context: DeploymentContext::SyncedFix,
                                 report: None,
@@ -497,6 +519,10 @@ pub async fn run_prune_loop(
     }
 }
 
+#[allow(
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -584,9 +610,14 @@ mod tests {
             peers,
         );
 
+        let (_metrics, handle) = crate::sync::metrics::local_recorder();
+        let rows = || {
+            crate::sync::metrics::sample(&handle.render(), "dcl_content_server_failed_deployments")
+        };
         let stats = retry.execute_retry_cycle().await.unwrap();
         assert_eq!(hits.load(Ordering::Relaxed), 1);
         assert_eq!((stats.skipped, stats.still_failing), (2, 0));
+        assert_eq!(rows(), Some(2.0), "the cycle counts every row");
         let page = store.select_due(0, 10, None, 10).await.unwrap();
         assert_eq!(page.failures.len(), 2);
         assert!(
@@ -595,6 +626,53 @@ mod tests {
                 .all(|record| record.retry_count == 2 && record.next_retry_at == 0)
         );
         server.abort();
+    }
+
+    /// The retry worker reports the rows from its start, before any cycle, and zeroes the gauge
+    /// when it stops, so a former leader does not keep reporting them.
+    #[tokio::test]
+    async fn the_retry_worker_reports_the_rows_while_it_runs() {
+        use crate::sync_test_support::{RemoveOnDrop, temp_storage};
+
+        let Some(pool) = catalyst_db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let store = Arc::new(LiveFailedDeploymentsStore::new(pool.clone()));
+        for entity in [b"one".as_slice(), b"two", b"three"] {
+            store
+                .report_failure(FailedDeployment {
+                    entity_id: dcl_auth::hash_bytes_v1(entity),
+                    ..failure(0, 0)
+                })
+                .await
+                .unwrap();
+        }
+        let (storage, tmp) = temp_storage("retry-failed-gauge").await;
+        let _tmp = RemoveOnDrop(tmp);
+        let deployer = Arc::new(LiveSyncDeployer::new(
+            pool.clone(),
+            storage.clone(),
+            1,
+            crate::sync_deployer::SyncValidation::AuthChainOnly,
+        ));
+        let retry = RetryFailedDeployments::new(
+            RetryFailedConfig::default(),
+            crate::sync::test_sync_client(reqwest::Client::new()),
+            storage,
+            deployer,
+            store,
+            Arc::new(tokio::sync::RwLock::new(Vec::new())),
+        );
+        let (_metrics, handle) = crate::sync::metrics::local_recorder();
+        let rows = || {
+            crate::sync::metrics::sample(&handle.render(), "dcl_content_server_failed_deployments")
+        };
+
+        assert_eq!(rows(), None);
+        let exported = retry.export_failed_deployments().await;
+        assert_eq!(rows(), Some(3.0));
+        drop(exported);
+        assert_eq!(rows(), Some(0.0));
     }
 
     #[test]

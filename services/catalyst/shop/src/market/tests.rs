@@ -6,6 +6,14 @@
 //! tests also own the one-row `shop.trades_mirror` marker while they
 //! run. Without the variable those tests skip.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -61,50 +69,30 @@ pub(crate) mod support {
     }
 
     /// A schema-applied database of its own, for tests that own singleton
-    /// rows; `None` (skip) without CATALYST_TEST_DATABASE_URL.
+    /// rows; `None` (skip) without CATALYST_TEST_DATABASE_URL. It is a
+    /// [`crate::db::scratch::OwnedDatabase`] (`catalyst_test_lib_<pid>_<tag>_*`),
+    /// so a test that panics or is killed before [`OwnDb::drop`] leaves it to
+    /// the next test process's sweep.
     pub struct OwnDb {
         pub pool: sqlx::PgPool,
-        admin: sqlx::PgPool,
-        name: String,
+        db: crate::db::scratch::OwnedDatabase,
     }
 
     impl OwnDb {
         pub async fn create(tag: &str) -> Option<Self> {
-            use sqlx::postgres::PgConnectOptions;
-            let base = std::env::var("CATALYST_TEST_DATABASE_URL").ok()?;
-            let opts: PgConnectOptions = base.parse().unwrap();
-            let admin = PgPoolOptions::new()
-                .max_connections(1)
-                .connect_with(opts.database("postgres"))
-                .await
-                .unwrap();
-            let name = format!(
-                "catalyst_z_{tag}_{}",
-                &uuid::Uuid::new_v4().simple().to_string()[..12]
-            );
-            crate::db::scratch::create_database_with_schema(&admin, &name).await;
-            let mut url = url::Url::parse(&base).unwrap();
-            url.set_path(&format!("/{name}"));
-            let pool = crate::db::connect_pool(
-                url.as_str(),
-                &crate::db::PoolSettings {
-                    max_connections: 4,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-            Some(Self { pool, admin, name })
+            let db =
+                crate::db::scratch::OwnedDatabase::new(tag, crate::db::scratch::Schema::Full, 4)
+                    .await?;
+            Some(Self {
+                pool: db.pool.clone(),
+                db,
+            })
         }
 
+        /// Closes the pool, every clone of it included, and drops the
+        /// database.
         pub async fn drop(self) {
-            self.pool.close().await;
-            let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DROP DATABASE \"{}\" WITH (FORCE)",
-                self.name
-            )))
-            .execute(&self.admin)
-            .await;
+            self.db.drop().await;
         }
     }
 
@@ -1292,7 +1280,6 @@ async fn catalog_reads_carry_as_of_and_prices_answer_503_past_their_budget() {
 
     mark("collections", 300).await.unwrap();
     mark("items", 5).await.unwrap();
-    state.mirror_ready.clear();
     let interval = state.settings.market.mirror_interval.as_secs();
     let (status, body) = get_json(app(), "/v1/catalog?first=1").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1324,7 +1311,6 @@ async fn catalog_reads_carry_as_of_and_prices_answer_503_past_their_budget() {
     }
 
     mark("items", 120).await.unwrap();
-    state.mirror_ready.clear();
     for uri in [
         "/v1/catalog?first=1",
         "/v2/catalog?first=1",
@@ -1355,7 +1341,6 @@ async fn catalog_reads_carry_as_of_and_prices_answer_503_past_their_budget() {
         "the job off, the copy past its budget: {body}"
     );
     mark("items", 5).await.unwrap();
-    frozen.mirror_ready.clear();
     let (status, body) = get_json(super::market_router(frozen), "/v1/catalog?first=1").await;
     assert_eq!(status, StatusCode::OK, "the job off, a fresh copy: {body}");
     assert_eq!(body["as_of"], marker("items").await.as_str());
@@ -1387,7 +1372,6 @@ async fn without_a_subgraph_descriptive_reads_serve_the_recorded_copy() {
         .await
         .unwrap();
     let app = || super::market_router(state.clone());
-    state.mirror_ready.clear();
     for uri in DESCRIPTIVE {
         let (status, body) = get_json(app(), uri).await;
         assert_eq!(
@@ -1409,7 +1393,6 @@ async fn without_a_subgraph_descriptive_reads_serve_the_recorded_copy() {
     .execute(pool)
     .await
     .unwrap();
-    state.mirror_ready.clear();
     for uri in DESCRIPTIVE {
         let (status, body) = get_json(app(), uri).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
@@ -1485,6 +1468,7 @@ async fn mirrored_rows_never_overwrite_a_local_trade_and_the_routes_serve_them()
             ..Settings::for_tests()
         },
     ));
+    super::trade_events::tests::publish_cursors(pool).await;
     assert_eq!(
         trades::ready(&local_only).await.unwrap(),
         trades::Readiness::LocalAuthority,
@@ -1616,7 +1600,7 @@ async fn a_development_stack_reads_a_partial_order_book_only_when_asked() {
     };
     let state = support::state_without_db_settings(settings);
     assert_eq!(
-        trades::ready(&state).await.unwrap(),
+        trades::readiness(&state).await.unwrap(),
         trades::Readiness::Mirrored
     );
     assert!(
@@ -1638,6 +1622,7 @@ async fn a_leftover_mirrored_trade_counts_under_local_authority_only_within_the_
     let Some(state) = state_with_db(settings.clone()).await else {
         return;
     };
+    super::trade_events::tests::publish_cursors(&state.pool).await;
     assert_eq!(
         trades::ready(&state).await.unwrap(),
         trades::Readiness::LocalAuthority
@@ -1698,6 +1683,28 @@ async fn a_leftover_mirrored_trade_counts_under_local_authority_only_within_the_
         let (status, body) = get_json(router(state.clone()), &format!("/v1/trades/{id}")).await;
         assert_eq!(status, want, "{id}: {body}");
     }
+
+    for id in &ids {
+        crate::test_db::open_trade_verdict(pool, id).await;
+    }
+    super::owned_items::test_support::publish(
+        pool,
+        &[super::chain_walk::ChainNet::Matic],
+        false,
+        std::time::Duration::ZERO,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO shop.nft (network, contract_address, token_id, owner, minted_block, minted_at, transferred_block, transferred_log, transferred_at)
+         SELECT lower(t.network), a.contract_address, n.token_id::numeric, t.signer, 1, 1, 1, 0, 1
+         FROM shop.trades t JOIN shop.trade_assets a ON a.trade_id = t.id
+         JOIN shop.trade_assets_erc721 n ON n.asset_id = a.id
+         WHERE t.id = $1::uuid AND a.direction = 'sent' ON CONFLICT DO NOTHING",
+    )
+    .bind(fresh)
+    .execute(pool)
+    .await
+    .unwrap();
 
     let book = |since: Option<chrono::NaiveDateTime>| {
         let ids = ids.clone();
@@ -2062,7 +2069,7 @@ async fn a_whole_list_upstream_is_walked_every_tick_within_the_detail_budget() {
     assert!(!m.in_progress() && m.completed_at.is_some());
     assert_eq!(mirrored_count(pool, &upstream).await, 205);
     assert!(
-        state.trades_list.lock().unwrap().is_none(),
+        state.trades_list.lock().is_none(),
         "a complete pass holds nothing"
     );
     visible.trades_ready.clear();
@@ -2213,7 +2220,7 @@ mod data_plane_shared_types {
         assert!(!DataWrites::is_gated(&Method::POST, "/v1/payments/verify"));
         assert!(
             !DataWrites::is_gated(&Method::POST, "/v1/admin/relayer/toggle"),
-            "process-local relayer controls stay open, behind their bearer"
+            "relayer operator controls stay open, behind their bearer"
         );
         assert!(!DataWrites::is_gated(
             &Method::POST,
@@ -2312,6 +2319,58 @@ async fn polygon_mainnet_walks_use_the_polygon_endpoint_if_no_chain_137_override
         sepolia.polygon_mainnet_rpc_url(),
         None,
         "off mainnet RPC_ENDPOINT_POLYGON is another chain"
+    );
+}
+
+/// The committee index is walked, and the Builder's curation console reads a
+/// missing publication as this deployment's own lag, only where its job runs:
+/// the switch on a node serving mainnet Polygon with a Polygon mainnet RPC.
+#[tokio::test]
+async fn the_committee_is_walked_only_where_its_job_can_run() {
+    let state = |network: &str, committee: bool, polygon: Option<&str>| {
+        let mut s = Settings::for_tests();
+        s.eth_network = network.to_string();
+        s.polygon_rpc_url = polygon.map(str::to_string);
+        s.market.indexes.committee_enabled = committee;
+        if network == "sepolia" {
+            s.market.indexes.chain_id_ethereum = 11_155_111;
+            s.market.indexes.chain_id_matic = 80_002;
+        }
+        support::state_without_db_settings(s)
+    };
+    let rpc = Some("https://polygon.example/");
+    assert!(state("mainnet", true, rpc).walks_committee());
+    assert!(
+        !state("mainnet", true, None).walks_committee(),
+        "no Polygon RPC: the job is not scheduled"
+    );
+    assert!(!state("mainnet", false, rpc).walks_committee());
+    assert!(
+        !state("sepolia", true, rpc).walks_committee(),
+        "a testnet schedules no committee walk"
+    );
+    // Without the RPC nothing is scheduled, but the cursor stays monitored
+    // (its URL unset): the misconfiguration is an alertable gap.
+    use super::chain_walk::{ChainNet, INDEXER_COMMITTEE};
+    let missing = state("mainnet", true, None);
+    assert!(
+        super::chain_jobs::projections(&missing, ChainNet::Matic, Some(false))
+            .iter()
+            .all(|job| !job.lease.starts_with("committee-index")),
+        "no committee job without an RPC"
+    );
+    let monitored = super::chain_jobs::expected_cursors(&missing, ChainNet::Matic, Some(false));
+    assert!(
+        monitored
+            .iter()
+            .any(|(index, url)| index.indexer() == INDEXER_COMMITTEE && url.is_none()),
+        "the committee cursor is monitored with no URL"
+    );
+    let walked = state("mainnet", true, rpc);
+    assert!(
+        super::chain_jobs::projections(&walked, ChainNet::Matic, Some(false))
+            .iter()
+            .any(|job| job.lease.starts_with("committee-index"))
     );
 }
 

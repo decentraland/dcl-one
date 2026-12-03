@@ -30,9 +30,16 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
             .encode_to_vec())
         }
         "GetWorldTime" => {
-            // the message has whole seconds
-            let seconds = state.borrow().borrow::<TimeOfDay>().time as i32;
-            Ok(proto::GetWorldTimeResponse { seconds }.encode_to_vec())
+            let state = state.borrow();
+            let time = state.borrow::<TimeOfDay>();
+            Ok(proto::GetWorldTimeResponse {
+                // the message has whole seconds
+                seconds: time.time as i32,
+                locked: Some(time.locked),
+                speed: Some(time.speed),
+                follows_clock: Some(time.follows_clock),
+            }
+            .encode_to_vec())
         }
         "GetRealm" => {
             let realm_info = runtime::realm_information(state).await.map_err(text)?;

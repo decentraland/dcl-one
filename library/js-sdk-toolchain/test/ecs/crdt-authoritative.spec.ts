@@ -7,14 +7,16 @@
 // to `crdt-rules-lww.spec.ts` and `crdt-rules-gset.spec.ts`), as they are but for the engine
 // of the guard's being made for such a bundle, and the methods being called as ones a
 // component may lack.
-import { CrdtMessageType, Engine, Entity, Schemas } from '../../packages/@dcl/ecs/src'
-import {
+import type { Entity } from '../../packages/@dcl/ecs/src'
+import { CrdtMessageType, Engine, Schemas } from '../../packages/@dcl/ecs/src'
+import type {
   GrowOnlyValueSetComponentDefinition,
   LastWriteWinElementSetComponentDefinition
 } from '../../packages/@dcl/ecs/src/engine/component'
 import { EntityUtils } from '../../packages/@dcl/ecs/src/engine/entity'
 import { createValueSetComponentDefinitionFromSchema } from '../../packages/@dcl/ecs/src/engine/grow-only-value-set-component-definition'
-import { ByteBuffer, ReadWriteByteBuffer } from '../../packages/@dcl/ecs/src/serialization/ByteBuffer'
+import type { ByteBuffer } from '../../packages/@dcl/ecs/src/serialization/ByteBuffer'
+import { ReadWriteByteBuffer } from '../../packages/@dcl/ecs/src/serialization/ByteBuffer'
 import {
   AppendValueOperation,
   AuthoritativePutComponentOperation,
@@ -25,7 +27,7 @@ import {
   PutComponentOperation,
   PutNetworkComponentOperation
 } from '../../packages/@dcl/ecs/src/serialization/crdt'
-import { Transport } from '../../packages/@dcl/ecs/src/systems/crdt/types'
+import type { Transport } from '../../packages/@dcl/ecs/src/systems/crdt/types'
 
 describe('An engine for a bundle of the SDK for an authoritative server', () => {
   const schema = Schemas.Map({ n: Schemas.Int })

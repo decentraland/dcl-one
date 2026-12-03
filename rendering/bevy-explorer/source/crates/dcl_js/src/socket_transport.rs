@@ -56,6 +56,7 @@ pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub const CLOSE_NO_STATUS: u16 = 1005;
+const CLOSE_PROTOCOL_ERROR: u16 = 1002;
 
 /// Looks up the addresses a socket may dial. Every answer is vetted again with
 /// [`common::util::validate_public_addrs`] before anything is dialled.
@@ -219,17 +220,10 @@ async fn upgrade(
     stream.flush().await?;
 
     let mut buf = Vec::new();
-    let mut scanned = 0usize;
     let (head_len, response) = loop {
-        // parse only once the head can be complete, so a trickling server costs one scan;
-        // httparse also ends a head at a bare LF, so `\n\n` and `\n\r\n` both qualify
-        let fresh = &buf[scanned.saturating_sub(2)..];
-        if fresh.windows(2).any(|w| w == b"\n\n") || fresh.windows(3).any(|w| w == b"\n\r\n") {
-            if let Some(parsed) = Response::try_parse(&buf)? {
-                break parsed;
-            }
+        if let Some(parsed) = Response::try_parse(&buf)? {
+            break parsed;
         }
-        scanned = buf.len();
         if buf.len() > MAX_RESPONSE_HEAD_BYTES {
             anyhow::bail!("WebSocket handshake response is too large");
         }
@@ -350,19 +344,12 @@ async fn read(mut stream: SplitStream<Socket>, inbound: mpsc::Sender<Inbound>, c
             Ok(Message::Text(text)) => Inbound::Text(text.as_str().to_owned()),
             Ok(Message::Binary(data)) => Inbound::Binary(data.to_vec()),
             Ok(Message::Close(frame)) => {
-                let event = match frame {
-                    None => Inbound::Close(CLOSE_NO_STATUS, String::new()),
-                    Some(frame) if valid_close(&frame) => {
-                        Inbound::Close(frame.code.into(), frame.reason.as_str().to_owned())
-                    }
-                    Some(_) => Inbound::Error("WebSocket peer sent an invalid close code".into()),
-                };
-                if inbound.send(event).await.is_err() {
-                    return;
-                }
-                // the close timer starts once the scene can see the peer's close
                 closing.notify_one();
-                continue;
+                let (code, reason) = match frame {
+                    Some(frame) => (u16::from(frame.code), frame.reason.as_str().to_owned()),
+                    None => (CLOSE_NO_STATUS, String::new()),
+                };
+                Inbound::Close(received_close_code(code), reason)
             }
             Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => continue,
             Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => break,
@@ -384,16 +371,8 @@ async fn write(
     backlog: Arc<Backlog>,
     closing: &Notify,
 ) {
-    // after an I/O error the reader, which meets the same failure, reports how the
-    // connection ended; later sends are discarded
-    let mut broken = false;
     while let Some(next) = outbound.recv().await {
         let result = match next {
-            Outbound::Message(_, len) if broken => {
-                backlog.release(len);
-                continue;
-            }
-            Outbound::Close(_) if broken => continue,
             Outbound::Message(message, len) => {
                 let result = sink.send(message).await;
                 backlog.release(len);
@@ -409,11 +388,6 @@ async fn write(
             Ok(()) => {}
             // the reader reports the end of the connection
             Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {}
-            Err(tungstenite::Error::Io(_)) => {
-                broken = true;
-                // bounds the wait for the reader
-                closing.notify_one();
-            }
             Err(e) => {
                 let _ = inbound.send(Inbound::Error(e.to_string())).await;
                 return;
@@ -422,22 +396,24 @@ async fn write(
     }
 }
 
-/// Whether a received close frame carries a code that may appear on the wire. While open,
-/// tungstenite replaces a disallowed code with 1002 "Protocol violation"; a reply to our own
-/// close arrives as sent.
-fn valid_close(frame: &CloseFrame) -> bool {
-    frame.code.is_allowed()
-        && !(frame.code == CloseCode::Protocol && frame.reason.as_str() == "Protocol violation")
+/// A received close code a scene may see: no code is 1005, and a code that may not appear on
+/// the wire is a protocol error.
+fn received_close_code(code: u16) -> u16 {
+    match code {
+        CLOSE_NO_STATUS => CLOSE_NO_STATUS,
+        1004 | 1006 | 1015 => CLOSE_PROTOCOL_ERROR,
+        1000..=4999 => code,
+        _ => CLOSE_PROTOCOL_ERROR,
+    }
 }
 
 /// Queues a message of `len` payload bytes; `message` is built only once the send is accepted.
-/// Answers whether it was queued: after the connection has ended the data is discarded.
 pub fn queue(
     outbound: &mpsc::UnboundedSender<Outbound>,
     backlog: &Backlog,
     len: usize,
     message: impl FnOnce() -> Message,
-) -> Result<bool, anyhow::Error> {
+) -> Result<(), anyhow::Error> {
     // Refuse a send that would push still-pending outbound bytes past the cap, so a scene
     // writing faster than the peer drains cannot grow the sidecar heap without bound.
     if !add_within(
@@ -451,11 +427,10 @@ pub fn queue(
     }
     backlog.bytes.fetch_add(len, Ordering::SeqCst);
     if outbound.send(Outbound::Message(message(), len)).is_err() {
-        // the connection ended and its close event is queued; the data is discarded
         backlog.release(len);
-        return Ok(false);
+        anyhow::bail!("WebSocket is closed");
     }
-    Ok(true)
+    Ok(())
 }
 
 /// The frame that starts a close: none when the scene gave neither a code nor a reason.

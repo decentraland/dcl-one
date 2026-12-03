@@ -90,9 +90,9 @@
 // arrives as its escape (`"\ud83d"`). A host whose strings cannot hold one reads U+FFFD.
 //
 // What does not cross: `Date.prototype.toLocaleString` and its two siblings ask for
-// "DateTimeFormat" "format" with the default fields already added to the options, and then
-// put a plain space where the answer has U+202F, as V8 does for those three methods and not
-// for `Intl.DateTimeFormat.prototype.format`.
+// "DateTimeFormat" "format" with the default fields already added to the options. And a date
+// is given to the scene with a plain space where the host's answer has U+202F, as V8 writes
+// one.
 (function () {
     'use strict';
 
@@ -185,7 +185,7 @@
         const list = [];
         const add = (tag) => {
             if (!LANGUAGE_TAG.test(tag)) {
-                throw new RangeError('Incorrect locale information provided');
+                throw new RangeError(`Invalid language tag: ${tag}`);
             }
             if (!list.includes(tag)) {
                 list.push(tag);
@@ -499,6 +499,9 @@
         return Math.trunc(time) + 0;
     }
 
+    const NARROW_SPACE = /\u202F/g;
+    const plainSpaces = (text) => text.replace(NARROW_SPACE, ' ');
+
     function DateTimeFormat() {
         const self = new.target === undefined ? Object.create(DateTimeFormat.prototype) : this;
         return construct(self, 'DateTimeFormat', localeList(arguments[0]), dateOptions(arguments[1], 'any', 'date'));
@@ -509,12 +512,13 @@
         get format() {
             const state = slot(this, 'DateTimeFormat', 'format');
             if (!state.bound) {
-                state.bound = (date) => ask(state.head, 'format', [clippedTime(date)]);
+                state.bound = (date) => plainSpaces(ask(state.head, 'format', [clippedTime(date)]));
             }
             return state.bound;
         },
         formatToParts(date) {
-            return ask(slot(this, 'DateTimeFormat', 'formatToParts').head, 'formatToParts', [clippedTime(date)]);
+            const parts = ask(slot(this, 'DateTimeFormat', 'formatToParts').head, 'formatToParts', [clippedTime(date)]);
+            return parts.map((part) => ({ type: part.type, value: plainSpaces(part.value) }));
         },
     });
 
@@ -685,7 +689,6 @@
     // ---- Date ----
 
     const dateValue = Date.prototype.getTime;
-    const NARROW_SPACE = /\u202F/g;
 
     function dateText(self, method, locales, options, required, defaults) {
         let time;
@@ -698,7 +701,7 @@
             return 'Invalid Date';
         }
         const head = formatter('DateTimeFormat', localeList(locales), dateOptions(options, required, defaults));
-        return ask(head, 'format', [time]).replace(NARROW_SPACE, ' ');
+        return plainSpaces(ask(head, 'format', [time]));
     }
 
     hidden(Date.prototype, {

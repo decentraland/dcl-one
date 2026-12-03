@@ -16,15 +16,26 @@ def run(*args):
     subprocess.run(args, cwd=SOURCE, check=True)
 
 
+def cargo_build(*args):
+    messages = os.environ.get('CARGO_MESSAGES')
+    if not messages:
+        run('cargo', 'build', *args)
+        return
+    Path(messages).parent.mkdir(parents=True, exist_ok=True)
+    with open(messages, 'a', encoding='utf-8') as output:
+        subprocess.run(('cargo', 'build', *args, '--message-format=json-render-diagnostics'),
+                       cwd=SOURCE, check=True, stdout=output)
+
+
 def headless(target=None, scene_runtime_cache=None):
     flags = ['--target', target] if target else []
     # The sidecar carries what scenes run in (assets/scene-runtime): built here, or taken from a
     # build CI made for the same inputs. It is wasm and text, the same for every target.
     run(sys.executable, str(APP / 'build-scene-runtime.py'), '--native', '--sdk',
         *(['--cache', str(scene_runtime_cache), '--require-cache'] if scene_runtime_cache else []))
-    run('cargo', 'build', '--release', '--locked', *flags, '-p', 'dcl_deno_ipc', '--features', 'embed-scene-runtime')
-    run('cargo', 'build', '--release', '--locked', *flags, '--bin', 'headless',
-        '--no-default-features', '--features', 'headless,livekit')
+    cargo_build('--release', '--locked', *flags, '-p', 'dcl_deno_ipc', '--features', 'embed-scene-runtime')
+    cargo_build('--release', '--locked', *flags, '--bin', 'headless',
+                '--no-default-features', '--features', 'headless,livekit')
     directory = SOURCE / 'target' / (target or '') / 'release'
     output = APP / 'dist/headless' / (target or 'native')
     output.mkdir(parents=True, exist_ok=True)

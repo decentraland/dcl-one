@@ -62,7 +62,8 @@ fn environment_api() {
             ['areUnsafeRequestAllowed', () => environment.areUnsafeRequestAllowed({})],
             ['getCurrentRealm', async () => sorted(await environment.getCurrentRealm({}))],
             ['getExplorerConfiguration', () => environment.getExplorerConfiguration({})],
-            ['getDecentralandTime', () => environment.getDecentralandTime({})],
+            // V8's module answers with all that `getWorldTime` has; the message has the seconds
+            ['getDecentralandTime', async () => ({ seconds: (await environment.getDecentralandTime({})).seconds })],
         ];
         let tick = 0;
         module.exports.onStart = async function () {};

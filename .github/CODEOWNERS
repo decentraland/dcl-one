@@ -40,6 +40,7 @@
 # shared-backend
 /library/dcl-auth/ @decentraland/apis
 /library/dcl-http/ @decentraland/apis
+/library/dcl-metrics/ @decentraland/apis
 /library/catalyst-api/ @decentraland/apis
 /services/catalyst/fed/ @decentraland/apis
 /services/catalyst/jobs/ @decentraland/apis
@@ -53,11 +54,14 @@
 
 # protocol
 /library/protocol/ @decentraland/client @decentraland/apis
+/.github/workflows/protocol.yml @decentraland/client @decentraland/apis
+/.github/workflows/protocol-release.yml @decentraland/client @decentraland/apis
 
 # sdk
 # UNASSIGNED /library/js-sdk-toolchain/
 # UNASSIGNED /library/hashing/
 # UNASSIGNED /.github/workflows/sdk.yml
+# UNASSIGNED /.github/workflows/sdk-release.yml
 
 # database
 /schemas/ @decentraland/apis
@@ -72,6 +76,7 @@
 /library/dcl-scene-build/ @decentraland/client
 /library/dcl-preview-tunnel/ @decentraland/client
 /library/dcl-preview-tunnel-protocol/ @decentraland/client
+/.github/workflows/dcl-scene-cli.yml @decentraland/client
 
 # comms
 /services/catalyst/comms/ @decentraland/apis
@@ -87,16 +92,17 @@
 
 # web
 /apps/sites/ @decentraland/web-applications
-/apps/ui3/ @decentraland/web-applications
 /library/ui/ @decentraland/web-applications
 /library/web-core/ @decentraland/web-applications
 /tooling/creators-e2e/ @decentraland/web-applications
+/tooling/ui-kit-ceiling.json @decentraland/web-applications
+/tooling/ui-token-floor.json @decentraland/web-applications
 
 # async
 /library/async/ @decentraland/web-applications @decentraland/apis
 
 # shop-ui
-/apps/ui3/src/shop/ @decentraland/web-applications
+/apps/sites/src/features/shop/ @decentraland/web-applications
 /library/shop/ @decentraland/web-applications
 /library/ui/apps/shop/ @decentraland/web-applications
 /apps/sites/src/routes/shop/ @decentraland/web-applications
@@ -104,10 +110,9 @@
 /tooling/shop-trade-journey/ @decentraland/web-applications
 
 # explore-ui
-/apps/ui3/src/explorer/ @decentraland/web-applications
+/apps/sites/src/features/explorer/ @decentraland/web-applications
 
 # creator-ui
-/apps/ui3/editor-scene/ @decentraland/web-applications
 /apps/creator-hub/ @decentraland/web-applications
 /.github/workflows/creator-hub-*.yml @decentraland/web-applications
 /.github/actions/creator-hub-*/ @decentraland/web-applications
@@ -127,6 +132,9 @@
 /infra/packages/bevy-explorer-native.nix @decentraland/client
 /infra/packages/bevy-explorer.nix @decentraland/client
 
+# play-host
+/apps/bevy-explorer/src/play/ @decentraland/web-applications
+
 # explorer-rust
 /rendering/bevy-explorer/source/crates/ @robtfm
 /rendering/bevy-explorer/source/src/ @robtfm
@@ -143,9 +151,8 @@
 # uuav-native
 /library/uuav/ @decentraland/client
 /tooling/uuav/ @decentraland/client
-/tooling/native-lock/ @decentraland/client
-/.github/workflows/uuav-native.yml @decentraland/client
-/.github/workflows/uuav-verify.yml @decentraland/client
+/infra/packages/uuav.nix @decentraland/client
+/.github/workflows/uuav.yml @decentraland/client
 
 # avatar-preview
 /rendering/avatar-preview/ @decentraland/client

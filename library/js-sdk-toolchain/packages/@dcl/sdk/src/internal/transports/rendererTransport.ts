@@ -1,4 +1,4 @@
-import { NativeCore, Transport, TransportMessage } from '@dcl/ecs'
+import type { NativeCore, Transport, TransportMessage } from '@dcl/ecs'
 import { MAX_STATIC_COMPONENT } from '@dcl/ecs/dist/components/component-number'
 import type { CrdtSendToRendererRequest, CrdtSendToResponse } from '~system/EngineApi'
 
@@ -28,7 +28,7 @@ export function createRendererTransport(engineApi: EngineApiForTransport): Trans
         await sendToRenderer(message as Uint8Array)
       } catch (error) {
         // this is the console.error of the scene
-        // eslint-disable-next-line no-console
+
         console.error(error)
         debugger
       }

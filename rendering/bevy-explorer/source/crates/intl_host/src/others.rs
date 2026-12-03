@@ -62,7 +62,8 @@ impl PluralRules {
         let mut object = Object::new();
         object
             .text("locale", &resolved.base.to_string())
-            .text("type", kind);
+            .text("type", kind)
+            .text("notation", "standard");
         digits.describe(&mut object);
         let all = [
             PluralCategory::Zero,
@@ -247,9 +248,8 @@ impl RelativeTimeFormat {
     fn unit(&mut self, unit: &str) -> Result<&RelativeTimeFormatter, Failure> {
         if !self.units.contains_key(unit) {
             let prefs = (&self.locale).into();
-            let options = RelativeTimeFormatterOptions {
-                numeric: self.numeric,
-            };
+            let mut options = RelativeTimeFormatterOptions::default();
+            options.numeric = self.numeric;
             macro_rules! make {
                 ($($style:literal $unit:literal $constructor:ident,)*) => {
                     match (self.style, unit) {

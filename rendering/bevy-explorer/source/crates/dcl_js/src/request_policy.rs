@@ -175,13 +175,17 @@ where
     };
     let _call = budget.track_call();
 
+    let origin = url::Url::parse(&url)
+        .ok()
+        .and_then(|url| common::util::prompt_origin(&url))
+        .ok_or_else(|| anyhow!("fetch URL has no origin"))?;
     let (sx, rx) = RpcResultSender::channel();
     state
         .borrow_mut()
         .borrow_mut::<RpcCalls>()
         .push(RpcCall::RequestGenericPermission {
             ty: common::structs::PermissionType::Fetch,
-            message: Some(url),
+            message: Some(origin),
             response: sx,
         })?;
     let permit = rx.await?;

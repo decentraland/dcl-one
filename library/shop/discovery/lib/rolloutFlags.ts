@@ -3,7 +3,7 @@
 // `dapps.json`, so turning one on turns it on in both Shops), and how a host's own declarations combine with it. A
 // flag is off until the file says `true`. Reading the file goes through the transport a host passes; holding the
 // answer (its age, the retry and backoff, a primed answer, late answers, the hooks) is the host's
-// (ui3: discovery/lib/remoteFlags.ts).
+// (library/ui/apps/shop/remote-flags.ts).
 
 export const FLAGS_SERVICE = "https://feature-flags.decentraland.org";
 export const FLAGS_APP = "dapps";
@@ -43,6 +43,19 @@ export const REMOTE_FLAG = {
    * routes and marks no offer `splittable`, so the flag is turned on only where the node does.
    */
   creditsManaSplit: "shop-credits-mana-split",
+  /**
+   * Not the Shop's own: the Builder and Sites' creators preview read the same `dapps` key. On, the item page asks the
+   * wearable-preview iframe for its Unity renderer (`unity`, `mode=marketplace`) where pickRenderer allows the full
+   * renderer; off, on a lighter device, or when Unity fails to load, the iframe draws with Babylon.
+   */
+  unityWearablePreview: "unity-wearable-preview",
+  /**
+   * The Shop's avatars (the item page, the fitting room, the outfit pages and the home page's promos) from the Bevy avatar
+   * preview Sites serves at /avatar-preview/, in place of wearable-preview, where pickRenderer allows the full renderer.
+   * Off, on a lighter device, or when Bevy fails to load, the Unity flag and the device decide as before. Only the Shop
+   * reads it.
+   */
+  bevyAvatarPreview: "shop-bevy-avatar-preview",
 } as const;
 
 export type RemoteFlag = (typeof REMOTE_FLAG)[keyof typeof REMOTE_FLAG];
