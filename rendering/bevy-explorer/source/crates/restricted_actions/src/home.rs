@@ -38,10 +38,9 @@ fn handle_home_scene(
             continue;
         }
         let account = signed_in_account(&wallet);
-        let is_write = !matches!(ev, SystemApi::GetHomeScene(_));
         // adopting a home on a read is saved without waking the systems that watch the config
         if apply(ev, config.bypass_change_detection(), account.as_deref()) {
-            if is_write {
+            if !matches!(ev, SystemApi::GetHomeScene(_)) {
                 config.set_changed();
             }
             platform::write_config_file(&*config);

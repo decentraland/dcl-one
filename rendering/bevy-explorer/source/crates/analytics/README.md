@@ -114,9 +114,8 @@ Two events answer the funnel's in-world questions (`in_world.rs`):
 
 Runtime producers publish typed observations. They may measure elapsed time and counts that only
 the operation can observe. The analytics crate owns sampling, deduplication, setting diffs,
-privacy filters and Segment event construction.
-
-The module that owns an action emits its typed domain event. Record start or finish there when only that module can observe it. The analytics crate owns the decision to sample, deduplicate, filter private fields, compare successive values, and construct a Segment event. Register shared Bevy events in plugins that use them so a standalone producer can run without the analytics plugin.
+privacy filters and Segment event construction. It keeps per-session timing and sampling state
+where multiple observations describe one action.
 
 | Event | Producer and measurement |
 | --- | --- |
@@ -128,7 +127,7 @@ The module that owns an action emits its typed domain event. Record start or fin
 | `scene_entities_retrieved` | Summary of completed parcel-pointer requests by request outcome (`success`). `count` is the total requested pointers and `failed_count` is the total without usable scene metadata, including empty parcels. Full scene lists and explicit URN loads have separate diagnostic paths. |
 | `avatar_attachment_retrieved` | Summary of completed wearable and emote pointer requests by request outcome (`success`). Counts refer to requested and unresolved server pointers. Cached resolutions make no request. |
 | `profile_retrieved`, `profile_retrieval_failed` | Completed Catalyst profile resolution for the Explorer's current wallet only, with `tier` and elapsed `duration` in milliseconds. Errors initiating a transparent compact-to-full fallback are excluded from the compact outcomes. The target address is omitted. |
-| `avatar_resolved` | Successful assembly of the local player's in-world avatar, including outfit rebuilds. Counts include resolved default and equipped wearable categories before and after hides. The wearable resolution, instantiation and total wall times are in milliseconds. |
+| `avatar_resolved` | The first successful assembly of each revision of the local player's own avatar shape, including outfit changes. Scene overrides and restoring an already measured profile generate no samples. Counts cover resolved default and equipped wearable categories before and after hides. Resolution, instantiation and total wall times are in milliseconds. |
 | `Feature Flags Resolved` | Once per resolved session. The replay string carries the enabled flags and variants. The same receipt carries the rollout source and launch overrides. |
 | `chat-bubbles-visibility-changed` | The saved engine value changed to `all`, `nearby` or `none`. The start value generates no change event. |
 | `quality_settings_report` | The engine reports the saved, typed graphics values at startup and when a change to those fields settles for five seconds. Resolution scale is a ratio. Unlimited FPS and unavailable platform controls are omitted. The preset name is a HUD classification across graphics and scene-loading controls and is absent from the saved graphics configuration. |

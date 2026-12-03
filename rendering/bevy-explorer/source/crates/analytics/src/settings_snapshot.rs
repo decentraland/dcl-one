@@ -100,14 +100,13 @@ fn changed_settings<'a>(settings: impl IntoIterator<Item = &'a SettingInfo>) -> 
     changed.into_iter().collect()
 }
 
-/// The saved graphics values shared with the Unity quality report. The HUD computes its
-/// preset label from a wider set of controls; the engine does not persist that label.
+/// Saved graphics controls. The HUD computes its preset from a wider set of controls.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct QualitySettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     fps_limit: Option<usize>,
-    #[cfg(not(target_arch = "wasm32"))]
-    vsync: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vsync: Option<bool>,
     resolution_scale: f64,
     msaa: &'static str,
     anti_aliasing: &'static str,
@@ -139,8 +138,7 @@ impl From<&GraphicsSettings> for QualitySettings {
         };
         Self {
             fps_limit: (g.fps_target != 0 && g.fps_target != UNCAPPED_FPS).then_some(g.fps_target),
-            #[cfg(not(target_arch = "wasm32"))]
-            vsync: g.vsync,
+            vsync: system_bridge::settings::vsync_setting::AVAILABLE.then_some(g.vsync),
             resolution_scale: f64::from(g.render_scale_steps())
                 / f64::from(GraphicsSettings::RENDER_SCALE_STEPS),
             msaa,
@@ -381,6 +379,14 @@ mod tests {
         let quality = receiver.try_recv().unwrap();
         assert_eq!(quality.event, "quality_settings_report");
         assert_eq!(quality.properties["fps_limit"], 60);
+        assert_eq!(
+            quality
+                .properties
+                .get("vsync")
+                .and_then(serde_json::Value::as_bool),
+            system_bridge::settings::vsync_setting::AVAILABLE
+                .then_some(AppConfig::default().graphics.vsync),
+        );
         assert!(receiver.try_recv().is_err());
 
         let mut config = AppConfig::default();

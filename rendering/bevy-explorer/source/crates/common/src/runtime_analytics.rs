@@ -92,6 +92,8 @@ pub enum AvatarLoadStage {
     },
     Loading {
         build: Entity,
+        /// Change tick of the base avatar shape used by this build, absent for scene selections.
+        profile_shape_tick: Option<u32>,
         body_shape: String,
         wearables_count: usize,
         visible_wearables_count: usize,
@@ -129,10 +131,6 @@ impl AvatarLoadReport {
         }
     }
 }
-
-/// SDK audio and video publish their current state before analytics samples the live scene root.
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PublishMediaState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaSourceType {

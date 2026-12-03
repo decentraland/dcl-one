@@ -79,8 +79,7 @@ pub(crate) fn payment_event(name: &str) -> Option<&'static Receipt> {
     CONTRACT.events.get(name)
 }
 
-// Older delayed deliveries may contain variant spellings. Reject them instead of
-// assigning their data and identity to the ordinary track path.
+// A misspelled payment event must never fall through to the identified track path.
 pub(crate) fn is_payment_alias(name: &str) -> bool {
     fn normalized(name: &str) -> impl Iterator<Item = char> + '_ {
         name.chars()

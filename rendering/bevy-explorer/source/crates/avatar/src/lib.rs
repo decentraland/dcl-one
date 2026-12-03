@@ -875,6 +875,7 @@ fn update_render_avatar(
         (
             Entity,
             Ref<AvatarSelection>,
+            Option<Ref<AvatarShape>>,
             Option<&Children>,
             Option<&AttachPoints>,
             Option<&AvatarSceneContext>,
@@ -915,6 +916,7 @@ fn update_render_avatar(
     for (
         entity,
         selection,
+        base_shape,
         maybe_children,
         maybe_attach_points,
         maybe_scene_ctx,
@@ -1285,6 +1287,9 @@ fn update_render_avatar(
                 entity,
                 AvatarLoadStage::Loading {
                     build,
+                    profile_shape_tick: base_shape
+                        .filter(|base| selection.scene.is_none() && base.0 == selection.shape.0)
+                        .map(|base| base.last_changed().get()),
                     body_shape: body_urn.as_str().to_owned(),
                     wearables_count: initial_count,
                     visible_wearables_count,

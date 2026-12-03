@@ -9,7 +9,8 @@ use bevy::{
 };
 use common::{
     debug_panic,
-    runtime_analytics::{MediaSourceType, PublishMediaState, RuntimeAnalytics},
+    runtime_analytics::{MediaSourceType, RuntimeAnalytics},
+    sets::SceneSets,
     structs::{AudioSettings, MonotonicTimestamp, PrimaryUser},
     util::ReportErr,
 };
@@ -41,8 +42,8 @@ impl Plugin for VideoPlayerPlugin {
         app.add_systems(
             Update,
             (
-                publish_av_player_state::<AudioStream>.in_set(PublishMediaState),
-                publish_av_player_state::<VideoPlayer>.in_set(PublishMediaState),
+                publish_av_player_state::<AudioStream>.in_set(SceneSets::Input),
+                publish_av_player_state::<VideoPlayer>.in_set(SceneSets::Input),
                 publish_stream_state,
             ),
         );

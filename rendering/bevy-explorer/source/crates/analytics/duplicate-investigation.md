@@ -8,7 +8,7 @@ Run these searches from the repository root. Substitute both the wire name and t
 
 ```sh
 rg -n 'verification_requested|afterEmailVerification' library/ui/apps/hud library/explorer-core apps/bevy-explorer/src/play
-rg -n 'Shop Viewed Page|IN_WORLD_SHOP|<host\.ShopPage' library/ui library/explorer-core apps/bevy-explorer/src/play apps/ui3/src rendering/bevy-explorer/source/react-web
+rg -n 'Shop Viewed Page|IN_WORLD_SHOP|<host\.ShopPage' library/ui library/explorer-core apps/bevy-explorer/src/play rendering/bevy-explorer/source/react-web
 rg -n 'FeatureFlagsResolved|Feature Flags Resolved|feature_flags_resolved|MediaStreamOpened' rendering/bevy-explorer/source/crates
 rg -n 'attachEngine|queue_item|add_event_with_id|next_batch|send_failed' library/explorer-core rendering/bevy-explorer/source/crates/analytics
 ```
@@ -31,11 +31,11 @@ In the warehouse checkout, record the revision with `git rev-parse HEAD`. Search
 rg -in 'feature_flags|performance_report|segment_event_id|row_number' dwh-next/macros/segment dwh-next/models/staging/segment
 ```
 
-Bevy emits `Feature Flags Resolved` once per session. `initial_loading` with state `feature_flags_resolved` records a startup milestone. To count resolutions across clients, the warehouse parity view needs to map `BEVY_EXPLORER.FEATURE_FLAGS_RESOLVED` to `feature_flags`. Bevy's `feature_flags` is a replay string beginning with `-*` and can include variants. Unity's `featureFlags` is an array. Check both shapes with representative rows before combining per-flag counts. The [consumer contract](parity.md) records the warehouse follow-up.
+For feature flags, trace the session snapshot and the startup milestone to their separate consumers. Inspect each client’s property shape before comparing individual flag counts. The parity map records the exact source table, the property formats and the outstanding alias. [Feature-flags warehouse follow-up](parity.md#reading-the-same-action-across-clients)
 
 ## Prove the count
 
 Replay the action against a test sender. Assert the wire names, IDs and allowed properties after one action, a retry, and a second genuine action. For purchase tests, use aggregate stages and outcomes. Compare the raw rows and distinct message IDs at each consumer stage to distinguish producer duplicates from repeated deliveries or a join that multiplies rows.
 
 - [Page queue tests](../../../../../library/explorer-core/test/analytics.test.ts) capture a rejected `/track` handoff and compare IDs after replay.
-- From `rendering/bevy-explorer/source`, `cargo test --locked -p analytics --lib segment_system::tests` covers the engine batch and listener. Run `cargo test --locked -p analytics --lib media_open` for repeated opens, a fresh scene, and an open in the final Update before scene teardown. The last case also fails if Bevy can schedule the reader before the publisher.
+- From `rendering/bevy-explorer/source`, `cargo test --locked -p analytics --lib segment_system::tests` covers the engine batch and listener. Run `cargo test --locked -p analytics --lib media_open` for repeated opens, a fresh scene, and an open in the final frame. The last case exercises the scene schedule from `Input` (SDK media publishes) through `PostLoop` (analytics samples) to `PostUpdate` (the scene is removed).

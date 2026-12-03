@@ -1359,6 +1359,7 @@ fn avatar_load_stages_identify_the_assembly_that_finished() {
     let owner = world
         .spawn((
             Transform::default(),
+            AvatarShape(PbAvatarShape::default()),
             AvatarSelection {
                 scene: None,
                 shape: AvatarShape(PbAvatarShape::default()),
@@ -1379,7 +1380,7 @@ fn avatar_load_stages_identify_the_assembly_that_finished() {
     let build = avatar_build(world, owner);
     let loading = take_load_reports(world, &mut cursor);
     assert!(loading.iter().any(|report| report.owner == owner
-        && matches!(report.stage, AvatarLoadStage::Loading { build: actual, .. } if actual == build)));
+        && matches!(report.stage, AvatarLoadStage::Loading { build: actual, profile_shape_tick: Some(_), .. } if actual == build)));
 
     world.run_system_once(spawn_scenes).unwrap();
     app.update();
@@ -1389,6 +1390,37 @@ fn avatar_load_stages_identify_the_assembly_that_finished() {
     let finished = take_load_reports(world, &mut cursor);
     assert!(finished.iter().any(|report| report.owner == owner
         && matches!(report.stage, AvatarLoadStage::Finished { build: actual, .. } if actual == build)));
+}
+
+#[test]
+fn scene_selection_never_supplies_a_profile_revision_even_when_it_matches_the_player() {
+    let mut app = app_with_avatar_scenes();
+    let world = app.world_mut();
+    let model = usable_body_gltf(world);
+    register_test_body(world, base_wearables::default_bodyshape_urn(), model);
+    let scene = world.spawn_empty().id();
+    let owner = world
+        .spawn((
+            Transform::default(),
+            AvatarShape(PbAvatarShape::default()),
+            AvatarSelection {
+                scene: Some(scene),
+                shape: AvatarShape(PbAvatarShape::default()),
+                automatic_delete: true,
+                disable_dither: false,
+            },
+        ))
+        .id();
+    world.run_system_once(update_render_avatar).unwrap();
+    let reports = take_load_reports(world, &mut Default::default());
+    assert!(reports.iter().any(|report| report.owner == owner
+        && matches!(
+            report.stage,
+            AvatarLoadStage::Loading {
+                profile_shape_tick: None,
+                ..
+            }
+        )));
 }
 
 fn exercise_gltf_fallback(

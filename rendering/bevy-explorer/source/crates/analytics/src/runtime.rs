@@ -1,8 +1,7 @@
 use bevy::{platform::time::Instant, prelude::*};
 use common::{
-    runtime_analytics::{
-        AvatarLoadReport, AvatarLoadStage, MediaSourceType, PublishMediaState, RuntimeAnalytics,
-    },
+    runtime_analytics::{AvatarLoadReport, AvatarLoadStage, MediaSourceType, RuntimeAnalytics},
+    sets::SceneSets,
     structs::{home_account, AppConfig, PinnedHome, PrimaryUser},
 };
 use serde_json::{json, Value};
@@ -15,7 +14,7 @@ use crate::{
 
 pub(super) fn add_runtime_reader(app: &mut App) {
     app.add_event::<RuntimeAnalytics>()
-        .add_systems(Update, report.after(PublishMediaState));
+        .add_systems(Update, report.in_set(SceneSets::PostLoop));
 }
 
 fn report(
@@ -101,12 +100,14 @@ fn reportable_scene_hash(hash: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct AvatarTiming {
     owner: Option<Entity>,
+    reported_profile_shape: Option<u32>,
     resolving: Option<Instant>,
     assembling: Option<AvatarAssembly>,
 }
 
 struct AvatarAssembly {
     build: Entity,
+    profile_shape_tick: u32,
     started: Instant,
     resolution: std::time::Duration,
     wearables_count: usize,
@@ -146,17 +147,26 @@ impl AvatarTiming {
             }
             AvatarLoadStage::Loading {
                 build,
+                profile_shape_tick,
                 wearables_count,
                 visible_wearables_count,
                 ..
             } => {
-                self.assembling = self.resolving.take().map(|started| AvatarAssembly {
-                    build,
-                    started: report.at,
-                    resolution: report.at.saturating_duration_since(started),
-                    wearables_count,
-                    visible_wearables_count,
-                });
+                // Removing a scene override can rebuild the same profile repeatedly.
+                let unreported =
+                    profile_shape_tick.filter(|tick| Some(*tick) != self.reported_profile_shape);
+                self.assembling = self
+                    .resolving
+                    .take()
+                    .zip(unreported)
+                    .map(|(started, tick)| AvatarAssembly {
+                        build,
+                        profile_shape_tick: tick,
+                        started: report.at,
+                        resolution: report.at.saturating_duration_since(started),
+                        wearables_count,
+                        visible_wearables_count,
+                    });
             }
             AvatarLoadStage::Finished { build, .. } => {
                 if self
@@ -165,6 +175,7 @@ impl AvatarTiming {
                     .is_some_and(|assembly| assembly.build == build)
                 {
                     let assembly = self.assembling.take().unwrap();
+                    self.reported_profile_shape = Some(assembly.profile_shape_tick);
                     return Some(RuntimeAnalytics::AvatarResolved {
                         wearables_count: assembly.wearables_count,
                         visible_wearables_count: assembly.visible_wearables_count,
@@ -337,6 +348,7 @@ mod tests {
         };
         let loading = |build| AvatarLoadStage::Loading {
             build,
+            profile_shape_tick: Some(1),
             body_shape: "body".into(),
             wearables_count: 7,
             visible_wearables_count: 5,
@@ -365,6 +377,47 @@ mod tests {
             })
         );
         assert_eq!(observe(local, finished(ready), 120), None);
+    }
+
+    #[test]
+    fn scene_overrides_and_restoring_the_same_profile_do_not_repeat_avatar_resolved() {
+        let mut world = World::new();
+        let player = world.spawn_empty().id();
+        let mut timing = AvatarTiming::default();
+        timing.select_owner(Some(player));
+        let mut complete = |profile_shape_tick| {
+            let build = world.spawn_empty().id();
+            for stage in [
+                AvatarLoadStage::Resolving,
+                AvatarLoadStage::Loading {
+                    build,
+                    profile_shape_tick,
+                    body_shape: "body".into(),
+                    wearables_count: 7,
+                    visible_wearables_count: 5,
+                },
+            ] {
+                assert!(timing
+                    .observe(&AvatarLoadReport::now(player, stage))
+                    .is_none());
+            }
+            timing
+                .observe(&AvatarLoadReport::now(
+                    player,
+                    AvatarLoadStage::Finished {
+                        build,
+                        body_shape: "body".into(),
+                    },
+                ))
+                .is_some()
+        };
+        assert!(complete(Some(1)));
+        for _ in 0..3 {
+            assert!(!complete(None)); // scene supplies the player's shape
+            assert!(!complete(None)); // scene changes its override
+            assert!(!complete(Some(1))); // scene removes its override
+        }
+        assert!(complete(Some(2))); // a new player profile finishes assembling
     }
 
     #[test]
@@ -448,16 +501,20 @@ mod tests {
                 });
             }
         };
-        app.add_systems(Update, publish.in_set(PublishMediaState))
-            .add_systems(PostUpdate, move |mut commands: Commands| {
-                commands.entity(scene).try_despawn();
-            })
-            .edit_schedule(Update, |schedule| {
-                schedule.set_build_settings(ScheduleBuildSettings {
-                    ambiguity_detection: LogLevel::Error,
-                    ..default()
-                });
+        app.configure_sets(
+            Update,
+            (SceneSets::Input, SceneSets::RunLoop, SceneSets::PostLoop).chain(),
+        )
+        .add_systems(Update, publish.in_set(SceneSets::Input))
+        .add_systems(PostUpdate, move |mut commands: Commands| {
+            commands.entity(scene).try_despawn();
+        })
+        .edit_schedule(Update, |schedule| {
+            schedule.set_build_settings(ScheduleBuildSettings {
+                ambiguity_detection: LogLevel::Error,
+                ..default()
             });
+        });
         app.update();
         assert_eq!(listener.try_recv().unwrap().event, "media_stream_opened");
         assert!(listener.try_recv().is_err());
