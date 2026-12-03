@@ -36,5 +36,7 @@ impl Plugin for MetricsPlugin {
             crate::feature_flags::FeatureFlagsReportPlugin,
             crate::settings_snapshot::SettingsSnapshotPlugin,
         ));
+        #[cfg(all(not(target_arch = "wasm32"), feature = "crash-reports"))]
+        app.add_plugins(crate::crash_sentry::CrashReportingPlugin);
     }
 }

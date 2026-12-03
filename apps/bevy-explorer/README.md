@@ -89,6 +89,21 @@ so a QA build pointed at `decentraland.org` is `dev`. Setting the variable build
 the key ships with the next web build on `main` and the next desktop `workflow_dispatch`. It is part
 of the compiled engine's cache key, so that build recompiles the WASM.
 
+Crash reports: a desktop build with the `crash-reports` feature (a default one) names its Sentry
+project with `BEVY_SENTRY_DSN` (a repository variable; unset, the build sends no crash reports) and reports only for a user who accepted the
+terms before the run started. A panic goes out from the app with its stack. A native crash goes out
+as a minidump only from a Windows or macOS build with the `crash-minidumps` feature, which the
+desktop workflow builds when the `BEVY_SENTRY_MINIDUMPS` variable is `1`, under the conditions in
+[the decision record](../../docs/adr/2026-12-02-explorer-crash-reports-to-sentry.md). Reports carry
+the wallet as the Sentry user, the session's tags (realm, parcel, session id, GPU), its last log
+lines as breadcrumbs and the session log's tail, scrubbed. With the `SENTRY_AUTH_TOKEN` secret and
+the `SENTRY_ORG` and `BEVY_SENTRY_PROJECT` variables, the desktop workflow builds with line tables
+and uploads the binaries' debug files for symbolication. The debug panel's "Crash reporting"
+section (`/debug_crash_reporting`) shows whether the run reports; in a preview run,
+`/debug_crash panic` or `/debug_crash native` crashes the client to check a report. The next run
+still reports a crash's log to Segment as an `Explorer Error`, under the crashed session's fields;
+on the web, the crash watchdog's `Explorer Error` carries the last log lines.
+
 ## Actions and outputs
 
 | Root workflow | Work | Outputs |

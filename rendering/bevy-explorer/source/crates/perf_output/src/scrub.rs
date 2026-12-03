@@ -3,14 +3,23 @@
 //! whoever reads the artifact. [`credentials`] replaces the value of every credential the engine's
 //! strings are known to carry, in a message or a category, before the layer writes it:
 //!
-//! - an `access_token` query parameter, the room credential of a comms adapter string
-//!   (`livekit:wss://host/room?access_token=<token>`);
-//! - a string field named `access_token`, `accessToken`, `privateKey`, `private_key` or
-//!   `signature`, as JSON prints it (`"privateKey":"…"`), as `Debug` prints it inside another
-//!   string (`\"privateKey\":\"…\"`) or a struct (`signature: "…"`), or as an event field
-//!   (`signature="…"`): an auth chain's signatures and an identity's ephemeral key;
+//! - the bare value after `=` or `:` of a credential name, such as an `access_token` query
+//!   parameter, the room credential of a comms adapter string
+//!   (`livekit:wss://host/room?access_token=<token>`), or `password: hunter2`; after `:`, not
+//!   `null`, `None`, `true` or `false`, nor a path's next segment (`auth::token::Store`);
+//! - a string field whose name ends in `access_token`, `accessToken`, `privateKey`,
+//!   `private_key`, `signature`, `token`, `secret`, `password`, `jwt`, `authorization` or
+//!   `cookie`, as JSON prints it (`"privateKey":"…"`), as `Debug` prints it inside another string
+//!   (`\"privateKey\":\"…\"`) or a struct (`signature: "…"`, `private_key: Some("…")`), as an
+//!   event field (`signature="…"`), or in single quotes or backticks: an auth chain's signatures
+//!   and an identity's ephemeral key;
+//! - the rest of the line after a bare `Authorization:` or `Cookie:` (`Set-Cookie:`) header;
 //! - a base64 blob that decodes to text naming a private key, which is how an `AuthIdentity`
-//!   travels in the `/login_identity` command's arguments.
+//!   travels in the `/login_identity` command's arguments;
+//! - in a URL, its user info (`user:pass@`), the value of a query parameter named as a key, token,
+//!   signature or password ([`URL_QUERY_FIELDS`]), and everything after `livekit-video://`, a
+//!   stream's token;
+//! - the token after `Bearer`, and the credentials after `Authorization: Basic`.
 //!
 //! What stays is the shape of the text, so a line still says what happened. A value is replaced
 //! by [`REDACTED`]; an empty one has nothing to hide and stays.
@@ -26,21 +35,54 @@ use base64::{
 /// What replaces a credential's value.
 pub const REDACTED: &str = "REDACTED";
 
-/// The names whose string value is a credential, in lower case: names are matched in any case.
-const FIELDS: [&str; 5] = [
+/// The names whose string value is a credential, in lower case: names are matched in any case,
+/// and a name that ends in one of them (`refresh_token`) is one too.
+const FIELDS: [&str; 11] = [
     "access_token",
     "accesstoken",
     "privatekey",
     "private_key",
     "signature",
+    "token",
+    "secret",
+    "password",
+    "jwt",
+    "authorization",
+    "cookie",
 ];
 
-/// The names that, unlike the others, also carry their value bare in a URL's query:
-/// `access_token=<value>`, which ends at the next character [`ends_bare_value`] accepts.
-const QUERY_FIELDS: [&str; 2] = ["access_token", "accesstoken"];
+/// The names of [`FIELDS`] whose bare value runs to the end of the line: a header's, which can
+/// hold a scheme, spaces and `;`.
+const WHOLE_LINE_FIELDS: [&str; 2] = ["authorization", "cookie"];
+
+/// The query parameters of a URL whose value is a credential, in lower case.
+const URL_QUERY_FIELDS: [&str; 15] = [
+    "access_token",
+    "accesstoken",
+    "token",
+    "key",
+    "apikey",
+    "api_key",
+    "auth",
+    "sig",
+    "signature",
+    "password",
+    "secret",
+    "credential",
+    "x-amz-signature",
+    "x-amz-credential",
+    "x-amz-security-token",
+];
 
 /// A base64 run shorter than this cannot hold the text of an identity.
 const MIN_BLOB: usize = 24;
+
+/// A field whose value is a credential, by its name in any case: a structured value is redacted
+/// whole, as it carries no name for [`credentials`] to find.
+pub fn is_credential_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    FIELDS.iter().any(|field| name.ends_with(field)) || URL_QUERY_FIELDS.contains(&name.as_str())
+}
 
 /// `text` with the value of every credential replaced; borrowed when it holds none.
 pub fn credentials(text: &str) -> Cow<'_, str> {
@@ -51,7 +93,150 @@ pub fn credentials(text: &str) -> Cow<'_, str> {
     if let Some(changed) = redact_identities(&current) {
         current = Cow::Owned(changed);
     }
+    if let Some(changed) = redact_urls(&current) {
+        current = Cow::Owned(changed);
+    }
+    if let Some(changed) = redact_bearer(&current) {
+        current = Cow::Owned(changed);
+    }
     current
+}
+
+/// A character that ends a URL in a log line: whitespace, the quotes and brackets a line wraps
+/// one in, and the punctuation that follows one.
+fn ends_url(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\'' | '`' | '\\' | '<' | '>' | ')' | ']' | '}' | ',' | ';'
+        )
+}
+
+/// Every URL's credentials: its user info, its credential query values and a stream link's body.
+fn redact_urls(text: &str) -> Option<String> {
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    let mut from = 0;
+    while let Some(found) = text[from..].find("://") {
+        let separator = from + found;
+        let scheme_start = text[..separator]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .map_or(0, |(at, c)| at + c.len_utf8());
+        let start = separator + 3;
+        let end = text[start..]
+            .find(ends_url)
+            .map_or(text.len(), |end| start + end);
+        from = end.max(start);
+        let url = &text[start..end];
+        let redacted = if text[scheme_start..separator].eq_ignore_ascii_case("livekit-video") {
+            (!url.is_empty()).then(|| REDACTED.to_owned())
+        } else {
+            redact_url(url)
+        };
+        if let Some(redacted) = redacted {
+            let out = out.get_or_insert_with(|| String::with_capacity(text.len()));
+            out.push_str(&text[copied..start]);
+            out.push_str(&redacted);
+            copied = end;
+        }
+    }
+    out.map(|mut out| {
+        out.push_str(&text[copied..]);
+        out
+    })
+}
+
+/// A URL after its `://` with its user info and credential query values replaced; None when it
+/// holds neither.
+fn redact_url(url: &str) -> Option<String> {
+    let authority_end = url.find(['/', '?', '#']).unwrap_or(url.len());
+    let mut changed = false;
+    let mut out = String::with_capacity(url.len());
+    match url[..authority_end].rfind('@') {
+        Some(at) if at > 0 => {
+            out.push_str(REDACTED);
+            out.push_str(&url[at..authority_end]);
+            changed = true;
+        }
+        _ => out.push_str(&url[..authority_end]),
+    }
+    let rest = &url[authority_end..];
+    let Some(query_at) = rest.find('?') else {
+        out.push_str(rest);
+        return changed.then_some(out);
+    };
+    out.push_str(&rest[..=query_at]);
+    let query = &rest[query_at + 1..];
+    let (query, fragment) = query.split_at(query.find('#').unwrap_or(query.len()));
+    for (n, pair) in query.split('&').enumerate() {
+        if n > 0 {
+            out.push('&');
+        }
+        match pair.split_once('=') {
+            Some((name, value))
+                if !value.is_empty()
+                    && URL_QUERY_FIELDS.contains(&name.to_ascii_lowercase().as_str()) =>
+            {
+                out.push_str(name);
+                out.push('=');
+                out.push_str(REDACTED);
+                changed = true;
+            }
+            _ => out.push_str(pair),
+        }
+    }
+    out.push_str(fragment);
+    changed.then_some(out)
+}
+
+/// The token after every `Bearer` and whitespace, and after `Authorization: Basic`, in any case.
+fn redact_bearer(text: &str) -> Option<String> {
+    // ASCII lowering keeps every byte offset of `text`
+    let lowered = text.to_ascii_lowercase();
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    let mut from = 0;
+    let schemes = ["bearer", "basic"];
+    let mut found = schemes.map(|scheme| lowered.find(scheme));
+    while let Some((at, scheme)) = next_of(&lowered, from, &schemes, &mut found) {
+        let after = at + scheme.len();
+        from = after;
+        // a word of its own: `cupbearer` names no scheme
+        if lowered[..at].ends_with(|c: char| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let spaced = &text[after..];
+        let token_start = after + (spaced.len() - spaced.trim_start().len());
+        if token_start == after {
+            continue;
+        }
+        if scheme == "basic"
+            && !lowered[..at]
+                .trim_end()
+                .trim_end_matches([':', '='])
+                .trim_end()
+                .ends_with("authorization")
+        {
+            continue;
+        }
+        let end = text[token_start..]
+            .find(ends_bare_value)
+            .map_or(text.len(), |end| token_start + end);
+        from = end.max(after);
+        if token_start == end {
+            continue;
+        }
+        let out = out.get_or_insert_with(|| String::with_capacity(text.len()));
+        out.push_str(&text[copied..token_start]);
+        out.push_str(REDACTED);
+        copied = end;
+    }
+    out.map(|mut out| {
+        out.push_str(&text[copied..]);
+        out
+    })
 }
 
 /// A character that ends a value written bare: the next query parameter or fragment, whitespace,
@@ -71,10 +256,18 @@ fn redact_fields(text: &str) -> Option<String> {
     // `text[..copied]` is already in `out`
     let mut copied = 0;
     let mut from = 0;
-    while let Some((at, name)) = next_name(&lowered, from) {
+    let mut found = FIELDS.map(|name| lowered.find(name));
+    while let Some((at, name)) = next_of(&lowered, from, &FIELDS, &mut found) {
         let name_end = at + name.len();
         from = name_end;
-        let Some((start, end)) = value_span(text, name, at, name_end) else {
+        // a credential name ends the key it is in (`refresh_token`, `authToken`), never sits
+        // inside one (`tokens`)
+        if lowered[name_end..].starts_with(is_key_char) {
+            continue;
+        }
+        let key_start = lowered[..at].trim_end_matches(is_key_char).len();
+        let key = &lowered[key_start..name_end];
+        let Some((start, end)) = value_span(text, key, key_start, name_end) else {
             continue;
         };
         if start == end {
@@ -92,17 +285,37 @@ fn redact_fields(text: &str) -> Option<String> {
     })
 }
 
-/// The first of [`FIELDS`] at or after `from`.
-fn next_name(lowered: &str, from: usize) -> Option<(usize, &'static str)> {
-    FIELDS
-        .iter()
-        .filter_map(|name| lowered[from..].find(name).map(|at| (from + at, *name)))
-        .min_by_key(|(at, _)| *at)
+/// A character of a key a credential name can end: `refresh_token`, `X-Amz-Signature`.
+fn is_key_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 
-/// The byte range of the value that follows the name found at `at..name_end`, if one does: an
-/// optional closing quote of the name, `:` or `=`, then a quoted string, or for the query names
-/// after `=` a bare value.
+/// The first of `names` at or after `from`. `found` holds each name's next position at or after
+/// an earlier `from` (None: no more), and only a position before `from` is searched again, so a
+/// long line is read once for each name it holds rather than once for each match.
+fn next_of<const N: usize>(
+    lowered: &str,
+    from: usize,
+    names: &[&'static str; N],
+    found: &mut [Option<usize>; N],
+) -> Option<(usize, &'static str)> {
+    let mut first: Option<(usize, &'static str)> = None;
+    for (name, at) in names.iter().zip(found.iter_mut()) {
+        if at.is_some_and(|at| at < from) {
+            *at = lowered[from..].find(name).map(|found| from + found);
+        }
+        if let Some(at) = *at {
+            if first.is_none_or(|(first, _)| at < first) {
+                first = Some((at, *name));
+            }
+        }
+    }
+    first
+}
+
+/// The byte range of the value that follows the key found at `at..name_end`, if one does: an
+/// optional closing quote of the key, `:` or `=`, then a quoted string (`Debug` may wrap it in
+/// `Some(…)` or `Ok(…)`), or a bare value of a credential name.
 fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usize, usize)> {
     let quote = quote_before(&text[..at]);
     let mut rest = &text[name_end..];
@@ -110,10 +323,18 @@ fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usi
         rest = rest.strip_prefix(quote)?;
     }
     let rest = rest.trim_start();
+    // `::` goes on to a path's next segment
+    if rest.starts_with("::") {
+        return None;
+    }
     let (separator, rest) = match rest.chars().next()? {
         c @ (':' | '=') => (c, rest[1..].trim_start()),
         _ => return None,
     };
+    let rest = ["Some(", "Ok("]
+        .iter()
+        .find_map(|wrapper| rest.strip_prefix(wrapper))
+        .unwrap_or(rest);
     let value_start = text.len() - rest.len();
 
     if let Some(open) = opening_quote(rest) {
@@ -127,13 +348,23 @@ fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usi
         };
         return Some((start, end));
     }
-    if separator == '=' && QUERY_FIELDS.contains(&name) {
-        let end = rest
-            .find(ends_bare_value)
-            .map_or(text.len(), |end| value_start + end);
-        return Some((value_start, end));
+    if !is_credential_name(name) {
+        return None;
     }
-    None
+    let value_end = if WHOLE_LINE_FIELDS.iter().any(|field| name.ends_with(field)) {
+        rest.find(['\n', '\r'])
+    } else {
+        rest.find(ends_bare_value)
+    };
+    let value = &rest[..value_end.unwrap_or(rest.len())];
+    // after `:`, values that hold nothing: JSON's and `Debug`'s, and a path in a log line's
+    // category (`auth::token: message`), whose message is no value
+    if separator == ':'
+        && (matches!(value, "null" | "None" | "true" | "false") || text[..at].ends_with("::"))
+    {
+        return None;
+    }
+    Some((value_start, value_start + value.len()))
 }
 
 /// The quote that closes a name written in quotes: `"`, or the escaped `\"`, `\\\"` of a string
@@ -146,8 +377,12 @@ fn quote_before(before: &str) -> &str {
     &before[before.len() - 1 - backslashes..]
 }
 
-/// The quote that opens the string `rest` starts with, written as [`quote_before`] reads one.
+/// The quote that opens the string `rest` starts with: `'` or `` ` ``, or `"` written as
+/// [`quote_before`] reads one.
 fn opening_quote(rest: &str) -> Option<&str> {
+    if rest.starts_with(['\'', '`']) {
+        return Some(&rest[..1]);
+    }
     let backslashes = rest.len() - rest.trim_start_matches('\\').len();
     rest[backslashes..]
         .starts_with('"')
@@ -261,13 +496,70 @@ mod tests {
     }
 
     #[test]
+    fn a_urls_user_info_credential_queries_and_stream_body_are_replaced() {
+        assert_eq!(
+            scrubbed("playing https://user:pass@media.example/v.m3u8?key=k1&quality=hd#t=1"),
+            "playing https://REDACTED@media.example/v.m3u8?key=REDACTED&quality=hd#t=1"
+        );
+        assert_eq!(
+            scrubbed(r#"path="https://s3.example/a?X-Amz-Signature=abc&X-Amz-Date=1""#),
+            r#"path="https://s3.example/a?X-Amz-Signature=REDACTED&X-Amz-Date=1""#
+        );
+        assert_eq!(
+            scrubbed("source livekit-video://stream:secret/TR_abc, retrying"),
+            "source livekit-video://REDACTED, retrying"
+        );
+        assert_eq!(
+            scrubbed("header Authorization: Bearer eyJhbGci.x-y"),
+            "header Authorization: REDACTED"
+        );
+        assert_eq!(scrubbed("Bearer\tabc"), "Bearer\tREDACTED");
+        assert_eq!(
+            scrubbed("Authorization: Basic dXNlcjpwYXNz"),
+            "Authorization: REDACTED"
+        );
+        assert_eq!(scrubbed("sent Bearer abc"), "sent Bearer REDACTED");
+        assert_eq!(
+            scrubbed("Cookie: sid=abc; theme=dark\nAuthorization: eyJhbGci.x"),
+            "Cookie: REDACTED\nAuthorization: REDACTED"
+        );
+        assert_eq!(
+            scrubbed(r#"{"set-cookie":"sid=abc; Path=/"}"#),
+            r#"{"set-cookie":"REDACTED"}"#
+        );
+        assert_eq!(scrubbed("a basic setup"), "a basic setup");
+        assert_eq!(
+            scrubbed(r#"{"secret":"world-pass","refresh_token":"r1"}"#),
+            r#"{"secret":"REDACTED","refresh_token":"REDACTED"}"#
+        );
+        assert_eq!(
+            scrubbed(r#"{"authToken":"a","tokens":3} refresh_token=b, id_token: c"#),
+            r#"{"authToken":"REDACTED","tokens":3} refresh_token=REDACTED, id_token: REDACTED"#
+        );
+        assert_eq!(
+            scrubbed("token='abc 1' { secret: `s` } password: 'p'"),
+            "token='REDACTED' { secret: `REDACTED` } password: 'REDACTED'"
+        );
+        assert!(is_credential_name("client_secret"));
+        assert!(is_credential_name("id_token"));
+        assert!(!is_credential_name("realm"));
+        assert_eq!(
+            scrubbed("https://example.com/@user/page"),
+            "https://example.com/@user/page"
+        );
+    }
+
+    #[test]
     fn text_without_a_credential_is_returned_as_it_is() {
         for text in [
             "",
             "ws-room:wss://host.example/room",
             "access_token is mentioned, never given",
             "livekit:wss://h/r?room=one",
-            "the signature does not match; signature: bad length",
+            "the signature does not match",
+            "auth::token: refreshed",
+            "crate::token::Store loaded",
+            r#"{"signature":null} signature: None"#,
             "x?access_token=&y",
             r#"{"signature":"","privateKey":""}"#,
             "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
@@ -345,7 +637,7 @@ mod tests {
             scrubbed(r#"{"private_key":"secret"#),
             r#"{"private_key":"REDACTED"#
         );
-        // not a string: nothing to read the value from
+        // `null` holds nothing
         assert_eq!(scrubbed(r#"{"signature":null}"#), r#"{"signature":null}"#);
     }
 
@@ -373,7 +665,16 @@ mod tests {
             scrubbed(r#"ready signature="0xsecret" tries=2"#),
             r#"ready signature="REDACTED" tries=2"#
         );
-        // a quoted value after `=` for the query names reads as a string
+        // a bare value after `:`, and an `Option`'s or a `Result`'s string as `Debug` prints it
+        assert_eq!(
+            scrubbed("access_token: eyJsecret.x, password: hunter2"),
+            "access_token: REDACTED, password: REDACTED"
+        );
+        assert_eq!(
+            scrubbed(r#"Identity { private_key: Some("0xsecret"), signature: Ok("0xsig") }"#),
+            r#"Identity { private_key: Some("REDACTED"), signature: Ok("REDACTED") }"#
+        );
+        // a quoted value after `=` reads as a string
         assert_eq!(
             scrubbed(r#"access_token="quoted secret" next"#),
             r#"access_token="REDACTED" next"#

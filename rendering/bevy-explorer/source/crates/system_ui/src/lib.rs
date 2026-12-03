@@ -2,7 +2,6 @@
 
 pub mod change_realm;
 pub mod chat;
-pub mod crash_report;
 pub mod lobby_stage;
 pub mod login;
 pub mod oow;

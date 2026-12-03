@@ -42,6 +42,16 @@ jobs:
       # truthy `'1'` has to be the selected branch.
       BEVY_SEGMENT_WRITE_KEY: ${{ vars.BEVY_SEGMENT_WRITE_KEY }}
       BEVY_ANALYTICS_DEV: ${{ (github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/')) && '1' || '' }}
+      # The Sentry project the build sends crash reports to (crates/analytics/src/crash_sentry.rs);
+      # unset, the build sends none.
+      BEVY_SENTRY_DSN: ${{ vars.BEVY_SENTRY_DSN }}
+      # `BEVY_SENTRY_MINIDUMPS` `1` builds the `crash-minidumps` feature, which also sends native
+      # crashes as minidumps that hold unscrubbed process memory: set only under the decision
+      # record's conditions (docs/adr/2026-12-02-explorer-crash-reports-to-sentry.md)
+      CRASH_FEATURES: ${{ vars.BEVY_SENTRY_MINIDUMPS == '1' && 'crash-minidumps' || '' }}
+      # Line tables for Sentry to symbolicate reports with, when the build can upload them; the
+      # Linux binaries are stripped of them again before packaging.
+      CARGO_PROFILE_RELEASE_DEBUG: ${{ secrets.SENTRY_AUTH_TOKEN != '' && 'line-tables-only' || 'false' }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Clone repo
@@ -186,13 +196,70 @@ jobs:
         shell: pwsh
       - name: Cargo build (windows)
         if: runner.os == 'windows'
-        run: cargo build --release --locked --package dcl_deno_ipc && cargo build --release --locked
+        run: cargo build --release --locked --package dcl_deno_ipc && cargo build --release --locked --features "$CRASH_FEATURES"
       - name: Cargo build (macos)
         if: runner.os == 'macos'
-        run: cargo build --release --locked --package dcl_deno_ipc && cargo build --release --locked
+        run: cargo build --release --locked --package dcl_deno_ipc && cargo build --release --locked --features "$CRASH_FEATURES"
       - name: Cargo build (linux)
         if: runner.os == 'linux'
-        run: cargo build --release --locked --package dcl_deno_ipc && cargo build --release --locked
+        run: cargo build --release --locked --package dcl_deno_ipc && cargo build --release --locked --features "$CRASH_FEATURES"
+      - name: Upload the debug files for crash symbolication
+        shell: bash
+        # Sentry matches a report's stack and minidump to these by debug id; without the token
+        # the build has no line tables and uploads nothing.
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.BEVY_SENTRY_PROJECT }}
+          # set here, so a .sentryclirc or a variable the build wrote does not move the token by
+          # accident; a build script can still write $GITHUB_ENV or $GITHUB_PATH, as for the
+          # job's other secrets
+          SENTRY_URL: https://sentry.io/
+        run: |-
+          if [ -z "$SENTRY_AUTH_TOKEN" ]; then exit 0; fi
+          # an upload that cannot happen or fails warns and leaves the build as it is; the strip below
+          # still runs
+          upload=1
+          if [ -z "$SENTRY_ORG" ] || [ -z "$SENTRY_PROJECT" ]; then
+            echo "::warning::SENTRY_ORG or BEVY_SENTRY_PROJECT is unset: debug files not uploaded"
+            upload=
+          fi
+          # the release binary, checked against its pinned digest rather than installed by a package
+          # manager
+          if [ "$RUNNER_OS" = Windows ]; then
+            asset=sentry-cli-Windows-x86_64.exe
+            digest=50009f23c49d6e9ff7624204c7035855303b49c5e326708ee783c1fdf783ac83
+          else
+            asset=sentry-cli-Linux-x86_64
+            digest=c958865f9d4000183509ea21b1f04925d5390de6d8d87386b9e69f2b305070c3
+          fi
+          cli="./$asset"
+          if [ -n "$upload" ]; then
+            if curl -sSfL -o "$cli" "https://github.com/getsentry/sentry-cli/releases/download/3.8.2/$asset" &&
+              echo "$digest  $cli" | sha256sum -c -; then
+              chmod +x "$cli"
+            else
+              echo "::warning::sentry-cli could not be fetched and verified: debug files not uploaded"
+              rm -f "$cli"
+              upload=
+            fi
+          fi
+          # the binaries and, on Windows, their PDBs; a missing main binary fails the step, as the
+          # CLI accepts paths that do not exist
+          if [ "$RUNNER_OS" = Windows ]; then main=target/release/decentra-bevy.exe; else main=target/release/decentra-bevy; fi
+          [ -e "$main" ] || { echo "missing $main"; exit 1; }
+          files=()
+          for f in target/release/{decentra-bevy,decentra-bevy-cef,dcl_deno_ipc}{,.exe} target/release/{decentra_bevy,decentra_bevy_cef,dcl_deno_ipc}.pdb; do
+            if [ -e "$f" ]; then files+=("$f"); fi
+          done
+          if [ -n "$upload" ]; then
+            "$cli" debug-files upload "${files[@]}" || echo "::warning::the debug file upload failed"
+          fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            for binary in target/release/{decentra-bevy,decentra-bevy-cef,dcl_deno_ipc}; do
+              objcopy --strip-debug "$binary"
+            done
+          fi
       - name: Record the path dependencies' file times for the cache
         run: python "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
       - name: Package common

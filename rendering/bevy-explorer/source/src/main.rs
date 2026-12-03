@@ -21,7 +21,6 @@ use perf_output::{
     layer::PerfLogLayer,
     sink::{DeferredSink, FileSink},
 };
-use system_ui::crash_report;
 use webgpu_build::{
     serialized_app_config, DecentralandApp, DecentralandAppConfig, DecentralandArguments,
 };
@@ -53,8 +52,21 @@ fn main() {
     }
 
     decentraland_log_file();
+    // before Sentry's, which calls it after its own: a `console` build keeps the default panic
+    // hook, which prints to stderr, so a panic there makes no exception block in the benchmark log
+    #[cfg(not(feature = "console"))]
+    log_panics::init();
+    // first of what only the app does: in the crash reporter process, this binary run again, it
+    // never returns
+    #[cfg(feature = "crash-reports")]
+    let crash_reporting = analytics::crash_sentry::init(
+        webgpu_build::version(),
+        Path::new(SESSION_LOG.get().unwrap()),
+        || serialized_app_config().terms_accepted(),
+    );
     create_logs_folder();
     create_log_files();
+    analytics::crash_marker::set_session_marker(crash_marker());
 
     let decentraland_app = DecentralandApp::new(LogPlugin {
         filter: "wgpu=error,naga=error,bevy_animation=error,matrix=error,symphonia=warn"
@@ -71,7 +83,8 @@ fn main() {
             let layer = bevy::log::tracing_subscriber::fmt::layer()
                 .with_writer(non_blocking)
                 .with_ansi(false)
-                .and_then(PerfLogLayer::new(&BENCHMARK_LOG));
+                .and_then(PerfLogLayer::new(&BENCHMARK_LOG))
+                .and_then(crash_log_layer());
             #[cfg(feature = "performance-profiler")]
             let layer =
                 layer.and_then(webgpu_build::perf::profiled_scopes::profiled_scopes_layer());
@@ -83,10 +96,6 @@ fn main() {
     // requires local version of `bevy_mod_debugdump` due to once_cell version conflict.
     // probably resolved by updating deno. TODO: add feature flag for this after bumping deno
     // bevy_mod_debugdump::print_main_schedule(&mut app);
-    // a `console` build keeps the default panic hook, which prints to stderr: a panic there makes
-    // no exception block in the benchmark log
-    #[cfg(not(feature = "console"))]
-    log_panics::init();
 
     // args first, so --help and a bad flag answer without spawning the scene runtime
     let exit_code = match decentraland_app_config() {
@@ -109,8 +118,11 @@ fn main() {
     };
 
     // Graceful exits don't need to have the log sent to the analytics server
-    // so we remove the touch file
-    let _ = std::fs::remove_file(crash_marker());
+    // so we remove the touch file, after any stamp of it still being written
+    analytics::crash_marker::close_session_marker();
+    // flushed before an exit with a code skips its drop
+    #[cfg(feature = "crash-reports")]
+    drop(crash_reporting);
 
     // after the touch file is gone: an early exit would leave it behind and the next run would
     // report the usage error as a crash
@@ -375,14 +387,23 @@ fn decentraland_log_file() {
         .unwrap();
 }
 
+/// The last log lines for Sentry's reports, while it runs.
+fn crash_log_layer() -> Option<analytics::crash::RecentLogLayer> {
+    #[cfg(feature = "crash-reports")]
+    let active = analytics::crash_sentry::active();
+    #[cfg(not(feature = "crash-reports"))]
+    let active = false;
+    active.then_some(analytics::crash::RecentLogLayer)
+}
+
 /// This run's crash marker: created with the log, removed on a graceful exit.
 fn crash_marker() -> PathBuf {
-    crash_report::marker_of(Path::new(SESSION_LOG.get().unwrap()))
+    analytics::crash_marker::marker_of(Path::new(SESSION_LOG.get().unwrap()))
 }
 
 /// The log of an earlier run that left its crash marker behind.
 fn decentraland_crash_file() -> Option<PathBuf> {
-    crash_report::crashed_log(&data_local_dir(), Path::new(SESSION_LOG.get().unwrap()))
+    analytics::crash_marker::crashed_log(&data_local_dir(), Path::new(SESSION_LOG.get().unwrap()))
 }
 
 /// A launch that stopped before the app ran, carrying the process exit status: 0 when the user

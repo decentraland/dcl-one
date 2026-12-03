@@ -114,12 +114,34 @@ pub fn panic_block(unix_ms: u64, message: &str) -> String {
     out
 }
 
+/// An event's text, as the benchmark log reads it before scrubbing.
+pub struct EventText {
+    /// its `log` target for a `log` event, else its own
+    pub category: String,
+    /// the message field alone
+    pub message: String,
+    /// the other fields, each value as `Debug` prints it (strings quoted)
+    pub fields: Vec<(&'static str, String)>,
+}
+
+pub fn event_text(event: &Event<'_>) -> EventText {
+    let mut fields = Fields::default();
+    event.record(&mut fields);
+    EventText {
+        category: fields
+            .log_target
+            .unwrap_or_else(|| event.metadata().target().to_owned()),
+        message: fields.message,
+        fields: fields.named,
+    }
+}
+
 /// An event's fields: the message, the other fields as ` name=value` after it (as the console
 /// layer prints them), and the `log` bridge's own.
 #[derive(Default)]
 struct Fields {
     message: String,
-    others: String,
+    named: Vec<(&'static str, String)>,
     log_target: Option<String>,
     log_file: Option<String>,
     log_line: Option<u32>,
@@ -127,11 +149,20 @@ struct Fields {
 
 impl Fields {
     fn message(&self) -> String {
-        if self.message.is_empty() {
-            self.others.trim_start().to_owned()
-        } else {
-            format!("{}{}", self.message, self.others)
-        }
+        message_line(&self.message, &self.named)
+    }
+}
+
+/// A message, then the other fields as ` name=value`, as the console layer prints them.
+pub fn message_line(message: &str, named: &[(&'static str, String)]) -> String {
+    let mut line = message.to_owned();
+    for (name, value) in named {
+        let _ = write!(line, " {name}={value}");
+    }
+    if message.is_empty() {
+        line.trim_start().to_owned()
+    } else {
+        line
     }
 }
 
@@ -160,7 +191,7 @@ impl Visit for Fields {
             }
             name if name.starts_with("log.") => {}
             name => {
-                let _ = write!(self.others, " {name}={value:?}");
+                self.named.push((name, format!("{value:?}")));
             }
         }
     }
