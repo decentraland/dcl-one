@@ -27,10 +27,10 @@ use common::{
     dynamics::landed,
     sets::SceneSets,
     structs::{
-        AudioEmitter, AudioType, AvatarDynamicState, Clips, EmoteCommand, EmoteLifecycle,
-        EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, ForeignAvatar, MoveKind,
-        OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser, SceneDrivenAnim,
-        SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
+        AppConfig, AudioEmitter, AudioType, AvatarDynamicState, Clips, EmoteCommand,
+        EmoteLifecycle, EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, ForeignAvatar,
+        MoveKind, OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser,
+        SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
     },
     util::TryPushChildrenEx,
 };
@@ -40,12 +40,15 @@ use comms::{broadcast, profile::CurrentUserProfile, BroadcastTarget, Transport};
 use console::DoAddConsoleCommand;
 use ipfs::partition::PartitionedEmoteDownloads;
 use ipfs::IpfsAssetServer;
+use scene_material::{
+    gltf_scene_material, insert_gltf_scene_material, SceneBound, SceneBounds, SceneMaterial,
+};
 #[cfg(feature = "explorer")]
 use scene_runner::{asset_preload::plugin::PreloadedGltf, permissions::Permission};
 
 use crate::{
     hover_glow::{can_glow, set_hover_glows},
-    process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarShape,
+    process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarShape, AVATAR_DITHER_BASE_OPACITY,
 };
 
 #[derive(Component)]
@@ -1194,6 +1197,8 @@ struct PlayParams<'w, 's> {
     >,
     meshes: ResMut<'w, Assets<Mesh>>,
     std_materials: Res<'w, Assets<StandardMaterial>>,
+    scene_materials: ResMut<'w, Assets<SceneMaterial>>,
+    config: Res<'w, AppConfig>,
     #[cfg(feature = "explorer")]
     preloaded_gltfs: Query<'w, 's, &'static PreloadedGltf>,
     ipfas: IpfsAssetServer<'w, 's>,
@@ -1367,6 +1372,10 @@ pub(crate) fn hidden_prop_part(name: &Name) -> bool {
 
 /// The emote's prop scene, spawned under `avatar` on first sight and set up once loaded, held in
 /// `extras` (keyed by avatar) across frames.
+///
+/// Its meshes are drawn with scene materials, as a scene's glTF models are, clipped by the
+/// avatar's `bounds` and faded with its body near the camera. They take none of the avatar's
+/// style (toon shading, outline, facial lighting).
 fn ensure_prop(
     commands: &mut Commands,
     params: &mut PlayParams,
@@ -1374,6 +1383,7 @@ fn ensure_prop(
     players: &PlayerQuery,
     emote: &Emote,
     avatar: Entity,
+    bounds: &SceneBounds,
     urn: &EmoteUrn,
     extras: &mut HashMap<Entity, SpawnedExtras>,
 ) -> PropState {
@@ -1398,15 +1408,34 @@ fn ensure_prop(
     }
     let fresh = !spawned.scene_initialized;
     if fresh {
+        let bound = SceneBound::new(bounds, params.config.graphics.oob)
+            .with_base_opacity(AVATAR_DITHER_BASE_OPACITY)
+            .with_capsule_dither();
+        // one scene material for each of the glb's materials
+        let mut prop_materials = HashMap::new();
         for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
             // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
             if let Ok((mesh, material)) = params.prop_meshes.get(spawned_ent) {
                 upload_cpu_mesh(&mut params.meshes, mesh);
+                let base = material.and_then(|material| params.std_materials.get(material));
+                let mut mesh = commands.entity(spawned_ent);
                 // the hover glow follows the wearables' rule: blended meshes stay unlit
-                let glows = material
-                    .and_then(|material| params.std_materials.get(material))
-                    .is_some_and(|material| can_glow(material.alpha_mode));
-                set_hover_glows(&mut commands.entity(spawned_ent), glows);
+                set_hover_glows(
+                    &mut mesh,
+                    base.is_some_and(|base| can_glow(base.alpha_mode)),
+                );
+                if let (Some(material), Some(base)) = (material, base) {
+                    let scene_material = prop_materials
+                        .entry(material.id())
+                        .or_insert_with(|| {
+                            params
+                                .scene_materials
+                                .add(gltf_scene_material(base, bound.clone()))
+                        })
+                        .clone();
+                    mesh.try_remove::<MeshMaterial3d<StandardMaterial>>();
+                    insert_gltf_scene_material(&mut mesh, scene_material, &params.scene_materials);
+                }
             }
             if let Ok((maybe_name, transform, parent)) = params.prop_details.get(spawned_ent) {
                 if let Some(name) = maybe_name.filter(|name| hidden_prop_part(name)) {
@@ -1727,6 +1756,7 @@ fn play_slot(
     avatar: Entity,
     player_ent: Entity,
     bodyshape: &str,
+    bounds: &SceneBounds,
     playback: &mut EmotePlayback,
     mut slot: Slot,
     speed: f32,
@@ -1744,6 +1774,7 @@ fn play_slot(
         players,
         emote,
         avatar,
+        bounds,
         &playback.urn,
         extras,
     ) {
@@ -2009,6 +2040,7 @@ fn play_current_emote(
 
         let ent = target_entity.0;
         let bodyshape = &definition.render.body_shape;
+        let bounds = &definition.render.bounds;
         let active_emote = &mut *active_emote;
         if let Some(seek) = control.as_mut().and_then(|control| control.seek.take()) {
             active_emote.pending_seek = Some(seek);
@@ -2034,6 +2066,7 @@ fn play_current_emote(
                 entity,
                 ent,
                 bodyshape,
+                bounds,
                 &mut active_emote.playback,
                 Slot::FullBody {
                     transition_seconds: active_emote.transition_seconds,
@@ -2097,6 +2130,7 @@ fn play_current_emote(
                     entity,
                     ent,
                     bodyshape,
+                    bounds,
                     &mut fb.playback,
                     Slot::FullBody {
                         transition_seconds: fb.transition_seconds,
@@ -2251,6 +2285,7 @@ fn play_masked_emote(
                 entity,
                 ent,
                 &definition.render.body_shape,
+                &definition.render.bounds,
                 &mut request.playback,
                 Slot::UpperBody {
                     clips: &mut *clips,
@@ -2594,5 +2629,178 @@ mod stop_tests {
         assert!(ends_with_stop(&one_shot(
             comms::PULSE_MAX_EMOTE_DURATION_MS + 1
         )));
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+
+    const PROP_EMOTE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
+
+    /// An avatar with `bounds` playing an emote whose glb carries a prop: a lit mesh and an unlit
+    /// one, each with the glb's own material. Returns the app once the prop is set up, and the
+    /// two meshes.
+    fn played_prop(bounds: SceneBounds) -> (App, Entity, Entity) {
+        use bevy::{
+            asset::RenderAssetUsages,
+            render::{mesh::PrimitiveTopology, view::VisibilityClass},
+        };
+
+        use crate::tests::{
+            app_with_avatar_scenes, gltf_with_scene, register_test_emote_gltf, render_definition,
+            TEST_BODY_SHAPE,
+        };
+
+        let mut app = app_with_avatar_scenes();
+        app.init_asset::<AnimationClip>()
+            .init_asset::<bevy_kira_audio::AudioSource>()
+            .init_resource::<SceneDrivenAnimationFeedback>()
+            // the scene spawner fails an instance whose component types are not registered
+            .register_type::<Mesh3d>()
+            .register_type::<MeshMaterial3d<StandardMaterial>>()
+            .register_type::<VisibilityClass>()
+            .add_systems(Update, play_current_emote);
+        let world = app.world_mut();
+
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(
+            Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::MAIN_WORLD,
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]),
+        );
+        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+        let lit = materials.add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.0, 0.0),
+            ..default()
+        });
+        let unlit = materials.add(StandardMaterial {
+            unlit: true,
+            ..default()
+        });
+        let mut scene = World::new();
+        let root = scene
+            .spawn((
+                Name::new("Armature"),
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        for (name, material) in [("Glider", lit), ("Trim", unlit)] {
+            scene.spawn((
+                Name::new(name),
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material),
+                ChildOf(root),
+            ));
+        }
+        let scene = world.resource_mut::<Assets<Scene>>().add(Scene::new(scene));
+        let clip = world
+            .resource_mut::<Assets<AnimationClip>>()
+            .add(AnimationClip::default());
+        let mut gltf = gltf_with_scene(Some(scene));
+        gltf.meshes.push(Handle::default());
+        gltf.named_animations.insert("Glide_Avatar".into(), clip);
+        let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+        register_test_emote_gltf(world, PROP_EMOTE, gltf);
+
+        let avatar = world
+            .spawn(ActiveEmote {
+                playback: EmotePlayback {
+                    urn: EmoteUrn::new(PROP_EMOTE).unwrap(),
+                    ..default()
+                },
+                ..default()
+            })
+            .id();
+        world.entity_mut(avatar).insert(AvatarAnimPlayer(avatar));
+        let mut render = render_definition(true, false);
+        render.body_shape = TEST_BODY_SHAPE.to_owned();
+        render.bounds = bounds;
+        world.spawn((
+            AvatarDefinition {
+                render,
+                emote: None,
+            },
+            ChildOf(avatar),
+        ));
+
+        // the prop is spawned, then set up once its scene is in
+        app.update();
+        app.update();
+
+        let mut named = |name: &str| {
+            app.world_mut()
+                .query::<(Entity, &Name)>()
+                .iter(app.world())
+                .find(|(_, n)| n.as_str() == name)
+                .map(|(entity, _)| entity)
+                .expect("the prop is spawned")
+        };
+        let (lit, unlit) = (named("Glider"), named("Trim"));
+        (app, lit, unlit)
+    }
+
+    fn prop_material(app: &App, mesh: Entity) -> &SceneMaterial {
+        let world = app.world();
+        assert!(
+            world
+                .get::<MeshMaterial3d<StandardMaterial>>(mesh)
+                .is_none(),
+            "the glb's material is replaced"
+        );
+        let handle = world
+            .get::<MeshMaterial3d<SceneMaterial>>(mesh)
+            .expect("a prop mesh is drawn with a scene material");
+        world
+            .resource::<Assets<SceneMaterial>>()
+            .get(handle)
+            .unwrap()
+    }
+
+    #[test]
+    fn an_emote_prop_is_drawn_with_scene_materials_that_fade_with_the_avatar() {
+        use bevy::{pbr::NotShadowCaster, render::mesh::MeshTag};
+        use scene_material::SCENE_DITHER_CAPSULE;
+
+        let (app, lit, unlit) = played_prop(SceneBounds::unbounded());
+
+        let material = prop_material(&app, lit);
+        assert_eq!(material.base.base_color, Color::srgb(1.0, 0.0, 0.0));
+        let data = material.extension.data;
+        assert_ne!(data.flags & SCENE_DITHER_CAPSULE, 0, "faded by the capsule");
+        assert_eq!(data.base_opacity, AVATAR_DITHER_BASE_OPACITY);
+        // no toon shading, outline or facial lighting, whatever the avatar's outline setting
+        let world = app.world();
+        assert_eq!(world.get::<MeshTag>(lit).map_or(0, |tag| tag.0), 0);
+        assert!(world.get::<NotShadowCaster>(lit).is_none());
+
+        // the glb's rule for scene models: an unlit material casts no shadow
+        assert!(prop_material(&app, unlit).base.unlit);
+        assert!(world.get::<NotShadowCaster>(unlit).is_some());
+    }
+
+    #[test]
+    fn a_scene_placed_avatars_emote_prop_is_clipped_by_its_scene() {
+        use scene_material::{BoundRegion, SceneBoundData, SCENE_BOUNDED, SCENE_DITHER_CAPSULE};
+
+        // the bounds a scene-placed avatar takes from its scene
+        let bounds =
+            SceneBounds::rect(&BoundRegion::new(IVec2::new(10, 10), IVec2::new(11, 12), 6));
+        let (app, lit, _) = played_prop(bounds.clone());
+
+        // clipped as the scene's own models are, and faded as the avatar's body is
+        let oob = app.world().resource::<AppConfig>().graphics.oob;
+        let scene = SceneBound::new(&bounds, oob).data;
+        assert_ne!(scene.flags & SCENE_BOUNDED, 0);
+        assert_eq!(
+            prop_material(&app, lit).extension.data,
+            SceneBoundData {
+                flags: scene.flags | SCENE_DITHER_CAPSULE,
+                base_opacity: AVATAR_DITHER_BASE_OPACITY,
+                ..scene
+            }
+        );
     }
 }

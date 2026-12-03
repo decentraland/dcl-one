@@ -149,7 +149,7 @@ fn an_avatar_that_stops_its_emote_releases_the_emotes_downloads() {
 
 const EQUIPPED_DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
 const EQUIPPED_CLAP: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
-const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
+pub(crate) const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
 
 /// An avatar on its idle pose with `emotes` equipped and their pointers resolved; the player
 /// when `primary`.
@@ -228,7 +228,7 @@ fn register_test_emote(world: &mut World, urn: &str, loaded: bool) {
 }
 
 /// Register `urn` as a built-in emote for the test body shape, its clip in `gltf`.
-fn register_test_emote_gltf(world: &mut World, urn: &str, gltf: Handle<Gltf>) {
+pub(crate) fn register_test_emote_gltf(world: &mut World, urn: &str, gltf: Handle<Gltf>) {
     let urn = EmoteUrn::new(urn).unwrap();
     world
         .run_system_once(move |mut emotes: CollectibleManager<Emote>| {
@@ -1606,7 +1606,10 @@ fn a_hidden_players_avatar_takes_no_max_avatars_slot() {
     );
 }
 
-fn render_definition(avatar_outline: bool, disable_dither: bool) -> AvatarRenderDefinition {
+pub(crate) fn render_definition(
+    avatar_outline: bool,
+    disable_dither: bool,
+) -> AvatarRenderDefinition {
     AvatarRenderDefinition {
         body: Wearable {
             category: WearableCategory::BODY_SHAPE,

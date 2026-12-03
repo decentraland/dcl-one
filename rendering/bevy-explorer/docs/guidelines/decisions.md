@@ -40,6 +40,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   front and ignores the camera dither and the ghost reveal. Kept differences: every opaque or
   alpha-tested mesh under the player glows, an emote's props included, where Unity lists the
   wearables only; an avatar shown with `ShowOnlyWearables` glows like any other.
+- **An emote's props fade with the avatar.** A prop is drawn with scene materials that carry
+  the avatar's camera dither, so it fades with the body when the camera comes close, and a
+  scene-placed avatar's prop is clipped by its scene as the body is. Unity fades the wearables
+  only and leaves a prop opaque. As in Unity, a prop takes no toon shading and no outline.
 - **Day and night (#1467).** The time of the scene the player stands in holds the sky: over
   the running clock, over a time set from the HUD and over `/time`, which still move the clock
   and show once no scene sets the time. The HUD's Skybox menu is locked meanwhile and says
