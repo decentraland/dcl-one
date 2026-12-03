@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { test } from 'node:test'
+import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
+import { Animator } from '../src/animator'
+import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
+import { GlideProp } from '../src/glide-prop'
+import { AvatarSounds } from '../src/sounds'
+import { DT, Player } from './player'
+
+const name = (src: string) => src.replace(/^.*\//, '')
+const frames = (n: number) => n / 60
+
+// When a foot lands (s into each clip): the right foot, then the left.
+const FOOT_DOWN: Record<string, number[]> = {
+  [LOCOMOTION.walk]: [frames(1), frames(31)],
+  [LOCOMOTION.jog]: [frames(3), frames(23)],
+  [LOCOMOTION.run]: [frames(1), frames(17)],
+}
+const WALK = /^avatar_footstep_walk0[1-8]\.wav$/
+const LIGHT = /^avatar_footstep_light0[1-4]\.wav$/
+const RUN = /^avatar_footstep_run0[1-8]\.wav$/
+const STEP = /^avatar_footstep_(walk|light|run)\d\d\.wav$/
+const DOUBLE_JUMP = 'avatar_double_jump.mp3'
+
+const model = (o: Partial<ModelState> = {}): ModelState => ({
+  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
+  jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, ...o,
+})
+
+type Heard = { time: number; sounds: string[]; played: PlayedClip | undefined; state: string }
+
+// The scene's animation and sounds over ticks of 1/60 s, with the engine in the loop: each tick the parameters, the base
+// layer and the sounds update as index.ts updates them, reading the engine's report of the last frame, and the engine
+// then plays the published clip for a frame.
+class Scene {
+  readonly parameters = new AnimationParameters(() => 0)
+  readonly animator = new Animator(CHARACTER_ANIMATOR)
+  readonly sounds = new AvatarSounds()
+  played: PlayedClip | undefined = undefined
+  time = 0
+  heard: Heard[] = []
+
+  tick(m: ModelState, height = 0) {
+    this.time += DT
+    const tick = this.parameters.update(m, DT, this.played, DT)
+    const pose = this.animator.update(tick.params, DT)
+    const sounds = this.sounds.update({
+      time: this.time, pose, locomotion: tick.locomotion, played: this.played, gait: m.gait,
+      moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
+    })
+    this.heard.push({ time: this.time, sounds: sounds.map(name), played: this.played, state: pose.state })
+    const src = pose.scene === 'locomotion' ? tick.locomotion.src : pose.clip
+    if (src === undefined) {
+      this.played = undefined
+      return
+    }
+    const clip = CHARACTER_ANIMATOR.clips[src]
+    const speed = pose.scene === 'locomotion' ? tick.locomotion.speed : pose.speed
+    const start = pose.entered && pose.seek !== undefined ? pose.seek * clip.length
+      : pose.scene === 'locomotion' ? tick.locomotion.playbackTime : undefined
+    const from = start ?? (this.played?.src === src ? this.played.playbackTime : 0)
+    const t = from + DT * speed
+    this.played = { src, speed, playbackTime: clip.loop ? t % clip.length : Math.min(t, clip.length), duration: clip.length }
+  }
+
+  // The steps heard: the ticks with a footstep, with the playback time of the report they read.
+  steps(): Heard[] {
+    return this.heard.filter((h) => h.sounds.some((s) => STEP.test(s)))
+  }
+}
+
+// `seconds` at a gait and ground speed, after a second to settle; the steps of that stretch.
+function hold(gait: ModelState['gait'], horizontalSpeed: number, seconds = 3, o: Partial<ModelState> = {}): Heard[] {
+  const scene = new Scene()
+  for (let i = 0; i < 60; i++) scene.tick(model({ gait, horizontalSpeed }))
+  scene.heard = []
+  for (let i = 0; i < seconds * 60; i++) scene.tick(model({ gait, horizontalSpeed, ...o }))
+  return scene.steps()
+}
+
+test('each gait steps as a foot lands, on marks inside its clip, two to a cycle', () => {
+  for (const [gait, speed, clip] of [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const) {
+    const length = CHARACTER_ANIMATOR.clips[clip].length
+    const marks = FOOT_DOWN[clip]
+    for (const mark of marks) assert.ok(mark < length, `${name(clip)}: mark ${mark} is past the clip's ${length} s`)
+    const steps = hold(gait, speed)
+    assert.ok(steps.every((s) => s.played?.src === clip), `${gait} plays ${name(clip)}`)
+    // a step is heard on the first report at or past its mark
+    const hit = steps.map((s) => marks.findIndex((m) => s.played!.playbackTime >= m - 1e-6 && s.played!.playbackTime < m + DT + 1e-6))
+    assert.ok(hit.every((i) => i >= 0), `${gait}: steps at ${steps.map((s) => s.played!.playbackTime.toFixed(3))} s of the clip, marks ${marks}`)
+    assert.ok(hit.every((i, k) => k === 0 || i !== hit[k - 1]), `${gait}: the feet alternate`)
+    assert.ok(Math.abs(steps.length - 2 * 3 / length) <= 1, `${gait}: ${steps.length} steps in 3 s of a ${length} s cycle`)
+  }
+})
+
+test('a jog steps with the light footsteps, a walk with the walk\'s, a run with the run\'s', () => {
+  const sounds = (gait: ModelState['gait'], speed: number) => hold(gait, speed).flatMap((h) => h.sounds)
+  const jog = sounds('jog', 8), walk = sounds('walk', 1.5), run = sounds('run', 10)
+  assert.ok(jog.length > 0 && jog.every((s) => LIGHT.test(s)), `jog: ${jog}`)
+  assert.ok(walk.length > 0 && walk.every((s) => WALK.test(s)), `walk: ${walk}`)
+  assert.ok(run.length > 0 && run.every((s) => RUN.test(s)), `run: ${run}`)
+})
+
+test('steps are never closer than the gait\'s minimum interval, even on a clip a scene speeds up', () => {
+  // a scene's gait five times faster than the default: the clip's marks come every 0.1 s (walk) or so
+  for (const [gait, speed, interval] of [['walk', 7.5, 0.37], ['jog', 40, 0.31], ['run', 50, 0.25]] as const) {
+    const steps = hold(gait, speed)
+    assert.ok(steps.length >= 3, `${gait}: ${steps.length} steps`)
+    const gaps = steps.slice(1).map((s, i) => s.time - steps[i].time)
+    assert.ok(Math.min(...gaps) >= interval - 1e-9, `${gait}: steps ${gaps.map((g) => g.toFixed(3))} s apart`)
+  }
+})
+
+test('no step sounds off the ground', () => {
+  // moving off the ground but not yet falling: the Movement state still plays the walk
+  const air = new Scene()
+  for (let i = 0; i < 60; i++) air.tick(model({ gait: 'walk', horizontalSpeed: 1.5 }))
+  air.heard = []
+  for (let i = 0; i < 60; i++) air.tick(model({ gait: 'walk', horizontalSpeed: 1.5, grounded: false, verticalSpeed: -1 }))
+  assert.ok(air.heard.every((h) => h.state === 'Movement' && h.played?.src === LOCOMOTION.walk), 'the walk plays')
+  assert.deepEqual(air.steps(), [])
+})
+
+test('no step sounds at a movement blend of 0.1 or less', () => {
+  // a creep: the walk plays (an avatar that moves plays at least the walk) at a movement blend of 0.067
+  const scene = new Scene()
+  for (let i = 0; i < 4 * 60; i++) scene.tick(model({ gait: 'walk', horizontalSpeed: 0.1 }))
+  assert.ok(scene.parameters.moveBlend > 0 && scene.parameters.moveBlend <= 0.1, `blend ${scene.parameters.moveBlend}`)
+  assert.ok(scene.heard.some((h) => h.played?.src === LOCOMOTION.walk), 'the walk plays')
+  assert.deepEqual(scene.steps(), [])
+})
+
+test('an air jump sounds the double jump once, as it starts; the ground jump sounds the jump', () => {
+  const player = new Player()
+  const scene = new Scene()
+  const tick = (onGround: boolean) => {
+    player.tick(onGround)
+    scene.tick(player.model(onGround), player.s.y)
+  }
+  for (let i = 0; i < 30; i++) tick(true)
+  player.press()
+  tick(true)
+  for (let i = 0; i < 5; i++) tick(false)
+  player.release()
+  for (let i = 0; i < 18; i++) tick(false)
+  player.press()
+  tick(false)
+  player.release()
+  for (let i = 0; i < 60; i++) tick(false)
+
+  const heard = scene.heard.filter((h) => h.sounds.length > 0)
+  const doubleJumps = heard.filter((h) => h.sounds.includes(DOUBLE_JUMP))
+  assert.equal(doubleJumps.length, 1, `heard ${JSON.stringify(heard.map((h) => h.sounds))}`)
+  const started = scene.heard.findIndex((h) => h.state === 'Double Jump')
+  assert.equal(scene.heard.indexOf(doubleJumps[0]), started, 'on the tick the Double Jump state starts')
+  const jumps = heard.filter((h) => h.sounds.some((s) => /^avatar_footstep_jump0[1-3]\.wav$/.test(s)))
+  assert.equal(jumps.length, 1, 'the ground jump alone sounds the jump')
+  assert.ok(jumps[0].time < doubleJumps[0].time)
+})
+
+test('every sound the scene lists is a file of the scene', () => {
+  const listed = new Set<string>()
+  for (const gait of ['walk', 'jog', 'run'] as const) {
+    for (const h of hold(gait, { walk: 1.5, jog: 8, run: 10 }[gait], 3)) for (const s of h.sounds) listed.add(s)
+  }
+  assert.ok(listed.size > 0)
+  for (const s of listed) assert.ok(existsSync(`assets/sounds/avatar/${s}`), `assets/sounds/avatar/${s}`)
+  assert.ok(existsSync(`assets/sounds/avatar/${DOUBLE_JUMP}`))
+})

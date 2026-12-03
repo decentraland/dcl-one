@@ -1,7 +1,6 @@
 // The avatar's movement sounds: the clips index.ts lists in MovementAnimation.sounds on the tick each plays. The engine
 // plays each listed clip once on the avatar's audio bus; the field lasts one frame, so a clip is listed only on the tick
-// its event happens. Timings and pools mirror the native built-ins in `crates/collectibles/src/emotes.rs`, so this
-// scene-driven path behaves as the velocity-based fallback does.
+// its event happens.
 import { Gait, LocomotionClip, PlayedClip } from './animation-parameters';
 import { Pose } from './animator';
 import { LOCOMOTION } from './character-animator';
@@ -9,20 +8,32 @@ import { LOCOMOTION } from './character-animator';
 const SOUNDS = 'assets/sounds/avatar/';
 const pool = (name: string, count: number) =>
   Array.from({ length: count }, (_, i) => `${SOUNDS}avatar_footstep_${name}${String(i + 1).padStart(2, '0')}.wav`);
-export const WALK_STEP_SOUNDS = pool('walk', 8);
-export const RUN_STEP_SOUNDS = pool('run', 8);
 export const JUMP_SOUNDS = pool('jump', 3);
 export const LAND_SOUNDS = pool('land', 2);
+export const AIR_JUMP_SOUND = `${SOUNDS}avatar_double_jump.mp3`;
 
-// Clip-relative playback times (s) at which the walk and run loops put a foot down. Native config: walk (0.41, 0.91),
-// run (0.21, 0.54).
-const WALK_STEP_TIMES = [0.41, 0.91];
-const RUN_STEP_TIMES = [0.21, 0.54];
-export const FOOTSTEPS: Record<string, [number[], string[]]> = {
-  [LOCOMOTION.walk]: [WALK_STEP_TIMES, WALK_STEP_SOUNDS],
-  [LOCOMOTION.jog]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
-  [LOCOMOTION.run]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
+// The times (s into each locomotion clip, 60 fps) at which a foot lands: the right foot, then the left. Each lies inside
+// its clip, so a looping clip steps evenly.
+const frames = (n: number) => n / 60;
+export const STEP_MARKS: Record<string, number[]> = {
+  [LOCOMOTION.walk]: [frames(1), frames(31)],
+  [LOCOMOTION.jog]: [frames(3), frames(23)],
+  [LOCOMOTION.run]: [frames(1), frames(17)],
 };
+
+// The step sounds of the gait the keys ask for, whichever clip the movement blend plays, and the least time (s) between
+// two of its steps: a clip a scene speeds up, or a switch of clip on the way to the gait, steps no faster. Standing
+// keys take the walk's: the blend eases down through the walk.
+type Steps = { sounds: string[]; interval: number };
+const WALK_STEPS: Steps = { sounds: pool('walk', 8), interval: 0.37 };
+export const STEPS: Record<Gait, Steps> = {
+  idle: WALK_STEPS,
+  walk: WALK_STEPS,
+  jog: { sounds: pool('light', 4), interval: 0.31 },
+  run: { sounds: pool('run', 8), interval: 0.25 },
+};
+// A step sounds only above this movement blend: a creep plays the walk without its steps.
+const STEP_MOVE_BLEND = 0.1;
 
 // A landing from a drop of at least this height (m) sounds, so stepping off a small curb stays silent.
 const LAND_DROP = 0.5;
@@ -44,6 +55,8 @@ export class AvatarSounds {
   // The playback time of the clip last tracked for footsteps, keyed by its src so a switch of clip resets it.
   private trackedSrc: string | undefined = undefined;
   private trackedTime = 0;
+  // The time of the last step heard.
+  private stepTime = -Infinity;
   // The highest point since the avatar left the ground, for the landing's drop.
   private topHeight = -Infinity;
   private wasJumpingOrFalling = false;
@@ -58,27 +71,39 @@ export class AvatarSounds {
     const drop = this.topHeight - t.height;
     if (landed) this.topHeight = -Infinity;
 
-    const steps = t.pose.scene === 'locomotion' ? FOOTSTEPS[t.locomotion.src] : undefined;
+    const marks = t.pose.scene === 'locomotion' ? STEP_MARKS[t.locomotion.src] : undefined;
+    // An air jump sounds as it starts the Double Jump state, on its press; its launch, still in that state, is silent.
+    const airJump = t.pose.state === 'Double Jump';
     return [
-      ...(steps !== undefined ? this.footsteps(t.locomotion.src, steps[0], steps[1], t.played, t.locomotion.playbackTime) : []),
-      ...(t.newJump ? [this.pick(JUMP_SOUNDS)] : []),
+      ...(marks !== undefined && this.footstep(t, marks) ? this.step(t) : []),
+      ...(t.newJump && !airJump ? [this.pick(JUMP_SOUNDS)] : []),
+      ...(airJump && t.pose.entered ? [AIR_JUMP_SOUND] : []),
       ...(landed && drop > LAND_DROP ? [this.pick(LAND_SOUNDS)] : []),
     ];
   }
 
-  // A footstep when the played clip crossed one of its marks since the last tick. A clip that starts part way, at
-  // `start` s, counts its steps from there.
-  private footsteps(src: string, marks: number[], sounds: string[], played: PlayedClip | undefined, start = 0): string[] {
+  // Whether the played clip crossed one of its marks since the last tick. A clip that starts part way, at its
+  // `playbackTime`, counts its marks from there.
+  private footstep({ locomotion: { src, playbackTime: start = 0 }, played }: SoundTick, marks: number[]): boolean {
     if (played === undefined || played.src !== src) {
       this.trackedSrc = src;
       this.trackedTime = start;
-      return [];
+      return false;
     }
     const cur = played.playbackTime;
     const prev = this.trackedSrc === src ? this.trackedTime : cur;
     this.trackedSrc = src;
     this.trackedTime = cur;
-    return markCrossed(prev, cur, played.duration, marks) ? [this.pick(sounds)] : [];
+    return markCrossed(prev, cur, played.duration, marks);
+  }
+
+  // The step of a foot that landed: heard on the ground, above the least movement blend and no sooner than the gait's
+  // interval after the last one.
+  private step(t: SoundTick): string[] {
+    const steps = STEPS[t.gait];
+    if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND || t.time - this.stepTime < steps.interval) return [];
+    this.stepTime = t.time;
+    return [this.pick(steps.sounds)];
   }
 
   private pick(sounds: string[]): string {
