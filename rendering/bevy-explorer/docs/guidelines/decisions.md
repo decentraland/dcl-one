@@ -1529,8 +1529,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   71 m/s in all. A scene's impulse or force that isn't finite adds nothing to the external velocity
   the engine reports, and each component of one is bounded at 1e6 (`MAX_PUSH_COMPONENT`), so
   their sums over entities and frames can't overflow: an infinity or NaN there would stay in the
-  movement scene's push speed. The movement scene caps the velocity it sends the same way, at
-  the same 50 m/s (`MAX_SPEED`); the two constants are kept apart on purpose, since the engine
+  movement scene's push speed. The movement scene caps the velocity it sends at the same 50 m/s
+  (`MAX_SPEED`); the two constants are kept apart on purpose, since the engine
   and the scene can't share one. unity-explorer clamps the speed pushes give at 50 m/s
   (`MaxExternalVelocity`).
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's

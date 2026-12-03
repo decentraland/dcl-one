@@ -267,7 +267,7 @@ pub struct AvatarMovement {
 }
 
 /// m/s, the fastest a scene's velocity moves the player horizontally, and separately vertically.
-/// The movement scene caps the velocity it sends the same way (`MAX_SPEED` in
+/// The movement scene caps the velocity it sends at the same 50 m/s (`MAX_SPEED` in
 /// `movement-scene/src/constants.ts`).
 const MAX_SCENE_SPEED: f32 = 50.0;
 
