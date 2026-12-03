@@ -6497,6 +6497,8 @@ mod tests {
                     .await
                     .unwrap(),
             );
+            // The resolver stops its reads at the deadline itself; this bound
+            // only catches work that overruns it afterwards, such as a save.
             assert!(
                 started.elapsed() < budget + budget / 2,
                 "an attempt took {:?}",
@@ -13381,7 +13383,7 @@ mod tests {
         // requests may wait a quarter of it, so the batch and the stalled
         // request take 1 s of its 1.5 s of reads, leaving 500 ms for its
         // selection and a slow runner, and its save has the share's last
-        // 500 ms. The row's backoff (60 s after its first attempt) outlasts
+        // 500 ms. The row's backoff (30 s after its first attempt) outlasts
         // the two later attempts, 6 s each at most.
         let budget = std::time::Duration::from_secs(6);
         let (rechecked, resolved) =
