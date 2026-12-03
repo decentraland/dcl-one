@@ -2265,7 +2265,7 @@ mod tests {
     fn a_stand_in_collides_while_nothing_is_drawn() {
         use bevy::{
             diagnostic::FrameCount,
-            gltf::{Gltf, GltfMesh},
+            gltf::{Gltf, GltfMesh, GltfNode},
         };
         use dcl_component::proto_components::sdk::components::ColliderLayer;
 
@@ -2279,6 +2279,7 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<Gltf>()
             .init_asset::<GltfMesh>()
+            .init_asset::<GltfNode>()
             .init_resource::<FrameCount>()
             .insert_resource(ipfs_resource())
             .add_systems(Update, update_colliders::<CtCollider>);

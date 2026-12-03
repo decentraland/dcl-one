@@ -952,3 +952,106 @@ fn a_converted_mesh_is_not_changed_by_its_load_event() {
         .read(events)
         .any(|event| *event == AssetEvent::Modified { id: shared_mesh }));
 }
+
+/// What a `MeshRenderer` of `root` draws for `mesh`: `update_mesh`'s call.
+fn renderer_mesh(app: &mut App, root: Entity, mesh: &Handle<Mesh>) -> Option<ProcessedMesh> {
+    let world = app.world_mut();
+    world.resource_scope(|world, mut shared: Mut<SharedMeshes>| {
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            let asset_server = world.resource::<AssetServer>().clone();
+            let mut lookup = world
+                .get_mut::<SceneResourceLookup>(root)
+                .expect("a lookup");
+            shared
+                .get_or_convert(
+                    mesh,
+                    false,
+                    true,
+                    false,
+                    &mut lookup,
+                    false,
+                    &mut meshes,
+                    &asset_server,
+                )
+                .map(|(mesh, ..)| mesh)
+        })
+    })
+}
+
+fn assert_drawable_without_joints(app: &App, id: AssetId<Mesh>) {
+    let mesh = app
+        .world()
+        .resource::<Assets<Mesh>>()
+        .get(id)
+        .expect("the mesh");
+    assert!(mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none());
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_none());
+}
+
+#[test]
+fn a_mesh_renderer_after_a_container_hit_draws_the_shared_converted_mesh() {
+    let mut app = app();
+    let [a, b] = [scene_root(&mut app), scene_root(&mut app)];
+    spawn_drawn_mesh(&mut app, a, "a", loaded_jointed_triangle());
+    give_context(&mut app, a);
+    app.update();
+    let shared_mesh = drawn_mesh(&mut app, "a");
+
+    // scene B's own copy of the same data, which its container takes from the cache
+    let (_, b_own) = spawn_drawn_mesh(&mut app, b, "b", loaded_jointed_triangle());
+    give_context(&mut app, b);
+    app.update();
+    assert_eq!(drawn_mesh(&mut app, "b"), shared_mesh);
+
+    let drawn = renderer_mesh(&mut app, b, &b_own).expect("a mesh");
+    assert_eq!(drawn.handle().id(), shared_mesh);
+    assert_drawable_without_joints(&app, shared_mesh);
+    let own = app.world().resource::<Assets<Mesh>>().get(&b_own).unwrap();
+    assert!(!own.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}
+
+#[test]
+fn a_mesh_renderer_first_converts_and_the_container_reuses_it() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (_, source) = spawn_drawn_mesh(&mut app, root, "node", loaded_jointed_triangle());
+    // the renderer comes before the container's processing, which waits for the context
+    app.world_mut()
+        .entity_mut(root)
+        .insert(SceneResourceLookup::default());
+    app.update();
+    let drawn = renderer_mesh(&mut app, root, &source).expect("a mesh");
+    assert_drawable_without_joints(&app, drawn.handle().id());
+
+    give_context(&mut app, root);
+    app.update();
+    assert_eq!(drawn_mesh(&mut app, "node"), drawn.handle().id());
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}
+
+#[test]
+fn a_reloaded_mesh_a_mesh_renderer_converted_is_converted_again() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let root = scene_root(&mut app);
+    give_context(&mut app, root);
+    let source = app
+        .world()
+        .resource::<AssetServer>()
+        .add(loaded_jointed_triangle());
+    app.update();
+    let drawn = renderer_mesh(&mut app, root, &source).expect("a mesh");
+
+    // a model loading again puts its unconverted mesh under the labeled id
+    app.world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .insert(&source, loaded_jointed_triangle());
+    app.world_mut()
+        .send_event(AssetEvent::LoadedWithDependencies { id: source.id() });
+    app.update();
+
+    assert_drawable_without_joints(&app, drawn.handle().id());
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}
