@@ -146,9 +146,30 @@ fn log(message: impl AsRef<str>) {
 fn program(name: &str) -> String {
     if cfg!(windows) && matches!(name, "corepack" | "pnpm") {
         format!("{name}.cmd")
+    } else if cfg!(windows) && name == "bash" {
+        git_bash()
     } else {
         name.to_owned()
     }
+}
+
+/// Windows searches its system directory before PATH, so a bare `bash` starts WSL's launcher
+/// (System32, WindowsApps), which has none of the build's tools; take the first other `bash.exe`
+/// on PATH, which is Git Bash's.
+fn git_bash() -> String {
+    env::var_os("PATH")
+        .and_then(|path| {
+            env::split_paths(&path)
+                .map(|dir| dir.join("bash.exe"))
+                .find(|exe| {
+                    let lower = exe.to_string_lossy().to_lowercase();
+                    exe.is_file()
+                        && !lower.contains("\\system32\\")
+                        && !lower.contains("\\windowsapps\\")
+                })
+        })
+        .map(|exe| exe.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "bash".to_owned())
 }
 
 fn python() -> &'static str {
@@ -301,14 +322,41 @@ fn native_toolchain(repo: &Path, pr: &str) -> Result<String> {
 /// worktree from the base to the PR keeps its build directory, so the PR's build recompiles only
 /// the crates that differ and their dependents.
 fn prepare_worktree(repo: &Path, dir: &Path, rev: &str, patch: &Path) -> Result<()> {
+    // the worktree sits deep under the output folder; on Windows git writes paths past 260
+    // characters only with core.longpaths. core.autocrlf=false checks files out as committed:
+    // Git for Windows turns it on, and the web build hashes its inputs against a committed manifest
     if dir.join(".git").exists() {
-        run_in(dir, "git", &["checkout", "--detach", "--force", rev], &[])?;
+        run_in(
+            dir,
+            "git",
+            &[
+                "-c",
+                "core.longpaths=true",
+                "-c",
+                "core.autocrlf=false",
+                "checkout",
+                "--detach",
+                "--force",
+                rev,
+            ],
+            &[],
+        )?;
     } else {
         fs::create_dir_all(dir.parent().unwrap()).map_err(|e| e.to_string())?;
         run_in(
             repo,
             "git",
-            &["worktree", "add", "--detach", &dir.to_string_lossy(), rev],
+            &[
+                "-c",
+                "core.longpaths=true",
+                "-c",
+                "core.autocrlf=false",
+                "worktree",
+                "add",
+                "--detach",
+                &dir.to_string_lossy(),
+                rev,
+            ],
             &[],
         )?;
     }
@@ -456,7 +504,23 @@ fn keep_native(source: &Path, dest: &Path) -> Result<()> {
             fs::copy(entry.path(), dest.join(&name)).map_err(|e| e.to_string())?;
         }
     }
-    copy_dir(&source.join("assets"), &dest.join("assets"))
+    copy_dir(&source.join("assets"), &dest.join("assets"))?;
+    // on Windows the client loads CEF from its own folder, where the desktop package puts it
+    if cfg!(windows) {
+        let cef = PathBuf::from(env::var_os("CEF_PATH").ok_or("CEF_PATH is not set")?);
+        for entry in fs::read_dir(&cef).map_err(|e| format!("{}: {e}", cef.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if [".dll", ".bin", ".pak", ".dat", ".json"]
+                .iter()
+                .any(|ext| name.ends_with(ext))
+            {
+                fs::copy(entry.path(), dest.join(entry.file_name())).map_err(|e| e.to_string())?;
+            }
+        }
+        copy_dir(&cef.join("locales"), &dest.join("locales"))?;
+    }
+    Ok(())
 }
 
 fn build_platform(plan: &BuildPlan, platform: &str, builds: &[Build]) -> Result<()> {
@@ -818,7 +882,9 @@ fn real_main() -> Result<()> {
     let repo = repo_root()?;
     let options = parse_options(&repo)?;
     fs::create_dir_all(&options.out).map_err(|e| e.to_string())?;
-    let out = fs::canonicalize(&options.out).map_err(|e| e.to_string())?;
+    // absolute, not canonicalize: on Windows canonicalize returns a `\\?\` path, which git and
+    // the other tools the runner starts reject
+    let out = std::path::absolute(&options.out).map_err(|e| e.to_string())?;
     let patch = bench_dir(&repo).join("mesh_bench_stats.patch");
     let patch_text = fs::read_to_string(&patch).map_err(|e| format!("{}: {e}", patch.display()))?;
     let patch_hash = sha256_hex(patch_text.as_bytes());

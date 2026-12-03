@@ -1,9 +1,9 @@
 # Mesh-sharing benchmark
 
-Measures what #2816 claims: a mesh repeated across scenes is converted, uploaded to the GPU and
-given a collision shape once, not once per scene. It compares the merge base with the PR head
-on synthetic scenes, on native and on web. glTF sharing (#2191) and load-time CPU are out of
-scope.
+Measures how many times a mesh repeated across scenes is converted, uploaded to the GPU and
+given a collision shape, and whether those meshes and shapes are released when the scenes
+unload. It compares two builds, a branch head and its merge base, on synthetic scenes, on native
+and on web. glTF sharing and load-time CPU are out of scope.
 
 ## What it measures
 
@@ -12,15 +12,17 @@ one JSON object:
 
 | Field | Meaning |
 |---|---|
-| `uploaded_meshes`, `mesh_gpu_bytes` | `Mesh` assets whose usage includes `RENDER_WORLD`; bytes = vertex count × vertex stride + index bytes |
-| `main_world_meshes`, `main_world_mesh_bytes` | `Mesh` assets that keep main-world data, and their bytes |
+| `uploaded_meshes`, `mesh_gpu_bytes` | the scenes' `Mesh` assets whose usage includes `RENDER_WORLD`; bytes = vertex count × vertex stride + index bytes, recorded when the mesh is added |
+| `main_world_meshes`, `main_world_mesh_bytes` | the scenes' `Mesh` assets that keep main-world data, and their bytes |
+| `other_meshes`, `other_mesh_bytes` | every other `Mesh` asset whose usage includes `RENDER_WORLD`, for reference |
 | `collision_shapes_built` | collision shapes built from a mesh since start (`gltf_container::collider_shape`) |
 | `collision_shapes_live` | distinct shapes the colliders hold |
 | `scenes_live`, `live_scenes`, `gltf_containers`, `gltf_containers_loaded` | that a cell has loaded |
 | `process_rss_bytes`, `gpu_bytes` | engine process memory, and GPU memory where the platform reports it (a sanity check) |
 
-The mesh readings move only with the change; process memory is dominated by textures. The
-counters move into the engine in #3091, after which the benchmark needs no patch.
+Process memory is dominated by textures, so the mesh readings are the ones to compare. The
+patch edits engine files and applies only while they keep their current shape; it is removed
+once the engine has these counters (#3091).
 
 ## The scenes
 
@@ -51,8 +53,11 @@ the engine's heap, not the process; its single reading per cell is shown, not ju
 
 K = 0 (no shared data) and S = 1 (no second scene) are controls: both builds must agree there.
 
-Every reading is compared per run, as the run's `loaded` minus its own `baseline`: meshes that
-are not the scenes' (the guest's avatar, its wearables, its nametag) are in both and cancel out.
+A mesh counts as the scenes' when it has their geometry's size, b bytes: `cell.mts` passes b to
+the command (`--scene-mesh-bytes`). Meshes that are not the scenes' (the guest's avatar, its
+wearables, its nametag, a scene's LOD) can appear or stay between readings, so they are counted
+apart, in `other_meshes`. Every reading is compared per run, as the run's `loaded` minus its
+own `baseline`.
 Expected differences, PR − base:
 
 | Reading | Merge base | PR | Expected Δ |
