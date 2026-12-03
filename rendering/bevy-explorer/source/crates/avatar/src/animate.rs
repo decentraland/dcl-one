@@ -2781,6 +2781,17 @@ mod emote_hold_tests {
         assert_eq!(harness.stand_still(), clap());
     }
 
+    /// A stop (`stopEmote`, an empty urn) while a request is held ends it.
+    #[test]
+    fn a_stop_ends_a_held_request() {
+        let mut harness = Harness::new(true);
+        harness.request(WAVE);
+        harness.run_for(0.5);
+        harness.request("");
+        harness.run_for(0.2);
+        assert_eq!(harness.stand_still(), None);
+    }
+
     #[test]
     fn a_remote_players_request_waits_without_a_limit() {
         let mut harness = Harness::new(false);
