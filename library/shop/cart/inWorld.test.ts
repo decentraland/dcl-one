@@ -1,5 +1,5 @@
 // The in-world cart model with a fake host: what the core does with no browser behind it. The browser host
-// (library/ui/apps/shop/cartStore.ts) is covered by apps/ui3/src/play/test/inWorldCart.test.ts.
+// (library/ui/apps/shop/cartStore.ts) is covered by apps/bevy-explorer/src/play/test/inWorldCart.test.ts.
 import { beforeEach, describe, expect, it } from "vitest";
 import { createInWorldCart, localCartLock, type CartStorage, type InWorldCartInput } from "./inWorld";
 import { MAX_PURCHASE_UNITS } from "./lines";
@@ -166,7 +166,7 @@ describe("the in-world cart model", () => {
     });
 
     it("should keep the account's cart under its own key", () => {
-      expect([...storage.data.keys()].some((k) => k.endsWith(A))).toBe(true);
+      expect(storage.data.has(`dcl-inworld-shop:cart:v2:${A}`)).toBe(true);
     });
   });
 });

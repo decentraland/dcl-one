@@ -238,6 +238,8 @@ export type PageToScene =
   | PreviewEmoteRequest
   | PreviewRotateRequest
   | PreviewZoomRequest
+  | PreviewScrollRequest
+  | PreviewPanRequest
   | PassportPreviewRequest
   | PassportPreviewDragRequest
   | PassportPreviewEmoteRequest
@@ -247,6 +249,7 @@ export type PageToScene =
   | EquipOutfitRequest
   | PreviewOutfitRequest
   | RestoreOutfitPreviewRequest
+  | ShowOutfitsRequest
   | RandomizeOutfitRequest
   | UndoOutfitRequest
   | RedoOutfitRequest
@@ -878,6 +881,9 @@ export interface NotificationsMessage {
 export interface NotificationsNewMessage {
   kind: 'notificationsNew'
   notifications: AppNotification[]
+  /** Set when the list fetch failed and this is the first poll since: the unread ones may be from before the
+   *  session, so they toast but open no reward or gift popup. */
+  backlog?: true
 }
 
 export interface GetNotificationsRequest {
@@ -2420,6 +2426,21 @@ export interface PreviewZoomRequest {
   anchor: number
 }
 
+/** The wheel over the Backpack's preview avatar: `delta` is how far it turned, PREVIEW_SCROLL_PER_NOTCH a
+ *  notch, positive to zoom in. The scene owns the camera: it zooms between its own bounds whatever the
+ *  category framed, follows the wheel smoothly, and brings the view back to the whole body as it zooms out. */
+export interface PreviewScrollRequest {
+  kind: 'previewScroll'
+  delta: number
+}
+
+/** A drag up or down over the Backpack's preview avatar (the right button's): `dy` pixels down, measured on the
+ *  1080-high menu canvas. The scene moves the view with it while it is zoomed in, between its own bounds. */
+export interface PreviewPanRequest {
+  kind: 'previewPan'
+  dy: number
+}
+
 /** On screen, in CSS pixels of the viewport. */
 export interface ScreenRect {
   x: number
@@ -2475,6 +2496,9 @@ export interface PassportPreviewStateMessage {
 
 /** The furthest the preview avatar's camera zooms in: the head framing is 2.5× the whole body. */
 export const PREVIEW_MAX_ZOOM = 2.5
+
+/** What one notch of the wheel counts for in previewScroll's `delta`. */
+export const PREVIEW_SCROLL_PER_NOTCH = 6
 
 /** RGB color, components 0..1 (matches PBAvatarBase / the deployed avatar entity). */
 export interface RGBColor {
@@ -2549,6 +2573,13 @@ export interface PreviewOutfitRequest {
 /** Put back the look from before the first outfit preview, unless an outfit was equipped since. */
 export interface RestoreOutfitPreviewRequest {
   kind: 'restoreOutfitPreview'
+}
+
+/** Whether the Backpack's Saved Outfits are on screen. While they are, the scene pictures each saved
+ *  outfit that has none, off screen (re-emits outfits per picture). */
+export interface ShowOutfitsRequest {
+  kind: 'showOutfits'
+  shown: boolean
 }
 
 /** Put a random look from the owned and base wearables on the Backpack's look, keeping the body
