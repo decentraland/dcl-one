@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { type InfiniteData, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, type InfiniteData, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
@@ -167,19 +167,24 @@ describe("Places page", () => {
       serve({ member: [destination({ id: "gallery", title: "Gallery" })] });
       renderPage("/places?tab=favourites");
       const link = await screen.findByRole("link", { name: "Gallery" });
-      fireEvent.touchStart(link);
+      fireEvent.pointerEnter(link);
+      await waitFor(() => expect(loadPlaceViewer).toHaveBeenCalledTimes(1));
       const like = action("Like");
       const favorite = action("Favorite");
       expect(like.getAttribute("aria-pressed")).toBeNull();
       expect(favorite.getAttribute("aria-pressed")).toBe("true");
       expect(like.getAttribute("aria-disabled")).toBe("true");
+      expect(like.getAttribute("aria-busy")).toBeNull();
+      expect(favorite.getAttribute("aria-busy")).toBeNull();
       fireEvent.click(like);
       fireEvent.click(favorite);
       expect(like.getAttribute("aria-busy")).toBe("true");
+      expect(favorite.getAttribute("aria-busy")).toBeNull();
       expect(screen.getByText("Loading your saved place actions. Try again in a moment.")).toBeTruthy();
       expect(loadPlaceViewer).toHaveBeenCalledTimes(1);
       await act(() => read.resolve({ liked: true, favorite: true }));
       await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("true"));
+      expect(like.getAttribute("aria-busy")).toBeNull();
       expect(savePlaceLike).not.toHaveBeenCalled();
       expect(savePlaceFavorite).not.toHaveBeenCalled();
     });
@@ -248,6 +253,38 @@ describe("Places page", () => {
       expect(fetchDestinations).not.toHaveBeenCalled();
       expect(loadPlaceRating).toHaveBeenCalledTimes(1);
       expect(document.activeElement).toBe(like);
+    });
+
+    describe("when a second vote supersedes the first rating read", () => {
+      beforeEach(() => {
+        vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: false });
+        vi.mocked(savePlaceLike).mockResolvedValue({});
+        vi.mocked(loadPlaceRating)
+          .mockImplementationOnce(() => new Promise(() => {}))
+          .mockResolvedValueOnce(0.87);
+      });
+
+      it("should keep the browse feed cached after window focus", async () => {
+        const client = await openGrid(true);
+        const key = placesKeys.browse({ category: "all", search: "" });
+        const like = action("Like");
+        fireEvent.focus(like);
+        await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("false"));
+        fireEvent.click(like);
+        await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("true"));
+        expect(loadPlaceRating).toHaveBeenCalledTimes(1);
+        fireEvent.click(action("Dislike"));
+        expect(await screen.findByText("87%")).toBeTruthy();
+        expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+        vi.mocked(fetchDestinations).mockClear();
+        await act(async () => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          focusManager.setFocused(undefined);
+        });
+        expect(fetchDestinations).not.toHaveBeenCalled();
+      });
     });
 
     it("preserves a successful vote and the last known rating when the public rating cannot load", async () => {

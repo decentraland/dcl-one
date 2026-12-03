@@ -53,6 +53,7 @@ type PlaceDetailProps = {
   chat?: SceneChatView
   /** The signed-in account's own like and save; null until the host has read them. */
   viewer?: { liked: boolean | null; favorite: boolean } | null
+  viewerLoading?: boolean
   onViewerRetry?: () => void
   /** The account `viewer` and the writes belong to; a choice made under another account is forgotten. */
   account?: string | null
@@ -139,7 +140,7 @@ function JumpIn({
 
 type RatingProps = Pick<
   PlaceDetailProps,
-  'place' | 'viewer' | 'onViewerRetry' | 'account' | 'onLike' | 'onFavorite'
+  'place' | 'viewer' | 'viewerLoading' | 'onViewerRetry' | 'account' | 'onLike' | 'onFavorite'
 >
 /** What the visitor pressed under one account; a field they did not press follows the account's saved state. */
 type OwnRating = { account: string | null; liked?: boolean | null; favorite?: boolean }
@@ -153,6 +154,7 @@ const glyph = { focusable: false, 'aria-hidden': true } as const
 function usePlaceRating({
   place,
   viewer = null,
+  viewerLoading,
   onViewerRetry,
   account = null,
   onLike,
@@ -164,7 +166,7 @@ function usePlaceRating({
   const liked = mine.liked !== undefined ? mine.liked : (viewer?.liked ?? null)
   const favorite = mine.favorite ?? viewer?.favorite ?? false
   const unknown = Boolean(account) && !viewer
-  const loading = unknown && !onViewerRetry
+  const loading = unknown && viewerLoading
   const id = place.id
   const like = (value: boolean) => {
     if (unknown) return onViewerRetry?.()
@@ -545,13 +547,22 @@ function PlaceDetail({
   scenePicker,
   chat = CHAT_LOADING,
   viewer,
+  viewerLoading,
   onViewerRetry,
   account,
   onLike,
   onFavorite
 }: PlaceDetailProps) {
   // One state for both layouts: a press stays when the page changes between the card and the live view.
-  const rating = usePlaceRating({ place, viewer, onViewerRetry, account, onLike, onFavorite })
+  const rating = usePlaceRating({
+    place,
+    viewer,
+    viewerLoading,
+    onViewerRetry,
+    account,
+    onLike,
+    onFavorite
+  })
   const creatorAddress = creator?.address
   if (notFound || !place) {
     return (

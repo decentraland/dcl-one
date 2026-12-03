@@ -1,4 +1,4 @@
-import { type InfiniteData, type QueryClient, type QueryKey, skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type InfiniteData, type QueryClient, type QueryKey, isCancelledError, skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PlaceViewer } from "@web-core/place-view";
 import type { AuthIdentity } from "@/data/lib/auth/types";
 import { placesKeys, PLACES_STALE_MS } from "@/data/lib/catalyst/places/discover";
@@ -16,8 +16,9 @@ async function refreshApproval(client: QueryClient, id: string, account: string)
   let rate: number | null;
   try {
     rate = await client.fetchQuery({ queryKey, queryFn: ({ signal }) => loadPlaceRating(id, signal), staleTime: 0, retry: false });
-  } catch {
-    // The vote succeeded. Keep the last known rating until the next catalogue visit.
+  } catch (error) {
+    if (isCancelledError(error)) return;
+    // Keep the last known rate until the catalogue next refreshes after a failed read.
     for (const key of catalogueKeys) void client.invalidateQueries({ queryKey: key, refetchType: "none" });
     return;
   }
