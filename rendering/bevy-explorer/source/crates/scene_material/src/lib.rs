@@ -148,7 +148,8 @@ impl SceneMaterialExt for SceneMaterial {
 }
 
 /// The scene material a glTF mesh is drawn with: a copy of the glTF's own material, bound by
-/// `bound`. Scene models and emote props both go through here, so they share pipelines.
+/// `bound`. Scene models and emote props both go through here, so both drop anisotropy and the
+/// occlusion texture the same way.
 pub fn gltf_scene_material(base: &StandardMaterial, bound: SceneBound) -> SceneMaterial {
     let mut base = base.clone();
     // materials with anisotropy were causing issues

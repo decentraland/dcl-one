@@ -3016,12 +3016,13 @@ mod prop_tests {
 
     #[test]
     fn an_emote_prop_takes_no_hover_glow() {
-        use bevy::app::{HierarchyPropagatePlugin, Propagate};
-        use scene_material::highlight::Highlight;
+        use bevy::app::Propagate;
+        use scene_material::highlight::{Highlight, HighlightPlugin};
 
-        let (mut app, _) = prop_app(SceneBounds::unbounded(), false);
-        // the app is finished, so the propagation is built in by hand
-        HierarchyPropagatePlugin::<Highlight>::default().build(&mut app);
+        // the glow's propagation, as the scene material plugin installs it
+        let (mut app, _) = prop_app_with(SceneBounds::unbounded(), false, false, |app| {
+            app.add_plugins(HighlightPlugin);
+        });
         // the avatar glows, as a hovered player does
         let glow = Highlight {
             color: LinearRgba::GREEN,
