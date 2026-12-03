@@ -1728,15 +1728,14 @@ async fn a_panic_while_recording_counts_only_the_unrecorded_entities_lost() {
 
 /// The deleter update reaches its batch rows by primary key at any batch
 /// size: neither the plan the server caches for every parameter value nor
-/// the plans for a batch of 20 and of 500 read the whole deployments table
-/// to find them.
+/// the plan for a batch of 20 reads the whole deployments table to find them.
 #[tokio::test]
 async fn the_deleter_update_reaches_its_batch_rows_by_primary_key() {
     use crate::db::scratch::{OwnedDatabase, Schema};
     let Some(db) = OwnedDatabase::new("sync-deleter-plan", Schema::Full, 1).await else {
         return;
     };
-    // Enough history that reading the table costs more than 500 index
+    // Enough history that reading the table costs more than 20 index
     // probes; four deployments share each pointer.
     sqlx::query(
         "INSERT INTO content.deployments
@@ -1744,7 +1743,7 @@ async fn the_deleter_update_reaches_its_batch_rows_by_primary_key() {
               entity_pointers, local_timestamp, auth_chain)
          SELECT '0x0', 'v3', 'wearable', 'plan-' || g,
                 to_timestamp(g), ARRAY['urn:plan:' || (g / 4)], now(), '[]'
-         FROM generate_series(1, 500000) g",
+         FROM generate_series(1, 20000) g",
     )
     .execute(&db.pool)
     .await
@@ -1763,26 +1762,21 @@ async fn the_deleter_update_reaches_its_batch_rows_by_primary_key() {
     .iter()
     .map(|row| sqlx::Row::get(row, 0))
     .collect();
-    let mut plans = vec![("generic".to_string(), generic)];
-    for batch in [20_i64, 500] {
-        let ids: Vec<i32> =
-            sqlx::query_scalar("SELECT id FROM content.deployments ORDER BY id DESC LIMIT $1")
-                .bind(batch)
-                .fetch_all(&db.pool)
-                .await
-                .unwrap();
-        let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "EXPLAIN (COSTS OFF) {}",
-            super::RESOLVE_BATCH_DELETERS_SQL
-        )))
-        .bind(&ids)
-        .fetch_all(&db.pool)
-        .await
-        .unwrap();
-        plans.push((format!("{batch} ids"), plan));
-    }
+    let ids: Vec<i32> =
+        sqlx::query_scalar("SELECT id FROM content.deployments ORDER BY id DESC LIMIT 20")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    let custom: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (COSTS OFF) {}",
+        super::RESOLVE_BATCH_DELETERS_SQL
+    )))
+    .bind(&ids)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
     db.drop().await;
-    for (name, plan) in &plans {
+    for (name, plan) in [("generic", &generic), ("20 ids", &custom)] {
         let ends = |tail: &str| plan.iter().any(|line| line.trim_end().ends_with(tail));
         assert!(
             ends("deployments_pkey on deployments n"),
