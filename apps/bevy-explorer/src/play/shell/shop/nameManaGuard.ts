@@ -5,7 +5,7 @@ import { nameManaCalls } from '@shop/names/mana'
 import { nameTokenIdOf, registrarAbi } from '@shop/names/name'
 import type { Eip1193Provider } from '@ui/data/auth/wallet'
 import { RefusedBeforeWallet } from './walletGuard'
-import { requireChain } from '@ui/shop/wallet/chain'
+import { requireChain } from '@shop/checkout/chain/wallet-network'
 import { type NameRecord, type nameManaJournal, type OwnershipObservation, TX_HASH } from './nameManaJournal'
 
 const network = landNetwork(CHAIN.ETHEREUM)

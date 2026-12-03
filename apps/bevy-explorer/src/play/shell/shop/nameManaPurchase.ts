@@ -5,7 +5,7 @@ import { accountCodeKind, isWalletRefusal, RefusedBeforeWallet } from './walletG
 import { settlementChainId, ethereumChainId } from '@ui/shop/checkout/chain/config'
 import { rpcReader } from '@ui/shop/land/evm'
 import { readBannedNames } from '@ui/shop/names/reads'
-import { readChainId, requestChainSwitch } from '@ui/shop/wallet/chain'
+import { readChainId, requestChainSwitch } from '@shop/checkout/chain/wallet-network'
 import { checkNameController, readNameManaTerms, InsufficientManaError, NameTakenError } from '@shop/names/mana'
 import { CHAIN } from '@shop/model/chain'
 import { NAME_PRICE_WEI } from '@shop/names/name'

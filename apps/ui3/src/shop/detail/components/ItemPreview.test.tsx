@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import type { AvatarStatus } from "../../../wearable-preview/avatar";
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
-import { invalidateShopQueries } from "../../discovery/query";
+import { invalidateShopQueries } from "@shop/discovery/queryCache";
 import ItemPreview from "./ItemPreview";
 
 type PreviewProps = { base?: string; outfit?: { wearables?: string[] }; outfitPending?: boolean; onStatus?: (s: AvatarStatus) => void };
@@ -26,7 +26,7 @@ vi.mock("../../../wearable-preview/WearablePreview", async () => {
     },
   };
 });
-vi.mock("../../../data/catalyst/profile", () => ({
+vi.mock("@web-core/catalyst/profile", () => ({
   fetchProfile: () => new Promise((resolve) => (reads.profile = resolve)),
 }));
 vi.mock("../lib/wearable-rules", async (importOriginal) => ({
@@ -36,7 +36,6 @@ vi.mock("../lib/wearable-rules", async (importOriginal) => ({
     reads.rulesBase = base;
     return new Promise((resolve) => (reads.rules = resolve));
   },
-  keepEquipped: () => [],
 }));
 
 const URN = "urn:decentraland:matic:collections-v2:0x0768847951fddd4e73e670800da26d953a77059b:0";

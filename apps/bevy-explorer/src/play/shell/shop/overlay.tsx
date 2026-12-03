@@ -7,7 +7,7 @@ import { ShopModal, ShopModalHeader, ShopPurchaseDialog, type ShopPurchaseItem, 
 import { createShellDialogHost, ShellDialog } from '../dialogOverlay'
 import type { ShellPurchaseItem, ShellPurchaseView, ShellShopUi } from './purchase'
 import { ArmedButton } from '@hud/design'
-import { explorerTxUrl } from '@ui/shop/checkout/chain/config'
+import { explorerTxUrl } from '@shop/checkout/chain/explorer'
 import { CHAIN } from '@shop/model/chain'
 import { NAME_PRICE_WEI } from '@shop/names/name'
 import { formatMana, type ManaWei } from '@shop/model/money'
