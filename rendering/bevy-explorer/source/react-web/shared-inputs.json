@@ -12675,7 +12675,7 @@
     },
     {
       "path": "library/explorer-core/features/session/loadingProgress.ts",
-      "sha256": "9abef79e6f52915108ce9bc7aa8498a37ad89a2c446a3d00305c1f5060874383"
+      "sha256": "b916f4cf8ef006e243b72b1b5849fd8f4caca022b0f3bf63c753c238b33edc1c"
     },
     {
       "path": "library/explorer-core/features/session/sessionAnalytics.ts",
@@ -13087,7 +13087,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "7f3c9c58985437aabd18fe6c9989e1f31422188de2dd4ccaf6ba536ae054238f"
+      "sha256": "e15ca9fbd8ab57c41b0b7f35cb2d43cf8427e50dfd540a7dd6eff6a766b73edd"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -15147,7 +15147,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/error/ConnectivityFeedback.tsx",
-      "sha256": "8b2e3e6e7f743b608a01c743c8be31f424e233706b98bd93961a7651a7e68811"
+      "sha256": "44b084827c3e033419aa772d1a9c61c6ff208c0d7941a0735d8bd1180fe2b7f9"
     },
     {
       "path": "library/ui/apps/hud/features/error/CrashModal.module.css",
@@ -16463,7 +16463,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/connectivity.test.tsx",
-      "sha256": "f0666dcef0fb5dcd57a83f088f10a55a6d7a5c46c4c1527a988621694a69e3c7"
+      "sha256": "a6793b083939ba5e5248739abf13cf3091c4f1face3b18a343a9136c73df5356"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/debugPanel.test.tsx",
@@ -16599,7 +16599,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/loadingProgress.test.tsx",
-      "sha256": "9e1aedba8464d036a7d4c967a26ecfd894a8da709c420243d60ebdf98a7d7bb8"
+      "sha256": "9c9c8d13617e16bee76194f5fc26462bdcb8826ba18b5244fa5a7423c97890ea"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/lobby.test.tsx",
@@ -17355,7 +17355,7 @@
     },
     {
       "path": "library/ui/apps/shop/ui/ShopNameCard.tsx",
-      "sha256": "8f3ec8a7c557cb023a0afbff79bb92b60816a8f10039e4ba2685f9a1185f3326"
+      "sha256": "0065cbb0329df61b8a85685a76cf2ca0cda28387ed23f7925cb409147f6d8bdf"
     },
     {
       "path": "library/ui/apps/shop/useShopQuery.ts",
@@ -19515,11 +19515,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "58e67928dccc915b3f87ec14dd03baf880990d640b20bc413a8c094ec9240771"
+      "sha256": "4c4226edf149be7a35181eb47520aff0682a96590c93326456d0b03b34beea78"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "311c380fc5a41a546aabceff453bd6e405cbcf9d6fcf1acc4169fe629897b3ab"
+      "sha256": "c4feca12b51a46acf0f7807e4afc98320d68aae8692e75df2e0bfb62ec5cdecf"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
@@ -23440,6 +23440,21 @@
     {
       "from": "library/ui/apps/hud/App.tsx",
       "to": "library/ui/apps/hud/features/gate/UntrustedLaunchGate.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/exitApplication.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/exitApplication.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/App.tsx",
+      "to": "library/ui/apps/hud/features/gate/exitApplication.ts",
       "kind": "test:runtime"
     },
     {
