@@ -3646,9 +3646,12 @@ the same name while an issued token still addresses the same physical room.
 Retaining the pending row across deletion keeps that place charged on
 recreation. Expiry cleanup also visits names that never return.
 
-The additive object pass installs the table and indexes. Migration
-`0109_world_admission_redemption` preserves outstanding grants on databases
-that already have the reservation table.
+`catalyst schema migrate` runs step `0109_world_admission_redemption` and
+the schema object pass in one transaction. If the reservation table exists,
+the step adds the redemption columns and preserves outstanding grants. If it
+is absent, the object pass creates it with its primary key from
+`schemas/40_social.sql`. In both cases the object pass creates any missing
+reservation indexes.
 Run `catalyst schema migrate` before upgrading all player-token issuers. Allow
 outstanding grants from the last old issuer to age out as described in the
 [World capacity decision](docs/adr/2026-12-03-world-player-capacity.md). This

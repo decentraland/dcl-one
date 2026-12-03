@@ -2647,6 +2647,102 @@ mod world_mint {
     }
 
     #[tokio::test]
+    async fn a_world_mints_after_upgrading_a_database_without_reservations() {
+        use catalyst::db::scratch::{OwnedDatabase, Schema};
+        use catalyst::shared::livekit::{self, WORLD_ADMISSION_GRANT};
+
+        let Some(db) = OwnedDatabase::new("world_admission_upgrade", Schema::Full, 4).await else {
+            return;
+        };
+        let pool = &db.pool;
+        // A stamped database predating World reservations has neither the table nor its step.
+        sqlx::query("DROP TABLE social.world_admission_reservations")
+            .execute(pool)
+            .await
+            .unwrap();
+        let step = "0109_world_admission_redemption";
+        let removed = sqlx::query("DELETE FROM meta.schema_steps WHERE step=$1")
+            .bind(step)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(removed.rows_affected(), 1);
+        let upgrade = catalyst::schema_migrate::migrate(
+            pool,
+            catalyst::db::SCHEMA_SQL,
+            catalyst::db::MIGRATIONS_SQL,
+        )
+        .await
+        .unwrap();
+        assert_eq!(upgrade.steps, [step]);
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT indexname FROM pg_indexes WHERE schemaname='social'
+             AND tablename='world_admission_reservations' ORDER BY indexname",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            indexes,
+            [
+                "world_admission_reservations_expiry_idx",
+                "world_admission_reservations_grant_idx",
+                "world_admission_reservations_pkey",
+                "world_admission_reservations_scope_idx",
+            ]
+        );
+
+        let open = world();
+        sqlx::query("INSERT INTO worlds.worlds(name) VALUES ($1)")
+            .bind(open.key())
+            .execute(pool)
+            .await
+            .unwrap();
+        let state = Arc::new(mint_state(pool, Arc::new(Presence::new())));
+        state.presence.complete_empty_fixture();
+        let visitor = random_key();
+        let (status, body, _) = post(
+            &router(state),
+            &visitor,
+            &format!("/worlds/{}/comms", open.display()),
+            "{}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, token) = body["fixedAdapter"]
+            .as_str()
+            .unwrap()
+            .split_once("access_token=")
+            .unwrap();
+        let claims = livekit::verify_access_token(
+            livekit::DEV_API_KEY,
+            livekit::DEV_API_SECRET,
+            token,
+            chrono::Utc::now().timestamp().try_into().unwrap(),
+        )
+        .expect("the World player token must carry a valid LiveKit signature");
+        let wallet = address_of(&visitor);
+        let room = worlds_service_world_room(&open);
+        assert_eq!(claims["sub"], wallet);
+        assert_eq!(claims["video"]["room"], room);
+        let grant: Uuid = sqlx::query_scalar(
+            "SELECT grant_id FROM social.world_admission_reservations
+             WHERE world_name=$1 AND NOT scenes AND room=$2 AND identity=$3 AND redeemed_at IS NULL",
+        )
+        .bind(open.key())
+        .bind(room)
+        .bind(wallet)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            claims["attributes"][WORLD_ADMISSION_GRANT],
+            grant.to_string()
+        );
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn the_world_mints_decide_through_the_permission_core_and_throttle_secrets() {
         let Some(pool) = catalyst::db::scratch::pool(4).await else {
             return;
