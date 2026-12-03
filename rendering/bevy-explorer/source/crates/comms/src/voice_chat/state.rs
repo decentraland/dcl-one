@@ -272,9 +272,8 @@ pub struct CallState {
     /// Mutes of the local speaker this client sent that turn the room muted and have not failed:
     /// each `muted: true` that arrives while any is left is one's echo, not a moderator's mute.
     mutes_unechoed: u8,
-    /// What this client last asked the room to read for the local speaker, `None` before it asks
-    /// and after a request fails. A mute turns the room muted only when this (or, without it, the
-    /// room) reads unmuted.
+    /// The last mute state requested for this speaker. A moderator mute or a failed request
+    /// makes the observed room state the baseline for the next request.
     mute_requested: Option<bool>,
     deferred: Option<(Deferred, f64)>,
     /// Ends a private call the server still has open after the social link dropped while it
@@ -800,6 +799,7 @@ impl CallState {
             if self.mutes_unechoed > 0 {
                 self.mutes_unechoed -= 1;
             } else {
+                self.mute_requested = None;
                 mic_down = true;
             }
         }
@@ -2309,6 +2309,35 @@ mod tests {
                 s.apply(own_metadata(true, true), 0.0),
                 vec![Effect::SetCallMic(false)]
             );
+        }
+    }
+
+    #[test]
+    fn releasing_push_to_talk_after_a_moderator_mute_does_not_hide_the_next_mute() {
+        for release in [Input::SetMic(false), Input::MuteSpeaker(me(), true)] {
+            let mut s = state();
+            speaking(&mut s);
+            for enabled in [false, true] {
+                s.apply(Input::SetMic(enabled), 0.0);
+                s.apply(Input::CallMicChanged(enabled), 0.0);
+                s.apply(own_metadata(true, !enabled), 0.0);
+            }
+
+            assert_eq!(
+                s.apply(own_metadata(true, true), 0.0),
+                vec![Effect::SetCallMic(false)]
+            );
+            s.apply(Input::CallMicChanged(false), 0.0);
+            // The room is already muted, so releasing the key or muting from the list has no echo.
+            s.apply(release, 0.0);
+            s.apply(Input::SetMic(true), 0.0);
+            s.apply(Input::CallMicChanged(true), 0.0);
+            s.apply(own_metadata(true, false), 0.0);
+            assert_eq!(
+                s.apply(own_metadata(true, true), 0.0),
+                vec![Effect::SetCallMic(false)]
+            );
+            assert!(!s.mic_wanted);
         }
     }
 
