@@ -56,7 +56,7 @@ impl AppSetting for ImposterSetting {
 
     fn save(&self, config: &mut AppConfig) {
         // a preset sets this to the level it already has: only a change of level resets the
-        // multisampling a launch flag or the console set
+        // player's multisampling (a run's override keeps its value)
         let level_changes = Self::load(config) != *self;
         config.set_imposters(match self {
             ImposterSetting::Off => &[],
