@@ -171,6 +171,55 @@ describe("the catalogue and collections", () => {
   });
 });
 
+describe("a catalogue page's running sales", () => {
+  const ON = () => true;
+  const key = `${COLLECTION.toLowerCase()}-${ITEM_ID}`;
+  /** The listings feed with a running sale on the fixture's primary wearable. */
+  const saleFeed = (url: URL) => ({
+    data: url.searchParams.get("items")?.split(",").includes(key) ? [{ ...PRIMARY_WEARABLE, priceCredits: 14, compareAtCredits: 20, saleEndsAt: 1_900_000_000 }] : [],
+    total: 1,
+  });
+
+  it("asks the listings feed for exactly the items of an unscoped page and lays each one's sale on its row", async () => {
+    const client = catalogClient("ok", { "/v3/catalog/unified": saleFeed });
+    const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: ON });
+    expect(client.calls).toHaveLength(2);
+    const lookup = new URL(client.calls[1]!.url);
+    expect(lookup.pathname).toBe("/shop-api/v3/catalog/unified");
+    expect(lookup.searchParams.get("listingType")).toBe("primary");
+    expect(lookup.searchParams.get("first")).toBe("1000");
+    expect(lookup.searchParams.get("items")?.split(",")).toContain(key);
+    expect(page.items.find((i) => i.itemId === ITEM_ID)).toMatchObject({ priceCredits: 14, compareAtCredits: 20, saleEndsAt: 1_900_000_000_000 });
+  });
+
+  it("asks nothing more with creator sales off, whose mapping strips every sale", async () => {
+    const client = catalogClient("ok", { "/v3/catalog/unified": saleFeed });
+    const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: OFF });
+    expect(client.calls).toHaveLength(1);
+    expect(page.items.find((i) => i.itemId === ITEM_ID)?.compareAtCredits).toBeUndefined();
+  });
+
+  it("asks nothing more for rows not for sale, which have no listing to carry a sale", async () => {
+    const client = catalogClient("ok", { "/v3/catalog/unified": saleFeed });
+    await fetchCatalogItems({ isOnSale: false }, { client, creatorSales: ON });
+    expect(client.calls).toHaveLength(1);
+  });
+
+  it("keeps the page as it was when the lookup fails", async () => {
+    const client = catalogClient("ok", { "/v3/catalog/unified": () => Promise.reject(new Error("down")) });
+    const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: ON });
+    expect(page.items.find((i) => i.itemId === ITEM_ID)?.compareAtCredits).toBeUndefined();
+  });
+
+  it("still reads a creator's page from that creator's listings", async () => {
+    const client = catalogClient();
+    await fetchCatalogItems({ creator: CREATOR }, { client, creatorSales: ON });
+    const lookup = new URL(client.calls[1]!.url);
+    expect(lookup.pathname).toBe("/shop-api/v3/catalog/shop");
+    expect(lookup.searchParams.get("creator")).toBe(CREATOR);
+  });
+});
+
 describe("the related rail", () => {
   it("names the anchor's network, and leaves the route's default when the page doesn't know it", async () => {
     const client = catalogClient();

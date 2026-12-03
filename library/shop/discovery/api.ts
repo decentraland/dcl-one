@@ -336,15 +336,26 @@ export type CatalogItemsFilters = {
   maxPriceCredits?: number;
 } & EmoteAttributeFilters;
 
+/**
+ * The catalogue's rows with the sale each one's creator is running: `/v3/catalog/items` joins no coupon, so it knows list
+ * prices only. A page scoped to a creator or a collection reads that scope's primary listings; any other page (a search,
+ * the whole catalogue) asks for exactly the items on it, so a search result shows the same sale its item page does
+ * (upstream's shop#575). Only the listings feed takes `items=`.
+ *
+ * Skipped with creator sales off, since the mapping strips every sale anyway. Silent on failure: an overlay that cannot
+ * resolve leaves the page exactly as it was.
+ */
 async function withRunningSales(items: CatalogItem[], scope: { creator?: string; contractAddress?: string }, opts: Opts): Promise<CatalogItem[]> {
-  if (!scope.creator && !scope.contractAddress) return items;
-  if (!items.some((i) => i.itemId != null)) return items;
+  const keyed = items.filter((i) => i.itemId != null);
+  if (keyed.length === 0 || !opts.creatorSales()) return items;
   try {
-    const { listings, creatorSalesLive } = await fetchShopListingsRaw({ ...scope, first: 200, listingType: "primary" }, opts);
-    if (!creatorSalesLive) return items;
+    const listings: ShopListingRaw[] =
+      scope.creator || scope.contractAddress
+        ? (await fetchShopListingsRaw({ ...scope, first: 200, listingType: "primary" }, opts)).listings
+        : await primaryListingsOf([...new Set(keyed.map((i) => `${i.contractAddress.toLowerCase()}-${i.itemId}`))], opts);
     const sales = new Map<string, { compareAtCredits: number; saleEndsAt?: number; priceCredits: number }>();
     for (const l of listings) {
-      if (l.itemId == null || l.compareAtCredits == null) continue;
+      if (l.listingType !== "primary" || l.itemId == null || l.compareAtCredits == null) continue;
       sales.set(`${l.contractAddress.toLowerCase()}-${l.itemId}`, {
         compareAtCredits: l.compareAtCredits,
         priceCredits: l.priceCredits,
@@ -359,6 +370,12 @@ async function withRunningSales(items: CatalogItem[], scope: { creator?: string;
   } catch {
     return items;
   }
+}
+
+/** The primary listings of these `<contract>-<itemId>` items, from the listings feed (one page of up to 1000 rows). */
+async function primaryListingsOf(itemIds: string[], opts: Opts): Promise<UnifiedListingRaw[]> {
+  const json = await opts.client.catalog.unified<DataTotal<UnifiedListingRaw>>(unifiedQuery(1000, { itemIds, listingType: "primary" }), o(opts));
+  return json.data ?? [];
 }
 
 export async function fetchCatalogItems(
@@ -400,7 +417,9 @@ export async function fetchCatalogItems(
   if (maxPriceCredits != null) q.maxPriceCredits = maxPriceCredits;
   Object.assign(q, emoteAttributeParams(emote));
   const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>(q, o(opts));
-  const items = await withRunningSales((json.data ?? []).map(toCatalogItem), { creator, contractAddress }, opts);
+  const rows = (json.data ?? []).map(toCatalogItem);
+  // Not-for-sale rows have no listing to carry a sale, so there is nothing to ask for.
+  const items = isOnSale === false ? rows : await withRunningSales(rows, { creator, contractAddress }, opts);
   return { items, total: json.total ?? skip + items.length, meta: { freshness: readFreshness(json) } };
 }
 
