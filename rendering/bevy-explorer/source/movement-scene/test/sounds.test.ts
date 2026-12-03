@@ -45,8 +45,9 @@ class Scene {
     this.time += dt
     const tick = this.parameters.update(m, dt, this.played, dt)
     const pose = this.animator.update(tick.params, dt)
+    // the sounds' clock is that of the engine's report they read, as the scene's is: the time before this tick
     const sounds = this.sounds.update({
-      time: this.time, pose, locomotion: tick.locomotion, played: this.played, gait: m.gait,
+      time: this.time - dt, pose, locomotion: tick.locomotion, played: this.played, gait: m.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
     })
     this.heard.push({ time: this.time, sounds: sounds.map(name), played: this.played, state: pose.state })
@@ -70,12 +71,19 @@ class Scene {
   }
 }
 
-// `seconds` at a gait and ground speed, after a second to settle, in ticks of `dt` s; the steps of that stretch.
-function hold(gait: ModelState['gait'], horizontalSpeed: number, seconds = 3, o: Partial<ModelState> = {}, dt = DT): Heard[] {
+// `seconds` at a gait and ground speed, after a second to settle, in ticks of `dt()` s; the steps of that stretch.
+function hold(gait: ModelState['gait'], horizontalSpeed: number, seconds = 3, o: Partial<ModelState> = {}, dt = () => DT): Heard[] {
   const scene = new Scene()
-  for (let i = 0; i < Math.round(1 / dt); i++) scene.tick(model({ gait, horizontalSpeed }), 0, dt)
+  const run = (s: number, m: () => ModelState) => {
+    for (let t = 0; t < s - 1e-9;) {
+      const d = dt()
+      scene.tick(m(), 0, d)
+      t += d
+    }
+  }
+  run(1, () => model({ gait, horizontalSpeed }))
   scene.heard = []
-  for (let i = 0; i < Math.round(seconds / dt); i++) scene.tick(model({ gait, horizontalSpeed, ...o }), 0, dt)
+  run(seconds, () => model({ gait, horizontalSpeed, ...o }))
   return scene.steps()
 }
 
@@ -102,7 +110,7 @@ test('a jog steps with the light footsteps, a walk with the walk\'s, a run with 
   assert.ok(run.length > 0 && run.every((s) => RUN.test(s)), `run: ${run}`)
 })
 
-test('steps are never closer than the gait\'s minimum interval, even on a clip a scene speeds up', () => {
+test('at 60 Hz steps are never closer than the gait\'s minimum interval, even on a clip a scene speeds up', () => {
   // a scene's gait five times faster than the default: the clip's marks come every 0.1 s (walk) or so
   for (const [gait, speed, interval] of [['walk', 7.5, 0.37], ['jog', 40, 0.31], ['run', 50, 0.25]] as const) {
     const steps = hold(gait, speed)
@@ -117,10 +125,13 @@ test('at a low frame rate every foot that lands still steps, at the gait\'s defa
   // minimum interval counts from the marks, not from the ticks that hear them
   for (const [gait, speed, clip] of [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const) {
     const length = CHARACTER_ANIMATOR.clips[clip].length
-    for (const hz of [40, 30, 25, 20]) {
-      const steps = hold(gait, speed, 10, {}, 1 / hz)
-      assert.ok(steps.length > 0 && steps.every((s) => s.played?.src === clip), `${gait} at ${hz} Hz plays ${name(clip)}`)
-      assert.ok(Math.abs(steps.length - 2 * 10 / length) <= 1, `${gait} at ${hz} Hz: ${steps.length} steps in 10 s of a ${length} s cycle`)
+    // steady rates, and uneven ticks of 8 and 45 ms in turn
+    for (const hz of [40, 30, 25, 20, 'uneven'] as const) {
+      let i = 0
+      const steps = hold(gait, speed, 10, {}, hz === 'uneven' ? () => (i++ % 2 === 0 ? 0.008 : 0.045) : () => 1 / hz)
+      const at = hz === 'uneven' ? 'on uneven ticks' : `at ${hz} Hz`
+      assert.ok(steps.length > 0 && steps.every((s) => s.played?.src === clip), `${gait} ${at} plays ${name(clip)}`)
+      assert.ok(Math.abs(steps.length - 2 * 10 / length) <= 1, `${gait} ${at}: ${steps.length} steps in 10 s of a ${length} s cycle`)
     }
   }
 })
