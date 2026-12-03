@@ -366,6 +366,124 @@ describe('a cart paid with Credits and MANA together', () => {
     })
   })
 
+  describe('the cart gate', () => {
+    /** Nothing asked of the node, the relay or the wallet, and no plan kept. */
+    const nothingDispatched = (w: World) => {
+      expect(authorizations(w)).toHaveLength(0)
+      expect(w.relay.posts).toHaveLength(0)
+      expect(w.wallet.requests.filter((q) => q.method === 'eth_signTypedData_v4' || q.method === 'eth_sendTransaction')).toHaveLength(0)
+      expect(plansOf(w)).toHaveLength(0)
+    }
+
+    it.each([
+      ['credits', { stamp: false as const }],
+      ['mana', { stamp: false as const }],
+      ['credits', { receipts: false }]
+    ])('refuses a whole-cart %s checkout from a HUD that sent no cart stamp or takes no receipts (%o), dispatching nothing', async (method, o) => {
+      const w = world()
+      const p = page(w, { creditsCents: 300 })
+      await p.open([BOTH_A, BOTH_B], o)
+      ;(await p.until('method')).handlers.onPay?.(method as 'credits' | 'mana')
+      expect((await p.until('failed')).view).toMatchObject({ message: 'Reload the Shop to buy from your cart. Nothing was charged.' })
+      nothingDispatched(w)
+    })
+
+    it('refuses a cart checkout in a browser without Web Locks, dispatching nothing', async () => {
+      const w = world()
+      const p = page(w, { creditsCents: 300, services: { locks: () => null } })
+      await p.open([BOTH_A, BOTH_B])
+      ;(await p.until('method')).handlers.onPay?.('credits')
+      expect((await p.until('failed')).view).toMatchObject({ message: expect.stringContaining("can't keep a purchase from your cart to one window") })
+      nothingDispatched(w)
+    })
+
+    it('takes a lock request that throws for a lock not held: the checkout is refused and nothing is dispatched', async () => {
+      const w = world()
+      const throwing = { request: () => { throw new DOMException('denied', 'SecurityError') }, query: async () => ({ held: [], pending: [] }) } as unknown as LockManager
+      const p = page(w, { creditsCents: 300, services: { locks: () => throwing } })
+      await p.open([BOTH_A, BOTH_B])
+      ;(await p.until('method')).handlers.onPay?.('credits')
+      await vi.waitFor(() => expect(p.shown.at(-1)?.view.step).toBe('failed'), { timeout: 15000 })
+      expect(p.shown.at(-1)!.view).toMatchObject({ message: expect.stringContaining('Another window is starting a purchase from your cart') })
+      nothingDispatched(w)
+    }, 20000)
+  })
+
+  describe('where its parts are kept', () => {
+    const BASE = /:record:(v1|mana-v1|split-v1|kept-v1):/
+
+    it.each([
+      ['split', 150],
+      ['credits', 300],
+      ['mana', 0]
+    ])('keeps every part of a %s cart checkout under the cart-op prefix alone, never a key a base checkout reads', async (method, creditsCents) => {
+      const w = world()
+      const p = page(w, { creditsCents })
+      await p.open([BOTH_A, BOTH_B])
+      ;(await p.until('method')).handlers.onPay?.(method as 'split' | 'credits' | 'mana')
+      await p.until('success')
+      const keys = Object.keys(Object.fromEntries(Array.from({ length: w.storage.length }, (_, i) => [w.storage.key(i)!, 1])))
+      const [plan] = plansOf(w)
+      expect(plan.parts.length).toBeGreaterThan(0)
+      expect(keys.filter((k) => BASE.test(k))).toEqual([])
+      const cartOps = keys.filter((k) => k.includes(':record:cart-op-v1:'))
+      expect(cartOps).toHaveLength(plan.parts.length)
+      for (const part of plan.parts) expect(cartOps.some((k) => k.endsWith(`:${part.opId}`))).toBe(true)
+      // the prefixes are disjoint: no cart-op key starts with a base prefix
+      for (const k of cartOps) expect(BASE.test(k.slice(0, k.indexOf(':record:') + ':record:'.length + 'cart-op-v1:'.length))).toBe(false)
+    })
+  })
+
+  describe('when a bought part’s receipt can’t be kept', () => {
+    it('leaves the part unsettled with no success and sends nothing after it; a reload keeps one receipt and sends nothing again', async () => {
+      const w = world()
+      let refusing = true
+      const storage = memoryStorage((key) => refusing && key.includes(':record:cart-receipt-v1:'))
+      const p = page(w, { creditsCents: 120, storage })
+      await p.open([BOTH_A, MANA_ONLY])
+      ;(await p.until('method')).handlers.onPay?.('split')
+      await vi.waitFor(() => expect(p.shown.at(-1)?.view.step).toMatch(/pending|failed/), { timeout: 5000 })
+      expect(p.shown.some((s) => s.view.step === 'success')).toBe(false)
+      expect(JSON.stringify(p.shown.at(-1)!.view)).toMatch(/couldn.t save its record yet/)
+      // the Credits group went; the MANA sale after it never did
+      expect(relayedTo(w)).toEqual([MANAGER])
+      const plan = createLedger(() => storage).plans(BUYER)[0]
+      const [credits] = plan.parts
+      expect(createLedger(() => storage).receipt(BUYER, credits.opId)).toBeFalsy()
+      expect(lastEvents(p.events).some((e) => e.state === 'succeeded')).toBe(false)
+
+      // a reload, with storage taking writes again
+      refusing = false
+      const again = page(w, { creditsCents: 120, storage })
+      const status = (await again.shell.request('shop.status', { operation: credits.opId })) as ShopItemOperation
+      await vi.waitFor(() => expect(createLedger(() => storage).receipt(BUYER, credits.opId)).toBeTruthy(), { timeout: 5000 })
+      expect(status.operation).toBe(credits.opId)
+      const said = (await again.shell.request('shop.status', { operation: credits.opId })) as ShopItemOperation
+      expect(said.state).toBe('succeeded')
+      expect(said.cartReceipt?.operation).toBe(credits.opId)
+      // one receipt, and the only transaction ever sent is the group's
+      expect(Object.keys(Object.fromEntries(Array.from({ length: storage.length }, (_, i) => [storage.key(i)!, 1]))).filter((k) => k.includes(':record:cart-receipt-v1:'))).toHaveLength(1)
+      expect(relayedTo(w)).toEqual([MANAGER])
+    })
+  })
+
+  describe('when a MANA sale’s receipt can’t be kept', () => {
+    it('leaves a whole-MANA cart’s sale unsettled, sent once and with no success shown', async () => {
+      const w = world()
+      const storage = memoryStorage((key) => key.includes(':record:cart-receipt-v1:'))
+      const p = page(w, { creditsCents: 0, storage })
+      await p.open([BOTH_A, BOTH_B])
+      ;(await p.until('method')).handlers.onPay?.('mana')
+      await vi.waitFor(() => expect(p.shown.at(-1)?.view.step).toMatch(/pending|failed/), { timeout: 5000 })
+      expect(p.shown.some((s) => s.view.step === 'success')).toBe(false)
+      expect(relayedTo(w)).toEqual([STORE])
+      const plan = createLedger(() => storage).plans(BUYER)[0]
+      expect(plan.parts.map((part) => part.kind)).toEqual(['mana'])
+      expect(createLedger(() => storage).receipt(BUYER, plan.parts[0].opId)).toBeFalsy()
+      expect(lastEvents(p.events).some((e) => e.state === 'succeeded')).toBe(false)
+    })
+  })
+
   describe('when it can’t be admitted', () => {
     it('sends and asks for nothing when the plan can’t be kept', async () => {
       const w = world()
@@ -600,6 +718,146 @@ describe('a cart paid with Credits and MANA together', () => {
       const parts = listed.filter((e) => e.cartReceipt)
       expect(parts).toHaveLength(2)
       for (const e of parts) expect(e.cartReceipt).toMatchObject({ acked: false, auto: false })
+    })
+  })
+
+  describe('a kept receipt over a stale part record', () => {
+    it('says the part bought by its receipt, by id, in the list, in the events and in what recovery stores', async () => {
+      const w = world()
+      const p = page(w, { creditsCents: 120 })
+      await p.open([BOTH_A, MANA_ONLY])
+      ;(await p.until('method')).handlers.onPay?.('split')
+      await p.until('success')
+      const [plan] = plansOf(w)
+      const part = plan.parts[0]
+      expect(ledgerOf(w).receipt(BUYER, part.opId)).toBeTruthy()
+      // the part's own record goes back to a state from before it was bought (an older copy written over it)
+      const key = Array.from({ length: w.storage.length }, (_, i) => w.storage.key(i)!).find((k) => k.includes(':record:cart-op-v1:') && k.endsWith(`:${part.opId}`))!
+      const stale = { ...JSON.parse(w.storage.getItem(key)!), state: 'pending' }
+      w.storage.setItem(key, JSON.stringify(stale))
+
+      const again = page(w, { creditsCents: 120 })
+      const byId = (await again.shell.request('shop.status', { operation: part.opId })) as ShopItemOperation
+      expect(byId).toMatchObject({ operation: part.opId, state: 'succeeded', cartReceipt: { operation: part.opId } })
+      const list = (await again.shell.request('shop.status', {})) as ShopItemOperation[]
+      expect(list.find((o) => o.operation === part.opId)).toMatchObject({ state: 'succeeded', cartReceipt: { operation: part.opId } })
+      const heard = lastEvents(again.events).find((e) => e.operation === part.opId)
+      if (heard) expect(heard.state).toBe('succeeded')
+      await vi.waitFor(() => expect(JSON.parse(w.storage.getItem(key)!).state).toBe('succeeded'), { timeout: 3000 })
+    })
+  })
+
+  describe('letting go of a plan the cart answered', () => {
+    const keysOf = (storage: Storage) => Array.from({ length: storage.length }, (_, i) => storage.key(i)!)
+    /** Every key of `plan`: its own, and its parts' records, receipts and the cart's words for them. */
+    const keptOf = (storage: Storage, plan: CartSplitRecord) =>
+      keysOf(storage).filter((k) => k.endsWith(`:${plan.planId}`) || plan.parts.some((part) => k.endsWith(`:${part.opId}`) && /:record:(cart-receipt-v1|cart-applied-v1|cart-manual-v1|cart-op-v1):/.test(k)))
+    const ack = (p: ReturnType<typeof page>, operation: string) => p.shell.request('shop.cartApplied', { v: SHOP_PROTOCOL, operation })
+
+    /**
+     * Twenty-one carts bought with Credits and MANA together, every part acknowledged by the cart: the newest twenty over plans
+     * are kept, so the first is the one let go of. Its plan and the page that ran the last one.
+     */
+    async function answeredPlans(w: World, storage?: Storage) {
+      const ledger = createLedger(() => storage ?? w.storage)
+      const p = page(w, { creditsCents: 120, storage })
+      let first: CartSplitRecord | undefined
+      for (let i = 0; i < 21; i++) {
+        await p.open([BOTH_A, MANA_ONLY])
+        ;(await p.until('method')).handlers.onPay?.('split')
+        await vi.waitFor(() => expect(p.shown.filter((x) => x.view.step === 'success')).toHaveLength(i + 1), { timeout: 5000 })
+        const plans = ledger.plans(BUYER)
+        const newest = plans.at(-1) ?? first!
+        first ??= plans[0]
+        for (const part of newest.parts) await ack(p, part.opId)
+      }
+      return { p, plan: first! }
+    }
+
+    it('deletes everything of the oldest once past the newest twenty; a shell open since says no receipt and a late ack writes nothing back', async () => {
+      const w = world()
+      const { p, plan } = await answeredPlans(w)
+      await vi.waitFor(() => expect(keptOf(w.storage, plan)).toEqual([]), { timeout: 3000 })
+      const byId = (await p.shell.request('shop.status', { operation: plan.parts[0].opId })) as ShopItemOperation | null
+      expect(byId?.cartReceipt).toBeUndefined()
+      // the open page acks again from what it still holds: nothing comes back
+      await ack(p, plan.parts[0].opId)
+      expect(keptOf(w.storage, plan)).toEqual([])
+      const list = (await page(w).shell.request('shop.status', {})) as ShopItemOperation[]
+      expect(list.filter((o) => plan.parts.some((part) => part.opId === o.operation) && o.cartReceipt)).toEqual([])
+    }, 60000)
+
+    it('says no receipt for a part whose cart word can’t be read, and keeps its plan', async () => {
+      const w = world()
+      const p = page(w, { creditsCents: 120 })
+      await p.open([BOTH_A, MANA_ONLY])
+      ;(await p.until('method')).handlers.onPay?.('split')
+      await p.until('success')
+      const [plan] = plansOf(w)
+      await ack(p, plan.parts[0].opId)
+      const receiptKey = keysOf(w.storage).find((k) => k.includes(':record:cart-receipt-v1:') && k.endsWith(`:${plan.parts[1].opId}`))!
+      w.storage.setItem(receiptKey.replace(':record:cart-receipt-v1:', ':record:cart-applied-v1:'), '{not json')
+      const byId = (await page(w).shell.request('shop.status', { operation: plan.parts[1].opId })) as ShopItemOperation | null
+      expect(byId?.cartReceipt).toBeUndefined()
+      expect(keysOf(w.storage).some((k) => k.endsWith(`:${plan.planId}`))).toBe(true)
+    })
+
+    it('finishes a cleanup a stop interrupted, saying no receipt of the retired plan meanwhile', async () => {
+      const w = world()
+      const base = memoryStorage()
+      let refuseRemove = (_key: string) => false
+      const storage: Storage = {
+        get length() {
+          return base.length
+        },
+        clear: () => base.clear(),
+        getItem: (k) => base.getItem(k),
+        key: (i) => base.key(i),
+        setItem: (k, v) => base.setItem(k, v),
+        removeItem: (k) => {
+          if (refuseRemove(k)) throw new DOMException('denied', 'SecurityError')
+          base.removeItem(k)
+        }
+      }
+      refuseRemove = (k) => k.includes(':record:cart-split-v1:')
+      const { plan } = await answeredPlans(w, storage)
+      // retired, its receipts gone, the plan itself left by the stop
+      await vi.waitFor(() => expect(keptOf(storage, plan).filter((k) => k.includes(':record:cart-receipt-v1:'))).toEqual([]), { timeout: 3000 })
+      expect(keptOf(storage, plan).filter((k) => k.endsWith(`:${plan.planId}`))).toHaveLength(1)
+      expect(createLedger(() => storage).retiredPlan(BUYER, plan.planId)).not.toBeNull()
+      const meanwhile = (await page(w, { storage }).shell.request('shop.status', { operation: plan.parts[0].opId })) as ShopItemOperation | null
+      expect(meanwhile?.cartReceipt).toBeUndefined()
+      // the next page that lets go of plans finishes it
+      refuseRemove = () => false
+      await ack(page(w, { storage }), plan.parts[0].opId)
+      await vi.waitFor(() => expect(keptOf(storage, plan)).toEqual([]), { timeout: 3000 })
+    }, 60000)
+  })
+
+  describe('a bound part with a legacy sibling', () => {
+    it('reads the plan as unreadable while a base key also holds the part, admits nothing, and never erases the sibling', async () => {
+      const w = world()
+      const p = page(w, { creditsCents: 120 })
+      await p.open([BOTH_A, MANA_ONLY])
+      ;(await p.until('method')).handlers.onPay?.('split')
+      await p.until('success')
+      expect(ledgerOf(w).planState(BUYER)).toMatchObject({ ok: true })
+      const [plan] = plansOf(w)
+      const keys = Array.from({ length: w.storage.length }, (_, i) => w.storage.key(i)!)
+      const bound = keys.find((k) => k.includes(':record:cart-op-v1:') && k.endsWith(`:${plan.parts[0].opId}`))!
+      const sibling = bound.replace(':record:cart-op-v1:', ':record:v1:')
+      w.storage.setItem(sibling, w.storage.getItem(bound)!)
+      expect(ledgerOf(w).planState(BUYER)).toEqual({ ok: false })
+      // a new checkout reads it so: nothing admitted, nothing sent, the sibling where it was
+      const sent = w.relay.posts.length
+      const again = page(w, { creditsCents: 120 })
+      await again.open([BOTH_A, MANA_ONLY])
+      const shown = await again.until('method')
+      shown.handlers.onPay?.((shown.view as { split?: unknown }).split ? 'split' : 'credits')
+      await vi.waitFor(() => expect(again.shown.at(-1)?.view.step).toBe('failed'), { timeout: 5000 })
+      expect(w.relay.posts).toHaveLength(sent)
+      expect(w.storage.getItem(sibling)).not.toBeNull()
+      expect(w.storage.getItem(bound)).not.toBeNull()
     })
   })
 
