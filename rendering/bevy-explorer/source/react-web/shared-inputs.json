@@ -11588,7 +11588,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/emotes.ts",
-      "sha256": "7f8503928524bec8d369a1285702f8357959f20dd16cbc628e73c8fca9eb62be"
+      "sha256": "01e71a509637cc48ee2fa2fb73b4082946a3d7608b5cf2d014b0ccbef7b3533b"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/events.ts",
@@ -14801,7 +14801,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "8105b5fc32afab323e273ffa6a04f81b635caacdff829470d0a7c1cc6aa95e7e"
+      "sha256": "b63b6e6ad96c17c400e0c83a5b44c032b017df2406e407bde9e462c2ea27313c"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",

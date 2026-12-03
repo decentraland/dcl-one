@@ -56,7 +56,6 @@ async function fetchOwned(base: string, address: string): Promise<CatalogElement
   )
 }
 
-// When the copies of an owned emote reached the player (seconds), for the Backpack's date sorts.
 function acquired(el: CatalogElement): { firstAcquiredAt?: number; lastAcquiredAt?: number } {
   const times = (el.individualData ?? []).map((copy) => Number(copy.transferredAt)).filter((t) => t > 0)
   return times.length === 0 ? {} : { firstAcquiredAt: Math.min(...times), lastAcquiredAt: Math.max(...times) }

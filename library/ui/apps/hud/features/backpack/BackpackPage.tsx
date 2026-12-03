@@ -483,7 +483,6 @@ export function BackpackPage({
     if (backpack.open) setTab(initialTab)
   }, [backpack.open, initialTab])
 
-  // A search for a wearable names no emote: each tab starts with an empty one.
   const switchTab = (next: BackpackTab): void => {
     setTab(next)
     setSelected(null)
