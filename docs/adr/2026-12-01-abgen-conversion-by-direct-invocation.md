@@ -26,7 +26,7 @@ builds the content address the function receives. The function accepts only cont
 own allowlist, by exact host match, so a change of the node's public host reaches that allowlist
 first: otherwise every send is still answered 202 and every conversion fails inside the function.
 The node refuses to start with the setting and
-no `PUBLIC_URL`, no `ABGEN_UPSTREAM_AB_CDN`, or a value that is not a Lambda function ARN, or no AWS
+no `PUBLIC_URL`, no `ABGEN_RESULT_CDN` (an `http(s)` URL, no default under any posture, since the function and its store are deployment facts that belong together), or a value that is not a Lambda function ARN, or no AWS
 credentials.
 
 **The queue is a Postgres table, `ops.abgen_conversion`, one row per entity.** A leased job
@@ -69,9 +69,9 @@ to requeue. The function treats a repeated entity as already converted.
 
 **A 202 is acceptance, and the node verifies the result.** Lambda retries a failed asynchronous
 event twice and then drops it, and nothing tells the node, so `sent` only means the event was
-accepted. The leased job reads the upstream asset-bundle CDN (`ABGEN_UPSTREAM_AB_CDN`, over HTTP
+accepted. The leased job reads the upstream asset-bundle CDN (`ABGEN_RESULT_CDN`, the address the function publishes to, over HTTP
 with the node's guarded client, no credentials, and not through the node's own `/ab-cdn` route,
-which caches an absent answer) for the manifests `manifest/<entityId>_mac.json` and
+which caches an absent answer; `ABGEN_UPSTREAM_AB_CDN`, the upstream of `/ab-cdn`, is another CDN) for the manifests `manifest/<entityId>_mac.json` and
 `manifest/<entityId>_windows.json`. The converter writes a platform's manifest after that
 platform's bundles, also for a scene with no convertible model, and a world scene uses the same
 keys, so both manifests answering 200 with an `exitCode` of 0 or 12 means the conversion
@@ -118,11 +118,14 @@ credentials.
   at most five rows a tick (about one request a second) with at most 50 rows awaiting. Signal:
   the converter's own manifest per platform, an object the converter writes last, read
   with a size-capped `GET`; the keys are the converter's output, not a
-  third party's contract. Availability: the CDN is the one `/ab-cdn` already reads; when it does
+  third party's contract. Availability: the results address is the function's own store; when it does
   not answer, rows stay `sent`, nothing is resent or failed, and `abgen_conversion_verifications_total`
   counts `unknown`. Platforms: the two the converter publishes; a third platform or a moved key
   changes the check with the converter. Falsification: a function dropping every event ends each row
   `failed` after three sends and about three hours; a function that is only slow stays under the
   50-row gate and converts inside the window.
+- The results address must be a passive store: a GET of a missing manifest must start no work. An
+  address that builds on request must not be used, since each check would then start the conversion
+  it verifies. This is an operator-side assumption; the node cannot test it.
 - A conversion may finish after its window: the resend is then a repeat of an entity the function
   treats as already converted.

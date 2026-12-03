@@ -967,6 +967,23 @@ async fn the_status_document_holds_only_counts() {
 }
 
 #[tokio::test]
+async fn a_manifest_without_an_exit_code_is_no_answer_and_the_address_is_checked() {
+    let cdn = cdn::fake::Fake::start().await;
+    let reader = cdn::Cdn::with_client(crate::http::Outbound::for_tests(), &cdn.origin);
+    // The converter always writes `exitCode`; a body without it is not read as a result.
+    cdn.answer("bafynocode", "mac", 200, r#"{"version":"v1","files":["dcl"]}"#);
+    assert!(matches!(reader.seen("bafynocode").await, Seen::Unknown(_)));
+    cdn.publish("bafynocode", "mac", 0);
+    cdn.publish("bafynocode", "windows", 0);
+    assert_eq!(reader.seen("bafynocode").await, Seen::Converted);
+
+    for bad in ["", "ab-cdn.example.org", "ftp://cdn.example.org", "file:///etc"] {
+        assert!(cdn::Cdn::new(bad).is_err(), "{bad}");
+    }
+    assert!(cdn::Cdn::new("https://cdn.example.org/").is_ok());
+}
+
+#[tokio::test]
 async fn the_cdn_reader_asks_for_the_last_platform_first_and_for_both_when_it_is_there() {
     let cdn = cdn::fake::Fake::start().await;
     let reader = cdn::Cdn::with_client(crate::http::Outbound::for_tests(), &format!("{}/", cdn.origin));

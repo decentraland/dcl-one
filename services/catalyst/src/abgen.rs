@@ -5,7 +5,7 @@
 //! Entities synced from other catalysts and mirrored worlds are never queued.
 //! Off while the setting is empty. A send that Lambda accepts is not a
 //! conversion: the node then verifies the result on the asset-bundle CDN
-//! ([`cdn`]) and sends again when none appears.
+//! ([`cdn`], `ABGEN_RESULT_CDN`) and sends again when none appears.
 //!
 //! The queue is `ops.abgen_conversion`, one row per entity. Filling it is a
 //! reconcile over the content and worlds tables ([`reconcile`]), not a hook
@@ -300,11 +300,11 @@ pub fn start(
         "ABGEN_LAMBDA_FUNCTION is set but PUBLIC_URL is not: the function reads each entity \
          from this node's public address"
     );
-    let upstream = Config::non_empty(&config.ab_cdn.abgen_upstream_ab_cdn).context(
-        "ABGEN_LAMBDA_FUNCTION is set but ABGEN_UPSTREAM_AB_CDN is not: the node verifies each \
-         conversion on that CDN",
+    let results = Config::non_empty(&config.admin.abgen_result_cdn).context(
+        "ABGEN_LAMBDA_FUNCTION is set but ABGEN_RESULT_CDN is not: the node verifies each \
+         conversion at the address the function publishes its results to",
     )?;
-    let cdn = cdn::Cdn::new(&upstream)?;
+    let cdn = cdn::Cdn::new(&results)?;
     let credentials = lambda::CredentialSource::from_env(&|key| std::env::var(key).ok())?;
     let invoker = lambda::Invoker::new(function, credentials)
         .context("building the asset-bundle function client")?;

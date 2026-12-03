@@ -2,8 +2,10 @@
 //! manifest for each platform at `manifest/<entityId>_<platform>.json`, which the
 //! converter writes once that platform's bundles are published, a scene with no
 //! convertible model included (its manifest lists no files). The node reads the
-//! upstream CDN named by `ABGEN_UPSTREAM_AB_CDN` itself, never through its own
-//! `/ab-cdn` route, whose cache would keep an absent or failed answer. The
+//! address the function publishes to, `ABGEN_RESULT_CDN`, itself: not the
+//! upstream of its own `/ab-cdn` route, which is another CDN, and not through
+//! that route, whose cache would keep an absent or failed answer. The address
+//! must be a passive store: a GET of a missing manifest must start no work. The
 //! layout is the same for a Genesis scene and a world scene. The Bevy lane's
 //! manifest is not read: its failure does not fail the conversion.
 
@@ -46,8 +48,12 @@ pub struct Cdn {
 }
 
 impl Cdn {
-    /// A reader of the CDN at `base`, a public `http(s)` address.
+    /// A reader of the CDN at `base`, which must be an `http(s)` URL with a
+    /// host; the message names no value.
     pub fn new(base: &str) -> anyhow::Result<Self> {
+        let valid = url::Url::parse(base.trim())
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some());
+        anyhow::ensure!(valid, "ABGEN_RESULT_CDN is not an http(s) URL");
         let client = Outbound::new(HttpClientCfg::default().with_total_timeout(REQUEST_TIMEOUT))
             .context("building the asset-bundle CDN client")?;
         Ok(Self::with_client(client, base))

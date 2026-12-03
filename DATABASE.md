@@ -5862,8 +5862,9 @@ Invariants:
   (`x-amzn-errortype`) only.
 - Lambda drops a failed asynchronous event after two retries and tells nobody,
   so a `sent` row is verified, by the leased job only, against the upstream
-  asset-bundle CDN (`ABGEN_UPSTREAM_AB_CDN`, read directly: the node's own
-  `/ab-cdn` route caches an absent answer). The result is the manifest of each
+  results CDN (`ABGEN_RESULT_CDN`, the address the function publishes to, read
+  directly: not `ABGEN_UPSTREAM_AB_CDN`, a different CDN, and not the node's own
+  `/ab-cdn` route, which caches an absent answer). The result is the manifest of each
   platform, `manifest/<entityId>_mac.json` then `manifest/<entityId>_windows.json`,
   which the converter writes after that platform's bundles, a scene with no
   convertible model included; a world scene uses the same keys. Both must
