@@ -38,7 +38,7 @@ type PlaceCardData = {
 type PlaceCardLabels = { by: string; jumpIn: string; featured: string; live: string }
 
 type PlaceCardHandlers = {
-  renderActions?: (card: PlaceCardData) => ReactNode
+  renderActions?: (card: PlaceCardData, reached: boolean) => ReactNode
   /** The card's page link was followed; call `preventDefault()` to handle it in place. */
   onOpen?: (card: PlaceCardData, event: MouseEvent<HTMLAnchorElement>) => void
   /** Jump In was activated; call `preventDefault()` to launch another way. */

@@ -18625,7 +18625,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "sha256": "785175cdf73f9f7b6b9e8ec94ec54036b5f5a540784fddb1801f8518224ff7c0"
+      "sha256": "bdce7edf5a313a103bb48dfc6268b6d4e00d235dd54c512baa2587414089f800"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceGrid.module.css",
@@ -18645,11 +18645,11 @@
     },
     {
       "path": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
-      "sha256": "8101f0c0465206dce4846de56ac4662b560f7387ba3c9a4240769002f3918353"
+      "sha256": "df5a6c34d929e9e64d7f698f96d8b6ed120364d5e3dffd97143d1a02f6ff026e"
     },
     {
       "path": "library/ui/apps/sites/places/cards/types.ts",
-      "sha256": "506ecb3157b50a0f392ea3b456900483345510ea32fbdcdc0fe7cabef2f869de"
+      "sha256": "1c92d71d5b2fb2bab041ba18285ba31373fd1ac37a4d7888b8f98d51fd356657"
     },
     {
       "path": "library/ui/apps/sites/places/foundation.svg",
@@ -19373,11 +19373,11 @@
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.module.css",
-      "sha256": "c5bf3a7b16be5dbaf221d9ea481181fb17ad5fe02248b6bbdb6659eee2c4e22b"
+      "sha256": "408bac7dd05eb0657b71543b635bc729f9b8fa3c3055e3370b266e582f99204c"
     },
     {
       "path": "library/ui/components/PlaceCard/PlaceCard.tsx",
-      "sha256": "819fe7be407298442b057aeeceb15757352d1872bd2e0578fbe47babcd6d9f9b"
+      "sha256": "9fef7c5119b466c4c4ad8c6ee04cd533a841647b8214d8412451188ce7b09473"
     },
     {
       "path": "library/ui/components/ProfilePic/ConnectionStatus.module.css",
@@ -68872,17 +68872,17 @@
     },
     {
       "from": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
-      "to": "library/ui/index.ts",
+      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
-      "to": "library/ui/index.ts",
+      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
-      "to": "library/ui/index.ts",
+      "to": "library/ui/components/PlaceCard/PlaceCard.tsx",
       "kind": "test:runtime"
     },
     {

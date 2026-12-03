@@ -143,6 +143,14 @@ describe("Places page", () => {
   });
 
   describe("place card actions", () => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((done) => { resolve = done; });
+      return { promise, resolve };
+    }
+
+    const action = (name: string) => screen.getByRole("button", { name: name + " Gallery" });
+
     async function openGrid(signedIn: boolean) {
       if (signedIn) auth.current = { isConnected: true, identity: { signer: MEMBER } };
       serve({ browse: [destination({ id: "gallery", title: "Gallery", like_rate: 0.91 })] });
@@ -150,9 +158,49 @@ describe("Places page", () => {
       await screen.findByRole("link", { name: "Gallery" });
     }
 
+    it("leaves existing likes and favourites intact when tapped before the signed viewer is known", async () => {
+      const read = deferred<{ liked: boolean; favorite: boolean }>();
+      vi.mocked(loadPlaceViewer).mockReturnValue(read.promise);
+      auth.current = { isConnected: true, identity: { signer: MEMBER } };
+      serve({ member: [destination({ id: "gallery", title: "Gallery" })] });
+      renderPage("/places?tab=favourites");
+      const link = await screen.findByRole("link", { name: "Gallery" });
+      fireEvent.touchStart(link);
+      const like = action("Like");
+      const favorite = action("Favorite");
+      expect(like.getAttribute("aria-pressed")).toBeNull();
+      expect(favorite.getAttribute("aria-pressed")).toBe("true");
+      expect(like.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(like);
+      fireEvent.click(favorite);
+      await act(() => read.resolve({ liked: true, favorite: true }));
+      await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("true"));
+      expect(savePlaceLike).not.toHaveBeenCalled();
+      expect(savePlaceFavorite).not.toHaveBeenCalled();
+    });
+
+    it("keeps focus during a vote, ignores repeat presses, and refreshes the displayed approval", async () => {
+      const write = deferred<void>();
+      vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: false });
+      vi.mocked(savePlaceLike).mockReturnValue(write.promise);
+      await openGrid(true);
+      const like = action("Like");
+      act(() => like.focus());
+      await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("false"));
+      fireEvent.click(like);
+      await waitFor(() => expect(like.getAttribute("aria-disabled")).toBe("true"));
+      expect(document.activeElement).toBe(like);
+      fireEvent.click(like);
+      expect(savePlaceLike).toHaveBeenCalledTimes(1);
+      serve({ browse: [destination({ id: "gallery", title: "Gallery", like_rate: 0.92 })] });
+      await act(() => write.resolve());
+      expect(await screen.findByText("92%")).toBeTruthy();
+      expect(document.activeElement).toBe(like);
+    });
+
     it("asks a guest to sign in and leaves their vote and save untouched", async () => {
       await openGrid(false);
-      for (const name of ["Like", "Dislike", "Favorite"]) fireEvent.click(screen.getByRole("button", { name }));
+      for (const name of ["Like", "Dislike", "Favorite"]) fireEvent.click(action(name));
       expect(openSignIn).toHaveBeenCalledTimes(3);
       expect(loadPlaceViewer).not.toHaveBeenCalled();
       expect(savePlaceLike).not.toHaveBeenCalled();
@@ -164,13 +212,13 @@ describe("Places page", () => {
       vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: false, favorite: true });
       await openGrid(true);
       expect(loadPlaceViewer).not.toHaveBeenCalled();
-      const dislike = screen.getByRole("button", { name: "Dislike" });
+      const dislike = action("Dislike");
       fireEvent.focus(dislike);
       await waitFor(() => expect(dislike.getAttribute("aria-pressed")).toBe("true"));
       fireEvent.click(dislike);
       await waitFor(() => expect(savePlaceLike).toHaveBeenCalledWith({ signer: MEMBER }, "gallery", null));
       await waitFor(() => expect(dislike.getAttribute("aria-pressed")).toBe("false"));
-      const favorite = screen.getByRole("button", { name: "Favorite" });
+      const favorite = action("Favorite");
       fireEvent.click(favorite);
       await waitFor(() => expect(savePlaceFavorite).toHaveBeenCalledWith({ signer: MEMBER }, "gallery", false));
     });
@@ -179,7 +227,9 @@ describe("Places page", () => {
       vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: false });
       vi.mocked(savePlaceFavorite).mockRejectedValue(new Error("offline"));
       await openGrid(true);
-      const favorite = screen.getByRole("button", { name: "Favorite" });
+      const favorite = action("Favorite");
+      fireEvent.focus(favorite);
+      await waitFor(() => expect(favorite.getAttribute("aria-pressed")).toBe("false"));
       fireEvent.click(favorite);
       expect((await screen.findByRole("alert")).textContent).toContain("Could not update");
       expect(favorite.getAttribute("aria-pressed")).toBe("false");
@@ -188,8 +238,8 @@ describe("Places page", () => {
     it("keeps an unread vote unchanged when the viewer cannot be loaded", async () => {
       vi.mocked(loadPlaceViewer).mockRejectedValue(new Error("unavailable"));
       await openGrid(true);
-      fireEvent.click(screen.getByRole("button", { name: "Like" }));
-      expect((await screen.findByRole("alert")).textContent).toContain("Could not update");
+      fireEvent.click(action("Like"));
+      expect((await screen.findByRole("alert")).textContent).toContain("Could not load");
       expect(savePlaceLike).not.toHaveBeenCalled();
     });
 
@@ -199,7 +249,7 @@ describe("Places page", () => {
       const writeText = vi.fn().mockResolvedValue(undefined);
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
       try {
-        fireEvent.click(screen.getByRole("button", { name: "Share" }));
+        fireEvent.click(action("Share"));
         expect(await screen.findByText("Place link copied.")).toBeTruthy();
         expect(writeText).toHaveBeenCalledWith(new URL("/places/gallery", window.location.origin).href);
       } finally {
@@ -213,7 +263,7 @@ describe("Places page", () => {
       Object.defineProperty(navigator, "share", { configurable: true, value: share });
       try {
         await openGrid(false);
-        fireEvent.click(screen.getByRole("button", { name: "Share" }));
+        fireEvent.click(action("Share"));
         expect(share).toHaveBeenCalledWith({ title: "Gallery", url: new URL("/places/gallery", window.location.origin).href });
         expect(openSignIn).not.toHaveBeenCalled();
       } finally {

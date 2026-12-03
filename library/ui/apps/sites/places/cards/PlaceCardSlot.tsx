@@ -1,8 +1,22 @@
-import { PlaceCard } from '@dcl/one-ui'
+import { useEffect, useRef, useState } from 'react'
+import { PlaceCard } from '../../../../components/PlaceCard/PlaceCard'
 import dclLogo from '../../assets/dcl-logo.svg'
 import type { PlaceCardSlotProps } from './types'
 
 function PlaceCardSlot(props: PlaceCardSlotProps) {
+  const item = useRef<HTMLLIElement>(null)
+  const [reached, setReached] = useState(false)
+  const hasActions = !props.skeleton && Boolean(props.renderActions)
+  useEffect(() => {
+    if (reached || !hasActions || !item.current || typeof IntersectionObserver === 'undefined')
+      return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setReached(true)
+    })
+    observer.observe(item.current)
+    return () => observer.disconnect()
+  }, [hasActions, reached])
+
   if (props.skeleton) {
     return (
       <li className={props.listItemClassName} aria-hidden="true">
@@ -14,7 +28,13 @@ function PlaceCardSlot(props: PlaceCardSlotProps) {
   const { card, labels, onOpen, onJumpIn } = props
   const creator = card.creator
   return (
-    <li className={props.listItemClassName}>
+    <li
+      ref={item}
+      className={props.listItemClassName}
+      onPointerEnter={() => setReached(true)}
+      onFocusCapture={() => setReached(true)}
+      onTouchStart={() => setReached(true)}
+    >
       <PlaceCard
         title={card.title}
         titleHeading="h3"
@@ -35,7 +55,7 @@ function PlaceCardSlot(props: PlaceCardSlotProps) {
         coords={card.coords}
         byLabel={labels.by}
         rating={card.rating}
-        actions={props.renderActions?.(card)}
+        actions={props.renderActions?.(card, reached)}
         creator={
           creator && {
             name: creator.name,

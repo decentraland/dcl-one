@@ -65,6 +65,7 @@ const memberKey = (account: string, list: MemberList): readonly ["private", stri
 
 export const placesKeys = {
   all: ["places"] as const,
+  browseFeed: ["places", "browse"] as const,
   browse: (filters: BrowseFilters) => ["places", "browse", filters.category, filters.search] as const,
   live: () => ["places", "live"] as const,
   memberIdle: () => ["places", "member-idle"] as const,

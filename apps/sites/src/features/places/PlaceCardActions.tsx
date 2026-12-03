@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   CardActionButton,
   GeneralDislike,
@@ -11,11 +11,9 @@ import {
   type PlaceCardData,
 } from "@dcl/one-ui";
 
-import type { PlaceViewer } from "@web-core/place-view";
 import type { AuthIdentity } from "@/data/lib/auth/types";
-import { placesKeys, PLACES_STALE_MS } from "@/data/lib/catalyst/places/discover";
-import { loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
 import { copyToClipboard } from "@/data/lib/creators/clipboard";
+import { usePlaceViewer } from "./usePlaceViewer";
 import { openSignIn } from "../components/auth/signin-store";
 
 export type ActionNotice = { message: string; error?: boolean };
@@ -29,43 +27,40 @@ const icons = {
 export function PlaceCardActions({
   card,
   identity,
+  reached,
+  knownFavorite,
   onNotice,
 }: {
   card: PlaceCardData;
   identity: AuthIdentity | null;
+  reached: boolean;
+  knownFavorite: boolean;
   onNotice: (notice: ActionNotice) => void;
 }) {
+  const { query, write } = usePlaceViewer(identity, card.id, reached);
   const client = useQueryClient();
-  const viewer = {
-    queryKey: placesKeys.viewer(identity?.signer, card.id),
-    queryFn: ({ signal }: { signal: AbortSignal }) => {
-      if (!identity) throw new Error("Sign in to rate or save this place.");
-      return loadPlaceViewer(identity, card.id, signal);
-    },
-    staleTime: PLACES_STALE_MS,
-  };
-  const { data } = useQuery({ ...viewer, enabled: false });
-  const read = () => {
-    if (identity) void client.prefetchQuery(viewer);
-  };
+  const mutationKey = ["place-actions", identity?.signer.toLowerCase(), card.id];
+  const saving = useIsMutating({ mutationKey }) > 0;
   const save = useMutation({
-    mutationFn: async (action: Action) => {
-      if (!identity) return;
-      const previous = await client.fetchQuery(viewer);
-      if (action === "Favorite") {
-        const favorite = !previous.favorite;
-        await savePlaceFavorite(identity, card.id, favorite);
-        client.setQueryData<PlaceViewer>(viewer.queryKey, (current) => current && { ...current, favorite });
-        void client.invalidateQueries({ queryKey: placesKeys.favourites(identity.signer) });
-      } else {
-        const desired = action === "Like";
-        const liked = previous.liked === desired ? null : desired;
-        await savePlaceLike(identity, card.id, liked);
-        client.setQueryData<PlaceViewer>(viewer.queryKey, (current) => current && { ...current, liked });
-      }
-    },
+    mutationKey,
+    mutationFn: write,
     onError: () => onNotice({ message: "Could not update this place. Try again.", error: true }),
   });
+  function toggle(action: Action) {
+    if (!identity) return openSignIn();
+    if (client.isMutating({ mutationKey })) return;
+    if (!query.data) {
+      void query.refetch().then((result) => {
+        if (result.isError) onNotice({ message: "Could not load your saved place actions. Try again.", error: true });
+      });
+      return;
+    }
+    if (action === "Favorite") save.mutate({ favorite: !query.data.favorite });
+    else {
+      const value = action === "Like";
+      save.mutate({ liked: query.data.liked === value ? null : value });
+    }
+  }
   async function share() {
     const url = new URL(card.href, window.location.origin).href;
     if (navigator.share) {
@@ -79,7 +74,12 @@ export function PlaceCardActions({
     const copied = await copyToClipboard(url);
     onNotice(copied ? { message: "Place link copied." } : { message: "Could not share this place.", error: true });
   }
-  const pressed = { Like: data?.liked === true, Dislike: data?.liked === false, Favorite: data?.favorite === true };
+  const data = query.data;
+  const pressed = {
+    Like: data ? data.liked === true : identity ? undefined : false,
+    Dislike: data ? data.liked === false : identity ? undefined : false,
+    Favorite: data?.favorite ?? (knownFavorite ? true : identity ? undefined : false),
+  };
   return (
     <>
       {(["Like", "Dislike", "Favorite"] as const).map((label) => {
@@ -87,17 +87,15 @@ export function PlaceCardActions({
         return (
           <CardActionButton
             key={label}
-            aria-label={label}
+            aria-label={`${label} ${card.title}`}
             aria-pressed={pressed[label]}
-            disabled={save.isPending}
-            onFocus={read}
-            onPointerEnter={read}
-            onClick={() => (identity ? save.mutate(label) : openSignIn())}
+            aria-disabled={(Boolean(identity) && !data) || saving || undefined}
+            onClick={() => toggle(label)}
             icon={<Icon size={24} aria-hidden="true" />}
           />
         );
       })}
-      <CardActionButton aria-label="Share" onClick={() => void share()} icon={<MenusShare size={24} aria-hidden="true" />} />
+      <CardActionButton aria-label={`Share ${card.title}`} onClick={() => void share()} icon={<MenusShare size={24} aria-hidden="true" />} />
     </>
   );
 }

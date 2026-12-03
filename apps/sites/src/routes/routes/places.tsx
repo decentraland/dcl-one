@@ -244,8 +244,8 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
   const auth = useAuth();
   const identity = auth.isConnected ? auth.identity : null;
   const [notice, setNotice] = useState<ActionNotice | null>(null);
-  const renderActions = (card: PlaceCardData) => (
-    <PlaceCardActions key={identity?.signer ?? "guest"} card={card} identity={identity} onNotice={setNotice} />
+  const renderActions = (card: PlaceCardData, reached: boolean) => (
+    <PlaceCardActions key={identity?.signer ?? "guest"} card={card} identity={identity} reached={reached} knownFavorite={view.section === "favourites"} onNotice={setNotice} />
   );
 
   // A document the server answered 503 shows the error at once for the view it was asked for; Retry, not

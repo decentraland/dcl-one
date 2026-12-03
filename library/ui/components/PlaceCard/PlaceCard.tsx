@@ -33,11 +33,11 @@ export type PlaceCardProps = {
   variant?: 'grid' | 'live'
   /** The grid card's Web or Explorer proportions. */
   product?: 'web' | 'explorer'
-  /** The access state determined by the host. */
+  /** The host’s travel permission. The grid also reflects it in the title and access controls. */
   access?: 'public' | 'private' | 'no-access' | 'password'
-  /** Localized restriction text. An invite-only grid card shows it in place of travel. */
+  /** Grid only. Localized restriction text, shown in place of travel for invite-only cards. */
   accessLabel?: string
-  /** An authorized action that starts the host's password flow. */
+  /** Grid only. The action that starts the host's password flow. */
   accessAction?: ReactNode
   /** Figma "loading": a skeleton in place of the card, marked busy. */
   loading?: boolean
@@ -47,7 +47,7 @@ export type PlaceCardProps = {
   titleHeading?: 'h2' | 'h3' | 'h4'
   /** The place page the title opens. The whole card is the title link's target. Without it the title is text. */
   href?: string
-  /** Where JUMP IN goes. Without it the card has no JUMP IN and keeps its details on hover. */
+  /** Destination for the Jump In link. A host can supply jumpAction to travel without a link. */
   jumpHref?: string
   /** A host action when the card has no navigation link. */
   openAction?: () => void
@@ -76,9 +76,9 @@ export type PlaceCardProps = {
   coords?: string
   /** The place's endorsement percentage, when known. */
   rating?: number
-  /** Connected friends supplied by the host. */
+  /** Grid only. Connected friends supplied by the host. */
   friends?: ReactNode
-  /** Secondary actions supplied by the host. */
+  /** Grid only. Secondary actions supplied by the host. */
   actions?: ReactNode
   creator?: PlaceCardCreator
   /** The word before the creator's name. */
@@ -315,10 +315,7 @@ function Title({
   )
 }
 
-/**
- * JUMP IN of both variants. It is the card's own link and not JumpInCTA: the reference sets it in
- * Arial, scales it with the card (cqw) and swaps it in over the details on hover.
- */
+/** The live rail's travel control scales with the cover and replaces the creator row on desktop. */
 function Jump({
   href,
   action,

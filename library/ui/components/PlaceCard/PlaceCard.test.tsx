@@ -331,7 +331,7 @@ describe('PlaceCard live motion', () => {
     expect(touch).toMatch(/\.liveBy,[^{]*\{[^}]*position: static;[^}]*opacity: 1/)
   })
 
-  it('drops the slide under reduced motion', () => {
-    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.liveJump \{\s*transform: none;/)
+  it('reveals the live rail controls immediately under reduced motion', () => {
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.liveBy,\s*\.liveJump \{\s*transition: none;\s*\}\s*\.liveJump \{\s*transform: none;/)
   })
 })
