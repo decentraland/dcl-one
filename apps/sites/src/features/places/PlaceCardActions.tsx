@@ -50,7 +50,7 @@ export function PlaceCardActions({
     if (!identity) return openSignIn();
     if (client.isMutating({ mutationKey })) return;
     if (!query.data) {
-      void query.refetch().then((result) => {
+      void query.refetch({ cancelRefetch: false }).then((result) => {
         if (result.isError) onNotice({ message: "Could not load your saved place actions. Try again.", error: true });
       });
       return;

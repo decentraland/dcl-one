@@ -51,8 +51,8 @@ type PlaceDetailProps = {
   /** The live view's In-World Chat; until the host knows the room it is loading. */
   chat?: SceneChatView
   /** The signed-in account's own like and save; null until the host has read them. */
-  onViewerRetry?: () => void
   viewer?: { liked: boolean | null; favorite: boolean } | null
+  onViewerRetry?: () => void
   /** The account `viewer` and the writes belong to; a choice made under another account is forgotten. */
   account?: string | null
   /** Saves a like (true), a dislike (false) or neither (null); when it rejects, the button goes back. */

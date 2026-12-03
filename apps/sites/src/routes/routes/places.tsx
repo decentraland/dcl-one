@@ -243,9 +243,13 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
 
   const auth = useAuth();
   const identity = auth.isConnected ? auth.identity : null;
-  const [notice, setNotice] = useState<ActionNotice | null>(null);
-  const renderActions = (card: PlaceCardData, reached: boolean) => (
-    <PlaceCardActions key={identity?.signer ?? "guest"} card={card} identity={identity} reached={reached} knownFavorite={view.section === "favourites"} onNotice={setNotice} />
+  const [notice, setNotice] = useState<(ActionNotice & { id: number }) | null>(null);
+  const nextNotice = useRef(0);
+  function showNotice(message: ActionNotice) {
+    setNotice({ ...message, id: ++nextNotice.current });
+  }
+  const renderActions = (card: PlaceCardData, reached: boolean, knownFavorite = false) => (
+    <PlaceCardActions key={identity?.signer ?? "guest"} card={card} identity={identity} reached={reached} knownFavorite={knownFavorite} onNotice={showNotice} />
   );
 
   // A document the server answered 503 shows the error at once for the view it was asked for; Retry, not
@@ -417,11 +421,12 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
           {view.section === "all" ? exploreResults() : memberResults()}
         </ExploreBand>
       </PlacesPage>
-      {notice && (
-        <Toast role={notice.error ? "alert" : "status"} variant={notice.error ? "error" : "confirmation"} onClose={() => setNotice(null)}>
-          {notice.message}
-        </Toast>
-      )}
+      <Toast role="status" aria-label="Place action confirmation" variant="confirmation" messageKey={notice?.id} onClose={() => setNotice(null)}>
+        {notice && !notice.error && <span key={notice.id}>{notice.message}</span>}
+      </Toast>
+      <Toast role="alert" aria-label="Place action error" variant="error" messageKey={notice?.id} onClose={() => setNotice(null)}>
+        {notice?.error && <span key={notice.id}>{notice.message}</span>}
+      </Toast>
       {modal ? (
         <JumpInModal
           place={modalPlace(modal.place, modal.card, window.location.origin)}
@@ -478,6 +483,6 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     }
     if (member.isPending) return <PlaceGrid cards={[]} skeletons={SKELETONS} labels={CARD_LABELS} label={label} />;
     if (!sectionCards.length) return <PlacesMessage message={favourites ? COPY.emptyFavourites : COPY.emptyMine} />;
-    return <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={label} renderActions={renderActions} onOpen={onOpenMember} onJumpIn={onJumpIn} />;
+    return <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={label} renderActions={(card, reached) => renderActions(card, reached, favourites)} onOpen={onOpenMember} onJumpIn={onJumpIn} />;
   }
 }

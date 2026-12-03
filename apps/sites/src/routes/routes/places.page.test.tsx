@@ -173,10 +173,45 @@ describe("Places page", () => {
       expect(like.getAttribute("aria-disabled")).toBe("true");
       fireEvent.click(like);
       fireEvent.click(favorite);
+      expect(loadPlaceViewer).toHaveBeenCalledTimes(1);
       await act(() => read.resolve({ liked: true, favorite: true }));
       await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("true"));
       expect(savePlaceLike).not.toHaveBeenCalled();
       expect(savePlaceFavorite).not.toHaveBeenCalled();
+    });
+
+    it("seeds only the saved grid when Live Now is visible on Favourites", async () => {
+      auth.current = { isConnected: true, identity: { signer: MEMBER } };
+      serve({
+        member: [destination({ id: "saved", title: "Saved place" })],
+        live: [destination({ id: "busy", title: "Busy place", user_count: 5 })],
+      });
+      renderPage("/places?tab=favourites");
+      const saved = await screen.findByRole("button", { name: "Favorite Saved place" });
+      const live = await screen.findByRole("button", { name: "Favorite Busy place" });
+      expect(saved.getAttribute("aria-pressed")).toBe("true");
+      expect(live.getAttribute("aria-pressed")).toBeNull();
+      expect(loadPlaceViewer).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])("loads viewport-visible actions only on touch (hover none: %s)", async (touch) => {
+      let observer: IntersectionObserverCallback | undefined;
+      vi.stubGlobal("matchMedia", (query: string) => ({ matches: touch && query === "(hover: none)", addEventListener() {}, removeEventListener() {} }));
+      vi.stubGlobal("IntersectionObserver", class {
+        constructor(private notify: IntersectionObserverCallback) {}
+        observe(target: Element) { if (target.tagName === "LI") observer = this.notify; }
+        disconnect() {}
+        unobserve() {}
+      });
+      vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: false, favorite: true });
+      await openGrid(true);
+      if (observer) act(() => observer!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver));
+      if (!touch) {
+        expect(loadPlaceViewer).not.toHaveBeenCalled();
+        fireEvent.pointerEnter(action("Favorite"));
+      }
+      await waitFor(() => expect(action("Favorite").getAttribute("aria-pressed")).toBe("true"));
+      expect(loadPlaceViewer).toHaveBeenCalledTimes(1);
     });
 
     it("keeps focus during a vote, ignores repeat presses, and refreshes the displayed approval", async () => {
@@ -231,7 +266,7 @@ describe("Places page", () => {
       fireEvent.focus(favorite);
       await waitFor(() => expect(favorite.getAttribute("aria-pressed")).toBe("false"));
       fireEvent.click(favorite);
-      expect((await screen.findByRole("alert")).textContent).toContain("Could not update");
+      await waitFor(() => expect(screen.getByRole("alert", { name: "Place action error" }).textContent).toContain("Could not update"));
       expect(favorite.getAttribute("aria-pressed")).toBe("false");
     });
 
@@ -239,7 +274,7 @@ describe("Places page", () => {
       vi.mocked(loadPlaceViewer).mockRejectedValue(new Error("unavailable"));
       await openGrid(true);
       fireEvent.click(action("Like"));
-      expect((await screen.findByRole("alert")).textContent).toContain("Could not load");
+      await waitFor(() => expect(screen.getByRole("alert", { name: "Place action error" }).textContent).toContain("Could not load"));
       expect(savePlaceLike).not.toHaveBeenCalled();
     });
 
@@ -250,7 +285,11 @@ describe("Places page", () => {
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
       try {
         fireEvent.click(action("Share"));
-        expect(await screen.findByText("Place link copied.")).toBeTruthy();
+        const region = screen.getByRole("status", { name: "Place action confirmation" });
+        const first = await within(region).findByText("Place link copied.");
+        fireEvent.click(action("Share"));
+        await waitFor(() => expect(within(region).getByText("Place link copied.")).not.toBe(first));
+        expect(writeText).toHaveBeenCalledTimes(2);
         expect(writeText).toHaveBeenCalledWith(new URL("/places/gallery", window.location.origin).href);
       } finally {
         if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
@@ -336,12 +375,12 @@ describe("Places page", () => {
       });
 
       it("should show the error", async () => {
-        expect((await screen.findByRole("alert")).textContent).toBe(LOAD_ERROR);
+        expect((await screen.findByRole("alert", { name: "" })).textContent).toBe(LOAD_ERROR);
       });
 
       describe("and the feed answers again on Retry", () => {
         beforeEach(async () => {
-          await screen.findByRole("alert");
+          await screen.findByRole("alert", { name: "" });
           serve({ browse: [destination({ title: "Back" })] });
           await user.click(screen.getByRole("button", { name: "Retry" }));
         });
@@ -359,18 +398,18 @@ describe("Places page", () => {
       });
 
       it("should show the error", async () => {
-        expect((await screen.findByRole("alert")).textContent).toBe(LOAD_ERROR);
+        expect((await screen.findByRole("alert", { name: "" })).textContent).toBe(LOAD_ERROR);
       });
 
       it("should not read again until Retry", async () => {
-        await screen.findByRole("alert");
+        await screen.findByRole("alert", { name: "" });
         expect(fetchDestinations).not.toHaveBeenCalledWith(expect.objectContaining({ limit: 48 }), expect.anything());
         expect(screen.queryByText("Loading places…")).toBeNull();
       });
 
       describe("and the visitor clicks Retry", () => {
         beforeEach(async () => {
-          await screen.findByRole("alert");
+          await screen.findByRole("alert", { name: "" });
           await user.click(screen.getByRole("button", { name: "Retry" }));
         });
 
@@ -386,14 +425,14 @@ describe("Places page", () => {
       beforeEach(async () => {
         serve({ browse: [destination({ title: "Music place" })] });
         ({ user } = renderPage("/places", DESKTOP, true));
-        await screen.findByRole("alert");
+        await screen.findByRole("alert", { name: "" });
         [select] = screen.getAllByRole("combobox", { name: "Category" });
         await pickCategory(user, select!, "Music");
       });
 
       it("should read normally", async () => {
         expect(await screen.findByRole("link", { name: "Music place" })).toBeTruthy();
-        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.queryByRole("alert", { name: "" })).toBeNull();
       });
 
       describe("and the view changes back to all", () => {
@@ -405,7 +444,7 @@ describe("Places page", () => {
         it("should still read normally", async () => {
           await waitFor(() => expect(location()).toBe("/places"));
           expect(await screen.findByRole("link", { name: "Music place" })).toBeTruthy();
-          expect(screen.queryByRole("alert")).toBeNull();
+          expect(screen.queryByRole("alert", { name: "" })).toBeNull();
         });
       });
     });
@@ -464,17 +503,17 @@ describe("Places page", () => {
         });
 
         it("should show the error", async () => {
-          expect((await screen.findByRole("alert")).textContent).toBe(LOAD_ERROR);
+          expect((await screen.findByRole("alert", { name: "" })).textContent).toBe(LOAD_ERROR);
         });
 
         it("should keep the loaded cards", async () => {
-          await screen.findByRole("alert");
+          await screen.findByRole("alert", { name: "" });
           expect(screen.getByRole("link", { name: "Place 0" })).toBeTruthy();
         });
 
         describe("and the next page answers on Retry", () => {
           beforeEach(async () => {
-            await screen.findByRole("alert");
+            await screen.findByRole("alert", { name: "" });
             serve({ browse: [destination({ id: "next", title: "Next page" })], total: 100 });
             await user.click(screen.getByRole("button", { name: "Retry" }));
           });
@@ -780,11 +819,11 @@ describe("Places page", () => {
         });
 
         it("should show the error", async () => {
-          expect((await screen.findByRole("alert")).textContent).toBe(LOAD_ERROR);
+          expect((await screen.findByRole("alert", { name: "" })).textContent).toBe(LOAD_ERROR);
         });
 
         it("should offer Retry", async () => {
-          await screen.findByRole("alert");
+          await screen.findByRole("alert", { name: "" });
           expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
         });
       });
