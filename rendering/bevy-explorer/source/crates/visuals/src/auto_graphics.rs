@@ -1,9 +1,9 @@
 //! Auto Graphics: while the median frame time over a long reading stays over its target, the CPU
-//! does not account for it and the frame's bottleneck verdict does not say the frame is held
-//! elsewhere (the main or render thread, or the frame-rate cap), the session's graphics are
+//! does not account for it and, where the frame has a bottleneck verdict, that verdict puts the
+//! frame on the GPU, the session's graphics are
 //! lowered one rung of a ladder at a time (`ladder`). Each rung of a descent is read over a short
 //! window, and the descent ends on the first rung that shortened the frame, measured from where it
-//! started, or reached the target; a descent in which no rung helped returns to where it started
+//! started; a descent in which no rung helped returns to where it started
 //! and the next one waits for a hold that doubles. The rungs, in the order measured to buy the
 //! most frame time on the web: shadows off (the sun's and the scene lights'), the render scale
 //! down to the player's floor (50%) in Render Resolution steps, bloom off. The player's saved
@@ -16,9 +16,10 @@
 //! takes no reading for a warm-up. A pause of the window or viewport only drops the reading in
 //! progress and ends a trial on the rung it started from.
 //!
-//! It decides on the frame's wall time and the CPU timers of [`FrameTimeBreakdown`]; the
-//! bottleneck verdict only blocks a descent, and where it has no reliable GPU time (a browser on
-//! macOS) it blocks nothing. Where the display's refresh is not known, a frame pinned at a common
+//! It decides on the frame's wall time and the CPU timers of [`FrameTimeBreakdown`]. Where the
+//! GPU time is trusted the breakdown has a bottleneck verdict, and a descent needs it to say the
+//! GPU (alone or level with the CPU); where there is none (a browser on macOS, an adapter with no
+//! GPU time) the wall time and the CPU timers decide alone. Where the display's refresh is not known, a frame pinned at a common
 //! refresh period that a full descent did not shorten sets the effective target, which outlives a
 //! boundary: it is a property of the display.
 
@@ -173,8 +174,7 @@ impl Controller {
 
     /// Takes one frame's wall time and CPU time at `now` (seconds) and returns the rung to use.
     /// `cpu_ms` is the longer of the main world's and the render world's busy time.
-    /// `gpu_can_be_the_cause` is false when the frame's bottleneck verdict puts the frame on
-    /// something lowering graphics does not shorten. The ladder's length stays the same for the
+    /// `gpu_can_be_the_cause` is [`gpu_can_be_the_cause`] of the frame's bottleneck verdict. The ladder's length stays the same for the
     /// controller's life: a new ladder is a new controller.
     fn frame(
         &mut self,
@@ -477,6 +477,17 @@ fn track_settled(
     settled.map(|(since, _)| now - since)
 }
 
+/// Whether lowering graphics can shorten the frame, by its bottleneck verdict. A verdict exists
+/// where the GPU time is trusted, and then only one that puts the frame on the GPU, alone or
+/// level with the CPU, allows a descent. With no verdict the GPU is not ruled out: the frame's
+/// wall time and the CPU timers decide alone.
+fn gpu_can_be_the_cause(bottleneck: Option<FrameBottleneck>) -> bool {
+    matches!(
+        bottleneck,
+        None | Some(FrameBottleneck::Gpu | FrameBottleneck::CpuAndGpuBalanced)
+    )
+}
+
 /// Puts the player's own settings back in effect.
 fn give_back(session: &mut ResMut<SessionGraphics>) {
     if session.auto.is_adjusted() {
@@ -568,15 +579,7 @@ fn auto_adjust_graphics(
     // also counts main-thread time outside the schedules.
     let cpu_ms = (breakdown.main_world_schedules_ms - breakdown.frame_limiter_sleep_ms)
         .max(breakdown.render_world_cpu_ms);
-    // no verdict: no reliable GPU time, so the GPU is not ruled out
-    let gpu_can_be_the_cause = !matches!(
-        breakdown.bottleneck,
-        Some(
-            FrameBottleneck::MainThreadCpu
-                | FrameBottleneck::RenderThreadCpu
-                | FrameBottleneck::FrameRateLimiter
-        )
-    );
+    let gpu_can_be_the_cause = gpu_can_be_the_cause(breakdown.bottleneck);
     let frame_ms = time.delta_secs_f64() as f32 * 1000.0;
     let limits = Limits {
         target_ms,
@@ -835,6 +838,23 @@ mod tests {
         while now < 200.0 {
             now += 0.03;
             assert_eq!(controller.frame(now, 30.0, 10.0, false, LIMITS), 10);
+        }
+    }
+
+    #[test]
+    fn a_descent_needs_a_gpu_verdict_where_there_is_one() {
+        assert!(gpu_can_be_the_cause(None));
+        assert!(gpu_can_be_the_cause(Some(FrameBottleneck::Gpu)));
+        assert!(gpu_can_be_the_cause(Some(
+            FrameBottleneck::CpuAndGpuBalanced
+        )));
+        for elsewhere in [
+            FrameBottleneck::MainThreadCpu,
+            FrameBottleneck::RenderThreadCpu,
+            FrameBottleneck::SwapchainPresentWait,
+            FrameBottleneck::FrameRateLimiter,
+        ] {
+            assert!(!gpu_can_be_the_cause(Some(elsewhere)));
         }
     }
 

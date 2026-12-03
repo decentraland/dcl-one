@@ -224,10 +224,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   field, lens flare, avatar outline and anti-aliasing less than the run-to-run spread. Lowered
   values live in `SessionGraphics::auto` and are never saved.
   - It reads the frame's wall time and the CPU timers of the frame-time breakdown, because a
-    GPU time is not available, or not reliable, on every platform. The breakdown's bottleneck
-    verdict only blocks a descent: when it puts the frame on the main thread, the render thread
-    or the frame-rate cap, lowering graphics cannot shorten it; with no verdict (no reliable GPU
-    time, as in a browser on macOS) nothing is blocked.
+    GPU time is not available, or not reliable, on every platform. Where it is trusted the
+    breakdown has a bottleneck verdict, and a descent needs it to put the frame on the GPU,
+    alone or level with the CPU: on the main thread, the render thread, the present wait or the
+    frame-rate cap, lowering graphics cannot shorten the frame. With no verdict (a browser on
+    macOS, an adapter with no GPU time) the wall time and the CPU timers decide alone; the
+    setting is opt-in, and that path is the one measured to help.
   - Descents are slow. A new controller (start, after a boundary, after a settings change)
     reads nothing for 30 seconds. A descent starts when the median frame time over 30 seconds
     is over 110% of the target, the CPU side is under 85% of the frame, the verdict allows it
