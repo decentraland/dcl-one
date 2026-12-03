@@ -242,6 +242,8 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
   it("buys nothing from a record it reads only in part, stamped or not, and leaves what storage holds as it was", async () => {
     const line = { contract: CONTRACT, itemId: "1", quantity: 2, name: "Item 1", rarity: "epic", creator: A, credits: 10, available: null, addedAt: 1 };
     const broken = [
+      // its only line with no units: nothing the display read shows either
+      { v: 2, lines: [{ ...line, quantity: 0 }], applied: [] },
       // a line with no units beside a valid one, written by an older page (no stamp)
       { v: 2, lines: [line, { ...line, itemId: "2", quantity: 0 }], applied: [] },
       // the same item twice
@@ -254,9 +256,8 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
       { v: 2, lines: [line], applied: Array.from({ length: 101 }, (_, i) => `0f3a9c2e-${String(i).padStart(4, "0")}`) },
       { v: 2, lines: [line], applied: [], adopted: Array.from({ length: 21 }, (_, i) => ({ id: `0f3a9c2e-${String(i).padStart(4, "0")}`, taken: [{ contract: CONTRACT, itemId: "1", units: 1 }] })) }
     ];
-    for (const record of broken) {
+    for (const raw of [...broken.map((record) => JSON.stringify(record)), "{not json"]) {
       const storage = memory();
-      const raw = JSON.stringify(record);
       storage.setItem(key, raw);
       const c = cart(storage);
       expect(await c.checkoutSnapshot(A), raw).toBe("unreadable");
@@ -278,5 +279,9 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
   it("refuses an empty cart: there is nothing to buy", async () => {
     const c = cart(memory());
     expect(await c.checkoutSnapshot(A)).toBe("unsaved");
+    // a record that reads whole and holds no line: empty, not unreadable
+    const storage = memory();
+    storage.setItem(key, JSON.stringify({ v: 2, lines: [], applied: [] }));
+    expect(await cart(storage).checkoutSnapshot(A)).toBe("unsaved");
   });
 });

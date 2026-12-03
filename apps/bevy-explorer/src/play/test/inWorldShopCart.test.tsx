@@ -504,6 +504,27 @@ describe('the in-world Shop’s cart', () => {
       expect(localStorage.getItem('dcl-inworld-shop:cart:v2:guest')).toBe(kept)
     })
 
+    it.each([
+      ['its only line has no units', (stored: { lines: { quantity: number }[] }) => JSON.stringify({ ...stored, lines: [{ ...stored.lines[0], quantity: 0 }] })],
+      ['it isn’t JSON', () => '{not json']
+    ])('says to change a cart none of which it can read on CHECKOUT (%s), and asks the shell for nothing', async (_case, broken) => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      await userEvent.click(cartButton())
+      const key = `dcl-inworld-shop:cart:v2:${BUYER.toLowerCase()}`
+      const raw = broken(JSON.parse(localStorage.getItem(key)!) as { lines: { quantity: number }[] })
+      localStorage.setItem(key, raw)
+      // Toasts outlive their test (the module's store): a new one is what this CHECKOUT said.
+      const said = (): number => screen.queryAllByText(/couldn't read your cart, so nothing was bought. Change your cart/).length
+      const before = said()
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(said()).toBeGreaterThan(before))
+      expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
+      expect(localStorage.getItem(key)).toBe(raw)
+    })
+
     it('says to change a cart it can’t read whole on CHECKOUT, and asks the shell for nothing', async () => {
       answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
       renderShop()
@@ -515,8 +536,11 @@ describe('the in-world Shop’s cart', () => {
       const raw = JSON.stringify({ ...stored, lines: [...stored.lines, { ...stored.lines[0], itemId: '2', quantity: 0 }] })
       localStorage.setItem(key, raw)
       await userEvent.click(cartButton())
+      // Toasts outlive their test (the module's store): a new one is what this CHECKOUT said.
+      const said = (): number => screen.queryAllByText(/couldn't read your cart, so nothing was bought. Change your cart/).length
+      const before = said()
       await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
-      expect(await screen.findByText(/couldn't read your cart, so nothing was bought. Change your cart/)).toBeInTheDocument()
+      await waitFor(() => expect(said()).toBeGreaterThan(before))
       expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
       expect(localStorage.getItem(key)).toBe(raw)
     })

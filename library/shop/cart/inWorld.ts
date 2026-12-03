@@ -833,13 +833,23 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       return "edited";
     });
 
-  /** Whether what storage holds under `key` reads whole (parseRecord's strict read). */
-  const readsWhole = (key: string): boolean => {
+  /**
+   * What storage holds under `key`, by parseRecord's strict read: `missing` (no cart), `whole`, or `partial` for bytes that
+   * don't read whole (not JSON, not a record, or any line it can't take, every line included). `blocked` when storage
+   * refused the read.
+   */
+  const strictState = (key: string): "missing" | "whole" | "partial" | "blocked" => {
+    let raw: string | null;
     try {
-      const raw = readStored(key);
-      return raw !== null && parseRecord(raw, true) !== null;
+      raw = readStored(key);
     } catch {
-      return false;
+      return "blocked";
+    }
+    if (raw === null) return "missing";
+    try {
+      return parseRecord(raw, true) !== null ? "whole" : "partial";
+    } catch {
+      return "partial";
     }
   };
   const checkoutSnapshot = (who: string): Promise<CheckoutSnapshot | "unsaved" | "unreadable"> =>
@@ -848,11 +858,14 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       const key = keyOf(buyer);
       // A change of this page's that storage didn't take yet: what CHECKOUT shows isn't what the cart holds.
       if (pending.get(key)?.length) return "unsaved";
+      // Read whole, or not bought: bytes the display read shows only in part, or not at all (a malformed line left out, every
+      // line malformed, not JSON), are neither bought nor written back from that read, and keep what storage holds. Only a
+      // change of the cart rewrites them.
+      const state = strictState(key);
+      if (state === "partial") return "unreadable";
+      if (state !== "whole") return "unsaved";
       let record = storedRecord(buyer);
       if (!record || record.lines.length === 0) return "unsaved";
-      // Read whole, or not bought: a record the display read shows only in part (a malformed line left out) is neither bought
-      // nor written back from that read, and keeps what storage holds.
-      if (!readsWhole(key)) return "unreadable";
       // Last written by an older page: written again, whole (its taken-out and transfer history with it), with a stamp.
       if (!record.stamp) {
         if (!commitRecord(buyer, record)) return "unsaved";
