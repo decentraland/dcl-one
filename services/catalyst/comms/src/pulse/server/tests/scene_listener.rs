@@ -207,6 +207,14 @@ async fn only_the_authoritative_wallet_bypasses_the_parcel_budget_on_handshake_a
         if trusted {
             assert_eq!(action, Action::Applied);
             assert_eq!(parcels_of(&srv, 1, "realm").len(), 100);
+            let oversized = update_msg(aoi_past_exempt_frame_ceiling());
+            assert!(matches!(
+                srv.dispatch(1, channel::RELIABLE, &oversized, now, 2000),
+                Action::Reject {
+                    reason: DisconnectReason::InvalidSceneListenerField,
+                    ..
+                }
+            ));
         } else {
             assert!(matches!(
                 action,
@@ -1296,20 +1304,22 @@ async fn whitelisted_listener_expansion_is_bounded_by_the_world_not_the_nominal_
     }
 }
 
+fn aoi_past_exempt_frame_ceiling() -> Vec<SceneListenerAoi> {
+    let realms = vec![aoi(
+        "a",
+        (100..150)
+            .flat_map(|x| (100..110).map(move |z| rect(x, z, x, z)))
+            .collect(),
+    )];
+    let bytes: usize = realms.iter().map(prost::Message::encoded_len).sum();
+    assert!(bytes > SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES, "{bytes}");
+    realms
+}
+
 #[tokio::test]
 async fn whitelisted_announcement_past_the_frame_ceiling_is_priced_as_usual() {
-    let many = || {
-        vec![aoi(
-            "a",
-            (100..150)
-                .flat_map(|x| (100..110).map(move |z| rect(x, z, x, z)))
-                .collect(),
-        )]
-    };
-    let bytes: usize = many().iter().map(prost::Message::encoded_len).sum();
-    assert!(bytes > SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES, "{bytes}");
-
-    expect_handshake_reject(handshake_from(16, "10.0.0.7", Some("10.0.0.7"), many()).await);
+    let realms = aoi_past_exempt_frame_ceiling();
+    expect_handshake_reject(handshake_from(16, "10.0.0.7", Some("10.0.0.7"), realms.clone()).await);
     let (base, wallet, now) = signed_handshake_request().await;
     let mut srv = PulseServer::new();
     srv.max_scene_listener_parcels = 16;
@@ -1319,14 +1329,14 @@ async fn whitelisted_announcement_past_the_frame_ceiling_is_priced_as_usual() {
     .unwrap();
     srv.peers
         .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
-    let msg = scene_listener_msg(&base, many(), 0);
+    let msg = scene_listener_msg(&base, realms.clone(), 0);
     expect_handshake_reject(srv.dispatch(1, channel::RELIABLE, &msg, now, 0));
 
     match handshake_from(
         SCENE_LISTENER_REALM_BUDGET_COST + 500,
         "10.0.0.7",
         Some("10.0.0.7"),
-        many(),
+        realms,
     )
     .await
     {
