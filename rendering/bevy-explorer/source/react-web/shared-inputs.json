@@ -5549,6 +5549,10 @@
           "kind": "regular"
         },
         {
+          "name": "backpackModal.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "browser",
           "kind": "directory"
         },
@@ -14753,11 +14757,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.module.css",
-      "sha256": "19bff884e4254b99fa2bef23a4aa92de1a25f3fb8be178452b525ea5f87d9c03"
+      "sha256": "297715066d0f7efde2a56c6e9a6d60d4a5e59b236cb524e2cb3c71d31ec4409c"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "sha256": "6569c372445ea13b26b74533ee8021842ef67a1e6d4500bc001aac8ffbd0b311"
+      "sha256": "b7668080dd6955f95294e475100c25a9b4d56f0ecdbcf1c7138f91ce7956e608"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
@@ -16146,6 +16150,10 @@
     {
       "path": "library/ui/apps/hud/test/avatarTurner.test.ts",
       "sha256": "a267fddc35b80f536580845f7a4cd0a72e02c614f2a122b80a7f7eaea2a5eaa8"
+    },
+    {
+      "path": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "sha256": "c0cab335c66258895899e9c5f7c1c36891e3f2d7a90059ae3a8f3beb4441860a"
     },
     {
       "path": "library/ui/apps/hud/test/browser/hud-menus.tsx",
@@ -26106,6 +26114,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "to": "library/ui/apps/hud/lib/useFocusTrap.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "to": "library/ui/apps/hud/lib/useFocusTrap.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "to": "library/ui/apps/hud/lib/useFocusTrap.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
       "to": "library/explorer-core/engine/avatarHides.ts",
       "kind": "native:runtime"
@@ -48153,6 +48176,51 @@
     {
       "from": "library/ui/apps/hud/test/avatarTurner.test.ts",
       "to": "library/ui/apps/hud/features/engine/avatarTurner.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "to": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "to": "library/ui/apps/hud/features/session/SessionContext.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/backpackModal.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
     {
@@ -77808,6 +77876,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/avatarTurner.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/backpackModal.test.tsx",
       "kind": "type"
     },
     {

@@ -104,6 +104,9 @@ export interface InWorldShopProps {
   noEngine?: boolean
   /** Over the lobby: a modal with its own close and no menu bar, as the Backpack opens there. */
   modal?: boolean
+  /** The engine has drawn the avatar in the preview. In the modal the backdrop stays whole until then, as the
+   *  layers under the modal open their holes only once it has. */
+  previewReady?: boolean
   /** Emotes tried on on the avatar (TRY ON, playing on select, STOP EMOTE): on wherever an engine draws the
    *  avatar. The engine plays the emote once, then the avatar idles; STOP EMOTE stays until pressed, as the
    *  page doesn't hear when it ends. */
@@ -133,7 +136,7 @@ async function openWebShop(url: string | null, where: 'Shop' | 'Marketplace' = '
   if (go) window.open(url, '_blank', 'noopener')
 }
 
-export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false }: InWorldShopProps): React.JSX.Element | null {
+export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false }: InWorldShopProps): React.JSX.Element | null {
   // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
   const queryClient = useQueryClient()
@@ -599,7 +602,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     )
   return shell(
       <div ref={pageBox} className={modal ? `${styles.page} ${styles.inModal}` : styles.page}>
-        <div ref={backdrop} className={`${styles.backdrop} ${noEngine ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+        <div ref={backdrop} className={`${styles.backdrop} ${noEngine || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
         <header className={styles.head}>
           <h1 className={styles.title}>Shop</h1>
           <Tabs variant="shop" items={SECTIONS} value={section} onChange={pickSection} aria-label="Shop sections" />

@@ -49,6 +49,7 @@ function Shop({ session, onNavigate, mock, modal }: HudShopProps): React.JSX.Ele
         zoom={session.backpack.zoom}
         noEngine={mock}
         modal={modal}
+        previewReady={session.avatarPreviewReady}
       />
     </Suspense>
   )

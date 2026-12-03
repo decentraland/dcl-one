@@ -848,6 +848,40 @@ describe('in-world shop', () => {
     expect(toggle).toHaveBeenCalledOnce()
   })
 
+  it('keeps its backdrop whole in the modal until the engine has drawn the avatar, then opens the avatar\'s window', () => {
+    serve({})
+    const props: InWorldShopProps = {
+      shop: { open: true, toggle: vi.fn() },
+      profile: fakeProfileState(),
+      onNavigate: vi.fn(),
+      setEngineViewport: vi.fn(),
+      equipped: LOOK,
+      preview: vi.fn(),
+      focus: vi.fn(),
+      stage: vi.fn(),
+      nametag: vi.fn(),
+      emote: vi.fn(),
+      rotate: vi.fn(),
+      zoom: vi.fn(),
+      modal: true,
+      previewReady: false
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const session = fakeSession()
+    const view = (ready: boolean): React.JSX.Element => (
+      <QueryClientProvider client={client}>
+        <SessionProvider value={session}>
+          <InWorldShop {...props} previewReady={ready} />
+        </SessionProvider>
+      </QueryClientProvider>
+    )
+    const { container, rerender } = render(view(false))
+    const backdrop = (): Element => container.ownerDocument.querySelector('[role="dialog"][aria-label="Shop"] [aria-hidden="true"][class*="backdrop"]')!
+    expect(backdrop().className).not.toMatch(/cutout/)
+    rerender(view(true))
+    expect(backdrop().className).toMatch(/cutout/)
+  })
+
   it('opens from the menu, right after Places', () => {
     serve({})
     renderShop()
