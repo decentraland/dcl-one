@@ -94,7 +94,9 @@ describe('addComponent', () => {
       expect(components.TextShape.get(entity)).toMatchObject({ font: 2, text: 'Hello' });
     });
   });
+});
 
+describe('getInitialValue', () => {
   describe('when an AvatarShape is added to the Player', () => {
     it('should leave every visitor their own look', () => {
       expect(getInitialValue(CoreComponents.AVATAR_SHAPE, PLAYER)).toEqual({
@@ -121,6 +123,44 @@ describe('addComponent', () => {
     it('should start in the standard mode', () => {
       expect(getInitialValue(CoreComponents.INPUT_MODIFIER)).toEqual({
         mode: { $case: 'standard', standard: {} },
+      });
+    });
+  });
+});
+
+describe('when an AvatarShape is added without a value', () => {
+  let engine: IEngine;
+  let components: ReturnType<typeof createComponents>;
+
+  beforeEach(() => {
+    engine = Engine();
+    components = createComponents(engine);
+  });
+
+  describe('and the entity is the Player', () => {
+    beforeEach(() => {
+      addComponent(engine)(PLAYER, components.AvatarShape.componentId);
+    });
+
+    it('should start with the Player starting value', () => {
+      expect(components.AvatarShape.get(PLAYER)).toMatchObject(
+        getInitialValue(CoreComponents.AVATAR_SHAPE, PLAYER)!,
+      );
+    });
+  });
+
+  describe('and the entity is any other entity', () => {
+    let entity: Entity;
+
+    beforeEach(() => {
+      entity = engine.addEntity();
+      addComponent(engine)(entity, components.AvatarShape.componentId);
+    });
+
+    it('should start as an NPC in the base outfit', () => {
+      expect(components.AvatarShape.get(entity)).toMatchObject({
+        name: 'NPC',
+        wearables: getBaseOutfitUrns(DEFAULT_BODY_SHAPE),
       });
     });
   });
