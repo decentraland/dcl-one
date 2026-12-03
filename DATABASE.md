@@ -6709,6 +6709,9 @@ feeds every 60 s (`shop::market::feed_warmer`).
 - **How it reads.** It is the route's own read, one feed at a time, and the
   first pass runs at start. Its page statement runs under a 60 s bound, where
   a request's is 10 s, so a cold page is read in full.
+- **Pass outcome.** A pass is the job's success only when it read all four
+  feeds. A failed read, or a pass cut short by shutdown, is a failed pass.
+  After failures the wait doubles, up to 15 minutes.
 - **What it does and doesn't do.** It answers no request: every request
   still reads live under its own bound, with its own gate and proofs. It only
   keeps the pages those feeds touch in the database's cache, so a request

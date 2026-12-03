@@ -26,6 +26,9 @@ pub const WARM_EVERY: Duration = Duration::from_secs(60);
 pub const WARM_STATEMENT_TIMEOUT: Duration = Duration::from_secs(60);
 /// A warming read still running at this point is given up.
 pub const WARM_LIMIT: Duration = Duration::from_secs(90);
+/// The longest wait after failed passes: the wait doubles from [`WARM_EVERY`] per pass that
+/// failed in a row, so a database that cannot answer is not asked every minute.
+pub const WARM_BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
 
 /// The Shop's default feeds as it asks for them: the first page of everything on sale, newest
 /// first, one row per item, for All and each category tab.
@@ -47,8 +50,19 @@ fn pairs_of(query: &str) -> Vec<(String, String)> {
 /// What one pass did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Pass {
+    /// The feeds read.
     pub read: usize,
-    pub failed: Vec<&'static str>,
+    /// The feeds whose read failed, each with why.
+    pub failed: Vec<(&'static str, String)>,
+    /// Whether `cancel` ended the pass before it had tried every feed.
+    pub cancelled: bool,
+}
+
+impl Pass {
+    /// Every default feed was read.
+    pub fn complete(&self) -> bool {
+        !self.cancelled && self.failed.is_empty() && self.read == DEFAULT_FEEDS.len()
+    }
 }
 
 /// One pass: each default feed read in turn, until `cancel` fires.
@@ -59,55 +73,89 @@ pub async fn warm(state: &SharedState, cancel: &CancellationToken) -> Pass {
         let filters = super::shop::parse_unified_filters(&pairs);
         let group_by = super::shop::parse_unified_group_by(&pairs);
         let read = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                pass.cancelled = true;
+                return pass;
+            }
             read = tokio::time::timeout(
                 WARM_LIMIT,
                 super::shop::read_feed(state, &filters, group_by, WARM_STATEMENT_TIMEOUT),
             ) => read,
-            () = cancel.cancelled() => return pass,
         };
         match read {
             Ok(Ok(_)) => pass.read += 1,
-            Ok(Err(error)) => {
-                tracing::debug!(feed = query, %error, "a Shop feed warming read failed");
-                pass.failed.push(query);
-            }
-            Err(_) => {
-                tracing::debug!(feed = query, "a Shop feed warming read ran past its limit");
-                pass.failed.push(query);
-            }
+            Ok(Err(error)) => pass.failed.push((query, error)),
+            Err(_) => pass.failed.push((
+                query,
+                format!("the read ran past its {} s limit", WARM_LIMIT.as_secs()),
+            )),
         }
     }
     pass
 }
 
+/// The job's pass: `Ok`, the success the runner records, only when every default feed was read.
+/// A pass with a failed read, or one that `cancel` cut short, is an error the runner records as
+/// a failed pass. `failing` is set by a failed pass and cleared, with a log line, by the next
+/// complete one; a cancelled pass leaves it as it was.
+async fn job_pass(
+    state: &SharedState,
+    failing: &AtomicBool,
+    cancel: &CancellationToken,
+) -> anyhow::Result<()> {
+    let pass = warm(state, cancel).await;
+    if pass.cancelled {
+        anyhow::bail!(
+            "cancelled after {} of {} default feeds: the pass is incomplete",
+            pass.read,
+            DEFAULT_FEEDS.len()
+        );
+    }
+    if !pass.complete() {
+        failing.store(true, Ordering::Relaxed);
+        let (feed, error) = pass
+            .failed
+            .first()
+            .map_or(("", ""), |(feed, error)| (*feed, error.as_str()));
+        anyhow::bail!(
+            "could not read {} of {} default feeds; first `{feed}`: {error}",
+            pass.failed.len(),
+            DEFAULT_FEEDS.len()
+        );
+    }
+    if failing.swap(false, Ordering::Relaxed) {
+        tracing::info!("the Shop feed warmer reads every default feed again");
+    }
+    Ok(())
+}
+
 /// The warmer, in each serve process while `MARKETPLACE_CATALOG_CACHE_TTL_SECS` is not 0. The
-/// first pass runs at start. A pass that fails is logged once as it starts failing and once as it
-/// recovers, so a node with no catalogue to read does not log every minute.
+/// first pass runs at start. After a failed pass the runner logs it and waits twice as long each
+/// time, up to [`WARM_BACKOFF_MAX`].
 pub(crate) fn spawn(state: &SharedState, jobs: &crate::jobs::Jobs) {
     if !state.catalog_cache.enabled() {
         return;
     }
+    spawn_with(state, jobs, WARM_EVERY, WARM_BACKOFF_MAX);
+}
+
+fn spawn_with(
+    state: &SharedState,
+    jobs: &crate::jobs::Jobs,
+    every: Duration,
+    backoff_max: Duration,
+) -> CancellationToken {
     let state = Arc::clone(state);
     let failing = Arc::new(AtomicBool::new(false));
     jobs.spawn_periodic(
         "shop-feed-warmer",
-        crate::jobs::PeriodicCfg::every(WARM_EVERY),
+        crate::jobs::PeriodicCfg::every(every).with_error_backoff(backoff_max),
         move |ctx| {
             let (state, failing) = (state.clone(), failing.clone());
-            async move {
-                let pass = warm(&state, &ctx.cancel).await;
-                let failed = !pass.failed.is_empty();
-                if failed != failing.swap(failed, Ordering::Relaxed) {
-                    if failed {
-                        tracing::warn!(feeds = ?pass.failed, read = pass.read, "the Shop feed warmer cannot read some default feeds");
-                    } else {
-                        tracing::info!(read = pass.read, "the Shop feed warmer reads every default feed again");
-                    }
-                }
-                Ok(())
-            }
+            async move { job_pass(&state, &failing, &ctx.cancel).await }
         },
-    );
+    )
 }
 
 /// The warmer's checks over a published catalogue, run by the market fixture test
@@ -171,13 +219,8 @@ pub(crate) mod served {
         );
 
         let cancel = CancellationToken::new();
-        assert_eq!(
-            warm(state, &cancel).await,
-            Pass {
-                read: DEFAULT_FEEDS.len(),
-                failed: vec![]
-            }
-        );
+        let pass = warm(state, &cancel).await;
+        assert!(pass.complete(), "{pass:?}");
 
         // A warming read waits past a request's bound: held behind a lock for longer than it,
         // the pass still reads every feed once the lock goes. Only the page statement waits:
@@ -200,13 +243,151 @@ pub(crate) mod served {
             .await
             .expect("the pass ends once the lock goes")
             .unwrap();
-        assert_eq!(pass.read, DEFAULT_FEEDS.len(), "{pass:?}");
+        assert!(pass.complete(), "{pass:?}");
         assert!(started.elapsed() >= hold);
 
-        // A cancelled pass stops before its next feed.
+        // A cancelled pass stops before its next feed, and is not complete.
         let cancelled = CancellationToken::new();
         cancelled.cancel();
-        assert_eq!(warm(state, &cancelled).await, Pass::default());
+        let pass = warm(state, &cancelled).await;
+        assert_eq!(
+            pass,
+            Pass {
+                cancelled: true,
+                ..Pass::default()
+            }
+        );
+        assert!(!pass.complete());
+
+        at_the_runner(state, pool).await;
+    }
+
+    fn warmer(jobs: &crate::jobs::Jobs) -> crate::jobs::JobReport {
+        jobs.report()
+            .into_iter()
+            .find(|r| r.name == "shop-feed-warmer")
+            .expect("the warmer runs")
+    }
+
+    /// Waits up to `within` for the warmer to have completed `n` passes. Unless `ok_allowed`, no
+    /// pass seen meanwhile may have recorded a success.
+    async fn passes_reach(jobs: &crate::jobs::Jobs, n: u64, within: Duration, ok_allowed: bool) {
+        let deadline = Instant::now() + within;
+        loop {
+            let report = warmer(jobs);
+            let progress = report.progress.unwrap_or_default();
+            assert!(
+                ok_allowed || !progress.contains(" ok "),
+                "no pass may succeed here: {progress}"
+            );
+            if report.passes >= n {
+                return;
+            }
+            assert!(Instant::now() < deadline, "pass {n} never completed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn rename(pool: &sqlx::PgPool, from: &str, to: &str) {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE shop.{from} RENAME TO {to}"
+        )))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// The runner records a success only for a complete pass. With `shop.nft` (read by every
+    /// page statement, not by the gate) renamed away, every read fails.
+    async fn at_the_runner(state: &SharedState, pool: &sqlx::PgPool) {
+        let tick = Duration::from_millis(100);
+
+        // A failed pass, then a pass cancelled while its first read waits: neither succeeds.
+        rename(pool, "nft", "nft_warmer_away").await;
+        let jobs = crate::jobs::Jobs::new();
+        let cancel = spawn_with(state, &jobs, tick, tick);
+        passes_reach(&jobs, 1, Duration::from_secs(30), false).await;
+        let report = warmer(&jobs);
+        assert!(
+            report
+                .progress
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("pass 1 failed"),
+            "{report:?}"
+        );
+        assert!(
+            report
+                .last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("could not read 4 of 4"),
+            "{report:?}"
+        );
+        let mut blocker = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.nft_event IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        rename(pool, "nft_warmer_away", "nft").await;
+        // Once a pass waits on the lock, the count stops moving.
+        let mut waiting = warmer(&jobs).passes;
+        let settled = Instant::now() + Duration::from_secs(10);
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let now = warmer(&jobs).passes;
+            if now == waiting {
+                break;
+            }
+            assert!(Instant::now() < settled, "a pass never waited on the lock");
+            waiting = now;
+        }
+        passes_reach(&jobs, waiting, Duration::ZERO, false).await;
+        cancel.cancel();
+        passes_reach(&jobs, waiting + 1, Duration::from_secs(5), false).await;
+        let report = warmer(&jobs);
+        assert!(
+            report
+                .progress
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with(&format!("pass {} failed", waiting + 1)),
+            "{report:?}"
+        );
+        assert!(
+            report
+                .last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("cancelled after 0 of 4"),
+            "{report:?}"
+        );
+        blocker.rollback().await.unwrap();
+        jobs.shutdown(Duration::from_secs(5)).await;
+
+        // A failed pass, then a complete one: that pass is the success.
+        rename(pool, "nft", "nft_warmer_away").await;
+        let jobs = crate::jobs::Jobs::new();
+        spawn_with(state, &jobs, tick, tick);
+        passes_reach(&jobs, 1, Duration::from_secs(30), false).await;
+        rename(pool, "nft_warmer_away", "nft").await;
+        let failed = warmer(&jobs).passes;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let report = warmer(&jobs);
+            if report.passes > failed
+                && report
+                    .progress
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(" ok ")
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no complete pass: {report:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        jobs.shutdown(Duration::from_secs(5)).await;
     }
 
     async fn live_total(state: &SharedState) -> i64 {
