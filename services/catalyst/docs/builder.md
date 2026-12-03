@@ -125,9 +125,6 @@ the curation committee from the Polygon collections subgraph.
   minutes, every request about a third party answers 503. On Amoy it's the
   registry subgraph (see "Network"): set empty or unreadable, every request
   about a third party answers 503.
-- The content sync's item history coverage: a new third-party item URN is
-  taken only where the content history is covered or this node is its own
-  content authority; elsewhere the URN check answers 503.
 
 ## Ingress
 

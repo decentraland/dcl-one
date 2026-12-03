@@ -56,6 +56,8 @@ export interface ShopNamesProps {
   /** A taken NAME's offer to its owner, on the Marketplace. Absent while its rollout is off: no MAKE OFFER. */
   onMakeOffer?: () => void
   onRetry: () => void
+  /** In the lobby's modal, narrower and shorter than the page: the frames fit the content's width and the column scrolls. */
+  fit?: boolean
 }
 
 export function ShopNames(props: ShopNamesProps): React.JSX.Element {
@@ -63,7 +65,7 @@ export function ShopNames(props: ShopNamesProps): React.JSX.Element {
   const offersResale = resale != null
   const tab: ShopNamesTab = offersResale ? props.tab : 'unique'
   return (
-    <div className={styles.names}>
+    <div className={props.fit ? `${styles.names} ${styles.fit}` : styles.names}>
       <div className={styles.chips} role="group" aria-label="NAMEs">
         <Chip variant="dark" label="Unique name" icon={<MaskIcon src={uniqueIcon} size={26} />} selected={tab === 'unique'} onClick={() => onTab('unique')} />
         {offersResale ? (

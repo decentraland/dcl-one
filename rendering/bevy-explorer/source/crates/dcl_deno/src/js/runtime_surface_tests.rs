@@ -49,6 +49,68 @@ fn run_event_loop(runtime: &mut JsRuntime) {
 }
 
 #[test]
+fn set_immediate_yields_and_preserves_scene_updates() {
+    for is_server in [false, true] {
+        let mut runtime = client_runtime();
+        {
+            let state = runtime.op_state();
+            let mut state = state.borrow_mut();
+            state.put(context(is_server));
+            state.put(super::SceneJsFile(std::sync::Arc::new(
+                r#"
+                const order = globalThis.immediateOrder = [];
+                module.exports.onUpdate = async () => {
+                    await new Promise((resolve) => {
+                        setImmediate(() => {
+                            order.push("first");
+                            setImmediate(() => {
+                                order.push("nested");
+                                resolve();
+                            });
+                            Promise.resolve().then(() => order.push("nested microtask"));
+                            throw new Error("scheduled callback failed");
+                        });
+                        setImmediate((value) => order.push(value), "second");
+                        Promise.resolve().then(() => order.push("initial microtask"));
+                    });
+                    order.push("update finished");
+                };
+                "#
+                .to_owned(),
+            )));
+        }
+
+        RT.with(|rt| {
+            rt.block_on(async {
+                let script = runtime
+                    .execute_script("<test>", r#"require("~scene.js")"#)
+                    .unwrap();
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    super::super::run_script(&mut runtime, &script, "onUpdate", |_| Vec::new()),
+                )
+                .await
+                .expect("scene update did not settle")
+                .unwrap();
+            })
+        });
+        run_event_loop(&mut runtime);
+
+        assert_eq!(
+            eval(&mut runtime, "immediateOrder.join(',')".to_owned()).unwrap(),
+            "initial microtask,first,second,nested microtask,nested,update finished",
+            "is_server={is_server}"
+        );
+        let state = runtime.op_state();
+        let state = state.borrow();
+        assert!(state
+            .borrow::<Vec<dcl_types::SceneLogMessage>>()
+            .iter()
+            .any(|log| log.message.contains("scheduled callback failed")));
+    }
+}
+
+#[test]
 fn intl_and_locale_apis_work() {
     run_scene(
         false,
@@ -87,6 +149,46 @@ fn console_log_reaches_the_scene_log() {
             r#"ERROR "bad""#
         ]
     );
+}
+
+/// A listener that throws is logged, and the dispatch and the scene go on, every time, even when
+/// logging the thrown value throws.
+#[test]
+fn a_throwing_event_listener_is_logged_and_dispatch_goes_on() {
+    let mut runtime = client_runtime();
+    let outcome = eval(
+        &mut runtime,
+        r#"
+        const ran = [];
+        const thrown = {
+            first: new Error("first listener failed"),
+            unloggable: { get detail() { throw new Error("logging failed"); } },
+            second: new Error("second listener failed"),
+        };
+        for (const [name, value] of Object.entries(thrown)) {
+            const controller = new AbortController();
+            controller.signal.addEventListener("abort", () => { throw value; });
+            controller.signal.addEventListener("abort", () => ran.push(name));
+            controller.abort();
+        }
+        ran.join(",")
+        "#
+        .to_owned(),
+    );
+    assert_eq!(outcome.as_deref(), Ok("first,unloggable,second"));
+    let state = runtime.op_state();
+    let state = state.borrow();
+    // The logged Error carries its stack, so match each entry's prefix and message.
+    let logs = state.borrow::<Vec<dcl_types::SceneLogMessage>>();
+    let messages = logs.iter().map(|l| l.message.as_str()).collect::<Vec<_>>();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    for (message, name) in messages.iter().zip(["first", "second"]) {
+        assert!(
+            message.starts_with(r#"ERROR "Uncaught error in event listener: ""#)
+                && message.contains(&format!("{name} listener failed")),
+            "{messages:?}"
+        );
+    }
 }
 
 /// serde_v8 results are null-prototype objects; scenes get ordinary objects at every depth.
