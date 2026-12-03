@@ -11,6 +11,7 @@ pub mod content_quality;
 pub mod derive;
 pub mod destinations;
 pub mod handlers;
+pub mod ingestion_notices;
 pub mod interactions;
 pub mod live;
 pub mod mirror;
@@ -23,6 +24,7 @@ pub mod rows;
 pub mod scene_identity;
 pub mod social;
 pub mod v1;
+pub mod visits;
 pub mod voting_power;
 pub mod world_scenes;
 

@@ -485,6 +485,21 @@ pub struct OccupancyParticipant {
     pub joined_at_ms: i64,
 }
 
+/// A complete inventory preserves entries whose state cannot prove live authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParticipantObservation {
+    Active(OccupancyParticipant),
+    Unknown(OccupancyParticipant),
+}
+
+impl ParticipantObservation {
+    pub fn participant(&self) -> &OccupancyParticipant {
+        match self {
+            Self::Active(participant) | Self::Unknown(participant) => participant,
+        }
+    }
+}
+
 /// A protojson int64, which LiveKit's Twirp JSON writes as a string.
 fn json_i64(value: Option<&serde_json::Value>) -> Option<i64> {
     match value? {
@@ -556,10 +571,99 @@ fn recovery_participants(
         .collect()
 }
 
+fn participant_observations(
+    body: &serde_json::Value,
+) -> Result<Vec<ParticipantObservation>, RoomServiceError> {
+    let participants = recovery_participants(body)?;
+    Ok(participants
+        .into_iter()
+        .zip(inventory(body, "participants")?)
+        .map(|(participant, value)| {
+            if value
+                .get("state")
+                .is_some_and(|state| state.as_str() == Some("ACTIVE") || state.as_i64() == Some(2))
+            {
+                ParticipantObservation::Active(participant)
+            } else {
+                ParticipantObservation::Unknown(participant)
+            }
+        })
+        .collect())
+}
+
+fn active_participants(
+    body: &serde_json::Value,
+) -> Result<Vec<OccupancyParticipant>, RoomServiceError> {
+    Ok(participant_observations(body)?
+        .into_iter()
+        .filter_map(|entry| match entry {
+            ParticipantObservation::Active(participant) => Some(participant),
+            ParticipantObservation::Unknown(_) => None,
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod recovery_contract_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn complete_observations_preserve_unknown_states() {
+        for body in [json!({}), json!({"participants": []})] {
+            assert!(participant_observations(&body).unwrap().is_empty());
+        }
+        for state in [
+            None,
+            Some(json!("JOINED")),
+            Some(json!(1)),
+            Some(json!("DISCONNECTED")),
+            Some(json!(null)),
+            Some(json!("INVALID")),
+        ] {
+            let mut row = json!({"identity":"a", "sid":"PA_a"});
+            if let Some(state) = state {
+                row["state"] = state;
+            }
+            let result = participant_observations(&json!({"participants":[row]})).unwrap();
+            assert!(matches!(&result[..], [ParticipantObservation::Unknown(p)] if p.sid == "PA_a"));
+        }
+        for state in [json!("ACTIVE"), json!(2)] {
+            let result = participant_observations(
+                &json!({"participants":[{"identity":"a","sid":"PA_a","state":state}]}),
+            )
+            .unwrap();
+            assert!(matches!(&result[..], [ParticipantObservation::Active(p)] if p.sid == "PA_a"));
+        }
+        for body in [
+            json!(null),
+            json!({"participants":null}),
+            json!({"participants":[{"identity":"a","sid":"PA_a"},{"identity":"a","sid":"PA_b"}]}),
+            json!({"participants":[{"identity":"a"}]}),
+        ] {
+            assert!(participant_observations(&body).is_err());
+        }
+    }
+
+    #[test]
+    fn authority_records_require_explicit_active_state() {
+        let participants = active_participants(&json!({"participants":[
+            {"identity":"active-name","sid":"PA_a","state":"ACTIVE"},
+            {"identity":"active-number","sid":"PA_b","state":2},
+            {"identity":"joining","sid":"PA_c","state":"JOINING"},
+            {"identity":"joined","sid":"PA_f","state":1},
+            {"identity":"departed","sid":"PA_d","state":"DISCONNECTED"},
+            {"identity":"unknown","sid":"PA_e"},
+        ]}))
+        .unwrap();
+        assert_eq!(
+            participants
+                .iter()
+                .map(|p| p.sid.as_str())
+                .collect::<Vec<_>>(),
+            ["PA_a", "PA_b"]
+        );
+    }
 
     #[test]
     fn complete_empty_is_distinct_from_invalid_and_duplicate_inventory() {
@@ -818,6 +922,43 @@ impl<'a> RoomServiceClient<'a> {
         )
     }
 
+    /// Bounded records explicitly marked ACTIVE. A caller using these as
+    /// authority must first establish that this API endpoint uses the live
+    /// room reader; filtering state does not make a stored inventory current.
+    pub async fn active_participants(
+        &self,
+        room: &str,
+    ) -> Result<Vec<OccupancyParticipant>, RoomServiceError> {
+        active_participants(
+            &self
+                .call_bounded(
+                    "ListParticipants",
+                    room,
+                    serde_json::json!({"room":room}),
+                    2 * 1024 * 1024,
+                )
+                .await?,
+        )
+    }
+
+    /// One complete, bounded inventory, including unknown participant states.
+    /// Absence is meaningful only after the caller establishes a live reader.
+    pub async fn participant_observations(
+        &self,
+        room: &str,
+    ) -> Result<Vec<ParticipantObservation>, RoomServiceError> {
+        participant_observations(
+            &self
+                .call_bounded(
+                    "ListParticipants",
+                    room,
+                    serde_json::json!({"room": room}),
+                    2 * 1024 * 1024,
+                )
+                .await?,
+        )
+    }
+
     pub async fn delete_room(&self, room: &str) -> Result<(), RoomServiceError> {
         match self
             .call("DeleteRoom", room, serde_json::json!({ "room": room }))
@@ -884,6 +1025,15 @@ impl<'a> RoomServiceClient<'a> {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Ask the allocator for the room, creating it when absent, in one RPC.
+    pub async fn create_or_get_room_info(
+        &self,
+        room: &str,
+    ) -> Result<serde_json::Value, RoomServiceError> {
+        self.call("CreateRoom", room, serde_json::json!({"name": room}))
+            .await
     }
 
     /// Create an empty room only after a definite missing-room removal rejection. Creation
@@ -1131,7 +1281,6 @@ impl<'a> RoomServiceClient<'a> {
         expected_sid: Option<&str>,
         fields: serde_json::Map<String, serde_json::Value>,
     ) -> Result<Option<String>, RoomServiceError> {
-        let _guard = room_metadata_write_lock().lock().await;
         let info = self
             .get_room_info(room)
             .await?
@@ -1153,6 +1302,12 @@ impl<'a> RoomServiceClient<'a> {
             }
             _ => return Err(RoomServiceError::InvalidResponse),
         };
+        if fields
+            .iter()
+            .all(|(key, value)| metadata.get(key) == Some(value))
+        {
+            return Ok(Some(sid.to_owned()));
+        }
         metadata.extend(fields);
         let updated = self
             .call(
@@ -1167,73 +1322,6 @@ impl<'a> RoomServiceClient<'a> {
             return Err(RoomServiceError::InvalidResponse);
         }
         Ok(Some(sid.to_owned()))
-    }
-
-    pub async fn append_to_room_metadata_array(
-        &self,
-        room: &str,
-        field: &str,
-        value: &str,
-    ) -> Result<(), RoomServiceError> {
-        let _guard = room_metadata_write_lock().lock().await;
-        let Some(info) = self.get_room_info(room).await? else {
-            return Ok(());
-        };
-        let metadata = parse_room_metadata(info.get("metadata").and_then(|m| m.as_str()));
-        if let Some(updated) = metadata_with_appended(metadata, field, value) {
-            self.write_room_metadata(room, updated).await?;
-        }
-        Ok(())
-    }
-
-    /// Rewrites the string array `field` of the room's metadata in one read and
-    /// one write under the metadata lock: `rewrite` gets the current strings
-    /// (non-strings are dropped) and returns the new array. Nothing is written
-    /// when it is unchanged or the room is missing.
-    pub async fn rewrite_room_metadata_array(
-        &self,
-        room: &str,
-        field: &str,
-        rewrite: impl FnOnce(Vec<String>) -> Vec<String>,
-    ) -> Result<(), RoomServiceError> {
-        let _guard = room_metadata_write_lock().lock().await;
-        let Some(info) = self.get_room_info(room).await? else {
-            return Ok(());
-        };
-        let mut metadata = parse_room_metadata(info.get("metadata").and_then(|m| m.as_str()));
-        let current: Vec<String> = match metadata.get(field) {
-            Some(serde_json::Value::Array(a)) => a
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let updated = rewrite(current.clone());
-        if updated == current {
-            return Ok(());
-        }
-        metadata.insert(
-            field.to_string(),
-            serde_json::Value::Array(updated.into_iter().map(serde_json::Value::String).collect()),
-        );
-        self.write_room_metadata(room, metadata).await
-    }
-
-    pub async fn remove_from_room_metadata_array(
-        &self,
-        room: &str,
-        field: &str,
-        value: &str,
-    ) -> Result<(), RoomServiceError> {
-        let _guard = room_metadata_write_lock().lock().await;
-        let Some(info) = self.get_room_info(room).await? else {
-            return Ok(());
-        };
-        let metadata = parse_room_metadata(info.get("metadata").and_then(|m| m.as_str()));
-        if let Some(updated) = metadata_with_removed(metadata, field, value) {
-            self.write_room_metadata(room, updated).await?;
-        }
-        Ok(())
     }
 }
 
@@ -1968,6 +2056,23 @@ mod tests {
             });
         });
         (format!("http://{addr}"), rx)
+    }
+
+    #[tokio::test]
+    async fn create_or_get_room_uses_allocator_without_inventory() {
+        let (host, rx) = capture_once("200 OK", r#"{"name":"room-a","sid":"RM_a"}"#).await;
+        let http = reqwest::Client::new();
+        let room = RoomServiceClient::new(&http, &host, "key", "secret")
+            .create_or_get_room_info("room-a")
+            .await
+            .unwrap();
+        assert_eq!(room["sid"], "RM_a");
+        let request = rx.await.unwrap();
+        assert_eq!(
+            request.line,
+            "POST /twirp/livekit.RoomService/CreateRoom HTTP/1.1"
+        );
+        assert_eq!(request.body, serde_json::json!({"name":"room-a"}));
     }
 
     #[tokio::test]
