@@ -79,7 +79,14 @@ struct World {
     adapter_refusal: Option<u16>,
     /// pointer -> identities in the room that are not wallets (a stream ingress)
     streams: HashMap<String, usize>,
+    /// Run once after the next pod read is answered: what another writer does before the
+    /// reader's next call.
+    after_get: Option<Interleaved>,
+    /// Run once as the next pod delete arrives, before its preconditions are checked.
+    before_delete: Option<Interleaved>,
 }
+
+type Interleaved = Box<dyn FnOnce(&mut World) + Send>;
 
 impl World {
     fn bump(&mut self, name: &str) {
@@ -136,8 +143,14 @@ async fn create_pod(State(w): State<Shared>, Json(mut pod): Json<Value>) -> Resp
 }
 
 async fn get_pod(State(w): State<Shared>, Path((_, name)): Path<(String, String)>) -> Response {
-    match w.lock().pods.get(&name) {
-        Some(pod) => Json(pod.clone()).into_response(),
+    let mut w = w.lock();
+    let pod = w.pods.get(&name).cloned();
+    let interleaved = w.after_get.take();
+    if let Some(run) = interleaved {
+        run(&mut w);
+    }
+    match pod {
+        Some(pod) => Json(pod).into_response(),
         None => status(404, "NotFound"),
     }
 }
@@ -149,6 +162,10 @@ async fn delete_pod(
 ) -> Response {
     let options: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let mut w = w.lock();
+    let interleaved = w.before_delete.take();
+    if let Some(run) = interleaved {
+        run(&mut w);
+    }
     let Some(pod) = w.pods.get(&name) else {
         return status(404, "NotFound");
     };
@@ -1006,6 +1023,63 @@ async fn a_roster_that_cannot_be_read_never_stops_a_pod() {
     };
     h.controller.handle_event(&leave).await;
     assert!(empty_since(&h, SCENE_A).is_null());
+}
+
+/// A join and the stop of its stamped pod race. Whichever write lands first, the room keeps a
+/// pod: the loser fails on the pod's version.
+#[tokio::test]
+async fn a_join_racing_the_stop_of_its_pod_never_loses_the_room() {
+    let h = harness().await;
+    h.controller.handle_event(&join(SCENE_A)).await;
+    let first = h.pod(SCENE_A).unwrap()["metadata"]["uid"].clone();
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE] = json!("2026-01-01T00:00:00Z");
+    });
+    // The stop wins: the pod is deleted after the join read it and before the join's clear.
+    h.world.lock().after_get = Some(Box::new(|w: &mut World| {
+        w.pods.remove(&name_of(SCENE_A));
+    }));
+    h.controller.handle_event(&join(SCENE_A)).await;
+    assert!(
+        h.pod(SCENE_A).is_none(),
+        "the clear failed on the deleted pod"
+    );
+    h.controller.reconcile().await.unwrap();
+    let second =
+        h.pod(SCENE_A).expect("the queued room was started again")["metadata"]["uid"].clone();
+    assert_ne!(first, second);
+
+    // The clear wins: the join lands after the pass decided to stop and before its delete.
+    {
+        let mut w = h.world.lock();
+        w.rooms.insert("1,2".into(), vec![]);
+        w.before_delete = Some(Box::new(|w: &mut World| {
+            let name = name_of(SCENE_A);
+            w.rooms.insert("1,2".into(), wallet());
+            w.pods.get_mut(&name).unwrap()["metadata"]["annotations"]
+                .as_object_mut()
+                .unwrap()
+                .remove(ANNOTATION_ROOM_EMPTY_SINCE);
+            w.bump(&name);
+        }));
+    }
+    h.edit_pod(SCENE_A, |pod| {
+        pod["metadata"]["annotations"][ANNOTATION_ROOM_EMPTY_SINCE] = json!("2026-01-01T00:00:00Z");
+    });
+    h.second.reconcile().await.unwrap();
+    assert!(
+        h.world.lock().before_delete.is_none(),
+        "the pass tried the delete"
+    );
+    assert_eq!(
+        h.pod(SCENE_A)
+            .expect("the delete failed on the changed pod")["metadata"]["uid"],
+        second
+    );
+    assert!(empty_since(&h, SCENE_A).is_null());
+    // The next pass reads players and keeps it.
+    h.second.reconcile().await.unwrap();
+    assert_eq!(h.pod(SCENE_A).unwrap()["metadata"]["uid"], second);
 }
 
 #[tokio::test]
