@@ -135,6 +135,10 @@
   --connection-modal-radius: 48px;
   /* The NAME upsell panel at the foot of the name editor. */
   --promo-bg: linear-gradient(105deg, #7b2ea8 0%, #a92e93 100%);
+  /* The toast of a gift that arrived: the pill, and its picture's round frame and rim. */
+  --gift-toast-bg: linear-gradient(180deg, #c63bd4 0%, #7a2bc6 100%);
+  --gift-toast-frame: radial-gradient(circle, #a23ad6 0%, #5c1f9e 100%);
+  --gift-toast-ring: var(--dcl-primary-alt-primary-alt);
 
   /* ---- radii ---- */
   --r-control: 10px;
