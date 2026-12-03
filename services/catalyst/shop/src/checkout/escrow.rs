@@ -78,7 +78,7 @@ pub async fn reclaim(
         ActionTarget {
             escrow,
             collection_hex: &collection_hex(collection),
-            token_id_text: &body.token_id,
+            token_id_text: &token_id.to_string(),
             buyer_hex: None,
         },
         idem.as_deref(),
@@ -114,7 +114,7 @@ pub async fn release(
         ActionTarget {
             escrow,
             collection_hex: &collection_hex(collection),
-            token_id_text: &body.token_id,
+            token_id_text: &token_id.to_string(),
             buyer_hex: Some(&format!("{buyer:#x}")),
         },
         idem.as_deref(),
@@ -181,27 +181,29 @@ async fn broadcast_action(
     let escrow_hex = format!("{escrow:#x}");
     let chain_id = chain_id_column(state.settings.collections_chain_id)?;
 
-    // The claim time fences this caller's record and failure mark: a row
-    // re-armed by another caller since then is not this caller's to send.
-    let claimed_at = crate::evm::now();
-    let id = match idem {
+    // The claim's database-clock stamp fences this caller's record and
+    // failure mark: a row re-armed by another caller since then is not this
+    // caller's to send.
+    let (id, claimed_at) = match idem {
         Some(key) => {
-            let claim = claim_escrow_action(
-                &state.pool,
-                &EscrowActionClaim {
-                    key,
-                    action: action.as_str(),
-                    collection: collection_hex,
-                    token_id: token_id_text,
-                    buyer: buyer_hex,
-                    escrow_address: &escrow_hex,
-                    chain_id,
-                },
-                claimed_at,
-            )
-            .await?;
+            let request = EscrowActionClaim {
+                key,
+                action: action.as_str(),
+                collection: collection_hex,
+                token_id: token_id_text,
+                buyer: buyer_hex,
+                escrow_address: &escrow_hex,
+                chain_id,
+            };
+            let stamped = claim_escrow_action(&state.pool, &request).await?;
+            let claim = stamped.claim;
 
-            if !claim.claimed {
+            // A re-armed claim reports the status it had before (`error`, or
+            // `pending` for a stale claim taken over) and is this caller's
+            // to send.
+            if claim.rearmed {
+                tracing::info!(idempotency_key = %key, action = action.as_str(), prior = claim.status(), "re-arming escrow action (its prior attempt failed or stopped before its record, or was released as dead)");
+            } else if !claim.claimed {
                 match claim.status() {
                     // A confirmed action replays too: an admin grant reclaim
                     // whose send timed out after its record, and which the
@@ -217,14 +219,8 @@ async fn broadcast_action(
                         return Ok(tx_hash);
                     }
 
-                    "error" => {
-                        if !claim.rearmed {
-                            return Err(ApiError::Conflict(format!(
-                                "an escrow {} for idempotencyKey {key:?} is already in flight; not re-broadcasting \u{2014} retry after it settles",
-                                action.as_str()
-                            )));
-                        }
-                        tracing::info!(idempotency_key = %key, action = action.as_str(), "re-arming errored escrow action (its prior transaction failed before its record or was released as dead)");
+                    "error" | "pending" => {
+                        return Err(refuse_unrearmed(&state.pool, &request).await?);
                     }
 
                     status => {
@@ -235,15 +231,26 @@ async fn broadcast_action(
                     }
                 }
             }
-            recorded::id_of(&state.pool, Ledger::EscrowActions, key).await?
+            let claimed_at = stamped.claimed_at.ok_or_else(|| {
+                ApiError::Internal(format!(
+                    "escrow action {key:?} was claimed without a claim stamp"
+                ))
+            })?;
+            (
+                recorded::id_of(&state.pool, Ledger::EscrowActions, key).await?,
+                claimed_at,
+            )
         }
         // Without a key the row is inserted `pending` first, so the
-        // transaction is still recorded before it is sent.
+        // transaction is still recorded before it is sent. Such a row can
+        // never be claimed again; the reconciler marks it `error` once it is
+        // left `pending` with nothing recorded past the takeover delay.
         None => {
-            sqlx::query_scalar(
+            sqlx::query_as(
                 "INSERT INTO shop.escrow_actions \
-                 (action, collection, token_id, buyer, escrow_address, chain_id, status, created_at, updated_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $7) RETURNING id",
+                 (action, collection, token_id, buyer, escrow_address, chain_id, status, write_ahead, created_at, updated_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, 'pending', true, timezone('UTC', now()), timezone('UTC', now())) \
+                 RETURNING id, updated_at",
             )
             .bind(action.as_str())
             .bind(collection_hex)
@@ -251,7 +258,6 @@ async fn broadcast_action(
             .bind(buyer_hex)
             .bind(&escrow_hex)
             .bind(chain_id)
-            .bind(claimed_at)
             .fetch_one(&state.pool)
             .await?
         }
@@ -274,4 +280,59 @@ async fn broadcast_action(
         "escrow action recorded + broadcast"
     );
     Ok(tx_hash)
+}
+
+/// The 409 for a keyed claim whose `error` or `pending` row was not re-armed,
+/// read from the row as it stands: claimed for another action or item,
+/// claimed under another escrow address (the configured one changed), a
+/// `pending` row kept from before write-ahead claims (it may have been sent,
+/// so only an operator settles it), re-armed by another request, or a claim
+/// still in flight.
+async fn refuse_unrearmed(
+    pool: &sqlx::PgPool,
+    claim: &EscrowActionClaim<'_>,
+) -> Result<ApiError, ApiError> {
+    let key = claim.key;
+    let action = claim.action;
+    let row: Option<(bool, Option<String>, bool, String)> = sqlx::query_as(
+        "SELECT action = $2 AND collection IS NOT DISTINCT FROM $3 AND token_id IS NOT DISTINCT FROM $4 \
+                AND buyer IS NOT DISTINCT FROM $5, \
+                escrow_address, write_ahead, status \
+         FROM shop.escrow_actions WHERE idempotency_key = $1",
+    )
+    .bind(key)
+    .bind(action)
+    .bind(claim.collection)
+    .bind(claim.token_id)
+    .bind(claim.buyer)
+    .fetch_optional(pool)
+    .await?;
+    let Some((same_item, escrow_address, write_ahead, status)) = row else {
+        return Ok(ApiError::Conflict(format!(
+            "an escrow {action} for idempotencyKey {key:?} is in flight; not re-broadcasting \u{2014} retry after it settles"
+        )));
+    };
+    Ok(ApiError::Conflict(if !same_item {
+        format!(
+            "idempotencyKey {key:?} was claimed for another escrow action or item; use a new key for this {action}"
+        )
+    } else if escrow_address.as_deref() != Some(claim.escrow_address) {
+        format!(
+            "idempotencyKey {key:?} was claimed under escrow address {}, not the configured {} (the escrow address changed); nothing was sent \u{2014} reconcile the old row manually and use a new key",
+            escrow_address.as_deref().unwrap_or("(none)"),
+            claim.escrow_address
+        )
+    } else if status == "pending" && !write_ahead {
+        format!(
+            "an escrow {action} for idempotencyKey {key:?} is pending from before claims recorded their transaction first; it may have been sent and needs manual reconciliation (see DATABASE.md, \"Recorded escrow actions and NAME transfers\")"
+        )
+    } else if status == "error" {
+        format!(
+            "an escrow {action} for idempotencyKey {key:?} was re-armed by another request; not re-broadcasting \u{2014} retry after it settles"
+        )
+    } else {
+        format!(
+            "an escrow {action} for idempotencyKey {key:?} is in flight (status {status:?}); not re-broadcasting \u{2014} retry after it settles"
+        )
+    }))
 }

@@ -4271,29 +4271,86 @@ the NAMEs signer and the credits revoker) allocates a nonce under
 `pg_advisory_xact_lock(hashtextextended('relayer-nonce:<chain id>:<lowercase
 address>', 0))`. The lock is held in a transaction of its own, on one connection
 of the shared pool, from the `pending` nonce read through signing, the caller's
-`record` step and `eth_sendRawTransaction`. The transaction touches no rows and
-sets `idle_in_transaction_session_timeout` to 5 minutes, above the critical
-section's worst case. See the
+`record` step and `eth_sendRawTransaction`. The transaction sets
+`idle_in_transaction_session_timeout` to 5 minutes, above the critical
+section's worst case, and touches only the wallet's `shop.relayer_nonces` and
+`shop.relayer_sent_nonces` rows (below). See the
 [ADR](docs/adr/2026-12-01-relayer-nonce-lock.md).
+
+`shop.relayer_nonces` holds one row per chain and lowercase relayer address
+(primary key `(chain_id, address)`, checked lowercase): `last_nonce`, the
+highest nonce a send was attempted with; `max_pending`, the highest `pending`
+count read, or brought by a gap fill; and `pending_rose_at`, the database clock
+(`clock_timestamp()`) when that count last rose or a send was last signed at it
+above `last_nonce`.
+`shop.relayer_sent_nonces` holds, per chain, lowercase relayer address and
+nonce (primary key `(chain_id, address, nonce)`), the transaction a send was
+attempted with there (`tx_hash`) and when (`sent_at`). Under the lock the signer
+reads the `pending` count `p` and runs one statement that raises
+`max_pending`/`pending_rose_at` when `p > max_pending` and returns the row. The
+nonce is `p` with no row or when `p > last_nonce`. Otherwise it is
+`last_nonce + 1` while `pending_rose_at` is within `NONCE_GAP_SECS` (120 s) of
+the database clock. After that the signer reads up to four
+`shop.relayer_sent_nonces` rows from `p` up (one primary-key range read) and
+looks up each transaction in nonce order. It fills the first nonce whose
+transaction the node answers an explicit null for, both the transaction and its
+receipt, once that transaction's `sent_at` is `NONCE_GAP_SECS` old. It passes
+over a nonce whose transaction is newer and answered null, and a nonce whose
+transaction the node finds, logging an error when the latter was sent more
+than ten minutes before. It signs
+`last_nonce + 1` when a lookup fails, when a nonce has no row, or when the rows
+it read are all held. After `eth_sendRawTransaction` was attempted, one statement
+upserts the transaction at its nonce in `shop.relayer_sent_nonces` and upserts
+`shop.relayer_nonces`, setting `last_nonce` to `GREATEST(last_nonce, nonce)`.
+When the nonce was the `pending` count above `last_nonce`, it also sets
+`pending_rose_at` to the clock. A gap fill leaves the window running and sets
+`max_pending` to at least its nonce plus one, so several aged gaps are filled
+on consecutive sends. A gap fill the node refuses ("replacement transaction
+underpriced", "nonce too low", or a refusal the relay already believes) stores
+nothing new: one statement sets the existing row's `sent_at` to the clock and
+keeps its `tx_hash`, since the refusal may mean a node holds that transaction.
+A fill that gets no answer is stored like any other send that may have gone
+out. Every 64 nonces the same statement deletes the
+wallet's `shop.relayer_sent_nonces` rows below the `finalized` transaction
+count read just before it. A definite not-sent answer (an error before the
+send, a lock session that ended, a node refusal answered as not sent) writes
+nothing. `rebroadcast` writes nothing. Both statements run on the lock's
+transaction, so they commit when the lock is released, and a session that ends
+early loses them with it. The send, the write and the commit run in a task of
+their own, and that task logs the outcome, so a dropped caller cannot roll
+back a nonce already sent and still leaves a log line. An
+operator clears a nonce held by a transaction that never mines by sending a
+replacement at that nonce with a higher fee, and a gap at a nonce with no row
+by sending a transaction at it. See the
+[stored nonce ADR](docs/adr/2026-12-02-relayer-stored-nonce.md).
 
 The re-send of a recorded transaction (`rebroadcast`) takes the same lock
 around its send. Under the lock it does not send the recorded bytes when the
 `pending` count has passed their nonce and the node does not know them.
 
-Workload: one lock transaction per relayed, signed or re-sent transaction. Each
+Workload: one lock transaction per relayed, signed or re-sent transaction, with
+one primary-key read-and-update of `shop.relayer_nonces` and one statement
+writing both tables per signed send. Past the window, a send also reads up to
+four `shop.relayer_sent_nonces` rows and looks up each, two RPCs per lookup. One
+send in 64 also reads the finalized count, one RPC. `shop.relayer_nonces` holds
+one row per relayer wallet and chain. `shop.relayer_sent_nonces` holds the
+wallet's nonces from its finalized count up, plus up to 64 sent since the last
+prune; while the `finalized` read fails it grows by one row per send. Each
 signer has at most one transaction open or waiting per process, because the
 signer's process mutex is taken first. Invariant: processes that share a key and
 read one consistent RPC endpoint never sign two transactions with one nonce on
 one chain, and never re-send a recorded transaction beside another one at its
-nonce. No nonce is stored, so the invariant holds only while the node's
-`pending` count includes every transaction it has accepted. A load-balanced
-endpoint whose backends lag one another can still return a stale count. A
-stored last nonce, used as `max(pending, last + 1)`, would remove that
-dependency. The `record` step of any `send_direct_call_recorded` caller runs
-under the lock and writes its claim row through the pool, on a second
-connection. It must wait on no other send of the same signer, so it cannot
-deadlock against the lock. Changing the key text, what the lock covers or its
-timeout updates this section and the ADR.
+nonce. With a load-balanced endpoint whose backends lag one another, the stored
+nonce keeps that invariant while the lag stays under `NONCE_GAP_SECS`, or longer
+when the node finds the stored transaction at that nonce. It can still fail when
+a backend lags longer and does not find it, or when a process crashes after a
+send and before the lock transaction commits. The bootstrap defines both tables;
+an existing database gains them from the object pass, so no step exists. No importer reads or writes it. The
+`record` step of any `send_direct_call_recorded` caller runs under the lock and
+writes its claim row through the pool, on a second connection. It must wait on
+no other send of the same signer, so it cannot deadlock against the lock.
+Changing the key text, what the lock covers, its timeout, or the nonce rule
+updates this section and the ADRs.
 
 ## Daily MANA/USD closes
 
@@ -4380,7 +4437,10 @@ Invariants:
 - A listing needs a published open verdict from a marketplace the trade
   events index watches on its chain. An event in
   `shop.trade_event` past that publication withholds the matching order,
-  signer's orders at that venue, or venue's orders, according to the event. A trade also needs its own folded verdict, and
+  signer's orders at that venue, or venue's orders, according to the event.
+  The read looks for those events only while the network's latest
+  `shop.trade_event`, read in the same statement, is past that publication.
+  Otherwise none can match. A trade also needs its own folded verdict, and
   a V3 verdict needs a verified cancellation digest. An item order's
   creator and minter evidence must match its chain. Testnet rows must
   also be verified.
@@ -4473,6 +4533,24 @@ sorted, deduplicated ID list held under the configured cache capacity and TTL,
 so changes to scene eligibility may remain cached until expiry. GET and batch
 POST use the same resolver; photo privacy, review and deletion filters apply
 after resolution. Production lookup rates and latency have not been measured.
+
+## Registry world manifest
+
+`GET /asset-bundle-registry/worlds/{world_name}/manifest` answers a world this
+node holds as its own from the worlds core (`core::manifest::registry_layout`,
+reached through Explore's `WorldLayouts` interface); other worlds are forwarded
+to the Registry source. The core reads, on the shared pool, the world row by its
+primary key (not a mirrored copy; `blocked_since`; the entity ids of its local
+scenes), then the one manifest query that `GET /world/{name}/manifest` also runs
+(`core::store::read_manifest`): the distinct parcels of the world's scenes in
+numeric x then y order, their count and the world's `spawn_coordinates`. For the
+Registry the query leaves out mirrored scenes and scenes whose entity id is on the
+content denylist (checked in process against the id list the first read returns) and
+lists every parcel; the worlds route keeps its cap of 500 listed parcels and counts
+every scene. Both reads use the `(world_name, entity_id)` primary key of
+`worlds.world_scenes`; no table, index, cache or setting is added. A name on the
+worlds name deny list and a blocked world answer the empty layout. The answer
+carries `Cache-Control: no-store`, and a read error answers `502`.
 
 ## Wallet rental reads
 
@@ -7133,6 +7211,28 @@ shorten the interval and trigger a fresh read. The partial
 future expiry per network. A request waiting for a fetch of the same key
 releases its database connection.
 
+Unless the same setting is 0, the Shop's default feeds are read every 60 s
+(`shop::market::feed_warmer`). The database's cache is shared, so one process
+in the fleet does it: the warmer is a fleet-wide job (`shop-feed-warmer`)
+that runs under its lease. An API replica, which runs no fleet jobs, stands
+it down.
+- **The feeds** are the first pages the Shop's clients open on
+  `/v3/catalog/unified`: All, wearable and emote, newest first, on sale, one
+  row per item, 48 to a page. Each is read twice: as is, and with
+  `listingType=primary`, which the clients send for a visitor without the
+  Marketplace.
+- **How it reads.** It is the route's own read, one feed at a time. The first
+  pass runs within 60 s of taking the lease, at a random point. Its page
+  statement runs under a 60 s bound, where a request's is 10 s, so a cold
+  page is read in full.
+- **Pass outcome.** A pass is the job's success only when it read all six
+  feeds. A failed read, or a pass cut short by shutdown, is a failed pass.
+  After failures the wait doubles, up to 15 minutes.
+- **What it does and doesn't do.** It answers no request: every request
+  still reads live under its own bound, with its own gate and proofs. It only
+  keeps the pages those feeds touch in the database's cache, so a request
+  finds them cold less often.
+
 The transaction holds a pooled connection, so a reader never waits on
 anything else while it holds it:
 - pool work that reads no catalogue row runs before the transaction opens or
@@ -8870,6 +8970,41 @@ hashes. Both indexes contain only pending and sent rows. The partial index adds 
 work when revocations enter or leave those states. See [the measured query
 plans](METRICS.md#credit-revocation-sweep).
 
+### Broker dead-transaction release
+
+`shop.broker_purchases` records each leg's signed transaction (`signed_tx`
+for the buy, `forward_signed_tx` for the forward) before it is broadcast
+(`shop/src/checkout/broker.rs`). Workload: the dead look and the releases
+below update one row by `idempotency_key`, on a resume or retry of a claim
+whose recorded leg can never mine; they add no index.
+
+Invariants:
+
+- `recorded_at` is set from the database clock with each record of a leg
+  (`record_buy`, `record_forward`) and cleared by a dead release. The
+  restore of a released buy that mined after all clears it too: that buy
+  has a receipt and no `signed_tx`, and the dead look reads a `sent` buy
+  only with `signed_tx`.
+- A look that finds the recorded leg can never mine sets `dead_seen_at`
+  once, from the database clock; a look that finds it alive clears it. A
+  look at least ten minutes after the first by the same clock confirms it,
+  so replica clock skew cannot shorten the gap.
+- A confirmed dead leg is released only if it was recorded
+  (`COALESCE(recorded_at, created_at)`) at most seven days earlier: a key
+  re-armed long after its first claim still releases its newest
+  transaction. An older one is left for manual reconciliation. A leg
+  recorded before `recorded_at` existed falls back to `created_at`, written
+  from the claiming replica's clock, so only those rows compare a replica
+  time with the database clock; the skew is negligible against seven days.
+- Both releases (the buy back to `error`, the forward back to `bought`) are
+  fenced on the leg's hash and on the dead look still being ten minutes old
+  by the database clock, so a look that found the leg alive in between
+  releases nothing.
+- The takeover of a `pending` claim with no recorded transaction compares
+  `updated_at`, the claimant's own claim time, against the taking-over
+  replica's clock; the claimant's record is fenced on that exact value, so
+  it stays a replica-clock timestamp.
+
 ### Recorded escrow actions and NAME transfers
 
 `shop.escrow_actions` and `shop.name_transfers` record each transaction
@@ -8919,9 +9054,43 @@ Invariants:
 - The re-armed claim checks `released_tx_hashes` before signing: a released
   transaction with a successful receipt is recorded again (`sent`) instead
   of sending another.
-- A NAME transfer's `error` row is re-armed only by a request for the same
-  `registrar`, `token_id` and `to_address`; another request with that key
-  is refused.
+- Every claim and keyless insert sets `write_ahead`: its transaction is
+  recorded before it is sent, so a `write_ahead` row still `pending` with no
+  `tx_hash` sent nothing. Each claim and re-arm stamps `updated_at` with the
+  database clock and returns it as the caller's claim time. A claim with the
+  key takes such a row over once its `updated_at` is more than five minutes
+  older than the database clock. Five minutes is the nonce lock's
+  idle-in-transaction bound, which covers one holder's critical section (the
+  signing RPCs and the record); a caller queued behind several slow senders
+  on the in-process send lock, which has no timeout, can wait longer. The
+  same fenced `UPDATE` stamps the new claim time: the earlier caller's
+  record, failure mark and restore then match no row, and of two concurrent
+  takeovers only one matches. A caller taken over while it waited therefore
+  signs, fails its record, broadcasts nothing and answers 409 ("nothing was
+  sent by this request"); only the new claimant's transaction goes out, so
+  nothing is sent twice. A caller past the grace that nobody took over
+  records and sends as usual. Both sides read the database clock, so
+  replicas' clock skew cannot shorten the grace. A row kept from
+  before the column (`write_ahead` false) may have been sent before its
+  record, so its `pending` is never taken over: a request with its key is
+  answered 409 naming manual reconciliation (procedure below).
+- A prior row (`error`, or a stale `write_ahead` `pending`) is re-armed only
+  by a request naming the same transaction: for a NAME transfer the same
+  `registrar`, `token_id` and `to_address`, for an escrow action the same
+  `action`, `collection`, `token_id`, `buyer` and `escrow_address`. Both
+  ledgers store `token_id` in canonical decimal, so `007` and `7` name the
+  same token. Another request with that key is refused and sends nothing; when only the
+  `escrow_address` differs (the configured escrow changed), the 409 says so.
+- A keyless escrow action can never be claimed again. Each escrow reconcile
+  pass marks `error` up to 100 keyless `write_ahead` rows left `pending`
+  with no `tx_hash` for more than five minutes on the database clock, which
+  also stamped their insert (`updated_at` before `now()` minus 300 s),
+  fenced on those
+  same conditions, through `escrow_actions_keyless_pending_idx` (`id` where
+  `status = 'pending'` and `idempotency_key IS NULL`). That index holds only
+  in-flight keyless rows, so it stays nearly empty and costs one small
+  insert and delete per keyless action. A database error in this sweep is
+  logged and the pass goes on to its receipts.
 - The reconciler sends again an escrow reclaim released as dead
   (`shop/src/checkout/reconcile.rs`): a row with `action = 'reclaim'`,
   `status = 'error'` and at least one released hash, idle for the two-minute
@@ -9014,6 +9183,46 @@ ORDER BY a.id;
    longer wanted) leave the row as it is: no job reads it again and nothing
    logs it again, and it stays as the record of what was sent. Settle the
    grant and the line by hand if the admin reclaim did not.
+
+Operator procedures:
+
+- A `pending` row with `write_ahead` false and no `tx_hash` (list them with
+  `SELECT id, idempotency_key, created_at FROM shop.escrow_actions WHERE
+  status = 'pending' AND NOT write_ahead AND tx_hash IS NULL`, and the same
+  on `shop.name_transfers`) may have sent a transaction that was never
+  recorded. Check the chain before changing it: whether the action took
+  effect (the token's owner on its collection or the NAME registrar: no
+  longer the escrow or the relayer), and the relayer's transactions on that
+  chain after the row's `created_at`, with the relayer's `finalized`
+  transaction count past every nonce it used then, so nothing of it is still
+  pending. If the action took effect, record it:
+  `UPDATE ... SET status = 'confirmed', tx_hash = '<tx_hash>' WHERE id = <id>
+  AND status = 'pending' AND NOT write_ahead AND tx_hash IS NULL`. If it
+  provably did not, release the key to be claimed again:
+  `UPDATE ... SET status = 'error', updated_at = timezone('UTC', now())
+  WHERE id = <id> AND status = 'pending' AND NOT write_ahead AND tx_hash IS
+  NULL`; the next request with the key re-arms it and sends.
+- An escrow row stored with a non-canonical `token_id` (leading zeros, such
+  as `007`, written before claims stored the canonical decimal) is refused
+  as claimed for "another escrow action or item" when its key is retried,
+  since the retry compares `7`. Find them with `SELECT id, idempotency_key,
+  token_id, status FROM shop.escrow_actions WHERE token_id ~ '^0[0-9]'`.
+  For one that is `error` or `pending` with no `tx_hash`, rewrite the value
+  to its canonical form, fenced on the row as read:
+  `UPDATE shop.escrow_actions SET token_id = COALESCE(NULLIF(ltrim(token_id,
+  '0'), ''), '0') WHERE id = <id> AND token_id = '<as read>' AND tx_hash IS
+  NULL`. A `pending` row with
+  `write_ahead` false still follows the procedure above. A settled row needs
+  nothing: a replay of `sent` answers its hash without comparing fields.
+- After `LANDILER_ESCROW_ADDRESS` changes, a keyed escrow row claimed under
+  the old address is refused for the new one (409 naming both addresses) and
+  sends nothing: the old escrow may still hold the item, and the call would
+  target another contract. Settle the item on the old escrow by hand, then
+  mark that row `confirmed` with its hash. A fixed-key caller (the release
+  worker's `release:grant:{id}`) stays refused until then; only once the
+  item is provably held by the new escrow and the old row is `error` with
+  no `tx_hash` may the operator set its `escrow_address` to the new one, so
+  the key re-arms against it.
 
 Checkout writes `shop.usage_grants` on one more edge. The credits release
 worker (key `release:grant:{id}`) and the admin grant release (key

@@ -442,6 +442,8 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0106_explore_place_ranking_highlighted_image",
             "0107_explore_place_ingestion_notices",
             "0108_livekit_webhook_retry",
+            "0110_shop_broker_recorded_at",
+            "0111_shop_escrow_name_write_ahead",
             "0112_shop_escrow_reclaim_retry",
         ])
         .collect();

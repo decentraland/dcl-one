@@ -6,7 +6,9 @@
 //! from them first, and released once they provably can never mine
 //! (`super::recorded`). An escrow reclaim released that way is sent again
 //! by the same job, while it has fewer than
-//! [`MAX_RELEASED_RECLAIM_TXS`] released transactions.
+//! [`MAX_RELEASED_RECLAIM_TXS`] released transactions. Keyless escrow actions
+//! left `pending` with nothing recorded, which no claim can take over, are
+//! marked `error`.
 
 use std::sync::Arc;
 
@@ -14,6 +16,7 @@ use chrono::NaiveDateTime;
 use sqlx::Row;
 
 use super::calls::PurchaseMode;
+use super::claims::RECORDED_PENDING_TAKEOVER_SECS;
 use super::recorded::{self, Ledger, Recheck};
 use crate::evm::signer::{DirectSigner, ReceiptOutcome};
 use crate::evm::{State, now};
@@ -196,8 +199,19 @@ pub async fn reconcile_escrow_actions_once(
     signer: &DirectSigner,
     pass_clock: NaiveDateTime,
 ) -> Result<u64, sqlx::Error> {
+    let chain = crate::types::chain_id_column(signer.chain_id())?;
+    // A failure here only delays the sweep to the next pass; the receipt
+    // reconciliation below still runs.
+    let failed = fail_stale_keyless_escrow_actions(&state.pool, chain)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "reconcile: stale keyless escrow sweep failed; will retry next tick");
+            0
+        });
     let retried = retry_dead_reclaims(state, signer, pass_clock).await;
-    Ok(retried + reconcile_recorded_once(state, signer, Ledger::EscrowActions, pass_clock).await?)
+    Ok(failed
+        + retried
+        + reconcile_recorded_once(state, signer, Ledger::EscrowActions, pass_clock).await?)
 }
 
 /// The most transactions one escrow reclaim may have released as dead (its
@@ -585,6 +599,44 @@ pub(crate) async fn rearm_dead_reclaim(
     .bind(row.updated_at)
     .fetch_optional(pool)
     .await
+}
+
+/// Marks `error` the keyless escrow actions (`idempotency_key IS NULL`) left
+/// `pending` with no recorded transaction for longer than
+/// [`RECORDED_PENDING_TAKEOVER_SECS`] on the database clock, which stamped
+/// their insert: their caller stopped
+/// before recording, so nothing was sent, and with no key no claim can ever
+/// take them over. Only `write_ahead` rows: one kept from before that rule may
+/// have been sent before its record. Fenced like the record, so a caller
+/// still signing then records and sends nothing. At most [`DUE_BATCH`] rows
+/// per pass, through `escrow_actions_keyless_pending_idx`.
+async fn fail_stale_keyless_escrow_actions(
+    pool: &sqlx::PgPool,
+    chain: i64,
+) -> Result<u64, sqlx::Error> {
+    let failed = sqlx::query(
+        "UPDATE shop.escrow_actions SET status = 'error', updated_at = timezone('UTC', now()) \
+         WHERE id IN (\
+           SELECT id FROM shop.escrow_actions \
+           WHERE status = 'pending' AND idempotency_key IS NULL AND write_ahead AND tx_hash IS NULL \
+             AND chain_id = $1 AND updated_at < timezone('UTC', now()) - make_interval(secs => $2) \
+           ORDER BY id LIMIT $3) \
+           AND status = 'pending' AND idempotency_key IS NULL AND write_ahead AND tx_hash IS NULL \
+           AND updated_at < timezone('UTC', now()) - make_interval(secs => $2)",
+    )
+    .bind(chain)
+    .bind(f64::from(RECORDED_PENDING_TAKEOVER_SECS))
+    .bind(DUE_BATCH)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if failed > 0 {
+        tracing::warn!(
+            failed,
+            "reconcile: keyless escrow actions left pending with nothing recorded marked 'error'"
+        );
+    }
+    Ok(failed)
 }
 
 /// Settles the due `sent` rows of a one-leg ledger. A row recorded with its

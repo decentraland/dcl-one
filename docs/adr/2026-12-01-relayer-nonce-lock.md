@@ -1,6 +1,6 @@
 # ADR: Relayer nonces are allocated under a PostgreSQL advisory lock
 
-Status: Accepted
+Status: Accepted; amended by [The relayer stores its last nonce and fills gaps after a window](2026-12-02-relayer-stored-nonce.md)
 
 ## Context
 
@@ -56,7 +56,8 @@ transaction holds that nonce, and finality decides the recorded one.
 
 Processes that share a key and a chain take distinct nonces as long as the
 node's `pending` count includes a transaction once `eth_sendRawTransaction` has
-accepted it. That has always been required inside one process. Signers that
+accepted it (the [stored nonce](2026-12-02-relayer-stored-nonce.md) relaxes
+this to a bounded lag). That has always been required inside one process. Signers that
 read `pending` from different RPC endpoints are serialized but can still
 disagree, so a CREDITS_TRIAL_MODE deployment still refuses one key for both the
 revoker and the relay.
@@ -68,7 +69,7 @@ its `record` step. Every `send_direct_call_recorded` caller's `record` step runs
 under the lock and writes its claim row through the pool. It must not wait on
 another send of the same signer, so the lock adds no lock cycle.
 
-No nonce is stored. A load-balanced RPC endpoint whose backends lag one another
-can still return a stale `pending` count. A stored last nonce, used as
-`max(pending, last + 1)`, would remove that dependency and is left for a later
-change.
+A load-balanced RPC endpoint whose backends lag one another can return a stale
+`pending` count. The [stored nonce](2026-12-02-relayer-stored-nonce.md) keeps
+the last nonce sent under this lock and narrows that case. It does not close
+it.
