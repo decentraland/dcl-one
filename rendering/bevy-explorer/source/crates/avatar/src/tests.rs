@@ -1139,7 +1139,16 @@ pub(crate) fn app_with_avatar_scenes() -> App {
     avatar_scenes_app(App::new())
 }
 
+/// `app_with_avatar_scenes`, with `extend` run on the app before it is finished.
+pub(crate) fn app_with_avatar_scenes_and(extend: impl FnOnce(&mut App)) -> App {
+    avatar_scenes_app_and(App::new(), extend)
+}
+
 fn avatar_scenes_app(app: App) -> App {
+    avatar_scenes_app_and(app, |_| ())
+}
+
+fn avatar_scenes_app_and(app: App, extend: impl FnOnce(&mut App)) -> App {
     let mut app = emote_downloads_app(app);
     app.add_plugins((TransformPlugin, ScenePlugin))
         .register_type::<Name>()
@@ -1159,6 +1168,7 @@ fn avatar_scenes_app(app: App) -> App {
         .init_resource::<AssetCache<AvatarMatKey, SceneMaterial>>()
         .init_resource::<AssetCache<AvatarMaskKey, MaskMaterial>>()
         .init_resource::<crate::processing_timing::AvatarProcessingRun>();
+    extend(&mut app);
     app.finish();
     app.cleanup();
     app

@@ -2688,17 +2688,28 @@ mod prop_tests {
 
     /// The app of `played_prop` before its first update, and the lit mesh's material.
     fn prop_app(bounds: SceneBounds, primary: bool) -> (App, AssetId<StandardMaterial>) {
+        prop_app_with(bounds, primary, false, |_| ())
+    }
+
+    /// `prop_app`, the emote played on the upper body when `upper_body`, and `extend` run on the
+    /// app before it is finished.
+    fn prop_app_with(
+        bounds: SceneBounds,
+        primary: bool,
+        upper_body: bool,
+        extend: impl FnOnce(&mut App),
+    ) -> (App, AssetId<StandardMaterial>) {
         use bevy::{
             asset::RenderAssetUsages,
             render::{mesh::PrimitiveTopology, view::VisibilityClass},
         };
 
         use crate::tests::{
-            app_with_avatar_scenes, gltf_with_scene, register_test_emote_gltf, render_definition,
-            TEST_BODY_SHAPE,
+            app_with_avatar_scenes_and, gltf_with_scene, register_test_emote_gltf,
+            render_definition, TEST_BODY_SHAPE,
         };
 
-        let mut app = app_with_avatar_scenes();
+        let mut app = app_with_avatar_scenes_and(extend);
         app.init_asset::<AnimationClip>()
             .init_asset::<bevy_kira_audio::AudioSource>()
             .init_resource::<SceneDrivenAnimationFeedback>()
@@ -2706,7 +2717,7 @@ mod prop_tests {
             .register_type::<Mesh3d>()
             .register_type::<MeshMaterial3d<StandardMaterial>>()
             .register_type::<VisibilityClass>()
-            .add_systems(Update, play_current_emote);
+            .add_systems(Update, (play_current_emote, play_masked_emote));
         let world = app.world_mut();
 
         let mesh = world.resource_mut::<Assets<Mesh>>().add(
@@ -2752,15 +2763,35 @@ mod prop_tests {
         let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
         register_test_emote_gltf(world, PROP_EMOTE, gltf);
 
+        let playback = EmotePlayback {
+            urn: EmoteUrn::new(PROP_EMOTE).unwrap(),
+            ..default()
+        };
+        // the avatar's own player and graph, so its body clip starts once the prop is set up
+        let graph = world
+            .resource_mut::<Assets<AnimationGraph>>()
+            .add(AnimationGraph::new());
         let avatar = world
-            .spawn(ActiveEmote {
-                playback: EmotePlayback {
-                    urn: EmoteUrn::new(PROP_EMOTE).unwrap(),
-                    ..default()
-                },
-                ..default()
-            })
+            .spawn((
+                AnimationPlayer::default(),
+                Clips::default(),
+                AnimationGraphHandle(graph),
+            ))
             .id();
+        if upper_body {
+            world.entity_mut(avatar).insert(MaskedEmote {
+                request: Some(MaskedRequest {
+                    playback,
+                    active: true,
+                }),
+                ..default()
+            });
+        } else {
+            world.entity_mut(avatar).insert(ActiveEmote {
+                playback,
+                ..default()
+            });
+        }
         world.entity_mut(avatar).insert(AvatarAnimPlayer(avatar));
         // the primary avatar's body skips the camera dither (`AvatarSelection::disable_dither`)
         let mut render = render_definition(true, primary);
@@ -2854,6 +2885,16 @@ mod prop_tests {
             !drawn(&app, lit),
             "a prop mesh is not drawn without its scene material"
         );
+        // nor is any mesh still on the glb's material, the unlit one whose material is in too
+        let standard = app
+            .world_mut()
+            .query_filtered::<Entity, With<MeshMaterial3d<StandardMaterial>>>()
+            .iter(app.world())
+            .collect::<Vec<_>>();
+        assert_eq!(standard.len(), 2);
+        assert!(standard.iter().all(|mesh| !drawn(&app, *mesh)));
+        // and the body waits with its prop
+        assert!(!body_clip_started(&mut app));
 
         // set up once the material is in
         app.world_mut()
@@ -2862,6 +2903,78 @@ mod prop_tests {
         app.update();
         prop_material(&app, lit);
         assert!(drawn(&app, lit));
+        assert!(body_clip_started(&mut app));
+    }
+
+    /// whether the avatar's body has started its emote clip
+    fn body_clip_started(app: &mut App) -> bool {
+        let (player, emote) = app
+            .world_mut()
+            .query::<(&AnimationPlayer, &ActiveEmote)>()
+            .single(app.world())
+            .unwrap();
+        let started = player.playing_animations().next().is_some();
+        // the clip's duration is stamped as it starts
+        assert_eq!(started, emote.playback.duration_ms.is_some());
+        started
+    }
+
+    #[test]
+    fn the_players_own_emote_prop_keeps_the_show_out_of_bounds_tag_beside_its_dither_switch() {
+        use common::structs::{PreviewMode, ShowOutOfBounds};
+        use scene_material::{MaterialExtPlugin, SCENE_MATERIAL_SHOW_OUTSIDE_BOUNDS_MESH_TAG};
+
+        // out-of-bounds geometry shown (preview, a loopback realm or the editor): the scene
+        // material's observer adds its bit to the mesh tag as the material goes in
+        let (mut app, _) = prop_app_with(SceneBounds::unbounded(), true, false, |app| {
+            app.insert_resource(PreviewMode {
+                is_preview: true,
+                ..default()
+            })
+            .insert_resource(ShowOutOfBounds(true))
+            // the material plugin's shaders go in as it is built
+            .init_asset::<bevy::render::render_resource::Shader>()
+            .add_plugins(MaterialExtPlugin::<SceneMaterial>::default());
+        });
+        app.update();
+        app.update();
+
+        for mesh in [named(&mut app, "Glider"), named(&mut app, "Trim")] {
+            prop_material(&app, mesh);
+            assert_eq!(
+                app.world().get::<MeshTag>(mesh).map(|tag| tag.0),
+                Some(
+                    SCENE_MATERIAL_NO_DITHERING_MESH_TAG
+                        | SCENE_MATERIAL_SHOW_OUTSIDE_BOUNDS_MESH_TAG
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn an_upper_body_emotes_prop_is_drawn_with_scene_materials_that_clip_and_fade_with_the_avatar()
+    {
+        use scene_material::{BoundRegion, SceneBoundData, SCENE_DITHER_CAPSULE};
+
+        let bounds =
+            SceneBounds::rect(&BoundRegion::new(IVec2::new(10, 10), IVec2::new(11, 12), 6));
+        let (mut app, _) = prop_app_with(bounds.clone(), false, true, |_| ());
+        app.update();
+        app.update();
+
+        let oob = app.world().resource::<AppConfig>().graphics.oob;
+        let scene = SceneBound::new(&bounds, oob).data;
+        for mesh in [named(&mut app, "Glider"), named(&mut app, "Trim")] {
+            assert_eq!(
+                prop_material(&app, mesh).extension.data,
+                SceneBoundData {
+                    flags: scene.flags | SCENE_DITHER_CAPSULE,
+                    base_opacity: AVATAR_DITHER_BASE_OPACITY,
+                    ..scene
+                }
+            );
+            assert!(drawn(&app, mesh));
+        }
     }
 
     #[test]
