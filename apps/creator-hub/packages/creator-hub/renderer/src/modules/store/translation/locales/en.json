@@ -288,7 +288,7 @@
     },
     "results": "{count} {count, plural, one {scene} other {scenes}}",
     "parcel_count": "{parcels} {parcels, plural, one {parcel} other {parcels}}",
-    "saving": "Saving...",
+    "loading": "Loading...",
     "badges": {
       "published": "Published"
     }

@@ -217,6 +217,14 @@ a read. The `catalyst-jobs` crate is its only writer.
   the page inserts nothing, and an adoption that claims while a page is
   being written waits for it and adopts its rows. `explorer-denylist-mirror`
   checks it in the transaction that replaces `explore_api.denylist_users`.
+- The scheduled `communities-mirror` checks its generation before each write
+  transaction commits. This covers the page and its cursor, pass initialization,
+  error and completion records, thumbnail updates and the deactivation sweep.
+  Each transaction adds one keyed `FOR SHARE` read. The mirror fetches upstream
+  pages and probes thumbnails outside those transactions. A stale generation
+  stops the pass. A database error while storing a thumbnail leaves it for a
+  later pass. A failed page checkpoint leaves the last committed cursor available
+  for the next runner.
 - `explorer-map-grid` and `content-snapshots` write in transactions of the
   pool that make the check, not on the lease session: the grid's stored
   body and its `checked_at`, the snapshot request's acknowledgment
@@ -232,6 +240,42 @@ a read. The `catalyst-jobs` crate is its only writer.
   passes make no check. The process that runs fleet jobs is stopped before a
   newer one starts, also for a rollback.
 - Not imported: the TS import does not read or write this table.
+
+Shop mirrors and the fence:
+
+- `collections-mirror` and `items-mirror` check it in each page's upsert and
+  in every save of their `shop.mirror_state` row. The row is written whole
+  from the pass's copy: a pass that lost its lease would put back the cursor
+  and the `last_complete_pass_at` it read, and its page would write `price`,
+  `available` and `is_approved` older than the ones its successor stored.
+- `trades-mirror` checks it in every save of `shop.trades_mirror`, written
+  whole the same way: a stale save would put `completed_at` back behind
+  `started_at`, and the order book routes would answer unavailable until the
+  next pass completes. Its trade inserts are not fenced: a mirrored trade is
+  immutable and inserted with `ON CONFLICT (hashed_signature) DO NOTHING`.
+- `item-neighbours` checks it in the swap of `shop.item_neighbors` and its
+  meta row, so a rebuild from older holdings cannot replace a newer table.
+  The swap also takes `pg_advisory_xact_lock(8421313)`: the session lock a
+  rebuild holds while it computes is on another connection and can be lost
+  mid-rebuild, and two swaps never interleave.
+- Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
+  per swap.
+
+Presence and place maintenance:
+
+- `presence-collector` checks the fence in the snapshot's transaction, and
+  its pass ends once its token is cancelled (the lease was lost, or the
+  process is stopping): it stops reading its sources and records nothing. A
+  second snapshot of the same moment, beside the one the process holding the
+  lease records, would weigh that moment twice in the day's averages. A pass
+  cancelled after its snapshot skips the daily rollup and the retention sweep.
+  Workload: one keyed `FOR SHARE` read per snapshot.
+- `comms-place-maintenance` does not use the fence. Each removal's cleanup
+  locks its `explore.place_removal_pending` row and commits `cleaned_at` with
+  the work, and each notice moves `recipient_cursor` only from the value it
+  read, so a second pass repeats nothing committed. A cancelled pass starts no
+  further removal, sends no further notice and adds no retry delay; what it
+  leaves stays due for the process that holds the lease.
 
 Worlds jobs and the fence:
 
@@ -3507,6 +3551,16 @@ The client preserves these values across retries and signs each request afresh.
 The occurrence timestamp bounds replay acceptance, while login-day accounting
 continues to use the database's UTC processing date.
 
+Clients that do not call that route are credited from the archipelago
+connector: each completed `/ws` challenge handshake runs the same login
+recording for its wallet, on a spawned task after the welcome (at most 16
+attempts at once, a retry's wait holding none, and 4,096 waiting; a 5-second
+timeout per attempt; three attempts with the same login ID). It is off while
+`SOCIAL_WRITES_ENABLED` is. Its login ID is a UUID v5 of the handshake's single-use
+challenge, and its occurrence is the server's time. Each handshake adds one
+indexed invited-wallet lookup; the receipts, quota and locks below are shared
+by both sources. Only the primary `serve` runs `/ws`.
+
 Most logins have no referral attribution and require only the indexed invited
 wallet lookup. For an attributed wallet, `social.referral_login_receipts` stores
 one receipt keyed by `(invited_user, login_id)` in the same transaction as the
@@ -3516,7 +3570,9 @@ progress shares its deletion/restore lifecycle and cascades on deletion.
 
 Under the invited-user row lock, admission caps distinct new IDs at 120 per
 wallet in a rolling 24-hour window of server `received_at` values. A duplicate
-does not consume another slot. Finished or rejected referrals return success
+does not consume another slot, and neither does a login on a UTC date already
+in `login_days` while the threshold is not reached: it stores no receipt, so
+reconnects cannot block the next day's first login. Finished or rejected referrals return success
 without adding receipts; banned referrers are a no-op on this native ingress,
 without exposing their identity or stored IP. Those acknowledged login
 observations are not retained or replayed if the ban is later lifted; a new
@@ -3698,6 +3754,64 @@ retained. At most 32 clients per pass come from hinted worlds, while the global
 cursor visits at least 32 positions and overlapping selections are checked once.
 Repeated hints preserve progress through each world's clients. Production cost
 is not yet measured. The optional scene sweep retains reload and idle-unload work.
+
+### World player token reservations
+
+A wallet requests one place in a World lobby or scene room. Every issuing
+replica must account for outstanding player grants while LiveKit is still
+reporting the previous population. Lobby and scene budgets are independent.
+Within each budget the unit is a physical room and participant identity.
+Public occupancy reads continue to use observed membership.
+
+The gatekeeper writes `social.world_admission_reservations`. The primary key
+`(world_name, scenes, room, identity)` gives retries the same grant. A
+transaction-scoped advisory lock serializes grants for a canonical world and
+budget. The transaction reads unexpired rows after taking that lock and counts
+the union with a fresh LiveKit observation. The default scope admits 100
+places. Issuance locks the World row and the target reservation, if present.
+A new grant costs one upsert. A retry may return its existing grant, and
+successful issuance cleans up to four expired rows across inactive Worlds. The scope and expiry index serves the
+locked read, the global expiry index serves cleanup, and positive observations
+look up the grant ID in its unique index. Each observation batch contains at
+most 256 grants. A cold or invalidated sample can require a RoomService read
+outside the transaction. If the sample changes while waiting for the scope
+lock, the issuer releases the transaction and retries once with refreshed
+occupancy. The database deadline is one second, including this retry. Each
+lock wait is limited to 125 ms.
+
+PostgreSQL supplies the issue time for the JWT and its reservation. Expiry
+allows for the original token lifetime, the provider's 60-second verification
+leeway, the final whole second, and the five-second occupancy sample. The
+grant stays charged if the caller disconnects before receiving its response.
+When the relay claim size permits, the signed token carries `grant_id`.
+The provider must report a matching
+grant ID, room and wallet, and a session starting at or after `created_at`.
+Confirmation records `redeemed_at`. A replica whose observation started
+before redemption still charges the place. A later observation can account
+for a departed player immediately. The row survives through token expiry
+so that reissuance can recognize the same confirmed grant. A lost
+confirmation leaves the original expiry in effect.
+
+The transaction bounds pending grants per budget to one per wallet and four
+per source. `source_key` stores a keyed digest of the trusted source bucket.
+Every issuer uses the same LiveKit signing secret for that digest.
+An unidentified source uses the common empty key. A grant retry retains the
+original bucket. The reservation has no foreign key to `worlds.worlds`. Mirror
+retirement can delete a World and discovery or a new publication can recreate
+the same name while an issued token still addresses the same physical room.
+Retaining the pending row across deletion keeps that place charged on
+recreation. Expiry cleanup also visits names that never return.
+
+`catalyst schema migrate` runs step `0113_world_admission_redemption` and
+the schema object pass in one transaction. If the reservation table exists,
+the step adds the redemption columns and preserves outstanding grants. If it
+is absent, the object pass creates it with its primary key from
+`schemas/40_social.sql`. In both cases the object pass creates any missing
+reservation indexes.
+Run `catalyst schema migrate` before upgrading all player-token issuers. Allow
+outstanding grants from the last old issuer to age out as described in the
+[World capacity decision](docs/adr/2026-12-03-world-player-capacity.md). This
+table has no TS import source.
 
 ### World admission SQL and completed access checks
 
@@ -7271,7 +7385,7 @@ the page and its count first and aggregates legacy listings for those items.
 The default cheapest sort orders candidates by the same price the page
 displays. For two-network v1 pages and requests scoped to Polygon within
 the first 1,000 results, the reader can use a prefix of 2,049 live orders from
-`legacy_order_open_price_idx` when membership does not depend on listings
+`legacy_order_open_price_expiry_idx` when membership does not depend on listings
 and the request has no explicit contract or item filter. Polygon requests
 limit the prefix to Polygon orders before taking the cheapest rows. The reader
 ranks those orders after the usual ownership proof, together with the mint prices.
@@ -7847,7 +7961,108 @@ identities (100 per network). No production rate is measured.
   clears `outcome`, `params` and `challenge`, so a concurrent poller on any
   replica waits on the row, finds it fulfilled and answers 410. A request
   expires 5 minutes after its creation. Reads answer 404 after expiry, and
-  the periodic sweep deletes expired rows.
+  the periodic sweep deletes expired rows (a request whose call was relayed,
+  later: below).
+- `auth_request_relays`: the one relayed call of a request whose call goes
+  through the node's transactions relay, keyed by the request (a foreign key,
+  `ON DELETE CASCADE`: it goes with the request). A request with this row is
+  kept until an hour past the later of its expiry and the claim's ceiling
+  (`in_flight_until`; `auth_relays::kept_until`, `CLAIM_RETENTION`): the
+  sweep deletes it only then, and the capacity eviction of delivered
+  requests skips it. An operator's revoke deletes the request with its row
+  at once.
+  Only `catalyst_shared::auth_relays` writes it; the auth API also reads a
+  request's claim with the request, in one statement of its own, for
+  `GET /v2/requests/{id}` (`load_request_with_relay`), and its sweep and
+  eviction read whether a request has one. It is one state machine on
+  the request row: the claim, its settlement, a page's outcome and the end of
+  a stale claim each run in a READ COMMITTED transaction (set first, whatever
+  the database's default), lock the request row (`FOR UPDATE`), then read the
+  request and its claim, read the clock and check expiry. The relay (Shop)
+  claims and settles; the auth API stores outcomes, shows the claim and ends
+  stale ones in its 30-second sweep.
+  - **Claim.** A post names its request in `X-Auth-Request-Id`. The relay
+    first answers it from an existing claim, without reading the chain, when
+    it is signed by the request's sender for the reviewed call, its `from` is
+    that account, and its signature verifies against what the claim's call
+    was verified against (`verified_as`: the nonce and domain, so the same
+    signed call, or another signature over that nonce, is answered once the
+    first is mined). Any other post goes through every check, then claims
+    the request before any quota reservation or send, only on a node that
+    verified the signature itself (a node that leaves it to an upstream
+    refuses a named post before writing, answered like a refused check:
+    `not_sent` only for a request still there that no call holds), for the
+    request's sender, a
+    pending request and a transaction the page could relay, read by the
+    page's rules: `eth_sendTransaction` of one transaction object, its
+    calldata in `data` alone (no `input` or `extraCallData`), `to` an
+    address equal to the meta-transaction's contract (any case), `data` the
+    inner call (whole hex bytes, at most 96 KiB, byte for byte), `value`
+    absent or a zero quantity string (`0x` and 1 to 64 hex digits, or 1 to
+    78 decimal digits), and `chainId` absent or the relay's (a positive safe
+    integer, `0x` and 1 to 16 hex digits, or decimal without a leading
+    zero). The row keeps that reviewed call (`reviewed_call`), so a held
+    claim answers only the same call. Other posts send nothing: the first
+    call's hash once `sent` (`deduplicated`, `same_call`), or 409
+    `relay_in_flight` / `relay_unknown`; a request answered without a relay
+    gets 409 `request_answered` with `not_sent`.
+  - **No false `not_sent`.** A named post refused by a check of the chain's
+    current state (its nonce, gas or guards) may have lost the request to
+    another device meanwhile: before it is told `not_sent` it reads the
+    claim again once the request row's lock is held, so a claim being taken
+    has committed, and is answered from that claim when it authenticates as
+    above. A post that cannot read or write the claim (a database error) is
+    never told `not_sent`: another post's claim may stand. A claim answers
+    its posts whether or not its request has expired (a claim taken late
+    can outlive its request by up to the ceiling, and its call may land
+    after it), for as long as the request is kept (above). A request with
+    no record left (never there, deleted past its retention, or revoked) is
+    answered 409 `relay_unknown` without `not_sent`, at the claim and after
+    a refused check alike: a deleted record shows nothing about what was
+    relayed for it. A request still there, expired and never claimed, is
+    refused with `not_sent`.
+  - **Settlement.** The relay settles the row as it settles the call's quota
+    slot, fenced by its session's `token`: `sent` only with a 32-byte hash
+    from an answer that reports success (an upstream 2xx not `ok: false`),
+    stored lowercased; deleted when the error proves nothing went out (the
+    request can be relayed again); `unknown` otherwise, never released.
+    A `sent` commits in one transaction with the quota slot's confirmation
+    and the node's outcome, so a hash is never recorded on the slot alone. A
+    failed attempt is retried: three times inline, then in the background
+    after 2 seconds, doubling up to 30, until one commits or the claim's
+    record may be deleted (`kept_until`, past the request's expiry: a later
+    post is answered from the claim until then). Each retry is logged and
+    counted in `catalyst_auth_relay_settle_retries_total` by `result`
+    (`failed`, `settled`, or `expired` when it stops at `kept_until`). A
+    retry writes only its own settlement: its session's
+    quota slot and the claim its token holds, with the hash the relayer
+    answered it; a claim already settled, or another session's, is left as
+    it is. Until it commits, other posts get `relay_in_flight`.
+  - **Outcome.** A claimed request's outcome is the node's: settling `sent`
+    stores `{requestId, sender, result: <hash>}`, settling `unknown` stores
+    the page's indeterminate error (code 999). While no outcome is stored, a
+    page's outcome is refused with 409 `outcome_owned_by_relay`, which no
+    page reads as an answered request; once the node stored one, a page's
+    post meets an answered request (400 "already has a response" while
+    `signed`, 410 once fulfilled).
+  - **Ceiling.** A claim still `in_flight` past `in_flight_until` (the claim
+    time plus the relay's send ceiling, from its OZ and upstream settings)
+    ends as `unknown`, in the auth API's 30-second sweep or in the next claim
+    or outcome for the request, and the node stores the indeterminate
+    outcome for a pending request: the app gets an answer at most one sweep
+    (30 seconds) after the ceiling, unless the request expires first,
+    instead of waiting for the request to expire. A settlement applies the
+    ceiling first, under the same lock, so it ends the same whether or not
+    the sweep ran before it: past the ceiling a release leaves the claim
+    `unknown`, and only a hash changes it. The timer only ever writes
+    the indeterminate outcome, never a decline or a hash, so it never
+    contradicts what was relayed. A late `sent` from the session that took
+    the claim (it was still sending) replaces that outcome while the app has
+    not read it (`signed`, under the request's lock); once the app read it
+    (`fulfilled`), the hash goes on the row only, and the 410 of
+    `GET /v2/requests/{id}` shows it as `relay`.
+  - `GET /v2/requests/{id}` shows the row as `relay`, read with the request
+    in one statement. One row per relayed request, a few hundred bytes.
 - `auth_identities`: one row per parked identity, keyed by its UUID, holding
   the identity document with its ephemeral private key for at most an hour.
   The key is stored in clear, as the upstream auth server keeps it in Redis:
@@ -7930,15 +8145,28 @@ per call it makes.
 Expiry compares the stored instant with the handling replica's clock, so
 replicas need synchronized clocks (NTP). The periodic
 `auth-api-identity-sweep` job runs on every replica every 30 seconds. It
-deletes expired requests, expired identities, tombstones older than 14
+first ends stale relay claims, then deletes expired requests (a relayed one
+once past its `kept_until`), expired identities, tombstones older than 14
 days and, when Magic deletion is configured, Magic deletion attempts older
-than a day. Each row is deleted once across replicas. The expiry indexes
+than a day. Each row is deleted once across replicas. The request cleanup
+first locks the expired rows it would delete (`FOR UPDATE SKIP LOCKED`),
+then reads in a second statement whether each has a relay row (by primary
+key), so a claim being taken has committed before that read; a row another
+transaction holds waits for the next sweep. It runs READ COMMITTED
+whatever the database's default, so that second statement reads what
+committed before the lock: in the sweep's own transaction, and in a
+create's admission transaction (set READ COMMITTED first) when the cap
+check cleans up. The expiry indexes
 (`auth_requests_expiration_idx`, `auth_identities_expiration_idx`,
 `auth_identity_tombstones_created_idx`,
 `magic_deletion_attempts_requested_idx`) serve those deletes. The Magic
-admission's hourly count reads that last index too. Every other read and
-write is by primary key. Nothing references these rows and they
-reference nothing: no FK. The bootstrap defines the tables; an existing
+admission's hourly count reads that last index too. The sweep's end of stale
+relay claims (`state = 'in_flight' AND in_flight_until < now`) scans
+`auth_request_relays` without an index: it holds one row per relayed
+request, at most about 10,000 open ones (the request cap) plus the expired
+ones still kept (until their `kept_until`). Every other read and
+write is by primary key. Only `auth_request_relays` references another row
+(its request's, `ON DELETE CASCADE`); nothing else here has a foreign key. The bootstrap defines the tables; an existing
 database gains them from the object pass, so no step exists. A restart of
 every replica keeps the relay's state.
 
@@ -8950,7 +9178,20 @@ before it is broadcast (`shop/src/checkout/recorded.rs`), as
 release and per NAME transfer out of custody, written by the admin routes,
 the credits escrow release worker and the admin grant routes; the reconciler
 reads the due `sent` rows (the sweep above, through the existing
-`*_unsettled_idx` partial indexes) and updates them by primary key.
+`*_unsettled_idx` partial indexes) and updates them by primary key. Each
+pass of the Polygon signer also reads up to 100 escrow reclaims released as
+dead, through `shop.escrow_actions_dead_reclaim_idx` on `(id) WHERE action =
+'reclaim' AND status IN ('error', 'pending') AND
+cardinality(released_tx_hashes) > 0` (a `pending` one is a re-arm in flight),
+filters them (below) and re-arms the ones it sends again by primary key; an
+admin grant reclaim among them also reads its grant by `escrow_ref`
+(`usage_grants_natural_key`). Expected scale: a handful of rows, since a
+release needs two dead looks ten minutes apart; the index is maintained only
+for rows in that state. An existing database gains the index from the object
+pass and `retry_released_count` from step `0112_shop_escrow_reclaim_retry`
+(a nullable column: no rewrite); the index is built in the migration
+transaction, which blocks writes to `shop.escrow_actions`, a table of one row
+per escrow action, until commit.
 
 Invariants:
 
@@ -9016,6 +9257,114 @@ Invariants:
   in-flight keyless rows, so it stays nearly empty and costs one small
   insert and delete per keyless action. A database error in this sweep is
   logged and the pass goes on to its receipts.
+- The reconciler sends again an escrow reclaim released as dead
+  (`shop/src/checkout/reconcile.rs`): a row with `action = 'reclaim'`,
+  `status = 'error'` and at least one released hash, idle for the two-minute
+  settle grace, on the signer's chain, that also
+  - holds fewer than three released hashes (`MAX_RELEASED_RECLAIM_TXS`,
+    counted over the row's life: its first send, every retry and every admin
+    re-arm);
+  - is not stopped with as many released hashes as `retry_released_count`.
+    A retry whose gas estimate reverts sets it to the row's released hashes,
+    fenced on the row still being the `error` that retry left, only when the
+    collection's `ownerOf` names an owner other than the escrow (the item
+    left escrow by another path). A paused escrow or a relayer the escrow no
+    longer authorizes reverts every reclaim alike, so while the escrow still
+    owns the item, or `ownerOf` reverts or cannot be read, the revert is
+    logged as an error and the row stays retryable. Any other failure before
+    the record (an RPC or transport error, the nonce lock, fees, a released
+    hash's receipt lookup) also leaves the row retryable after the settle
+    grace. A crash after the failure mark and before the stop costs one more
+    retry. A crash between the re-arm and the record leaves the row
+    `pending` with no `tx_hash`, taken over as below;
+  - was claimed (`created_at`) at most seven days ago by the database clock;
+  - if keyed `admin:reclaim:{escrow_ref}`, has its grant (the newest
+    `shop.usage_grants` row with that `escrow_ref`) `revoked`. The admin
+    reclaim revokes the grant and refunds the line only after its send
+    returns, so a send that timed out after its record leaves the grant
+    `active`; the operator's retry of the admin call sends it and finishes
+    the revoke and refund.
+
+  A reclaim that failed before its record is `error` with no released hash
+  and is left to its caller. The relayer toggle is read before each re-arm,
+  and nothing is re-armed while broadcasting is paused. Only rows naming
+  `LANDILER_ESCROW_ADDRESS` are selected, so rows naming another escrow never
+  fill the batch; each pass counts them (same index) and logs the count when
+  it changes in this process (the last count is kept in process memory, so
+  each replica and each restart logs it once). A row whose columns do not
+  parse is logged and left alone. A database error is logged and never stops
+  the rest of the pass.
+- The reconciler's re-arm (to `pending` with `write_ahead` set, `updated_at`
+  set to the database clock and returned as the claim time) takes an
+  `error` row, or takes over one of these reclaims left `pending` with
+  `write_ahead` and no `tx_hash` for more than five minutes on the database
+  clock: a re-arm (the reconciler's, the admin reclaim's or a caller's)
+  whose claimant stopped before its record and sent nothing. A keyed reclaim
+  whose caller never retries is taken over only this way; an admin grant
+  reclaim is also taken over by the operator's retry of the admin call, and
+  a keyless one is marked `error` by the keyless sweep and then sent again.
+  The re-arm is fenced on the row still holding no `tx_hash`, the
+  `updated_at` the pass read, and `error` or a `write_ahead` `pending`.
+  Every write to a column the filter reads (a claim or re-arm, a release, a
+  stop after a reverted estimate, a restore) also sets `updated_at` (the
+  grant's `revoked` is final and `created_at` never changes), so the row is
+  still the one the pass admitted. A claim of the key re-arms or takes over
+  under the same kind of fence, so of two passes, or a pass and a claim,
+  exactly one re-arms it and the other changes nothing (a claim answers 409
+  while the row is a fresh `pending`). A claimant taken over while it was
+  still signing fails its record on the new stamp and broadcasts nothing.
+  The new claimant then sends as any re-armed claim does: a released hash
+  that mined after all is recorded again, and nothing new is signed.
+- A keyed escrow action that is `confirmed` replays its `tx_hash` to a
+  request with the same key, as a `sent` one does, so an admin grant
+  reclaim (or release) whose send the reconciler completed still finishes
+  its grant and refund writes. Either replays only to a request naming the
+  same `action`, `collection`, `token_id` (the stored value compared in
+  canonical decimal) and `buyer`; another request with that key gets the
+  same 409 as a refused re-arm. The escrow address is not compared, so a
+  row the operator settled on an old escrow replays to its fixed-key
+  caller.
+- Every reclaim the reconciler stops sending is logged once, as an error,
+  with its reason: one released at the cap, claimed more than seven days
+  ago, or keyed `admin:reclaim:` with its grant not `revoked`, when it is
+  released; one whose retry's estimate reverted with the item out of escrow,
+  when it is stopped; a revert that does not stop the row, at each revert. Rows
+  naming another escrow are counted as above.
+
+Runbook: reclaims left in escrow. List the reclaims released as dead that
+the reconciler has not sent again for more than ten minutes, and those left
+`pending` after a re-arm that nothing has taken over (for instance, one
+kept from before `write_ahead`):
+
+```sql
+SELECT a.id, a.idempotency_key, a.collection, a.token_id, a.status,
+       cardinality(a.released_tx_hashes) AS released, a.retry_released_count,
+       a.created_at, a.updated_at
+FROM shop.escrow_actions a
+WHERE a.action = 'reclaim'
+  AND a.updated_at < timezone('UTC', now()) - interval '10 minutes'
+  AND ((a.status = 'error' AND cardinality(a.released_tx_hashes) > 0)
+       OR (a.status = 'pending' AND a.tx_hash IS NULL))
+ORDER BY a.id;
+```
+
+1. Find out why its transactions never mined or its retry failed (the
+   relayer's nonces, the node's view of the released hashes, whether the
+   escrow still holds the token: `ownerOf` on the collection).
+2. If the escrow still holds the token and the reclaim is still wanted,
+   resume it. A row keyed `admin:reclaim:{escrow_ref}` is resumed by calling
+   the admin grant reclaim (`/admin/grants/{escrow_ref}/reclaim`) for that
+   `escrow_ref` again: it re-arms an `error` row and sends it after checking
+   the released hashes (or replays a `confirmed` one), then revokes the grant
+   and refunds the line, each idempotent under that key. It accepts only an
+   `active` or `revoked` grant. A `pending` row is refused (409) until its
+   claim is taken over. A row with another key is resumed by `POST
+   /v1/escrow/reclaim` with that key and the row's `collection` and
+   `tokenId`; a row without a key, by a new reclaim of the same token.
+3. Otherwise (the token left escrow by another path, or the reclaim is no
+   longer wanted) leave the row as it is: no job reads it again and nothing
+   logs it again, and it stays as the record of what was sent. Settle the
+   grant and the line by hand if the admin reclaim did not.
 
 Operator procedures:
 
@@ -9046,7 +9395,8 @@ Operator procedures:
   '0'), ''), '0') WHERE id = <id> AND token_id = '<as read>' AND tx_hash IS
   NULL`. A `pending` row with
   `write_ahead` false still follows the procedure above. A settled row needs
-  nothing: a replay of `sent` answers its hash without comparing fields.
+  nothing: a replay of `sent` or `confirmed` compares the stored `token_id`
+  in canonical decimal.
 - After `LANDILER_ESCROW_ADDRESS` changes, a keyed escrow row claimed under
   the old address is refused for the new one (409 naming both addresses) and
   sends nothing: the old escrow may still hold the item, and the call would
@@ -9065,8 +9415,8 @@ sent, fenced on that `shop.escrow_actions` row still being `sent` or
 the grant `active`. The statement that releases a dead escrow `release` row also sets
 that grant (matched by that key and by its `collection` and `token_id`) from
 `released` back to `active`, so the worker releases the item again under the
-same key. A dead reclaim leaves its grant `revoked`; the admin reclaim
-resumes from there with its own key.
+same key. A dead reclaim leaves its grant as it is; the reconciler sends
+the reclaim again (above).
 
 The object pass creates the index in the migration transaction, which blocks
 writes to `credits.revocations` until commit. On a busy database it can be
@@ -9829,8 +10179,13 @@ no network), `legacy_order_seller_idx` (an owner's orders newest first),
 `legacy_order_created_idx` and `legacy_order_updated_idx` (the newest-first
 and recently-updated windows with no filter), `legacy_order_open_idx` (a
 contract's open orders by price) and `legacy_order_open_price_idx` (every
-open order by price). `legacy_order_open_expiry_idx` reads the next open
-order expiry on each network for the v1 catalog memo.
+open order by price). `legacy_order_open_price_expiry_idx` is every open order
+by price with its expiry as the second key. The v1 catalogue's price prefix
+reads `expires_at > now` in price order and tests the expiry on the index
+entry, so an expired order that is still `open` costs no heap fetch
+([measurement](METRICS.md#open-price-and-expiry-index-2026-12-03)).
+`legacy_order_open_expiry_idx` reads the next open order expiry
+on each network for the v1 catalog memo.
 `legacy_order_issued_idx` supports unscoped token
 ID sorts in either direction, with an incremental sort for order ID ties.
 `legacy_order_price_idx` sorts unscoped orders by price and order ID
@@ -9849,6 +10204,8 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS legacy_order_price_idx
   ON shop.legacy_order (price, order_id);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS legacy_order_open_expiry_idx
   ON shop.legacy_order (network, expires_at) WHERE status = 'open';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS legacy_order_open_price_expiry_idx
+  ON shop.legacy_order (price, expires_at) WHERE status = 'open';
 ```
 
 Schema status checks index names. Before migrating, verify that these indexes

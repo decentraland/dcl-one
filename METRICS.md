@@ -182,6 +182,28 @@ run completed in up to 2.97 s. These are synthetic measurements without
 HTTP transport time. The current request path uses the indexes and batching
 without a book-result cache.
 
+### Open price and expiry index (2026-12-03)
+
+**The fault.** On the dev database, the v1 catalogue's default page (`first=24`, cheapest) took 8.6 s for its rank statement. Of that, 7.45 s went to the price prefix: the 2,049 cheapest unexpired open orders, read from `legacy_order_open_price_idx` (`(price) WHERE status = 'open'`).
+- Expiry was a heap filter. The scan fetched and rejected 14,700 expired orders that were still `open`.
+- It read 13,688 shared blocks (107 MiB) to keep 2,049.
+
+**The fix.** `legacy_order_open_price_expiry_idx`, on `(price, expires_at) WHERE status = 'open'`, moves `expires_at > now` into the index condition. An expired order then costs no heap fetch.
+
+**Method.** I measured on a restore of the dev database's December 2 copy: PostgreSQL 17.6, 128 MiB shared buffers, 1,165,458 legacy orders (221,056 open, 150,408 of those expired), a 322 MB heap. The rank statement was the captured one, with a fixed clock. Its files were evicted from the OS cache before each cold run.
+
+| Rank statement | Before | After |
+| --- | ---: | ---: |
+| Price prefix scan, cold (reads / hits) | 2,037 / 6,554, 130 ms | 1,419 / 661, 79 ms |
+| Price prefix scan, warm (hits) | 8,591, 3.2 ms | 2,080, 1.3 ms |
+| Expired rows fetched and removed | 6,524 | 0 |
+| Whole statement, cold (reads / hits) | 5,818 / 20,293, 298 ms | 5,200 / 14,400, 223 ms |
+| Whole statement, warm (hits) | 26,111, 26.5 ms | 19,600, 22.8 ms |
+
+**Results didn't change.** The three pages (24 from 0, 1,000 from 0, 24 from 500) were identical. So were the frontier price, the number of orders at it (six), and the 2,043 prefix orders strictly below it. Which six orders fill the frontier can differ, since the index orders equal prices by expiry. The page never depends on them: only prices strictly below the frontier prove it.
+
+**Size.** The index is 6.8 MiB (the price-only one is 4.9 MiB). It built in 0.34 s with the heap cached.
+
 ## Catalog legacy listing aggregation
 
 A PostgreSQL 17.6 fixture held 1,000,000 legacy orders, including 18,867

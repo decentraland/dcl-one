@@ -3,7 +3,8 @@
 
 import { queryOptions, useQuery } from '@tanstack/react-query'
 import { isShopApiError } from '@shop/api/client'
-import { fetchCatalogByIds, fetchShopItems, fetchTrendingItems } from '@shop/discovery/api'
+import { fetchCatalogRowsByIds, fetchShopItems, fetchTrendingItems } from '@shop/discovery/api'
+import { outfitItemKey, outfitRefKey, parseOutfitItemRef, resolveOutfitItems, type OutfitItemRef } from '@shop/discovery/lib/outfitRef'
 import { listingTypeFor } from '@shop/market/access-rule'
 import { shopClient } from '@shop-host'
 import { shopReads } from '@shop-host'
@@ -15,7 +16,8 @@ export interface OutfitSummary {
   name: string
   /** The outfit's picture, or null without one. */
   image: string | null
-  items: { contractAddress: string; itemId: string }[]
+  /** Each item's contract and ID, and its network when the outfit names it: Ethereum and Polygon can share an address. */
+  items: OutfitItemRef[]
   gradientFrom: string
   gradientTo: string
 }
@@ -36,9 +38,7 @@ export async function fetchOutfits(signal?: AbortSignal): Promise<OutfitSummary[
   const out: OutfitSummary[] = []
   for (const raw of list as Partial<{ id: string; name: string; thumbnailHash: string; items: unknown[]; gradientFrom: string; gradientTo: string; published: boolean }>[]) {
     if (raw == null || typeof raw.id !== 'string' || typeof raw.name !== 'string' || !Array.isArray(raw.items) || raw.published === false) continue
-    const items = (raw.items as Partial<{ contractAddress: string; itemId: string }>[]).filter(
-      (i): i is { contractAddress: string; itemId: string } => i != null && typeof i.contractAddress === 'string' && typeof i.itemId === 'string'
-    )
+    const items = raw.items.map(parseOutfitItemRef).filter((i): i is OutfitItemRef => i != null)
     out.push({
       id: raw.id,
       name: raw.name,
@@ -53,12 +53,20 @@ export async function fetchOutfits(signal?: AbortSignal): Promise<OutfitSummary[
 
 export const homeQueries = {
   outfits: () => queryOptions({ queryKey: ['shop', 'home', 'outfits'] as const, queryFn: ({ signal }) => fetchOutfits(signal), staleTime: 60_000 }),
-  /** An outfit's items, to dress the avatar in it. */
+  /**
+   * An outfit's items, to dress the avatar in it and to price and buy it: each reference's own item, once
+   * (resolveOutfitItems). One that names no item, or a network's twin it can't tell apart, has none, so fewer items than
+   * references means the outfit isn't complete.
+   */
   outfitItems: (outfit: OutfitSummary) =>
     queryOptions({
-      // The items are inputs too: an outfit republished under the same id lists others.
-      queryKey: ['shop', 'home', 'outfit-items', outfit.id, outfit.items.map((i) => `${i.contractAddress.toLowerCase()}-${i.itemId}`)] as const,
-      queryFn: ({ signal }) => fetchCatalogByIds(outfit.items.map((i) => `${i.contractAddress.toLowerCase()}-${i.itemId}`), shopReads(signal)),
+      // The references are inputs too, networks included: an outfit republished under the same id names others.
+      queryKey: ['shop', 'home', 'outfit-items', outfit.id, outfit.items.map(outfitRefKey)] as const,
+      queryFn: async ({ signal }) => {
+        // Every network's row of each contract and ID: the reference picks its own.
+        const rows = await fetchCatalogRowsByIds([...new Set(outfit.items.map(outfitItemKey))], shopReads(signal))
+        return resolveOutfitItems(outfit.items, rows)
+      },
       staleTime: 60_000
     }),
   /**
