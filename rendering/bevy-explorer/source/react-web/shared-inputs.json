@@ -16965,11 +16965,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopFilterBar.module.css",
-      "sha256": "c8691028973e312f4ff66612a953b44b9ebcd5c02ea44780bcb0e3351b466d44"
+      "sha256": "51d722e764034ef86f0c89c922a3a439d64ecec36dc91107bda3f41d8b0b9457"
     },
     {
       "path": "library/ui/apps/shop/ShopFilterBar.tsx",
-      "sha256": "5d040c9ec25b7e6171f3affc7fb7e3230cf9f8ddfa9f6d1f831d67af54d9c660"
+      "sha256": "be5a8dd16d3c62469d7155aeb876e2f29e9cc7f5e872cb3d5f5fee127d8d7e51"
     },
     {
       "path": "library/ui/apps/shop/ShopFittingRoom.module.css",
