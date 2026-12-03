@@ -23,6 +23,10 @@
   overflow: hidden;
   font-family: var(--font-family);
 }
+/* It takes focus when it opens (the focus trap); the ring is its controls', not the frame's. */
+.frame:focus {
+  outline: none;
+}
 .close {
   position: absolute;
   top: 13px;

@@ -684,6 +684,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   rejection and on those codes until a new sign-in, which has no counterpart here: the account is
   fixed once in the world. It has no response timeout: it waits, and the server's pre-auth
   deadline ends the attempt with AUTH_TIMEOUT, which it retries.
+- **A scene listener retries a rejected announcement, which the Pulse server documents as
+  terminal.** Codes 15 and 19 (an invalid AoI, or one over the parcel budget) and 16 (an
+  oversized or corrupt packet, such as an oversized announcement) end a player's session for good
+  but send a listener back to the backoff with a 10 s floor (`reconnect.rs`). The server's
+  guidance is not to reconnect, because the same message would be refused again; a listener's is
+  not the same message: each attempt announces the scenes it hosts by then, and the limits the
+  server applies to it, such as a whitelist entry lifting the parcel budget, can change without a
+  restart on either side. A listener refused at the handshake backs off from 10 s to one attempt a
+  minute; one accepted and then refused on an update retries every 10 s, since the acceptance
+  resets the backoff.
 - **Teleports and emotes are paced.** The client lets out 10 a second with a burst of 8, half of
   what both servers allow for them, and keeps only the latest teleport and the latest emote command
   while that is spent. Overrunning the servers' budget ends the session for good, and a scene that
@@ -1478,6 +1488,41 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **Scene pushes and gravity make one vertical speed.** In the movement scene
+  (`movement-scene/src/vertical.ts`) impulses, forces and gravity add into one ballistic speed.
+  While it rises it fades with a 0.55 s time constant; a fall does not fade. The pushes' part is
+  capped at 50 m/s over gravity's, and the speed sent at 50 m/s. While gliding the whole
+  vertical speed, up and down, fades toward the sink speed (`gliding_falling_speed`) with time
+  constant sink / g. The engine sums a tick's impulses and forces into one push: the part of it
+  up to g over the tick acts across the frame against gravity, as a force would, and only the
+  rest arrives at once. Each step is exact and the reply sends the step's travel, so a push
+  gives nearly the same height at any frame rate: an impulse's part spread over its first frame
+  moves its peak by up to about 4 mm at 30 fps, and a force over g settles at the same speed at
+  any rate but reaches a height under 0.5% apart. A jump from the ground is the exception: its
+  launch tick sends the launch speed as it is, so a jump, and a pad it takes off from, reach a
+  few centimetres higher or lower with the frame rate. unity-explorer keeps impulses in a speed
+  of their own that fades at 1.5/s, cancels the fall on an upward impulse, adds forces to its
+  gravity speed, which counts gravity 4× while it points up, and while gliding clamps only the
+  fall at the sink speed and scales forces by 1.5. Consequences:
+  - An impulse from standing reaches within 5% of unity-explorer's height, from 3 to 50 m/s;
+    above 50 m/s the cap holds it at the 50 m/s height (20.5 m).
+  - An impulse that arrives while the player falls keeps the fall speed. On the tick the player
+    lands the ground stops the fall first, so a pad whose trigger fires on contact launches
+    alike at any landing speed, and one whose trigger fires above the surface does not (it
+    varies in unity-explorer too).
+  - The 50 m/s cap on the speed sent is the only limit on a fall, so a free fall speeds up for
+    5 s, and horizontal knockbacks up to 50 m/s get through.
+    unity-explorer limits neither a fall nor the speed sent.
+  - A steady upward force up to g takes that much of gravity, so at g the player holds its
+    speed. Over g it lifts the player and settles at (F − g) × 0.55 m/s.
+    unity-explorer hovers below 4g and accelerates without limit above it.
+  - An impulse while gliding fades with the glide's time constant: a 25 m/s ring lifts about
+    2 m, about 14 m in unity-explorer. The time constant follows the sink speed: at a sink of 0
+    the glider cancels every push, and at a sink of 10 m/s it fades pushes over 1 s, so a pad
+    throws a glider higher than a player who isn't gliding.
+
+  Don't copy the fall cancel or the 4× gravity on forces: a net upward acceleration should
+  mirror the same net downward one.
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the

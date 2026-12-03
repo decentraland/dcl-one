@@ -89,9 +89,11 @@ renames the key. Every registered setting is reported, a new one included, excep
 whose choices are filled in at runtime (the microphone, whose choices are the device's own
 labels). The default is this build's: a setting whose default changes needs a migration in
 `AppConfig::reset_outdated_settings`, or every saved config still on the old default is reported
-as changed. A setting with named variants reports the variant's name, any other the number; a
-setting still unset (negative) is left out. It reads the player's saved settings, not the host
-page's session overrides. The startup event is queued before sign-in, so it carries no wallet;
+as changed. A setting with named variants reports the variant's name, or `"Other"` for a value
+that is none of them (a run's `--fps 1000`); any other reports the number; a setting still unset
+(negative) is left out. It reports the values in effect: a run's overrides (launch flags, console
+commands, the host page, the perf suite's autopilot) are included, so one set during the session
+sends a `reason: changed` event, though `config.json` keeps the player's values. The startup event is queued before sign-in, so it carries no wallet;
 analysis joins on `session_id`. `/settings_snapshot` and the debug panel's "Settings snapshot"
 section show the same result live.
 

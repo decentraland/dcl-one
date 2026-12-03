@@ -100,19 +100,27 @@ describe('lobby controls', () => {
     expect(openWebShop).toHaveBeenCalledOnce()
   })
 
-  it('paints nothing of itself under the full-screen Shop, keeping its stage, and comes back as it was once it closes', () => {
+  it('stays under the Shop\'s modal, with a hole where the engine draws the Shop\'s avatar once drawn', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 1600, 850))
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1920)
     const session = fakeSession()
-    const view = render(lobby(session))
-    const root = (): HTMLElement => document.querySelector(`.${lobbyStyles.root}`) as HTMLElement
-    expect(root().classList.contains(lobbyStyles.underShop)).toBe(false)
     session.shop.open = true
-    view.rerender(lobby({ ...session }))
-    expect(root().classList.contains(lobbyStyles.underShop)).toBe(true)
-    // the stage, measured for the engine, is still there under it
-    expect(root().querySelector(`.${lobbyStyles.stage}`)).not.toBeNull()
-    session.shop.open = false
-    view.rerender(lobby({ ...session }))
-    expect(root().classList.contains(lobbyStyles.underShop)).toBe(false)
+    const view = (): React.JSX.Element => (
+      <SessionProvider value={session}>
+        <LobbyHome onPick={session.pickDestination} setEngineViewport={session.setEngineViewport} />
+        <BackpackModal label="Shop" onClose={session.shop.toggle}>
+          <div />
+        </BackpackModal>
+      </SessionProvider>
+    )
+    const { rerender } = render(view())
+    const page = screen.getByRole('button', { name: 'Customize' }).parentElement!
+    expect(screen.getByRole('dialog', { name: 'Shop' })).toBeInTheDocument()
+    expect(page.style.clipPath).toBe('')
+    session.avatarPreviewRect = { x: 90, y: 130, width: 600, height: 800 }
+    session.avatarPreviewReady = true
+    rerender(view())
+    expect(page.style.clipPath).toMatch(/^polygon\(evenodd,/)
   })
 
   it('disables Customize until the player is ready', async () => {
