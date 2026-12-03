@@ -34,9 +34,8 @@ use common::{
     sets::SceneSets,
     structs::{
         AaSetting, AppConfig, BloomSetting, CameraSmoothing, ChatBubbleVisibility, DofSetting,
-        FogSetting, GraphicsSettings, ParcelGrassConfig, ParcelGrassSetting, PlayerLanguage,
-        PointAtMarkerVisibility, PreviewMode, PrimaryCamera, SessionGraphics, ShadowSetting,
-        SkyReflectionSetting, WindowSetting,
+        FogSetting, GraphicsSettings, ParcelGrassSetting, PlayerLanguage, PointAtMarkerVisibility,
+        PreviewMode, PrimaryCamera, ShadowSetting, SkyReflectionSetting, WindowSetting,
     },
 };
 use constrain_ui::ConstrainUiSetting;
@@ -140,13 +139,12 @@ impl Plugin for SettingBridgePlugin {
         fn apply_to_camera<S: AppSetting>(
             mut commands: Commands,
             config: Res<AppConfig>,
-            session: Res<SessionGraphics>,
             mut new_camera_events: EventReader<NewCameraEvent>,
             param: StaticSystemParam<S::Param>,
         ) {
             let param = param.into_inner();
             for ev in new_camera_events.read() {
-                let setting = S::effective(&config, &session);
+                let setting = S::load(&config);
                 setting.apply_to_camera(&param, commands.reborrow(), ev.0);
             }
         }
@@ -303,18 +301,12 @@ impl Plugin for SettingBridgePlugin {
         app.add_plugins(debug_quality::DebugQualityPlugin);
         app.insert_resource(ApplyAppSettingsSchedule(schedule));
         app.init_resource::<ActiveCameras>();
-        app.init_resource::<SessionGraphics>();
         app.add_systems(
             Update,
             (
                 record_cameras,
-                // the session's lowered settings (Auto Graphics) apply like the player's own
-                apply_settings
-                    .run_if(resource_changed::<AppConfig>.or(resource_changed::<SessionGraphics>)),
-                // only the player's settings are saved, not the session's lowered ones
-                save_config.run_if(resource_changed::<AppConfig>),
+                apply_settings.run_if(resource_changed::<AppConfig>),
                 refresh_settings.run_if(resource_changed::<AppConfig>),
-                apply_session_grass,
             )
                 .chain(),
         );
@@ -349,13 +341,6 @@ pub trait AppSetting: Eq + Send + Sync + 'static {
     fn description(&self) -> String;
     fn category() -> SettingCategory;
     fn load(config: &AppConfig) -> Self;
-    /// The value in effect: the player's, unless the session lowered it (`SessionGraphics`).
-    fn effective(config: &AppConfig, _session: &SessionGraphics) -> Self
-    where
-        Self: Sized,
-    {
-        Self::load(config)
-    }
     fn save(&self, config: &mut AppConfig);
     /// True while another setting's value overrides this one.
     fn is_disabled(_config: &AppConfig) -> bool {
@@ -447,7 +432,8 @@ impl Settings {
             .apply
             .take()
             .unwrap();
-        let applied = (apply)(config, value);
+        // the player's own change: an override in force keeps its value for the run
+        let applied = config.change_players(|players| (apply)(players, value));
         let setting = self
             .settings
             .iter_mut()
@@ -498,18 +484,20 @@ impl Settings {
     }
 
     pub fn add_enum_setting<S: EnumAppSetting>(&mut self, config: &AppConfig) {
-        fn index_of<S: EnumAppSetting>(value: &S) -> usize {
-            S::variants().iter().position(|s| s == value).unwrap_or(0)
+        fn index_of<S: EnumAppSetting>(value: &S) -> Option<usize> {
+            S::variants().iter().position(|s| s == value)
         }
+        /// The variant's index, or one past the last for a value that is none of them (a run's
+        /// `--fps 1000`), which the HUD shows as "Other".
         fn displayed<S: EnumAppSetting>(config: &AppConfig) -> f32 {
             if S::is_unset(config) {
                 -1.0
             } else {
-                index_of(&S::load(config)) as f32
+                index_of(&S::load(config)).unwrap_or(S::variants().len()) as f32
             }
         }
         let value = S::load(config);
-        let default_index = index_of(&S::load(&AppConfig::default()));
+        let default_index = index_of(&S::load(&AppConfig::default())).unwrap_or(0);
         self.settings.push(Setting {
             info: SettingInfo {
                 name: S::title(),
@@ -611,21 +599,6 @@ fn handle_settings(
     }
 }
 
-// after the settings schedule, which writes the player's own grass when it changes; like
-// `apply_setting`, only a changed value is written, since every write rebuilds the grass
-fn apply_session_grass(
-    session: Res<SessionGraphics>,
-    config: Res<AppConfig>,
-    mut grass: ResMut<ParcelGrassConfig>,
-    mut applied: Local<Option<ParcelGrassSetting>>,
-) {
-    let setting = session.parcel_grass(&config);
-    if *applied != Some(setting) {
-        *applied = Some(setting);
-        *grass = *setting;
-    }
-}
-
 fn refresh_settings(mut settings: ResMut<Settings>, config: Res<AppConfig>) {
     settings.refresh(&config);
 }
@@ -642,10 +615,8 @@ fn apply_settings(world: &mut World) {
             schedule.0.run(world);
         },
     );
-}
 
-fn save_config(config: Res<AppConfig>) {
-    platform::write_config_file(&*config);
+    world.resource::<AppConfig>().save();
 }
 
 #[derive(Resource, Default)]
@@ -663,12 +634,11 @@ impl ActiveCameras {
 fn apply_setting<S: AppSetting>(
     params: StaticSystemParam<S::Param>,
     config: Res<AppConfig>,
-    session: Res<SessionGraphics>,
     mut commands: Commands,
     mut cameras: ResMut<ActiveCameras>,
     mut applied: Local<Option<S>>,
 ) {
-    let setting = S::effective(&config, &session);
+    let setting = S::load(&config);
     if applied.as_ref() == Some(&setting) {
         return;
     }
@@ -768,6 +738,19 @@ mod tests {
         assert!(!info.disabled);
         assert_eq!(info.value, high);
         assert_eq!(config.graphics.dof, DofSetting::High);
+    }
+
+    #[test]
+    fn a_value_none_of_the_choices_shows_one_past_them() {
+        let mut config = AppConfig::default();
+        config.override_for_run(common::structs::ConfigValue::FpsTarget(1000));
+        let mut settings = Settings {
+            settings: Vec::default(),
+        };
+        settings.add_enum_setting::<FpsTargetSetting>(&config);
+        let info = settings.get().remove(0);
+        assert_eq!(info.value, FpsTargetSetting::variants().len() as f32);
+        assert!(info.disabled);
     }
 
     #[test]

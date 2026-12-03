@@ -11,7 +11,7 @@ use bevy::{
 use bevy_console::ConsoleCommand;
 use common::structs::{
     AppConfig, FogSetting, LandscapeDistance, LensFlare, PrimaryCamera, SceneLoadDistance,
-    SessionGraphics, StageLight, TimeOfDay,
+    StageLight, TimeOfDay, MIN_HOST_RENDER_SCALE,
 };
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use serde_json::json;
@@ -90,7 +90,7 @@ impl Plugin for VisualsDebugPanelPlugin {
                 "Render scale (this session)",
                 "scale",
                 "/session_graphics render_scale {value}",
-                SessionGraphics::MIN_RENDER_SCALE as f64,
+                MIN_HOST_RENDER_SCALE as f64,
                 1.0,
                 0.05,
             )],
@@ -537,7 +537,6 @@ struct SunShadows;
 fn sun_shadows(
     mut cmd: ConsoleCommand<SunShadows>,
     config: Res<AppConfig>,
-    session: Res<SessionGraphics>,
     bias: Res<ShadowBiasOverride>,
     map: Res<DirectionalLightShadowMap>,
     sun: Query<(&DirectionalLight, &CascadeShadowConfig), Without<StageLight>>,
@@ -551,7 +550,7 @@ fn sun_shadows(
             .find(|(light, _)| light.shadows_enabled)
             .map(|(_, cascades)| cascades.bounds.clone());
         cmd.reply_ok(
-            json!({"quality":format!("{:?}", session.shadow_setting(&config)),
+            json!({"quality":format!("{:?}", config.graphics.shadow_settings),
             "distance":config.graphics.shadow_distance, "mapSize":map.size.to_string(),
             "cascades":cascades, "overridden":bias.0.is_some(), "presetBias":[preset.0, preset.1],
             "depthBias":depth, "normalBias":normal})

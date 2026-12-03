@@ -6,8 +6,10 @@
 //! started; a descent in which no rung helped returns to where it started
 //! and the next one waits for a hold that doubles. The rungs, in the order measured to buy the
 //! most frame time on the web: shadows off (the sun's and the scene lights'), the render scale
-//! down to the player's floor (50%) in Render Resolution steps, bloom off. The player's saved
-//! settings never change: the lowered ones live in `SessionGraphics::auto`.
+//! down to the player's floor (50%) in Render Resolution steps, bloom off. The lowered values are
+//! run overrides of the config (`AppConfig::override_for_run`): they are never saved, their
+//! settings show disabled while lowered, and the player's own values stay aside until they are
+//! given back.
 //!
 //! It never raises graphics within a scene: a frame held at its cap shows no headroom, so a
 //! higher rung could only be tried at the cost of a visible trial. The player's graphics come back
@@ -28,7 +30,7 @@ use bevy_console::ConsoleCommand;
 use common::{
     perf::{FrameBottleneck, FrameTimeBreakdown, SamplingPause, SamplingPausedReason},
     structs::{
-        AppConfig, AutoGraphics, BloomSetting, GraphicsSettings, SessionGraphics, ShadowSetting,
+        AppConfig, BloomSetting, ConfigField, ConfigValue, GraphicsSettings, ShadowSetting,
         UNCAPPED_FPS,
     },
 };
@@ -38,6 +40,14 @@ use scene_runner::SceneLoopTiming;
 use crate::auto_graphics_stream::{
     AutoGraphicsRaised, AutoGraphicsStreamPlugin, AutoGraphicsStreams,
 };
+
+/// The settings a rung lowers, each one `None` while the player's own value is in force.
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AutoGraphics {
+    pub shadows: Option<ShadowSetting>,
+    pub render_scale: Option<f32>,
+    pub bloom: Option<BloomSetting>,
+}
 
 /// After a change of rung, the time left out of the next reading: the scene target is resized,
 /// pipelines may compile (the compositor's, the first time away from 100%).
@@ -389,7 +399,14 @@ struct AutoGraphicsState {
     display_ms: f32,
     /// The lowest rung announced for the ladder these inputs build; absent when none was.
     announced: Option<(LadderInputs, i32)>,
+    /// What this controller has overridden in the config: the rung it applied.
+    applied: AutoGraphics,
+    /// The player's graphics as of the last read of the config.
+    players: Option<Players>,
 }
+
+/// The player's shadows, render scale and bloom.
+type Players = (ShadowSetting, f32, BloomSetting);
 
 /// The player's settings the ladder and the rungs in effect are built from.
 #[derive(Clone, Copy, PartialEq)]
@@ -407,6 +424,42 @@ impl LadderInputs {
             bloom: graphics.bloom,
         }
     }
+}
+
+/// The player's shadows, render scale and bloom: the config's, except for a field a run
+/// overrides, where they are the override's player side.
+fn players_graphics(config: &AppConfig) -> Players {
+    let mut players = (
+        config.graphics.shadow_settings,
+        config.graphics.render_scale,
+        config.graphics.bloom,
+    );
+    for (_, player) in config.run_overrides() {
+        match player {
+            ConfigValue::Shadows(shadows) => players.0 = *shadows,
+            ConfigValue::RenderScale(scale) => players.1 = *scale,
+            ConfigValue::Bloom(bloom) => players.2 = *bloom,
+            _ => {}
+        }
+    }
+    players
+}
+
+/// The graphics settings the ladder is built from.
+fn players_settings((shadows, render_scale, bloom): Players) -> GraphicsSettings {
+    GraphicsSettings {
+        shadow_settings: shadows,
+        render_scale,
+        bloom,
+        ..Default::default()
+    }
+}
+
+/// A host's render scale holds the field: it is overridden by something other than this
+/// controller, whose own render scale is `applied`.
+fn host_render_scale(config: &AppConfig, applied: &AutoGraphics) -> bool {
+    config.is_overridden(ConfigField::RenderScale)
+        && applied.render_scale != Some(config.graphics.render_scale)
 }
 
 struct Running {
@@ -434,12 +487,8 @@ impl AutoGraphicsState {
 
 /// The frame time the controller aims for: the paced frame rate's, and with no cap (Max, or 0)
 /// the monitor's when it is known, else 60 fps.
-fn target_frame_ms(
-    session: &SessionGraphics,
-    config: &AppConfig,
-    refresh_hz: Option<usize>,
-) -> f32 {
-    let shown = SessionGraphics::shown_fps(Some(session), config, refresh_hz);
+fn target_frame_ms(config: &AppConfig, refresh_hz: Option<usize>) -> f32 {
+    let shown = config.shown_fps(refresh_hz);
     let fps = if shown == 0 || shown >= UNCAPPED_FPS {
         // `refresh_hz` is the monitor's rate rounded up past it
         refresh_hz.map_or(60, |hz| hz.saturating_sub(1))
@@ -488,34 +537,81 @@ fn gpu_can_be_the_cause(bottleneck: Option<FrameBottleneck>) -> bool {
     )
 }
 
-/// Puts the player's own settings back in effect.
-fn give_back(session: &mut ResMut<SessionGraphics>) {
-    if session.auto.is_adjusted() {
-        session.auto = AutoGraphics::default();
+/// Overrides what `rung` lowers and ends what the controller overrode and `rung` does not lower.
+/// The config is written only for a value that changes.
+fn apply_rung(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics, rung: AutoGraphics) {
+    match rung.shadows {
+        Some(shadows) => {
+            if config.graphics.shadow_settings != shadows {
+                config.override_for_run(ConfigValue::Shadows(shadows));
+            }
+            applied.shadows = Some(shadows);
+        }
+        None => {
+            if applied.shadows.take().is_some() {
+                config.end_override(ConfigField::Shadows);
+            }
+        }
+    }
+    match rung.render_scale {
+        Some(scale) => {
+            if config.graphics.render_scale != scale {
+                config.override_for_run(ConfigValue::RenderScale(scale));
+            }
+            applied.render_scale = Some(scale);
+        }
+        None => {
+            if applied.render_scale.take().is_some() {
+                config.end_override(ConfigField::RenderScale);
+            }
+        }
+    }
+    match rung.bloom {
+        Some(bloom) => {
+            if config.graphics.bloom != bloom {
+                config.override_for_run(ConfigValue::Bloom(bloom));
+            }
+            applied.bloom = Some(bloom);
+        }
+        None => {
+            if applied.bloom.take().is_some() {
+                config.end_override(ConfigField::Bloom);
+            }
+        }
     }
 }
 
-/// Feeds the controller the previous frame and writes its rung into `SessionGraphics::auto`. The
-/// setting being off, a host's session render scale, leaving the world and a loading screen stop
-/// it and give the player's settings back; it starts again from the top of the ladder.
+/// Ends every override the controller applied: the player's own settings are in force again.
+fn give_back(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics) {
+    apply_rung(config, applied, AutoGraphics::default());
+}
+
+/// Feeds the controller the previous frame and applies its rung as run overrides of the config.
+/// The setting being off, leaving the world and a loading screen stop it and give the player's
+/// settings back; it starts again from the top of the ladder. A host's render scale stops it too,
+/// and stays the host's.
 fn auto_adjust_graphics(
     time: Res<Time<Real>>,
-    config: Res<AppConfig>,
-    mut session: ResMut<SessionGraphics>,
+    mut config: ResMut<AppConfig>,
     breakdown: Res<FrameTimeBreakdown>,
     scene_loop: Option<Res<SceneLoopTiming>>,
     sampling_pause: Res<SamplingPause>,
     mut state: ResMut<AutoGraphicsState>,
     mut notices: EventWriter<AutoGraphicsRaised>,
 ) {
-    if !config.graphics.auto_graphics || session.render_scale.is_some() {
-        if state.running.is_some() {
-            state.running = None;
-        }
-        if state.announced.is_some() {
-            state.announced = None;
-        }
-        give_back(&mut session);
+    let state = &mut *state;
+    if !config.graphics.auto_graphics {
+        state.running = None;
+        state.announced = None;
+        give_back(&mut config, &mut state.applied);
+        return;
+    }
+    if host_render_scale(&config, &state.applied) {
+        // the host's value stays; what this controller lowered besides comes back
+        state.running = None;
+        state.announced = None;
+        state.applied.render_scale = None;
+        give_back(&mut config, &mut state.applied);
         return;
     }
     if matches!(
@@ -525,14 +621,23 @@ fn auto_adjust_graphics(
         // signed out, held before the world or without a realm, or a loading screen (a
         // teleport): what shows there has the player's graphics, and the next scene starts from
         // them
-        if state.running.is_some() {
-            state.running = None;
-        }
-        give_back(&mut session);
+        state.running = None;
+        give_back(&mut config, &mut state.applied);
         return;
     }
+    let players = match state.players {
+        Some(players) if state.running.is_some() && !config.is_changed() => players,
+        _ => {
+            let players = players_graphics(&config);
+            if state.players != Some(players) {
+                state.players = Some(players);
+            }
+            players
+        }
+    };
     let now = time.elapsed_secs_f64();
-    let inputs = LadderInputs::of(&config.graphics);
+    let settings = players_settings(players);
+    let inputs = LadderInputs::of(&settings);
     if state
         .running
         .as_ref()
@@ -540,7 +645,7 @@ fn auto_adjust_graphics(
     {
         // a new controller: the first start, after a boundary, or after the player changed a
         // setting the ladder is built from
-        let ladder = ladder(&config.graphics);
+        let ladder = ladder(&settings);
         let top = ladder.len() as i32 - 1;
         if state
             .announced
@@ -556,21 +661,18 @@ fn auto_adjust_graphics(
             settled: None,
         });
         // the player's settings are in effect from here, also while a pause skips the rest
-        give_back(&mut session);
+        give_back(&mut config, &mut state.applied);
     }
-    let state = &mut *state;
     let running = state.running.as_mut().unwrap();
     if sampling_pause.0.is_some() {
         running.controller.pause(now);
         // a trial the pause ended leaves its rung
         let rung = running.ladder[running.controller.steps() as usize];
-        if session.auto != rung {
-            session.auto = rung;
-        }
+        apply_rung(&mut config, &mut state.applied, rung);
         return;
     }
     let refresh_hz = scene_loop.and_then(|timing| timing.refresh_hz);
-    let target_ms = target_frame_ms(&session, &config, refresh_hz);
+    let target_ms = target_frame_ms(&config, refresh_hz);
     // The longer of the main world's schedules less the limiter's sleep (which is inside them and
     // is not work) and the render world's CPU time: how long the busiest thread works in a
     // frame, from the last frame's timers. The breakdown's `cpu_busy_ms` is another figure, used
@@ -603,16 +705,14 @@ fn auto_adjust_graphics(
             sample: false,
         });
     }
-    if session.auto != rung {
-        session.auto = rung;
-    }
+    apply_rung(&mut config, &mut state.applied, rung);
 }
 
 /// Read Auto Graphics: `enabled`, `phase` (`off`, `steady`, `trying lower`), `rung` and `rungs` (0
-/// is the lowest graphics, the last the player's own), what is lowered (`shadows`, `renderScale`,
-/// `bloom`: `null` while the player's own setting is in effect), the last reading (`targetMs`,
-/// `frameMs` and `cpuMs`, the frame and CPU medians, and `displayMs`, the display's frame time, 0
-/// until learned), `stopped` (`"hostRenderScale"` while a host's session render scale keeps the
+/// is the lowest graphics, the last the player's own), what the controller lowered (`shadows`,
+/// `renderScale`, `bloom`: `null` while the player's own setting is in effect), the last reading
+/// (`targetMs`, `frameMs` and `cpuMs`, the frame and CPU medians, and `displayMs`, the display's
+/// frame time, 0 until learned), `stopped` (`"hostRenderScale"` while a host's render scale keeps the
 /// controller off with the setting on, else `null`), the seconds left of the warm-up
 /// (`warmUpSeconds`, 0 after) and before the next descent may start (`lowerHoldSeconds`) and
 /// `notices`, the number of messages the controller raised this session (the sample message is
@@ -625,7 +725,6 @@ fn auto_graphics_state(
     mut cmd: ConsoleCommand<AutoGraphicsStateCommand>,
     time: Res<Time<Real>>,
     config: Res<AppConfig>,
-    session: Res<SessionGraphics>,
     state: Res<AutoGraphicsState>,
     streams: Res<AutoGraphicsStreams>,
 ) {
@@ -637,14 +736,15 @@ fn auto_graphics_state(
     cmd.reply_ok(
         serde_json::json!({
             "enabled": config.graphics.auto_graphics,
-            "stopped": (config.graphics.auto_graphics && session.render_scale.is_some())
-                .then_some("hostRenderScale"),
+            "stopped": (config.graphics.auto_graphics
+                && host_render_scale(&config, &state.applied))
+            .then_some("hostRenderScale"),
             "phase": state.phase().map_or("off", |phase| phase.name()),
             "rung": rung,
             "rungs": rungs,
-            "shadows": session.auto.shadows.map(|s| format!("{s:?}")),
-            "renderScale": session.auto.render_scale,
-            "bloom": session.auto.bloom.map(|b| format!("{b:?}")),
+            "shadows": state.applied.shadows.map(|s| format!("{s:?}")),
+            "renderScale": state.applied.render_scale,
+            "bloom": state.applied.bloom.map(|b| format!("{b:?}")),
             "targetMs": controller.map(|c| c.last_target_ms),
             "frameMs": controller.map(|c| c.last_frame_ms),
             "cpuMs": controller.map(|c| c.last_cpu_ms),
@@ -1070,7 +1170,6 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(TimePlugin)
             .insert_resource(config)
-            .init_resource::<SessionGraphics>()
             .init_resource::<SamplingPause>()
             .init_resource::<AutoGraphicsState>()
             .init_resource::<Raised>()
@@ -1093,16 +1192,37 @@ mod tests {
         set_frame_ms(&mut app, 40);
         for _ in 0..3000 {
             app.update();
-            if app.world().resource::<SessionGraphics>().auto.is_adjusted() {
+            if adjusted(&app) {
                 break;
             }
         }
-        assert!(app.world().resource::<SessionGraphics>().auto.is_adjusted());
+        assert!(adjusted(&app));
         app
     }
 
+    /// The controller has lowered something: a run override of shadows, render scale or bloom.
     fn adjusted(app: &App) -> bool {
-        app.world().resource::<SessionGraphics>().auto.is_adjusted()
+        let config = app.world().resource::<AppConfig>();
+        [
+            ConfigField::Shadows,
+            ConfigField::RenderScale,
+            ConfigField::Bloom,
+        ]
+        .into_iter()
+        .any(|field| config.is_overridden(field))
+    }
+
+    /// The number of rungs of the ladder the player's settings build.
+    fn rung_count(app: &App) -> usize {
+        let players = players_graphics(app.world().resource::<AppConfig>());
+        ladder(&players_settings(players)).len()
+    }
+
+    /// The player changes a graphics setting.
+    fn player_sets(app: &mut App, change: impl FnOnce(&mut GraphicsSettings)) {
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .change_players(|players| change(&mut players.graphics));
     }
 
     fn raised(app: &App) -> u32 {
@@ -1124,42 +1244,74 @@ mod tests {
     }
 
     #[test]
-    fn turning_the_setting_off_or_a_hosts_render_scale_gives_the_players_graphics_back() {
-        let mut app = lowered_app();
-        app.world_mut()
-            .resource_mut::<SessionGraphics>()
-            .render_scale = Some(0.8);
-        app.update();
-        let session = app.world().resource::<SessionGraphics>();
-        assert!(!session.auto.is_adjusted());
-        assert_eq!(session.render_scale, Some(0.8));
-        assert!(app
-            .world()
-            .resource::<AutoGraphicsState>()
-            .running
-            .is_none());
+    fn lowered_graphics_are_run_overrides_and_the_players_values_are_saved() {
+        // the first rung of a descent turns the shadows off
+        let app = lowered_app();
+        let config = app.world().resource::<AppConfig>();
+        assert!(config.is_overridden(ConfigField::Shadows));
+        assert!(!config.is_overridden(ConfigField::RenderScale));
+        assert!(!config.is_overridden(ConfigField::Bloom));
+        assert_eq!(config.graphics.shadow_settings, ShadowSetting::Off);
+        let saved = config.saved();
+        assert_eq!(saved.graphics.shadow_settings, ShadowSetting::Low);
+        assert_eq!(saved.graphics.bloom, BloomSetting::On);
+        assert_eq!(saved.graphics.render_scale, 1.0);
+        let state = app.world().resource::<AutoGraphicsState>();
+        assert_eq!(state.applied.shadows, Some(ShadowSetting::Off));
+        assert_eq!(state.applied.render_scale, None);
+    }
 
+    #[test]
+    fn turning_the_setting_off_gives_the_players_graphics_back() {
         let mut app = lowered_app();
-        app.world_mut()
-            .resource_mut::<AppConfig>()
-            .graphics
-            .auto_graphics = false;
+        player_sets(&mut app, |graphics| graphics.auto_graphics = false);
         app.update();
         assert!(!adjusted(&app));
+        let config = app.world().resource::<AppConfig>();
+        assert_eq!(config.graphics.shadow_settings, ShadowSetting::Low);
+        assert_eq!(config.graphics.bloom, BloomSetting::On);
+        assert_eq!(config.graphics.render_scale, 1.0);
         let state = app.world().resource::<AutoGraphicsState>();
         assert!(state.running.is_none());
         assert!(state.announced.is_none());
     }
 
     #[test]
-    fn changing_a_setting_the_ladder_is_built_from_starts_again_at_the_top_and_waits_the_warm_up() {
+    fn a_hosts_render_scale_stops_the_controller_and_stays_while_the_rest_comes_back() {
         let mut app = lowered_app();
+        // the descent has lowered the shadows; the host takes the render scale
         app.world_mut()
             .resource_mut::<AppConfig>()
-            .graphics
-            .shadow_settings = ShadowSetting::Off;
+            .override_for_run(ConfigValue::RenderScale(0.5));
         app.update();
-        let rungs = ladder(&app.world().resource::<AppConfig>().graphics).len();
+        let config = app.world().resource::<AppConfig>();
+        assert!(config.is_overridden(ConfigField::RenderScale));
+        assert_eq!(config.graphics.render_scale, 0.5);
+        assert!(!config.is_overridden(ConfigField::Shadows));
+        assert!(!config.is_overridden(ConfigField::Bloom));
+        assert_eq!(config.graphics.shadow_settings, ShadowSetting::Low);
+        assert_eq!(config.graphics.bloom, BloomSetting::On);
+        assert_eq!(config.saved().graphics.render_scale, 1.0);
+        let state = app.world().resource::<AutoGraphicsState>();
+        assert!(state.running.is_none());
+        assert_eq!(state.applied, AutoGraphics::default());
+        // it stays off while the host holds the render scale
+        for _ in 0..100 {
+            app.update();
+        }
+        let config = app.world().resource::<AppConfig>();
+        assert_eq!(config.graphics.render_scale, 0.5);
+        assert!(!config.is_overridden(ConfigField::Shadows));
+    }
+
+    #[test]
+    fn changing_a_setting_the_ladder_is_built_from_starts_again_at_the_top_and_waits_the_warm_up() {
+        let mut app = lowered_app();
+        player_sets(&mut app, |graphics| {
+            graphics.shadow_settings = ShadowSetting::Off
+        });
+        app.update();
+        let rungs = rung_count(&app);
         let state = app.world().resource::<AutoGraphicsState>();
         assert_eq!(state.rung(), Some((rungs - 1, rungs)));
         assert!(!adjusted(&app));
@@ -1182,12 +1334,11 @@ mod tests {
     fn changing_the_shadow_quality_while_shadows_are_off_starts_again_at_the_top() {
         let mut app = lowered_app();
         // the shadows-off rung is in use; Low to High builds the same ladder
-        app.world_mut()
-            .resource_mut::<AppConfig>()
-            .graphics
-            .shadow_settings = ShadowSetting::High;
+        player_sets(&mut app, |graphics| {
+            graphics.shadow_settings = ShadowSetting::High
+        });
         app.update();
-        let rungs = ladder(&app.world().resource::<AppConfig>().graphics).len();
+        let rungs = rung_count(&app);
         let state = app.world().resource::<AutoGraphicsState>();
         assert_eq!(state.rung(), Some((rungs - 1, rungs)));
         assert!(!adjusted(&app));
@@ -1205,7 +1356,7 @@ mod tests {
             .is_none());
         app.world_mut().resource_mut::<SamplingPause>().0 = None;
         app.update();
-        let rungs = ladder(&app.world().resource::<AppConfig>().graphics).len();
+        let rungs = rung_count(&app);
         let state = app.world().resource::<AutoGraphicsState>();
         assert_eq!(state.rung(), Some((rungs - 1, rungs)));
         assert_eq!(state.phase(), Some(Phase::Steady));
@@ -1270,7 +1421,7 @@ mod tests {
         let mut app = lowered_app();
         app.world_mut().resource_mut::<SamplingPause>().0 =
             Some(SamplingPausedReason::WindowUnfocused);
-        app.world_mut().resource_mut::<AppConfig>().graphics.bloom = BloomSetting::Off;
+        player_sets(&mut app, |graphics| graphics.bloom = BloomSetting::Off);
         app.update();
         assert!(!adjusted(&app));
     }

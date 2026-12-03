@@ -8,7 +8,7 @@ use bevy::{
     prelude::*,
 };
 use common::structs::{
-    sun_cascades, AppConfig, PrimaryCameraRes, SessionGraphics, ShadowSetting, ShadowlessLight,
+    sun_cascades, AppConfig, ConfigField, PrimaryCameraRes, ShadowSetting, ShadowlessLight,
     StageLight, SUN_LOW_MAX_DISTANCE,
 };
 
@@ -64,8 +64,9 @@ impl AppSetting for ShadowSetting {
         config.graphics.shadow_settings
     }
 
-    fn effective(config: &AppConfig, session: &SessionGraphics) -> Self {
-        session.shadow_setting(config)
+    /// Rests while Auto Graphics lowers the shadows for this run.
+    fn is_disabled(config: &AppConfig) -> bool {
+        config.is_overridden(ConfigField::Shadows)
     }
 
     fn category() -> super::SettingCategory {
@@ -154,7 +155,6 @@ impl IntAppSetting for ShadowDistanceSetting {
 impl AppSetting for ShadowDistanceSetting {
     type Param = (
         SRes<AppConfig>,
-        SRes<SessionGraphics>,
         SQuery<
             (
                 Write<DirectionalLight>,
@@ -167,11 +167,11 @@ impl AppSetting for ShadowDistanceSetting {
 
     fn apply(
         &self,
-        (config, session, mut lights): SystemParamItem<Self::Param>,
+        (config, mut lights): SystemParamItem<Self::Param>,
         _: Commands,
         _: &HashSet<Entity>,
     ) {
-        apply_shadows(session.shadow_setting(&config), self.0 as f32, &mut lights);
+        apply_shadows(ShadowSetting::load(&config), self.0 as f32, &mut lights);
     }
 
     fn title() -> String {

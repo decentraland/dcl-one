@@ -215,14 +215,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   settings are migrated, so the slider shows what is rendered.
 - **Auto Graphics lowers graphics slowly, never raises them mid-scene, and lowers shadows
   first.** The setting is session-only and off by default. While it is on and no host set a
-  session render scale, a controller (`visuals::auto_graphics`) moves down a ladder built from
+  render scale for the run, a controller (`visuals::auto_graphics`) moves down a ladder built from
   the player's settings: the shadows off (the sun's, and the scene lights' shadow casters:
   `ShadowSetting::Off` sets both), then the render scale in 10% steps down to 50%, then bloom
   off, each rung only when the player has that setting on. The order is what measured the most
   frame time on the web in Genesis Plaza: shadows off took 7 to 9 ms, 50% render scale about
   9 ms, bloom off about 5 ms once shadows were off, and fog, imposters, sky reflection, depth of
   field, lens flare, avatar outline and anti-aliasing less than the run-to-run spread. Lowered
-  values live in `SessionGraphics::auto` and are never saved.
+  values are run overrides of shadows, render scale and bloom: never saved, with their settings
+  shown disabled while lowered. A host's render scale for the run stops the controller and stays.
   - It reads the frame's wall time and the CPU timers of the frame-time breakdown, because a
     GPU time is not available, or not reliable, on every platform. Where it is trusted the
     breakdown has a bottleneck verdict, and a descent needs it to put the frame on the GPU,

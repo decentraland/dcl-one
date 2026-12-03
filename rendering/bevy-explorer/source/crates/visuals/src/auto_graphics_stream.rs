@@ -13,9 +13,11 @@ use bevy::{
 };
 use common::{
     rpc::RpcStreamSender,
-    structs::{AutoGraphics, BloomSetting, ShadowSetting},
+    structs::{BloomSetting, ShadowSetting},
 };
 use system_bridge::{AutoGraphicsNotice, SystemApi};
+
+use crate::auto_graphics::AutoGraphics;
 
 /// Auto Graphics settled on lower graphics than it has told the player about; carries what is
 /// lowered. `sample`: raised by the console to check the HUD, not by the controller.
