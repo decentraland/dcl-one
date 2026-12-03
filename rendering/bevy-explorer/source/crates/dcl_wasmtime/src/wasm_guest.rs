@@ -1810,6 +1810,7 @@ mod tests {
     mod ui;
     mod user_action_module;
     mod user_identity;
+    mod web_platform;
     mod web_socket;
 
     fn play_engine(

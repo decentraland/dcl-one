@@ -173,9 +173,18 @@ handed where the scene's time went. How the hosts run it and what it can call is
   frame's line and column are where that function last made a call. Stacks are kept up to a
   mebibyte of text. Outside those two calls QuickJS does as it does unpatched, but for one
   comparison as such a call returns.
-- `src/web.js`: what a scene expects of a browser, over the `Http` and `WebSocket` services:
-  `fetch`, `Headers`, `Request`, `Response`, `AbortController`, `URL`, `URLSearchParams`, `atob`,
-  `btoa` and `WebSocket`. A socket is a call that answers with a stream of events.
+- `src/web.js`: what a scene expects of a browser. Over the `Http` and `WebSocket` services:
+  `fetch`, `Headers`, `Request`, `Response` and `WebSocket`; a socket is a call that answers
+  with a stream of events. In JavaScript alone: `Event`, `EventTarget`, `AbortController`,
+  `AbortSignal`, `Blob`, `FormData`, `ReadableStream`, `structuredClone`, `Atomics`,
+  `DOMException`, `URL`, `URLSearchParams`, `atob` and `btoa`. With the `TextEncoder`,
+  `TextDecoder`, `performance` and timers of `src/prelude.js`, these are the names the web host
+  leaves a scene (`../../source/deploy/web/engine/scene_global.js`) but for three: `WebAssembly`,
+  `Temporal`, and `MessageChannel`, in place of which a scene that schedules its work has
+  `setImmediate`. They are kept small. A body is held whole and its stream hands it over in one
+  piece. A stream has no byte source, no reader that fills a caller's buffer, and nothing to
+  pipe to. `Atomics.wait` is refused, as on a thread that may not block. A `TextDecoder`
+  decodes UTF-8 alone. A socket's binary message is an `ArrayBuffer` whatever its `binaryType`.
 - `src/intl.js`, `src/intl.rs`: `Intl`, which QuickJS does not have, and the locale-sensitive
   methods of `Number`, `BigInt`, `Date` and `String`. The guest carries no locale data: each
   answer is asked of the host through one method that answers before it returns (`Intl/Ask`:

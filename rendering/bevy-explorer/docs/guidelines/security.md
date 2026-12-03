@@ -68,6 +68,8 @@ an engine API that scopes it, not a browser store.
 Web scenes retain the browser globals `URL`, `URLSearchParams`, `Headers`, `Response`,
 `Blob`, `FormData`, `ReadableStream`, `Event`, `EventTarget`, `atob`, and `btoa` for
 compatibility with existing scenes. The native runtime does not install these as globals.
+The interpreter guest has its own of each on either host, written in JavaScript
+(`scene-runtime/js-guest/src/web.js`): they reach nothing but the host's services.
 
 **On native, never `Path::join` or `PathBuf::push` with a component from outside.** Content
 hashes, content-map keys, entity ids, scene file names, URLs, RPC arguments: anything that

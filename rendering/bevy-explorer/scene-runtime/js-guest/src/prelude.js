@@ -458,8 +458,7 @@
     };
     globalThis.require = require;
     globalThis.self = {};
-    // as V8 on native has it: what a library's polyfill would have made, and no `global`
-    globalThis.FormData = class FormData {};
+    // no `global`, as V8 on native has none
     globalThis.setImmediate = (callback, ...args) => {
         if (typeof callback !== 'function') {
             return;
@@ -472,18 +471,141 @@
     globalThis.setTimeout = (callback, delay, ...args) => addTimer(callback, delay, false, args);
     globalThis.setInterval = (callback, delay, ...args) => addTimer(callback, delay, true, args);
     globalThis.clearTimeout = globalThis.clearInterval = (id) => void timers.delete(id);
-    globalThis.performance = { now: () => dcl.now() };
+    globalThis.performance = { now: () => dcl.now(), timeOrigin: Date.now() - dcl.now() };
     globalThis.TextEncoder = class TextEncoder {
+        get encoding() {
+            return 'utf-8';
+        }
         encode(text = '') {
-            return dcl.encode(String(text));
+            return web.utf8(text);
+        }
+        // as many whole characters as there is room for
+        encodeInto(text, into) {
+            if (!(into instanceof Uint8Array)) {
+                throw new TypeError("Failed to execute 'encodeInto' on 'TextEncoder': parameter 2 is not of type 'Uint8Array'.");
+            }
+            text = String(text);
+            let bytes = web.utf8(text);
+            let read = text.length;
+            if (bytes.length > into.length) {
+                let written = 0;
+                read = 0;
+                for (const character of text) {
+                    const code = character.codePointAt(0);
+                    const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+                    if (written + size > into.length) {
+                        break;
+                    }
+                    written += size;
+                    read += character.length;
+                }
+                bytes = bytes.subarray(0, written);
+            }
+            into.set(bytes);
+            return { read, written: bytes.length };
         }
     };
+
+    // how many bytes at the end of `bytes` begin a character and do not finish it
+    function cutShort(bytes) {
+        for (let back = 1; back <= Math.min(3, bytes.length); back += 1) {
+            const byte = bytes[bytes.length - back];
+            if (byte >= 0xc0) {
+                return (byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : 2) > back ? back : 0;
+            } else if (byte < 0x80) {
+                return 0;
+            }
+        }
+        return 0;
+    }
+
+    function validUtf8(bytes) {
+        for (let at = 0; at < bytes.length; ) {
+            const byte = bytes[at];
+            let more = 0;
+            let low = 0x80;
+            let high = 0xbf;
+            if (byte >= 0xc2 && byte <= 0xdf) {
+                more = 1;
+            } else if (byte >= 0xe0 && byte <= 0xef) {
+                more = 2;
+                low = byte === 0xe0 ? 0xa0 : low;
+                high = byte === 0xed ? 0x9f : high;
+            } else if (byte >= 0xf0 && byte <= 0xf4) {
+                more = 3;
+                low = byte === 0xf0 ? 0x90 : low;
+                high = byte === 0xf4 ? 0x8f : high;
+            } else if (byte >= 0x80) {
+                return false;
+            }
+            if (more > 0 && (at + more >= bytes.length || bytes[at + 1] < low || bytes[at + 1] > high)) {
+                return false;
+            }
+            for (let next = 2; next <= more; next += 1) {
+                if ((bytes[at + next] & 0xc0) !== 0x80) {
+                    return false;
+                }
+            }
+            at += more + 1;
+        }
+        return true;
+    }
+
+    const UTF8_LABELS = ['utf-8', 'utf8', 'unicode-1-1-utf-8', 'unicode11utf8', 'unicode20utf8', 'x-unicode20utf8'];
+
+    // UTF-8 alone, of the encodings a browser decodes.
     globalThis.TextDecoder = class TextDecoder {
-        decode(bytes = EMPTY) {
-            const view = ArrayBuffer.isView(bytes)
-                ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-                : new Uint8Array(bytes);
-            return dcl.decode(view);
+        #fatal;
+        #ignoreBOM;
+        // of a streamed text: the bytes of a character its last piece cut short, and whether
+        // any of it has been decoded
+        #held = EMPTY;
+        #begun = false;
+        constructor(label = 'utf-8', options) {
+            if (!UTF8_LABELS.includes(String(label).trim().toLowerCase())) {
+                throw new RangeError(`Failed to construct 'TextDecoder': The encoding label provided ('${label}') is invalid.`);
+            }
+            this.#fatal = !!(options && options.fatal);
+            this.#ignoreBOM = !!(options && options.ignoreBOM);
+        }
+        get encoding() {
+            return 'utf-8';
+        }
+        get fatal() {
+            return this.#fatal;
+        }
+        get ignoreBOM() {
+            return this.#ignoreBOM;
+        }
+        decode(input = EMPTY, options) {
+            let bytes = ArrayBuffer.isView(input)
+                ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+                : new Uint8Array(input);
+            const more = !!(options && options.stream);
+            if (this.#held.length > 0) {
+                const joined = new Uint8Array(this.#held.length + bytes.length);
+                joined.set(this.#held);
+                joined.set(bytes, this.#held.length);
+                bytes = joined;
+                this.#held = EMPTY;
+            }
+            const cut = more ? cutShort(bytes) : 0;
+            if (cut > 0) {
+                this.#held = bytes.slice(bytes.length - cut);
+                bytes = bytes.subarray(0, bytes.length - cut);
+            }
+            if (!this.#ignoreBOM && !this.#begun && bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+                bytes = bytes.subarray(3);
+                this.#begun = more;
+            } else {
+                this.#begun = more && (this.#begun || bytes.length > 0);
+            }
+            if (this.#fatal && !validUtf8(bytes)) {
+                this.#held = EMPTY;
+                this.#begun = false;
+                throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
+            }
+            return dcl.decode(bytes);
         }
     };
 
