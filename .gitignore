@@ -19,7 +19,9 @@
 /infra/secrets/
 /infra/reference/deploy/site/
 /infra/reference/deploy/secrets/
-/apps/sites/public/
+# Written by apps/sites/scripts/prepare-public.mts; the rest of public/ is tracked.
+/apps/sites/public/fonts/
+/apps/sites/public/errors/
 /apps/sites/build/
 /apps/sites/.react-router/
 /apps/sites/tsconfig.tsbuildinfo
@@ -27,6 +29,9 @@
 /services/catalyst/migrations.sql
 result
 result-*
+
+# UUAV runtime sets are built (nix build .#uuav-dist, library/uuav/build.sh), never committed.
+/library/uuav/dist/
 
 # The dependency drift map (research, review, rendered site): built locally or as a CI artifact, never committed.
 /rendering/bevy-explorer/drift/

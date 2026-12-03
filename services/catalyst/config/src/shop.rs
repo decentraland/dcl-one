@@ -1,24 +1,30 @@
 //! The shop's settings: the marketplace, the economy, credits and the shop fold.
 
+use std::num::NonZeroU32;
+
 use clap::Args;
 
-use crate::config::DEFAULT_MANA_PRICE_MAX_STALENESS_SECS;
+use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE};
 
 /// The marketplace's upstreams: the subgraph readers, the trades mirror and the profile CDN.
 #[derive(Args, Clone, Debug)]
 pub struct MarketUpstreamsConfig {
     // marketplace: subgraph readers, the trades mirror and the profile CDN.
-    /// L1 collections subgraph; unset answers owned wearables/emotes unfiltered.
+    /// L1 collections subgraph, read by the collections mirror and the
+    /// Builder's on-chain routes (Builder and the web Shop's Sell page).
+    /// `NODE_POSTURE=mirror` sets it on every chain pair; on mainnet the
+    /// Builder routes keep it until they read the collections index (#2806).
     #[arg(long, env = "ETH_COLLECTIONS_SUBGRAPH_URL")]
     pub eth_collections_subgraph_url: Option<String>,
 
-    /// L2 collections subgraph.
+    /// L2 collections subgraph; `NODE_POSTURE=mirror` sets it as it sets
+    /// the L1 one, for Polygon.
     #[arg(long, env = "MATIC_COLLECTIONS_SUBGRAPH_URL")]
     pub matic_collections_subgraph_url: Option<String>,
 
     /// L1 marketplace subgraph (LAND before the indexes publish, and DCL
     /// NAMEs on a node that does not walk the nft index);
-    /// `NODE_POSTURE=mirror` sets lamb2's default. A node that walks the
+    /// `NODE_POSTURE=mirror` sets lamb2's default off mainnet. A node that walks the
     /// index reads its NAMEs there and never asks it. Without either, the
     /// NAME routes answer the 503 envelope, profiles and outfits claim no
     /// name, and `WORLDS_WRITES_ENABLED=true` refuses to start unless
@@ -84,6 +90,7 @@ pub struct MarketplaceConfig {
     // collections and items mirrors, the ownership RPCs of POST /v1/trades,
     // the operator bearer, the catalog page cache and the MANA/USD fallback.
     /// Run the collections and items mirrors over the configured collections subgraphs.
+    /// `NODE_POSTURE=mirror` turns it on unless the collections index owns both networks.
     #[arg(long, env = "MARKETPLACE_MIRRORS_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_mirrors_enabled: bool,
 
@@ -104,6 +111,77 @@ pub struct MarketplaceConfig {
     /// Bearer of /v1/admin/* (moderation, disputes, force-cancel); unset refuses them.
     #[arg(long, env = "MARKET_ADMIN_TOKEN", hide_env_values = true)]
     pub market_admin_token: Option<String>,
+
+    /// Bearer of the marketplace historical holdings reads. Unset disables the routes.
+    #[arg(long, env = "HISTORICAL_ADMIN_TOKEN", hide_env_values = true)]
+    pub historical_admin_token: Option<String>,
+
+    // The Wert card on-ramp (`POST /v1/wert/sign`): all four, or none (the
+    // route then answers 503 naming them).
+    /// Wert's Ed25519 partner key (32 bytes, hex) for card purchases into a
+    /// contract; read from WERT_PRIVATE_KEY_FILE alone.
+    #[arg(long, env = "WERT_PRIVATE_KEY", hide_env_values = true)]
+    pub wert_private_key: Option<String>,
+
+    /// The key a `publicationFees` signature uses; WERT_PUBLICATION_FEES_PRIVATE_KEY_FILE alone.
+    #[arg(
+        long,
+        env = "WERT_PUBLICATION_FEES_PRIVATE_KEY",
+        hide_env_values = true
+    )]
+    pub wert_publication_fees_private_key: Option<String>,
+
+    /// Wert's partner API, which creates the widget session (`{WERT_API_URL}/create-session`).
+    #[arg(long, env = "WERT_API_URL")]
+    pub wert_api_url: Option<String>,
+
+    /// Wert's partner API key, sent as `x-api-key`.
+    #[arg(long, env = "WERT_API_KEY", hide_env_values = true)]
+    pub wert_api_key: Option<String>,
+
+    /// Extra Wert contract tuples as comma-separated `network:address:target`
+    /// entries. Networks are ethereum, polygon, amoy and sepolia. Targets
+    /// are default and publicationFees.
+    #[arg(long, env = "WERT_EXTRA_CONTRACTS")]
+    pub wert_extra_contracts: Option<String>,
+
+    /// Wert signing budget per verified wallet and replica, with a 60-second refill window.
+    #[arg(long, env = "WERT_SIGN_REQUESTS_PER_MINUTE", default_value_t = DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE)]
+    pub wert_sign_requests_per_minute: NonZeroU32,
+
+    // The Transak card on-ramp (`/v1/transak/*`): all six, or none (the routes
+    // then answer 503 naming them).
+    /// Transak's partner API (`/v2/refresh-token`, `/v2/order/{id}`).
+    #[arg(long, env = "TRANSAK_API_URL")]
+    pub transak_api_url: Option<String>,
+
+    /// Transak's API gateway, which creates the widget session (`/v2/auth/session`).
+    #[arg(long, env = "TRANSAK_API_GATEWAY_URL")]
+    pub transak_api_gateway_url: Option<String>,
+
+    /// Transak's partner API key, sent as `x-api-key`. Never the key
+    /// marketplace-server is serving with: each refresh invalidates the
+    /// other's token, and marketplace-server does not recover. Use separate
+    /// partner credentials, or set the six TRANSAK_* only once
+    /// marketplace-server has stopped serving Transak.
+    #[arg(long, env = "TRANSAK_API_KEY", hide_env_values = true)]
+    pub transak_api_key: Option<String>,
+
+    /// Transak's partner API secret, sent only to refresh the access token.
+    #[arg(long, env = "TRANSAK_API_SECRET", hide_env_values = true)]
+    pub transak_api_secret: Option<String>,
+
+    /// Bearer of `PUT /v1/transak/access-token`, which forces a token refresh.
+    #[arg(
+        long,
+        env = "TRANSAK_REFRESH_ACCESS_TOKEN_AUTH",
+        hide_env_values = true
+    )]
+    pub transak_refresh_access_token_auth: Option<String>,
+
+    /// The host Transak has registered for the partner (`referrerDomain` of every widget).
+    #[arg(long, env = "TRANSAK_REFERRER_DOMAIN")]
+    pub transak_referrer_domain: Option<String>,
 
     /// 0 disables the catalog page cache.
     #[arg(long, env = "MARKETPLACE_CATALOG_CACHE_TTL_SECS", default_value_t = 30)]
@@ -152,7 +230,7 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_SALES_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_sales_index_enabled: bool,
 
-    /// Walk the Polygon Committee contracts' MemberSet logs (builder's curation committee)
+    /// Walk the Polygon Committee contracts' MemberSet logs into `shop.committee_event`
     /// over the `TRADE_RPC_URLS` 137 entry, else on mainnet `RPC_ENDPOINT_POLYGON`.
     #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_committee_index_enabled: bool,
@@ -161,13 +239,15 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_third_party_registry_index_enabled: bool,
 
-    /// Walk the Polygon collection factories and their collections' events into
-    /// `shop.collection_event` over the `TRADE_RPC_URLS` 137 entry for collection counts and sales analytics.
+    /// Walk the Polygon collection factories and their collections' events, and on Ethereum
+    /// mainnet the collections-v1 contracts', into `shop.collection_event`, over each network's
+    /// `TRADE_RPC_URLS` entry (Ethereum's falls back to `ETH_RPC_URL`).
     #[arg(long, env = "MARKETPLACE_COLLECTIONS_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_collections_index_enabled: bool,
 
     /// The networks whose `shop.collections` and `shop.items` rows the collections index's fold
-    /// takes from the collections mirror and writes (`matic`); empty, it keeps its log alone.
+    /// takes from the collections mirror and writes (`matic`, `ethereum`); empty, it keeps its log
+    /// alone.
     #[arg(long, env = "MARKETPLACE_COLLECTIONS_INDEX_OWNS", default_value = "")]
     pub marketplace_collections_index_owns: String,
 
@@ -445,8 +525,25 @@ pub struct ShopConfig {
     /// cross-wallet credits list and its grant reasons), comma-separated: the
     /// old credits server's `READ_ONLY_ADMIN_ADDRESSES` and
     /// `READ_WRITE_ADMIN_ADDRESSES` together. Empty leaves them to the bearer.
+    /// A write admin (`CREDITS_WRITE_ADMIN_ADDRESSES`) reads them too.
     #[arg(long, env = "CREDITS_READ_ADMIN_ADDRESSES", default_value = "")]
     pub credits_read_admin_addresses: String,
+
+    /// Wallets whose signed requests may change the studios (create, rename,
+    /// pause, operators, budget) and read what a read admin reads,
+    /// comma-separated: the old credits server's `READ_WRITE_ADMIN_ADDRESSES`.
+    /// Empty leaves the changes to the bearer. An entry that is not a wallet
+    /// address fails startup.
+    #[arg(long, env = "CREDITS_WRITE_ADMIN_ADDRESSES", default_value = "")]
+    pub credits_write_admin_addresses: String,
+
+    /// Refuse a write admin's wallet-signed change, and a studio operator's
+    /// grant, that does not sign its body's SHA-256 (`bodySha256` in the
+    /// signed metadata). Off, such a change is accepted with a warning, as the
+    /// old server accepted it; a signed hash that does not match the body is
+    /// refused either way.
+    #[arg(long, env = "CREDITS_ADMIN_WRITES_REQUIRE_BOUND_BODY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub credits_admin_writes_require_bound_body: bool,
 
     /// The hCaptcha secret (or `_FILE`); unset skips the token check.
     #[arg(long, env = "CREDITS_CAPTCHA_SECRET", hide_env_values = true)]
@@ -458,6 +555,11 @@ pub struct ShopConfig {
         default_value = "https://hcaptcha.com/siteverify"
     )]
     pub credits_captcha_verify_url: String,
+
+    /// The Slack incoming webhook the credits alerts are posted to (or
+    /// `_FILE`), a public https URL; unset, each alert is logged at error.
+    #[arg(long, env = "CREDITS_ALERTS_SLACK_WEBHOOK", hide_env_values = true)]
+    pub credits_alerts_slack_webhook: Option<String>,
 
     /// Enables the Stripe client (or `_FILE`); unset, the card routes answer 501/503.
     #[arg(long, env = "STRIPE_SECRET_KEY", hide_env_values = true)]
@@ -502,6 +604,11 @@ pub struct ShopConfig {
         default_value_t = 3600
     )]
     pub credits_usd_pegged_feed_max_age_secs: u64,
+
+    /// The UTC hour from which the credits daily summary reports yesterday,
+    /// 0 to 23 (upstream SHOP_DAILY_SUMMARY_HOUR_UTC).
+    #[arg(long, env = "CREDITS_DAILY_SUMMARY_HOUR_UTC", default_value_t = 9)]
+    pub credits_daily_summary_hour_utc: u32,
 
     /// primary (the legacy secondary | auto run as primary: credits pay for
     /// CollectionStore mints only, SHOP.md).
@@ -554,6 +661,10 @@ pub struct ShopConfig {
     /// The CREDITS_REVOKER_ROLE signer of revokeCredits (`_FILE` only); unset, revocations queue in credits.revocations.
     #[arg(long, env = "CREDITS_REVOKER_KEY", hide_env_values = true)]
     pub credits_revoker_key: Option<String>,
+
+    /// The EXTERNAL_CALL_SIGNER_ROLE signer of the createCollection call a publication credit pays for (`_FILE` only); unset, the publication authorization answers 503.
+    #[arg(long, env = "CREDITS_EXTERNAL_CALL_SIGNER_KEY", hide_env_values = true)]
+    pub credits_external_call_signer_key: Option<String>,
 
     /// A closed trial of on-chain credits: only CREDITS_TRIAL_BUYERS get new credit
     /// authorizations, the MANA top-up routes refuse, and the node refuses to start with a card
@@ -639,6 +750,26 @@ pub struct ShopConfig {
 
     #[arg(long, env = "CREDITS_CHECKOUT_CANCEL_URL_BUILDER")]
     pub credits_checkout_cancel_url_builder: Option<String>,
+
+    /// The most new studio budget (deposits and upward adjustments, every
+    /// studio together) one UTC day may add, in USD cents (credits-server's
+    /// `DAILY_STUDIO_DEPOSIT_LIMIT_CENTS`). Unset or negative refuses new
+    /// budget.
+    #[arg(
+        long,
+        env = "CREDITS_DAILY_STUDIO_DEPOSIT_LIMIT_CENTS",
+        allow_negative_numbers = true
+    )]
+    pub credits_daily_studio_deposit_limit_cents: Option<i64>,
+
+    /// The most one studio grant may give, in USD cents (credits-server's
+    /// `STUDIO_GRANT_MAX_CENTS`). Unset or negative refuses studio grants.
+    #[arg(
+        long,
+        env = "CREDITS_STUDIO_GRANT_MAX_CENTS",
+        allow_negative_numbers = true
+    )]
+    pub credits_studio_grant_max_cents: Option<i64>,
 
     /// Attach the CreditUsed index (credits.usages, over RPC_ENDPOINT_POLYGON
     /// and CREDITS_MANAGER_CONTRACT); POST /credits/authorize mints only while it is ready.

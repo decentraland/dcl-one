@@ -9,6 +9,14 @@
 //! dropped at the end; the profile contract runs on the process's scratch
 //! database. Both skip without the variable.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -482,6 +490,27 @@ async fn serve_unsynced_takes_deploys_only_with_no_sync_source() {
     }
 }
 
+/// Only a node serving unsynced with no `SYNC_SOURCE` (an island or a
+/// journey node) holds the whole of its content: a sync leader, a follower and
+/// an unsynced copy of a peer do not.
+#[test]
+fn only_an_unsynced_node_with_no_source_is_its_own_content_authority() {
+    for (source, own) in [
+        (None, false),
+        (Some("https://peer.example/content"), false),
+        (Some(""), true),
+    ] {
+        let mut argv = vec!["x", "--database-url", "postgres:///c", "--serve-unsynced"];
+        argv.extend(source.map(|s| ["--sync-source", s]).into_iter().flatten());
+        let config = crate::config::Config::parse_for_tests(&argv).unwrap();
+        let status = crate::SyncStatus::default();
+        status.set_authority(true);
+        assert!(!status.is_own_content_authority(), "{source:?}");
+        crate::sync::worker::serve_unsynced(&config, &status);
+        assert_eq!(status.is_own_content_authority(), own, "{source:?}");
+    }
+}
+
 /// `SERVE_UNSYNCED_DEPLOY_TYPES` opens an unsynced copy to the types it
 /// names (a development stack's own profiles): such a deploy passes the gate
 /// to the deployer's validation, any other type keeps the bootstrapping 503.
@@ -713,12 +742,14 @@ async fn index_land_events(pool: &PgPool, grants: &[(&'static str, (i32, i32), &
                 account: transfer.then(|| address.to_string()),
                 operator: (!transfer).then(|| address.to_string()),
                 approved: None,
+                from_address: None,
+                tx_hash: None,
             }
         })
         .collect();
     let mut conn = pool.acquire().await.unwrap();
     indexer::insert_events(&mut conn, &events).await.unwrap();
-    indexer::set_cursor(&mut conn, &settings, start + 100, None)
+    indexer::set_cursor(&mut conn, &settings, None, start + 100, None)
         .await
         .unwrap();
     drop(conn);

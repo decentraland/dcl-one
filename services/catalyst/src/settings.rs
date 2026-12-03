@@ -1,6 +1,7 @@
 //! Settings shared by the HTTP server and the indexing worker.
 use crate::{config::Config, jobs, land_authz, shop};
 use anyhow::Context;
+use shop::types::{ChainId, EvmAddress};
 use std::time::Duration;
 
 /// The job runner `serve` and `index` both build: leased in
@@ -8,20 +9,25 @@ use std::time::Duration;
 /// jobs down on an API replica (`FLEET_JOBS_ENABLED=false`). One builder
 /// keeps the two processes, which contend for the same leases, on the same
 /// lease settings.
-pub(crate) fn jobs_from_config(config: &Config, pool: &sqlx::PgPool) -> jobs::Jobs {
+pub(crate) fn jobs_from_config(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<jobs::Jobs> {
     let jobs = if config.node.job_leases_enabled {
-        jobs::Jobs::with_leases(
-            pool.clone(),
-            jobs::LeaseSettings {
-                namespace: config.node.job_lease_namespace.clone(),
-                ..jobs::LeaseSettings::default()
-            },
-        )
+        jobs::Jobs::with_leases(pool.clone(), lease_settings(config)?)
     } else {
         jobs::Jobs::new()
     };
-    jobs.with_fleet_jobs(config.node.fleet_jobs_enabled)
-        .with_first_pass_now(config.node.jobs_first_pass_now)
+    Ok(jobs
+        .with_fleet_jobs(config.node.fleet_jobs_enabled)
+        .with_first_pass_now(config.node.jobs_first_pass_now))
+}
+
+/// `JOB_LEASE_NAMESPACE`, `JOB_LEASE_KEEPALIVE_MS` and `JOB_LEASE_POLL_MS`.
+pub(crate) fn lease_settings(config: &Config) -> anyhow::Result<jobs::LeaseSettings> {
+    jobs::LeaseSettings::from_millis(
+        config.node.job_lease_namespace.clone(),
+        config.node.job_lease_keepalive_ms,
+        config.node.job_lease_poll_ms,
+    )
+    .map_err(anyhow::Error::msg)
 }
 
 pub(crate) fn market_settings(
@@ -64,6 +70,57 @@ pub(crate) fn market_settings(
             self_hosts,
         )
         .context("MARKETPLACE_* / TRADE_RPC_URLS configuration")?
+        .with_historical_admin_token(Config::non_empty(
+            &config.marketplace.historical_admin_token,
+        ))
+        .with_wert(
+            shop::market::wert::WertSettings::parse(
+                config.marketplace.wert_private_key.as_deref(),
+                config
+                    .marketplace
+                    .wert_publication_fees_private_key
+                    .as_deref(),
+                config.marketplace.wert_api_url.as_deref(),
+                config.marketplace.wert_api_key.as_deref(),
+                config.marketplace.wert_sign_requests_per_minute,
+                self_hosts,
+                || {
+                    let credits_manager = Config::non_empty(&config.shop.credits_manager_contract)
+                        .map(|address| {
+                            EvmAddress::parse(&address).context("CREDITS_MANAGER_CONTRACT")
+                        })
+                        .transpose()?
+                        .map(|address| (ChainId(config.economy.collections_chain_id), address));
+                    let publication_manager = EvmAddress::parse(
+                        catalyst_builder::network::for_eth_network(&config.node.eth_network)
+                            .unwrap_or_default()
+                            .collection_manager,
+                    )
+                    .context("Builder's Polygon CollectionManager")?;
+                    shop::market::wert::WertPolicy::new(
+                        credits_manager,
+                        publication_manager,
+                        config.marketplace.wert_extra_contracts.as_deref(),
+                    )
+                },
+            )
+            .context("WERT_* configuration")?,
+        )
+        .with_transak(
+            shop::market::transak::TransakSettings::parse(
+                config.marketplace.transak_api_url.as_deref(),
+                config.marketplace.transak_api_gateway_url.as_deref(),
+                config.marketplace.transak_api_key.as_deref(),
+                config.marketplace.transak_api_secret.as_deref(),
+                config
+                    .marketplace
+                    .transak_refresh_access_token_auth
+                    .as_deref(),
+                config.marketplace.transak_referrer_domain.as_deref(),
+                self_hosts,
+            )
+            .context("TRANSAK_* configuration")?,
+        )
         .with_indexes(checked_indexes(shop::market::chain_walk::IndexSettings {
             nft_enabled: config.marketplace.marketplace_nft_index_enabled,
             mana_transfers_enabled: config.marketplace.marketplace_mana_transfers_index_enabled,
@@ -128,22 +185,21 @@ fn checked_indexes(
 }
 
 /// `MARKETPLACE_COLLECTIONS_INDEX_OWNS`: the networks the collections index
-/// takes from the mirror. It walks Polygon alone.
-fn collections_owned(value: &str) -> anyhow::Result<Vec<shop::market::chain_walk::ChainNet>> {
+/// takes from the mirror, each once: Polygon, and Ethereum (its v1
+/// collections, walked on mainnet only).
+pub(crate) fn collections_owned(
+    value: &str,
+) -> anyhow::Result<Vec<shop::market::chain_walk::ChainNet>> {
     use shop::market::chain_walk::ChainNet;
     let mut out = Vec::new();
     for name in value.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-        match ChainNet::parse(name) {
-            Some(ChainNet::Matic) => out.push(ChainNet::Matic),
-            Some(ChainNet::Ethereum) => anyhow::bail!(
-                "MARKETPLACE_COLLECTIONS_INDEX_OWNS names {name}, but the collections index walks Polygon alone"
-            ),
-            None => anyhow::bail!(
-                "MARKETPLACE_COLLECTIONS_INDEX_OWNS names an unknown network {name:?}"
-            ),
+        let Some(net) = ChainNet::parse(name) else {
+            anyhow::bail!("MARKETPLACE_COLLECTIONS_INDEX_OWNS names an unknown network {name:?}");
+        };
+        if !out.contains(&net) {
+            out.push(net);
         }
     }
-    out.dedup();
     Ok(out)
 }
 
@@ -179,15 +235,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_collections_index_owns_polygon_alone() {
+    fn the_collections_index_owns_each_named_network_once() {
         use shop::market::chain_walk::ChainNet;
         assert_eq!(collections_owned("").unwrap(), Vec::<ChainNet>::new());
         assert_eq!(
             collections_owned(" matic , polygon ").unwrap(),
             vec![ChainNet::Matic]
         );
-        let err = collections_owned("ethereum").unwrap_err().to_string();
-        assert!(err.contains("walks Polygon alone"), "{err}");
+        assert_eq!(
+            collections_owned("ethereum,matic,ethereum").unwrap(),
+            vec![ChainNet::Ethereum, ChainNet::Matic]
+        );
         let err = collections_owned("base").unwrap_err().to_string();
         assert!(err.contains("unknown network"), "{err}");
     }

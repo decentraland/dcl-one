@@ -22,7 +22,7 @@ use crate::credits::packs::{MAX_PACK_QUANTITY, PackRow, parse_marketplace_source
 use crate::shared::signed_fetch::AUTH_TIMESTAMP_HEADER;
 
 /// What an order lookup answers when the order has no record for this signer. The shop UI tells "no such order" from
-/// any other 404 (a gateway's route) by it (apps/ui3 `credits/payments-stripe.ts`, `isOrderNotFound`), so the two
+/// any other 404 (a gateway's route) by it (library/ui/apps/shop `credits/payments-stripe.ts`, `isOrderNotFound`), so the two
 /// must change together; `order_not_found_wire_body` pins it.
 const ORDER_NOT_FOUND: &str = "order not found";
 
@@ -39,6 +39,11 @@ pub struct CheckoutRequestBody {
 /// The number of packs. Unlike `source` this moves money (it multiplies the
 /// charge and the grant), so a malformed value is refused, never read as one:
 /// absent or null is 1, anything but a whole number in `1..=max` is a 400.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the float is checked whole and in 1..=max first"
+)]
 fn parse_pack_quantity(value: Option<&serde_json::Value>, max: u32) -> Result<u32, ApiError> {
     let refuse = || {
         ApiError::bad_request(format!(
@@ -55,10 +60,9 @@ fn parse_pack_quantity(value: Option<&serde_json::Value>, max: u32) -> Result<u3
             _ => return Err(refuse()),
         },
     };
-    if (1..=u64::from(max)).contains(&whole) {
-        Ok(whole as u32)
-    } else {
-        Err(refuse())
+    match u32::try_from(whole) {
+        Ok(n) if (1..=max).contains(&n) => Ok(n),
+        _ => Err(refuse()),
     }
 }
 

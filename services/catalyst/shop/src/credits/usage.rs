@@ -168,6 +168,10 @@ pub enum IndexError {
     Malformed(String),
     #[error("database: {0}")]
     Db(#[from] sqlx::Error),
+    /// Another process took the job's lease: this pass is stale and its
+    /// transaction was not committed.
+    #[error(transparent)]
+    Fenced(#[from] crate::jobs::FenceError),
     #[error("could not decode the log at block {block} index {index}: {detail}")]
     Decode {
         block: i64,
@@ -196,6 +200,11 @@ fn hex_u64(s: &str) -> Option<u64> {
     hex_to_i64(s.trim()).and_then(|n| u64::try_from(n).ok())
 }
 
+/// `n` as the `bigint` block column.
+fn block_column(n: u64) -> Result<i64, sqlx::Error> {
+    i64::try_from(n).map_err(|_| sqlx::Error::Encode(format!("block {n} is past i64").into()))
+}
+
 fn is_word(s: &str) -> bool {
     s.len() == 66 && s.starts_with("0x") && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -208,10 +217,11 @@ pub fn normalize_address(raw: &str) -> Option<String> {
 
 pub fn decode_log(log: &RpcLog) -> Result<Usage, String> {
     let block_number = hex_u64(&log.block_number)
-        .ok_or_else(|| format!("bad blockNumber {}", log.block_number))?
-        as i64;
-    let log_index =
-        hex_u64(&log.log_index).ok_or_else(|| format!("bad logIndex {}", log.log_index))? as i32;
+        .and_then(|n| i64::try_from(n).ok())
+        .ok_or_else(|| format!("bad blockNumber {}", log.block_number))?;
+    let log_index = hex_u64(&log.log_index)
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or_else(|| format!("bad logIndex {}", log.log_index))?;
     let topics: Vec<String> = log.topics.iter().map(|t| t.to_ascii_lowercase()).collect();
     if topics.len() != 3 || topics[0] != CREDIT_USED_TOPIC {
         return Err(format!("not a CreditUsed log ({} topics)", topics.len()));
@@ -248,7 +258,7 @@ pub fn decode_log(log: &RpcLog) -> Result<Usage, String> {
         .block_timestamp
         .as_deref()
         .and_then(hex_u64)
-        .and_then(|t| DateTime::from_timestamp(t as i64, 0))
+        .and_then(|t| DateTime::from_timestamp(i64::try_from(t).ok()?, 0))
         .map(|t| t.naive_utc());
     Ok(Usage {
         block_number,
@@ -362,7 +372,7 @@ pub async fn ensure_cursor(
     )
     .bind(settings.chain_id)
     .bind(contract)
-    .bind(settings.start_block as i64 - 1)
+    .bind(block_column(settings.start_block)? - 1)
     .execute(pool)
     .await?;
     let row = cursor(pool, settings.chain_id)
@@ -381,22 +391,27 @@ pub async fn ensure_cursor(
     Ok(row)
 }
 
-/// Advances the cursor of `contract`'s log. A cursor rebound to another
-/// manager meanwhile is not this pass's: no row matches, and the window's
-/// transaction rolls back.
+/// Advances the cursor of `contract`'s log from `previous`, the block the
+/// window was read on top of, to `block`. A cursor rebound to another manager
+/// meanwhile is not this pass's, and neither is one that no longer stands at
+/// `previous` (a replay rewound it, or another pass advanced it: committing
+/// the window would leave usages between the two unread): no row matches,
+/// and the window's transaction rolls back.
 pub async fn set_cursor(
     conn: &mut PgConnection,
     chain_id: i64,
     contract: &str,
+    previous: i64,
     block: i64,
 ) -> Result<(), sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE credits.usage_index_cursor SET last_block = $2, updated_at = timezone('UTC', now()) \
-         WHERE chain_id = $1 AND contract = $3",
+         WHERE chain_id = $1 AND contract = $3 AND last_block = $4",
     )
     .bind(chain_id)
     .bind(block)
     .bind(contract)
+    .bind(previous)
     .execute(conn)
     .await?;
     if updated.rows_affected() != 1 {
@@ -434,7 +449,7 @@ pub async fn begin_replay(
     )
     .bind(settings.chain_id)
     .bind(contract)
-    .bind(from as i64 - 1)
+    .bind(block_column(from)? - 1)
     .bind(full)
     .execute(pool)
     .await?;
@@ -443,8 +458,8 @@ pub async fn begin_replay(
 
 /// Publishes a completed fold on the row whose `last_block` is the block
 /// the fold covered and whose history was replayed in full.
-pub async fn mark_folded(
-    pool: &PgPool,
+pub async fn mark_folded<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     chain_id: i64,
     contract: &str,
     through: BlockRef,
@@ -455,7 +470,7 @@ pub async fn mark_folded(
          WHERE chain_id = $1 AND last_block = $2 AND full_replay_started AND contract = $5",
     )
     .bind(chain_id)
-    .bind(through.number as i64)
+    .bind(block_column(through.number)?)
     .bind(through.time)
     .bind(now.naive_utc())
     .bind(contract)
@@ -511,7 +526,8 @@ pub async fn insert_usages(
         .bind(col(|u| u.value_wei.clone()))
         .execute(&mut *conn)
         .await?;
-        written += result.rows_affected() as usize;
+        written =
+            written.saturating_add(usize::try_from(result.rows_affected()).unwrap_or(usize::MAX));
     }
     Ok(written)
 }
@@ -527,6 +543,18 @@ pub async fn fold(
     through: i64,
 ) -> Result<Vec<CreditUsageDiff>, ApiError> {
     super::settlement::settle(credits, chain_id, contract, since, through).await
+}
+
+/// [`fold`] under the index job's lease (`settlement::settle_fenced`).
+async fn fold_fenced(
+    credits: &Credits,
+    chain_id: i64,
+    contract: &str,
+    since: i64,
+    through: i64,
+    fence: Option<&crate::jobs::Fence>,
+) -> Result<Vec<CreditUsageDiff>, ApiError> {
+    super::settlement::settle_fenced(credits, chain_id, contract, since, through, fence).await
 }
 
 /// What one pass did; the job trace and the tests read it.
@@ -578,6 +606,7 @@ impl UsageIndex {
     /// `credits_usage_index_ready` and `credits_usage_index_lag_seconds`
     /// as [`Self::ready_at`] reads the lane at `now`; the lag is from the
     /// last folded block's time, set only while the lane is open.
+    #[allow(clippy::cast_precision_loss, reason = "a lag in seconds for a gauge")]
     pub async fn record_readiness(&self, now: DateTime<Utc>) {
         let ready = self.ready_at(now).await;
         let lag = ready
@@ -667,18 +696,35 @@ impl UsageIndex {
             let mut usages = Vec::with_capacity(logs.len());
             for log in &logs {
                 let usage = decode_log(log).map_err(|detail| IndexError::Decode {
-                    block: hex_u64(&log.block_number).unwrap_or(0) as i64,
-                    index: hex_u64(&log.log_index).unwrap_or(0) as i32,
+                    block: hex_u64(&log.block_number)
+                        .and_then(|n| i64::try_from(n).ok())
+                        .unwrap_or(0),
+                    index: hex_u64(&log.log_index)
+                        .and_then(|n| i32::try_from(n).ok())
+                        .unwrap_or(0),
                     detail,
                 })?;
                 usages.push(usage);
             }
+            let upper_col = block_column(upper)?;
             let mut tx = self.pool.begin().await?;
             let written = insert_usages(&mut tx, chain_id, &usages).await?;
-            set_cursor(&mut tx, chain_id, contract, upper as i64).await?;
+            set_cursor(
+                &mut tx,
+                chain_id,
+                contract,
+                block_column(next)? - 1,
+                upper_col,
+            )
+            .await?;
+            // Last before the commit: a pass whose lease another process
+            // took commits nothing ([`crate::jobs::Fence::check`]).
+            if let Some(ctx) = ctx {
+                ctx.check_fence(&mut tx).await?;
+            }
             tx.commit().await?;
             outcome.usages_written += written;
-            outcome.indexed_to = upper as i64;
+            outcome.indexed_to = upper_col;
             if !usages.is_empty() {
                 tracing::info!(
                     chain_id,
@@ -801,7 +847,8 @@ impl UsageIndex {
             indexed_to: row.last_block,
             ..Default::default()
         };
-        let from = (row.last_block + 1) as u64;
+        let from = u64::try_from(row.last_block.saturating_add(1))
+            .with_context(|| format!("usage cursor at negative block {}", row.last_block))?;
         if from <= target {
             self.sync_range(
                 &rpc,
@@ -826,13 +873,15 @@ impl UsageIndex {
             }
             return Ok(outcome);
         }
-        let since = row.folded_block.unwrap_or(-1).min(target as i64);
-        let diffs = fold(
+        let target_col = block_column(target)?;
+        let since = row.folded_block.unwrap_or(-1).min(target_col);
+        let diffs = fold_fenced(
             &self.credits,
             settings.chain_id,
             contract,
             since,
-            target as i64,
+            target_col,
+            ctx.and_then(JobContext::fence),
         )
         .await
         .map_err(|e| anyhow::anyhow!("folding the usages: {e}"))?;
@@ -870,10 +919,20 @@ impl UsageIndex {
         } else {
             block_at(&rpc, target).await.context("the target block")?
         };
-        outcome.published =
-            mark_folded(&self.pool, settings.chain_id, contract, through, Utc::now())
-                .await
-                .context("publishing the fold")?;
+        // The publication commits under the fence too: a pass that lost its
+        // lease does not open the authorize lane on its own reading.
+        outcome.published = async {
+            let mut tx = self.pool.begin().await?;
+            let published =
+                mark_folded(&mut *tx, settings.chain_id, contract, through, Utc::now()).await?;
+            if let Some(ctx) = ctx {
+                ctx.check_fence(&mut tx).await?;
+            }
+            tx.commit().await?;
+            Ok::<_, IndexError>(published)
+        }
+        .await
+        .context("publishing the fold")?;
         if !outcome.published {
             tracing::warn!(
                 chain_id = settings.chain_id,
@@ -953,6 +1012,13 @@ mod unit_tests {
             "a partial use of a 30 MANA credit"
         );
         assert_eq!(u.block_time.unwrap().and_utc().timestamp(), 0x6ab58d9a);
+    }
+
+    #[test]
+    fn a_log_index_past_i32_is_refused() {
+        let mut log: RpcLog = serde_json::from_str(CAPTURED_LOG).unwrap();
+        log.log_index = "0x80000000".into();
+        assert!(decode_log(&log).unwrap_err().contains("bad logIndex"));
     }
 
     #[test]

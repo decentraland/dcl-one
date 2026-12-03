@@ -82,6 +82,21 @@ module.exports.setSetting = async function(name, value) {
     await op_set_setting(name, value);
 }
 
+// the settings list (as getSettings): the list now, then again whenever a value or choice changes
+module.exports.getSettingsStream = async function() {
+  const rid = await Deno.core.ops.op_get_settings_stream();
+
+  async function* streamGenerator() {
+    while (true) {
+      const next = await Deno.core.ops.op_read_settings_stream(rid);
+      if (next === null) break;
+      yield next;
+    }
+  }
+
+  return streamGenerator();
+}
+
 module.exports.kernelFetch = async function (body) { 
     const headers = await Deno.core.ops.op_kernel_fetch_headers(body.url, body.init?.method, body.meta);
 
@@ -382,6 +397,17 @@ module.exports.setChatBubbleText = function(messageId, message) {
     Deno.core.ops.op_set_chat_bubble_text(messageId, message)
 }
 
+// put the engine's nametag on one of this scene's avatars (an AvatarShape entity), or take it away (null)
+// type AvatarShapeNametag = {
+//   name: string,
+//   claimed: boolean,          // the verified badge and no `#` suffix
+//   color?: { r: number, g: number, b: number }, // absent: the engine's colour for the name
+//   scale: number,             // the tag's size on screen, 1 being a player's tag
+// }
+module.exports.setAvatarShapeNametag = function(entity, nametag) {
+    Deno.core.ops.op_set_avatar_shape_nametag(entity, nametag ?? null)
+}
+
 // get reactions to chat messages (the local user's included) as a stream
 // type ChatReaction = {
 //   channel: string, // "Nearby" or the DM partner's wallet
@@ -409,7 +435,8 @@ module.exports.sendChatReaction = function(channel, messageId, emoji, remove) {
   Deno.core.ops.op_send_chat_reaction(channel, messageId, emoji, remove ?? false)
 }
 
-// get situational reactions as they play (the local user's included) as a stream
+// get situational reactions as they play (the local user's included) as a stream; nothing
+// arrives while the "Chat Reactions" setting is off
 // type Reaction = {
 //   from: string,
 //   emoji: string,
@@ -519,6 +546,26 @@ module.exports.getItemPurchaseRequestStream = async function() {
 // state: 'accepted' | 'unavailable' | 'purchased' | 'dismissed' | 'failed'
 module.exports.setItemPurchaseState = function(body) {
     Deno.core.ops.op_set_item_purchase_state(body.id, body.state);
+}
+
+// stream of scene requests to open the Shop on a section: { id, section: 'overview' | 'names' }
+module.exports.getShopRequestStream = async function() {
+  const rid = await Deno.core.ops.op_get_shop_request_stream();
+
+  async function* streamGenerator() {
+    while (true) {
+      const next = await Deno.core.ops.op_read_shop_request_stream(rid);
+      if (next === null) break;
+      yield next;
+    }
+  }
+
+  return streamGenerator();
+}
+
+// reason: 'unavailable' | 'busy'
+module.exports.setShopRequestRefused = function(body) {
+    Deno.core.ops.op_set_shop_request_refused(body.id, body.reason);
 }
 
 module.exports.setSinglePermission = function(body) {

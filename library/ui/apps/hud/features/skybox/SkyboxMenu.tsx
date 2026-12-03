@@ -2,10 +2,14 @@
 // run; the "Custom" time-of-day slider is locked meanwhile. Where the scene sets the time of day
 // both are off and a line says which setting gives them back.
 
+import { Panel, Slider, Switch } from '@dcl/one-ui'
 import { useEffect, useId } from 'react'
-import { Panel, Slider, Toggle, hasOpenPopup } from '../../design'
+import { hasOpenPopup } from '../../design'
 import type { SkyboxState } from '../session/useEngineSession'
 import styles from './SkyboxMenu.module.css'
+
+/** The bar's Skybox button (Sidebar marks it), whose own press toggles the menu. */
+const SKYBOX_BUTTON = '[data-rail-skybox]'
 
 export function formatHours(hours: number): string {
   const total = Math.round(hours * 60) % (24 * 60)
@@ -13,29 +17,36 @@ export function formatHours(hours: number): string {
 }
 
 export function SkyboxMenu({ skybox }: { skybox: SkyboxState }): React.JSX.Element | null {
-  // Clicking anywhere outside (except the rail, whose Skybox button toggles it) closes it.
-  const { open, toggle } = skybox
+  // A press anywhere outside it closes it, the bar's other buttons included, so it leaves the place
+  // beside the bar to the panel they open. Its own button is the exception: that button toggles it.
+  const { open, close } = skybox
   const noteId = useId()
   const describedBy = skybox.sceneLocked ? noteId : undefined
   useEffect(() => {
     if (!open) return
     const onDown = (e: PointerEvent): void => {
       if (hasOpenPopup()) return
-      if (e.target instanceof Element && e.target.closest('[role="dialog"][aria-label="Skybox"], nav[aria-label="Main navigation"]')) return
-      toggle()
+      if (e.target instanceof Element && e.target.closest(`[role="dialog"][aria-label="Skybox"], ${SKYBOX_BUTTON}`)) return
+      close()
     }
     document.addEventListener('pointerdown', onDown, true)
     return () => document.removeEventListener('pointerdown', onDown, true)
-  }, [open, toggle])
+  }, [open, close])
   if (!open) return null
   return (
     <Panel className={styles.root} role="dialog" aria-label="Skybox">
       <div className={styles.title}>NIGHT/DAY</div>
       <div className={styles.divider} />
-      <label className={styles.row}>
-        <span>Auto</span>
-        <Toggle size="sm" checked={skybox.progressing} onChange={skybox.setProgressing} disabled={skybox.sceneLocked} aria-describedby={describedBy} />
-      </label>
+      <Switch
+        appearance="hud"
+        size="sm"
+        label="Auto"
+        className={styles.row}
+        checked={skybox.progressing}
+        onCheckedChange={skybox.setProgressing}
+        disabled={skybox.sceneLocked}
+        aria-describedby={describedBy}
+      />
       <div className={styles.divider} />
       <div className={styles.custom} data-locked={skybox.progressing || skybox.sceneLocked}>
         <div className={styles.head}>

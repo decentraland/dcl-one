@@ -8,6 +8,13 @@
 //! the result. One live probe against a real endpoint runs only with
 //! `LAND_AUTHZ_LIVE_RPC_URL`.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -477,7 +484,6 @@ async fn job_ctx() -> (Jobs, JobContext) {
     (jobs, ctx)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn ev(
     block: i64,
     index: i32,
@@ -498,6 +504,9 @@ fn ev(
         account: account.map(|a| a.to_string()),
         operator: operator.map(|o| o.to_string()),
         approved,
+        // As the indexer writes a transfer: its sender and transaction.
+        from_address: (kind == KIND_TRANSFER).then(|| ZERO_ADDR.to_string()),
+        tx_hash: (kind == KIND_TRANSFER).then(|| tx_hash(block as u64, index as u32)),
     }
 }
 
@@ -1593,7 +1602,7 @@ async fn present(pool: &PgPool) -> bool {
 
 async fn set(pool: &PgPool, block: i64) {
     let mut conn = pool.acquire().await.unwrap();
-    set_cursor(&mut conn, &Settings::for_tests(), block, None)
+    set_cursor(&mut conn, &Settings::for_tests(), None, block, None)
         .await
         .unwrap();
 }
@@ -1771,6 +1780,11 @@ fn topic_token(decimal: &str) -> String {
     format!("0x{body:0>64}")
 }
 
+/// The transaction a fake log was emitted in: one per log.
+fn tx_hash(block: u64, index: u32) -> String {
+    format!("0x{:064x}", (block << 16) | index as u64)
+}
+
 struct Log {
     block: u64,
     index: u32,
@@ -1788,7 +1802,7 @@ impl Log {
             "blockNumber": format!("0x{:x}", self.block),
             "logIndex": format!("0x{:x}", self.index),
             "blockTimestamp": format!("0x{:x}", 1_500_000_000 + self.block * 12),
-            "transactionHash": "0x00", "transactionIndex": "0x0", "blockHash": format!("0x{:064x}", self.block), "removed": false
+            "transactionHash": tx_hash(self.block, self.index), "transactionIndex": "0x0", "blockHash": format!("0x{:064x}", self.block), "removed": false
         })
     }
 }
@@ -2060,9 +2074,18 @@ async fn rpc(
             )
             .unwrap();
             assert_eq!(filter["address"], json!([LAND, ESTATE]));
-            assert_eq!(
-                filter["topics"][0].as_array().unwrap().len(),
-                ALL_TOPICS.len()
+            // The walk asks for every topic, the transfer repair for the
+            // three `Transfer` shapes.
+            let topics: Vec<String> = filter["topics"][0]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_string())
+                .collect();
+            assert!(
+                topics.len() == ALL_TOPICS.len()
+                    || topics == [TOPIC_TRANSFER_3, TOPIC_TRANSFER_5, TOPIC_TRANSFER_6],
+                "{topics:?}"
             );
             if to - from + 1 > chain.max_span {
                 return axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "error": { "code": -32602, "message": "block range too wide" } }))
@@ -2072,6 +2095,7 @@ async fn rpc(
             let mut hits: Vec<&Value> = logs
                 .iter()
                 .filter(|l| (from..=to).contains(&block_of(l)))
+                .filter(|l| topics.iter().any(|t| l["topics"][0] == json!(t)))
                 .collect();
             hits.sort_by_key(|l| (block_of(l), l["logIndex"].as_str().unwrap().to_string()));
             if hits.len() > chain.cap {
@@ -3329,7 +3353,7 @@ async fn a_fold_in_flight_holds_the_rebind_until_it_commits_and_its_links_are_dr
     // by a lost lease can run for many minutes).
     let advanced = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let mut conn = pool.acquire().await.unwrap();
-        set_cursor(&mut conn, &old, (START + 20) as i64, None).await
+        set_cursor(&mut conn, &old, None, (START + 20) as i64, None).await
     })
     .await;
     assert!(
@@ -3587,7 +3611,7 @@ async fn a_registry_switch_starts_the_new_log_at_its_start_and_a_partial_rewind_
     // Nor can a pass for other registries advance or publish this cursor.
     let mut conn = pool.acquire().await.unwrap();
     assert!(matches!(
-        set_cursor(&mut conn, &other, base + 900, None).await,
+        set_cursor(&mut conn, &other, None, base + 900, None).await,
         Err(sqlx::Error::RowNotFound)
     ));
     drop(conn);
@@ -4177,6 +4201,184 @@ async fn partial_and_rejected_header_batches_resume_with_the_minimum_budget() {
     db.drop().await;
 }
 
+/// A job context under a lease another process has since claimed: what a
+/// pass still running after its lease moved holds.
+async fn superseded_ctx(pool: &PgPool, name: &'static str) -> (Jobs, JobContext) {
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let jobs = Jobs::with_leases(
+        pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    jobs.spawn_leased(name, move |ctx: JobContext| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send(ctx.clone());
+            ctx.cancel.cancelled().await;
+            Ok(())
+        }
+    });
+    let ctx = rx.recv().await.expect("the leased body ran");
+    let claimed = sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1 AND name = $2",
+    )
+    .bind(&namespace)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
+    (jobs, ctx)
+}
+
+/// A pass still running after another process took its lease commits no
+/// range and no fold; the holder's pass then indexes and publishes.
+#[tokio::test]
+async fn a_pass_whose_lease_was_taken_commits_no_range_and_no_fold() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let token = format!("{}", 7);
+    let chain = FakeChain::new(
+        START + 5,
+        vec![transfer(START + 3, 0, LAND, ALICE, BOB, &token)],
+        1000,
+        u64::MAX,
+    );
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    let state = state_over(db.pool.clone(), settings.clone());
+    let standing = indexer::ensure_cursor(&db.pool, &settings)
+        .await
+        .unwrap()
+        .last_block;
+    let events = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM land_authz.authz_event")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+
+    let (leased, stale) = superseded_ctx(&db.pool, "land-authz-index").await;
+    let refused = format!("{:#}", indexer::run_pass(&state, &stale).await.unwrap_err());
+    assert!(refused.contains("was taken again"), "{refused}");
+    let row = indexer::cursor(&db.pool, &settings.network)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (row.last_block, row.folded_block),
+        (standing, None),
+        "nothing was committed"
+    );
+    assert_eq!(events().await, 0);
+
+    // A fold of the stale pass alone is refused too: the cursor stands at
+    // the target, so the pass goes straight to its fold.
+    let mut conn = db.pool.acquire().await.unwrap();
+    set_cursor(&mut conn, &settings, None, START as i64 + 5, None)
+        .await
+        .unwrap();
+    drop(conn);
+    let refused = format!("{:#}", indexer::run_pass(&state, &stale).await.unwrap_err());
+    assert!(refused.contains("was taken again"), "{refused}");
+    let row = indexer::cursor(&db.pool, &settings.network)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.folded_block, None, "no fold was published");
+    let mut conn = db.pool.acquire().await.unwrap();
+    set_cursor(&mut conn, &settings, None, standing, None)
+        .await
+        .unwrap();
+    drop(conn);
+
+    let (jobs, ctx) = job_ctx().await;
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.published && out.events_written == 1, "{out:?}");
+    assert_eq!(out.indexed_to, START as i64 + 5);
+    leased.shutdown(std::time::Duration::from_secs(5)).await;
+    jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    db.drop().await;
+}
+
+/// A range is committed only on top of the block it was read after: a cursor
+/// a replay or a reorg rewound, or another pass advanced, refuses it.
+#[tokio::test]
+async fn a_range_read_before_the_cursor_moved_does_not_advance_it() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let settings = Settings::for_tests();
+    indexer::ensure_cursor(&db.pool, &settings).await.unwrap();
+    let at = async || -> i64 {
+        indexer::cursor(&db.pool, &settings.network)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_block
+    };
+    let base = START as i64;
+    let mut conn = db.pool.acquire().await.unwrap();
+    set_cursor(&mut conn, &settings, None, base + 100, None)
+        .await
+        .unwrap();
+    // The pass read 101..=120; meanwhile the cursor was rewound to 40.
+    set_cursor(&mut conn, &settings, None, base + 40, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        set_cursor(&mut conn, &settings, Some(base + 100), base + 120, None).await,
+        Err(sqlx::Error::RowNotFound)
+    ));
+    assert_eq!(at().await, base + 40);
+    set_cursor(&mut conn, &settings, Some(base + 40), base + 60, None)
+        .await
+        .unwrap();
+    assert_eq!(at().await, base + 60);
+    drop(conn);
+    db.drop().await;
+}
+
+/// One fold of a network at a time: a second waits for the first to end.
+#[tokio::test]
+async fn a_second_fold_waits_for_the_one_in_flight() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let settings = Settings::for_tests();
+    indexer::ensure_cursor(&db.pool, &settings).await.unwrap();
+    let mut first = db.pool.begin().await.unwrap();
+    indexer::fold_in_tx(&mut first, &settings, None)
+        .await
+        .unwrap();
+    let second = tokio::spawn({
+        let (pool, settings) = (db.pool.clone(), settings.clone());
+        async move { indexer::fold(&pool, &settings, None).await }
+    });
+    for attempt in 0.. {
+        let queued: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        if queued {
+            break;
+        }
+        assert!(attempt < 1000, "the second fold never asked for the lock");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!second.is_finished(), "the second fold waits");
+    first.commit().await.unwrap();
+    second.await.unwrap().unwrap();
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn repair_uses_spare_batches_scopes_registries_and_never_starves_live_headers() {
     let Some(db) = ScratchDb::create().await else {
@@ -4218,9 +4420,15 @@ async fn repair_uses_spare_batches_scopes_registries_and_never_starves_live_head
     settings.requests_per_pass = 1;
     indexer::ensure_cursor(&db.pool, &settings).await.unwrap();
     let mut conn = db.pool.acquire().await.unwrap();
-    set_cursor(&mut conn, &Settings::for_tests(), START as i64 + 204, None)
-        .await
-        .unwrap();
+    set_cursor(
+        &mut conn,
+        &Settings::for_tests(),
+        None,
+        START as i64 + 204,
+        None,
+    )
+    .await
+    .unwrap();
     drop(conn);
     let state = state_over(db.pool.clone(), settings.clone());
     let (jobs, ctx) = job_ctx().await;
@@ -5667,5 +5875,161 @@ async fn lands_access_answers_the_creator_hubs_lists_from_the_index() {
         StatusCode::OK,
         "an absent body is no rentals"
     );
+    db.drop().await;
+}
+
+/// A transfer's sender and transaction, as the log holds them.
+async fn parties(pool: &PgPool, block: u64) -> (Option<String>, Option<String>) {
+    sqlx::query_as(
+        "SELECT from_address, tx_hash FROM land_authz.authz_event \
+         WHERE block_number = $1 AND log_index = 0 AND kind = 'transfer'",
+    )
+    .bind(block as i64)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The walk keeps each transfer's sender and transaction. Transfers indexed
+/// before it did are repaired from the chain's logs, oldest first, at or
+/// below the verified checkpoint; one window commits whole or not at all:
+/// a row whose log no longer matches the chain leaves its window unfilled,
+/// and so does a checkpoint the endpoint no longer answers.
+#[tokio::test]
+async fn transfers_indexed_without_their_parties_are_repaired_up_to_the_checkpoint() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let token = land_token(1, 1);
+    let chain = FakeChain::new(
+        START + 300,
+        vec![
+            transfer(START, 0, LAND, ZERO_ADDR, ALICE, &token),
+            transfer(START + 1, 0, LAND, ALICE, BOB, &token),
+            transfer(START + 2, 0, ESTATE, ALICE, BOB, "5"),
+            update_operator(START + 3, 0, LAND, &token, CARL),
+            transfer(START + 250, 0, LAND, BOB, CARL, &token),
+        ],
+        1000,
+        u64::MAX,
+    );
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    let state = state_over(pool.clone(), settings);
+    let (jobs, ctx) = job_ctx().await;
+    let pass = || async { indexer::run_pass(&state, &ctx).await.unwrap() };
+    assert!(pass().await.published);
+    let walked = [
+        (START, ZERO_ADDR),
+        (START + 1, ALICE),
+        (START + 2, ALICE),
+        (START + 250, BOB),
+    ];
+    for (block, from) in walked {
+        assert_eq!(
+            parties(pool, block).await,
+            (Some(from.to_string()), Some(tx_hash(block, 0))),
+            "the walk keeps block {block}'s parties"
+        );
+    }
+    let operator: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT from_address, tx_hash FROM land_authz.authz_event WHERE kind = 'update_operator'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(operator, (None, None), "only a transfer keeps them");
+
+    // As an older writer left them; the next pass verifies the cursor and
+    // sets the checkpoint 128 blocks below it.
+    let forget = |blocks: &'static [u64]| async move {
+        sqlx::query(
+            "UPDATE land_authz.authz_event SET from_address = NULL, tx_hash = NULL \
+             WHERE kind = 'transfer' AND block_number = ANY($1)",
+        )
+        .bind(blocks.iter().map(|b| *b as i64).collect::<Vec<_>>())
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    forget(&[START, START + 1, START + 2, START + 250]).await;
+    let first_requests = chain.requests.load(Ordering::SeqCst);
+    assert!(pass().await.published);
+    assert!(chain.requests.load(Ordering::SeqCst) > first_requests);
+    for (block, from) in &walked[..3] {
+        assert_eq!(
+            parties(pool, *block).await,
+            (Some(from.to_string()), Some(tx_hash(*block, 0))),
+            "block {block} is repaired"
+        );
+    }
+    assert_eq!(
+        parties(pool, START + 250).await,
+        (None, None),
+        "above the checkpoint a row waits for it"
+    );
+
+    // A row whose receiver the chain does not have keeps its whole window
+    // unfilled, the matching row beside it included, until it matches.
+    forget(&[START, START + 1]).await;
+    sqlx::query("UPDATE land_authz.authz_event SET account = $1 WHERE block_number = $2")
+        .bind(CARL)
+        .bind((START + 1) as i64)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(pass().await.published, "the repair never holds the index");
+    assert_eq!(parties(pool, START).await, (None, None));
+    assert_eq!(parties(pool, START + 1).await, (None, None));
+    sqlx::query("UPDATE land_authz.authz_event SET account = $1 WHERE block_number = $2")
+        .bind(BOB)
+        .bind((START + 1) as i64)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    // Nor while the endpoint answers another hash at the checkpoint.
+    let checkpoint: String =
+        sqlx::query_scalar("SELECT checkpoint_hash FROM land_authz.index_cursor")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE land_authz.index_cursor SET checkpoint_hash = $1")
+        .bind(format!("0x{:064x}", 7))
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(pass().await.published);
+    assert_eq!(parties(pool, START).await, (None, None));
+    sqlx::query("UPDATE land_authz.index_cursor SET checkpoint_hash = $1")
+        .bind(&checkpoint)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(pass().await.published);
+    assert_eq!(
+        parties(pool, START + 1).await,
+        (Some(ALICE.to_string()), Some(tx_hash(START + 1, 0)))
+    );
+
+    // Once the cursor is twice the depth past the checkpoint, the checkpoint
+    // moves up and the last row is repaired; none is left.
+    chain.head.store(START + 450, Ordering::SeqCst);
+    assert!(pass().await.published);
+    assert!(pass().await.published);
+    assert_eq!(
+        parties(pool, START + 250).await,
+        (Some(BOB.to_string()), Some(tx_hash(START + 250, 0)))
+    );
+    let due: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM land_authz.authz_event \
+         WHERE kind = 'transfer' AND (from_address IS NULL OR tx_hash IS NULL)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(due, 0);
+    jobs.shutdown(std::time::Duration::from_secs(1)).await;
     db.drop().await;
 }

@@ -9,8 +9,9 @@ import type { ShopCoupon } from "@catalyst-api/market/ShopCoupon";
 import type { SuggestionReason } from "@catalyst-api/market/SuggestionReason";
 import { type ShopClient } from "../api/shop";
 import { readFreshness, type IndexFreshness } from "./freshness";
+import { catalogRowsByIds } from "./lib/catalogRows";
 import { catalogCategoryParams } from "./lib/categories";
-import { toCatalogItem, type CatalogItem, type ListingAcquisition, type ListingSource, type RawCollectionItem } from "./lib/catalogItem";
+import { toCatalogItem, type CatalogItem, type CatalogNetwork, type ListingAcquisition, type ListingSource, type RawCollectionItem } from "./lib/catalogItem";
 import type { QueryParams } from "../api/client";
 
 /**
@@ -239,13 +240,17 @@ export async function fetchShopItems({ first = 100, ...filters }: ShopListingFil
   return { items: data.map((l) => shopItemToItem(l, opts.creatorSales())), total: json.total ?? data.length, meta: { freshness: readFreshness(json) } };
 }
 
+/**
+ * Items like the anchor, for the item page's rail. `network` names the anchor's network: Ethereum and Polygon contracts
+ * can share an address, and without it the route reads Polygon's item first.
+ */
 export async function fetchRelatedItems(
   contractAddress: string,
   itemId: string,
-  { first = 10, listingType }: { first?: number; listingType?: "primary" | "secondary" } = {},
+  { first = 10, listingType, network }: { first?: number; listingType?: "primary" | "secondary"; network?: CatalogNetwork } = {},
   opts: Opts,
 ): Promise<UnifiedListing[]> {
-  const json = await opts.client.catalog.related<{ data?: ShopItemRaw[] }>({ contractAddress, itemId, first, listingType }, o(opts));
+  const json = await opts.client.catalog.related<{ data?: ShopItemRaw[] }>({ contractAddress, itemId, first, listingType, network }, o(opts));
   return (json.data ?? []).map((l) => shopItemToItem(l, opts.creatorSales()));
 }
 
@@ -303,17 +308,11 @@ export async function fetchSuggestedItems(
 }
 
 export async function fetchCatalogByIds(ids: string[], opts: Opts): Promise<CatalogItem[]> {
-  if (ids.length === 0) return [];
-  const CHUNK = 50;
-  const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += CHUNK) chunks.push(ids.slice(i, i + CHUNK));
-  const pages = await Promise.all(
-    chunks.map(async (chunk) => {
-      const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>({ first: chunk.length, id: chunk }, o(opts));
-      return (json.data ?? []).map(toCatalogItem);
-    }),
-  );
-  const byId = new Map(pages.flat().map((item) => [item.id, item]));
+  const rows = await catalogRowsByIds<RawCollectionItem>(opts.client, ids, opts.signal);
+  const byId = new Map(rows.map(row => {
+    const item = toCatalogItem(row);
+    return [item.id, item] as const;
+  }));
   return ids.map((id) => byId.get(id)).filter((item): item is CatalogItem => !!item);
 }
 
