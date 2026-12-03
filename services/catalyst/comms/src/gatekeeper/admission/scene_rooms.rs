@@ -74,13 +74,19 @@ pub fn genesis_room_realm(node_realm: &str) -> Option<&str> {
     usable.then_some(node_realm)
 }
 
+/// Whether `scene_id` has an entity hash's shape (`Qm...`, `bafy...`): ASCII letters and digits.
+fn is_entity_hash_shaped(scene_id: &str) -> bool {
+    !scene_id.is_empty() && scene_id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 /// The scene room of `scene_id` in `realm`, only for input already canonical: Genesis City
-/// (`main`, its room named with `node_realm`) or a lowercase world name, and a scene id parsing
-/// leaves unchanged.
+/// (`main`, its room named with `node_realm`) or a lowercase world name, and a scene id shaped
+/// like an entity hash. The adapter route mints the same room for such an id; ids of any other
+/// shape (a preview scene's, a world name) name no room here.
 pub fn scene_room(realm: &str, scene_id: &str, node_realm: &str) -> Option<String> {
     let scene = SceneId::parse(scene_id)
         .ok()
-        .filter(|s| s.as_str() == scene_id && !s.is_world_shaped() && !scene_id.contains(':'))?;
+        .filter(|s| s.as_str() == scene_id && is_entity_hash_shaped(scene_id))?;
     let room = if realm == GENESIS_CITY_REALM {
         let room_realm = genesis_room_realm(node_realm)?;
         let room = gatekeeper_scene_room(room_realm, scene_id);
@@ -269,6 +275,52 @@ mod tests {
             canonical_scene_room("scene:main:QmCaseBearing", "main"),
             Some(("main".into(), "QmCaseBearing".into()))
         );
+    }
+
+    #[test]
+    fn entity_hashes_of_both_forms_name_a_room() {
+        for scene in [
+            "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG",
+            "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+            "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+        ] {
+            let genesis = scene_room("main", scene, "main").unwrap();
+            assert_eq!(genesis, format!("scene:main:{scene}"));
+            assert_eq!(
+                canonical_scene_room(&genesis, "main"),
+                Some(("main".into(), scene.into()))
+            );
+            let world = scene_room("boedo.dcl.eth", scene, "main").unwrap();
+            assert_eq!(
+                canonical_scene_room(&world, "main"),
+                Some(("boedo.dcl.eth".into(), scene.into()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_scene_id_that_is_not_letters_and_digits_names_no_room() {
+        for scene in [
+            "a?b",
+            "a#b",
+            "..",
+            "%",
+            "a%20b",
+            "bafkrei_scene",
+            "bafkrei.scene",
+            "b64-cHJldmlldw",
+            "bafkreiscen\u{e9}",
+        ] {
+            for realm in ["main", "boedo.dcl.eth"] {
+                assert_eq!(scene_room(realm, scene, "main"), None, "{realm} {scene:?}");
+            }
+            // such a room is not listed either
+            assert_eq!(
+                canonical_scene_room(&format!("scene:main:{scene}"), "main"),
+                None,
+                "{scene:?}"
+            );
+        }
     }
 
     #[test]

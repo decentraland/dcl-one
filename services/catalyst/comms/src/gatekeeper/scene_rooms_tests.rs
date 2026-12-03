@@ -594,6 +594,11 @@ async fn non_canonical_input_is_a_400() {
         "/v1/scene-rooms/main/%20bafkreigenesis",
         "/v1/scene-rooms/main/boedo.dcl.eth",
         "/v1/scene-rooms/hela/bafkreigenesis",
+        "/v1/scene-rooms/main/a%3Fb",
+        "/v1/scene-rooms/main/%25",
+        "/v1/scene-rooms/main/bafkrei_genesis",
+        "/v1/scene-rooms/main/b64-cHJldmlldw",
+        "/v1/scene-rooms/boedo.dcl.eth/bafkrei-world",
     ] {
         let (status, body) = read(
             with_authoritative(AUTHORITATIVE_KEY),

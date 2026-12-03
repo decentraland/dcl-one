@@ -54,8 +54,10 @@ The wallets in the room of scene `sceneId` (the entity hash) in `realm`.
   ids that parsing would change. Canonical `main` input on a node whose `REALM_NAME` cannot name
   a Genesis room is a 503 `genesis-not-hosted`: the node's fault, never an empty room.
   - `realm` is `main` (Genesis City) or a world name in lowercase. Other shared realms are refused.
-  - `sceneId` is unchanged by parsing (no surrounding whitespace), has no `:` and is not
-    world-shaped (`*.eth`).
+  - `sceneId` has an entity hash's shape: ASCII letters and digits only (`^[A-Za-z0-9]+$`), as
+    `Qm...` and `bafy...` hashes are. `POST /get-server-scene-adapter` also mints rooms for ids
+    of other shapes (a preview scene's `b64-...`, a world name standing for its active scene);
+    those have no roster and are never listed.
 - The room is the one the host's adapter joins: `w1:...` for a world scene,
   `scene:<REALM_NAME>:<sceneId>` for Genesis City. The route does not check that the scene is the active deployment; the
   controller checks that against the content server.
