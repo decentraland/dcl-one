@@ -4516,6 +4516,10 @@
           "kind": "regular"
         },
         {
+          "name": "reelBatch.ts",
+          "kind": "regular"
+        },
+        {
           "name": "useOwnReelActions.ts",
           "kind": "regular"
         },
@@ -4525,6 +4529,10 @@
         },
         {
           "name": "useReelList.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "zipStore.ts",
           "kind": "regular"
         }
       ]
@@ -5721,7 +5729,15 @@
           "kind": "regular"
         },
         {
+          "name": "reelBatch.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "reelGrid.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "reelList.test.tsx",
           "kind": "regular"
         },
         {
@@ -5790,6 +5806,10 @@
         },
         {
           "name": "wearableCard.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "zipStore.test.ts",
           "kind": "regular"
         }
       ]
@@ -11980,7 +12000,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryParams.test.ts",
-      "sha256": "83abed654898c7fd107e1b4801274552181c7d1ce34ccf837c21d11236c7c1f7"
+      "sha256": "a0157bfcc7dd203c48da3fb0663dafc9e24084743b2fac726fa285069d60ed50"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/entryUrl.ts",
@@ -12269,7 +12289,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "c3d72be6fc01292b169052724b86dfbae5deaf2ff99ff1b4d179bb9f6eec3056"
+      "sha256": "1c42ed38157c0b79aa1759cf56ec287e882991206335c9a2ce3ce1addc14770d"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -12281,7 +12301,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockSwitches.ts",
-      "sha256": "f9024f6d6d5f827d7b512c708019f617d79cdc5ed26f9217ac00ada6b6bc2cf0"
+      "sha256": "5c9bb010167b0fbe143cd5592f3c7727438d6b94788cccb42909b8fbf3b7851d"
     },
     {
       "path": "library/explorer-core/engine/nameColor.test.ts",
@@ -15217,11 +15237,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/GalleryPage.module.css",
-      "sha256": "4486afded89db5c25e04bdd5f741133e2ad8c0f39aaf54e6b54830218dc08ab9"
+      "sha256": "10f08ecdf517246c6de08eeb24c4ba7f099e081cab805f457fc9e36c42bbb42a"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
-      "sha256": "0b3df2083b85de6e60a335e4970d0d28a3d9c798a1f8e5b12f1b1ec449b9b960"
+      "sha256": "88471357196e0a59ed8eca6bf998d2d68ff526236adb478210b105af0aaf5244"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/PassportPhotos.module.css",
@@ -15245,11 +15265,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/ReelGrid.module.css",
-      "sha256": "ec3e0439d0a13526e8a3f31db52bf5a2556298a4fdb1f0f046c741222b0fc0be"
+      "sha256": "67c2521611302f95a2f23e4874a465168116a288bd537bf634654f3c22f7b662"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/ReelGrid.tsx",
-      "sha256": "3614a89bba2e865cb0a98186851cb787039fdf5728869f2216fbd99e625c7bd9"
+      "sha256": "fdceb91a2f4a6c2286c77072938365c38d5e1e146ef8da0201c7af3de6003b41"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/publicReels.ts",
@@ -15257,7 +15277,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/reelActions.ts",
-      "sha256": "3738c569855d42e9c77ddb4f5ed1726bf2132067390c90d227690133fe3dd802"
+      "sha256": "8baa3b0da1639dedd9dcc82ce7ca1eef764f83bc0ce81d2e33e54aef3d95e836"
+    },
+    {
+      "path": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "sha256": "a61cc5b981d82f050c5742af405547f6812c4cffaaa2b41d108e49ae0d88f0f7"
     },
     {
       "path": "library/ui/apps/hud/features/gallery/useOwnReelActions.ts",
@@ -15269,7 +15293,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/gallery/useReelList.ts",
-      "sha256": "2f01d899192b07baead1fed6379251d653ac6490f319a7c8ad79b19aee686e55"
+      "sha256": "b00da781e9d29b54bf5d972be01f64187f820caf8513213f9de5b4acb833ea0d"
+    },
+    {
+      "path": "library/ui/apps/hud/features/gallery/zipStore.ts",
+      "sha256": "a5fa4efdc54da241275e6947de544146e9be1422df3bcb50f2922b9a0ab00a55"
     },
     {
       "path": "library/ui/apps/hud/features/gate/EntryParamsDialog.module.css",
@@ -16421,7 +16449,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.page.test.tsx",
-      "sha256": "6b3605450d56c4589ef33509c3f2f823ba3e4fe93da0465f654bd2ef9ee357c5"
+      "sha256": "c03fc46cf05aedfabade30205a4fd95b4b5297a8337a25a5b67d4b5b9cafa74a"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/gallery.test.tsx",
@@ -16769,7 +16797,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/profile.passport.test.tsx",
-      "sha256": "27704d1863b3303f3f1bf1e2317b1d48b5eacf7c64b36b423a46fee02f580321"
+      "sha256": "1c88114c717596dca05f26d62a8dd4117122ad06e55cb79c7c582313643cb727"
     },
     {
       "path": "library/ui/apps/hud/test/profile.passportCreations.test.tsx",
@@ -16793,11 +16821,19 @@
     },
     {
       "path": "library/ui/apps/hud/test/reelActions.test.ts",
-      "sha256": "b3f59c03fdc4247306de2cb91df9f99a9c9932f5cf4132cf2859b71fc9c8725d"
+      "sha256": "bc2dc79477603e4196e5418214a64428b6dff62f4da50670b7af5e4197273110"
+    },
+    {
+      "path": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "sha256": "7c177d986641b013d60db6942de275d19b3be5aa2146ad2c64d77caa58e5ac29"
     },
     {
       "path": "library/ui/apps/hud/test/reelGrid.test.tsx",
-      "sha256": "f88d8e40887a2e97d3323c744859d7d0b92e378265620865999557496ef3e194"
+      "sha256": "d03b861f64066e03aab01d4773f85ab78edf010ff01d2ed36621d5a372388b27"
+    },
+    {
+      "path": "library/ui/apps/hud/test/reelList.test.tsx",
+      "sha256": "e6329f8444fbf211d581faa0ac5ddd19c18beadd49e139d41d84cd2e491c5f40"
     },
     {
       "path": "library/ui/apps/hud/test/referral.test.ts",
@@ -16866,6 +16902,10 @@
     {
       "path": "library/ui/apps/hud/test/wearableCard.test.tsx",
       "sha256": "db01b590c166c08b4010b068b024b5e3501d02abf60d71efb27bf64f65410557"
+    },
+    {
+      "path": "library/ui/apps/hud/test/zipStore.test.ts",
+      "sha256": "c42346e3618ebca30bd7604afe95730cb0de46aa7f8eb4aad39425c0d872ff94"
     },
     {
       "path": "library/ui/apps/shop/ShopBrowseLayout.module.css",
@@ -32326,6 +32366,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
     },
@@ -32367,6 +32422,36 @@
     {
       "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
       "to": "library/ui/apps/hud/features/gallery/ReelGrid.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/GalleryPage.tsx",
+      "to": "library/ui/apps/hud/features/gallery/reelBatch.ts",
       "kind": "test:runtime"
     },
     {
@@ -33267,6 +33352,96 @@
     {
       "from": "library/ui/apps/hud/features/gallery/reelActions.ts",
       "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/gallery/DownloadedToast.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/gallery/DownloadedToast.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/gallery/DownloadedToast.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/gallery/zipStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/gallery/zipStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/gallery/zipStore.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "to": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "kind": "test:runtime"
     },
     {
@@ -56401,6 +56576,21 @@
     },
     {
       "from": "library/ui/apps/hud/test/reelActions.test.ts",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelActions.test.ts",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelActions.test.ts",
+      "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelActions.test.ts",
       "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
       "kind": "native:dynamic"
     },
@@ -56427,6 +56617,66 @@
     {
       "from": "library/ui/apps/hud/test/reelActions.test.ts",
       "to": "library/ui/apps/hud/features/gallery/useOwnReelActions.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/explorer-core/lib/analytics.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "test:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "kind": "native:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "kind": "production:dynamic"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelBatch.ts",
       "kind": "test:dynamic"
     },
     {
@@ -56472,6 +56722,36 @@
     {
       "from": "library/ui/apps/hud/test/reelGrid.test.tsx",
       "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelList.test.tsx",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelList.test.tsx",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelList.test.tsx",
+      "to": "library/explorer-core/test/console.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelList.test.tsx",
+      "to": "library/ui/apps/hud/features/gallery/useReelList.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelList.test.tsx",
+      "to": "library/ui/apps/hud/features/gallery/useReelList.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/reelList.test.tsx",
+      "to": "library/ui/apps/hud/features/gallery/useReelList.ts",
       "kind": "test:runtime"
     },
     {
@@ -56832,6 +57112,21 @@
     {
       "from": "library/ui/apps/hud/test/wearableCard.test.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/zipStore.test.ts",
+      "to": "library/ui/apps/hud/features/gallery/zipStore.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/zipStore.test.ts",
+      "to": "library/ui/apps/hud/features/gallery/zipStore.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/zipStore.test.ts",
+      "to": "library/ui/apps/hud/features/gallery/zipStore.ts",
       "kind": "test:runtime"
     },
     {
@@ -76901,6 +77196,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/gallery/reelBatch.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/gallery/useOwnReelActions.ts",
       "kind": "type"
     },
@@ -76912,6 +77212,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/gallery/useReelList.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/gallery/zipStore.ts",
       "kind": "type"
     },
     {
@@ -78476,7 +78781,17 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/reelBatch.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/reelGrid.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/reelList.test.tsx",
       "kind": "type"
     },
     {
@@ -78562,6 +78877,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/wearableCard.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/zipStore.test.ts",
       "kind": "type"
     },
     {

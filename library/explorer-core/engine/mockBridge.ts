@@ -588,6 +588,18 @@ export function mockAlone(): boolean {
   const q = new URLSearchParams(location.search)
   return q.get('mock') === '1' && q.get('mockplayers') === 'none'
 }
+/** `?mock=1&mockreel=flaky`: the service refuses to delete every fifth photo (`g0`, `g5`, ...), to
+ *  see a batch delete that partly fails. */
+export function mockReelFlaky(): boolean {
+  const q = new URLSearchParams(location.search)
+  return q.get('mock') === '1' && q.get('mockreel') === 'flaky'
+}
+/** `?mock=1&mockphotos=<n>`: how many photos the camera reel holds (230 by default, at most 1000). */
+export function mockPhotoCount(): number {
+  const q = new URLSearchParams(location.search)
+  const n = Math.floor(Number(q.get('mockphotos')))
+  return q.get('mock') === '1' && n > 0 ? Math.min(n, 1000) : 230
+}
 /** The share the held loading screen shows. */
 export const MOCK_HOLD_LOADING_PROGRESS = 62
 
@@ -641,7 +653,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   // 230 photos a day apart, so the grid pages across several month headers. dateTime is a
   // unix-seconds string, like the real compact endpoint.
   const DAY = 86_400_000
-  const mockGallery = Array.from({ length: emptyAccount ? 0 : 230 }, (_, i) => ({
+  // The reel's limit the service reports: 500, or 1000 for a reel too big for that.
+  const mockReelMax = mockPhotoCount() > 500 ? 1000 : 500
+  const mockGallery = Array.from({ length: emptyAccount ? 0 : mockPhotoCount() }, (_, i) => ({
     id: `g${i}`,
     url: `https://picsum.photos/seed/reel${i}/1200/800`,
     thumbnailUrl: `https://picsum.photos/seed/reel${i}/400/300`,
@@ -1966,7 +1980,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'getGallery') {
       const page = mockGallery.slice(msg.offset, msg.offset + msg.limit)
-      setTimeout(() => reply({ kind: 'gallery', requestId: msg.requestId, ok: true, photos: page, received: page.length, current: mockGallery.length, max: 500 }), o.latency)
+      setTimeout(() => reply({ kind: 'gallery', requestId: msg.requestId, ok: true, photos: page, received: page.length, current: mockGallery.length, max: mockReelMax }), o.latency)
       return
     }
     if (msg.kind === 'getGalleryPhoto') {
@@ -2008,8 +2022,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     if (msg.kind === 'quit') return
     if (msg.kind === 'deleteGalleryPhoto') {
       const i = mockGallery.findIndex((p) => p.id === msg.id)
-      if (i >= 0) mockGallery.splice(i, 1)
-      reply({ kind: 'galleryWrite', requestId: msg.requestId, ok: i >= 0, current: mockGallery.length, max: 500 })
+      const refused = mockReelFlaky() && Number(/^g(\d+)$/.exec(msg.id)?.[1]) % 5 === 0
+      if (i >= 0 && !refused) mockGallery.splice(i, 1)
+      reply({ kind: 'galleryWrite', requestId: msg.requestId, ok: i >= 0 && !refused, current: mockGallery.length, max: mockReelMax })
       return
     }
     if (msg.kind === 'setGalleryPhotoPublic') {

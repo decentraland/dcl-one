@@ -113,6 +113,21 @@
   visibility: visible;
 }
 
+/* Selection mode: the box sits where the options button does, on the other side, on the same dark
+   plate, so the white box reads on a bright photo. A picked tile keeps the outline hover gives. */
+.pick {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  box-sizing: content-box;
+  padding: 4px;
+  border-radius: var(--r-xs);
+  background: var(--black-60);
+}
+.picked .outline {
+  visibility: visible;
+}
+
 .options {
   position: absolute;
   right: 12px;

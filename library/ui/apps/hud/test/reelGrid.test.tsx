@@ -153,3 +153,92 @@ describe('reel actions', () => {
     expect(url.searchParams.get('url')).toBe(`${serviceUrl('reels')}/r1`)
   })
 })
+
+describe('selection mode', () => {
+  afterEach(() => vi.restoreAllMocks())
+  const menu = { showDelete: true, onSetPublic: vi.fn(async () => true) }
+  const viewport = (): void => {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1900)
+  }
+
+  it('makes each thumbnail a checkbox, with no Open photo or Photo options control', () => {
+    const photos = reel(3)
+    render(<ReelGrid photos={photos} layout={LAYOUT} menu={menu} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(), onToggle: vi.fn() }} />)
+    expect(screen.getAllByRole('checkbox', { name: 'Select photo' })).toHaveLength(3)
+    expect(screen.queryByRole('button', { name: 'Open photo' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Photo options' })).toBeNull()
+  })
+
+  it('toggles a photo by a click on its tile, and a picked tile is checked', async () => {
+    const photos = reel(3)
+    const onToggle = vi.fn()
+    const onOpen = vi.fn()
+    render(<ReelGrid photos={photos} layout={LAYOUT} menu={menu} onOpen={onOpen} onVisibleIndex={vi.fn()} selection={{ picked: new Set(['r1']), onToggle }} />)
+    const boxes = screen.getAllByRole('checkbox', { name: 'Select photo' })
+    expect(boxes.map((b) => (b as HTMLInputElement).checked)).toEqual([false, true, false])
+    // The photo itself, not the box, is what is clicked.
+    await userEvent.click(boxes[2].closest('label')!.querySelector('img') as HTMLImageElement)
+    expect(onToggle).toHaveBeenCalledTimes(1)
+    expect(onToggle).toHaveBeenCalledWith(photos[2])
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('toggles from the keyboard', async () => {
+    const photos = reel(2)
+    const onToggle = vi.fn()
+    render(<ReelGrid photos={photos} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(), onToggle }} />)
+    screen.getAllByRole('checkbox', { name: 'Select photo' })[1].focus()
+    await userEvent.keyboard(' ')
+    expect(onToggle).toHaveBeenCalledWith(photos[1])
+  })
+
+  it('can select a thumbnail that has not loaded, or that failed to', async () => {
+    const photos = reel(2)
+    const onToggle = vi.fn()
+    render(<ReelGrid photos={photos} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(), onToggle }} />)
+    const boxes = screen.getAllByRole('checkbox', { name: 'Select photo' })
+    fireEvent.error(boxes[1].closest('label')!.querySelector('img') as HTMLImageElement)
+    await userEvent.click(boxes[0])
+    await userEvent.click(boxes[1])
+    expect(onToggle.mock.calls.map((c) => (c[0] as GalleryPhoto).id)).toEqual(['r0', 'r1'])
+  })
+
+  it('without a selection the grid is as before: no checkbox', () => {
+    render(<ReelGrid photos={reel(3)} layout={LAYOUT} menu={menu} onOpen={vi.fn()} onVisibleIndex={vi.fn()} />)
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'Open photo' })).toHaveLength(3)
+  })
+
+  it('closes an open photo menu when selecting starts', async () => {
+    viewport()
+    const photos = reel(3)
+    const grid = (selection?: { picked: ReadonlySet<string>; onToggle: () => void }): React.JSX.Element => (
+      <ReelGrid photos={photos} layout={LAYOUT} menu={menu} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={selection} />
+    )
+    const view = render(grid())
+    for (const b of screen.getAllByRole('button', { name: 'Open photo' })) fireEvent.load(b.querySelector('img') as HTMLImageElement)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Photo options' })[0])
+    expect(screen.getByRole('menu', { name: 'Photo options' })).toBeInTheDocument()
+    view.rerender(grid({ picked: new Set(), onToggle: vi.fn() }))
+    expect(screen.queryByRole('menu', { name: 'Photo options' })).toBeNull()
+  })
+
+  it('keeps a photo selected after its row scrolls away and back', () => {
+    viewport()
+    const photos = reel(600)
+    render(<ReelGrid photos={photos} layout={LAYOUT} menu={null} onOpen={vi.fn()} onVisibleIndex={vi.fn()} selection={{ picked: new Set(['r0']), onToggle: vi.fn() }} aria-label="Photos" />)
+    const scroller = screen.getByLabelText('Photos')
+    const scrollTo = (top: number): void => {
+      Object.defineProperty(scroller, 'scrollTop', { value: top, configurable: true, writable: true })
+      fireEvent.scroll(scroller)
+    }
+    const first = (): HTMLInputElement | undefined => screen.getAllByRole<HTMLInputElement>('checkbox', { name: 'Select photo' })[0]
+    expect(first()?.checked).toBe(true)
+    scrollTo(10_000)
+    // The first row is gone; whatever is mounted now was not picked.
+    expect(first()?.checked).toBe(false)
+    scrollTo(0)
+    expect(first()?.checked).toBe(true)
+  })
+})
