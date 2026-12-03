@@ -112,8 +112,12 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0098_shop_curation_strict",
             "0099_credits_publication_fee_line",
             "0101_shop_escrow_name_recorded_sends",
+            "0103_livekit_webhook_sessions",
             "0104_display_cache_revisions",
             "0105_display_revision_changes",
+            "0106_explore_place_ranking_highlighted_image",
+            "0107_explore_place_ingestion_notices",
+            "0108_livekit_webhook_retry",
         ])
         .collect()
 }
@@ -1351,7 +1355,7 @@ async fn private_voice_release_retains_rows_and_indexes_before_stamp_then_migrat
     let media = uuid::Uuid::new_v4();
     sqlx::query("INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES($1,'pending-caller','pending-callee'),($2,'media-caller','media-callee')").bind(pending).bind(media).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO social.private_voice_chat_participants(call_id,address,status) VALUES($1,'media-caller','connection_interrupted'),($1,'media-callee','not_connected')").bind(media).execute(pool).await.unwrap();
-    let snapshot = "SELECT jsonb_build_object('calls',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM social.private_voice_chats c),'participants',(SELECT jsonb_agg(to_jsonb(p) ORDER BY call_id,address) FROM social.private_voice_chat_participants p))";
+    let snapshot = "SELECT jsonb_build_object('calls',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM social.private_voice_chats c),'participants',(SELECT jsonb_agg(to_jsonb(p)-'webhook_version' ORDER BY call_id,address) FROM social.private_voice_chat_participants p))";
     let before: serde_json::Value = sqlx::query_scalar(snapshot).fetch_one(pool).await.unwrap();
     assert!(matches!(
         catalyst::db::bootstrap(pool).await,
@@ -1381,6 +1385,18 @@ async fn private_voice_release_retains_rows_and_indexes_before_stamp_then_migrat
     schema_migrate::migrate(pool, catalyst::db::SCHEMA_SQL, catalyst::db::MIGRATIONS_SQL)
         .await
         .unwrap();
+    let stamps_sql = "SELECT call_id,address,webhook_version FROM social.private_voice_chat_participants ORDER BY call_id,address";
+    let stamps: Vec<(uuid::Uuid, String, uuid::Uuid)> =
+        sqlx::query_as(stamps_sql).fetch_all(pool).await.unwrap();
+    assert_eq!(
+        stamps.len(),
+        2,
+        "both preserved participants receive an initial stamp"
+    );
+    assert_ne!(
+        stamps[0].2, stamps[1].2,
+        "initial webhook stamps are distinct"
+    );
     catalyst::db::bootstrap(pool).await.unwrap();
     assert!(
         schema_migrate::migrate(pool, catalyst::db::SCHEMA_SQL, catalyst::db::MIGRATIONS_SQL)
@@ -1388,10 +1404,16 @@ async fn private_voice_release_retains_rows_and_indexes_before_stamp_then_migrat
             .unwrap()
             .is_empty()
     );
+    let replayed_stamps: Vec<(uuid::Uuid, String, uuid::Uuid)> =
+        sqlx::query_as(stamps_sql).fetch_all(pool).await.unwrap();
+    assert_eq!(
+        stamps, replayed_stamps,
+        "bootstrap and migration replay preserve the exact session stamps"
+    );
     let after: serde_json::Value = sqlx::query_scalar(snapshot).fetch_one(pool).await.unwrap();
     assert_eq!(
         before, after,
-        "migrate and replay retain every stored value"
+        "migrate and replay retain every historical stored value"
     );
     let ledger: i64 = sqlx::query_scalar("SELECT count(*) FROM meta.schema_steps")
         .fetch_one(pool)
