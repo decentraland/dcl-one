@@ -66,11 +66,14 @@
   /* ItemCard paints this chip in the full rarity colour; AssetCard sets its own label colour inline. */
   color: #fff;
 }
+/* The design system's category chip beside the rarity tag: 26px square at radius/xs on White/10. */
 .chip[data-variant="icon"] {
-  width: 20px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.1);
+  border-radius: var(--dcl-radius-xs);
+  background: var(--dcl-transparencies-white-10);
   color: #fcfcfc;
 }
 .chip[data-variant="icon"] :global(.shop-ico) {
@@ -103,11 +106,13 @@
   max-width: 58%;
   gap: 6px 10px;
 }
+/* The design's shop/credits-coin, 16px. */
 .coin {
   display: block;
   flex: none;
-  width: 14.3px;
-  height: 15.1px;
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
 }
 .pricenow {
   display: inline-flex;

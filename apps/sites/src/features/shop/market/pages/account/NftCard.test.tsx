@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import "@/features/shop/test-setup";
+import "../../../test-setup";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { AccountNft } from "@shop/market/lib/accountInventory";
+import { parseManaWei } from "@shop/model/money";
 import { ShopHarness } from "../../../discovery/fixtures";
 import NftCard from "./NftCard";
 
-const parcel = (rental: { id: string; status: string } | null): AccountNft => ({
+const parcel = (rental: { id: string; status: string } | null, sale = false): AccountNft => ({
   id: "parcel-1",
   contractAddress: "0xf87e31492faf9a91b02ee0deaad50d51d56d5d4d",
   tokenId: "1",
@@ -17,7 +18,8 @@ const parcel = (rental: { id: string; status: string } | null): AccountNft => ({
   image: "",
   network: "ETHEREUM",
   chainId: 1,
-  isOnSale: false,
+  isOnSale: sale,
+  listing: sale ? { tradeId: null, orderId: "order-1", price: { kind: "mana", wei: parseManaWei("12500000000000000000")! } } : undefined,
   openRentalId: rental?.id ?? null,
   rentalStatus: rental?.status ?? null,
   gender: null,
@@ -43,6 +45,13 @@ describe("an account's LAND card", () => {
     draw(parcel({ id: "rental-1", status: "open" }));
     expect(screen.getAllByText("Listed for rent")).toHaveLength(1);
     expect(screen.queryByText("Rented")).toBeNull();
+  });
+
+  it("keeps Rented as a badge beside the sale price when a tenant holds a parcel that is also for sale", () => {
+    draw(parcel({ id: "rental-1", status: "executed" }, true));
+    expect(screen.getByTestId("shop-asset-price")).toHaveTextContent("12.5");
+    expect(screen.getAllByText("Rented")).toHaveLength(1);
+    expect(screen.queryByText("Listed for rent")).toBeNull();
   });
 
   it("keeps the parcel's coordinates as a badge and NOT FOR SALE when it has no rental", () => {

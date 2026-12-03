@@ -61,7 +61,11 @@ export function sectionFor(pathname: string, signedIn = true): ShopSection | und
   return undefined;
 }
 
-export function shopTabs({ iap, eventLabel, set = "shop" }: { iap: boolean; eventLabel: string | null; set?: ShopNavSet }): ShopNavTab[] {
+/**
+ * The Shop's sections, as the design's tabs bar: Overview, the running event, Collectibles, LAND (for a visitor with
+ * the Marketplace, whose page it is) and My Items. `set: "marketplace"` is the Marketplace pages' own row.
+ */
+export function shopTabs({ iap, eventLabel, set = "shop", marketplace = false }: { iap: boolean; eventLabel: string | null; set?: ShopNavSet; marketplace?: boolean }): ShopNavTab[] {
   const tabs: ShopNavTab[] = [];
   if (set === "shop" || !iap) tabs.push({ id: "overview", label: t("nav.overview"), href: `${SHOP_BASE}/overview` });
   const label = eventLabel?.trim();
@@ -78,6 +82,7 @@ export function shopTabs({ iap, eventLabel, set = "shop" }: { iap: boolean; even
     }
     return tabs;
   }
+  if (marketplace && !iap) tabs.push({ id: "lands", label: t("nav.lands"), href: `${SHOP_BASE}/lands` });
   if (!iap) tabs.push({ id: "my-items", label: t("nav.myAssets"), href: `${SHOP_BASE}/my-items` });
   return tabs;
 }
@@ -152,7 +157,7 @@ export default function ShopChromeHost({ children, topbar, footer }: { children?
   // Shop's, and its pages send them to the overview anyway.
   const marketplace = useMarketplace();
   const set = marketplace ? navSetFor(pathname) : "shop";
-  const tabs = useMemo(() => shopTabs({ iap, eventLabel, set }), [iap, eventLabel, set]);
+  const tabs = useMemo(() => shopTabs({ iap, eventLabel, set, marketplace }), [iap, eventLabel, set, marketplace]);
   const signedIn = wallet.session.kind !== "signedOut";
 
   return (

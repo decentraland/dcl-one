@@ -2,7 +2,8 @@
    it (decentraland/dcl-one#346): a dark card at radius/lg with the ItemCard thumbnail and the info
    below it. The info is 113px high, so a 203px card is the design's 316px in every state; the card
    takes its grid cell's width. --shop-card-rarity and --shop-card-rarity-light come from data-rarity
-   (the foundations' Rarities; `base` is Neutrals/Gray). The ring sits 4px off the card, 4px wide.
+   (the foundations' Rarities; `base` is Neutrals/Gray). The ring sits 4px off the card, 4px wide; the
+   web catalogue card's sits on its edge (below).
    The flap's 45px corner, the shine's conic stops, the 2.5px shine and the 1.429px face border keep
    the design's sizes; they have no tokens. */
 @layer dcl.components {
@@ -415,30 +416,47 @@
     aspect-ratio: auto;
   }
 
-  /* The catalogue card's motion, as the web profile's card moved (decentraland-ui2 CatalogCard): on
-     hover or keyboard focus it lifts 4px (200ms), its ring comes out from behind its edge to 4px off
-     it (300ms), the actions slide up from the bottom of the info as the creator and price rows fade
-     (300ms and 200ms), all ease-in-out. The info clips the actions while they slide. */
-  .catalogue {
-    transition: transform 200ms ease-in-out;
+  /* The web shop-card's info (type=item): 16px by 12px insets; the creator in body/xs at its 1.5 line; the tags
+     4px apart, the rarity tag (rarity-tag, semi-transparent) 26px high in label/sm-caps, its rarity at 40%
+     behind its Light; the hover actions inset as the info is. */
+  .catalogue .info {
+    padding: var(--dcl-space-16) var(--dcl-space-12);
   }
 
+  .catalogue .creatorName {
+    line-height: 1.5;
+  }
+
+  .catalogue .tags {
+    gap: var(--dcl-space-4);
+  }
+
+  .catalogue .rarity {
+    display: inline-flex;
+    box-sizing: border-box;
+    align-items: center;
+    height: 26px;
+    padding: 0 var(--dcl-space-8);
+    border-radius: var(--dcl-radius-sm);
+    background: color-mix(in srgb, var(--shop-card-rarity) 40%, transparent);
+    color: var(--shop-card-rarity-light);
+    font-size: var(--dcl-font-size-label-sm-caps);
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
+  .catalogue .actions {
+    right: var(--dcl-space-12);
+    left: var(--dcl-space-12);
+  }
+
+  /* The web shop-card's hover (the design system's state=hover): its ruby to lavender stroke, 4px wide,
+     outside the card and on its edge, shown at once; the card stays in place. The actions rise from the
+     bottom of the info as the creator and price rows fade (150ms); the info clips them while they slide. */
   .catalogue::after {
-    inset: 0;
-    transition:
-      opacity 300ms ease-in-out,
-      inset 300ms ease-in-out;
-  }
-
-  .catalogue:hover,
-  .catalogue:has(:focus-visible) {
-    transform: translateY(-4px);
-  }
-
-  .catalogue:hover::after,
-  .catalogue:has(:focus-visible)::after,
-  .catalogue.selected::after {
-    inset: -8px;
+    inset: -4px;
+    border-radius: calc(var(--dcl-radius-lg) + 4px);
+    transition: none;
   }
 
   .catalogue .info {
@@ -448,8 +466,8 @@
   .catalogue .actions {
     transform: translateY(100%);
     transition:
-      opacity 300ms ease-in-out,
-      transform 300ms ease-in-out;
+      opacity 150ms ease-out,
+      transform 150ms ease-out;
   }
 
   .catalogue.hasActions:hover .actions,
@@ -459,7 +477,7 @@
 
   .catalogue .creator,
   .catalogue .meta {
-    transition: opacity 200ms ease-in-out;
+    transition: opacity 150ms ease-out;
   }
 
   .compactAction {
@@ -525,13 +543,8 @@
       opacity: 1;
     }
 
-    /* A tap leaves :hover on the card: it neither lifts nor rings unless it is focused or selected. */
-    .catalogue:hover:not(:has(:focus-visible)) {
-      transform: none;
-    }
-
+    /* A tap leaves :hover on the card: it does not ring unless it is focused or selected. */
     .catalogue:hover:not(.selected, :has(:focus-visible))::after {
-      inset: 0;
       opacity: 0;
     }
   }
@@ -649,15 +662,12 @@
     }
 
     .card::after,
-    .catalogue,
     .catalogue .actions,
     .catalogue .creator,
     .catalogue .meta {
       transition: none;
     }
 
-    .catalogue:hover,
-    .catalogue:has(:focus-visible),
     .catalogue .actions {
       transform: none;
     }
