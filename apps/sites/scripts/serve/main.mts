@@ -49,12 +49,14 @@ const app = express();
 app.disable("x-powered-by");
 app.use(compression());
 app.use(path.posix.join(mount, "assets"), express.static(path.join(client, "assets"), { immutable: true, maxAge: "1y" }));
-// The revalidated files: validated by their bytes alone, so without the packaged build's one date.
+// The revalidated files: validated by their bytes alone, so without the packaged build's one date
+// and without the static handler's own validator of size and time.
+const revalidated = { etag: false, lastModified: false };
 const validators = contentEtag(client);
-app.use(mount, validators, express.static(client, { lastModified: false }), dropEtag);
+app.use(mount, validators, express.static(client, revalidated), dropEtag);
 app.use(express.static("public", { maxAge: "1h" }));
 const wellKnown = path.join(client, ".well-known");
-app.use("/.well-known", contentEtag(wellKnown), express.static(wellKnown, { lastModified: false }), dropEtag);
+app.use("/.well-known", contentEtag(wellKnown), express.static(wellKnown, revalidated), dropEtag);
 app.use(morgan("tiny"));
 app.all("/{*splat}", createRequestHandler({ build, mode: process.env.NODE_ENV }));
 

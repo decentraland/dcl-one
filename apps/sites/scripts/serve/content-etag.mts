@@ -16,7 +16,7 @@ type Next = (error?: unknown) => void;
  * The file under `base` that the static handler answers `pathname` with, if it may be one.
  * `pathname` is the request's path as sent, up to the first `?` or `#`: the static handler reads
  * it without resolving it as a URL, so `//a/b.js` is `a/b.js` here too. Paths it would resolve
- * further get no validator.
+ * further get no validator from here.
  */
 export function staticFile(base: string, pathname: string): string | undefined {
   let decoded: string;
@@ -27,7 +27,7 @@ export function staticFile(base: string, pathname: string): string | undefined {
   }
   if (decoded.includes("\0") || decoded.includes("\\")) return undefined;
   const segments = decoded.split("/").filter(Boolean);
-  // Dot segments and dotfiles: left to the static handler and its own validator.
+  // Dot segments and dotfiles: left to the static handler, which sends them with no validator.
   if (segments.some((segment) => segment.startsWith("."))) return undefined;
   if (decoded.endsWith("/")) segments.push("index.html");
   return segments.length ? join(base, ...segments) : undefined;
@@ -45,8 +45,9 @@ async function digest(file: string): Promise<string> {
  * Mount it before that handler, which keeps a validator already set and answers conditional
  * requests against it. Each file is read once for as long as its size and time stay the same;
  * `warm` reads every file ahead of its first request. A read that fails is tried again by the
- * next request. Pair it with `lastModified: false` on the static handler: the fixed time is a
- * validator too, and a cache revalidating by date alone would keep a changed file.
+ * next request. Pair it with `etag: false` and `lastModified: false` on the static handler: a file
+ * this cannot name then goes out with no validator, not the one of its size and time, and the
+ * fixed time is a validator too, so a cache revalidating by date alone would keep a changed file.
  */
 export function contentEtag(root: string, read: (file: string) => Promise<string> = digest) {
   const base = resolve(root);

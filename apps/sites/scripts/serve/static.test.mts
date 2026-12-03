@@ -3,7 +3,7 @@
 // conditional requests against it, and a request it leaves to the routes carries none.
 import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { request, type Server } from "node:http";
+import { request, type IncomingMessage, type Server } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -29,9 +29,10 @@ beforeAll(async () => {
   writeFileSync(join(root, ".well-known/build.json"), GLUE);
   utimesSync(join(root, ".well-known/build.json"), new Date(1000), new Date(1000));
   // As main.mts mounts them.
-  app.use("/", contentEtag(root), express.static(root, { lastModified: false }), dropEtag);
+  const revalidated = { etag: false, lastModified: false };
+  app.use("/", contentEtag(root), express.static(root, revalidated), dropEtag);
   const wellKnown = join(root, ".well-known");
-  app.use("/.well-known", contentEtag(wellKnown), express.static(wellKnown, { lastModified: false }), dropEtag);
+  app.use("/.well-known", contentEtag(wellKnown), express.static(wellKnown, revalidated), dropEtag);
   app.all("/{*splat}", (_req: unknown, res: { json(body: unknown): void }) => res.json({ route: true }));
   await new Promise<void>((listening) => {
     server = app.listen(0, "127.0.0.1", () => listening());
@@ -85,6 +86,18 @@ describe("the static handler behind contentEtag", () => {
   it("validates /.well-known the same way", async () => {
     expect(await revalidate("/.well-known/build.json", { "If-None-Match": SIZED })).toEqual({ status: 200, etag: expected });
     expect((await revalidate("/.well-known/build.json", { "If-None-Match": expected })).status).toBe(304);
+  });
+
+  it("sends a file contentEtag does not name with no validator", async () => {
+    // As sent, not resolved as a URL first: the static handler resolves the dot segment itself.
+    const { port } = server.address() as AddressInfo;
+    const response = await new Promise<IncomingMessage>((done, fail) => {
+      request({ host: "127.0.0.1", port, path: "/play/./build.js" }, done).on("error", fail).end();
+    });
+    response.resume();
+    expect(response.statusCode).toBe(200);
+    expect(response.headers.etag).toBeUndefined();
+    expect(response.headers["last-modified"]).toBeUndefined();
   });
 
   it("leaves a route's response without a file validator", async () => {
