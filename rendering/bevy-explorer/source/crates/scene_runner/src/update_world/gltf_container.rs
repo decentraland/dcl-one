@@ -70,7 +70,7 @@ use scene_material::{SceneBound, SceneBounds, SceneMaterial};
 use super::{
     animation::{Clips, PlaysOnce},
     lights::LightEntity,
-    mesh_collider::{MeshCollider, MeshColliderShape},
+    mesh_collider::{MeshCollider, MeshColliderShape, MeshShape},
     transform_and_parent::TransformHelperPub,
     AddCrdtInterfaceExt, ComponentTracker,
 };
@@ -262,6 +262,9 @@ impl Plugin for GltfDefinitionPlugin {
             app.add_systems(Update, release_gltf_sources);
             if common::util::headless_switch("LAZY_VISIBLE_COLLIDERS") {
                 app.insert_resource(LazyColliderShapes);
+            }
+            if common::util::headless_switch("SINGLE_COLLIDER_COPY") {
+                app.world_mut().resource_mut::<SharedMeshes>().weak_shapes = true;
             }
         }
         app.add_systems(SpawnScene, update_ready_gltfs.after(scene_spawner_system));
@@ -779,6 +782,8 @@ pub(crate) struct CachedMeshData {
     /// the collision shape, which only colliders read: built for a part that may make colliders,
     /// and left `None` by a visuals part until a part that may make colliders reuses the mesh
     pub shape: Option<SharedShape>,
+    /// with a single collider copy the cache holds the shape weakly: only colliders keep it
+    pub weak_shape: Option<std::sync::Weak<dyn rapier3d_f64::parry::shape::Shape>>,
     pub maybe_collider: Option<Handle<Mesh>>,
 }
 
@@ -801,6 +806,8 @@ pub(crate) struct SharedMeshes {
     by_hash: HashMap<(u64, bool), CachedMeshData>,
     /// a mesh asset's hash, taken before conversion changes the mesh
     hash_by_id: HashMap<AssetId<Mesh>, u64>,
+    /// the cache holds shapes weakly: only colliders keep them
+    weak_shapes: bool,
 }
 
 impl Default for SharedMeshes {
@@ -817,6 +824,7 @@ impl Default for SharedMeshes {
             hash_salt,
             by_hash: HashMap::default(),
             hash_by_id: HashMap::default(),
+            weak_shapes: false,
         }
     }
 }
@@ -885,10 +893,12 @@ impl SharedMeshes {
                     mesh: SharedMesh::Processed(ProcessedMesh(mesh.0.clone_weak())),
                     is_skinned,
                     shape,
+                    weak_shape: None,
                     maybe_collider,
                 };
                 if let Some(hash) = maybe_hash {
-                    self.by_hash.insert((hash, visuals), data.clone());
+                    let entry = cache_entry(&data, self.weak_shapes);
+                    self.by_hash.insert((hash, visuals), entry);
                 }
                 (mesh, data, true)
             }
@@ -920,18 +930,27 @@ impl SharedMeshes {
         if data.shape.is_some() {
             return;
         }
-        let Some(mesh_data) = meshes.get(data.mesh.id()) else {
-            warn!("mesh for colliders is gone from the assets; its colliders are dropped");
-            return;
-        };
-        data.shape = Some(collider_shape(mesh_data));
+        // a collider may still hold the shape the cache let go of
+        data.shape = data
+            .weak_shape
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .map(SharedShape);
+        if data.shape.is_none() {
+            let Some(mesh_data) = meshes.get(data.mesh.id()) else {
+                warn!("mesh for colliders is gone from the assets; its colliders are dropped");
+                return;
+            };
+            data.shape = Some(collider_shape(mesh_data));
+        }
+        let weak_shapes = self.weak_shapes;
         let cached = self
             .hash_by_id
             .get(&source)
             .and_then(|hash| self.by_hash.get_mut(&(*hash, visuals)))
             .filter(|cached| cached.mesh.id() == data.mesh.id());
         if let Some(cached) = cached {
-            cached.shape = data.shape.clone();
+            *cached = cache_entry(data, weak_shapes);
         }
     }
 }
@@ -1495,7 +1514,10 @@ impl NodeProcessing<'_, '_> {
                 commands
                     .entity(spawned_ent)
                     .try_insert(MeshCollider::<CtCollider> {
-                        shape: MeshColliderShape::Shape(shape.clone(), h_collider),
+                        shape: MeshColliderShape::Shape(
+                            MeshShape::Strong(shape.clone()),
+                            h_collider,
+                        ),
                         collision_mask: collider_bits,
                         mesh_name: collider_base_name.map(ToOwned::to_owned),
                         index: *index,
@@ -1520,7 +1542,10 @@ impl NodeProcessing<'_, '_> {
                 commands
                     .entity(spawned_ent)
                     .try_insert(MeshCollider::<CtTrigger> {
-                        shape: MeshColliderShape::Shape(shape.clone(), h_collider),
+                        shape: MeshColliderShape::Shape(
+                            MeshShape::Strong(shape.clone()),
+                            h_collider,
+                        ),
                         collision_mask: collider_bits,
                         mesh_name: collider_base_name.map(ToOwned::to_owned),
                         index: *index,
@@ -1933,6 +1958,17 @@ fn _node_graph(
 
     let dot = petgraph::dot::Dot::with_config(&graph, &[petgraph::dot::Config::EdgeNoLabel]);
     format!("{dot:?}")
+}
+
+/// The cache's copy of `data`: with a single collider copy, its shape held weakly.
+fn cache_entry(data: &CachedMeshData, weak_shapes: bool) -> CachedMeshData {
+    let mut entry = data.clone();
+    if weak_shapes {
+        if let Some(shape) = entry.shape.take() {
+            entry.weak_shape = Some(std::sync::Arc::downgrade(&shape.0));
+        }
+    }
+    entry
 }
 
 /// A mesh's collision shape, or a small placeholder for a mesh with no positions.
