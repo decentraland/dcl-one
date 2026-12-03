@@ -41,7 +41,7 @@ use super::signed::{
 };
 use super::wire::ApiError;
 use super::{MarketplaceState, SharedState};
-use crate::shared::limits::{RateLimitDecision, RateLimiter};
+use crate::shared::fleet_limit::FleetLimiter;
 
 use crate::types::{
     ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC20, ASSET_TYPE_ERC721, ASSET_TYPE_USD_PEGGED_MANA,
@@ -1374,17 +1374,21 @@ fn creation_error_to_api(e: TradeCreationError) -> ApiError {
     }
 }
 
-/// Trades one signer may post per minute. The larger cap keeps more signers
-/// on individual buckets before routing new signers to shared overflow.
-static TRADE_LIMITER: std::sync::LazyLock<RateLimiter> = std::sync::LazyLock::new(|| {
-    RateLimiter::new(30, std::time::Duration::from_secs(60)).with_max_buckets(200_000)
+/// Trades one signer may post per minute, one budget for the node. The larger
+/// cap keeps more signers on individual buckets of the process's own tier
+/// before routing new signers to shared overflow.
+static TRADE_LIMITER: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
+    FleetLimiter::new(TRADE_SCOPE, TRADES_PER_MINUTE, TRADE_WINDOW).with_max_buckets(200_000)
 });
+const TRADE_SCOPE: &str = "shop.trades_signer";
+const TRADES_PER_MINUTE: u32 = 30;
+const TRADE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Trades one client address may post per minute, across the wallets it signs
 /// with (fresh wallets cost nothing); a request whose address is unknown or
-/// shared (a gateway) is not counted here.
-static TRADE_IP_LIMITER: std::sync::LazyLock<RateLimiter> = std::sync::LazyLock::new(|| {
-    RateLimiter::new(120, std::time::Duration::from_secs(60)).with_max_buckets(200_000)
+/// shared (a gateway) is not counted here. One budget for the node.
+static TRADE_IP_LIMITER: std::sync::LazyLock<FleetLimiter> = std::sync::LazyLock::new(|| {
+    FleetLimiter::new("shop.trades_source", 120, TRADE_WINDOW).with_max_buckets(200_000)
 });
 
 async fn post_trade_inner(
@@ -1397,8 +1401,9 @@ async fn post_trade_inner(
         headers,
         peer,
         &state.settings.market.trusted_proxy_cidrs,
-    ) && TRADE_IP_LIMITER.check(&crate::shared::client_ip::source_key(&ip))
-        == RateLimitDecision::Deny
+    ) && !TRADE_IP_LIMITER
+        .allow(&state.pool, &crate::shared::client_ip::source_key(&ip))
+        .await
     {
         return Err(ApiError::http(429, "rate limit exceeded".to_string()));
     }
@@ -1410,7 +1415,10 @@ async fn post_trade_inner(
         "/v1/trades",
     )
     .await?;
-    if TRADE_LIMITER.check(&recovered.to_ascii_lowercase()) == RateLimitDecision::Deny {
+    if !TRADE_LIMITER
+        .allow(&state.pool, &recovered.to_ascii_lowercase())
+        .await
+    {
         return Err(ApiError::http(429, "rate limit exceeded".to_string()));
     }
     let trade: TradeCreation = serde_json::from_str(body)
@@ -1776,7 +1784,14 @@ mod tests {
     /// is refused, and another client is not.
     #[tokio::test]
     async fn one_client_address_cannot_exhaust_trade_posts_for_others() {
-        let state = crate::market::tests::support::state_without_db();
+        // Over a database: without one every spend waits out the store's
+        // deadline, and the bucket refills while the loop runs.
+        let Some(state) =
+            crate::market::tests::support::state_with_db(crate::market::Settings::for_tests())
+                .await
+        else {
+            return;
+        };
         let status = |ip: &str| {
             let (state, peer) = (state.clone(), format!("{ip}:443").parse().ok());
             async move {
@@ -2131,5 +2146,30 @@ mod tests {
                 chain.0
             );
         }
+    }
+
+    /// Two processes over one database give a signer one budget of trade
+    /// posts between them: each limiter here stands for a process's own.
+    #[tokio::test]
+    async fn two_processes_share_one_trade_budget() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let signer = format!("0x{}", uuid::Uuid::new_v4().simple());
+        let processes = [
+            FleetLimiter::new(TRADE_SCOPE, TRADES_PER_MINUTE, TRADE_WINDOW),
+            FleetLimiter::new(TRADE_SCOPE, TRADES_PER_MINUTE, TRADE_WINDOW),
+        ];
+        let mut admitted = 0;
+        for attempt in 0..50 {
+            if processes[attempt % 2].allow(&pool, &signer).await {
+                admitted += 1;
+            }
+        }
+        // The bucket refills one trade every two seconds while the loop runs.
+        assert!(
+            (30..=32).contains(&admitted),
+            "a minute's trades, not twice that: {admitted}"
+        );
     }
 }

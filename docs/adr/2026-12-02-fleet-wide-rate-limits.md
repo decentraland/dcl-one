@@ -89,7 +89,8 @@ node's budget.
 
 Social's write limits spend shared buckets: key-package claims, the message blob
 budget, direct messages and community federation calls (`DATABASE.md`, "Shared
-rate limit buckets", lists the scopes). The remaining in-process limits move by
-area: Shop writes, Explore and gatekeeper reports, and content deployments per
-pointer. The process
+rate limit buckets", lists the scopes), and so do Shop's trade posts, studio
+grants and federation calls. The remaining in-process limits move by area:
+Shop's Wert signing budget and tip limiters, Explore and gatekeeper reports, and
+content deployments per pointer. The process
 count setting, the Cast route and the socket claims follow as separate changes.
