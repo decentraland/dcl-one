@@ -7,6 +7,8 @@ mod commands;
 mod debug_panel;
 mod deep_link;
 mod gpu_memory;
+#[cfg(not(target_arch = "wasm32"))]
+mod hang_detector;
 mod memory;
 #[cfg(test)]
 mod memory_tests;
@@ -791,6 +793,11 @@ impl DecentralandApp {
             if let Ok(file) = std::path::Path::canonicalize(&crashed) {
                 app.add_plugins(CrashReportPlugin { file });
             }
+        }
+        // built here, on the main thread, which it samples; not in automated scene tests
+        #[cfg(not(target_arch = "wasm32"))]
+        if !decentraland_app_config.arguments.test_mode() {
+            app.add_plugins(hang_detector::HangDetectorPlugin);
         }
 
         app.add_plugins(automation::AutomationPlugin);

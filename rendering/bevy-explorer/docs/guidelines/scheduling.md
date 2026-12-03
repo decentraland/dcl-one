@@ -205,9 +205,10 @@ well, or its writes land a frame late. `crates/avatar/src/point_at_marker.rs` is
 - **`Startup`**: `SetupSets::Init` before `SetupSets::Main`. `Init` creates the resources and
   entities other setup depends on (cameras, UI roots, the system scene); `Main` is everything
   that needs them.
-- **`First`**: pumps for the comms and social tokio runtimes, sysinfo counters, and on the web
-  the scene loop's frame start (`web_frame_start`, `loop_pacing/web.rs`), unordered: a system
-  there that runs before it moves the frame's start, and the deadline mode's deadline, later.
+- **`First`**: pumps for the comms and social tokio runtimes, sysinfo counters, the desktop hang
+  detector's heartbeat (`hang_detector.rs`), and on the web the scene loop's frame start
+  (`web_frame_start`, `loop_pacing/web.rs`), unordered: a system there that runs before it moves
+  the frame's start, and the deadline mode's deadline, later.
 - **`PreUpdate`**: `UiActionSet` (system-UI actions; interact sounds before it, text links
   after), the web livekit page-event dispatch, media source serving, the headless supervisor.
   The input manager's readers (bindings, the system-action stream, native input) run after
@@ -226,7 +227,10 @@ well, or its writes land a frame late. `crates/avatar/src/point_at_marker.rs` is
     The avatar crate measures `process_avatar`, which runs in `Update`, into a third, from
     `PostUpdate`.
 - **`Last`**: CEF command drain, livekit room close on app exit, the web engine heartbeat, the
-  profiler's frame fold and the benchmark summary.
+  profiler's frame fold and the benchmark summary. On app exit the hang detector's watchdog stops
+  in `PostUpdate`, before the room close blocks, and again in `Last` for an exit sent there. An
+  exit that blocks in `Update` for 2.5 s or more (CEF shutdown, the content cache trim) logs hang
+  captures, and on Windows writes one minidump; the loop never runs again, so nothing is reported.
 - **`OnEnter`/`OnExit`**: a few states (transmitter, receiver, microphone).
 
 Other named sets: `RealmLifecycle` for systems that react to a realm change, `TerrainSet` in
