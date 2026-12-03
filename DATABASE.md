@@ -1082,6 +1082,63 @@ Failed or timed-out reads are not retained, and process restart rebuilds from
 the events API. Page views reuse the same calendar read within the freshness
 budget while live/catalogue reads stay uncached.
 
+## Place visits workload
+
+`explore.place_visits` is the `user_visits` a place without a mirrored figure
+answers (a Genesis place derived from this node's content): the distinct
+wallets this node's presence archive saw in it in the last 30 days. Explore
+reads `presence.snapshots` (`id`, `taken_at`) and `presence.scene_occupancy`
+(`snapshot_id`, `taken_at`, `pointer`, `addresses`) by shared SQL and writes
+neither; the presence collector owns them.
+
+- Input: one occupancy row per hot scene (at most 100) per collector pass,
+  every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (300 s by default), a few wallets
+  each; the archive keeps every pass unless `PRESENCE_RETENTION_DAYS` is set.
+  At the default interval thirty days is 8,640 passes, about 864,000
+  occupancy rows and 4.3 million (pointer, wallet) pairs on a busy node with
+  100 occupied scenes of five wallets; a shorter interval scales all three.
+- Update rule: the leased `place-visits` job runs hourly, in one transaction
+  that sets its own `statement_timeout` (300 s, instead of the serve pool's
+  60 s) and `work_mem` (64 MB). One statement finds the window's first and
+  last snapshot ids (`snapshots_pkey`, `snapshots_taken_at_idx`) and scans
+  the occupancy primary key's `snapshot_id` range between them, so the scan
+  follows the window and not the archive's age; `taken_at` still decides
+  membership. It maps each distinct pointer to one enabled non-world
+  `explore.place` row. A base position match wins, found by a hash join on
+  `base_position`. Otherwise a row whose `raw->'positions'` holds the
+  pointer, through `place_positions_path_gin`. Ties go to the newest
+  `deployed_at`, then `id`. The statement deduplicates (place, wallet) pairs
+  across all pointers and realms of a place, counts them, upserts those rows
+  and deletes every other row. Readers see the old table or the new one,
+  never a mix.
+- Measured cost (local measurements, PostgreSQL 17.12 on an arm64 laptop,
+  default 128 MB `shared_buffers`; `EXPLAIN ANALYZE` of the shipped statement
+  inside a rolled-back transaction). The archive held 60 days of 300 s passes
+  (17,280 snapshots, 1.73 million occupancy rows, 577 MB), 100 scenes per
+  pass out of 400 pointers (one in eight off a base position), five wallets
+  each, and 5,000 places; the window held 864,000 rows and 4.32 million
+  pairs. With repeat visitors (regulars per scene changing hourly plus one
+  random wallet from 50,000: 1.47 million distinct pairs, 45,900 wallets),
+  warm runs took 5.0 s and 5.4 s at 64 MB `work_mem` (9.7 s at 4 MB, where
+  the deduplication spills 236 MB). In the worst case of no repeats (4.32
+  million distinct pairs), warm runs took 5.4 s and 7.7 s; a cold cache
+  took up to 27 s, nearly all of it reading occupancy pages. The previous
+  form of the statement, a full join on the window's snapshots with a
+  sequential scan of the archive, took 29.4 s on the worst case at 4 MB. The
+  300 s bound leaves about ten times the cold worst case; a failure leaves
+  the previous table in place and shows in the job's `last_error`.
+- Invariants: `place_id` is the primary key, and a row exists only for a
+  count above zero (`CHECK`). There is no FK to `explore.place`, because the
+  mirror's sweep and the derive delete places. A deleted, disabled or
+  world place loses its row on the next successful pass. The table is
+  derived and can be rebuilt from the archive by the next pass.
+- Read: `rows::USER_VISITS_SQL` answers the mirrored `user_visits_num`, else
+  this count (one primary-key probe per row without a mirrored figure), else
+  0. A mirrored place keeps the network-wide figure even when this node saw
+  it. The `user_visits` order sorts on the same expression. Only
+  `POST /api/places` reaches that order, over at most 100 ids, so no index
+  serves it.
+
 ## Measurement and acceptance
 
 Use read-only PostgreSQL catalogue and statistics queries through psql for a
@@ -3111,6 +3168,138 @@ workflows. Trigger-injected regressions cover one affected member, like and
 request, plus place replacement; they do not measure concurrent cutover or
 large-community workloads.
 
+## LiveKit webhook authority and recovery workload
+
+Comms owns `social.livekit_webhook_events`, `livekit_webhook_effects`,
+`livekit_webhook_rooms`, `livekit_webhook_sessions`,
+`livekit_webhook_ingress` and
+`livekit_webhook_budget`. Every serve reads and writes them through its existing
+pool. The workload is verified events per second, short per-room admission
+transactions, independent effect checkpoints, and bounded due-work/retention
+passes. No SQL checkout is retained across a media request.
+
+The event ID primary key protects the immutable normalized payload while its
+receipt remains. Room and identity keys serialize participant authority.
+Webhook emission time, session connection milliseconds and room creation
+milliseconds are separate facts; none supplies a cross-host causal order.
+To become current, an unseen replacement SID requires a positively observed live participant,
+followed by an unchanged identity observation revision and room incarnation
+revision in the admission transaction. The live-read capability must be
+established for the configured endpoint and declared through
+`LIVEKIT_LIVE_PARTICIPANTS_API_URL`; matching that declaration does not verify
+the remote server mode. A serve that accepts authenticated webhooks checks this
+prerequisite at startup. The supported self-hosted reader uses
+`api.enable_psrpc_for_get_list_participants: true` and requires an explicitly
+ACTIVE exact participant. A store-backed inventory is insufficient.
+Its authenticated room SID supplies the incarnation binding; `ListRooms` does
+not. Legacy input can reuse only an established exact-session binding.
+A complete live inventory that contains no matching identity admits the historical
+join as superseded. It retains independent delivery and the current-policy guard,
+without promoting voice or restoring presenters. Missing or non-ACTIVE state on a
+present identity, unknown capability, malformed input and ambiguous identity remain
+retryable; an ACTIVE-only filtered list cannot prove absence. Negative observations
+must pass the same saved room and identity revision checks as positive observations.
+A room finish changes its observation revision even when its SID differs from
+the currently retained room, invalidating an earlier candidate-room observation.
+Ordinary other-participant observations do not change these admission guards.
+The
+`retry_at,event_id` partial index selects eight unfinished receipts per recovery
+pass. A separate every-serve compactor uses the completed
+`retain_until,event_id` index for at most four batches of 256 expired receipts,
+stopping when a batch is partial. Each batch commits its deletion and budget
+release together. Both jobs run every five seconds after their own preceding work,
+independently of fleet leases. Slow effects cannot hold up the cleanup callback;
+continuous expiry cannot make one callback drain indefinitely. These are work
+bounds, not measured cleanup throughput. Claims last 60 seconds; an attempt runs
+for at most 40 seconds. `attempts` increments durably on an owned claim, including
+reclaimed work, and saturates at the integer limit. Failed attempts wait five
+seconds initially, then double to a five-minute maximum. Duplicate HTTP delivery
+respects the same due time; a completed duplicate still succeeds. Additive step
+`0108_livekit_webhook_retry` initializes the counter on existing receipts without
+changing their required or accepted receivers. SQL uses a two-second statement bound, one-second lock bound and
+three-second idle-transaction bound, with bounded pool acquisition. Duplicate
+HTTP delivery briefly waits for an existing attempt, otherwise remains retryable.
+Replacement observation has a two-second deadline outside SQL; overall intake
+has an eight-second bound. Provider observation is not a CAS or a cancellation
+of already dispatched media work.
+
+The budget admits at most one million retained receipts and one GiB of accounted
+reserved serialized payloads and effect plans. Admission charges the exact
+PostgreSQL JSON text bytes of its payload, session proof and immutable initial
+snapshots, plus 64 bytes for fixed deferred checkpoint envelopes and, only for
+participant events, another 20,480 bytes for the deferred canonical fact. That fact
+is encoded as at most 4,096 protobuf bytes stored in a JSON byte array: each byte
+takes at most five JSON text bytes. The 64 bytes cover envelopes, the boolean and
+seven fixed empty checkpoint payloads. Room and ingress events retain this fixed
+allowance but do not reserve a participant fact. Other effect names and later replacement
+snapshots are refused. Each initial snapshot is limited to 512 KiB.
+
+This is a configured logical payload budget, not measured PostgreSQL disk or
+memory consumption: tuple/index/WAL overhead and retained watermarks are
+additional. A full budget refuses new intake before its transaction commits;
+admitted obligations consume reserved space without competing for new capacity.
+Completed receipt cleanup releases the reservation. Long-running provider or
+consumer failure can fill that budget and cause visible unavailability.
+
+Completed receipts expire only after their greatest observed authentication
+deadline; pending work never does. The cleanup batch and workload must sustain
+terminal event arrival at deployment scale. For example, a five-minute receipt
+window at 20 events/second holds about 6,000 ordinary terminal receipts before
+cleanup lag and pending work (an estimate, not measured production traffic).
+If all are participant receipts, they reserve approximately 123 MB for deferred
+payloads alone, plus their exact initial payloads; the event-count ceiling is not the effective limit
+for every payload mix.
+Room/identity/ingress watermarks persist independently of that window: one row
+per observed room name, normalized identity-in-room key and ingress ID. Repeated
+connections replace the identity row; they do not accumulate per-session history.
+The current SID and its left marker remain after receipt cleanup. Replaying a
+displaced SID must pass the live-observation path again; an observation predating
+the replacement or a candidate leave cannot pass the revision check. This relies
+on the physical SID joining once and reconnection using a new SID, not on clocks.
+Capacity planning counts those lifetime-distinct keys and their table/index bytes
+separately from receipt reservations. The receipt cap does not bound their disk
+space, WAL, indexes or PostgreSQL residency.
+
+Step `0103_livekit_webhook_sessions` adds the voice membership stamps with
+`NOT NULL DEFAULT gen_random_uuid()`. The default is volatile: PostgreSQL
+rewrites both existing voice membership tables under an ACCESS EXCLUSIVE lock,
+with additional disk and WAL work. This is not a metadata-only column addition.
+Before rollout, measure both tables and their indexes, allow capacity for the
+rewrite and WAL, and schedule the write drain and lock acquisition accordingly.
+A populated upgrade test establishes row preservation, not a production migration
+duration. A failed migration must be investigated and resumed through the schema
+runner; never reset membership or ordering data to make it fit.
+
+`community_voice_chat_users.webhook_version` and
+`private_voice_chat_participants.webhook_version` change on every SQL update,
+including token preparation. Deferred teardown/finalization compares captured
+stamps and the required room/session generation in one transaction. Direct
+writers and new membership inserts cannot silently inherit an older stamp.
+These live voice membership tables are excluded by the TS Comms import; none of
+its load steps reads or writes the new stamp or operational webhook tables.
+
+Required receiver delivery saves its canonical event bytes once. The receipt's
+`required_receivers` snapshots the initial badge/credit write switches;
+`accepted_receivers` records each owner's acceptance after rechecking the exact
+claim and handoff attempt. Both are fixed `smallint` masks in 0..3, with acceptance
+a subset of the admitted set. They add four scalar data bytes per receipt (before
+tuple alignment), no variable payload or additional effect slots. Duplicate
+intake cannot change the required set. A disabled required receiver remains
+pending without blocking another available receiver's checkpoint; complementary
+replicas can collectively complete delivery. A newly enabled receiver acquires no
+retrospective obligation. The saved no-fact disposition for a successfully
+unrecognized/refused room completes without fabricating acceptance. Failed room
+resolution remains pending. Actual facts complete only after every admitted owner
+accepts under its existing retention and idempotent progress rules. The delivery
+and checkpoint are separate transactions; a lost claim retries the same stable
+fact ID without acknowledging the old worker. These columns are part of the new
+webhook table's canonical creation, not an alteration of an existing deployed
+webhook receipt table. An ingress end
+reads the provider without a checkout and conditionally updates exactly the
+saved `scene_stream_access.id,streaming_state_version` pairs. Provider errors do
+not clear streaming. Event/table size, oldest `created_at` of unfinished work,
+`retry_at`, effect `attempts`, and budget usage are durable diagnostic facts.
+
 ## Private voice pending and media workload
 
 `social.private_voice_chats` records call identity and both parties. Absence of
@@ -5072,7 +5261,7 @@ a place a badge could count now are kept: a 5 s snapshot of the published badges
 scene entities deployed on them (one GIN-indexed `entity_pointers &&` read),
 with the engine's lookahead and lookback. A scene entity the snapshot does not
 know (a redeploy since) is looked up by `entity_id` in the webhook that carries
-it, under the webhook's lock stripes, and dropped
+it, as the webhook's durable handoff, and dropped
 only when it is deployed off every badge parcel; one the node has not synced
 is kept for the engine, which leaves it queued (and the wallet's later events
 behind it) until the scene syncs, trying it again after 5 s, doubling up to

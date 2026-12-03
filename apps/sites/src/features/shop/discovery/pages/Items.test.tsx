@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
@@ -12,6 +12,7 @@ import { catalogClient, catalogTransport, fixtureHost, COLLECTION, CREATOR, PRIM
 import { toCatalogItem } from "@shop/discovery/lib/catalogItem";
 import { itemsFilterDefaults, itemsGrid } from "@shop/discovery/lib/itemsGrid";
 import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
+import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 import Items from "./Items";
 
 beforeEach(() => {
@@ -529,5 +530,25 @@ describe("the creators and collection pickers", () => {
     fireEvent.focus(box);
     fireEvent.change(box, { target: { value: "zzz" } });
     expect(await screen.findByText("No results")).toBeTruthy();
+  });
+});
+
+describe("a search across the creator-sales switch", () => {
+  it("reads the page again with its running sales once creator sales turn on, and without them once they turn off", async () => {
+    const key = `${COLLECTION.toLowerCase()}-${PRIMARY_WEARABLE.itemId}`;
+    const client = catalogClient("ok", {
+      "/v3/catalog/items": () => ({ data: [catalogRow(PRIMARY_WEARABLE)], total: 1 }),
+      "/v3/catalog/unified": (url: URL) => ({
+        data: url.searchParams.get("items")?.split(",").includes(key) ? [{ ...PRIMARY_WEARABLE, priceCredits: 14, compareAtCredits: 20 }] : [],
+        total: 1,
+      }),
+    });
+    items("/shop/items?q=hat", { client });
+    expect(await screen.findByText(PRIMARY_WEARABLE.name)).toBeTruthy();
+    expect(screen.queryByTestId("card-sale-badge")).toBeNull();
+    act(() => primeRemoteFlags({ "dapps-shop-creator-sales": true }));
+    expect(await screen.findByTestId("card-sale-badge")).toBeTruthy();
+    act(() => primeRemoteFlags({}));
+    await waitFor(() => expect(screen.queryByTestId("card-sale-badge")).toBeNull());
   });
 });
