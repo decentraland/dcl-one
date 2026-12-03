@@ -840,10 +840,9 @@ fn animate(
             requested_emote = None;
         }
 
-        // If the current animation is a non-overridable scene-driven one, silently drop
-        // any triggerSceneEmote request so the movement scene retains control. A new request
-        // is held, retried each frame until the animation is idle; the local player's for at
-        // most `EMOTE_HOLD_LIMIT_SECS`, after which it ends unplayed as taken ("check expired").
+        // A non-overridable movement animation holds a full-body request: it is retried each
+        // frame until the animation is idle, the local player's for at most
+        // `EMOTE_HOLD_LIMIT_SECS`, after which it ends unplayed as taken ("check expired").
         if active_emote.source == ActiveEmoteSource::SceneMovementAnim && !active_emote.overridable
         {
             let now = time.elapsed_secs_f64();
