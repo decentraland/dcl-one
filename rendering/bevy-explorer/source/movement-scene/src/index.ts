@@ -346,9 +346,10 @@ function applyMovement() {
 
   // Scene pushes are already in the velocity of the horizontal and vertical models.
 
-  // The speed cap applies to movement, not to the ground snap's speed down.
-  capSpeed(velocity);
+  // The ground snap's speed down is capped with the rest, so the engine applies what the scene sends; a snap longer than
+  // a frame at MAX_SPEED takes the rest on the next ticks, which measure the ground again.
   velocity.y -= ground.snap;
+  capSpeed(velocity);
 
   if (Vector3.length(velocity) < 0.01 || Number.isNaN(Vector3.length(velocity))) {
     Vector3.copyFrom(VEC3_ZERO, velocity);
