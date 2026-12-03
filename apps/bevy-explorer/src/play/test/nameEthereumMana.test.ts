@@ -1257,4 +1257,78 @@ describe('mainnet NAME registration', () => {
     expect(w.slot.shown()!.handlers.onEndCheckout).toBeTypeOf('function')
     expect(nameState(await w.row(w.alpha.id))).toBe('succeeded')
   })
+
+  it('keeps a hash a settled step consumed: a later checkout answered with it stays ambiguous, also after reload', async () => {
+    const { ctx, slot, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const first = input('Alpha')
+    await journal.handoff(first, async () => 'register')
+    const chain = evidenceChain((await journal.update(buyer, first.id, first.attempt, { hash }))!)
+    chain.receipt.status = '0x0'
+    await journal.update(buyer, first.id, first.attempt, { hash, outcome: 'reverted' })
+    // Another Alpha checkout, the same call, whose wallet answers the old hash.
+    const again = input('Alpha')
+    await journal.handoff(again, async () => 'register')
+    expect((await journal.update(buyer, again.id, again.attempt, { hash }))!.handoffs[0]).toMatchObject({ hash: null, ambiguous: hash })
+    const rail = createLiveNamePurchase(ctx, terms, chain.rpc)
+    await rail.buy({ ...request, name: 'Alpha', operation: again.id })
+    const shown = slot.shown()!.view
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(() => expect(slot.shown()!.view).not.toBe(shown))
+    const rows = await journal.read(buyer)
+    expect(rows.find(row => row.id === again.id)!.handoffs[0]).toMatchObject({ hash: null, ambiguous: hash, outcome: 'pending' })
+    expect(rows.filter(row => row.handoffs.some(h => h.hash === hash)).map(row => row.id)).toEqual([first.id])
+    expect(slot.shown()?.view).toMatchObject({ message: expect.stringContaining('belongs to another checkout') })
+    expect(slot.shown()!.handlers.onEndCheckout).toBeTypeOf('function')
+    await expect(journal.handoff(input('Alpha'), async () => 'register')).rejects.toThrow()
+  })
+
+  it.each(['Alpha', 'Beta'] as const)('assigns a disputed hash only where the evidence excludes every other claim, checked from %s', async from => {
+    const { ctx, slot, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks)
+    const alpha = input('Alpha'), beta = input('Beta')
+    // The same 100 MANA approval, requested twice: identical calls.
+    await journal.release(await journal.handoff(alpha, async () => 'approve'), 'hashless', Date.now(), () => true)
+    await journal.handoff(beta, async () => 'approve')
+    await journal.update(buyer, alpha.id, alpha.attempt, { hash })
+    await journal.update(buyer, beta.id, beta.attempt, { hash })
+    const row = async (id: string) => (await journal.read(buyer)).find(r => r.id === id)!
+    const chain = evidenceChain(await row(alpha.id))
+    // One competitor's receipt read fails once: Alpha's from Beta's side; Beta's (the third receipt read) from Alpha's.
+    let receipts = 0
+    const failing = from === 'Beta' ? 1 : 3
+    const flaky: NameReadRpc = (method, params) =>
+      method === 'eth_getTransactionReceipt' && ++receipts === failing ? Promise.reject(Error('timeout')) : chain.rpc(method, params)
+    const rail = createLiveNamePurchase(ctx, terms, flaky)
+    await rail.buy({ ...request, name: from, operation: from === 'Alpha' ? alpha.id : beta.id })
+    const shown = slot.shown()!.view
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(() => expect(slot.shown()!.view).not.toBe(shown))
+    expect(receipts).toBeGreaterThanOrEqual(failing)
+    // Unread: nothing moves, nothing is recorded.
+    expect((await row(alpha.id)).handoffs[0]).toMatchObject({ hash, outcome: 'pending' })
+    expect((await row(beta.id)).handoffs[0]).toMatchObject({ hash: null, ambiguous: hash, outcome: 'pending' })
+    // Read: the transaction fits both calls, so neither is credited and both keep it as ambiguous, with the exit.
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(async () => expect((await row(alpha.id)).handoffs[0]).toMatchObject({ hash: null, ambiguous: hash, outcome: 'pending' }))
+    expect((await row(beta.id)).handoffs[0]).toMatchObject({ hash: null, ambiguous: hash, outcome: 'pending' })
+    await vi.waitFor(() => expect(slot.shown()?.handlers.onEndCheckout).toBeTypeOf('function'))
+  })
+
+  it('shows a move another tab made in the open dialog, with the exit', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const w = await wrongFirst()
+    const rail = createLiveNamePurchase(w.ctx, w.terms, w.chain.rpc)
+    await rail.buy({ ...request, name: 'Beta' })
+    expect(w.slot.shown()?.view).toMatchObject({ step: 'namePending', nameTransaction: { hash } })
+    // The other tab checks Alpha and moves the hash.
+    const theirs = createDialogSlot({ show: vi.fn(), hide: vi.fn() })
+    await createLiveNamePurchase({ ...w.ctx, slot: theirs }, w.terms, w.chain.rpc).buy({ ...request, name: 'Alpha', operation: w.alpha.id })
+    theirs.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(async () => expect(nameState(await w.row(w.alpha.id))).toBe('succeeded'))
+    await vi.advanceTimersByTimeAsync(15_000)
+    await vi.waitFor(() => expect(w.slot.shown()?.view).toMatchObject({ step: 'namePending', nameTransaction: { hash: null }, message: expect.stringContaining('belongs to another checkout') }))
+    expect(w.slot.shown()!.handlers.onEndCheckout).toBeTypeOf('function')
+  })
 })

@@ -80,6 +80,10 @@ export class NameSenderUnavailable extends Error {}
 export class NameJournalError extends Error {}
 const storageError = () => new NameJournalError('This browser couldn’t read or save your Ethereum NAME purchase.')
 const damaged = () => new ShellError(SHOP_NAME_JOURNAL_DAMAGED, 'An Ethereum NAME checkout record is damaged.')
+/** A settled step holds `hash`: it was attributed and used, and stays that step's. */
+function consumes(rows: NameRecord[], hash: string) {
+  return rows.some(row => row.handoffs.some(h => h.hash === hash && h.outcome !== 'pending'))
+}
 /** A pending attempt holding `hash`, bound or as its ambiguous answer. */
 function claimsHash(op: NameRecord, hash: string) {
   const h = op.handoffs.at(-1)
@@ -310,9 +314,12 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
       for (let i = 0; i < s.length; i++) if (s.key(i)?.startsWith(base)) return false
       return true
     },
-    /** Every pending attempt claiming `hash`, bound or as an ambiguous answer, from one read. */
-    async claims(buyer: string, hash: string) {
-      return (await locked(buyer, rows => rows)).filter(row => claimsHash(row, hash))
+    /**
+     * Every pending attempt claiming `hash`, bound or as an ambiguous answer, from one read; `consumed`: a settled step
+     * anywhere in the buyer's journal, earlier steps included, holds it, so no pending attempt can take it.
+     */
+    async contest(buyer: string, hash: string) {
+      return locked(buyer, rows => ({ claims: rows.filter(row => claimsHash(row, hash)), consumed: consumes(rows, hash) }))
     },
     /**
      * Settles who holds `hash` among the `expected` claims (each id and attempt), once the evidence named `owner`, the
@@ -324,7 +331,7 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
         const claiming = rows.filter(row => claimsHash(row, hash))
         const same = claiming.length === expected.length &&
           expected.every(e => claiming.some(row => row.id === e.id && row.handoffs.at(-1)!.id === e.attempt))
-        if (!same || (owner !== null && !claiming.some(row => row.id === owner))) throw shopBusy()
+        if (!same || (owner !== null && (!claiming.some(row => row.id === owner) || consumes(rows, hash)))) throw shopBusy()
         const ordered = [...claiming.filter(row => row.id === owner), ...claiming.filter(row => row.id !== owner)]
         for (const op of ordered) {
           const h = op.handoffs.at(-1)!
@@ -362,6 +369,8 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
         if (!op || !h || h.id !== attempt || h.outcome !== 'pending') return undefined
         if ('outcome' in change) {
           if (h.hash !== change.hash) return undefined
+          // Only the hash's sole bound holder can settle with it.
+          if (change.hash && rows.some(row => row.handoffs.some(other => other !== h && other.hash === change.hash))) return undefined
           h.outcome = change.outcome
         } else {
           if (h.hash && h.hash !== change.hash) throw storageError()

@@ -72,7 +72,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     if (ctx.session()?.buyer === record.buyer) ctx.post({ ...nameSnapshot(record), type: SHOP_EVENT })
   }
   const watching = new Set<string>()
-  const openViews = new WeakMap<object, { id: string; display(record: NameRecord): Promise<void> }>()
+  const openViews = new WeakMap<object, { id: string; display(record: NameRecord): Promise<void>; shown(): NameRecord | undefined }>()
   const viewing = (id: string) => {
     const holder = ctx.slot.holder()
     return !!holder && openViews.get(holder)?.id === id
@@ -92,10 +92,14 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         if (!fresh || (fresh.released && !viewing(fresh.id))) return
         const updated = await reconcile(fresh)
         latest = updated
-        const [before, after] = [fresh.handoffs.at(-1), updated.handoffs.at(-1)]
-        // A moved hash or a new ambiguous answer is shown at once, while still pending.
-        if (nameState(updated) !== 'pending' || updated.ownership?.owner !== fresh.ownership?.owner ||
-            before?.hash !== after?.hash || before?.ambiguous !== after?.ambiguous) {
+        // A moved hash or a new ambiguous answer, here or from another tab, is shown at once while still pending:
+        // compared with what the open dialog shows.
+        const holder = ctx.slot.holder()
+        const open = holder && openViews.get(holder)
+        const shown = (open?.id === updated.id ? open.shown() : undefined) ?? fresh
+        const [before, after] = [shown.handoffs.at(-1), updated.handoffs.at(-1)]
+        if (nameState(updated) !== 'pending' || updated.ownership?.owner !== shown.ownership?.owner ||
+            before?.id !== after?.id || before?.hash !== after?.hash || before?.ambiguous !== after?.ambiguous) {
           const owner = ctx.slot.holder()
           const view = owner && openViews.get(owner)
           if (view?.id === updated.id) await view.display(updated)
@@ -118,6 +122,11 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     const outcome = checked ?? await checkNameEvidence(record, rpc).catch(() => 'pending' as const)
     if (outcome === 'mismatch') return settling ? record : settle(record, h.hash)
     if (outcome !== 'confirmed' && outcome !== 'reverted') return record
+    // Another claim on this hash must be excluded by the evidence first.
+    if (!settling) {
+      const { claims, consumed } = await journal.contest(record.buyer, h.hash)
+      if (consumed || claims.some(row => row.id !== record.id)) return settle(record, h.hash)
+    }
     const updated = await journal.update(record.buyer, record.id, h.id, { hash: h.hash, outcome })
     if (updated) {
       publish(updated)
@@ -129,19 +138,24 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
   // finalized transaction is, and nobody when it is none of theirs. Started from any claimant and recomputed from storage
   // each time, so an interrupted move or an evidence read that failed is settled by a later check.
   async function settle(record: NameRecord, hash: string) {
-    const claims = await journal.claims(record.buyer, hash)
-    const verdicts = await Promise.all(claims.map(row => {
-      const trial = structuredClone(row)
-      const step = trial.handoffs.at(-1)!
-      step.hash = hash
-      delete step.ambiguous
-      return checkNameEvidence(trial, rpc).catch(() => 'pending' as const)
-    }))
-    const owners = claims.filter((_, i) => verdicts[i] === 'confirmed' || verdicts[i] === 'reverted')
+    const { claims, consumed } = await journal.contest(record.buyer, hash)
     const latest = async () => (await journal.read(record.buyer)).find(row => row.id === record.id) ?? record
-    // Decided only once one call is proven the owner, or every claim is proven not to be.
-    if (!(owners.length === 1 || (owners.length === 0 && verdicts.length > 0 && verdicts.every(v => v === 'mismatch')))) return latest()
-    const owner = owners[0]?.id ?? null
+    let owner: string | null = null
+    // A hash a settled step already holds is that step's: every pending claim keeps it as ambiguous, no evidence needed.
+    if (!consumed) {
+      const verdicts = await Promise.all(claims.map(row => {
+        const trial = structuredClone(row)
+        const step = trial.handoffs.at(-1)!
+        step.hash = hash
+        delete step.ambiguous
+        return checkNameEvidence(trial, rpc).catch(() => 'pending' as const)
+      }))
+      // An owner only where the evidence excludes every other claim: any unread claim waits for a retry, and calls the
+      // transaction fits equally (the same approval, say) are all left ambiguous.
+      if (!verdicts.every(v => v === 'confirmed' || v === 'reverted' || v === 'mismatch')) return latest()
+      const fits = claims.filter((_, i) => verdicts[i] !== 'mismatch')
+      owner = fits.length === 1 ? fits[0].id : null
+    }
     const expected = claims.map(row => ({ id: row.id, attempt: row.handoffs.at(-1)!.id }))
     if (!await journal.settleClaims(record.buyer, hash, expected, owner).catch(() => null)) return latest()
     const rows = await journal.read(record.buyer)
@@ -455,7 +469,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           : rows.find(row => row.label === name.toLowerCase() && holdsName(row, name)) ?? rows.find(row => holdsName(row, name)) ??
             rows.find(row => row.label === name.toLowerCase() && nameState(row) === 'succeeded')
         if (req.operation !== undefined && !record) throw new Error('This NAME purchase is no longer in this browser.')
-        openViews.set(op, { id: record?.id ?? id, display })
+        openViews.set(op, { id: record?.id ?? id, display, shown: () => record })
         if (record) {
           name = record.name
           id = record.id
