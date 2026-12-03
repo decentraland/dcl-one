@@ -16,11 +16,8 @@ function findExplorerIcons(): string | undefined {
 const EXPLORER = findExplorerIcons();
 
 describe.skipIf(!EXPLORER)('category icon art', () => {
-  it.each(Object.entries(CATEGORY_ICON_ART))(
-    'should be the explorer icon of %s',
-    (category, uri) => {
-      const file = readFileSync(join(EXPLORER!, `${category}.png`));
-      expect(uri).toBe(`data:image/png;base64,${file.toString('base64')}`);
-    },
-  );
+  it.each(Object.keys(CATEGORY_ICON_ART))('should be the explorer icon of %s', category => {
+    const copy = readFileSync(join(__dirname, 'categoryIcons', `${category}.png`));
+    expect(copy.equals(readFileSync(join(EXPLORER!, `${category}.png`)))).toBe(true);
+  });
 });

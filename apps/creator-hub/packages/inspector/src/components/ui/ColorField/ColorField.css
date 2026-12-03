@@ -12,11 +12,8 @@
   flex: 1;
 }
 
-/* The swatch of the colour picker (Figma editor/input): 16px, radius 4, a White 20 edge. */
 .Color.Field .ColorPreview {
-  height: 16px;
-  width: 16px;
-  box-sizing: border-box;
-  border: 1px solid var(--palette-whiteTransparent-soft);
-  border-radius: 4px;
+  height: 14px;
+  width: 14px;
+  border-radius: 50%;
 }

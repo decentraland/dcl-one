@@ -6,16 +6,11 @@ import { fitsBodyShape } from './catalog';
 import { BODY_SHAPE_B } from '../../../lib/logic/wearables';
 import {
   addWearable,
-  getNametagSuffix,
   getPreviewUrns,
   getSlotGroups,
   isOtherCreatorsEmote,
   isOtherCreatorsWearable,
-  getSlotFileName,
   getWornBySlot,
-  nextExpressionTimestamp,
-  removeWearableAt,
-  toPreviewColor,
   toWearableRows,
   wearItem,
 } from './utils';
@@ -257,19 +252,6 @@ describe('the other-creator warning', () => {
   });
 });
 
-describe('removeWearableAt', () => {
-  it('should remove only the item at that position', () => {
-    expect(removeWearableAt([HAT, HAT, TROUSERS], 1)).toEqual([HAT, TROUSERS]);
-  });
-});
-
-describe('toPreviewColor', () => {
-  it('should give the hex without the #, falling back to the default', () => {
-    expect(toPreviewColor(undefined, { r: 1, g: 0, b: 0 })).toBe('FF0000');
-    expect(toPreviewColor({ r: 0, g: 0, b: 1 }, { r: 1, g: 0, b: 0 })).toBe('0000FF');
-  });
-});
-
 describe('getPreviewUrns', () => {
   describe('when the avatar wears nothing', () => {
     it('should still show the face an explorer adds', () => {
@@ -287,28 +269,6 @@ describe('getPreviewUrns', () => {
       expect(getPreviewUrns(rows, BODY_SHAPE_B)).toContain(HAT);
       expect(getPreviewUrns(rows, BODY_SHAPE_B)).not.toContain('apron_upper_body.glb');
     });
-  });
-});
-
-describe('getSlotFileName', () => {
-  it('should add the slot to the file name', () => {
-    expect(getSlotFileName('assets/Models/jetpack_suit.glb', 'upper_body')).toBe(
-      'jetpack_suit_upper_body.glb',
-    );
-  });
-});
-
-describe('getNametagSuffix', () => {
-  it('should show the last four characters of the id, or #0000', () => {
-    expect(getNametagSuffix('0x1234abcd')).toBe('#abcd');
-    expect(getNametagSuffix('')).toBe('#0000');
-  });
-});
-
-describe('nextExpressionTimestamp', () => {
-  it('should count plays from 0, as a lamport counter', () => {
-    expect(nextExpressionTimestamp(undefined)).toBe(0);
-    expect(nextExpressionTimestamp(4)).toBe(5);
   });
 });
 

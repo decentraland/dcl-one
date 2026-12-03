@@ -1,8 +1,10 @@
 import React, { useCallback, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { RgbaColorPicker } from 'react-colorful';
 
-import { ColorPanelPopover } from '../ColorPanel';
+import { usePopoverPosition } from '../usePopoverPosition';
 import { TextField } from '../TextField';
-import { type Color4, color4ToRgba, color4ToRgbHex, hexToColor4 } from './color';
+import { type Color4, color4ToRgba, color4ToRgbHex, hexToColor4, rgbaToColor4 } from './color';
 
 import './RgbaColorField.css';
 
@@ -16,7 +18,15 @@ const HEX = /^#?([0-9a-f]{6}|[0-9a-f]{8})$/i;
 export const RgbaColorField: React.FC<RgbaColorFieldProps> = ({ value, onChange }) => {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
   const dismiss = useCallback(() => setOpen(false), []);
+  const pos = usePopoverPosition({
+    anchorRef,
+    popoverRef: popRef,
+    open,
+    onDismiss: dismiss,
+    width: 232,
+  });
 
   const rgba = color4ToRgba(value);
   const swatchBg = `rgba(${rgba.r}, ${rgba.g}, ${rgba.b}, ${rgba.a})`;
@@ -30,6 +40,8 @@ export const RgbaColorField: React.FC<RgbaColorFieldProps> = ({ value, onChange 
   };
 
   const commitAlpha = (raw: string) => {
+    // an emptied box is on its way to a new value, not 0%
+    if (!raw.trim()) return;
     const n = Number(raw);
     if (!Number.isFinite(n)) return;
     onChange({ ...value, a: Math.max(0, Math.min(100, n)) / 100 });
@@ -63,14 +75,21 @@ export const RgbaColorField: React.FC<RgbaColorFieldProps> = ({ value, onChange 
         value={String(Math.round((value.a ?? 1) * 100))}
         onChange={e => commitAlpha(e.target.value)}
       />
-      <ColorPanelPopover
-        anchorRef={anchorRef}
-        open={open}
-        onClose={dismiss}
-        value={color4ToRgbHex(value)}
-        alpha={value.a ?? 1}
-        onChange={(hex, alpha) => onChange({ ...hexToColor4(hex), a: alpha })}
-      />
+      {open
+        ? createPortal(
+            <div
+              ref={popRef}
+              className="RgbaColorPopover"
+              style={{ position: 'fixed', top: pos.top, left: pos.left }}
+            >
+              <RgbaColorPicker
+                color={rgba}
+                onChange={next => onChange(rgbaToColor4(next))}
+              />
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 };

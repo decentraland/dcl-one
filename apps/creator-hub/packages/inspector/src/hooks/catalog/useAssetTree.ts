@@ -8,7 +8,7 @@ import type { RiggedModel } from '../../lib/logic/wearable-models';
 /* istanbul ignore next */
 export const useAssetTree = (
   files: AssetCatalogResponse,
-  riggedWearables: ReadonlyMap<string, RiggedModel> = new Map(),
+  riggedWearables: ReadonlyMap<string, RiggedModel>,
 ) => {
   const tree = useMemo(() => {
     // the tree names files without the catalog's base path

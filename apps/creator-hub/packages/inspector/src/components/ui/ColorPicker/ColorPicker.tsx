@@ -26,7 +26,9 @@ const ColorPicker: React.FC<Props> = ({
   // round-trip can't snap it back mid-drag; closed, it shows `value` again (undo, another entity).
   const [picked, setPicked] = useState<string | null>(null);
   const anchorRef = useRef<HTMLDivElement>(null);
-  const color = (open && picked) || normalizeHex(value.toString()) || '#FFFFFF';
+  // Several entities with different colours give `--`, and a clearable colour can be empty: the
+  // field shows them as they are, and the panel starts from white without writing it.
+  const color = (open && picked) || normalizeHex(value.toString());
 
   const handlePick = useCallback(
     (hex: string) => {
@@ -53,13 +55,14 @@ const ColorPicker: React.FC<Props> = ({
         label={label}
         placeholder="Pick a colour"
         onClick={() => !disabled && setOpen(o => !o)}
-        value={color.slice(1)}
+        value={color ? color.slice(1) : value.toString()}
         error={error}
         disabled={disabled}
         leftContent={
           <span
             className="ColorPreview"
-            style={{ backgroundColor: color }}
+            data-unset={!color || undefined}
+            style={color ? { backgroundColor: color } : undefined}
           />
         }
         aria-haspopup="dialog"
@@ -70,7 +73,7 @@ const ColorPicker: React.FC<Props> = ({
         anchorRef={anchorRef}
         open={open}
         onClose={close}
-        value={color}
+        value={color ?? '#FFFFFF'}
         onChange={handlePick}
       />
     </div>

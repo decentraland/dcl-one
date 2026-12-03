@@ -1,4 +1,46 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+interface PopoverDismissOptions {
+  popoverRef: React.RefObject<HTMLElement>;
+  /** The control that opened the popover: a mousedown on it is left to its own handler. */
+  anchorRef?: React.RefObject<HTMLElement>;
+  open: boolean;
+  onDismiss: () => void;
+  /** A selector for elements outside the popover that belong to it, such as a panel it opens. */
+  inside?: string;
+}
+
+/** Dismisses an open popover on a mousedown outside it, or on a scroll outside it. */
+export function usePopoverDismiss({
+  popoverRef,
+  anchorRef,
+  open,
+  onDismiss,
+  inside,
+}: PopoverDismissOptions): void {
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
+
+  useEffect(() => {
+    if (!open) return;
+    const onScroll = (e: Event) => {
+      if (popoverRef.current?.contains(e.target as Node)) return;
+      dismissRef.current();
+    };
+    const onDoc = (e: MouseEvent) => {
+      const t = e.target as Element;
+      if (popoverRef.current?.contains(t) || anchorRef?.current?.contains(t)) return;
+      if (inside && t.closest?.(inside)) return;
+      dismissRef.current();
+    };
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    document.addEventListener('mousedown', onDoc);
+    return () => {
+      window.removeEventListener('scroll', onScroll, true);
+      document.removeEventListener('mousedown', onDoc);
+    };
+  }, [open, popoverRef, anchorRef, inside]);
+}
 
 interface PopoverPositionOptions {
   anchorRef: React.RefObject<HTMLElement>;
@@ -33,8 +75,7 @@ export function usePopoverPosition({
   gap = 4,
 }: PopoverPositionOptions): { top: number; left: number } {
   const [pos, setPos] = useState({ top: 0, left: 0 });
-  const dismissRef = useRef(onDismiss);
-  dismissRef.current = onDismiss;
+  usePopoverDismiss({ popoverRef, anchorRef, open, onDismiss });
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -73,23 +114,8 @@ export function usePopoverPosition({
       setPos({ top: Math.max(gap, top), left });
     };
     place();
-    const onScroll = (e: Event) => {
-      if (popoverRef.current?.contains(e.target as Node)) return;
-      dismissRef.current();
-    };
-    const onDoc = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (popoverRef.current?.contains(t) || anchorRef.current?.contains(t)) return;
-      dismissRef.current();
-    };
-    window.addEventListener('scroll', onScroll, { capture: true, passive: true });
     window.addEventListener('resize', place);
-    document.addEventListener('mousedown', onDoc);
-    return () => {
-      window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', place);
-      document.removeEventListener('mousedown', onDoc);
-    };
+    return () => window.removeEventListener('resize', place);
   }, [open, anchorRef, popoverRef, width, align, side, gap]);
 
   return pos;

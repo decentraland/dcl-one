@@ -3,50 +3,20 @@ import { fireEvent, render, screen } from '@testing-library/react';
 
 import { ColorPicker } from '../ColorPicker';
 import { ColorPanel } from './ColorPanel';
-import { hexToRgb, normalizeHex, rgbToHex } from './color';
 
 describe('ColorPanel', () => {
-  describe('when the colour has no opacity', () => {
-    it('should show the hex value and no opacity field', () => {
-      render(
-        <ColorPanel
-          value="#F5C8AD"
-          onChange={vi.fn()}
-        />,
-      );
-      expect((screen.getByLabelText('Hex colour') as HTMLInputElement).value).toBe('F5C8AD');
-      expect(screen.queryByLabelText('Opacity percent')).toBeNull();
-    });
-  });
-
-  describe('when the colour has an opacity', () => {
-    it('should show it as a percentage', () => {
-      render(
-        <ColorPanel
-          value="#F5C8AD"
-          alpha={0.5}
-          onChange={vi.fn()}
-        />,
-      );
-      expect((screen.getByLabelText('Opacity percent') as HTMLInputElement).value).toBe('50');
-    });
-
-    it('should send a typed opacity with the colour', () => {
-      const onChange = vi.fn();
-      render(
-        <ColorPanel
-          value="#F5C8AD"
-          alpha={0.5}
-          onChange={onChange}
-        />,
-      );
-      fireEvent.change(screen.getByLabelText('Opacity percent'), { target: { value: '25' } });
-      expect(onChange).toHaveBeenLastCalledWith('#F5C8AD', 0.25);
-    });
+  it('should show the hex value', () => {
+    render(
+      <ColorPanel
+        value="#F5C8AD"
+        onChange={vi.fn()}
+      />,
+    );
+    expect((screen.getByLabelText('Hex colour') as HTMLInputElement).value).toBe('F5C8AD');
   });
 
   describe('when a hex value is typed', () => {
-    it('should send it once it is complete, and not before', () => {
+    it('should send six digits at once, and not a part of them', () => {
       const onChange = vi.fn();
       render(
         <ColorPanel
@@ -55,10 +25,37 @@ describe('ColorPanel', () => {
         />,
       );
       const hex = screen.getByLabelText('Hex colour');
-      fireEvent.change(hex, { target: { value: 'ff0' } });
+      fireEvent.change(hex, { target: { value: 'ff00' } });
       expect(onChange).not.toHaveBeenCalled();
       fireEvent.change(hex, { target: { value: 'ff0000' } });
-      expect(onChange).toHaveBeenCalledWith('#FF0000', 1);
+      expect(onChange).toHaveBeenCalledWith('#FF0000');
+    });
+
+    it('should send three digits when the field is left, expanded', () => {
+      const onChange = vi.fn();
+      render(
+        <ColorPanel
+          value="#000000"
+          onChange={onChange}
+        />,
+      );
+      const hex = screen.getByLabelText('Hex colour');
+      fireEvent.change(hex, { target: { value: '#abc' } });
+      expect(onChange).not.toHaveBeenCalled();
+      fireEvent.blur(hex);
+      expect(onChange).toHaveBeenCalledWith('#AABBCC');
+    });
+
+    it('should take the colour of a pasted #RRGGBBAA', () => {
+      const onChange = vi.fn();
+      render(
+        <ColorPanel
+          value="#000000"
+          onChange={onChange}
+        />,
+      );
+      fireEvent.change(screen.getByLabelText('Hex colour'), { target: { value: '#11223380' } });
+      expect(onChange).toHaveBeenCalledWith('#112233');
     });
   });
 });
@@ -101,6 +98,43 @@ describe('ColorPicker', () => {
     expect(screen.queryByRole('dialog', { name: 'Colour' })).toBeNull();
   });
 
+  it('should show mixed values as they are, not as white', () => {
+    const { container } = render(
+      <ColorPicker
+        value="--"
+        onChange={vi.fn()}
+      />,
+    );
+    const input = container.querySelector('.ColorPickerTextField input') as HTMLInputElement;
+    expect(input.placeholder).toBe('--');
+    expect(container.querySelector('.ColorPreview')!.hasAttribute('data-unset')).toBe(true);
+  });
+
+  it('should show the placeholder for an empty colour', () => {
+    const { container } = render(
+      <ColorPicker
+        value=""
+        onChange={vi.fn()}
+      />,
+    );
+    const input = container.querySelector('.ColorPickerTextField input') as HTMLInputElement;
+    expect(input.value).toBe('');
+    expect(input.placeholder).toBe('Pick a colour');
+  });
+
+  it('should not write a colour when the panel only opens', () => {
+    const onChange = vi.fn();
+    const { container } = render(
+      <ColorPicker
+        value="--"
+        onChange={onChange}
+      />,
+    );
+    fireEvent.click(container.querySelector('.ColorPickerTextField input')!);
+    expect(screen.getByRole('dialog', { name: 'Colour' })).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('should not open when disabled', () => {
     const { container } = render(
       <ColorPicker
@@ -111,18 +145,5 @@ describe('ColorPicker', () => {
     );
     fireEvent.click(container.querySelector('.ColorPickerTextField input')!);
     expect(screen.queryByRole('dialog', { name: 'Colour' })).toBeNull();
-  });
-});
-
-describe('colour conversions', () => {
-  it('should expand and upper-case short hex values', () => {
-    expect(normalizeHex('abc')).toBe('#AABBCC');
-    expect(normalizeHex('#a1b2c3')).toBe('#A1B2C3');
-    expect(normalizeHex('nope')).toBeUndefined();
-  });
-
-  it('should convert between hex and channels', () => {
-    expect(hexToRgb('#FF8000')).toEqual({ r: 255, g: 128, b: 0 });
-    expect(rgbToHex({ r: 255, g: 128, b: 0 })).toBe('#FF8000');
   });
 });

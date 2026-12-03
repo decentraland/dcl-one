@@ -4,14 +4,10 @@ import type { WearableCategory } from '../../../lib/logic/wearables';
 import { isSceneWearableCategory } from '../../../lib/logic/wearables';
 import type { WearableItem } from './catalog';
 import { fetchBaseWearables, fitsBodyShape, searchCatalogWearables } from './catalog';
+import type { CatalogResults } from './useCatalogSearch';
+import { errorMessage, useCatalogSearch } from './useCatalogSearch';
 
-const SEARCH_DEBOUNCE_MS = 300;
-
-type Remote = {
-  items: WearableItem[];
-  loading: boolean;
-  error?: string;
-};
+type Remote = CatalogResults<WearableItem>;
 
 export type WearableSearch = {
   scene: WearableItem[];
@@ -22,10 +18,6 @@ export type WearableSearch = {
 export function matchesName(item: WearableItem, search: string): boolean {
   const term = search.trim().toLowerCase();
   return !term || item.name.toLowerCase().includes(term);
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -42,7 +34,6 @@ export function useWearableSearch(
   bodyShape: string,
 ): WearableSearch {
   const [allBase, setAllBase] = useState<Remote>({ items: [], loading: true });
-  const [catalog, setCatalog] = useState<Remote>({ items: [], loading: true });
 
   useEffect(() => {
     if (!enabled) return;
@@ -58,29 +49,14 @@ export function useWearableSearch(
     };
   }, [enabled]);
 
-  const term = search.trim();
-  useEffect(() => {
-    if (!enabled || !term) {
-      setCatalog({ items: [], loading: false });
-      return;
-    }
-    const controller = new AbortController();
-    setCatalog(previous => ({ ...previous, loading: true, error: undefined }));
-    const timer = setTimeout(() => {
-      searchCatalogWearables(category, term, controller.signal)
-        .then(items =>
-          setCatalog({ items: items.filter($ => fitsBodyShape($, bodyShape)), loading: false }),
-        )
-        .catch(error => {
-          if (controller.signal.aborted) return;
-          setCatalog({ items: [], loading: false, error: errorMessage(error) });
-        });
-    }, SEARCH_DEBOUNCE_MS);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [enabled, category, term, bodyShape]);
+  const catalog = useCatalogSearch(
+    enabled ? search.trim() : '',
+    (term, signal) =>
+      searchCatalogWearables(category, term, signal).then(items =>
+        items.filter($ => fitsBodyShape($, bodyShape)),
+      ),
+    `${category}\n${bodyShape}`,
+  );
 
   const scene = useMemo(
     () =>

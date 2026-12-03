@@ -1,4 +1,4 @@
-import { BODY_SHAPE_A, BODY_SHAPE_B } from '../../lib/logic/wearables';
+import { BODY_SHAPE_A, BODY_SHAPE_B, canonicalBodyShape } from '../../lib/logic/wearables';
 import { cx } from '../../lib/utils/cx';
 
 import styles from './BodyShapeToggle.module.css';
@@ -40,7 +40,7 @@ export function BodyShapeToggle({
           key={option.urn}
           type="button"
           className={styles.tab}
-          aria-pressed={value === option.urn}
+          aria-pressed={canonicalBodyShape(value) === option.urn}
           aria-label={option.title}
           title={option.title}
           onClick={() => onChange(option.urn)}

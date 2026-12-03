@@ -67,6 +67,23 @@ describe('useRiggedWearableModels', () => {
     });
   });
 
+  describe('when several models are found together', () => {
+    it('should show them in one update', async () => {
+      const paths = Array.from({ length: 12 }, (_, i) => `assets/suit_${i}.glb`);
+      for (const path of paths) files[path] = wearable('Suit_uBody');
+      const sizes: number[] = [];
+
+      renderHook(() => {
+        const found = useRiggedWearableModels(paths);
+        sizes.push(found.size);
+        return found;
+      });
+
+      await waitFor(() => expect(sizes.at(-1)).toBe(12));
+      expect(new Set(sizes)).toEqual(new Set([0, 12]));
+    });
+  });
+
   describe('when a model file changes', () => {
     it('should read it again and show what it is now', async () => {
       files['assets/suit.glb'] = wearable('Suit_uBody');

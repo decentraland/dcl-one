@@ -74,7 +74,7 @@ const EVENT_CLAUSE: Record<string, (name: string) => string> = {
   toggle: n => `when ${n} is toggled`,
   unlock: n => `when ${n} is unlocked`,
 };
-const ACTION_CHIPS = ['Play a sound', 'Show a message', 'Start quest'];
+const ACTION_CHIPS = ['Play a sound', 'Show a message', 'Score points'];
 
 const eventLabel = (event: string): string => EVENT_LABEL[event] ?? `When ${event}…`;
 const eventClause = (event: string, name: string): string =>

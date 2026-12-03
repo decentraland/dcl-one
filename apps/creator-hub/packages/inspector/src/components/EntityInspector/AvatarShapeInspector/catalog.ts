@@ -113,10 +113,15 @@ export function toCatalogItem(item: CatalogItem): WearableItem | undefined {
 
 let baseWearables: Promise<WearableItem[]> | undefined;
 
-/** The free base-avatar wearables every avatar can wear, fetched once per session. */
+/**
+ * The free base-avatar wearables every avatar can wear, fetched once per session from the
+ * session's catalyst (`InspectorConfig.catalystBaseUrl`). They are off-chain, the same URNs on
+ * every network, so they pair with either catalog host.
+ */
 export function fetchBaseWearables(): Promise<WearableItem[]> {
   if (!baseWearables) {
-    const url = `${CATALYST_BASE_URL}/lambdas/collections/wearables?collectionId=${BASE_AVATARS_COLLECTION}`;
+    const catalyst = (getConfig().catalystBaseUrl ?? CATALYST_BASE_URL).replace(/\/+$/, '');
+    const url = `${catalyst}/lambdas/collections/wearables?collectionId=${BASE_AVATARS_COLLECTION}`;
     baseWearables = getJson<{ wearables: BaseWearable[] }>(url)
       .then(({ wearables }) =>
         wearables.map(toBaseItem).filter((item): item is WearableItem => !!item),
@@ -152,10 +157,16 @@ export async function searchCatalogWearables(
 
 const resolved = new Map<string, Promise<WearableItem | undefined>>();
 
+function findUrn(items: readonly WearableItem[], urn: string): WearableItem | undefined {
+  const found = items.find($ => $.id.toLowerCase() === urn.toLowerCase());
+  return found && { ...found, id: urn };
+}
+
 /**
  * Name, category and thumbnail of wearable URNs, for the rows of the inspector. Base avatars come
  * from their collection; other URNs from the catalog. A URN that neither knows resolves to
- * undefined, and the row shows the URN itself.
+ * undefined, and the row shows the URN itself. Each item's `id` is the URN as it was asked for:
+ * the catalogs match any casing, and the rows look items up by the list's own spelling.
  */
 export function resolveWearables(urns: string[]): Promise<(WearableItem | undefined)[]> {
   const missing = urns.filter($ => !resolved.has($));
@@ -166,7 +177,7 @@ export function resolveWearables(urns: string[]): Promise<(WearableItem | undefi
     resolved.set(
       urn,
       fetchBaseWearables()
-        .then(items => items.find($ => $.id.toLowerCase() === urn.toLowerCase()))
+        .then(items => findUrn(items, urn))
         .catch(() => {
           resolved.delete(urn);
           return undefined;
@@ -186,7 +197,7 @@ export function resolveWearables(urns: string[]): Promise<(WearableItem | undefi
     for (const urn of otherUrns) {
       resolved.set(
         urn,
-        request.then(items => items.find($ => $.id.toLowerCase() === urn.toLowerCase())),
+        request.then(items => findUrn(items, urn)),
       );
     }
   }

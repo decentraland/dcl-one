@@ -6,6 +6,8 @@ import {
   BODY_SHAPE_A,
   BODY_SHAPE_B,
   BASE_OUTFITS,
+  canonicalBodyShape,
+  getBaseOutfit,
   getBaseOutfitUrns,
   getSceneWearableCategory,
   getSceneWearableName,
@@ -81,6 +83,16 @@ describe('swapBaseOutfit', () => {
         ...getBaseOutfitUrns(BODY_SHAPE_A),
         hat,
       ]);
+    });
+  });
+});
+
+describe('body shapes', () => {
+  describe('when a body shape is spelled in other casing', () => {
+    it('should be read as that body, as explorers read it', () => {
+      const lower = BODY_SHAPE_A.toLowerCase();
+      expect(canonicalBodyShape(lower)).toBe(BODY_SHAPE_A);
+      expect(getBaseOutfit(lower)).toBe(BASE_OUTFITS[BODY_SHAPE_A]);
     });
   });
 });

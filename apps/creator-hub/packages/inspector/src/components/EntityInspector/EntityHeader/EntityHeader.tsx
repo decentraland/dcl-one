@@ -297,7 +297,7 @@ export default React.memo(
           {
             description:
               'Draws an avatar on this entity, for example an NPC. Set its name, body, colours and wearables, from the scene, the base avatars or the catalog.',
-            link: 'https://docs.decentraland.org/creator/scenes-sdk7/interactivity/npc-avatars',
+            link: 'https://docs.decentraland.org/creator/sdk7/interactivity/avatars/npc-avatars/',
           },
           {},
           // explorers leave most empty slots empty, so a new NPC starts in the base outfit

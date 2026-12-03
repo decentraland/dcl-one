@@ -1,93 +1,81 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { HexColorPicker, RgbaColorPicker } from 'react-colorful';
+import { HexColorPicker } from 'react-colorful';
 
 import { usePopoverPosition } from '../usePopoverPosition';
-import { hexToRgb, normalizeHex, rgbToHex } from './color';
 
 import styles from './ColorPanel.module.css';
+
+const HEX = /^#?([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+/**
+ * `abc`, `#aabbcc` → `#AABBCC`; `#RRGGBBAA` gives its `#RRGGBB`. Undefined when `text` is not a
+ * hex colour, for example the `--` of a field showing several entities' different colours.
+ */
+export function normalizeHex(text: string): string | undefined {
+  const match = HEX.exec(text.trim());
+  if (!match) return undefined;
+  const digits =
+    match[1].length === 3
+      ? match[1]
+          .split('')
+          .map(c => c + c)
+          .join('')
+      : match[1].slice(0, 6);
+  return `#${digits.toUpperCase()}`;
+}
 
 export type ColorPanelProps = {
   /** `#RRGGBB`. */
   value: string;
-  /** Opacity from 0 to 1. Leave it out for a colour that has none: the panel then hides it. */
-  alpha?: number;
-  onChange: (value: string, alpha: number) => void;
+  onChange: (value: string) => void;
 };
 
 /**
  * The Creator Hub colour picker (Figma `ColourPanel`): a saturation and brightness square, a hue
- * slider, an opacity slider when the colour has one, and the hex value and opacity as text.
+ * slider and the hex value as text.
  */
-export function ColorPanel({ value, alpha, onChange }: ColorPanelProps) {
+export function ColorPanel({ value, onChange }: ColorPanelProps) {
   const hex = normalizeHex(value) ?? '#FFFFFF';
-  const hasAlpha = alpha !== undefined;
-  const rgba = useMemo(() => ({ ...hexToRgb(hex), a: alpha ?? 1 }), [hex, alpha]);
-  // What the user is typing; the fields show the value again once they leave them.
+  // What the user is typing; the field shows the value again once they leave it.
   const [hexDraft, setHexDraft] = useState<string | null>(null);
-  const [alphaDraft, setAlphaDraft] = useState<string | null>(null);
-
-  const commitHex = (text: string) => {
-    // only a full value: `ab` on the way to `abcdef` is not the colour `#AABB..`
-    if (!/^#?[0-9a-f]{6}$/i.test(text.trim())) return;
-    onChange(normalizeHex(text)!, alpha ?? 1);
-  };
-  const commitAlpha = (text: string) => {
-    const n = Number(text.replace('%', '').trim());
-    if (Number.isFinite(n)) onChange(hex, Math.max(0, Math.min(100, n)) / 100);
+  const commit = (text: string) => {
+    const next = normalizeHex(text);
+    if (next && next !== hex) onChange(next);
   };
 
   return (
-    <div
-      className={styles.panel}
-      data-alpha={hasAlpha || undefined}
-    >
-      {hasAlpha ? (
-        <RgbaColorPicker
-          color={rgba}
-          onChange={next => onChange(rgbToHex(next), next.a)}
+    <div className={styles.panel}>
+      <HexColorPicker
+        color={hex}
+        onChange={next => onChange(normalizeHex(next) ?? hex)}
+      />
+      <label className={styles.hex}>
+        <span
+          className={styles.swatch}
+          style={{ backgroundColor: hex }}
+          aria-hidden="true"
         />
-      ) : (
-        <HexColorPicker
-          color={hex}
-          onChange={next => onChange(normalizeHex(next) ?? hex, 1)}
+        <input
+          aria-label="Hex colour"
+          spellCheck={false}
+          maxLength={9}
+          value={hexDraft ?? hex.slice(1)}
+          onChange={event => {
+            const text = event.target.value;
+            setHexDraft(text);
+            // `abc` may be on its way to `abcdef`: a short value applies on Enter or on leaving
+            if (/^#?([0-9a-f]{6}|[0-9a-f]{8})$/i.test(text.trim())) commit(text);
+          }}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && hexDraft !== null) commit(hexDraft);
+          }}
+          onBlur={() => {
+            if (hexDraft !== null) commit(hexDraft);
+            setHexDraft(null);
+          }}
         />
-      )}
-      <div className={styles.values}>
-        <label className={styles.hex}>
-          <span
-            className={styles.swatch}
-            style={{ backgroundColor: hex }}
-            aria-hidden="true"
-          />
-          <input
-            aria-label="Hex colour"
-            spellCheck={false}
-            maxLength={7}
-            value={hexDraft ?? hex.slice(1)}
-            onChange={event => {
-              setHexDraft(event.target.value);
-              commitHex(event.target.value);
-            }}
-            onBlur={() => setHexDraft(null)}
-          />
-        </label>
-        {hasAlpha && (
-          <label className={styles.alpha}>
-            <input
-              aria-label="Opacity percent"
-              inputMode="numeric"
-              value={alphaDraft ?? String(Math.round((alpha ?? 1) * 100))}
-              onChange={event => {
-                setAlphaDraft(event.target.value);
-                commitAlpha(event.target.value);
-              }}
-              onBlur={() => setAlphaDraft(null)}
-            />
-            <span aria-hidden="true">%</span>
-          </label>
-        )}
-      </div>
+      </label>
     </div>
   );
 }
@@ -146,5 +134,3 @@ export function ColorPanelPopover({
     document.body,
   );
 }
-
-export default ColorPanel;

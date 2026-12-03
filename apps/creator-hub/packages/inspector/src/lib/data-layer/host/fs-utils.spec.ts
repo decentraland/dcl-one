@@ -487,15 +487,4 @@ describe('readFileRange', () => {
       expect(await readFileRange(fs, 'model.glb', 8, 100)).toEqual(Buffer.from('89'));
     });
   });
-
-  describe('when the range read fails, as with a storage bridge that predates it', () => {
-    it('should fall back to reading the whole file', async () => {
-      const fs: FileSystemInterface = {
-        ...createFileSystemInterface(createInMemoryStorage({ 'model.glb': file })),
-        readFileRange: () => Promise.reject(new Error('Method "read_file_range" not implemented')),
-      };
-
-      expect(await readFileRange(fs, 'model.glb', 0, 4)).toEqual(Buffer.from('0123'));
-    });
-  });
 });

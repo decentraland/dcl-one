@@ -41,6 +41,12 @@ export const ROOT_COMPONENTS: Record<Entity, string[]> = {
   [CAMERA]: [],
 };
 
+/** Explorers read these only from the Player entity, so no other entity offers them. */
+export const PLAYER_ONLY_COMPONENTS: string[] = [
+  CoreComponents.AVATAR_LOCOMOTION_SETTINGS,
+  CoreComponents.INPUT_MODIFIER,
+];
+
 export function isRoot(entity: Entity) {
   return EDITOR_ENTITIES.includes(entity);
 }
@@ -174,6 +180,9 @@ export const useEntityComponent = () => {
               Array.isArray(ROOT_COMPONENTS[entity]) &&
               ROOT_COMPONENTS[entity].map(name => getComponentName(name)).includes(component.name),
           );
+        } else {
+          const playerOnly = PLAYER_ONLY_COMPONENTS.map(name => getComponentName(name));
+          available = available.filter(component => !playerOnly.includes(component.name));
         }
 
         setAvailableComponentsState(available);

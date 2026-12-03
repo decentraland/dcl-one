@@ -122,6 +122,12 @@ export const BODY_SHAPE_B = 'urn:decentraland:off-chain:base-avatars:BaseFemale'
 /** The body shape an NPC gets when AvatarShape leaves it unset. */
 export const DEFAULT_BODY_SHAPE = BODY_SHAPE_B;
 
+/** `bodyShape` spelled as Body A or Body B are: explorers match it in any casing. */
+export function canonicalBodyShape(bodyShape: string): string {
+  const lower = bodyShape.toLowerCase();
+  return [BODY_SHAPE_A, BODY_SHAPE_B].find($ => $.toLowerCase() === lower) ?? bodyShape;
+}
+
 const BASE = 'urn:decentraland:off-chain:base-avatars:';
 
 /**
@@ -154,7 +160,7 @@ export const BASE_OUTFITS: Record<string, Partial<Record<WearableCategory, strin
 };
 
 export function getBaseOutfit(bodyShape: string): Partial<Record<WearableCategory, string>> {
-  return BASE_OUTFITS[bodyShape] ?? BASE_OUTFITS[DEFAULT_BODY_SHAPE];
+  return BASE_OUTFITS[canonicalBodyShape(bodyShape)] ?? BASE_OUTFITS[DEFAULT_BODY_SHAPE];
 }
 
 /** The wearables of a body shape's base outfit, as an AvatarShape lists them. */

@@ -26,11 +26,6 @@ export const DEFAULT_SKIN_COLOR: Color3 = { r: 0.6, g: 0.462, b: 0.356 };
 export const DEFAULT_HAIR_COLOR: Color3 = { r: 0.283, g: 0.142, b: 0 };
 export const DEFAULT_EYE_COLOR: Color3 = { r: 0.6, g: 0.462, b: 0.356 };
 
-/** Whether an explorer fills `category` itself when the list leaves it empty. */
-export function hasDefaultWearable(category: WearableCategory): boolean {
-  return FACE_SLOTS.includes(category);
-}
-
 /**
  * What the avatar preview shows: the worn URNs, and the face an explorer adds to a slot the list
  * leaves empty. Scene files cannot go in the hosted preview.
@@ -172,11 +167,14 @@ export async function wearItem(
   return id;
 }
 
+/** `models/jetpack_suit.glb` → `jetpack_suit`. */
+export function getFileStem(path: string): string {
+  return (path.split('/').pop() ?? path).replace(/\.glb$/i, '');
+}
+
 /** `models/jetpack_suit.glb` → `jetpack_suit_upper_body.glb`: the name a slot gives a scene file. */
 export function getSlotFileName(path: string, category: WearableCategory): string {
-  const fileName = path.split('/').pop() ?? path;
-  const stem = fileName.replace(/\.glb$/i, '');
-  return `${stem}_${category}.glb`;
+  return `${getFileStem(path)}_${category}.glb`;
 }
 
 /** The slots that take a hair or eye colour, and which one; the face rows show a swatch for it. */

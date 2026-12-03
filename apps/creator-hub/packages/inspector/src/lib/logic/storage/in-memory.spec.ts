@@ -119,32 +119,6 @@ describe('createInMemoryStorage', () => {
     });
   });
 
-  describe('readFileRange', () => {
-    describe('when the range lies inside the file', () => {
-      it('should return only those bytes', async () => {
-        const storage = createInMemoryStorage({ 'model.glb': Buffer.from('0123456789') });
-
-        expect(await storage.readFileRange!('model.glb', 2, 3)).toEqual(Buffer.from('234'));
-      });
-    });
-
-    describe('when the range runs past the end of the file', () => {
-      it('should return the bytes up to the end', async () => {
-        const storage = createInMemoryStorage({ 'model.glb': Buffer.from('0123456789') });
-
-        expect(await storage.readFileRange!('model.glb', 8, 100)).toEqual(Buffer.from('89'));
-      });
-    });
-
-    describe('when the file does not exist', () => {
-      it('should throw', async () => {
-        const storage = createInMemoryStorage();
-
-        await expect(storage.readFileRange!('missing.glb', 0, 4)).rejects.toThrow();
-      });
-    });
-  });
-
   describe('delete', () => {
     it('should delete an existing file', async () => {
       const storage = createInMemoryStorage({

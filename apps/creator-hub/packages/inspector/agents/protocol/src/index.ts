@@ -105,17 +105,10 @@ export type BusActivity =
   | { kind: 'playerMove'; position: BusVec3 };
 
 /**
- * agent → inspector (`to: 'page'`). Viewport interaction results:
- *  - `pick`: entity under the click (entity 0 = clean miss / deselect).
- *  - `gizmoCommit`: the committed transform(s) of a gizmo drag (position only
- *    today; the inspector merges into the entity's real Transform).
- *  - `gizmoCommitEnd`: flush — commit the batch as one undo step.
- */
-/**
  * An NPC (an entity with AvatarShape). The engine gives a scene's avatars no collider, so the
  * agent puts an invisible pointer box over each one and reports a click on it as a pick of
- * `entity`. Pose is the entity's, scene-local (the agent adds the scene offset); `scale` is the
- * entity's own.
+ * `entity`. The pose is the entity's world pose, composed down its whole parent chain, and
+ * scene-local (the agent adds the scene offset).
  */
 export interface AvatarHitbox {
   entity: number;
@@ -124,6 +117,13 @@ export interface AvatarHitbox {
   scale: BusVec3;
 }
 
+/**
+ * agent → inspector (`to: 'page'`). Viewport interaction results:
+ *  - `pick`: entity under the click (entity 0 = clean miss / deselect).
+ *  - `gizmoCommit`: the committed transform(s) of a gizmo drag (position only
+ *    today; the inspector merges into the entity's real Transform).
+ *  - `gizmoCommitEnd`: flush — commit the batch as one undo step.
+ */
 export type AgentToPage =
   | { kind: 'pick'; entity: number; shift: boolean; ctrl: boolean }
   // A committed gizmo drag. Only the field(s) the active mode changes are sent;

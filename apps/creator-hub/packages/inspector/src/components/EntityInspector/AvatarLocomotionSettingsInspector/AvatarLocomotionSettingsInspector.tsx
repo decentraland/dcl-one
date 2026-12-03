@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import type { PBAvatarLocomotionSettings } from '@dcl/ecs';
 
 import { withSdk } from '../../../hoc/withSdk';
@@ -9,11 +9,39 @@ import { CoreComponents } from '../../../lib/sdk/components';
 import { Block } from '../../Block';
 import { Container } from '../../Container';
 import { InfoTooltip, TextField } from '../../ui';
+import { PlayerComponentNote } from '../PlayerComponentNote';
 import type { LocomotionKey } from './utils';
 import { LOCOMOTION_GROUPS, setLocomotionSetting } from './utils';
 import type { Props } from './types';
 
-import styles from './AvatarLocomotionSettingsInspector.module.css';
+type SettingProps = {
+  label: string;
+  fallback: number;
+  value: number | undefined;
+  onChange: (text: string) => void;
+};
+
+/** One setting. Once left, it shows what was stored: a typed -3 reads 0, as explorers clamp it. */
+export function Setting({ label, fallback, value, onChange }: SettingProps) {
+  const [revision, setRevision] = useState(0);
+  return (
+    <TextField
+      key={revision}
+      type="number"
+      min={0}
+      step="any"
+      leftLabel={label}
+      placeholder={String(fallback)}
+      value={value ?? ''}
+      onChange={event => onChange(event.target.value)}
+      onBlur={event => {
+        const text = event.target.value.trim();
+        if ((text ? Number(text) : undefined) !== value) setRevision(previous => previous + 1);
+      }}
+      autoSelect
+    />
+  );
+}
 
 export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const { AvatarLocomotionSettings } = sdk.components;
@@ -63,24 +91,22 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           label={`${group.label} (${group.unit})`}
         >
           {group.fields.map(field => (
-            <TextField
+            <Setting
               key={field.key}
-              type="number"
-              min={0}
-              step="any"
-              leftLabel={field.label}
-              placeholder={String(field.fallback)}
-              value={value?.[field.key] ?? ''}
-              onChange={event => handleChange(field.key, event.target.value)}
-              autoSelect
+              label={field.label}
+              fallback={field.fallback}
+              value={value?.[field.key]}
+              onChange={text => handleChange(field.key, text)}
             />
           ))}
         </Block>
       ))}
-      <p className={styles.hint}>
+      <PlayerComponentNote
+        smartItem={{ name: 'Locomotion Settings', script: 'locomotion-settings.ts' }}
+      >
         Empty fields keep the default, shown in grey. Values apply only while the player is inside
         this scene.
-      </p>
+      </PlayerComponentNote>
     </Container>
   );
 });

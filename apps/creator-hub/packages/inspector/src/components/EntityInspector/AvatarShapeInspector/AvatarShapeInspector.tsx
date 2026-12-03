@@ -15,6 +15,7 @@ import type { WearableCategory } from '../../../lib/logic/wearables';
 import {
   DEFAULT_BODY_SHAPE,
   FACE_SLOTS,
+  canonicalBodyShape,
   MAX_WEARABLES,
   getBaseOutfit,
   getSceneWearableCategory,
@@ -30,8 +31,7 @@ import type { AssetNodeItem } from '../../ProjectAssetExplorer/types';
 import { isEmoteAsset, isWearableAsset } from '../../ProjectAssetExplorer/utils';
 import { BodyShapeToggle, BODY_SHAPE_OPTIONS } from '../../BodyShapeToggle';
 import { Container } from '../../Container';
-import { InfoTooltip, TextField } from '../../ui';
-import { SwitchField } from '../../ui/SwitchField';
+import { CheckboxField, InfoTooltip, TextField } from '../../ui';
 import { toColor3, toHex } from '../../ui/ColorField/utils';
 import { WearablePreview } from '../../WearablePreview';
 import type { AnimationItem, WearableItem } from './catalog';
@@ -52,6 +52,7 @@ import {
   DEFAULT_SKIN_COLOR,
   SLOT_COLORS,
   SWATCH_SLOTS,
+  getFileStem,
   getNametagSuffix,
   getPreviewUrns,
   getSlotGroups,
@@ -88,10 +89,6 @@ type OpenFlyout =
   | { kind: 'wearable'; category: WearableCategory; anchor: HTMLElement }
   | { kind: 'animation'; anchor: HTMLElement };
 
-function stem(path: string) {
-  return (path.split('/').pop() ?? path).replace(/\.glb$/i, '');
-}
-
 function isLocalAsset(node: TreeNode | undefined): node is AssetNodeItem {
   return node?.type === 'asset';
 }
@@ -102,7 +99,8 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   // profile, and the fields only an NPC uses are left out.
   const isPlayer = entity === PLAYER;
   const hasAvatarShape = useHasComponent(entity, AvatarShape);
-  const [value, setValue] = useComponentValue<PBAvatarShape>(entity, AvatarShape);
+  // Tolerance 0: one hex step of a colour is 1/255, under the default tolerance of 0.01.
+  const [value, setValue] = useComponentValue<PBAvatarShape>(entity, AvatarShape, undefined, 0);
   // The latest value, for work that finishes after an await (a copied file being put on).
   const valueRef = useRef(value);
   valueRef.current = value;
@@ -112,11 +110,14 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const [flyout, setFlyout] = useState<OpenFlyout | null>(null);
   // Slots just added from a + menu, shown before an item is chosen for them.
   const [pending, setPending] = useState<ReadonlySet<WearableCategory>>(new Set());
+  // A slot added from a + menu, waiting for its random base item: a choice made meanwhile, or the
+  // slot's picker closed empty, cancels it.
+  const startingRef = useRef(new Map<WearableCategory, symbol>());
   const dropRef = useRef<HTMLDivElement | null>(null);
 
   const wearables = value?.wearables ?? [];
   const wearablesKey = wearables.join('\n');
-  const bodyShape = value?.bodyShape || (isPlayer ? '' : DEFAULT_BODY_SHAPE);
+  const bodyShape = canonicalBodyShape(value?.bodyShape || (isPlayer ? '' : DEFAULT_BODY_SHAPE));
   const outfit = getBaseOutfit(bodyShape || DEFAULT_BODY_SHAPE);
   // The worn URNs, and the face an NPC shows in a slot its list leaves out.
   const urns = useMemo(
@@ -177,7 +178,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     }));
     const unnamed = [...rigged].map(([path, model]) => ({
       id: path,
-      name: stem(path),
+      name: getFileStem(path),
       category: model.suggestedCategory ?? 'upper_body',
       fitsAnySlot: !model.suggestedCategory,
       needsSlotName: true,
@@ -190,7 +191,11 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     () =>
       paths
         .filter($ => /_emote\.glb$/i.test($))
-        .map(path => ({ id: path, name: stem(path).replace(/_emote$/i, ''), source: 'scene' })),
+        .map(path => ({
+          id: path,
+          name: getFileStem(path).replace(/_emote$/i, ''),
+          source: 'scene',
+        })),
     [paths],
   );
   const animation = useAnimation(value?.expressionTriggerId, sceneAnimations);
@@ -198,9 +203,9 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
   const categoryOf = useCallback(
     (item: string): WearableCategory | undefined =>
       isWearableUrn(item)
-        ? (resolved.get(item)?.category ?? rows.find($ => $.value === item)?.category)
+        ? rows.find($ => $.value === item)?.category
         : getSceneWearableCategory(item),
-    [resolved, rows],
+    [rows],
   );
 
   const update = useCallback(
@@ -214,16 +219,15 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
     analytics.track(Event.REMOVE_COMPONENT, { componentName: CoreComponents.AVATAR_SHAPE });
   }, [sdk, entity, AvatarShape]);
 
-  const dropPending = useCallback(
-    (category: WearableCategory) =>
-      setPending(previous => {
-        if (!previous.has(category)) return previous;
-        const next = new Set(previous);
-        next.delete(category);
-        return next;
-      }),
-    [],
-  );
+  const dropPending = useCallback((category: WearableCategory) => {
+    startingRef.current.delete(category);
+    setPending(previous => {
+      if (!previous.has(category)) return previous;
+      const next = new Set(previous);
+      next.delete(category);
+      return next;
+    });
+  }, []);
 
   const putOn = useCallback(
     async (item: WearItem) => {
@@ -245,6 +249,8 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
 
   // A slot added from a + menu gets a random base item to start from, and its picker opens.
   const addSlot = async (category: WearableCategory, anchor: HTMLElement | null) => {
+    const start = Symbol(category);
+    startingRef.current.set(category, start);
     setPending(previous => new Set(previous).add(category));
     if (anchor) setFlyout({ kind: 'wearable', category, anchor });
     // once its row is drawn, the picker sits beside it
@@ -257,7 +263,10 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
         $ => $.category === category && fitsBodyShape($, bodyShape),
       );
       const pick = choices[Math.floor(Math.random() * choices.length)];
-      if (pick) await putOn({ id: pick.id, category });
+      // the base list can take seconds: keep what was chosen meanwhile
+      if (!pick || startingRef.current.get(category) !== start) return;
+      startingRef.current.delete(category);
+      await putOn({ id: pick.id, category });
     } catch {
       // the row waits, empty, for a choice from the picker
     }
@@ -400,9 +409,13 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
                 </span>
               }
               value={value.name ?? ''}
-              placeholder="NPC"
+              placeholder="No name tag"
               rightLabel={<span className={styles.suffix}>{getNametagSuffix(value.id)}</span>}
-              onChange={event => update({ name: event.target.value || undefined })}
+              // one change, and one undo step, per edit rather than per keystroke
+              onBlur={event => {
+                const name = event.target.value || undefined;
+                if (name !== valueRef.current?.name) update({ name });
+              }}
             />
           </>
         )}
@@ -546,7 +559,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
             </p>
           )}
 
-          <SwitchField
+          <CheckboxField
             label={
               <>
                 Show only wearables
@@ -557,7 +570,7 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
               </>
             }
             checked={!!value.showOnlyWearables}
-            onChange={checked => update({ showOnlyWearables: checked })}
+            onChange={event => update({ showOnlyWearables: event.target.checked })}
           />
 
           {!isPlayer && (

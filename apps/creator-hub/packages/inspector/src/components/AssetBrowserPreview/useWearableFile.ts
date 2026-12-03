@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 import type { WearableCategory } from '../../lib/logic/wearables';
 import { getSceneWearableCategory } from '../../lib/logic/wearables';
-import { inspectRiggedModel } from '../../lib/logic/wearable-models';
+import { readRiggedModel } from '../../lib/logic/wearable-models';
 
 export type WearableFile = {
   /** The slot the file name gives. */
@@ -13,7 +13,8 @@ export type WearableFile = {
 
 /**
  * Whether a model file is a wearable: named `name_category.glb`, or rigged to the avatar
- * armature. `'checking'` while a rigged-model check reads the file; undefined for other models.
+ * armature. `'checking'` while a rigged-model check reads the file's header and JSON chunk;
+ * undefined for other models.
  */
 export function useWearableFile(file: File | undefined): WearableFile | 'checking' | undefined {
   const named = file ? getSceneWearableCategory(file.name) : undefined;
@@ -22,9 +23,10 @@ export function useWearableFile(file: File | undefined): WearableFile | 'checkin
   useEffect(() => {
     if (!file || named || !file.name.toLowerCase().endsWith('.glb')) return;
     let current = true;
-    void file
-      .arrayBuffer()
-      .then(buffer => inspectRiggedModel(new Uint8Array(buffer)))
+    void readRiggedModel(
+      async (offset, length) =>
+        new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()),
+    )
       .catch(() => undefined)
       .then(model => current && setRigged({ file, model }));
     return () => {

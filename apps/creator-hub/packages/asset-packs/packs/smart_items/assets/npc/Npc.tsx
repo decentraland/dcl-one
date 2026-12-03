@@ -12,6 +12,7 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math';
 import ReactEcs, { ReactEcsRenderer, UiEntity } from '@dcl/sdk/react-ecs';
 import { readFile } from '~system/Runtime';
+import { getWorldPosition, getWorldRotation } from '@dcl/asset-packs/dist/helpers';
 
 // A number edited with a slider in the Creator Hub UI: Slider<min, max, step>
 type Slider<_Min extends number, _Max extends number, _Step extends number = 1> = number;
@@ -224,21 +225,31 @@ export class Npc {
     shape.expressionTriggerTimestamp = (shape.expressionTriggerTimestamp ?? -1) + 1;
   }
 
+  // Both work in scene coordinates, so an NPC inside a group still turns to and hears the player.
   private facePlayer() {
     const player = Transform.getOrNull(engine.PlayerEntity);
     const self = Transform.getMutableOrNull(this.entity);
-    if (!player || !self || self.parent) return;
-    const dx = player.position.x - self.position.x;
-    const dz = player.position.z - self.position.z;
+    if (!player || !self) return;
+    const position = getWorldPosition(this.entity);
+    const dx = player.position.x - position.x;
+    const dz = player.position.z - position.z;
     if (dx === 0 && dz === 0) return;
-    self.rotation = Quaternion.fromEulerDegrees(0, (Math.atan2(dx, dz) * 180) / Math.PI, 0);
+    const facing = Quaternion.fromEulerDegrees(0, (Math.atan2(dx, dz) * 180) / Math.PI, 0);
+    if (!self.parent) {
+      self.rotation = facing;
+      return;
+    }
+    // The rotation in the parent's space that turns the NPC to `facing` in the scene's: the scene
+    // composes parent × local, so local = parent⁻¹ × facing.
+    const parent = getWorldRotation(self.parent);
+    const inverse = Quaternion.create(-parent.x, -parent.y, -parent.z, parent.w);
+    self.rotation = Quaternion.multiply(inverse, facing);
   }
 
   private distanceToPlayer(): number | undefined {
     const player = Transform.getOrNull(engine.PlayerEntity);
-    const self = Transform.getOrNull(this.entity);
-    if (!player || !self || self.parent) return undefined;
-    return Vector3.distance(player.position, self.position);
+    if (!player || !Transform.has(this.entity)) return undefined;
+    return Vector3.distance(player.position, getWorldPosition(this.entity));
   }
 
   private displayName(): string {

@@ -6,8 +6,7 @@ import type { AnimationItem } from './catalog';
 import { fetchBuiltInAnimations, searchCatalogEmotes } from './catalog';
 import { Emotes } from './designIcons';
 import { Flyout, FlyoutSection, ItemTile, NoneTile } from './Flyout';
-
-const SEARCH_DEBOUNCE_MS = 300;
+import { useCatalogSearch } from './useCatalogSearch';
 
 type Props = {
   open: boolean;
@@ -24,34 +23,6 @@ type Props = {
 function matches(item: AnimationItem, search: string) {
   const term = search.trim().toLowerCase();
   return !term || item.name.toLowerCase().includes(term) || item.id.toLowerCase().includes(term);
-}
-
-type Catalog = { items: AnimationItem[]; loading: boolean; error?: string };
-
-/** Published emotes whose name matches `term`, once there is one, after a pause in typing. */
-function useCatalogEmotes(enabled: boolean, term: string): Catalog {
-  const [catalog, setCatalog] = useState<Catalog>({ items: [], loading: false });
-  useEffect(() => {
-    if (!enabled || !term) {
-      setCatalog({ items: [], loading: false });
-      return;
-    }
-    const controller = new AbortController();
-    setCatalog(previous => ({ ...previous, loading: true, error: undefined }));
-    const timer = setTimeout(() => {
-      searchCatalogEmotes(term, controller.signal)
-        .then(items => setCatalog({ items, loading: false }))
-        .catch(error => {
-          if (controller.signal.aborted) return;
-          setCatalog({ items: [], loading: false, error: String(error?.message ?? error) });
-        });
-    }, SEARCH_DEBOUNCE_MS);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [enabled, term]);
-  return catalog;
 }
 
 /**
@@ -81,7 +52,7 @@ export function AnimationFlyout({
 
   const term = search.trim();
   const pasted = isWearableUrn(term) || /\.(glb|gltf)$/i.test(term) ? term : undefined;
-  const catalog = useCatalogEmotes(open && !pasted, pasted ? '' : term);
+  const catalog = useCatalogSearch(open && !pasted ? term : '', searchCatalogEmotes);
   const scene = sceneAnimations.filter($ => matches($, search));
   const builtInMatches = builtIn.filter($ => matches($, search));
 

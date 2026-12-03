@@ -18,7 +18,7 @@ vi.mock('./catalog', async importOriginal => ({
   searchCatalogWearables: vi.fn(async () => []),
 }));
 
-function renderFlyout(onSelect = vi.fn()) {
+function renderFlyout(onSelect = vi.fn(), onClose = vi.fn()) {
   const anchor = document.createElement('div');
   document.body.appendChild(anchor);
   render(
@@ -31,7 +31,7 @@ function renderFlyout(onSelect = vi.fn()) {
       sceneWearables={[]}
       onSelect={onSelect}
       onClear={vi.fn()}
-      onClose={vi.fn()}
+      onClose={onClose}
     />,
   );
   return onSelect;
@@ -40,6 +40,38 @@ function renderFlyout(onSelect = vi.fn()) {
 describe('WearableFlyout', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
+  });
+
+  describe('when the page scrolls under the open picker', () => {
+    it('should close, as the other popovers do', () => {
+      const onClose = vi.fn();
+      renderFlyout(vi.fn(), onClose);
+      fireEvent.scroll(window);
+      expect(onClose).toHaveBeenCalled();
+    });
+  });
+
+  describe('when its own list scrolls', () => {
+    it('should stay open', () => {
+      const onClose = vi.fn();
+      renderFlyout(vi.fn(), onClose);
+      fireEvent.scroll(screen.getByRole('dialog').querySelector('[aria-live]')!);
+      expect(onClose).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when the colour panel it opened is clicked', () => {
+    it('should stay open', () => {
+      const onClose = vi.fn();
+      renderFlyout(vi.fn(), onClose);
+      const panel = document.createElement('div');
+      panel.setAttribute('data-color-panel', '');
+      document.body.appendChild(panel);
+      fireEvent.mouseDown(panel);
+      expect(onClose).not.toHaveBeenCalled();
+      fireEvent.mouseDown(document.body);
+      expect(onClose).toHaveBeenCalled();
+    });
   });
 
   describe('when a URN of another slot is pasted into the Upper Body picker', () => {

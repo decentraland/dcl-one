@@ -46,7 +46,6 @@ export class Client extends RPC<Method, Params, Result> {
     return this.request('read_file', { path });
   }
 
-  /** Rejects with "not implemented" when the parent window predates this method. */
   readFileRange(path: string, offset: number, length: number): Promise<Buffer> {
     return this.request('read_file_range', { path, offset, length });
   }

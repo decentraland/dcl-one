@@ -10,18 +10,30 @@ const DEFAULT_SKIN = new Color3(0.6, 0.462, 0.356);
 const AVATAR_HEIGHT = 1.8;
 const HEAD_DIAMETER = 0.36;
 
+function skinColor(value: PBAvatarShape): Color3 {
+  const skin = value.skinColor;
+  return skin ? new Color3(skin.r, skin.g, skin.b) : DEFAULT_SKIN;
+}
+
 /**
  * The editor viewport cannot draw an avatar, so an entity with AvatarShape shows a mannequin of
  * an avatar's height in its skin colour: something to see, select and move. Explorers draw the
- * real avatar. Like a Placeholder, it is left out of the scene metrics.
+ * real avatar. Like a Placeholder, it is left out of the scene metrics. It is built once; later
+ * edits (a name, a wearable) only recolour it.
  */
 export const putAvatarShapeComponent: ComponentOperation = (entity, component) => {
   if (component.componentType !== ComponentType.LastWriteWinElementSet) return;
   const value = component.getOrNull(entity.entityId) as PBAvatarShape | null;
-  removeMannequin(entity);
-  if (!value) return;
   // On the Player, AvatarShape restyles each visitor's own avatar: there is no avatar to draw.
-  if (entity.entityId === entity.context.deref()?.engine.PlayerEntity) return;
+  if (!value || entity.entityId === entity.context.deref()?.engine.PlayerEntity) {
+    removeMannequin(entity);
+    return;
+  }
+  if (entity.avatarShape) {
+    const material = entity.avatarShape.material as StandardMaterial | null;
+    if (material) material.diffuseColor = skinColor(value);
+    return;
+  }
 
   const scene = entity.getScene();
   const bodyHeight = AVATAR_HEIGHT - HEAD_DIAMETER;
@@ -41,8 +53,7 @@ export const putAvatarShapeComponent: ComponentOperation = (entity, component) =
   if (!mannequin) return;
 
   const material = new StandardMaterial(`avatar_shape_material_${entity.entityId}`, scene);
-  const skin = value.skinColor;
-  material.diffuseColor = skin ? new Color3(skin.r, skin.g, skin.b) : DEFAULT_SKIN;
+  material.diffuseColor = skinColor(value);
   material.specularColor = Color3.Black();
   mannequin.material = material;
   mannequin.name = `avatar_shape_${entity.entityId}`;

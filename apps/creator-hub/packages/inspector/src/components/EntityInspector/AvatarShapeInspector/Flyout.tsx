@@ -2,6 +2,7 @@ import { Children, useEffect, useId, useLayoutEffect, useRef, useState } from 'r
 import type { ReactElement, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
+import { usePopoverDismiss } from '../../ui/usePopoverPosition';
 import { Close, FillNone, Search } from './designIcons';
 
 import styles from './Flyout.module.css';
@@ -27,7 +28,11 @@ type Props = {
   children: ReactNode;
 };
 
-/** Where the flyout goes: left of the inspector panel, over the viewport, level with `anchor`. */
+/**
+ * Where the flyout goes: left of the inspector panel, over the viewport, level with `anchor`, as
+ * wide as the room there allows. Unlike `usePopoverPosition`, it docks beside the panel rather
+ * than the control that opened it, so it covers none of the panel.
+ */
 function usePlacement(open: boolean, anchor: HTMLElement | null) {
   const [place, setPlace] = useState({ top: GAP, left: GAP, width: WIDTH, maxHeight: MAX_HEIGHT });
   useLayoutEffect(() => {
@@ -65,34 +70,31 @@ export function Flyout({
   noMatches,
   children,
 }: Props): ReactElement | null {
-  const [flyout, setFlyout] = useState<HTMLDivElement | null>(null);
+  const flyoutRef = useRef<HTMLDivElement>(null);
   const place = usePlacement(open, anchor);
   const titleId = useId();
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
 
+  // The colour panel and the rows that open a flyout sit outside it but belong to it.
+  usePopoverDismiss({
+    popoverRef: flyoutRef,
+    open,
+    onDismiss: onClose,
+    inside: '[data-color-panel], [data-flyout-anchor]',
+  });
+
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => event.key === 'Escape' && closeRef.current();
-    const onDown = (event: MouseEvent) => {
-      const target = event.target as Element;
-      // The colour panel and the rows that open a flyout sit outside it but belong to it.
-      if (flyout?.contains(target)) return;
-      if (target.closest?.('[data-color-panel], [data-flyout-anchor]')) return;
-      closeRef.current();
-    };
     window.addEventListener('keydown', onKey);
-    document.addEventListener('mousedown', onDown);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onDown);
-    };
-  }, [open, flyout]);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
 
   if (!open) return null;
   return createPortal(
     <div
-      ref={setFlyout}
+      ref={flyoutRef}
       className={styles.flyout}
       role="dialog"
       aria-labelledby={titleId}

@@ -1,5 +1,5 @@
 /* Figma `ColourPanel`: Onix, a White 10 border, radius 12, the overlay elevation. The panel is
-   193 wide; the square takes what the sliders and the values leave of its 296px. */
+   193 wide; the square takes what the hue slider and the hex value leave of its 268px. */
 .panel {
   display: flex;
   flex-direction: column;
@@ -21,23 +21,14 @@
   gap: 12px;
 }
 
-.panel[data-alpha] :global(.react-colorful) {
-  height: 234px;
-}
-
 .panel :global(.react-colorful__saturation) {
   border-bottom: none;
   border-radius: var(--r-control);
 }
 
 .panel :global(.react-colorful__hue),
-.panel :global(.react-colorful__alpha),
 .panel :global(.react-colorful__last-control) {
   height: 20px;
-  border-radius: var(--r-pill);
-}
-
-.panel :global(.react-colorful__alpha-gradient) {
   border-radius: var(--r-pill);
 }
 
@@ -60,38 +51,21 @@
   outline-offset: 1px;
 }
 
-/* The values: hex and opacity on Pale Black, side by side with a 1px seam. */
-.values {
-  display: flex;
-  gap: 1px;
-  border-radius: var(--r-control);
-  overflow: hidden;
-}
-
-.hex,
-.alpha {
+/* The hex value on Pale Black. */
+.hex {
   display: flex;
   align-items: center;
+  gap: 8px;
+  min-width: 0;
   height: 26px;
+  padding: 0 8px;
   background: var(--gray-0);
+  border-radius: var(--r-control);
   font-size: 14px;
   line-height: 20px;
 }
 
-.hex {
-  flex: 1;
-  gap: 8px;
-  min-width: 0;
-  padding: 0 8px;
-}
-
-.alpha {
-  flex: 0 0 auto;
-  padding: 0 4px 0 8px;
-  color: var(--palette-neutral-gray4);
-}
-
-.values input {
+.hex input {
   min-width: 0;
   width: 100%;
   padding: 0;
@@ -103,13 +77,7 @@
   text-transform: uppercase;
 }
 
-.alpha input {
-  width: 3ch;
-  text-align: right;
-  color: inherit;
-}
-
-.values label:focus-within {
+.hex:focus-within {
   box-shadow: inset 0 0 0 1px var(--focus-ring);
 }
 

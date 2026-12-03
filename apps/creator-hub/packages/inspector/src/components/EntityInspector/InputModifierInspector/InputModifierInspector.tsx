@@ -9,6 +9,7 @@ import { CoreComponents } from '../../../lib/sdk/components';
 import { Block } from '../../Block';
 import { Container } from '../../Container';
 import { CheckboxField, InfoTooltip } from '../../ui';
+import { PlayerComponentNote } from '../PlayerComponentNote';
 import type { StandardInput } from './utils';
 import { BLOCKABLE, getStandardInput, setStandardInput } from './utils';
 import type { Props } from './types';
@@ -78,7 +79,9 @@ export default withSdk<Props>(({ sdk, entity, initialOpen = true }) => {
           ))}
         </div>
       </Block>
-      <p className={styles.hint}>Applies only while the player is inside this scene.</p>
+      <PlayerComponentNote smartItem={{ name: 'Restrict Actions', script: 'block-actions.ts' }}>
+        Applies only while the player is inside this scene.
+      </PlayerComponentNote>
     </Container>
   );
 });

@@ -28,3 +28,8 @@
   border: 1px solid var(--palette-whiteTransparent-soft);
   border-radius: 4px;
 }
+
+/* No single colour to show: mixed across the selection, or unset. */
+.ColorPickerContainer .ColorPickerTextField .ColorPreview[data-unset] {
+  border-style: dashed;
+}

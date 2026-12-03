@@ -7,7 +7,7 @@
  * The Bevy explorer plays a bare name only when it is letters and digits
  * (`crates/avatar/src/lib.rs`, the AvatarShape emote), so every name here must be one.
  */
-export const BUILT_IN_EMOTES: readonly { value: string; label: string }[] = [
+export const BUILT_IN_EMOTES: { value: string; label: string }[] = [
   { value: 'wave', label: 'Wave' },
   { value: 'fistpump', label: 'Fist pump' },
   { value: 'robot', label: 'Robot' },
