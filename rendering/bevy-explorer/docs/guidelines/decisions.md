@@ -1519,6 +1519,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
   Don't copy the fall cancel or the 4× gravity on forces: a net upward acceleration should
   mirror the same net downward one.
+- **The engine moves the local player at most 50 m/s horizontally and 50 m/s vertically,
+  whatever a scene asks.** Any scene the player is in can write `AvatarMovement`, so
+  `avatar_movement.rs` caps the horizontal part of the velocity it applies at 50 m/s in the same
+  direction, and the vertical part at 50 m/s (`MAX_SCENE_SPEED`), and moves nothing for a
+  velocity that isn't finite. The two parts are capped apart so that moving horizontally doesn't
+  slow a fall: one cap on the whole velocity would, and a scene that models its fall separately
+  would then get ahead of the avatar. Moving 50 m/s horizontally while falling at 50 m/s is about
+  71 m/s in all. A scene's impulse or force that isn't finite adds nothing to the external velocity
+  the engine reports, and each component of one is bounded at 1e6 (`MAX_PUSH_COMPONENT`), so
+  their sums over entities and frames can't overflow: an infinity or NaN there would stay in the
+  movement scene's push speed. The movement scene caps the velocity it sends at the same 50 m/s
+  (`MAX_SPEED`); the two constants are kept apart on purpose, since the engine
+  and the scene can't share one. unity-explorer clamps the speed pushes give at 50 m/s
+  (`MaxExternalVelocity`).
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
