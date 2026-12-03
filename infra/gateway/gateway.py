@@ -215,7 +215,7 @@ APEX_API_ROOTS = """
     archipelago-ea-ws-connector asset-bundle-registry assets-cdn audit available-content badges
     banned-names bans bvimposters camera-reel captcha cast challenge comms comms-gatekeeper
     community-voice-chat config confirm-email content contents contracts core-status credits
-    dcl-lists denylist deployments entities events events-assets-099ac00 explorer failed-deployments
+    dcl-lists denylist deployments entities events events-assets-099ac00 events-notifier explorer failed-deployments
     feature-flags federation flags forwarding get-comms-adapter get-scene-adapter
     get-server-scene-adapter health hot-scenes identities images internal ipfs islands lamb2 lambdas
     livekit-webhook market media metrics mirrors notifications onboarding opensea outfits parcels
@@ -488,14 +488,16 @@ def render(table, cfg, mime):
                    + security_headers)
     locations += location("= /__protected_storage", "return 404;")
     locations += location("^~ /__protected_storage/", storage)
-    # The API can distinguish its unmatched route from a registered handler's 404.
-    # Negotiate the named internal redirect only on the apex catch-all.
-    locations += location("/", proxy("apis", 'set $gateway_document $apex_document;\n'
-        'add_header_inherit merge; add_header Vary $document_vary always;'))
-    locations += location("@apex_document_not_found", "error_page 404 /errors/404.html; return 404;")
-    locations += location("= /errors/404.html", proxy("sites",
-        'add_header_inherit merge; add_header Vary "Sec-Fetch-Mode, Sec-Fetch-Dest" always;'))
-    api_roots = "|".join(re.escape(root) for root in APEX_API_ROOTS)
+    # Request the ordinary HTML representation only on the apex document catch-all.
+    locations += location("/", proxy("apis", "set $site_error_document $apex_document;"))
+    reserved = set(APEX_API_ROOTS)
+    for route in table["node"]:
+        reserved.add(route["path"].split("/")[1])
+    for alias in table["aliases"]:
+        literal = re.match(r"^(?:= |\^~ )?/([\w-]+)(?:/|$)", alias["key"])
+        if literal:
+            reserved.add(literal[1])
+    api_roots = "|".join(re.escape(root) for root in sorted(reserved))
     # $uri is normalized by nginx (percent decoding, dot segments and repeated
     # slashes). Case-insensitive gates also cover React Router's matching rules.
     return f"""
@@ -556,7 +558,6 @@ http {{
         ":GET:navigate:document:1" 1;
         ":HEAD:navigate:document:1" 1;
     }}
-    map "$gateway_subdomain:$document_path" $document_vary {{ ":1" "Sec-Fetch-Mode, Sec-Fetch-Dest"; default ""; }}
     map $gateway_subdomain $content_root {{
         default apis;
         "" sites;
@@ -678,7 +679,7 @@ http {{
     proxy_set_header True-Client-IP "";
     proxy_set_header Forwarded "";
     proxy_set_header X-Catalyst-Admin-Gate $admin_gate;
-    proxy_set_header X-Dcl-Gateway-Document $gateway_document;
+    proxy_set_header X-Dcl-Site-Error-Document $site_error_document;
     proxy_set_header x-original-path $original_path;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_keepalive;
@@ -693,7 +694,7 @@ http {{
     server {{
         listen 8080;
         server_name {domain_names};
-        set $gateway_document "";
+        set $site_error_document "";
         if ($storage_raw_uri) {{ rewrite ^ /__gateway_storage_raw last; }}
         if ($ambiguous_path) {{ return 400; }}
         if ($gateway_uri) {{ rewrite ^ $gateway_uri; }}

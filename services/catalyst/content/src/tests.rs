@@ -283,33 +283,55 @@ async fn replay_one(router: Router, section: &str, fx: &Fixture) -> Vec<String> 
 }
 
 #[tokio::test]
-async fn only_an_unmatched_gateway_document_offers_the_sites_page() {
-    let router = TestNode::without_db("gateway-document").await.router();
-    for (path, offer, redirect) in [
-        ("/missing-document", None, false),
-        ("/missing-document", Some("0"), false),
-        ("/missing-document", Some("1"), true),
-        ("/scenes", Some("1"), false),
+async fn the_packaged_document_is_an_ordinary_negotiated_not_found_response() {
+    let node = TestNode::without_db("document-representation").await;
+    let page = bytes::Bytes::from_static(b"<h1>Page missing</h1>");
+    let integrated = node
+        .router()
+        .layer(axum::Extension(crate::SiteNotFoundDocument(page.clone())));
+    let standalone = node.router();
+    for (router, method, marker, mode, destination, html) in [
+        (&integrated, "GET", "1", "navigate", "document", true),
+        (&integrated, "GET", "", "navigate", "document", false),
+        (&integrated, "GET", "0", "navigate", "document", false),
+        (&integrated, "GET", "1", "cors", "document", false),
+        (&integrated, "GET", "1", "navigate", "empty", false),
+        (&integrated, "POST", "1", "navigate", "document", false),
+        (&standalone, "GET", "1", "navigate", "document", false),
     ] {
-        let mut request = Request::get(path);
-        if let Some(value) = offer {
-            request = request.header("x-dcl-gateway-document", value);
+        let mut req = Request::builder()
+            .method(method)
+            .uri("/unknown")
+            .header("sec-fetch-mode", mode)
+            .header("sec-fetch-dest", destination);
+        if !marker.is_empty() {
+            req = req.header("x-dcl-site-error-document", marker);
         }
-        let (status, headers, body) =
-            send(router.clone(), request.body(Body::empty()).unwrap()).await;
-        assert_eq!(
-            headers
-                .get("x-accel-redirect")
-                .map(|value| value.as_bytes()),
-            redirect.then_some(b"@apex_document_not_found".as_slice())
-        );
-        if path == "/missing-document" {
-            assert_eq!(status, StatusCode::NOT_FOUND);
-            assert_eq!(body, b"Not found");
+        let (status, headers, body) = send(router.clone(), req.body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(headers.get("x-accel-redirect").is_none());
+        if html {
+            assert_eq!(body, page);
+            assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
         } else {
-            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, b"Not found");
         }
     }
+    let (status, _, body) = send(
+        integrated,
+        Request::get("/scenes")
+            .header("x-dcl-site-error-document", "1")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"scenes":[],"total":0})
+    );
 }
 
 #[tokio::test]

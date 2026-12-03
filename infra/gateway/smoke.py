@@ -35,9 +35,11 @@ class Upstream(BaseHTTPRequestHandler):
                 status, mime, body = 200, "text/html", b"<h1>Page not found</h1>"
             elif product == "apis" and target.path == "/missing-resource":
                 mime, body = "application/json", b'{"error":"resource missing"}'
+            elif product == "apis" and self.headers.get("X-Dcl-Site-Error-Document") == "1":
+                mime, body = "text/html", b"<h1>Page not found</h1>"
             self.send_response(status)
-            if product == "apis" and mime == "text/plain" and self.headers.get("X-Dcl-Gateway-Document") == "1":
-                self.send_header("X-Accel-Redirect", "@apex_document_not_found")
+            if product == "apis" and target.path != "/missing-resource":
+                self.send_header("Vary", "X-Dcl-Site-Error-Document, Sec-Fetch-Mode, Sec-Fetch-Dest")
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -193,7 +195,7 @@ def client(args):
     assert request(public, "/missing-resource", headers=navigation) == (404, b'{"error":"resource missing"}')
     for path, host, method, headers in [
         ("/missing-document", "example.test", "GET", {}),
-        ("/missing-document", "example.test", "GET", {"X-Dcl-Gateway-Document": "1"}),
+        ("/missing-document", "example.test", "GET", {"X-Dcl-Site-Error-Document": "1"}),
         ("/missing-document", "example.test", "POST", navigation),
         ("/v1/missing-document", "example.test", "GET", navigation),
         ("/content/missing-document", "example.test", "GET", navigation),

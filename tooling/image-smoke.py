@@ -116,6 +116,26 @@ def main():
         api_url, sites_url = 'http://api:5210', 'http://sites:5212'
         wait_until(lambda: get(api_url + '/about'), 'API HTTP readiness')
         wait_until(lambda: get(sites_url + '/'), 'Sites HTTP readiness')
+        # The API and Sites ship one canonical error document. Use HTTP directly
+        # so the test can send the navigation metadata a browser gives nginx.
+        page = get(sites_url + '/errors/404.html')
+        assert page and page['bytes'] > 0, 'Sites must ship its generated error page'
+        docker('exec', sites, 'node', '-e', """
+            const assert = require('node:assert/strict');
+            const {createHash} = require('node:crypto');
+            require('node:http').get(process.argv[1], {signal: AbortSignal.timeout(30000), headers: {
+                'X-Dcl-Site-Error-Document': '1', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'
+            }}, r => {
+                const hash = createHash('sha256');
+                r.on('data', data => hash.update(data));
+                r.on('end', () => {
+                    assert.equal(r.statusCode, 404);
+                    assert.equal(r.headers['content-type'].split(';')[0], 'text/html');
+                    assert.equal(r.headers['x-accel-redirect'], undefined);
+                    assert.equal(hash.digest('hex'), process.argv[2]);
+                });
+            });
+        """, api_url + '/image-smoke-missing-page', page['sha256'])
         assert get(api_url + '/places/api/places?limit=1'), 'Places must read the database'
         if args.revision:
             status = get(api_url + '/content/status', body=True)

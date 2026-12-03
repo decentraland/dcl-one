@@ -33,7 +33,15 @@ class DocumentFallbackTest(unittest.TestCase):
         for uri in ["/v1/missing", "/shop-api", "/new-service/missing", "/assets-cdn/no.png", "/no.js"]:
             self.assertFalse(self.eligible(uri), uri)
 
-    def test_missing_paths_in_explorer_services_and_content_api_mounts_stay_with_the_api(self):
+    def test_new_table_routes_also_reserve_their_namespace(self):
+        cfg = gateway.settings({"GATEWAY_RESOLVERS": "127.0.0.1", "GATEWAY_DOMAIN": "example.test"})
+        table = dict(TABLE, node=[{"path": "/new-node/status"}],
+                     aliases=[{"key": "= /new-alias/item", "to": "/api$uri"}])
+        self.maps = nginx_map.parse(gateway.render(table, cfg, "/mime.types"))
+        for path in ["/new-node/missing", "/new-alias/missing"]:
+            self.assertFalse(self.eligible(path), path)
+
+    def test_missing_paths_in_catalyst_mounts_and_explorer_services_stay_with_the_api(self):
         root = Path(__file__).parents[3]
         source = (root / "library/explorer-core/engine/generated/serviceTable.ts").read_text()
         services = json.loads(source[source.index("= [") + 2:source.rindex("]") + 1])
@@ -42,6 +50,9 @@ class DocumentFallbackTest(unittest.TestCase):
         content = (root / "services/catalyst/content/src/routing.rs").read_text()
         for paths in re.findall(r"const (?:CONTENT_ROUTE_PATHS|CASE_SENSITIVE_ROUTE_PATHS): .*?= &\[(.*?)\];", content, re.S):
             mounts.update(re.findall(r'"/([^"/]+)', paths))
+        serve = (root / "services/catalyst/src/serve_routes.rs").read_text()
+        mounts.update(re.findall(r'\.nest\(\s*"/([^"/]+)', serve))
+        self.assertIn("events-notifier", mounts)
         self.assertIn("deployments", mounts)
         for mount in mounts:
             self.assertFalse(self.eligible("/" + mount + "/missing"), mount)
