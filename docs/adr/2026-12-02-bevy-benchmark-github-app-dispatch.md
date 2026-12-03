@@ -13,8 +13,8 @@ job at a time.
 A GitHub-hosted job on dcl-one's default branch identifies an open, same-repository PR and a
 successful Explorer CI run with its web artifact. A reviewer approves the exact PR head SHA in
 the protected `performance-testing-dispatch` environment. The job checks the run, PR head and
-artifact again before minting the dispatch App token. The dispatch contains the PR number and
-approved head SHA. The private workflow resolves its own artifacts for that revision.
+artifact again before minting the dispatch App token. The dispatch contains the PR number, approved head SHA and web artifact ID.
+The private workflow verifies the artifact against its source CI run and mirrors that exact ID.
 
 The `dcl-perf-dispatch` App has Actions write access to `decentraland/performance-testing`.
 The `dcl-perf-results` App has Actions read and pull requests write access to `decentraland/dcl-one`.

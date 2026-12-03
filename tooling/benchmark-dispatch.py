@@ -11,6 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 API_ROOT = 'https://api.github.com'
+# This version returns workflow_run_id when GitHub accepts a dispatch.
 API_VERSION = '2026-03-10'
 CI_WORKFLOW = '.github/workflows/bevy-explorer-ci.yml'
 BENCHMARK = '/repos/decentraland/performance-testing/actions/workflows/bevy-explorer-benchmark.yml/dispatches'
@@ -137,7 +138,7 @@ def main(argv=None):
     try:
         if args.command == 'dispatch':
             frozen = frozen_inputs()
-            response = api(BENCHMARK, {'ref': 'main', 'inputs': {'pr': frozen['pr'], 'change_sha': frozen['change_sha']}})
+            response = api(BENCHMARK, {'ref': 'main', 'inputs': frozen})
             benchmark_id = response.get('workflow_run_id') if isinstance(response, dict) else None
             if not positive_int(benchmark_id):
                 raise RequestError(f'GitHub did not return a benchmark run ID after the dispatch request. {RETRY_HINT}')
@@ -153,6 +154,8 @@ def main(argv=None):
                 for key, value in resolved.items():
                     print(f'{key}={value}', file=output)
     except Skip as error:
+        if args.command == 'revalidate':
+            print('::notice title=Benchmark dispatch skipped::The approved build is no longer eligible. See the job summary.')
         note(f'Skipped Bevy benchmark dispatch. {error}')
     except (RequestError, AttributeError, KeyError, OSError, TypeError, ValueError) as error:
         detail = str(error) if isinstance(error, RequestError) else 'Invalid or missing GitHub workflow data.'

@@ -489,9 +489,8 @@ jobs:
       - name: Test scene request routing
         run: node --test react-web/e2e/scene-routes.test.mjs
       - name: Build the benchmark runner
-        # The benchmark runner, for each OS: the fleet's laptops (Windows and macOS) run the legs with
-        # it and Bevy Explorer / Benchmark writes the report with the Linux one. Name:
-        # bevy-explorer-benchmark-<os>-<arch>-<sha>, as the other products.
+        # performance-testing uses the Windows and macOS binaries from main on the laptops
+        # and the Linux binary to assemble the report.
         env:
           RUSTC_WRAPPER: ${{ runner.os == 'Windows' && steps.compiler-cache.outcome == 'success' && 'sccache' || '' }}
         run: |

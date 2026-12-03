@@ -20,15 +20,17 @@ main engine use that optimized engine. Main and manual CI builds stay optimized.
 After *Bevy Explorer / CI* succeeds for a same-repository `pull_request` event, the dispatcher
 checks that the PR is open, its current head matches the run and the run has exactly one unexpired
 `bevy-explorer-web-<sha>` artifact. The artifact name can include the CI merge SHA. The hosted
-dispatch job shows the PR number and full head SHA for environment approval. After approval, it
-checks the PR, run and artifact again before minting the App token. A new PR head needs its own
-successful CI run and approval.
+dispatch job shows the PR number, full head SHA and web artifact ID for environment approval.
+Review changes to the CI workflows and web build at that revision before approving it for the
+laptops. After approval, the job checks the PR, run and artifact again before minting the App
+token. If the build is no longer eligible, a notice explains the skip in the Actions run. A new
+PR head needs its own successful CI run and approval.
 
 The App dispatches `bevy-explorer-benchmark.yml` on `main` in `decentraland/performance-testing`
-with `pr` and `change_sha`. A maintainer can also start *Bevy Explorer / Benchmark* on `main` in
-the private repository, supplying an open dcl-one PR number or URL and the reviewed current head
-SHA. The private workflow checks the current head and the successful PR CI artifact in both
-cases. An optional `base_sha` selects a successful CI build of that commit on dcl-one main. The default uses the latest
+with `pr`, `change_sha` and `artifact_id`. A maintainer can also start *Bevy Explorer / Benchmark* on `main` in
+the private repository, supplying the open PR number or URL, its reviewed current head SHA and
+the web artifact ID from that PR's successful CI run. In both cases the private workflow verifies
+the ID and its source run before using the build. An optional `base_sha` selects a successful CI build of that commit on dcl-one main. The default uses the latest
 eligible main web build. The private form also accepts `runs` (1 to 3 measured runs per build).
 
 Hosted jobs authenticate to dcl-one with `dcl-perf-results`. They check that both web apps are
@@ -59,14 +61,14 @@ private run keeps the report, per-run CSVs and logs.
 4. Choose one available laptop in the private workflow, an open same-repository PR and an
    optimized main baseline. Record the PR's existing CI status comment URL. If its current
    head already has an optimized web artifact from a successful *Bevy Explorer / CI*
-   `pull_request` run, a reviewer can select that SHA for a manual run of the private
+   `pull_request` run, a reviewer can select that SHA and artifact ID for a manual run of the private
    benchmark on `main` while `BEVY_PERF_REMOTE_ENABLED` is off.
 5. For the first dispatch from dcl-one, merge both workflows to their default branches and
    verify the required reviewers and `main` deployment branch rule on `performance-testing-dispatch`.
    Set the dcl-one Actions repository variable `BEVY_PERF_REMOTE_ENABLED` to `true` and
    start a fresh `pull_request` CI run that builds the pilot PR's web app using the merged
    workflow. Check that the CI run produced an optimized web artifact.
-   Confirm the dispatch waits for approval. Approve only the pilot PR number and full head SHA,
+   Confirm the dispatch waits for approval. Approve only the pilot PR number, full head SHA and web artifact ID,
    then match them to the run in the private workflow's run list.
 6. Confirm the private workflow resolves the approved head and main artifacts, rejects stale
    inputs and produces a usable one-laptop report. Open the recorded comment URL and verify

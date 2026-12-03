@@ -143,6 +143,7 @@ class DispatchTest(unittest.TestCase):
             with self.subTest(key=key), patch.dict(changed, {key: value}):
                 code, outputs, log = self.run_command('revalidate')
                 self.assertEqual((code, outputs), (0, {}), log)
+                self.assertIn('::notice title=Benchmark dispatch skipped::', log)
 
     def test_mismatched_frozen_pr_or_revision_cannot_be_authorized(self):
         for changed in [{'FROZEN_PR': '8'}, {'FROZEN_CHANGE_SHA': MERGE}]:
@@ -155,12 +156,12 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual((code, outputs), (0, {}), log)
         [(method, url, body, headers)] = self.calls
         self.assertEqual((method, url), ('POST', DESTINATION))
-        self.assertEqual(json.loads(body), {'ref': 'main', 'inputs': {'pr': '7', 'change_sha': HEAD}})
+        self.assertEqual(json.loads(body), {'ref': 'main', 'inputs': {'pr': '7', 'change_sha': HEAD, 'artifact_id': '70'}})
         self.assertEqual(headers['Authorization'], 'Bearer mocked-token')
         self.assertIn('https://github.com/decentraland/performance-testing/actions/runs/99', self.summary.read_text())
 
     def test_dispatch_declines_invalid_frozen_inputs(self):
-        for changed in [{'FROZEN_PR': '07'}, {'FROZEN_CHANGE_SHA': HEAD + '\nnew_output=value'}]:
+        for changed in [{'FROZEN_PR': '07'}, {'FROZEN_ARTIFACT_ID': ''}, {'FROZEN_CHANGE_SHA': HEAD + '\nnew_output=value'}]:
             with self.subTest(changed=changed), patch.dict(os.environ, changed):
                 code, outputs, log = self.run_command('dispatch')
                 self.assertEqual((code, outputs, self.calls), (1, {}, []), log)
@@ -209,6 +210,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn('environment:', gate)
         self.assertNotIn('PERF_DISPATCH_APP_', gate)
         self.assertIn('name: "Dispatch PR #${{ needs.gate.outputs.pr }} at ${{ needs.gate.outputs.change_sha }}', protected)
+        self.assertIn('artifact ${{ needs.gate.outputs.artifact_id }}', protected.splitlines()[0])
         self.assertIn('environment: performance-testing-dispatch\n', protected)
         self.assertIn('FROZEN_PR: ${{ needs.gate.outputs.pr }}', protected)
         self.assertIn('FROZEN_CHANGE_SHA: ${{ needs.gate.outputs.change_sha }}', protected)

@@ -37,7 +37,7 @@ jobs:
         run: python3 tooling/benchmark-dispatch.py gate
 
   dispatch:
-    name: "Dispatch PR #${{ needs.gate.outputs.pr }} at ${{ needs.gate.outputs.change_sha }} (attempt ${{ github.run_attempt }})"
+    name: "Dispatch PR #${{ needs.gate.outputs.pr }} at ${{ needs.gate.outputs.change_sha }}, artifact ${{ needs.gate.outputs.artifact_id }} (attempt ${{ github.run_attempt }})"
     needs: gate
     if: vars.BEVY_PERF_REMOTE_ENABLED == 'true' && needs.gate.outputs.artifact_id != ''
     runs-on: ubuntu-24.04
