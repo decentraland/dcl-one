@@ -106,6 +106,10 @@ pub struct ReviewRowOut {
 
 pub(crate) const MAX_REVIEW_ROWS: i64 = 1000;
 
+/// How many of the collections a request lists without a curation its one
+/// warning names.
+const FIRST_UNSETTLED_LOGGED: usize = 5;
+
 /// The catalogue's collections under review, newest first, ties by contract
 /// address, at most [`MAX_REVIEW_ROWS`] of them.
 const QUEUE_SQL: &str = "SELECT contract_address, name, creator, items_count, created_at, reviewed_at \
@@ -133,11 +137,17 @@ impl From<&crate::committee::Member> for CommitteeMemberOut {
 
 /// The queue `GET /v1/collections/curation` lists, or `None` when this node
 /// cannot list it: the collections mirror serves the Polygon catalogue, the
-/// collections index has no current publication for the node's chain, or
-/// the read failed. Every row is a collection the catalogue holds completed
-/// and unapproved, with the newest curation the index settled at its
-/// published fold; one whose curations are not all settled is listed
-/// without a curation, as one never curated is.
+/// collections index cannot describe it for the node's chain, or the read
+/// failed. Every row is a collection the catalogue holds completed and
+/// unapproved, with the newest curation the index settled at its published
+/// fold; one whose curations are not all settled is listed without a
+/// curation, as one never curated is, and one warning per request names
+/// how many.
+///
+/// The index's curation history is repaired collection by collection, so a
+/// collection the repair has not finished reads unknown and is listed
+/// without a curation rather than with a wrong one
+/// ([`curations::RepairCounts`]).
 pub async fn collections_under_review(
     pool: &PgPool,
     clock: &chain_state::Clock,
@@ -170,14 +180,26 @@ async fn queue(
         .await?;
     let asked: Vec<String> = rows.iter().map(|r| r.contract_address.clone()).collect();
     let mut latest = curations::latest_curations(&mut tx, chain_id, &asked, through).await?;
-    Ok(Some(
-        rows.into_iter()
-            .map(|row| {
-                let newest = latest.remove(&row.contract_address);
-                review_row_out(row, newest)
-            })
-            .collect(),
-    ))
+    let mut unsettled: Vec<String> = Vec::new();
+    let listed: Vec<ReviewRowOut> = rows
+        .into_iter()
+        .map(|row| {
+            let newest = latest.remove(&row.contract_address);
+            if matches!(newest, Some(Newest::Unknown) | None) {
+                unsettled.push(row.contract_address.clone());
+            }
+            review_row_out(row, newest)
+        })
+        .collect();
+    if !unsettled.is_empty() {
+        tracing::warn!(
+            collections = unsettled.len(),
+            first = ?&unsettled[..unsettled.len().min(FIRST_UNSETTLED_LOGGED)],
+            "builder curation queue: the collections index has not settled every curation of these \
+             collections; they are listed without one"
+        );
+    }
+    Ok(Some(listed))
 }
 
 fn to_time(secs: i64) -> Option<DateTime<Utc>> {
@@ -197,14 +219,7 @@ fn short_address(addr: &str) -> String {
 fn review_row_out(row: QueueRow, newest: Option<Newest>) -> ReviewRowOut {
     let curated = match newest {
         Some(Newest::Curated(curation)) => Some(curation),
-        Some(Newest::Uncurated) => None,
-        Some(Newest::Unknown) | None => {
-            tracing::warn!(
-                collection = %row.contract_address,
-                "builder curation queue: the collections index has not settled every curation of this collection; it is listed without one"
-            );
-            None
-        }
+        Some(Newest::Uncurated | Newest::Unknown) | None => None,
     };
     let curation = curated.map(|curation| ReviewCurationOut {
         assignee: curation.curator.to_ascii_lowercase(),
