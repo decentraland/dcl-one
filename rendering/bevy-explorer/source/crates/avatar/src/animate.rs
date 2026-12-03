@@ -2734,11 +2734,11 @@ mod emote_hold_tests {
     }
 
     fn wave() -> Option<String> {
-        EmoteUrn::new(WAVE).ok().map(|urn| urn.to_string())
+        Some(EmoteUrn::new(WAVE).unwrap().to_string())
     }
 
     fn clap() -> Option<String> {
-        EmoteUrn::new(CLAP).ok().map(|urn| urn.to_string())
+        Some(EmoteUrn::new(CLAP).unwrap().to_string())
     }
 
     #[test]
@@ -2760,18 +2760,13 @@ mod emote_hold_tests {
     /// The movement scene keeps its animation non-idle from a jump's take-off until the landing
     /// has blended into locomotion: 1.07 s for a jump key held 0.1 s, 1.37 s for one held to the
     /// full height (0.95 s for one released on its first frame, at the limit). A request held
-    /// from the take-off ends unplayed in the air or on the landing.
+    /// for either span ends unplayed.
     #[test]
-    fn a_request_at_a_jumps_take_off_ends_unplayed() {
+    fn a_request_held_through_a_jump_ends_unplayed() {
         for jump in [1.07, 1.37] {
             let mut harness = Harness::new(true);
-            harness.idle(true);
-            harness.run_for(FRAME);
-            harness.idle(false);
-            harness.run_for(FRAME);
-            // the jump's first frame: `animate` reads the movement animation it set last frame
             harness.request(WAVE);
-            harness.run_for(jump - FRAME);
+            harness.run_for(jump);
             assert_eq!(harness.stand_still(), None, "{jump} s");
         }
     }
