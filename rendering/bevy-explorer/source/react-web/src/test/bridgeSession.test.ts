@@ -218,3 +218,39 @@ describe('waitMs', () => {
     expect(other).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('feature flags', () => {
+  const asked = { kind: 'getFeatureFlags' as const, requestId: 7, names: ['alfa-a', 'alfa-b'] }
+
+  it('answers the engine read under the request id, and null without one', async () => {
+    const { BevyApi } = (await import('../../bridge-scene/src/bevy-api')) as unknown as { BevyApi: Record<string, unknown> }
+    const flags = [
+      { name: 'alfa-a', on: true, variant: { name: 'tips', enabled: true, payload: { type: 'json', value: '{}' } } },
+      { name: 'alfa-b', on: false, variant: null }
+    ]
+    const read = vi.fn(async () => flags)
+    BevyApi.getFeatureFlags = read
+    let { ctx, sent, req } = fakeCtx()
+    registerSession(ctx)
+    await req(asked)
+    expect(read).toHaveBeenCalledWith(['alfa-a', 'alfa-b'])
+    expect(sent).toContainEqual({ kind: 'featureFlags', requestId: 7, flags })
+
+    // an older engine has no such call
+    delete BevyApi.getFeatureFlags
+    ;({ ctx, sent, req } = fakeCtx())
+    registerSession(ctx)
+    await req(asked)
+    expect(sent).toContainEqual({ kind: 'featureFlags', requestId: 7, flags: null })
+
+    // a read that fails still answers
+    const gone = new Error('engine gone')
+    BevyApi.getFeatureFlags = vi.fn(async () => { throw gone })
+    expectConsoleOutput('error', [['[session] feature flags read failed', gone]])
+    ;({ ctx, sent, req } = fakeCtx())
+    registerSession(ctx)
+    await req(asked)
+    expect(sent).toContainEqual({ kind: 'featureFlags', requestId: 7, flags: null })
+    delete BevyApi.getFeatureFlags
+  })
+})
