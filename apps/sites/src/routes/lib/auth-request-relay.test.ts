@@ -522,19 +522,21 @@ describe("awaitRelaySettled", () => {
       kind: "ok",
       request: { expiration: "2999-01-01T00:00:00Z", code: 1, method: "eth_sendTransaction", ...(relay ? { relay } : {}) },
     }) as LoadResult;
+  const fulfilled = (relay?: unknown): LoadResult => ({ kind: "fulfilled", ...(relay ? { relay } : {}) }) as LoadResult;
   /** A node that answers `answers` in turn, the last one from then on; with no time spent waiting. */
   function node(...answers: LoadResult[]) {
     let clock = 0;
-    const load = vi.fn(async () => answers[Math.min(load.mock.calls.length - 1, answers.length - 1)]);
+    const load = vi.fn(async (_id: string, _signal?: AbortSignal) => answers[Math.min(load.mock.calls.length - 1, answers.length - 1)]);
     const options = {
       intervalMs: 2_000,
       timeoutMs: 10_000,
       now: () => clock,
       sleep: async (ms: number) => {
         clock += ms;
+        return true;
       },
     };
-    return { load, options };
+    return { load, options, advance: (ms: number) => (clock += ms) };
   }
 
   it("follows a call in flight until the node has its hash", async () => {
@@ -553,20 +555,63 @@ describe("awaitRelaySettled", () => {
   it("tells a call that let go of the request (nothing sent) from one the app already read", async () => {
     const released = node(ok({ state: "in_flight" }), ok());
     expect(await awaitRelaySettled(ID, released.load, released.options)).toEqual({ kind: "released" });
-    const read = node({ kind: "fulfilled" });
+    const read = node(fulfilled());
     expect(await awaitRelaySettled(ID, read.load, read.options)).toEqual({ kind: "fulfilled" });
+  });
+
+  it("keeps the hash a request the app already read still shows, and follows a call still in flight there", async () => {
+    const { load, options } = node(ok({ state: "in_flight" }), fulfilled({ state: "in_flight" }), fulfilled({ state: "sent", txHash: TX_HASH }));
+    expect(await awaitRelaySettled(ID, load, options)).toEqual({ kind: "sent", txHash: TX_HASH });
+    const unknown = node(fulfilled({ state: "unknown" }));
+    expect(await awaitRelaySettled(ID, unknown.load, unknown.options)).toEqual({ kind: "unknown" });
   });
 
   it("asks again after a failed lookup, and gives up as pending at its deadline", async () => {
     const { load, options } = node({ kind: "error", message: "down" }, ok({ state: "in_flight" }));
     expect(await awaitRelaySettled(ID, load, options)).toEqual({ kind: "pending" });
-    // Asked at 0, 2, 4, 6, 8 and 10 seconds: the next ask would be past the deadline.
-    expect(load).toHaveBeenCalledTimes(6);
+    // Asked at 0, 2, 4, 6 and 8 seconds: the wait after the last one reaches the deadline.
+    expect(load).toHaveBeenCalledTimes(5);
   });
 
-  it("stops following when the page left", async () => {
-    const { load, options } = node(ok({ state: "in_flight" }));
-    expect(await awaitRelaySettled(ID, load, { ...options, stopped: () => true })).toEqual({ kind: "pending" });
-    expect(load).not.toHaveBeenCalled();
+  it("asks nothing more when a wait resumes past its deadline", async () => {
+    const { load, options, advance } = node(ok({ state: "in_flight" }));
+    const late = {
+      ...options,
+      // A throttled timer: the wait comes back long after it was due.
+      sleep: async () => {
+        advance(60_000);
+        return true;
+      },
+    };
+    expect(await awaitRelaySettled(ID, load, late)).toEqual({ kind: "pending" });
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds a lookup that never answers by what is left of its time, and aborts it", async () => {
+    const signals: AbortSignal[] = [];
+    const stalled = vi.fn((_id: string, signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      return new Promise<LoadResult>(() => {});
+    });
+    expect(await awaitRelaySettled(ID, stalled, { timeoutMs: 30, intervalMs: 10 })).toEqual({ kind: "pending" });
+    expect(stalled).toHaveBeenCalledTimes(1);
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it("stops following when the page left, the lookup in flight included", async () => {
+    const page = new AbortController();
+    const signals: AbortSignal[] = [];
+    const load = vi.fn((_id: string, signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      return new Promise<LoadResult>(() => {});
+    });
+    const following = awaitRelaySettled(ID, load, { signal: page.signal });
+    page.abort();
+    expect(await following).toEqual({ kind: "pending" });
+    expect(signals[0]?.aborted).toBe(true);
+    const left = new AbortController();
+    left.abort();
+    expect(await awaitRelaySettled(ID, load, { signal: left.signal })).toEqual({ kind: "pending" });
+    expect(load).toHaveBeenCalledTimes(1);
   });
 });

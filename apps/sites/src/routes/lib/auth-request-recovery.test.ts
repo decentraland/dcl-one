@@ -271,6 +271,13 @@ describe("a request whose call the node's relay holds", () => {
     expect(parseRecoverResponse({ ...body, relay: undefined })).not.toHaveProperty("relay");
   });
 
+  it("is shown from a request the app already read, when the node still shows its call", async () => {
+    const read = deps({ kind: "fulfilled", relay: { state: "sent", txHash: HASH } });
+    expect(await recoverAuthRequest(ID, read)).toEqual({ kind: "relayed", relay: { state: "sent", txHash: HASH }, sender: "" });
+    expect(read.postOutcome).not.toHaveBeenCalled();
+    expect(await recoverAuthRequest(ID, deps({ kind: "fulfilled" }))).toEqual({ kind: "fulfilled" });
+  });
+
   it("is shown instead of offered: nothing is validated, routed or reported, even past its expiry", async () => {
     for (const expiration of [FUTURE, PAST]) {
       const relayed = request({

@@ -122,44 +122,92 @@ export const RELAY_POLL_MS = 2_000;
  */
 export const RELAY_FOLLOW_MS = RELAY_POST_DEADLINE_MS + 60_000;
 
+/** The pace a page follows a relayed call at (RELAY_POLL_MS, RELAY_FOLLOW_MS). Tests shorten it. */
+export const relayFollowTiming = { intervalMs: RELAY_POLL_MS, timeoutMs: RELAY_FOLLOW_MS };
+
+/**
+ * Waits `ms`, or less when `signal` aborts first: whether the whole wait passed.
+ */
+function pause(ms: number, signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve(false);
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", stop);
+      resolve(true);
+    }, ms);
+    const stop = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    signal?.addEventListener("abort", stop, { once: true });
+  });
+}
+
+/**
+ * One lookup, given at most `ms` and stopped with `signal`: null when it ran out of time or was stopped, its own
+ * request aborted either way.
+ */
+async function lookup(
+  load: (id: string, signal?: AbortSignal) => Promise<LoadResult>,
+  id: string,
+  ms: number,
+  signal?: AbortSignal,
+): Promise<LoadResult | null> {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  signal?.addEventListener("abort", stop, { once: true });
+  const timer = setTimeout(stop, ms);
+  try {
+    const stopped = new Promise<null>((resolve) =>
+      controller.signal.addEventListener("abort", () => resolve(null), { once: true }),
+    );
+    return await Promise.race([load(id, controller.signal), stopped]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+    controller.abort();
+  }
+}
+
 /**
  * Follows the call the node's relay holds for request `id` until it settles, asking the node every `intervalMs` for
- * at most `timeoutMs`. A lookup that fails is asked again. A request the node no longer has is unknown, since nothing
- * left shows what became of its call.
+ * at most `timeoutMs`. Each lookup and each wait is bounded by what is left of that time, and `signal` (the page left)
+ * stops both: either way the call reads as `pending`, never as settled. A lookup that fails is asked again. A request
+ * the node no longer has is unknown, since nothing left shows what became of its call. A request the app already read
+ * still shows its call's hash, when the node has one.
  */
 export async function awaitRelaySettled(
   id: string,
-  load: (id: string) => Promise<LoadResult>,
+  load: (id: string, signal?: AbortSignal) => Promise<LoadResult>,
   {
-    timeoutMs = RELAY_FOLLOW_MS,
-    intervalMs = RELAY_POLL_MS,
-    sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    timeoutMs = relayFollowTiming.timeoutMs,
+    intervalMs = relayFollowTiming.intervalMs,
+    sleep = pause,
     now = Date.now,
-    stopped = () => false,
+    signal,
   }: {
     timeoutMs?: number;
     intervalMs?: number;
-    sleep?: (ms: number) => Promise<void>;
+    /** Waits `ms` unless `signal` aborts first: whether the whole wait passed. */
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<boolean>;
     now?: () => number;
-    /** Whether to stop following (the page left): reads as `pending`. */
-    stopped?: () => boolean;
+    /** Stops following (the page left), the lookup in flight included. */
+    signal?: AbortSignal;
   } = {},
 ): Promise<RelaySettled> {
   const deadline = now() + timeoutMs;
+  const left = () => deadline - now();
   for (;;) {
-    if (stopped()) return { kind: "pending" };
-    const status = await load(id);
-    if (status.kind === "ok") {
-      const relay = status.request.relay;
-      if (!relay) return { kind: "released" };
-      if (relay.state === "sent") return { kind: "sent", txHash: relay.txHash };
-      if (relay.state === "unknown") return { kind: "unknown" };
-    } else if (status.kind === "fulfilled") {
-      return { kind: "fulfilled" };
-    } else if (status.kind === "expired" || status.kind === "not_found") {
-      return { kind: "unknown" };
-    }
-    if (now() + intervalMs > deadline) return { kind: "pending" };
-    await sleep(intervalMs);
+    if (signal?.aborted || left() <= 0) return { kind: "pending" };
+    const status = await lookup(load, id, left(), signal);
+    if (status === null) return { kind: "pending" };
+    const relay = status.kind === "ok" ? status.request.relay : status.kind === "fulfilled" ? status.relay : undefined;
+    if (relay?.state === "sent") return { kind: "sent", txHash: relay.txHash };
+    if (relay?.state === "unknown") return { kind: "unknown" };
+    if (!relay && status.kind === "ok") return { kind: "released" };
+    if (!relay && status.kind === "fulfilled") return { kind: "fulfilled" };
+    if (status.kind === "expired" || status.kind === "not_found") return { kind: "unknown" };
+    const wait = Math.min(intervalMs, left());
+    if (wait <= 0 || !(await sleep(wait, signal))) return { kind: "pending" };
   }
 }

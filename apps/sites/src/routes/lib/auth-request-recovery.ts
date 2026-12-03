@@ -67,7 +67,11 @@ export type LoadResult =
   | { kind: "ok"; request: RecoverResponse }
   | { kind: "not_found" }
   | { kind: "expired" }
-  | { kind: "fulfilled" }
+  /**
+   * The app already read the request's outcome (410). A relayed call's state stays on it (`relay`): its hash can be the
+   * only record of what was sent, when the app read the node's indeterminate outcome first.
+   */
+  | { kind: "fulfilled"; relay?: RelayView }
   | { kind: "error"; message: string };
 
 type RecoveryOutcome =
@@ -113,6 +117,10 @@ export async function recoverAuthRequest(
     deps.load(id),
     deps.requiresValidation(id),
   ]);
+  // The app already read the request's outcome, and the node still shows its relayed call: that call is shown (its
+  // hash, when sent), and nothing is told the app again.
+  if (result.kind === "fulfilled" && result.relay) return { kind: "relayed", relay: result.relay, sender: "" };
+  if (result.kind === "fulfilled") return { kind: "fulfilled" };
   if (result.kind !== "ok") return result;
 
   const req = result.request;

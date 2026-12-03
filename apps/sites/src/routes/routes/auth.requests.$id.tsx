@@ -8,7 +8,7 @@ import { magicApiKey } from "@/data/lib/auth/magic-config";
 import { hasMagicSession, magicClient } from "@/data/lib/auth/magic-session";
 import { signInKindFor } from "@/data/lib/auth/signin-kind";
 import { getThirdwebSession, makeInAppSigner } from "@/data/lib/auth/thirdweb";
-import { MetaTransactionError } from "@/data/lib/creators/chain/metaTransaction";
+import { MetaTransactionError, RelayRefusedError } from "@/data/lib/creators/chain/metaTransaction";
 import {
   connectWallet,
   getConnectedAddress,
@@ -97,7 +97,7 @@ import {
   WalletConnectPanel,
 } from "../lib/auth-request-views";
 import { isDecentralandCollection, relayChainFor, trustedRpc } from "../lib/auth-relay-contracts";
-import { awaitRelaySettled, relayReviewedCall, RELAY_IN_FLIGHT, REQUEST_ANSWERED } from "../lib/auth-request-relay";
+import { relayReviewedCall, RELAY_IN_FLIGHT, REQUEST_ANSWERED } from "../lib/auth-request-relay";
 import type { SubmissionOwner } from "../lib/auth-relayed-owner";
 import {
   canAnswerRelayedRequests,
@@ -230,10 +230,6 @@ const ANY_ACCOUNT = `0x${"0".repeat(40)}`;
 // isn't approved from there.
 const RELAYED_NEEDS_LOCKS =
   "This browser can't keep this approval to a single tab, so nothing was signed or sent, and the app wasn't told. The request stays open until it expires; to approve it, try again from an up-to-date browser that allows this site to store data.";
-
-// What a page shows when another device's call held the request at the node's relay, then proved nothing went out and
-// let go of it: this page's signature wasn't sent either, and the request can be approved again.
-const RELAY_RELEASED = "Another device's attempt to send this didn't go out, so nothing was sent. You can approve it again.";
 
 /** Another page, or an earlier attempt, submitted this request's relayed call: this one sends nothing. */
 class SubmissionTaken extends Error {}
@@ -821,6 +817,8 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
                     // pending: answered from another device, say, or expired.
                     if (readRelayedSubmission(loaded.id)) throw new SubmissionTaken();
                     const status = await authApi.loadRequest(loaded.id);
+                    // The app already read an outcome, and the node still shows a relayed call for it: that call is shown.
+                    if (status.kind === "fulfilled" && status.relay) throw new RelayedElsewhere(status.relay);
                     if (status.kind !== "ok") throw new RequestNotPending(status);
                     // Another device's call for it is already with the node's relay: nothing is signed here.
                     if (status.request.relay) throw new RelayedElsewhere(status.request.relay);
@@ -884,46 +882,20 @@ function AuthRequestPage({ loaded }: { loaded: LoadedRequest }) {
           const cause = err instanceof MetaTransactionError && err.cause !== undefined ? err.cause : err;
           const owner = submission.owner;
           if (owner && err instanceof MetaTransactionError && err.code === RELAY_IN_FLIGHT) {
-            // The node's relay holds the request for another device's call, still being sent: this one was not sent.
-            // That call is followed, and its outcome is what this page records and shows; the node tells the app.
-            if (mountedRef.current) setPhase("relaying_elsewhere");
-            const settled = await awaitRelaySettled(loaded.id, authApi.loadRequest, { stopped: () => !mountedRef.current });
-            switch (settled.kind) {
-              case "sent":
-                owner.settle({ outcome: { result: settled.txHash }, ending: "sent" });
-                if (mountedRef.current) setPhase("done");
-                return;
-              case "released":
-                // That call proved nothing went out and let go of the request: it is pending again, and this page's
-                // signature was not sent, so the reader can approve it again.
-                owner.abandon();
-                if (mountedRef.current) {
-                  setError(RELAY_RELEASED);
-                  setPhase("ready");
-                }
-                return;
-              case "fulfilled":
-                owner.abandon();
-                if (mountedRef.current) setPhase("fulfilled");
-                return;
-              case "pending":
-                // The page left while following: the node still holds the call, and a later visit follows it there.
-                if (!mountedRef.current) {
-                  owner.abandon();
-                  return;
-                }
-                break;
-              case "unknown":
-                break;
-            }
-            owner.settle({ outcome: unconfirmedOutcome(err), ending: "unknown" });
-            if (mountedRef.current) setPhase("unconfirmed");
+            // The node's relay holds the request for another device's call, still being sent: this one was not sent, and
+            // the request's outcome is the node's to tell the app. This page lets go of its claim without recording or
+            // telling anything, and follows that call at the node; a deadline leaves it to Check again, never to an
+            // outcome.
+            owner.abandon();
+            void followRelay({ state: "in_flight" });
             return;
           }
-          if (owner && err instanceof MetaTransactionError && err.code === REQUEST_ANSWERED) {
+          // Only the relay's explicit refusal (`not_sent`) proves this call wasn't sent: the same code on an answer without
+          // it may come from anywhere, and stays indeterminate below.
+          if (owner && err instanceof RelayRefusedError && err.code === REQUEST_ANSWERED) {
             // The request was answered without a relayed call (declined on another device, say): this call was not sent,
             // and the request's answer isn't this page's to give.
-            owner.abandon();
+            owner.abandon("answered");
             if (mountedRef.current) setPhase("fulfilled");
             return;
           }

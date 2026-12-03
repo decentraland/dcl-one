@@ -114,6 +114,16 @@ export function useRelayedSubmission({
     const follow = (view: OwnerView) => {
       setDelivery(view.delivery === "delivered" ? "delivered" : view.delivery === "failed" ? "failed" : "delivering");
       if (!adopted) return;
+      // The page that claimed the request let go without an outcome: the request was answered elsewhere, or is looked up
+      // again (pending, or with another device's call at the node's relay).
+      if (view.abandoned === "answered") {
+        moveTo("fulfilled");
+        return;
+      }
+      if (view.abandoned) {
+        onLookAgain();
+        return;
+      }
       if (!view.settlement) {
         moveTo("submitting_elsewhere");
         return;
@@ -123,7 +133,7 @@ export function useRelayedSubmission({
     };
     follow(owner.view());
     return owner.subscribe(follow);
-  }, [owned, moveTo]);
+  }, [owned, moveTo, onLookAgain]);
 
   // Hands a claim on the request to its owner for this document, and shows it here.
   const own = useCallback(
@@ -211,6 +221,8 @@ export function useRelayedSubmission({
   // following one still being sent until it settles; one the node let go (it proved nothing was sent) is looked up
   // again.
   const followingRelayRef = useRef(false);
+  const followAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => followAbortRef.current?.abort(), []);
   const followRelay = useCallback(
     async (relay: RelayView) => {
       followingRelayRef.current = true;
@@ -224,8 +236,12 @@ export function useRelayedSubmission({
         return;
       }
       moveTo("relaying_elsewhere");
-      const settled = await awaitRelaySettled(id, authApi.loadRequest, { stopped: () => !mountedRef.current });
-      if (!mountedRef.current) return;
+      // One follow at a time; leaving the page stops it, the request in flight included.
+      followAbortRef.current?.abort();
+      const follow = new AbortController();
+      followAbortRef.current = follow;
+      const settled = await awaitRelaySettled(id, authApi.loadRequest, { signal: follow.signal });
+      if (!mountedRef.current || follow.signal.aborted) return;
       switch (settled.kind) {
         case "sent":
           moveTo("done");
