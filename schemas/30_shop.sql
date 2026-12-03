@@ -16924,6 +16924,38 @@ CREATE TABLE shop.coupon_favorites_announcement (
     next_attempt_at timestamp(3) without time zone
 );
 
+-- The coupon import (shop::coupons::sync, `COUPONS_SYNC_UPSTREAM_URL`): the
+-- pass over the upstream's discounted listings and its cursor, the absolute
+-- row of the next unprocessed listing. `last_page_*` is the last page read
+-- (its offset and the hash of its ordered listing identities), to catch an
+-- upstream that answers the same page at another offset; `attempted` the
+-- candidate keys (hashed signatures) the coupon manager was asked about this
+-- pass. Workload: one row, written by the one leased job after each manager
+-- read and at the end of each page and tick (tens of writes a tick, every 15
+-- minutes), each write fenced on the job's lease.
+CREATE TABLE shop.coupon_sync_state (
+    id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    upstream_url text NOT NULL,
+    pass bigint NOT NULL DEFAULT 0,
+    next_row bigint NOT NULL DEFAULT 0 CHECK (next_row >= 0),
+    started_at timestamp(3) without time zone,
+    completed_at timestamp(3) without time zone,
+    failed boolean NOT NULL DEFAULT false,
+    partial boolean NOT NULL DEFAULT false,
+    last_page_skip bigint,
+    last_page_fingerprint text,
+    attempted text[] NOT NULL DEFAULT '{}',
+    rows bigint NOT NULL DEFAULT 0,
+    candidates bigint NOT NULL DEFAULT 0,
+    imported bigint NOT NULL DEFAULT 0,
+    held bigint NOT NULL DEFAULT 0,
+    refused bigint NOT NULL DEFAULT 0,
+    retry bigint NOT NULL DEFAULT 0,
+    no_rpc bigint NOT NULL DEFAULT 0,
+    last_error text,
+    updated_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3)
+);
+
 -- The market federation's signed-action log (src/marketplace/federation.rs,
 -- the old market_{bids,orders,trades}_local, market_cancellations and
 -- market_bid_acceptances folded into `kind`): each wallet-signed envelope of
@@ -17048,6 +17080,19 @@ CREATE INDEX broker_purchases_unsettled_idx
 -- more than seven days ago; the same statement puts a usage grant marked
 -- `released` by this release back to `active`. A row recorded before these
 -- columns has no `signed_tx` and is settled from its receipt alone.
+-- `write_ahead` marks a row claimed under the record-before-send rule: one
+-- left `pending` with no `tx_hash` sent nothing, so after five minutes (on
+-- the database clock, which stamps every claim) a
+-- claim with its key (and the same action, collection, token, buyer and
+-- escrow) takes it over, and the reconciler marks a keyless one `error`. A
+-- row kept from before that rule stays false and is never taken over. The
+-- reconciler re-arms a released reclaim and sends it again while it holds
+-- fewer than three released hashes, was claimed at most seven days ago and,
+-- for an admin grant reclaim, its grant is `revoked`; it also takes over its
+-- own re-arm left `pending` that way. `retry_released_count` keeps how many
+-- it held when a retry's gas estimate reverted with the item no longer in
+-- escrow, and a row with that many is not retried again (other failures stay
+-- retryable).
 CREATE TABLE shop.escrow_actions (
     id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     action text NOT NULL,
@@ -17065,6 +17110,8 @@ CREATE TABLE shop.escrow_actions (
     dead_seen_at timestamp without time zone,
     released_tx_hashes text[],
     recorded_at timestamp without time zone,
+    write_ahead boolean NOT NULL DEFAULT false,
+    retry_released_count integer,
     CONSTRAINT escrow_actions_action_known CHECK (action IN ('reclaim', 'release')),
     CONSTRAINT escrow_actions_status_known CHECK (status IN ('pending', 'sent', 'confirmed', 'reverted', 'error'))
 );
@@ -17073,10 +17120,20 @@ CREATE UNIQUE INDEX escrow_actions_idempotency_key_uidx
     ON shop.escrow_actions (idempotency_key) WHERE idempotency_key IS NOT NULL;
 -- The reconciler's due set.
 CREATE INDEX escrow_actions_unsettled_idx ON shop.escrow_actions (id) WHERE status = 'sent';
+-- The reconciler's stale keyless claims: in-flight keyless rows only, so
+-- nearly empty.
+CREATE INDEX escrow_actions_keyless_pending_idx ON shop.escrow_actions (id)
+    WHERE status = 'pending' AND idempotency_key IS NULL;
+-- The reconciler's reclaims released as dead, to send again or report, and
+-- their re-arms in flight (to take over one left `pending`).
+CREATE INDEX escrow_actions_dead_reclaim_idx ON shop.escrow_actions (id)
+    WHERE action = 'reclaim' AND status IN ('error', 'pending')
+      AND cardinality(released_tx_hashes) > 0;
 
 -- Relayer-custodied NAME transfers (the manage/release leg of the NAME lease).
--- `signed_tx`, `dead_seen_at`, `released_tx_hashes` and `recorded_at` follow
--- shop.escrow_actions.
+-- `signed_tx`, `dead_seen_at`, `released_tx_hashes`, `recorded_at` and
+-- `write_ahead` follow shop.escrow_actions; a stale `write_ahead` claim is
+-- taken over only for the same registrar, token and recipient.
 CREATE TABLE shop.name_transfers (
     id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     idempotency_key text NOT NULL UNIQUE,
@@ -17093,6 +17150,7 @@ CREATE TABLE shop.name_transfers (
     dead_seen_at timestamp without time zone,
     released_tx_hashes text[],
     recorded_at timestamp without time zone,
+    write_ahead boolean NOT NULL DEFAULT false,
     CONSTRAINT name_transfers_status_known CHECK (status IN ('pending', 'sent', 'confirmed', 'reverted', 'error'))
 );
 

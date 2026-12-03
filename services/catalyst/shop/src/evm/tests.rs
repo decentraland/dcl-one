@@ -7,6 +7,8 @@
 //! mirror envelope and the direct signer's raw transaction. One live check
 //! runs only with `ECONOMY_LIVE_RPC_URL`.
 
+mod takeover;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,6 +36,8 @@ use crate::checkout::claims::{
     claim_escrow_action, claim_name_transfer,
 };
 use crate::http::Outbound;
+
+mod multi_instance;
 
 /// The old crate's whole `api_router`: the relay plus the Shop's checkout
 /// and treasury routes over the same state, as `main.rs` mounts them.
@@ -1326,10 +1330,10 @@ async fn escrow_action_claims_cover_every_replay_state() {
                     escrow_address: ESCROW,
                     chain_id: 137,
                 },
-                now(),
             )
             .await
             .expect("claim")
+            .claim
         }
     })
     .await;
@@ -1388,10 +1392,10 @@ async fn name_transfer_claims_cover_every_replay_state() {
                     to_address: CLAIM_COLLECTION,
                     chain_id: 1,
                 },
-                now(),
             )
             .await
             .expect("claim")
+            .claim
         }
     })
     .await;
@@ -3282,12 +3286,17 @@ async fn a_refusal_of_a_send_the_node_holds_answers_its_hash() {
     if scratch_pool().await.is_none() {
         return;
     }
-    for fault in [RpcFault::RefuseASendTheNodeTook, RpcFault::AnswerAlreadyKnown] {
+    for fault in [
+        RpcFault::RefuseASendTheNodeTook,
+        RpcFault::AnswerAlreadyKnown,
+    ] {
         let ((status, body), sent, rows, hash) = relay_through(fault).await;
         assert_eq!(sent, 1, "the node holds the transaction");
         assert_eq!(status, 200, "{body}");
         assert_eq!(body["ok"], true, "{body}");
-        let tx_hash = body["txHash"].as_str().expect("the answer carries the hash");
+        let tx_hash = body["txHash"]
+            .as_str()
+            .expect("the answer carries the hash");
         assert_eq!(rows, 1, "the reservation counts against the quota");
         assert_eq!(hash.as_deref(), Some(tx_hash), "the hash is recorded");
     }
@@ -5240,6 +5249,10 @@ async fn a_trial_relay_for_every_wallet_relays_a_strangers_meta_transaction() {
 #[derive(Default)]
 struct ScriptedChain {
     fail_nonce_reads: std::sync::atomic::AtomicU32,
+    /// The next this many `eth_estimateGas` calls answer an execution revert.
+    revert_estimates: std::sync::atomic::AtomicU32,
+    /// What `ownerOf` answers on any collection; unset, it reverts.
+    token_owner: Mutex<Option<Address>>,
     pass_sends: std::sync::atomic::AtomicU32,
     drop_sends: std::sync::atomic::AtomicU32,
     taken_nonces: std::sync::atomic::AtomicU32,
@@ -5296,7 +5309,14 @@ async fn spawn_scripted_chain(chain: Arc<ScriptedChain>) -> String {
         };
         match req.get("method").and_then(|m| m.as_str()).unwrap_or("") {
             "eth_chainId" => ok(json!("0x89")),
-            "eth_estimateGas" => ok(json!("0x5208")),
+            "eth_estimateGas" => {
+                if ScriptedChain::take(&chain.revert_estimates) {
+                    return Json(
+                        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 3, "message": "execution reverted" } }),
+                    );
+                }
+                ok(json!("0x5208"))
+            }
             "eth_gasPrice" => ok(json!("0x3b9aca00")),
             "eth_maxPriorityFeePerGas" => ok(json!("0x59682f00")),
             "eth_getBlockByNumber" => ok(
@@ -5375,6 +5395,17 @@ async fn spawn_scripted_chain(chain: Arc<ScriptedChain>) -> String {
                     "0x1"
                 };
                 ok(json!({ "status": status, "blockNumber": "0x10", "logs": logs }))
+            }
+            "eth_call" if chain.token_owner.lock().unwrap().is_some() => {
+                let data = req["params"][0]["data"].as_str().unwrap_or("");
+                let data = hex::decode(data.trim_start_matches("0x")).unwrap_or_default();
+                let owner = chain.token_owner.lock().unwrap().unwrap();
+                if data.starts_with(&<chain_abi::ownerOfCall as SolCall>::SELECTOR) {
+                    return ok(json!(format!("0x{:0>64}", hex::encode(owner))));
+                }
+                Json(
+                    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 3, "message": "execution reverted" } }),
+                )
             }
             _ => Json(
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": 3, "message": "execution reverted" } }),
@@ -7480,6 +7511,8 @@ async fn relayer_sql_deadlines_release_backends_and_preserve_pool_settings() {
     db.drop().await;
 }
 
+mod dead_reclaim;
+
 /// The economy state over a scripted chain with the escrow configured.
 async fn scripted_escrow_state(pool: &PgPool, chain: Arc<ScriptedChain>) -> SharedState {
     let url = spawn_scripted_chain(chain).await;
@@ -7658,7 +7691,7 @@ async fn a_superseded_escrow_claim_records_and_sends_nothing() {
     let chain = Arc::new(ScriptedChain::default());
     let state = scripted_escrow_state(&db.pool, chain.clone()).await;
     let key = format!("release:{}", Uuid::new_v4());
-    let claim = |at| {
+    let claim = || {
         let pool = db.pool.clone();
         let key = key.clone();
         async move {
@@ -7673,20 +7706,20 @@ async fn a_superseded_escrow_claim_records_and_sends_nothing() {
                     escrow_address: ESCROW,
                     chain_id: 137,
                 },
-                at,
             )
             .await
             .unwrap()
         }
     };
-    let stalled_at = now() - chrono::Duration::minutes(5);
-    assert!(claim(stalled_at).await.claimed);
+    let first = claim().await;
+    assert!(first.claim.claimed);
+    let stalled_at = first.claimed_at.unwrap();
     sqlx::query("UPDATE shop.escrow_actions SET status = 'error' WHERE idempotency_key = $1")
         .bind(&key)
         .execute(&db.pool)
         .await
         .unwrap();
-    assert!(claim(now()).await.rearmed, "another caller re-arms it");
+    assert!(claim().await.claim.rearmed, "another caller re-arms it");
 
     let id = recorded::id_of(&db.pool, Ledger::EscrowActions, &key)
         .await

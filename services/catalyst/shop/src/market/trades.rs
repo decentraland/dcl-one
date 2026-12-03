@@ -735,7 +735,7 @@ async fn save_state(
 }
 
 /// The parsed body and its size in bytes.
-async fn fetch_json(
+pub(crate) async fn fetch_json(
     state: &MarketplaceState,
     url: &str,
     cap: usize,
