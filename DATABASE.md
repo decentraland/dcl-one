@@ -213,6 +213,26 @@ a read. The `catalyst-jobs` crate is its only writer.
   newer one starts, also for a rollback.
 - Not imported: the TS import does not read or write this table.
 
+Shop mirrors and the fence:
+
+- `collections-mirror` and `items-mirror` check it in each page's upsert and
+  in every save of their `shop.mirror_state` row. The row is written whole
+  from the pass's copy: a pass that lost its lease would put back the cursor
+  and the `last_complete_pass_at` it read, and its page would write `price`,
+  `available` and `is_approved` older than the ones its successor stored.
+- `trades-mirror` checks it in every save of `shop.trades_mirror`, written
+  whole the same way: a stale save would put `completed_at` back behind
+  `started_at`, and the order book routes would answer unavailable until the
+  next pass completes. Its trade inserts are not fenced: a mirrored trade is
+  immutable and inserted with `ON CONFLICT (hashed_signature) DO NOTHING`.
+- `item-neighbours` checks it in the swap of `shop.item_neighbors` and its
+  meta row, so a rebuild from older holdings cannot replace a newer table.
+  The swap also takes `pg_advisory_xact_lock(8421313)`: the session lock a
+  rebuild holds while it computes is on another connection and can be lost
+  mid-rebuild, and two swaps never interleave.
+- Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
+  per swap.
+
 ## Fleet operator controls and job observations
 
 Workload: low-rate operator edits; one keyed sync-control read before a new peer
