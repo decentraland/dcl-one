@@ -190,10 +190,11 @@ pub async fn reconcile_name_transfers_once(
     reconcile_recorded_once(state, signer, Ledger::NameTransfers, pass_clock).await
 }
 
-/// Sends again the escrow reclaims released as dead, then settles the due
-/// `sent` escrow actions. The retry runs first, so a reclaim released by
-/// this pass's sweep is retried by the next one. A failure of the retry is
-/// logged and never stops the sweep.
+/// Marks `error` the stale keyless escrow actions, sends again the escrow
+/// reclaims released as dead, then settles the due `sent` escrow actions.
+/// The retry runs before the settling sweep, so a reclaim released by this
+/// pass's sweep is retried by the next one. A failure of the keyless sweep
+/// or of the retry is logged and never stops the settling sweep.
 pub async fn reconcile_escrow_actions_once(
     state: &State,
     signer: &DirectSigner,
@@ -223,10 +224,23 @@ pub async fn reconcile_escrow_actions_once(
 pub(crate) const MAX_RELEASED_RECLAIM_TXS: i32 = 3;
 
 /// The predicate of `shop.escrow_actions_dead_reclaim_idx`: reclaims whose
-/// last transaction was released as dead. A reclaim that failed before its
-/// record is also `error`, but has no released hash; its caller retries it.
-const DEAD_RECLAIM: &str =
-    "action = 'reclaim' AND status = 'error' AND cardinality(released_tx_hashes) > 0";
+/// last transaction was released as dead, `error` or re-armed `pending`. A
+/// reclaim that failed before its record is also `error`, but has no
+/// released hash; its caller retries it.
+const DEAD_RECLAIM: &str = "action = 'reclaim' AND status IN ('error', 'pending') \
+     AND cardinality(released_tx_hashes) > 0";
+
+/// Which [`DEAD_RECLAIM`] rows the reconciler may re-arm (`$7` the takeover
+/// delay in seconds): an `error` one, or a `write_ahead` one left `pending`
+/// with nothing recorded for longer than [`RECORDED_PENDING_TAKEOVER_SECS`]
+/// on the database clock. That `pending` is a re-arm (the reconciler's, the
+/// admin reclaim's or a caller's) whose claimant stopped before its record,
+/// so nothing was sent; with a key that no caller retries, only the
+/// reconciler takes it over. A row kept from before `write_ahead` may have
+/// been sent before its record and is never taken over.
+const REARMABLE_RECLAIM: &str = "(status = 'error' \
+     OR (status = 'pending' AND write_ahead AND tx_hash IS NULL \
+         AND updated_at < timezone('UTC', now()) - make_interval(secs => $7)))";
 
 /// The reclaims released as dead that the reconciler sends again, besides
 /// [`DEAD_RECLAIM`] (`$1` the cap, `$2` the age bound in days):
@@ -264,7 +278,9 @@ pub(crate) struct DeadReclaim {
 }
 
 /// Sends again each escrow reclaim the reconciler released as dead
-/// (`recorded::recheck`) that [`RETRYABLE_RECLAIM`] admits. A released
+/// (`recorded::recheck`) that [`REARMABLE_RECLAIM`] and
+/// [`RETRYABLE_RECLAIM`] admit, taking over one whose re-arm stopped before
+/// its record. A released
 /// reclaim's item is still in escrow, and nothing else sends it again: the
 /// admin reclaim does only when an operator calls it, and a reclaim sent
 /// without a key has no caller to retry it.
@@ -369,7 +385,7 @@ async fn dead_reclaims(
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id, collection, token_id, escrow_address, updated_at \
          FROM shop.escrow_actions \
-         WHERE {DEAD_RECLAIM} AND {RETRYABLE_RECLAIM} \
+         WHERE {DEAD_RECLAIM} AND {REARMABLE_RECLAIM} AND {RETRYABLE_RECLAIM} \
            AND chain_id = $3 AND lower(escrow_address) = $4 AND updated_at < $5 \
          ORDER BY id LIMIT $6"
     )))
@@ -379,6 +395,7 @@ async fn dead_reclaims(
     .bind(escrow_hex)
     .bind(due_before(pass_clock))
     .bind(DUE_BATCH)
+    .bind(f64::from(RECORDED_PENDING_TAKEOVER_SECS))
     .fetch_all(pool)
     .await
 }
@@ -397,7 +414,7 @@ static FOREIGN_RECLAIMS_LOGGED: std::sync::Mutex<std::collections::BTreeMap<i64,
 async fn report_foreign_reclaims(pool: &sqlx::PgPool, chain: i64, escrow_hex: &str) {
     let count: Result<i64, sqlx::Error> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM shop.escrow_actions \
-         WHERE {DEAD_RECLAIM} AND {RETRYABLE_RECLAIM} \
+         WHERE {DEAD_RECLAIM} AND status = 'error' AND {RETRYABLE_RECLAIM} \
            AND chain_id = $3 AND lower(escrow_address) IS DISTINCT FROM $4"
     )))
     .bind(MAX_RELEASED_RECLAIM_TXS)
@@ -441,7 +458,8 @@ async fn report_foreign_reclaims(pool: &sqlx::PgPool, chain: i64, escrow_hex: &s
 /// (`updated_at` at or after the claim time). A crash after the failure mark
 /// and before the stop costs one more retry, whose estimate reverts again. A
 /// crash between the re-arm and the record leaves the row `pending` with no
-/// `tx_hash` (DATABASE.md, reclaims left in escrow).
+/// `tx_hash`, which the next pass past [`RECORDED_PENDING_TAKEOVER_SECS`]
+/// takes over.
 async fn report_failed_retry(
     pool: &sqlx::PgPool,
     signer: &DirectSigner,
@@ -575,24 +593,31 @@ fn reclaim_call(
 }
 
 /// Re-arms a reclaim released as dead for this pass to send, as a claim of
-/// its key does: `error` to `pending`, with a new claim time that fences the
-/// record and the failure mark of [`recorded::send_recorded`]. Fenced on
-/// the row still being `error` with nothing recorded and the `updated_at`
-/// this pass read. Every write to the columns [`RETRYABLE_RECLAIM`] reads
-/// changes `updated_at` too (a release appends a hash, a stop after a
-/// reverted estimate sets the count, a restore removes a hash; the grant's
-/// `revoked` is final and `created_at` never changes), so the row is still the one this pass admitted. Of two
-/// overlapping passes, or a pass and the admin reclaim re-arming the same
-/// key (fenced on `error` too), exactly one re-arms it; the others change
-/// nothing. The claim time is the database's, returned by the statement.
+/// its key does: an `error` row, or a stale `write_ahead` `pending` one
+/// ([`REARMABLE_RECLAIM`]), to `pending` with `write_ahead` set and a new
+/// claim time, the database clock's, returned by the statement. That stamp
+/// fences the record and the failure mark of [`recorded::send_recorded`].
+///
+/// Fenced on the row still holding nothing recorded and the `updated_at`
+/// this pass read, in `error` or in a `write_ahead` `pending`. Every write to
+/// the columns [`RETRYABLE_RECLAIM`] and [`REARMABLE_RECLAIM`] read changes
+/// `updated_at` too (a claim or re-arm stamps it, a release appends a hash,
+/// a stop after a reverted estimate sets the count, a restore removes a
+/// hash; the grant's `revoked` is final and `created_at` never changes), so
+/// the row is still the one this pass admitted. Of two overlapping passes,
+/// or a pass and a claim of the key (the admin reclaim or the caller, whose
+/// re-arm and takeover are fenced the same way), exactly one re-arms it; the
+/// others change nothing. A claimant taken over while it was still signing
+/// fails its record on the new stamp and broadcasts nothing.
 pub(crate) async fn rearm_dead_reclaim(
     pool: &sqlx::PgPool,
     row: &DeadReclaim,
 ) -> Result<Option<NaiveDateTime>, sqlx::Error> {
     sqlx::query_scalar(
-        "UPDATE shop.escrow_actions SET status = 'pending', \
+        "UPDATE shop.escrow_actions SET status = 'pending', write_ahead = true, \
            updated_at = timezone('UTC', now()) \
-         WHERE id = $1 AND status = 'error' AND tx_hash IS NULL AND updated_at = $2 \
+         WHERE id = $1 AND tx_hash IS NULL AND updated_at = $2 \
+           AND (status = 'error' OR (status = 'pending' AND write_ahead)) \
          RETURNING updated_at",
     )
     .bind(row.id)

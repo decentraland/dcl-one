@@ -17092,9 +17092,11 @@ CREATE INDEX escrow_actions_unsettled_idx ON shop.escrow_actions (id) WHERE stat
 -- nearly empty.
 CREATE INDEX escrow_actions_keyless_pending_idx ON shop.escrow_actions (id)
     WHERE status = 'pending' AND idempotency_key IS NULL;
--- The reconciler's reclaims released as dead, to send again or report.
+-- The reconciler's reclaims released as dead, to send again or report, and
+-- their re-arms in flight (to take over one left `pending`).
 CREATE INDEX escrow_actions_dead_reclaim_idx ON shop.escrow_actions (id)
-    WHERE action = 'reclaim' AND status = 'error' AND cardinality(released_tx_hashes) > 0;
+    WHERE action = 'reclaim' AND status IN ('error', 'pending')
+      AND cardinality(released_tx_hashes) > 0;
 
 -- Relayer-custodied NAME transfers (the manage/release leg of the NAME lease).
 -- `signed_tx`, `dead_seen_at`, `released_tx_hashes`, `recorded_at` and

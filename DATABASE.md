@@ -9016,7 +9016,8 @@ reads the due `sent` rows (the sweep above, through the existing
 `*_unsettled_idx` partial indexes) and updates them by primary key. Each
 pass of the Polygon signer also reads up to 100 escrow reclaims released as
 dead, through `shop.escrow_actions_dead_reclaim_idx` on `(id) WHERE action =
-'reclaim' AND status = 'error' AND cardinality(released_tx_hashes) > 0`,
+'reclaim' AND status IN ('error', 'pending') AND
+cardinality(released_tx_hashes) > 0` (a `pending` one is a re-arm in flight),
 filters them (below) and re-arms the ones it sends again by primary key; an
 admin grant reclaim among them also reads its grant by `escrow_ref`
 (`usage_grants_natural_key`). Expected scale: a handful of rows, since a
@@ -9110,7 +9111,7 @@ Invariants:
     hash's receipt lookup) also leaves the row retryable after the settle
     grace. A crash after the failure mark and before the stop costs one more
     retry. A crash between the re-arm and the record leaves the row
-    `pending` with no `tx_hash`; the runbook below lists it;
+    `pending` with no `tx_hash`, taken over as below;
   - was claimed (`created_at`) at most seven days ago by the database clock;
   - if keyed `admin:reclaim:{escrow_ref}`, has its grant (the newest
     `shop.usage_grants` row with that `escrow_ref`) `revoked`. The admin
@@ -9128,21 +9129,36 @@ Invariants:
   each replica and each restart logs it once). A row whose columns do not
   parse is logged and left alone. A database error is logged and never stops
   the rest of the pass.
-- The reconciler's re-arm (`error` to `pending`, `updated_at` set to the
-  database clock and returned as the claim time) is fenced on the row still
-  being `error` with no `tx_hash` and the `updated_at` the pass read. Every
-  write to a column the filter reads (a release, a stop after a reverted
-  estimate, a restore) also sets `updated_at` (the grant's `revoked` is
-  final and `created_at` never changes), so the row is still the one the pass
-  admitted. The admin reclaim re-arms the same key fenced on `error` too, so
-  of two passes, or a pass and the admin, exactly one re-arms it and the
-  other changes nothing (the admin answers 409 while the row is `pending`).
-  The claimant then sends as any re-armed claim does: a released hash that
-  mined after all is recorded again, and nothing new is signed.
+- The reconciler's re-arm (to `pending` with `write_ahead` set, `updated_at`
+  set to the database clock and returned as the claim time) takes an
+  `error` row, or takes over one of these reclaims left `pending` with
+  `write_ahead` and no `tx_hash` for more than five minutes on the database
+  clock: a re-arm (the reconciler's, the admin reclaim's or a caller's)
+  whose claimant stopped before its record and sent nothing. A keyed reclaim
+  whose caller never retries is taken over only this way; an admin grant
+  reclaim is also taken over by the operator's retry of the admin call, and
+  a keyless one is marked `error` by the keyless sweep and then sent again.
+  The re-arm is fenced on the row still holding no `tx_hash`, the
+  `updated_at` the pass read, and `error` or a `write_ahead` `pending`.
+  Every write to a column the filter reads (a claim or re-arm, a release, a
+  stop after a reverted estimate, a restore) also sets `updated_at` (the
+  grant's `revoked` is final and `created_at` never changes), so the row is
+  still the one the pass admitted. A claim of the key re-arms or takes over
+  under the same kind of fence, so of two passes, or a pass and a claim,
+  exactly one re-arms it and the other changes nothing (a claim answers 409
+  while the row is a fresh `pending`). A claimant taken over while it was
+  still signing fails its record on the new stamp and broadcasts nothing.
+  The new claimant then sends as any re-armed claim does: a released hash
+  that mined after all is recorded again, and nothing new is signed.
 - A keyed escrow action that is `confirmed` replays its `tx_hash` to a
   request with the same key, as a `sent` one does, so an admin grant
   reclaim (or release) whose send the reconciler completed still finishes
-  its grant and refund writes.
+  its grant and refund writes. Either replays only to a request naming the
+  same `action`, `collection`, `token_id` (the stored value compared in
+  canonical decimal) and `buyer`; another request with that key gets the
+  same 409 as a refused re-arm. The escrow address is not compared, so a
+  row the operator settled on an old escrow replays to its fixed-key
+  caller.
 - Every reclaim the reconciler stops sending is logged once, as an error,
   with its reason: one released at the cap, claimed more than seven days
   ago, or keyed `admin:reclaim:` with its grant not `revoked`, when it is
@@ -9151,8 +9167,9 @@ Invariants:
   naming another escrow are counted as above.
 
 Runbook: reclaims left in escrow. List the reclaims released as dead that
-the reconciler has not sent again for more than ten minutes, and those a
-crash left `pending` after a re-arm:
+the reconciler has not sent again for more than ten minutes, and those left
+`pending` after a re-arm that nothing has taken over (for instance, one
+kept from before `write_ahead`):
 
 ```sql
 SELECT a.id, a.idempotency_key, a.collection, a.token_id, a.status,
@@ -9213,7 +9230,8 @@ Operator procedures:
   '0'), ''), '0') WHERE id = <id> AND token_id = '<as read>' AND tx_hash IS
   NULL`. A `pending` row with
   `write_ahead` false still follows the procedure above. A settled row needs
-  nothing: a replay of `sent` answers its hash without comparing fields.
+  nothing: a replay of `sent` or `confirmed` compares the stored `token_id`
+  in canonical decimal.
 - After `LANDILER_ESCROW_ADDRESS` changes, a keyed escrow row claimed under
   the old address is refused for the new one (409 naming both addresses) and
   sends nothing: the old escrow may still hold the item, and the call would

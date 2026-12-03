@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering::SeqCst;
 
 use super::*;
 use crate::checkout::reconcile::{DeadReclaim, MAX_RELEASED_RECLAIM_TXS, rearm_dead_reclaim};
+use crate::checkout::recorded::{self, Ledger};
 use crate::credits::escrow::Broker;
 
 /// Records an escrow reclaim whose send never reached the node and has the
@@ -590,5 +591,213 @@ async fn a_confirmed_admin_reclaim_replays_its_hash() {
         vec![recorded],
         "nothing new was sent"
     );
+    db.drop().await;
+}
+
+/// Moves a re-armed row's `updated_at` past the takeover delay, as a
+/// claimant still signing (or stopped) after its re-arm leaves it, and
+/// returns the moved stamp: that claimant's claim time.
+async fn age_rearm(pool: &PgPool, id: i64) -> chrono::NaiveDateTime {
+    sqlx::query_scalar(
+        "UPDATE shop.escrow_actions SET updated_at = updated_at - make_interval(secs => $2) \
+         WHERE id = $1 RETURNING updated_at",
+    )
+    .bind(id)
+    .bind(f64::from(
+        crate::checkout::claims::RECORDED_PENDING_TAKEOVER_SECS + 60,
+    ))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+fn any_call() -> crate::checkout::calls::BrokerCall {
+    crate::checkout::calls::BrokerCall {
+        to: ESCROW.parse().unwrap(),
+        data: Bytes::new(),
+    }
+}
+
+/// A keyed reclaim the reconciler re-armed and whose claimant stopped, or is
+/// still signing, before its record stays `pending` with nothing sent. The
+/// reconciler leaves it while fresh and takes it over past the delay (no
+/// caller retries the key), sending it once. The slow claimant, resuming
+/// with its claim time, fails its record and broadcasts nothing.
+#[tokio::test]
+async fn a_keyed_reclaim_rearm_left_pending_is_taken_over_by_the_reconciler() {
+    let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_takeover").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    let id = seeded_reclaim(&db.pool, "reclaim:slow", ESCROW, Some(vec![some_hash(20)])).await;
+    let read = dead_reclaim_row(&db.pool, id).await;
+    assert!(rearm_dead_reclaim(&db.pool, &read).await.unwrap().is_some());
+    let write_ahead: bool =
+        sqlx::query_scalar("SELECT write_ahead FROM shop.escrow_actions WHERE id = $1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(write_ahead, "the re-arm records before it sends");
+
+    assert_eq!(escrow_pass(&state).await, 0, "a fresh re-arm is left alone");
+    assert!(chain.accepted_hashes().is_empty());
+    assert_eq!(action_status(&db.pool, id).await, "pending");
+
+    let slow_at = age_rearm(&db.pool, id).await;
+    escrow_pass(&state).await;
+    assert_eq!(chain.accepted_hashes().len(), 1, "taken over and sent");
+
+    let signer = state.transaction.direct_signer().unwrap();
+    let late = recorded::send_recorded(
+        &db.pool,
+        signer,
+        Ledger::EscrowActions,
+        id,
+        slow_at,
+        any_call(),
+    )
+    .await;
+    assert!(matches!(late, Err(ApiError::Conflict(_))), "{late:?}");
+    assert_eq!(
+        chain.accepted_hashes().len(),
+        1,
+        "the slow claimant sent nothing"
+    );
+    assert_ne!(action_status(&db.pool, id).await, "error");
+    db.drop().await;
+}
+
+/// An admin grant reclaim left `pending` by a re-arm while its grant is
+/// active is the operator's: the reconciler does not take it over, and the
+/// admin call with its key does past the delay, sending it once.
+#[tokio::test]
+async fn an_admin_reclaim_rearm_left_pending_is_taken_over_by_the_admin_call() {
+    let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_admin_takeover").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    escrow_grant(&db.pool, "stale-ref", "active").await;
+    let key = "admin:reclaim:stale-ref";
+    let id = seeded_reclaim(&db.pool, key, ESCROW, Some(vec![some_hash(21)])).await;
+    let read = dead_reclaim_row(&db.pool, id).await;
+    assert!(rearm_dead_reclaim(&db.pool, &read).await.unwrap().is_some());
+    age_rearm(&db.pool, id).await;
+
+    assert_eq!(
+        escrow_pass(&state).await,
+        0,
+        "the reconciler waits for the operator"
+    );
+    assert!(chain.accepted_hashes().is_empty());
+
+    let broker = crate::credits::escrow::EconomyBroker::new(state.clone());
+    broker
+        .reclaim(CLAIM_COLLECTION, "7", key)
+        .await
+        .expect("the admin call takes the stale re-arm over");
+    assert_eq!(chain.accepted_hashes().len(), 1, "sent once");
+    escrow_pass(&state).await;
+    assert_eq!(chain.accepted_hashes().len(), 1, "not sent again");
+    db.drop().await;
+}
+
+/// A keyless reclaim left `pending` by a re-arm past the delay is marked
+/// `error` by the keyless sweep and sent again by the reconciler, once; its
+/// slow claimant sends nothing.
+#[tokio::test]
+async fn a_keyless_reclaim_rearm_left_pending_is_swept_and_sent_again() {
+    let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_keyless_takeover").await
+    else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    let id = seeded_reclaim(
+        &db.pool,
+        "reclaim:keyless-stale",
+        ESCROW,
+        Some(vec![some_hash(22)]),
+    )
+    .await;
+    sqlx::query("UPDATE shop.escrow_actions SET idempotency_key = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let read = dead_reclaim_row(&db.pool, id).await;
+    assert!(rearm_dead_reclaim(&db.pool, &read).await.unwrap().is_some());
+    let slow_at = age_rearm(&db.pool, id).await;
+
+    for _ in 0..2 {
+        escrow_pass(&state).await;
+    }
+    assert_eq!(chain.accepted_hashes().len(), 1, "sent once");
+    assert_ne!(action_status(&db.pool, id).await, "error");
+    let signer = state.transaction.direct_signer().unwrap();
+    let late = recorded::send_recorded(
+        &db.pool,
+        signer,
+        Ledger::EscrowActions,
+        id,
+        slow_at,
+        any_call(),
+    )
+    .await;
+    assert!(late.is_err(), "{late:?}");
+    assert_eq!(
+        chain.accepted_hashes().len(),
+        1,
+        "the slow claimant sent nothing"
+    );
+    db.drop().await;
+}
+
+/// A settled escrow action replays its hash only to a request naming the
+/// same action and item: the stored token id is compared in canonical
+/// decimal, and another token or action under the key gets a 409.
+#[tokio::test]
+async fn a_settled_escrow_action_replays_only_to_the_same_item() {
+    let Some(db) = crate::test_db::OwnDatabase::create("dead_reclaim_replay_match").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    let app = router(state.clone());
+    for (key, status, byte) in [
+        ("reclaim:sent-replay", "sent", 23),
+        ("reclaim:confirmed-replay", "confirmed", 24),
+    ] {
+        let hash = some_hash(byte);
+        sqlx::query(
+            "INSERT INTO shop.escrow_actions (idempotency_key, action, collection, token_id, \
+             escrow_address, chain_id, status, tx_hash) \
+             VALUES ($1, 'reclaim', $2, '007', $3, 137, $4, $5)",
+        )
+        .bind(key)
+        .bind(CLAIM_COLLECTION)
+        .bind(ESCROW)
+        .bind(status)
+        .bind(&hash)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let same = json!({ "collection": CLAIM_COLLECTION, "tokenId": "7" });
+        let (code, reply) = keyed_post(&app, "/v1/escrow/reclaim", key, &same).await;
+        assert_eq!(code, 200, "{status}: {reply}");
+        assert!(reply.to_string().contains(&hash), "{status}: {reply}");
+
+        let other = json!({ "collection": CLAIM_COLLECTION, "tokenId": "8" });
+        let (code, reply) = keyed_post(&app, "/v1/escrow/reclaim", key, &other).await;
+        assert_eq!(code, 409, "{status}, another token: {reply}");
+
+        let release = json!({ "collection": CLAIM_COLLECTION, "tokenId": "7", "buyer": BUYER });
+        let (code, reply) = keyed_post(&app, "/v1/escrow/release", key, &release).await;
+        assert_eq!(code, 409, "{status}, another action: {reply}");
+    }
+    assert!(chain.accepted_hashes().is_empty(), "nothing was sent");
     db.drop().await;
 }
