@@ -44,12 +44,20 @@ pub struct StampedClaim {
 /// How long an escrow action or NAME transfer claim may stay `pending` with
 /// no recorded transaction before a new caller may take it over, on the
 /// database clock: the nonce lock's idle-in-transaction bound (5 min, in
-/// `crate::evm::signer`), above the longest wait a caller can spend between
-/// its claim and its record (queued behind the send lock and the nonce lock,
-/// then one signing and the record). Taking over is safe at any age, because
-/// a transaction is sent only after its record, which is fenced on the
-/// claim's `status = 'pending'`, no `tx_hash` and `updated_at`; the delay only
-/// spares an in-flight caller.
+/// `crate::evm::signer`), which covers one holder's critical section (the
+/// signing RPCs and the record). It does not bound the whole wait between a
+/// claim and its record: the in-process send lock has no timeout, so a
+/// caller queued behind several slow senders can pass it.
+///
+/// Taking over is safe at any age, so the delay only spares an in-flight
+/// caller. A transaction is broadcast only after its record, and the record
+/// is fenced on the claim's `status = 'pending'`, no `tx_hash` and
+/// `updated_at` still holding its stamp; a takeover rewrites that stamp in the
+/// same fenced `UPDATE`. A caller taken over while it waited signs, fails
+/// that record, sends nothing and answers 409 ("nothing was sent by this
+/// request"); only the new claimant's transaction goes out. A caller past the
+/// delay that nobody took over records and sends as usual, which is why it
+/// checks no age of its own before signing.
 pub const RECORDED_PENDING_TAKEOVER_SECS: u32 = 300;
 
 pub struct EscrowActionClaim<'a> {

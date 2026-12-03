@@ -8912,13 +8912,18 @@ Invariants:
   `tx_hash` sent nothing. Each claim and re-arm stamps `updated_at` with the
   database clock and returns it as the caller's claim time. A claim with the
   key takes such a row over once its `updated_at` is more than five minutes
-  older than the database clock, the nonce lock's idle-in-transaction bound
-  and so longer than any wait between a claim and its record (queued behind
-  the send lock and the nonce lock, one signing, the record). The same fenced
-  `UPDATE` stamps the new claim time: the earlier caller's record, failure
-  mark and restore then match no row, and of two concurrent takeovers only
-  one matches. Both sides read the database clock, so replicas' clock skew
-  cannot shorten the grace. A row kept from
+  older than the database clock. Five minutes is the nonce lock's
+  idle-in-transaction bound, which covers one holder's critical section (the
+  signing RPCs and the record); a caller queued behind several slow senders
+  on the in-process send lock, which has no timeout, can wait longer. The
+  same fenced `UPDATE` stamps the new claim time: the earlier caller's
+  record, failure mark and restore then match no row, and of two concurrent
+  takeovers only one matches. A caller taken over while it waited therefore
+  signs, fails its record, broadcasts nothing and answers 409 ("nothing was
+  sent by this request"); only the new claimant's transaction goes out, so
+  nothing is sent twice. A caller past the grace that nobody took over
+  records and sends as usual. Both sides read the database clock, so
+  replicas' clock skew cannot shorten the grace. A row kept from
   before the column (`write_ahead` false) may have been sent before its
   record, so its `pending` is never taken over: a request with its key is
   answered 409 naming manual reconciliation (procedure below).
