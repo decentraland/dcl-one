@@ -290,7 +290,6 @@ async fn ledgers(pool: &PgPool, users: &[PrivateKeySigner]) -> Ledgers {
     out
 }
 
-/// The hash `key`'s row recorded for a send that did not reach the node.
 /// A transaction recorded and never sent, as its row stores it.
 struct Recorded {
     table: &'static str,
@@ -576,6 +575,11 @@ async fn two_instances_send_every_money_operation_once() {
     // one for a send after a lost one; the checks below follow the nonces
     // the rows store.
     let shared = shared_nonces(&recorded);
+    // Another holder of the relayer key (a stray signer, an instance on an
+    // older build) takes the NAME transfer's nonce, so at least one recorded
+    // send loses its nonce whatever the signer's nonce choice: it must wait
+    // for finality and then be released, never sent beside the outside one.
+    let forced = &recorded[2];
 
     // Both instances take every request at once, beside overlapping passes.
     // The first two NAME sends the node takes lose their answers (no relay
@@ -585,6 +589,7 @@ async fn two_instances_send_every_money_operation_once() {
     for chain in [&polygon, &ethereum] {
         chain.hold_mining(true);
     }
+    let outside = ethereum.take_outside(forced.from, forced.nonce);
     let mut tasks = JoinSet::new();
     for op in &ops {
         for on in [&a, &b] {
@@ -600,10 +605,11 @@ async fn two_instances_send_every_money_operation_once() {
     passes(&mut tasks, &a, &b);
     join(tasks).await;
 
-    // Mining has been held since the storm began, so the storm's sends are
-    // pending: they hold the nonces of the recorded sends, which the node
-    // does not know. Re-sending those beside them would reuse the nonces,
-    // so the passes must leave them alone.
+    // Mining has been held since the storm began, so the transactions that
+    // took recorded sends' nonces (the outside one, and on a signer that
+    // reuses a lost send's nonce, the storm's) are pending, and the node does
+    // not know the recorded ones. Re-sending those beside them would reuse
+    // the nonces, so the passes look them up and leave them alone.
     let mut tasks = JoinSet::new();
     passes(&mut tasks, &a, &b);
     join(tasks).await;
@@ -611,10 +617,15 @@ async fn two_instances_send_every_money_operation_once() {
         polygon.unmined() + ethereum.unmined() > 0,
         "mining was held but nothing waited for it"
     );
-    if recorded.iter().any(Recorded::displaced) {
+    assert!(
+        forced.displaced(),
+        "the outside transaction holds the nonce"
+    );
+    for one in recorded.iter().filter(|one| one.displaced()) {
         assert!(
-            polygon.unknown_while_held() + ethereum.unknown_while_held() > 0,
-            "no pass looked up a recorded send while another held its nonce"
+            one.chain.unknown_while_held(&one.hash),
+            "no pass looked up {} while another transaction held its nonce",
+            one.key
         );
     }
     for chain in [&polygon, &ethereum] {
@@ -637,6 +648,11 @@ async fn two_instances_send_every_money_operation_once() {
                     one.key
                 );
             }
+            assert!(
+                forced.displaced() && !forced.mined(),
+                "{} waits for finality behind the outside transaction",
+                forced.key
+            );
             for group in &shared {
                 let keys: Vec<_> = group.iter().map(|one| one.key).collect();
                 assert!(
@@ -707,10 +723,14 @@ async fn two_instances_send_every_money_operation_once() {
         held_set.len(),
         "a hash held by two rows: {held:#?}"
     );
-    let mined = mined_hashes(&polygon, &ethereum);
+    let mut mined = mined_hashes(&polygon, &ethereum);
+    assert!(
+        mined.remove(&format!("{outside:#x}")),
+        "the outside transaction mined"
+    );
     assert_eq!(
         mined, held_set,
-        "the chains mined exactly the transactions the rows hold"
+        "besides the outside transaction, the chains mined exactly the transactions the rows hold"
     );
     let operations = BROKER_BUYS * 2
         + NAME_BUYS
@@ -726,7 +746,11 @@ async fn two_instances_send_every_money_operation_once() {
     );
     // Each transaction recorded but never sent went out later from its
     // recorded bytes if its nonce was still free, and was released as dead
-    // and replaced if another transaction took it.
+    // and replaced if another transaction took it, as the outside one did.
+    assert!(
+        forced.displaced(),
+        "the outside transaction keeps the nonce"
+    );
     for one in &recorded {
         let state = one.state(&db.pool).await;
         let expected = if one.displaced() {

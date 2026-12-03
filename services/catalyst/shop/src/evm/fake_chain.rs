@@ -72,8 +72,8 @@ struct Ledger {
     /// Accepted sends per caller path.
     accepted_from: HashMap<String, u32>,
     hold_mining: bool,
-    /// Lookups by hash that found nothing while mining was held.
-    unknown_while_held: u32,
+    /// The hashes looked up and not found while mining was held.
+    unknown_while_held: Vec<B256>,
     finality_lag: u64,
     /// The `pending` counts [`FakeChain::lag_pending`] answers, and how many
     /// reads still get them.
@@ -266,10 +266,45 @@ impl FakeChain {
         ledger.txs.values().filter(|tx| tx.block.is_none()).count()
     }
 
-    /// How many `eth_getTransactionByHash` lookups found nothing while mining
-    /// was held.
-    pub(crate) fn unknown_while_held(&self) -> u32 {
-        self.ledger.lock().unwrap().unknown_while_held
+    /// Whether `eth_getTransactionByHash` looked up `hash` and found nothing
+    /// while mining was held.
+    pub(crate) fn unknown_while_held(&self, hash: &str) -> bool {
+        let Ok(hash) = hash.parse::<B256>() else {
+            return false;
+        };
+        self.ledger
+            .lock()
+            .unwrap()
+            .unknown_while_held
+            .contains(&hash)
+    }
+
+    /// Takes an outside transaction from `from` at `nonce`, as one sent by
+    /// another holder of the same key would be, and returns its hash. It
+    /// mines like any other.
+    pub(crate) fn take_outside(&self, from: Address, nonce: u64) -> B256 {
+        let mut ledger = self.ledger.lock().unwrap();
+        assert!(
+            !ledger.held.contains_key(&(from, nonce)),
+            "nonce {nonce} of {from:#x} is already held"
+        );
+        let mut seed = b"outside".to_vec();
+        seed.extend_from_slice(from.as_slice());
+        seed.extend_from_slice(&nonce.to_be_bytes());
+        let hash = alloy_primitives::keccak256(&seed);
+        ledger.txs.insert(
+            hash,
+            ChainTx {
+                hash,
+                from,
+                nonce,
+                to: None,
+                block: None,
+            },
+        );
+        ledger.held.insert((from, nonce), hash);
+        ledger.mine(from);
+        hash
     }
 
     /// The last `blocks` blocks are not final: `finalized` counts only the
@@ -414,14 +449,14 @@ impl FakeChain {
         self.ledger.lock().unwrap().txs.get(&hash).cloned()
     }
 
-    /// [`Self::lookup`] for `eth_getTransactionByHash`, counting the misses
+    /// [`Self::lookup`] for `eth_getTransactionByHash`, noting the misses
     /// while mining is held.
     fn lookup_by_hash(&self, params: &Value) -> Option<ChainTx> {
         let hash: B256 = params[0].as_str()?.parse().ok()?;
         let mut ledger = self.ledger.lock().unwrap();
         let found = ledger.txs.get(&hash).cloned();
         if found.is_none() && ledger.hold_mining {
-            ledger.unknown_while_held += 1;
+            ledger.unknown_while_held.push(hash);
         }
         found
     }
