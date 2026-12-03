@@ -376,6 +376,7 @@ async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
         auth_sockets: Default::default(),
         land_authz: std::sync::OnceLock::new(),
         land_market: std::sync::OnceLock::new(),
+        world_layouts: std::sync::OnceLock::new(),
     });
     Node { state, _tmp: tmp }
 }
