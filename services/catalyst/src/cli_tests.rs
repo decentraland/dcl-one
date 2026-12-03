@@ -74,6 +74,7 @@ fn the_operator_database_urls_are_hidden() {
             ("explore", "moderators-add"),
             ("explore", "moderators-remove"),
             ("explore", "moderators-list"),
+            ("explore", "compare-places"),
         ] {
             let cmd = cli
                 .find_subcommand(sub)
@@ -90,7 +91,7 @@ fn the_operator_database_urls_are_hidden() {
             );
             seen += 1;
         }
-        assert_eq!(seen, 11);
+        assert_eq!(seen, 12);
     });
 }
 
@@ -120,6 +121,33 @@ fn the_profile_snapshot_repair_reads_the_sync_sources_in_batches() {
             (sync_source.as_str(), batch),
             ("https://peer.example/content", 500)
         );
+    });
+}
+
+#[test]
+fn the_places_comparison_bounds_its_samples() {
+    on_a_wide_stack(|| {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec![
+                "catalyst",
+                "explore",
+                "compare-places",
+                "--database-url",
+                "postgres:///catalyst",
+            ];
+            argv.extend_from_slice(extra);
+            <crate::Cli as clap::Parser>::try_parse_from(argv)
+        };
+        let samples = |extra: &[&str]| match parse(extra).map(|cli| cli.command) {
+            Ok(crate::Command::Explore {
+                command: crate::ExploreCommand::ComparePlaces { samples, .. },
+            }) => Some(samples),
+            _ => None,
+        };
+        assert_eq!(samples(&[]), Some(5));
+        assert_eq!(samples(&["--samples", "0"]), Some(0));
+        assert_eq!(samples(&["--samples", "100"]), Some(100));
+        assert_eq!(samples(&["--samples", "101"]), None);
     });
 }
 
