@@ -96,7 +96,11 @@ export type BevyRealmSupervisionEvent =
 // project arrive; filter by `path`. Shared for the same reason as the events above.
 export const PROJECT_ASSETS_CHANGED_EVENT = 'project.assetsChanged';
 
-export type ProjectAssetsChangedEvent = { path: string };
+export type ProjectAssetsChangedEvent = {
+  path: string;
+  /** The changed catalog files since the last event, relative to `path` and `/`-separated. */
+  files?: string[];
+};
 
 // The editor's own scene save reached the disk in a watched project: the composite or
 // scene.json was written. The title bar's save status turns to "saved" on it. Events for

@@ -37,6 +37,15 @@ function view(open: boolean, popup = false): React.JSX.Element {
 
 const focused = (): string | null => (document.activeElement as HTMLElement | null)?.getAttribute('aria-label') ?? document.activeElement?.textContent ?? null
 
+/** The window changed by `change`, its resize event, then the animation frame the wide frame reads it in. */
+async function resized(change: () => void): Promise<void> {
+  await act(async () => {
+    change()
+    window.dispatchEvent(new Event('resize'))
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  })
+}
+
 // A menu page over the lobby (the Backpack, the Shop) takes the keyboard while it is open.
 describe('the lobby modal', () => {
   it('is the Shop’s wider frame when asked for, and the Backpack’s otherwise', () => {
@@ -54,14 +63,14 @@ describe('the lobby modal', () => {
     expect(screen.getByRole('dialog', { name: 'Backpack' }).className).not.toMatch(/wide/)
   })
 
-  it('shrinks the wide frame whole where the window can’t hold it at the HUD’s scale, following the window', () => {
+  it('shrinks the wide frame whole where the window can’t hold it at the HUD’s scale, following the window', async () => {
     const was = { width: window.innerWidth, height: window.innerHeight }
     const window_ = (width: number, height: number): void => {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
     }
     try {
-      // No HUD scale installed here: 1, so a window under 1740×910 shrinks the frame by the smaller ratio.
+      // No HUD scale installed here: 1, so a window under 1740×1000 shrinks the frame by the smaller ratio.
       window_(870, 2000)
       render(
         <SessionProvider value={session}>
@@ -72,28 +81,43 @@ describe('the lobby modal', () => {
       )
       const frame = screen.getByRole('dialog', { name: 'Shop' })
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.5')
-      act(() => {
-        window_(870, 455)
-        window.dispatchEvent(new Event('resize'))
-      })
+      // The height alone bounds it: 500 of the frame's 1000.
+      await resized(() => window_(1740, 500))
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.5')
-      act(() => {
-        window_(435, 2000)
-        window.dispatchEvent(new Event('resize'))
-      })
+      await resized(() => window_(435, 2000))
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.25')
       // Room for it at the HUD's scale: the HUD's own, no frame scale.
-      act(() => {
-        window_(4000, 4000)
-        window.dispatchEvent(new Event('resize'))
-      })
+      await resized(() => window_(4000, 4000))
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('')
     } finally {
       window_(was.width, was.height)
     }
   })
 
-  it('wakes what measures the scaled layout once the frame’s own scale is in place, and when the frame only moves', () => {
+  it('leaves no scale of its own on a frame that stops being wide', () => {
+    const was = { width: window.innerWidth, height: window.innerHeight }
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 435 })
+    try {
+      const modal = (size: 'wide' | 'page') => (
+        <SessionProvider value={session}>
+          <BackpackModal label="Shop" size={size} onClose={() => undefined}>
+            <span />
+          </BackpackModal>
+        </SessionProvider>
+      )
+      const { rerender } = render(modal('wide'))
+      const frame = screen.getByRole('dialog', { name: 'Shop' })
+      expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.25')
+      rerender(modal('page'))
+      expect(frame.style.getPropertyValue('--frame-scale')).toBe('')
+      rerender(modal('wide'))
+      expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.25')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: was.width })
+    }
+  })
+
+  it('wakes what measures the scaled layout once the frame’s own scale is in place, and when the frame only moves', async () => {
     const was = { width: window.innerWidth, height: window.innerHeight }
     const window_ = (width: number, height: number): void => {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
@@ -115,11 +139,11 @@ describe('the lobby modal', () => {
       )
       expect(seen.at(-1)).toBe('0.5')
       // Across to a smaller scale: woken with the new one in place.
-      act(() => window_(435, 2000))
+      await resized(() => window_(435, 2000))
       expect(seen.at(-1)).toBe('0.25')
       // The same scale, the frame moved (a shorter window): woken again.
       const before = seen.length
-      act(() => window_(435, 1500))
+      await resized(() => window_(435, 1500))
       expect(seen.length).toBeGreaterThan(before)
       expect(seen.at(-1)).toBe('0.25')
     } finally {

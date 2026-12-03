@@ -175,8 +175,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const cartArea = useRef<HTMLDivElement>(null)
   const cartButton = useRef<HTMLButtonElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
-  // Over the lobby the preview runs past the modal: the engine draws it only inside the page's box.
-  const pageBox = useRef<HTMLDivElement>(null)
+  // In the lobby's modal, what the engine may draw of the avatar's stage: the frame short of its rounded corners.
+  const engineClip = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const homeScroller = useRef<HTMLDivElement>(null)
 
@@ -274,7 +274,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [])
   const purchase = useShopPurchase(() => onNavigate('backpack'), { onPreviewName: previewName })
   // A guest login's cart is the signed-out one, which the account takes over once one signs in.
-  const cart = useInWorldCart(capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null))
+  const cartAccount = capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null)
+  const cart = useInWorldCart(cartAccount)
   // Escape or the cart's X closes it, the focus back on the cart button; a press anywhere else closes it
   // where the press went.
   const closeCart = useCallback((refocus: boolean) => {
@@ -472,18 +473,42 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       })
     }
   }
+  // CHECKOUT buys the cart as storage holds it, at its stamp, never the lines drawn here: a change of this page's not written
+  // yet, or another tab's since this rendered, is what the shell is asked about, or nothing is.
+  // A guest's CHECKOUT asks the shell to sign them in (its dialog's first step), with their cart left as it is: nothing is bought
+  // from a cart without its buyer's stamp, so the CHECKOUT after signing in reads the buyer's own cart afresh.
   const checkout = (input: PressedWith): void => {
     setCartOpen(false)
-    void purchase.checkout(cartRequestLines(cart), input).then((opening) => {
+    void (async () => {
+      if (cartAccount == null) {
+        const opening = await purchase.checkout({ lines: cartRequestLines(cart) }, input)
+        if (opening === 'unavailable') showToast("The purchase couldn't open. Try again in a moment.", { tone: 'error' })
+        return
+      }
+      const snapshot = await inWorldCart.checkoutSnapshot(cartAccount)
+      if (snapshot === 'oneWindow') {
+        showToast("This browser can't keep a purchase from your cart to one window, so nothing was bought. You can still buy it on the website.", { tone: 'error' })
+        return
+      }
+      if (snapshot === 'unreadable') {
+        showToast("This browser couldn't read your cart, so nothing was bought. Change your cart, then check out again.", { tone: 'error' })
+        return
+      }
+      if (snapshot === 'unsaved') {
+        showToast("Your cart couldn't be saved, so nothing was bought. Try again in a moment.", { tone: 'error' })
+        return
+      }
+      const opening = await purchase.checkout(snapshot, input)
       if (opening === 'unavailable') showToast("The purchase couldn't open. Try again in a moment.", { tone: 'error' })
-    })
+    })()
   }
   // An outfit's tile counts its items and prices them when every one of them has a credits price as a single
   // item's BUY reads it (cardPrice: sold out, a closed mint or no credits sale leave none), as the web Shop's
   // outfit page prices one; its overview card only checks each price. BUY buys the whole outfit in one
   // purchase where purchases run (the web shell) and it is priced so; not the cart's purchase, so what it buys
   // stays in the cart. Anywhere else, or when the shell can't open it, BUY opens the outfit on the web Shop, as
-  // an item's BUY does.
+  // an item's BUY does. It is priced only with an item for every reference (homeQueries.outfitItems: none for one
+  // that names no item or a network's twin it can't tell apart), each one a Polygon sale in credits.
   const outfitOffer = (outfit: OutfitSummary): ShopHomeOutfitOffer => {
     if (outfit.items.length === 0) return { items: 0 }
     const read = outfitReads[outfits.data?.indexOf(outfit) ?? -1]
@@ -601,8 +626,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       </MainMenuShell>
     )
   return shell(
-      <div ref={pageBox} className={modal ? `${styles.page} ${styles.inModal}` : styles.page}>
+      <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page}>
         <div ref={backdrop} className={`${styles.backdrop} ${noEngine || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+        {modal && <div ref={engineClip} className={styles.engineClip} aria-hidden="true" />}
         <header className={styles.head}>
           <h1 className={styles.title}>Shop</h1>
           <Tabs variant="shop" items={SECTIONS} value={section} onChange={pickSection} aria-label="Shop sections" />
@@ -689,7 +715,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         <div className={styles.stage}>
           {/* The engine draws the avatar preview here, seen through the backdrop's hole. */}
           <div className={styles.preview}>
-            <EngineViewport region="avatarPreview" report={setEngineViewport} clip={modal ? pageBox : undefined} />
+            <EngineViewport region="avatarPreview" report={setEngineViewport} clip={modal ? engineClip : undefined} />
             {/* Drag to turn the avatar, the wheel to zoom: wherever an engine draws it. */}
             {!noEngine && (
               <AvatarDragSurface
