@@ -684,6 +684,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   rejection and on those codes until a new sign-in, which has no counterpart here: the account is
   fixed once in the world. It has no response timeout: it waits, and the server's pre-auth
   deadline ends the attempt with AUTH_TIMEOUT, which it retries.
+- **A scene listener retries a rejected announcement, which the Pulse server documents as
+  terminal.** Codes 15 and 19 (an invalid AoI, or one over the parcel budget) and 16 (an
+  oversized or corrupt packet, such as an oversized announcement) end a player's session for good
+  but send a listener back to the backoff with a 10 s floor (`reconnect.rs`). The server's
+  guidance is not to reconnect, because the same message would be refused again; a listener's is
+  not the same message: each attempt announces the scenes it hosts by then, and the limits the
+  server applies to it, such as a whitelist entry lifting the parcel budget, can change without a
+  restart on either side. A listener refused at the handshake backs off from 10 s to one attempt a
+  minute; one accepted and then refused on an update retries every 10 s, since the acceptance
+  resets the backoff.
 - **Teleports and emotes are paced.** The client lets out 10 a second with a burst of 8, half of
   what both servers allow for them, and keeps only the latest teleport and the latest emote command
   while that is spent. Overrunning the servers' budget ends the session for good, and a scene that
@@ -937,10 +947,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The MANA price comes from the deployment.** unity-explorer reads the MANA/USD rate from
   CoinGecko; the panel reads the catalyst's price service (`/price/api/v3/simple/price`), which
   answers in the same shape.
-- **The creator is the scene's deployer, or a World's owner.** The places service's
-  `creator_address`, which the tip goes to, is the deployer of the place's scene in Genesis City
-  and the owner of the World for a World, whichever of its scenes the player stands in. The minimap
-  and the map's place panel both offer Donate for a World.
+- **The shell reads the creator from the deployed scene, and offers no tip to oneself.** The tip
+  goes to the wallet the scene names as `creator`, as in unity-explorer, and a scene that names
+  none has no Donate. unity-explorer takes that address from the places service; here the shell
+  reads the scene's own metadata from the node's content routes, because this places service
+  fills `creator_address` with the deployer or the World's owner for every place. A World picked
+  on the map shows Donate only when all of its scenes name the same creator. unity-explorer also
+  offers Donate to the creator in their own scene; here it is hidden and refused.
 - **Donate's buttons.** The minimap's uses unity-explorer's tip icon, beside the collapse button;
   the map's place panel has it in its row of actions, between Home and Share, as there. The fourth
   amount choice reads OTHER, and the minimum reads "Tips must be ≥ 1 MANA".
