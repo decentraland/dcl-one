@@ -1329,11 +1329,11 @@ async fn a_late_finish_never_overwrites_a_newer_claim() {
         .deploy(&lab.pool, &lab.storage, Some(&lab.forwarder))
         .await
         .unwrap();
-    let first = lab.forwarder.claim().await.unwrap().unwrap();
+    let first = lab.forwarder.claim(None).await.unwrap().unwrap();
     assert_eq!(first.attempts, 1);
     // Its lease runs out while it still sends, and another worker claims it.
     lab.make_due(&signed.entity_id).await;
-    let second = lab.forwarder.claim().await.unwrap().unwrap();
+    let second = lab.forwarder.claim(None).await.unwrap().unwrap();
     assert_eq!((second.id, second.attempts), (first.id, 2));
 
     // The first worker's late outcome, or its release, is dropped.
