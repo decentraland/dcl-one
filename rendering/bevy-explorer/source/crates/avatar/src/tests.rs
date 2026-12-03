@@ -1963,4 +1963,7 @@ fn the_ik_rigs_take_the_bodys_bones_with_a_prop_under_the_avatar() {
             "the body's hips and legs"
         );
     }
+    // the foot rig is part of the explorer feature; without it only the arm is checked
+    #[cfg(not(feature = "explorer"))]
+    let _ = (hips, legs);
 }
