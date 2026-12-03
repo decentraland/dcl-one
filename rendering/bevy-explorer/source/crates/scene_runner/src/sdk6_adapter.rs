@@ -9,6 +9,11 @@
 //! files together from a `decentraland/sdk6-adapter` release; the test below fails unless
 //! the file is the one its record describes.
 //!
+//! A new version must also keep its `onStart` within the engine's send limit, which no test
+//! here checks: a scene that sends more than `MAX_CRDT_SENDS_PER_TICK` (4, `dcl_js`) CRDT
+//! batches in one tick is terminated. This version runs four engine updates in `onStart`, so
+//! it sends exactly four; one more would terminate every SDK6 scene at start-up.
+//!
 //! The adapter keeps the legacy screen-space UI rules itself. The one thing it asks of the
 //! host beyond the SDK7 surface is `~system/AdaptationLayerHelper.getTextureSize`, which it
 //! uses to crop images to their source rect.

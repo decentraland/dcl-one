@@ -326,9 +326,8 @@ A walk-in measures content that loads during play instead of behind the loading 
 - **Where to start:** arrive with `--position` more than the load distance from the target scene,
   so it loads on the way. Walking never raises the backdrop; only a teleport or a realm change
   does.
-- **Start on an empty parcel or an SDK7 scene.** The explorer never starts an SDK6 scene (no
-  `runtimeVersion` 7 in its metadata), so a run that arrives inside one never leaves the backdrop
-  and fails at the 300 s arrive timeout.
+- **An SDK6 scene is a valid start.** A scene with no `runtimeVersion` 7 in its metadata starts
+  through the SDK6 adapter built into the Explorer, and the backdrop lifts as for an SDK7 scene.
 - **How the walk is done:** it sets the position on the ground plane each frame
   (`src/autopilot/walk.rs`), so no wall stops it and every run takes the same path; the physics
   keeps the height.
@@ -714,8 +713,9 @@ cache. Each stop of the route is a leg of its own, standing at the spawn point f
 | `meta-gamimall` | Meta GamiMall | 1,95 |
 
 The three scenes after Genesis Plaza are busy SDK7 scenes of different sizes and numbers of content
-files, so each content type is read in quantity. Each stop is in the `main` realm; an SDK6 scene never leaves the loading backdrop ([Launch
-options](#launch-options)), so a replacement stop must be an SDK7 scene.
+files, so each content type is read in quantity. Each stop is in the `main` realm. An SDK6 scene
+starts too, but it runs through the adapter, so a replacement stop that is meant to compare with
+these must be an SDK7 scene.
 
 ```bash
 # macOS, from rendering/bevy-explorer/source; the same loop runs in Git Bash on Windows
