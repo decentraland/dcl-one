@@ -17085,7 +17085,14 @@ CREATE INDEX broker_purchases_unsettled_idx
 -- the database clock, which stamps every claim) a
 -- claim with its key (and the same action, collection, token, buyer and
 -- escrow) takes it over, and the reconciler marks a keyless one `error`. A
--- row kept from before that rule stays false and is never taken over.
+-- row kept from before that rule stays false and is never taken over. The
+-- reconciler re-arms a released reclaim and sends it again while it holds
+-- fewer than three released hashes, was claimed at most seven days ago and,
+-- for an admin grant reclaim, its grant is `revoked`; it also takes over its
+-- own re-arm left `pending` that way. `retry_released_count` keeps how many
+-- it held when a retry's gas estimate reverted with the item no longer in
+-- escrow, and a row with that many is not retried again (other failures stay
+-- retryable).
 CREATE TABLE shop.escrow_actions (
     id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     action text NOT NULL,
@@ -17104,6 +17111,7 @@ CREATE TABLE shop.escrow_actions (
     released_tx_hashes text[],
     recorded_at timestamp without time zone,
     write_ahead boolean NOT NULL DEFAULT false,
+    retry_released_count integer,
     CONSTRAINT escrow_actions_action_known CHECK (action IN ('reclaim', 'release')),
     CONSTRAINT escrow_actions_status_known CHECK (status IN ('pending', 'sent', 'confirmed', 'reverted', 'error'))
 );
@@ -17116,6 +17124,11 @@ CREATE INDEX escrow_actions_unsettled_idx ON shop.escrow_actions (id) WHERE stat
 -- nearly empty.
 CREATE INDEX escrow_actions_keyless_pending_idx ON shop.escrow_actions (id)
     WHERE status = 'pending' AND idempotency_key IS NULL;
+-- The reconciler's reclaims released as dead, to send again or report, and
+-- their re-arms in flight (to take over one left `pending`).
+CREATE INDEX escrow_actions_dead_reclaim_idx ON shop.escrow_actions (id)
+    WHERE action = 'reclaim' AND status IN ('error', 'pending')
+      AND cardinality(released_tx_hashes) > 0;
 
 -- Relayer-custodied NAME transfers (the manage/release leg of the NAME lease).
 -- `signed_tx`, `dead_seen_at`, `released_tx_hashes`, `recorded_at` and
