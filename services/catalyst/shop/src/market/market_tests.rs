@@ -3086,7 +3086,7 @@ async fn a_first_wear_item_is_buyable_as_the_routes_read_it() {
     own.drop().await;
 }
 
-async fn seed_item_row(pool: &PgPool, contract: &str, item_id: &str, creator: &str) {
+pub(super) async fn seed_item_row(pool: &PgPool, contract: &str, item_id: &str, creator: &str) {
     sqlx::query(
         "INSERT INTO shop.items (network, contract_address, item_id, chain_id, item_type, urn, creator, rarity, \
              total_supply, max_supply, available, price, image, name, category, created_at, updated_at, reviewed_at, mirrored_at) \
@@ -5312,6 +5312,7 @@ async fn an_open_listing_stays_only_while_its_signer_holds_that_token() {
         .await
         .unwrap();
     assert_eq!(ids_of(rows), vec![land.clone()]);
+    super::trade_listing::test_support::assert_matches_live(&pool).await;
 
     super::owned_items::test_support::publish(
         &pool,
@@ -5348,6 +5349,7 @@ async fn an_open_listing_stays_only_while_its_signer_holds_that_token() {
             "exclude {sold}, {burned}, and {elsewhere}"
         );
     }
+    super::trade_listing::test_support::assert_matches_live(&pool).await;
     sqlx::query(
         "UPDATE shop.chain_cursor SET chain_id=80002 WHERE indexer='nft' AND network='matic'",
     )
@@ -5367,6 +5369,7 @@ async fn an_open_listing_stays_only_while_its_signer_holds_that_token() {
         vec![land],
         "other-chain ownership cannot back the v3 listing"
     );
+    super::trade_listing::test_support::assert_matches_live(&pool).await;
     own.drop().await;
 }
 
@@ -5416,6 +5419,7 @@ async fn an_item_listing_requires_creator_and_minter_rows_on_its_chain() {
     .await
     .unwrap();
     let listed = async |expected: bool| {
+        super::trade_listing::test_support::assert_matches_live(&pool).await;
         let seller = format!("0x{}", CREATOR[2..].to_uppercase());
         let uri = format!("/v3/catalog/importable?seller={seller}");
         let (status, body) = get(market_router(state.clone()), &uri).await;
@@ -5534,6 +5538,7 @@ async fn listing_routes_stop_serving_a_trade_as_soon_as_its_proof_is_withdrawn()
         format!("/v1/orders/open-by-items?item={contract}-0"),
     ];
     let assert_listed = async |expected: bool| {
+        super::trade_listing::test_support::assert_matches_live(&pool).await;
         for route in &routes {
             let (status, body) = get(market_router(state.clone()), route).await;
             assert_eq!(status, StatusCode::OK, "{route}: {body}");
@@ -5789,6 +5794,7 @@ async fn a_sold_listing_stays_out_through_a_rewind_and_its_refill() {
         )
     };
     let routes = || async {
+        super::trade_listing::test_support::assert_matches_live(&pool).await;
         let (orders, _) = super::orders::list_orders(&state, &open)
             .await
             .unwrap_or_else(|_| panic!("/v1/orders answers"));
@@ -6515,7 +6521,9 @@ async fn an_earlier_writers_unpublished_transfer_never_reopens_an_order() {
     let app = || market_router(state.clone());
     let read = |status: &'static str| {
         let router = app();
+        let pool = pool.clone();
         async move {
+            super::trade_listing::test_support::assert_matches_live(&pool).await;
             let (code, body) =
                 get(router, &format!("/v1/orders?network=MATIC&status={status}")).await;
             (
@@ -14755,3 +14763,6 @@ async fn catalog_ethereum_resales_resolve_v1_issues_on_the_served_chain() {
     }
     own.drop().await;
 }
+
+#[path = "trade_listing_checks/fixture_routes.rs"]
+mod fixture_routes;
