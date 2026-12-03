@@ -1,4 +1,3 @@
-use common::sync::MutexExt;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -12,7 +11,9 @@ use bevy::{
 };
 use bevy_console::{ConsoleCommand, PrintConsoleLine};
 use common::{
+    sets::SceneSets,
     structs::{PreviewCommand, PrimaryUser, ReturnedToWorld},
+    sync::MutexExt,
     util::{JoinRelativeExt, TaskExt},
 };
 use console::{DoAddConsoleCommand, PendingConsoleResponses};
@@ -26,10 +27,12 @@ use multihash_codetable::MultihashDigest;
 use crate::{
     initialize_scene::{LiveScenes, ScenePointers, SuperUserScene},
     renderer_context::RendererSceneContext,
+    update_world::gltf_container::update_gltf,
     ContainingScene, Toaster,
 };
 
 pub struct SceneUtilPlugin;
+mod preview_model;
 mod rapid_reload;
 pub mod settle;
 
@@ -43,9 +46,19 @@ impl Plugin for SceneUtilPlugin {
         app.add_event::<ReturnedToWorld>();
         app.add_plugins(rapid_reload::RapidReloadPlugin);
         app.add_preview_console_command::<ClearStoreCommand, _>(clear_store_command);
+
         app.add_systems(
             Update,
-            (console_relay, handle_preview_command, settle::settle_scenes),
+            (
+                console_relay,
+                (
+                    preview_model::finish_model_reloads,
+                    handle_preview_command,
+                    settle::settle_scenes,
+                )
+                    .in_set(SceneSets::PostLoop)
+                    .before(update_gltf),
+            ),
         );
     }
 }
@@ -374,32 +387,41 @@ fn handle_preview_command(
     mut live_scenes: ResMut<LiveScenes>,
     scenes: Query<&RendererSceneContext>,
     mut toaster: Toaster,
+    asset_server: Res<AssetServer>,
 ) {
     for command in events.read() {
+        let scene_id = match command {
+            PreviewCommand::ReloadScene { hash } => hash,
+            PreviewCommand::ReloadModel { scene_id, .. }
+            | PreviewCommand::RemoveModel { scene_id, .. } => scene_id,
+        };
+        let scene = live_scenes.scenes.get(scene_id).copied();
+        if scene
+            .and_then(|scene| scenes.get(scene).ok())
+            .is_some_and(|ctx| ctx.inspected)
+        {
+            toaster.add_toast("reload-inspected", "Scene has updated but an inspector is attached. To force the reload type \"/reload\" in the chat window");
+            continue;
+        }
+
         match command {
-            PreviewCommand::ReloadScene { hash }
-            // TODO properly handle model commands
-            | PreviewCommand::ReloadModel {
-                hash: _,
-                src: _,
-                scene_id: hash,
-            }
-            | PreviewCommand::RemoveModel {
-                hash: _,
-                src: _,
-                scene_id: hash,
-            } => {
-                if let Some(ctx) = live_scenes
-                    .scenes
-                    .get(hash)
-                    .and_then(|e| scenes.get(*e).ok())
-                {
-                    if ctx.inspected {
-                        toaster.add_toast("reload-inspected", "Scene has updated but an inspector is attached. To force the reload type \"/reload\" in the chat window");
-                        continue;
-                    }
-                };
+            PreviewCommand::ReloadScene { hash } => {
                 live_scenes.scenes.remove(hash);
+            }
+            // the dev server's `hash` is not used: it names the file by its path, as the scene's
+            // content map already does, so the file is fetched again by the same name
+            PreviewCommand::ReloadModel { src, .. } | PreviewCommand::RemoveModel { src, .. } => {
+                if scene.is_none() {
+                    debug!("model command for {src} in {scene_id}, which is not live");
+                    continue;
+                };
+
+                let ipfs_path = IpfsPath::new(IpfsType::new_content_file(
+                    scene_id.to_owned(),
+                    src.to_owned(),
+                ));
+                let path = PathBuf::from(&ipfs_path);
+                asset_server.reload(path);
             }
         }
     }
