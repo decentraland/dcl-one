@@ -480,63 +480,118 @@ fn a_new_player_in_the_air_has_no_coyote_window() {
     assert!(harness.dropped());
 }
 
+/// The scene's `JUMP_COYOTE_TIME` (`movement-scene/src/constants.ts`) is the drop's.
+#[test]
+fn the_coyote_window_is_the_movement_scenes() {
+    let constants = include_str!(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/rendering/bevy-explorer/source/movement-scene/src/constants.ts"
+    ));
+    let scene: f64 = constants
+        .lines()
+        .find_map(|line| line.strip_prefix("export const JUMP_COYOTE_TIME = "))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the movement scene exports JUMP_COYOTE_TIME")
+        .parse()
+        .unwrap();
+
+    assert_eq!(JUMP_COYOTE_TIME, scene);
+}
+
+/// The player standing on a ledge 2 m high ending at z -8, 1 m before its end, at `velocity`, the
+/// movement step (`apply_movement`) recording the ground, ground jumps disabled and a scene's
+/// emote waiting. The second entity holds the ledge.
+fn on_a_ledge(velocity: Vec3) -> (Harness, Entity) {
+    let mut harness = Harness::with_movement_step(apply_movement);
+    harness.input_modifier(
+        harness.scene,
+        StandardInput {
+            disable_jump: Some(true),
+            ..default()
+        },
+    );
+    let mut colliders = SceneColliderData::default();
+    colliders.set_wall(
+        &ColliderId::new(SceneEntityId::ROOT, None, 0),
+        Vec3::new(8.0, 1.5, -12.0),
+        Vec3::new(8.0, 0.5, 4.0),
+        Quat::IDENTITY,
+    );
+    let ledge = harness.app.world_mut().spawn(colliders).id();
+    let mut player = harness.app.world_mut().entity_mut(harness.player);
+    *player.get_mut::<Transform>().unwrap() = Transform::from_xyz(8.0, 2.0, -9.0);
+    player
+        .get_mut::<ActivePlayerComponent<AvatarMovement>>()
+        .unwrap()
+        .component
+        .velocity = velocity;
+    harness.update();
+    assert!(on_the_ground(&harness));
+    harness.scene_emote();
+    (harness, ledge)
+}
+
+fn on_the_ground(harness: &Harness) -> bool {
+    let dynamics = harness
+        .app
+        .world()
+        .get::<AvatarDynamicState>(harness.player)
+        .unwrap();
+    landed(dynamics.ground_height)
+}
+
+fn elapsed(harness: &Harness) -> f64 {
+    harness.app.world().resource::<Time>().elapsed_secs_f64()
+}
+
+/// A jump press `offset` past the coyote window that starts at `last_step_on_the_ground`.
+fn press_jump_at_the_window_end(harness: &mut Harness, last_step_on_the_ground: f64, offset: f64) {
+    let at = last_step_on_the_ground + JUMP_COYOTE_TIME + offset;
+    harness.press(JUMP);
+    harness.update_after(Duration::from_secs_f64(at - elapsed(harness)));
+}
+
 /// The movement step (`apply_movement`) records the player's last step on the ground as they walk
-/// off a ledge, so with ground jumps disabled a press just after keeps the emote and one past the
-/// coyote window drops it.
+/// off a ledge, so with ground jumps disabled a press within the coyote window from that step
+/// keeps the emote and one just past it drops it.
 #[test]
 fn walking_off_a_ledge_opens_the_coyote_window_at_the_last_step_on_the_ground() {
-    for (after_the_take_off, drops) in [(FRAME, false), (Duration::from_millis(200), true)] {
-        let mut harness = Harness::with_movement_step(apply_movement);
-        harness.input_modifier(
-            harness.scene,
-            StandardInput {
-                disable_jump: Some(true),
-                ..default()
-            },
-        );
-        // a ledge 2 m high ending at z -8, the player on it 1 m before its end, walking off it
-        let mut colliders = SceneColliderData::default();
-        colliders.set_wall(
-            &ColliderId::new(SceneEntityId::ROOT, None, 0),
-            Vec3::new(8.0, 1.5, -12.0),
-            Vec3::new(8.0, 0.5, 4.0),
-            Quat::IDENTITY,
-        );
-        harness.app.world_mut().spawn(colliders);
-        let mut player = harness.app.world_mut().entity_mut(harness.player);
-        *player.get_mut::<Transform>().unwrap() = Transform::from_xyz(8.0, 2.0, -9.0);
-        player
-            .get_mut::<ActivePlayerComponent<AvatarMovement>>()
-            .unwrap()
-            .component
-            .velocity = Vec3::new(0.0, 0.0, 4.0);
-        harness.update();
-        let on_the_ground = |harness: &Harness| {
-            let dynamics = harness
-                .app
-                .world()
-                .get::<AvatarDynamicState>(harness.player)
-                .unwrap();
-            landed(dynamics.ground_height)
-        };
-        assert!(on_the_ground(&harness));
-        harness.scene_emote();
-
+    for (offset, drops) in [(-0.001, false), (0.001, true)] {
+        let (mut harness, _) = on_a_ledge(Vec3::new(0.0, 0.0, 4.0));
+        let mut last_step_on_the_ground = elapsed(&harness);
         let mut frames = 0;
         while on_the_ground(&harness) {
+            last_step_on_the_ground = elapsed(&harness);
             frames += 1;
             assert!(frames < 50, "the player never walked off the ledge");
             harness.update();
         }
         assert!(!harness.dropped());
 
-        harness.press(JUMP);
-        harness.update_after(after_the_take_off);
-        assert_eq!(
-            harness.dropped(),
-            drops,
-            "{after_the_take_off:?} after the take-off"
-        );
+        press_jump_at_the_window_end(&mut harness, last_step_on_the_ground, offset);
+        assert_eq!(harness.dropped(), drops, "{offset} s past the window's end");
+    }
+}
+
+/// The movement step records the ground of a player standing still too: when the ledge under them
+/// goes, the coyote window runs from their last step on it.
+#[test]
+fn a_ledge_going_from_under_a_standing_player_opens_the_coyote_window_at_their_last_step_on_it() {
+    for (offset, drops) in [(-0.001, false), (0.001, true)] {
+        let (mut harness, ledge) = on_a_ledge(Vec3::ZERO);
+        // standing longer than the window
+        for _ in 0..10 {
+            harness.update();
+        }
+        assert!(on_the_ground(&harness));
+        let last_step_on_the_ground = elapsed(&harness);
+        harness.app.world_mut().despawn(ledge);
+        harness.update();
+        assert!(!on_the_ground(&harness));
+        assert!(!harness.dropped());
+
+        press_jump_at_the_window_end(&mut harness, last_step_on_the_ground, offset);
+        assert_eq!(harness.dropped(), drops, "{offset} s past the window's end");
     }
 }
 

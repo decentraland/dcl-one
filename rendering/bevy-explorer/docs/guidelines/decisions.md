@@ -1474,7 +1474,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The drop reads the ground time the previous frame's movement step recorded, so its coyote
     window starts up to a frame before the movement scene's: with ground jumps disabled, a press
     at the window's end can drop the emote though the scene still counts it as a ground jump and
-    does not jump.
+    does not jump. The drop runs in `Update`, before `animate` takes the command, and the
+    movement step records the ground later, in `PostUpdate`; a drop after that step would let
+    `animate` start the emote in the frame the input arrives.
   - While the engine moves the player itself (`movePlayerTo`), input moves nothing and drops
     nothing; Unity reads its input axes then too.
   - The check reads the input and the input modifier, not the movement scene's jump state: with
