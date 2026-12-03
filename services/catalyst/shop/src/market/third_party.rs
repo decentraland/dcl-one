@@ -51,12 +51,10 @@ use crate::shared::query_params::{
 };
 
 use super::definitions::{extract_wearable_definition, locale_cmp};
-use super::graph::graph_query;
 use super::listings::{ETHEREUM_MAINNET, ETHEREUM_SEPOLIA, MATIC_AMOY, MATIC_MAINNET};
-use super::third_party_registry::{self, ProviderReadError, ReadError};
+use super::third_party_registry::{self, ReadError};
 use super::{MarketplaceState, SharedState, bad_request};
 
-const PROVIDER_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const COLLECTION_ENTITIES_TTL: Duration = Duration::from_secs(300);
 const OWNED_TTL: Duration = Duration::from_secs(60);
 /// A holdings read that failed is answered from memory this long, so a
@@ -108,11 +106,9 @@ type OwnedKey = (String, String, u64);
 /// why they could not be read.
 type ContractRead = (String, Result<Vec<String>, String>);
 
-/// The third-party readers' memo: the provider list (6 h), each provider's
-/// mapped entities (5 min), the owner's tokens per network (60 s, a failed
-/// read `FAILED_TTL`).
+/// The third-party readers' memo: each provider's mapped entities (5 min),
+/// the owner's tokens per network (60 s, a failed read `FAILED_TTL`).
 pub struct Caches {
-    providers: TtlMap<(), Arc<Vec<ThirdPartyProvider>>>,
     collection_entities: TtlMap<String, Arc<Vec<Value>>>,
     owned: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
     failed: TtlMap<OwnedKey, Arc<Vec<ContractRead>>>,
@@ -121,7 +117,6 @@ pub struct Caches {
 impl Default for Caches {
     fn default() -> Self {
         Self {
-            providers: TtlMap::bounded(PROVIDER_TTL, 1),
             collection_entities: TtlMap::bounded(COLLECTION_ENTITIES_TTL, 256),
             owned: TtlMap::bounded(OWNED_TTL, OWNED_MAX_ENTRIES),
             failed: TtlMap::bounded(FAILED_TTL, OWNED_MAX_ENTRIES),
@@ -139,91 +134,6 @@ pub struct ThirdPartyProvider {
     /// answers them (`null` kept); `None` when absent.
     pub name: Option<Value>,
     pub description: Option<Value>,
-}
-
-const TP_QUERY: &str = r#"
-{
-  thirdParties(where: {isApproved: true}) {
-    id
-    resolver
-    metadata {
-      thirdParty {
-        name
-        description
-        contracts {
-          network
-          address
-        }
-      }
-    }
-  }
-}"#;
-
-fn parse_providers(data: &Value) -> Vec<ThirdPartyProvider> {
-    let arr = data
-        .get("thirdParties")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let mut out = Vec::with_capacity(arr.len());
-    for p in arr {
-        let id = p
-            .get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if id.is_empty() {
-            continue;
-        }
-        let mut contracts = Vec::new();
-        let third_party = p.get("metadata").and_then(|m| m.get("thirdParty"));
-        if let Some(cs) = third_party
-            .and_then(|t| t.get("contracts"))
-            .and_then(|c| c.as_array())
-        {
-            for c in cs {
-                let network = c.get("network").and_then(|v| v.as_str()).unwrap_or("");
-                let address = c.get("address").and_then(|v| v.as_str()).unwrap_or("");
-                if !network.is_empty() && !address.is_empty() {
-                    contracts.push(TpContract {
-                        network: network.to_string(),
-                        address: address.to_lowercase(),
-                    });
-                }
-            }
-        }
-        out.push(ThirdPartyProvider {
-            id,
-            contracts,
-            name: third_party.and_then(|t| t.get("name")).cloned(),
-            description: third_party.and_then(|t| t.get("description")).cloned(),
-        });
-    }
-    out
-}
-
-/// The approved subgraph catalogue keeps the last successful list when a refresh fails.
-async fn subgraph_providers(
-    state: &MarketplaceState,
-    url: &str,
-) -> Result<Vec<ThirdPartyProvider>, String> {
-    let cache = &state.third_party.providers;
-    match cache
-        .get_or_fetch((), || async {
-            let data = graph_query(&state.index, url, TP_QUERY, json!({})).await?;
-            Ok::<_, String>(Arc::new(parse_providers(&data)))
-        })
-        .await
-    {
-        Ok(p) => Ok((*p).clone()),
-        Err(e) => match cache.get_stale(&()) {
-            Some(p) => {
-                tracing::warn!(error = %e, "third-party registry lookup failed: serving the last list");
-                Ok((*p).clone())
-            }
-            None => Err(format!("third-party registry: {e}")),
-        },
-    }
 }
 
 pub fn mappings_includes_nft(
@@ -1089,23 +999,11 @@ pub async fn fetch_all_third_party_wearables(
     on_failure: OnFailure,
 ) -> Result<Vec<TpwElement>, FetchFailure> {
     let owner = owner.to_lowercase();
-    let native_registry = third_party_registry::configured(state);
-    let has_registry =
-        native_registry.is_ok() || state.settings.third_party_registry_subgraph_url.is_some();
-    let mut providers = match third_party_registry::read_with_fallback(
-        state,
-        native_registry,
-        third_party_registry::approved_providers(state),
-        async |url| subgraph_providers(state, url).await,
-    )
-    .await
+    let (mut providers, has_registry) = match third_party_registry::approved_providers(state).await
     {
-        Ok(providers) => providers,
-        Err(ProviderReadError::Registry(ReadError::Disabled)) => Vec::new(),
-        Err(ProviderReadError::Registry(error)) => {
-            return Err(FetchFailure::Fetch(error.to_string()));
-        }
-        Err(ProviderReadError::Subgraph(error)) => return Err(FetchFailure::Fetch(error)),
+        Ok(providers) => (providers, true),
+        Err(ReadError::Disabled) => (Vec::new(), false),
+        Err(error) => return Err(FetchFailure::Fetch(error.to_string())),
     };
     if let Some(name) = only_provider {
         providers.retain(|p| collection_provider(&p.id) == Some(name));
@@ -1443,17 +1341,12 @@ fn integration_of(p: &ThirdPartyProvider) -> Value {
 }
 
 /// `GET /lambdas/third-party-integrations`: `{data: [...]}` over approved
-/// providers. The native Polygon read requires a current publication.
+/// providers, from the index of the node's Polygon chain, which requires a
+/// current publication.
 pub async fn third_party_integrations(State(state): State<SharedState>) -> Response {
-    let providers = match third_party_registry::read_api(
-        &state,
-        third_party_registry::approved_providers(&state),
-        async |url| subgraph_providers(&state, url).await,
-    )
-    .await
-    {
+    let providers = match third_party_registry::approved_providers(&state).await {
         Ok(providers) => providers,
-        Err(response) => return response,
+        Err(error) => return error.response(),
     };
     let data: Vec<Value> = providers.iter().map(integration_of).collect();
     Json(json!({ "data": data })).into_response()
@@ -2357,27 +2250,18 @@ mod tests {
         );
     }
     #[test]
-    fn providers_parse_the_registry_answer() {
-        let data = json!({ "thirdParties": [
-            { "id": "urn:decentraland:matic:collections-thirdparty:cryptomotors", "metadata": { "thirdParty": { "contracts": [
-                { "network": "matic", "address": "0xABC" }, { "network": "", "address": "0x1" } ] } } },
-            { "id": "", "metadata": null },
-            { "id": "urn:decentraland:matic:collections-thirdparty:empty", "metadata": null }
-        ] });
-        let got = parse_providers(&data);
-        assert_eq!(got.len(), 2);
-        assert_eq!(
-            got[0].contracts,
-            vec![TpContract {
-                network: "matic".into(),
-                address: "0xabc".into()
-            }]
-        );
-        assert!(got[1].contracts.is_empty());
-        let tpi: Vec<Value> = parse_providers(&json!({ "thirdParties": [
-            { "id": "urn:x", "metadata": { "thirdParty": { "name": "N", "description": "D" } } },
-            { "id": "urn:y", "metadata": { "thirdParty": { "name": null } } }
-        ] }))
+    fn an_integration_keeps_a_null_name_and_leaves_a_missing_description_out() {
+        let provider =
+            |id: &str, name: Option<Value>, description: Option<Value>| ThirdPartyProvider {
+                id: id.into(),
+                contracts: Vec::new(),
+                name,
+                description,
+            };
+        let tpi: Vec<Value> = [
+            provider("urn:x", Some(json!("N")), Some(json!("D"))),
+            provider("urn:y", Some(Value::Null), None),
+        ]
         .iter()
         .map(integration_of)
         .collect();
@@ -2386,8 +2270,7 @@ mod tests {
             vec![
                 json!({ "name": "N", "description": "D", "urn": "urn:x" }),
                 json!({ "name": null, "urn": "urn:y" }),
-            ],
-            "a null name stays null and a missing description is left out"
+            ]
         );
     }
 

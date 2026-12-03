@@ -34,6 +34,7 @@ const OWNER: &str = "0xaaaa000000000000000000000000000000000001";
 const COFFEE: &str = "0xc0ffee0000000000000000000000000000000000";
 const TP_CONTRACT: &str = "0x7700000000000000000000000000000000000077";
 const TP_URN: &str = "urn:decentraland:matic:collections-thirdparty:tp:c1:hat";
+const TP_PROVIDER: &str = "urn:decentraland:matic:collections-thirdparty:tp";
 
 /// A schema-applied database of its own
 /// ([`crate::db::scratch::OwnedDatabase`], `catalyst_test_lib_<pid>_lmb_*`):
@@ -189,11 +190,38 @@ fn marketplace_reader(query: &str, vars: &Value) -> Value {
 
 const UPDATE_OP: &str = "0xbbbb000000000000000000000000000000000002";
 
-fn registry_graph(_: &str) -> Value {
-    json!({ "thirdParties": [{
-        "id": "urn:decentraland:matic:collections-thirdparty:tp",
-        "metadata": { "thirdParty": { "name": "TP", "description": "A provider", "contracts": [{ "network": "matic", "address": TP_CONTRACT }] } }
-    }] })
+/// The one approved provider of the registry index publication `seed_indexes`
+/// writes: `TP_CONTRACT` on `matic`.
+async fn seed_third_party_registry(pool: &PgPool) {
+    sqlx::query(
+        "INSERT INTO shop.third_party_registry_event \
+         (block_number, log_index, block_time, provider_id, state, is_review) \
+         VALUES (1, 0, 1, $1, $2, false)",
+    )
+    .bind(TP_PROVIDER)
+    .bind(sqlx::types::Json(json!({
+        "id": TP_PROVIDER,
+        "approved": true,
+        "root": null,
+        "resolver": null,
+        "raw_metadata": format!("tp:1:TP:A provider:MATIC-{TP_CONTRACT}"),
+        "metadata": { "name": "TP", "description": "A provider",
+                      "contracts": [{ "network": "matic", "address": TP_CONTRACT }] },
+        "managers": [],
+        "programmatic": false,
+        "max_items": "10",
+        "consumed_slots": "0",
+    })))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO shop.chain_cursor (indexer, network, start_block, last_block, folded_block, folded_at, full_history, chain_id) \
+         VALUES ('third_party_registry', 'matic', 0, 1, 1, timezone('UTC', now()), true, 137)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 fn word_string(s: &str) -> String {
@@ -583,6 +611,7 @@ async fn seed_indexes(pool: &PgPool) {
         .await
         .unwrap();
     }
+    seed_third_party_registry(pool).await;
     super::owned_items::test_support::publish(
         pool,
         &super::chain_walk::ChainNet::ALL,
@@ -602,11 +631,14 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         eth_collections_subgraph_url: Some(serve_graph(eth_collections).await),
         matic_collections_subgraph_url: Some(serve_graph(matic_collections).await),
         marketplace_subgraph_url: Some(serve_graph(marketplace_graph).await),
-        third_party_registry_subgraph_url: Some(serve_graph(registry_graph).await),
         eth_rpc_url: Some(rpc.clone()),
         polygon_rpc_url: Some(rpc.clone()),
         market: MarketSettings {
             trade_rpc_urls: RpcEndpoints::from_env(Some(&format!("137={rpc}"))),
+            indexes: super::chain_walk::IndexSettings {
+                third_party_registry_enabled: true,
+                ..super::chain_walk::IndexSettings::default()
+            },
             ..MarketSettings::default()
         },
         ..Settings::for_tests()
@@ -1250,10 +1282,7 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         .await
         .unwrap();
 
-    // The registry and the collections subgraphs down: the third-party
-    // reads answer lamb2's 502 FetcherError, never an empty list or a 503.
     let mut dark_settings = state.settings.clone();
-    dark_settings.third_party_registry_subgraph_url = Some(down.clone());
     dark_settings.eth_collections_subgraph_url = Some(down.clone());
     dark_settings.matic_collections_subgraph_url = Some(down.clone());
     let dark_state = Arc::new(MarketplaceState::new(
@@ -1273,16 +1302,6 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
             "/lambdas/collections/wearables-by-owner/{OWNER}?collectionId=urn:decentraland:matic:collections-thirdparty:tp"
         ),
         format!("/explorer/{OWNER}/wearables?collectionType=third-party"),
-    ] {
-        let (status, body) = get(&dark_state, &uri).await;
-        assert_eq!(
-            (status, body),
-            (StatusCode::BAD_GATEWAY, fetcher_error.clone()),
-            "{uri}"
-        );
-    }
-    // Wearable and emote ownership never asks the collections subgraphs.
-    for uri in [
         format!("/lambdas/users/{OWNER}/wearables"),
         format!("/lambdas/users/{OWNER}/emotes"),
         format!("/lambdas/collections/wearables-by-owner/{OWNER}"),
@@ -1290,15 +1309,16 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         format!("/explorer/{OWNER}/wearables?collectionType=on-chain"),
     ] {
         let (status, body) = get(&dark_state, &uri).await;
-        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the collections subgraphs are down: {uri}: {body}"
+        );
     }
-    let (status, body) = get(&dark_state, "/lambdas/third-party-integrations").await;
     assert_eq!(
-        (status, body),
-        (
-            StatusCode::BAD_GATEWAY,
-            json!({ "error": "The requested items cannot be fetched right now", "message": "Cannot fetch third party providers" })
-        )
+        get(&dark_state, "/lambdas/third-party-integrations").await,
+        get(&state, "/lambdas/third-party-integrations").await,
+        "the registry index answers while the collections subgraphs are down"
     );
 
     let (status, body) = get(&down_state, &format!("/lambdas/profiles/{OWNER}")).await;
@@ -2547,7 +2567,6 @@ async fn ownership_fixture() -> Option<OwnershipFixture> {
         eth_collections_subgraph_url: Some(graph.clone()),
         matic_collections_subgraph_url: Some(graph),
         marketplace_subgraph_url: Some(serve_graph(marketplace_graph).await),
-        third_party_registry_subgraph_url: Some(serve_graph(registry_graph).await),
         eth_rpc_url: Some(rpc.clone()),
         polygon_rpc_url: Some(rpc.clone()),
         market: MarketSettings {
