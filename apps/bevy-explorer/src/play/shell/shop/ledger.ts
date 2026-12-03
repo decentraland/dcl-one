@@ -384,6 +384,19 @@ export function isCartSplitReceipt(v: unknown): v is CartSplitReceipt {
   )
 }
 
+/** The same lines, each with the same quantity, in any order. */
+function sameLines(a: readonly ShopLine[], b: readonly ShopLine[]): boolean {
+  const keyed = (lines: readonly ShopLine[]) => lines.map((l) => `${l.contract.toLowerCase()}:${l.itemId}:${l.quantity}`).sort()
+  const [x, y] = [keyed(a), keyed(b)]
+  return x.length === y.length && x.every((k, i) => k === y[i])
+}
+
+/** Whether `receipt` is `plan`'s own: the part it names is at its place there, run by its operation, for exactly its lines. */
+export function ofPlan(plan: CartSplitRecord, receipt: CartSplitReceipt): boolean {
+  const part = plan.parts[receipt.part]
+  return receipt.planId === plan.planId && part !== undefined && part.opId === receipt.operation && sameLines(part.items, receipt.items)
+}
+
 /**
  * A part as it stands (CartSplitPartView). Its operation's end outranks the plan's last word: bought once it succeeded;
  * failed or cancelled once it ended so, unless a credit may have been reserved for it with no answer read (`authorizing`,
@@ -565,6 +578,18 @@ export function createLedger(storage: () => Storage | null): Ledger {
     if (!isCartSplitReceipt(v) || v.operation !== opId) throw new Unreadable(opId)
     return v
   }
+  /**
+   * `buyer`'s receipt for the operation, read with its plan: one that isn't that plan's own (ofPlan) is no proof of anything,
+   * so it throws Unreadable like one that can't be parsed. Null where there is none, or where its plan is gone.
+   */
+  const planReceipt = (s: Storage, buyer: string, opId: string): { receipt: CartSplitReceipt; plan: CartSplitRecord } | null => {
+    const receipt = strictReceipt(s, buyer, opId)
+    if (!receipt) return null
+    const plan = strictPlan(s, buyer, receipt.planId)
+    if (!plan) return null
+    if (!ofPlan(plan, receipt)) throw new Unreadable(opId)
+    return { receipt, plan }
+  }
   const strictAck = (s: Storage, buyer: string, opId: string): 'applied' | 'manual' | null => {
     const applied = s.getItem(appliedKey(buyer, opId))
     const manual = s.getItem(manualKey(buyer, opId))
@@ -584,7 +609,13 @@ export function createLedger(storage: () => Storage | null): Ledger {
   }
   /** Each part of a plan as it stands now, read whole (strict reads throw). */
   const viewOf = (s: Storage, plan: CartSplitRecord): CartSplitPartView[] =>
-    plan.parts.map((part) => partView(part, strictOp(s, plan.buyer, part.opId), strictAck(s, plan.buyer, part.opId), strictReceipt(s, plan.buyer, part.opId)))
+    plan.parts.map((part, i) => {
+      // A receipt that isn't this part's own (its place, its operation, its lines) makes the whole plan unreadable: it holds
+      // every admission over it, and is said by no one.
+      const receipt = strictReceipt(s, plan.buyer, part.opId)
+      if (receipt && (receipt.part !== i || !ofPlan(plan, receipt))) throw new Unreadable(part.opId)
+      return partView(part, strictOp(s, plan.buyer, part.opId), strictAck(s, plan.buyer, part.opId), receipt)
+    })
   /** `buyer`'s plans, oldest first, each read whole; throws on anything unreadable. */
   const allPlans = (s: Storage, buyer: string): CartSplitRecord[] => {
     const prefix = planPrefix(buyer)
@@ -740,8 +771,11 @@ export function createLedger(storage: () => Storage | null): Ledger {
       const s = storage()
       if (!s || !isCartSplitReceipt(receipt)) return false
       try {
+        // Only its plan's own receipt is written, and one there already counts as kept only if it is exactly this one's.
+        const plan = strictPlan(s, buyer, receipt.planId)
+        if (!plan || !ofPlan(plan, receipt)) return false
         const was = strictReceipt(s, buyer, receipt.operation)
-        if (was) return was.planId === receipt.planId && was.part === receipt.part
+        if (was) return was.planId === receipt.planId && was.part === receipt.part && sameLines(was.items, receipt.items)
         const raw = JSON.stringify(receipt)
         s.setItem(receiptKey(buyer, receipt.operation), raw)
         return s.getItem(receiptKey(buyer, receipt.operation)) === raw
@@ -760,7 +794,7 @@ export function createLedger(storage: () => Storage | null): Ledger {
         const plan = strictPlan(s, buyer, planId)
         if (!plan || plan.retired !== undefined) return null
         const receipt = strictReceipt(s, buyer, opId)
-        if (!receipt || receipt.planId !== planId) return null
+        if (!receipt || receipt.planId !== planId || !ofPlan(plan, receipt)) return null
         return { receipt, acked: ack !== null }
       } catch {
         return null
@@ -769,7 +803,7 @@ export function createLedger(storage: () => Storage | null): Ledger {
     receipt(buyer, opId) {
       try {
         const s = storage()
-        return s ? strictReceipt(s, buyer, opId) : null
+        return s ? (planReceipt(s, buyer, opId)?.receipt ?? null) : null
       } catch {
         return null
       }
@@ -784,10 +818,9 @@ export function createLedger(storage: () => Storage | null): Ledger {
           const key = s.key(i)
           if (!key?.startsWith(prefix)) continue
           try {
-            const r = strictReceipt(s, buyer, key.slice(prefix.length))
+            const read = planReceipt(s, buyer, key.slice(prefix.length))
             // Only a receipt of a plan still there and not retired is said: a retired plan's says nothing.
-            const plan = r ? strictPlan(s, buyer, r.planId) : null
-            if (r && plan && plan.retired === undefined) found.push(r)
+            if (read && read.plan.retired === undefined) found.push(read.receipt)
           } catch {
             // An unreadable receipt is said by no one; its plan reads as unreadable too, so nothing spends over it.
           }

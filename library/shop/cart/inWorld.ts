@@ -213,30 +213,35 @@ const isTaken = (t: unknown): t is Taken =>
   Number.isSafeInteger((t as Taken).units) &&
   (t as Taken).units > 0;
 
-/** A stored record in the shape this page writes, its lines each item once and within the cap; or null. */
-function parseRecord(raw: string): CartRecord | null {
+/**
+ * A stored record in the shape this page writes, its lines each item once and within the cap; or null. Read for display, what
+ * can't be read of it (a malformed line, say) is left out. `strict`, for paying: null instead, wherever that read would leave
+ * anything out, so nothing is bought from, or written back over, a record read only in part.
+ */
+function parseRecord(raw: string, strict = false): CartRecord | null {
   const v = JSON.parse(raw) as unknown;
   if (v == null || typeof v !== "object" || Array.isArray(v)) return null;
   const r = v as Record<string, unknown>;
   if (r.v !== RECORD_VERSION || !Array.isArray(r.lines) || !Array.isArray(r.applied)) return null;
   const lines: InWorldCartLine[] = [];
-  for (const line of r.lines.filter(isLine))
-    if (!lines.some((k) => sameItem(k, line)) && cartUnits(lines) + line.quantity <= MAX_PURCHASE_UNITS)
+  for (const line of r.lines as unknown[]) {
+    if (isLine(line) && !lines.some((k) => sameItem(k, line)) && cartUnits(lines) + line.quantity <= MAX_PURCHASE_UNITS)
       lines.push(line);
-  const applied = r.applied
-    .filter((id): id is string => typeof id === "string" && OPERATION_ID.test(id))
-    .slice(-MAX_APPLIED);
-  const adopted = (Array.isArray(r.adopted) ? r.adopted : [])
-    .filter(
-      (a): a is { id: string; taken: Taken[] } =>
-        a != null &&
-        typeof a === "object" &&
-        typeof a.id === "string" &&
-        OPERATION_ID.test(a.id) &&
-        Array.isArray(a.taken) &&
-        a.taken.every(isTaken),
-    )
-    .slice(-MAX_ADOPTED);
+    else if (strict) return null;
+  }
+  const isApplied = (id: unknown): id is string => typeof id === "string" && OPERATION_ID.test(id);
+  if (strict && !r.applied.every(isApplied)) return null;
+  const applied = r.applied.filter(isApplied).slice(-MAX_APPLIED);
+  const isAdopted = (a: unknown): a is { id: string; taken: Taken[] } =>
+    a != null &&
+    typeof a === "object" &&
+    typeof (a as { id?: unknown }).id === "string" &&
+    OPERATION_ID.test((a as { id: string }).id) &&
+    Array.isArray((a as { taken?: unknown }).taken) &&
+    (a as { taken: unknown[] }).taken.every(isTaken);
+  const listed = r.adopted === undefined ? [] : Array.isArray(r.adopted) ? (r.adopted as unknown[]) : null;
+  if (strict && (listed === null || !listed.every(isAdopted))) return null;
+  const adopted = (listed ?? []).filter(isAdopted).slice(-MAX_ADOPTED);
   const t = r.transfer as Record<string, unknown> | undefined;
   const transfer =
     t != null &&
@@ -249,6 +254,7 @@ function parseRecord(raw: string): CartRecord | null {
       : undefined;
   const held = typeof r.held === "string" && isAddress(r.held) ? r.held : undefined;
   const stamp = typeof r.stamp === "string" && STAMP.test(r.stamp) ? r.stamp : undefined;
+  if (strict && ((r.transfer !== undefined && !transfer) || (r.held !== undefined && !held) || (r.stamp !== undefined && !stamp))) return null;
   return { lines, applied, adopted, ...(transfer ? { transfer } : {}), ...(held ? { held } : {}), ...(stamp ? { stamp } : {}) };
 }
 
@@ -830,6 +836,15 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       return "edited";
     });
 
+  /** Whether what storage holds under `key` reads whole (parseRecord's strict read). */
+  const readsWhole = (key: string): boolean => {
+    try {
+      const raw = readStored(key);
+      return raw !== null && parseRecord(raw, true) !== null;
+    } catch {
+      return false;
+    }
+  };
   const checkoutSnapshot = (who: string): Promise<CheckoutSnapshot | "unsaved"> =>
     lock((): CheckoutSnapshot | "unsaved" => {
       const buyer = who.toLowerCase();
@@ -838,6 +853,9 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       if (pending.get(key)?.length) return "unsaved";
       let record = storedRecord(buyer);
       if (!record || record.lines.length === 0) return "unsaved";
+      // Read whole, or not bought: a record the display read shows only in part (a malformed line left out) is neither bought
+      // nor written back from that read, and keeps what storage holds.
+      if (!readsWhole(key)) return "unsaved";
       // Last written by an older page: written again, whole (its taken-out and transfer history with it), with a stamp.
       if (!record.stamp) {
         if (!commitRecord(buyer, record)) return "unsaved";
@@ -955,7 +973,8 @@ export function readCartStamp(storage: Pick<CartStorage, "getItem">, account: st
   if (raw === null) return null;
   let record: CartRecord | null;
   try {
-    record = parseRecord(raw);
+    // Read whole: a record read only in part says nothing a confirmation could stand on.
+    record = parseRecord(raw, true);
   } catch {
     return "unreadable";
   }

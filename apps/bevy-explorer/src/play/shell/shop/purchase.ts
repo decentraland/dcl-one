@@ -313,6 +313,8 @@ export interface ShellShopServices {
   manaEvidence(): ManaEvidence
   /** How long a MANA sale's relay request (`sendMs`) and each of its chain reads (`readMs`) may take before they give way. */
   manaTimeouts(): { sendMs: number; readMs: number }
+  /** How long a cart's next MANA sale waits for the one before it, on chain but not final, to be bought with its receipt kept. */
+  cartPartWaitMs(): number
 }
 
 export interface ShellShopDeps {
@@ -350,6 +352,10 @@ export const RECEIPT_AUTO_MS = 7 * 24 * 60 * 60_000
 const ADMIT_TRIES = 20
 /** How long a part's unkept receipt waits before it is tried again. */
 const RECEIPT_RETRY_MS = 5_000
+/** What an operation holds only on the page running it: never written to storage (keep), and kept when storage is read again. */
+const PAGE_ONLY: ReadonlySet<keyof Operation> = new Set<keyof Operation>(['store', 'watching', 'unwatchWallet', 'input', 'release', 'foreign', 'expiredSince', 'checkout', 'manaRetry', 'manaSending', 'manaShown', 'receiptUnkept', 'receiptRetry'])
+/** A minute: past the watch's first few looks (WATCH_BACKOFF_MS), long after a sale on chain usually turns final. */
+const CART_PART_WAIT_MS = 60_000
 
 
 /**
@@ -494,7 +500,8 @@ const LIVE: ShellShopServices = {
   manaBalance: (buyer, chainId) => readManaBalanceWei(buyer, chainId, boundedReader(shopChainReader(), MANA_BALANCE_TIMEOUT_MS)),
   manaGuard: manaGuardedProvider,
   manaEvidence: () => createManaEvidence({ reader: shopChainReader() }),
-  manaTimeouts: () => ({ sendMs: SEND_MS, readMs: EVIDENCE_READ_MS })
+  manaTimeouts: () => ({ sendMs: SEND_MS, readMs: EVIDENCE_READ_MS }),
+  cartPartWaitMs: () => CART_PART_WAIT_MS
 }
 
 
@@ -857,7 +864,8 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       // A kept receipt proves the part bought, whatever its record last said (a page that went between the two writes).
       state: receipt ? 'succeeded' : op.state,
       items: op.items,
-      ...(op.cart ? { cart: true as const } : {}),
+      // A part of a plan leaves the cart by its receipt alone: never said as a cart purchase, whatever an older copy held.
+      ...(op.cart && !op.cartSplit ? { cart: true as const } : {}),
       ...(receipt ? { cartReceipt: receipt } : {}),
       ...(op.next ? { next: op.next } : {}),
       ...(op.txHash !== undefined ? { txHash: op.txHash } : {})
@@ -897,7 +905,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       if (!plan || plan.retired) return false
     }
     op.updatedAt = svc.now()
-    const { store: _s, watching: _w, unwatchWallet: _u, input: _i, release: _r, foreign: _f, expiredSince: _e, checkout: _c, manaRetry: _m, manaSending: _ms, manaShown: _mv, receiptUnkept: _ru, receiptRetry: _rr, ...record } = op
+    const record = Object.fromEntries(Object.entries(op).filter(([key]) => !PAGE_ONLY.has(key as keyof Operation))) as OperationRecord
     return ledger.save(record)
   }
   const publish = (op: Operation): void => {
@@ -922,7 +930,30 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
     if (TERMINAL_STATES.includes(state)) {
       op.release?.()
       op.release = undefined
+      wake(op)
     }
+  }
+  /** Who waits on an operation to settle or to find its receipt unkept (settledWithin). */
+  const waiting = new WeakMap<Operation, Set<() => void>>()
+  const wake = (op: Operation): void => {
+    const those = waiting.get(op)
+    waiting.delete(op)
+    those?.forEach((done) => done())
+  }
+  /** Once `op` settles or its receipt is found unkept, or `ms` passed, whichever comes first. */
+  const settledWithin = (op: Operation, ms: number): Promise<void> => {
+    if (TERMINAL_STATES.includes(op.state) || op.receiptUnkept) return Promise.resolve()
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer)
+        waiting.get(op)?.delete(done)
+        resolve()
+      }
+      const timer = setTimeout(done, ms)
+      const those = waiting.get(op) ?? new Set()
+      those.add(done)
+      waiting.set(op, those)
+    })
   }
   /**
    * A part's receipt, kept apart from its record (./ledger receiptKey, where no older build prunes it), with exactly its lines
@@ -930,8 +961,10 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
    * plan read there and not retired, so none is written for a plan being let go of (retirePlans needs the same lock).
    */
   const receiptKept = (op: Operation & { buyer: string; cartSplit: { planId: string; part: number } }): boolean => {
-    if (ledger.receipt(op.buyer, op.id)) return true
     const { planId, part } = op.cartSplit
+    // Kept already: only as this part's own (the ledger reads a receipt with its plan, lines included).
+    const kept = ledger.receipt(op.buyer, op.id)
+    if (kept) return kept.planId === planId && kept.part === part
     if (!heldRuns.has(planId)) return false
     const plan = ledger.plan(op.buyer, planId)
     if (!plan || plan.retired || plan.parts[part]?.opId !== op.id) return false
@@ -945,6 +978,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
    */
   const unkeptReceipt = (op: Operation & { buyer: string; cartSplit: { planId: string; part: number } }): void => {
     op.receiptUnkept = true
+    wake(op)
     keep(op)
     if (op.checkout ? dialogOp() === op : slot.holds(op)) showPending(op)
     if (op.receiptRetry) return
@@ -1497,7 +1531,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
   const check = async (op: Operation & { buyer: string }, store: CartStore): Promise<boolean> => {
     // A part of a plan whose receipt is kept was bought: that is how it ends, whatever its record last said, with no read of
     // its sale and nothing cancelled or given back.
-    if (op.cartSplit && ledger.receipt(op.buyer, op.id)) {
+    if (op.cartSplit && ledger.receipt(op.buyer, op.id)?.planId === op.cartSplit.planId) {
       settled(op, 'succeeded')
       return true
     }
@@ -1668,9 +1702,11 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       if (!record) return
     }
     const foreign = !TERMINAL_STATES.includes(record.state) && !release
-    // Updated in place: a dialog this page shows for it keeps following the same operation.
+    // Updated in place: a dialog this page shows for it keeps following the same operation. What storage holds replaces what
+    // this page read before, a field gone from it included (the cart flag a plan's first part dropped when it was bound).
     const op: Operation = known ?? { ...record }
     const was = known?.state
+    if (known) for (const key of Object.keys(op) as (keyof Operation)[]) if (!PAGE_ONLY.has(key) && !(key in record)) delete op[key]
     Object.assign(op, record, { foreign, release: release ?? undefined })
     operations.set(op.id, op)
     if (known && was !== op.state) {
@@ -2709,7 +2745,12 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
           }
           const ran = await manaFlow.runCartSale(run, quote, planned.sale, wallet, live, progress, sold.get(planned.sale)!)
           if (ran.kind === 'went') {
-            const onChain = i < of - 1 && ran.confirmed && stillPending(run) && (await manaFlow.included(run))
+            // Only a part bought with its receipt kept lets the next go (move keeps a bound part unsettled until then). One on
+            // chain as itself, not final yet, is waited for a while, its watch reading it; the rest stays unsent meanwhile, and
+            // after, unless it then is bought with its receipt kept: still in the cart.
+            if (i < of - 1 && run.state !== 'succeeded' && !run.receiptUnkept && ran.confirmed && stillPending(run) && (await manaFlow.included(run))) {
+              await settledWithin(run, svc.cartPartWaitMs())
+            }
             if (run.state === 'succeeded') continue
             // Bought, but its receipt not kept yet: nothing after it starts, and the dialog says so (receiptUnkept).
             if (run.receiptUnkept) {
@@ -2721,7 +2762,6 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
               stopAfter(i + 1)
               break
             }
-            if (onChain) continue
             co.heldBy = run
             follow.push(run)
             stopAfter(i + 1, MANA_AFTER_PENDING_PART)

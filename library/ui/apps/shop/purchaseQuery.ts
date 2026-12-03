@@ -107,8 +107,12 @@ export interface ShopPurchase {
   available: boolean
   /** Opens the shell's purchase dialog for `item`; `input` is how BUY was pressed. */
   buy(item: CatalogItem, input?: PressedWith): Promise<ShopOpening>
-  /** Opens the shell's purchase dialog for the cart as CHECKOUT read it (InWorldCart.checkoutSnapshot): its lines, at its stamp. */
-  checkout(cart: CheckoutSnapshot, input?: PressedWith): Promise<ShopOpening>
+  /**
+   * Opens the shell's purchase dialog for the cart as CHECKOUT read it (InWorldCart.checkoutSnapshot): its lines, at its stamp.
+   * A guest's cart has no stamp (`{ lines }`): the shell's dialog asks them to sign in, and nothing is bought from a cart without
+   * one, so their CHECKOUT after signing in reads their own cart again.
+   */
+  checkout(cart: CheckoutSnapshot | { lines: ShopLine[] }, input?: PressedWith): Promise<ShopOpening>
   /** Opens it for several items bought together, not from the cart (an outfit's BUY). */
   buyAll(lines: ShopLine[], input?: PressedWith): Promise<ShopOpening>
   /** Opens the shell's BUY NAME dialog for `name`, in the mode the shell's capabilities said (`unavailable` from a shell that predates NAMEs). */
@@ -351,7 +355,10 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
       item.itemId == null ? Promise.resolve('unavailable') : request([{ contract: item.contractAddress.toLowerCase(), itemId: String(item.itemId), quantity: 1 }], false, input),
     [request]
   )
-  const checkout = useCallback((cart: CheckoutSnapshot, input?: PressedWith): Promise<ShopOpening> => request(cart.lines, true, input, cart.stamp), [request])
+  const checkout = useCallback(
+    (cart: CheckoutSnapshot | { lines: ShopLine[] }, input?: PressedWith): Promise<ShopOpening> => request(cart.lines, true, input, 'stamp' in cart ? cart.stamp : undefined),
+    [request]
+  )
   const buyAll = useCallback((lines: ShopLine[], input?: PressedWith): Promise<ShopOpening> => request(lines, false, input), [request])
   const buyName = useCallback(async (name: string, mode: ShopNamesMode, input?: PressedWith): Promise<ShopOpening> => {
     if (!inShell) return 'unavailable'

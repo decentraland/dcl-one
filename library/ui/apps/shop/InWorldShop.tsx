@@ -467,10 +467,17 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }
   // CHECKOUT buys the cart as storage holds it, at its stamp, never the lines drawn here: a change of this page's not written
   // yet, or another tab's since this rendered, is what the shell is asked about, or nothing is.
+  // A guest's CHECKOUT asks the shell to sign them in (its dialog's first step), with their cart left as it is: nothing is bought
+  // from a cart without its buyer's stamp, so the CHECKOUT after signing in reads the buyer's own cart afresh.
   const checkout = (input: PressedWith): void => {
     setCartOpen(false)
     void (async () => {
-      const snapshot = cartAccount == null ? 'unsaved' : await inWorldCart.checkoutSnapshot(cartAccount)
+      if (cartAccount == null) {
+        const opening = await purchase.checkout({ lines: cart.map((l) => ({ contract: l.contract, itemId: l.itemId, quantity: l.quantity })) }, input)
+        if (opening === 'unavailable') showToast("The purchase couldn't open. Try again in a moment.", { tone: 'error' })
+        return
+      }
+      const snapshot = await inWorldCart.checkoutSnapshot(cartAccount)
       if (snapshot === 'unsaved') {
         showToast("Your cart couldn't be saved, so nothing was bought. Try again in a moment.", { tone: 'error' })
         return
