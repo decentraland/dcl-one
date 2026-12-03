@@ -1103,7 +1103,7 @@ fn times_and_words_are_kept_as_the_signer_reads_them() {
     }
 }
 
-/// The coupon `apps/sites` builds signs a zero `allowedRoot` and `salt`, which
+/// The coupon the Shop's creator page builds signs a zero `allowedRoot` and `salt`, which
 /// the feed may spell `0x`, and a time may come as an integral float: what is
 /// stored is the signed word and the signed time.
 #[tokio::test]
