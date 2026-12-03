@@ -393,7 +393,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_pure_nix_hud_corpus_runs_after_nix_install_and_before_heavy_builds(self):
         workflow = (ci.ROOT / '.github/workflows/apis-sites-images.yml').read_text()
-        install = workflow.index('cachix/install-nix-action@')
+        install = workflow.index('uses: ./.github/actions/install-nix\n')
         corpus = workflow.index('run: python3 tooling/tests/check_hud_manifest_nix.py')
         build = workflow.index('run: nix build')
         self.assertLess(install, corpus)
@@ -876,6 +876,17 @@ class SelectionTest(unittest.TestCase):
         for name in ('react-web/src/App.tsx', 'react-web/pnpm-lock.yaml',
                      'react-web/bridge-scene/src/index.ts', 'deploy/web/engine/boot.js',
                      'deploy/web/service_worker.js'):
+            with self.subTest(path=name):
+                before = self.git('rev-parse', 'HEAD')
+                self.write('rendering/bevy-explorer/source/' + name, 'changed')
+                selected = ci.select(before, self.commit())
+                self.assertEqual({lane for lane in (*ci.LANES, 'native-matrix', 'scenes')
+                                  if selected[lane]}, {'web'})
+
+    def test_movement_scene_changes_rebuild_the_web_app_that_carries_it_not_the_engines(self):
+        # The web app exports the scene beside the engine; no Rust lane compiles it.
+        for name in ('movement-scene/src/index.ts', 'movement-scene/assets/clip.glb',
+                     'scripts/scene-export.mjs'):
             with self.subTest(path=name):
                 before = self.git('rev-parse', 'HEAD')
                 self.write('rendering/bevy-explorer/source/' + name, 'changed')
