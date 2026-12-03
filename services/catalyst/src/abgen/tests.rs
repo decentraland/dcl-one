@@ -389,8 +389,9 @@ async fn a_retryable_answer_pauses_sending_and_counts_no_attempt() {
         for entity in [&first, &second] {
             let (state, attempts, error) = row(&pool, entity).await;
             assert_eq!((state.as_str(), attempts), ("queued", 0), "{entity}");
+            // Only the claimed row gets this answer: the other keeps an earlier one.
             if let Some(error) = error {
-                assert!(error.starts_with(&format!("status {status}")), "{error}");
+                assert!(error.starts_with("status "), "{error}");
             }
         }
         assert_eq!(worker.pause.lock().delay, PAUSE_BASE * (1u32 << index));
