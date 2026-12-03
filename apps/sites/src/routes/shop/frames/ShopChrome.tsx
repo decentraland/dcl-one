@@ -21,7 +21,7 @@ import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
 import { useShopQuery } from "@dcl/one-ui";
 import { t } from "@shop/discovery/intl";
 import { localized, shopCampaignQuery, toContentfulLocale } from "@web-core/shop-campaign";
-import { MarketAnnouncementBar, MarketFooter } from "./MarketChrome";
+import { MarketFooter } from "./MarketChrome";
 import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
 import { ShopHeldCredits } from "./ShopCreditsChip";
 import ShopFooter from "./ShopFooter";
@@ -43,8 +43,12 @@ export function isLandPath(pathname: string): boolean {
   return /^\/shop\/lands(\/|$)/.test(pathname) || isLandTokenPath(pathname);
 }
 
+/** LAND is one of the Shop's own sections (its tab in the Shop's row), its browse and its token pages alike; a token
+ *  action (a LAND's included), rankings and accounts keep the Marketplace's row. */
 export function navSetFor(pathname: string): ShopNavSet {
-  return MARKETPLACE_ONLY.test(pathname) || TOKEN_ACTION.test(pathname) || isLandTokenPath(pathname) ? "marketplace" : "shop";
+  if (TOKEN_ACTION.test(pathname)) return "marketplace";
+  if (isLandPath(pathname)) return "shop";
+  return MARKETPLACE_ONLY.test(pathname) ? "marketplace" : "shop";
 }
 
 export function sectionFor(pathname: string, signedIn = true): ShopSection | undefined {
@@ -95,7 +99,8 @@ function ShopSubnav({ tabs, active, iap, signedIn, set }: { tabs: ShopNavTab[]; 
   const market = set === "marketplace";
   const FavoriteIcon = favActive ? GeneralFavoritesFilled : GeneralFavorites;
   const CartIcon = count > 0 ? ShopCartFilled : ShopCart;
-  const creditsCta = !iap && !market && !isLandPath(pathname);
+  // The Shop row's Buy Credits link, LAND's included: a way to the Credits page, while LAND itself is paid in MANA.
+  const creditsCta = !iap && !market;
   return (
     <ShopNavigation
       tabs={tabs}
@@ -165,7 +170,6 @@ export default function ShopChromeHost({ children, topbar, footer }: { children?
       topbar={topbar}
       tools={
         <>
-          {set === "marketplace" && !iap ? <MarketAnnouncementBar /> : null}
           <ShopSubnav tabs={tabs} active={sectionFor(pathname, signedIn)} iap={iap} signedIn={signedIn} set={set} />
         </>
       }

@@ -6684,6 +6684,10 @@
           "kind": "regular"
         },
         {
+          "name": "ShopPropertyCards.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "ShopPropertyCards.tsx",
           "kind": "regular"
         },
@@ -17209,11 +17213,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.module.css",
-      "sha256": "d1123926c5214c24075a81a0284a2918114563650979719a258a86eb1280383f"
+      "sha256": "de5b373b7d04c2528937f05c22f2945ad5719040c570ea51360bc341e2b02913"
     },
     {
       "path": "library/ui/apps/shop/ShopPropertyCards.tsx",
-      "sha256": "fd52e9d14e537d3285f1b4e58da39e0881db06c46c294fdf22b869aea1058fd8"
+      "sha256": "96a46bf1e2912cf25561673ed58c5ba9e2311831b53b6f6529b49ebe99e56365"
     },
     {
       "path": "library/ui/apps/shop/ShopPurchaseReceipt.module.css",
@@ -19481,7 +19485,7 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "f6c61b53793236e1d3a0e4f45b6df2af1b5ec1ef883576aced9820e516694abb"
+      "sha256": "a43e76f350e0c0e110e690c715050dadcbe19322a698f612bf377d812f1453f5"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
@@ -59800,6 +59804,21 @@
     {
       "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
       "to": "library/ui/components/ShopCard/ShopCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopPropertyCards.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
       "kind": "test:runtime"
     },
     {
