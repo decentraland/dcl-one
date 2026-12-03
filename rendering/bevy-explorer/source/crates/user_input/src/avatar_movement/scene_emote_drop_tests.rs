@@ -1,7 +1,7 @@
 //! Movement and jump input against a scene's emote that waits to start (`SceneEmoteRequest`),
-//! through the input modifier pick and `drop_scene_emote_on_input`, in their plugin order. The
-//! player stands on the scene's parcel, near its border with a neighbour's, and the movement
-//! scene drives them.
+//! through the input modifier pick and `drop_scene_emote_on_input`, in their plugin order, and
+//! the movement step's ground record. The player stands on the scene's parcel, near its border
+//! with a neighbour's, and the movement scene drives them.
 
 use std::time::Duration;
 
@@ -20,7 +20,6 @@ use super::*;
 
 const FORWARD: KeyCode = KeyCode::KeyW;
 const JUMP: KeyCode = KeyCode::Space;
-/// Frames of 20 ms: the coyote window closes in the eighth frame off the ground.
 const FRAME: Duration = Duration::from_millis(20);
 
 struct Harness {
@@ -54,22 +53,9 @@ impl Harness {
                     drop_scene_emote_on_input,
                 )
                     .chain(),
-            );
-        let mut movement = ActivePlayerComponent::<AvatarMovement>::from_config(&default());
-        movement.initiated_at = 1.0;
-        let player = app
-            .world_mut()
-            .spawn((
-                PrimaryUser::default(),
-                GlobalTransform::from_xyz(15.9, 0.0, -8.0),
-                AvatarDynamicState {
-                    jump_time: -1.0,
-                    ..default()
-                },
-                movement,
-            ))
-            .id();
-        app.insert_resource(PrimaryPlayerRes(player));
+            )
+            .add_systems(PostUpdate, record_ground_steps);
+        let player = spawn_player(&mut app, 0.0);
         let scene = spawn_scene(&mut app, "scene", IVec2::ZERO);
         let neighbour = spawn_scene(&mut app, "neighbour", IVec2::X);
         let mut harness = Self {
@@ -89,6 +75,15 @@ impl Harness {
             .world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .clear();
+    }
+
+    /// A frame `duration` after the previous one.
+    fn update_after(&mut self, duration: Duration) {
+        self.app
+            .insert_resource(TimeUpdateStrategy::ManualDuration(duration));
+        self.update();
+        self.app
+            .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
     }
 
     /// A scene's full-body emote for the player, as the trigger leaves it.
@@ -117,13 +112,6 @@ impl Harness {
             .press(key);
     }
 
-    fn release(&mut self, key: KeyCode) {
-        self.app
-            .world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .release(key);
-    }
-
     /// Off the ground: by a jump, or by walking off a ledge.
     fn airborne(&mut self, airborne: bool, jumped: bool) {
         let mut dynamics = self
@@ -147,6 +135,34 @@ impl Harness {
                 mode: Some(pb_input_modifier::Mode::Standard(standard)),
             })),
         ));
+    }
+}
+
+/// The player, the movement scene's last tick applied, `ground_height` above the ground.
+fn spawn_player(app: &mut App, ground_height: f32) -> Entity {
+    let mut movement = ActivePlayerComponent::<AvatarMovement>::from_config(&default());
+    movement.initiated_at = 1.0;
+    let player = app
+        .world_mut()
+        .spawn((
+            PrimaryUser::default(),
+            GlobalTransform::from_xyz(15.9, 0.0, -8.0),
+            AvatarDynamicState {
+                ground_height,
+                jump_time: -1.0,
+                ..default()
+            },
+            movement,
+        ))
+        .id();
+    app.insert_resource(PrimaryPlayerRes(player));
+    player
+}
+
+/// Stands in for the movement step's record of the ground (`apply_movement`).
+fn record_ground_steps(mut player: Query<&mut AvatarDynamicState>, time: Res<Time>) {
+    for mut dynamics in &mut player {
+        record_grounded(&mut dynamics, time.elapsed_secs_f64());
     }
 }
 
@@ -386,6 +402,33 @@ fn a_jump_press_in_the_air_drops_a_scene_emote_while_an_air_jump_or_the_glide_is
 /// it does nothing; past the coyote window it is an air jump.
 #[test]
 fn a_press_just_off_a_ledge_keeps_a_scene_emote_while_ground_jumps_are_disabled() {
+    for (off_the_ground, drops) in [(139, false), (141, true)] {
+        let mut harness = Harness::new();
+        harness.input_modifier(
+            harness.scene,
+            StandardInput {
+                disable_jump: Some(true),
+                ..default()
+            },
+        );
+        harness.update();
+        harness.scene_emote();
+        harness.update();
+        harness.airborne(true, false);
+        harness.press(JUMP);
+        harness.update_after(Duration::from_millis(off_the_ground));
+        assert_eq!(
+            harness.dropped(),
+            drops,
+            "{off_the_ground} ms off the ground"
+        );
+    }
+}
+
+/// The coyote window runs from the player's own last step on the ground: a new player entity in
+/// the air has none, so its press is an air jump.
+#[test]
+fn a_new_player_in_the_air_has_no_coyote_window() {
     let mut harness = Harness::new();
     harness.input_modifier(
         harness.scene,
@@ -395,18 +438,15 @@ fn a_press_just_off_a_ledge_keeps_a_scene_emote_while_ground_jumps_are_disabled(
         },
     );
     harness.update();
+    let previous = harness.player;
+    harness.app.world_mut().despawn(previous);
+    harness.player = spawn_player(&mut harness.app, 2.0);
+    // the input modifier pick takes the new player in two frames
+    harness.update();
+    harness.update();
     harness.scene_emote();
-    harness.update();
-    harness.airborne(true, false);
     harness.press(JUMP);
     harness.update();
-    assert!(!harness.dropped());
 
-    harness.release(JUMP);
-    for _ in 0..7 {
-        harness.update();
-    }
-    harness.press(JUMP);
-    harness.update();
     assert!(harness.dropped());
 }

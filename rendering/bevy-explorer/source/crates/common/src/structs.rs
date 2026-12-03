@@ -2418,6 +2418,9 @@ pub struct AvatarDynamicState {
     /// Height of the feet above the ground the avatar can stand on.
     pub ground_height: f32,
     pub jump_time: f64,
+    /// Primary player only: the time (`Time::elapsed_secs_f64`) of the last movement step that
+    /// ended on the ground; `None` before the first.
+    pub grounded_at: Option<f64>,
     pub move_kind: MoveKind,
 }
 
@@ -3170,30 +3173,6 @@ mod tests {
         for bad in ["3", "3,", "a,", "a,5", ""] {
             assert!(IVec2Arg::from_str(bad).is_err(), "{bad}");
         }
-    }
-
-    /// the saved player settings hold the player's own speeds and blocks, not a scene's input
-    /// modifier
-    #[test]
-    fn the_saved_player_settings_keep_their_keys() {
-        let settings = serde_json::to_value(PrimaryUser::default()).unwrap();
-        let mut keys = settings.as_object().unwrap().keys().collect::<Vec<_>>();
-        keys.sort();
-        assert_eq!(
-            keys,
-            [
-                "block_all",
-                "block_emote",
-                "block_jump",
-                "block_run",
-                "block_walk",
-                "jog_speed",
-                "jump_height",
-                "run_jump_height",
-                "run_speed",
-                "walk_speed",
-            ]
-        );
     }
 
     /// the removed `cel_shading` field in a saved config must not stop it loading

@@ -190,13 +190,6 @@ impl Plugin for AvatarAnimationPlugin {
                     .before(animate)
                     .in_set(SceneSets::PostLoop),
             );
-            app.configure_sets(
-                Update,
-                DropSceneEmoteOnInput
-                    .after(track_scene_emote_request)
-                    .before(animate)
-                    .in_set(SceneSets::PostLoop),
-            );
             app.add_console_command::<EmoteConsoleCommand, _>(emote_console_command);
         }
     }
@@ -274,7 +267,7 @@ pub struct LastEmoteCommand(EmoteCommand);
 /// On the player while a full-body emote a scene asked for (`triggerEmote`, `triggerSceneEmote`)
 /// has not started: while `animate` holds it for the avatar to stand still, and while its clip
 /// loads. The emotes of system scenes, the HUD's among them, are the player's own and get none.
-/// Input that would move the player meanwhile drops it (`DropSceneEmoteOnInput`): the player has
+/// Input that would move the player meanwhile drops it (`SceneEmoteDropped`): the player has
 /// moved on from the moment the scene chose, while their own emote waits for them to stand still.
 ///
 /// `command` is the `EmoteCommand` the request was made for. Other systems replace the player's
@@ -455,19 +448,13 @@ fn handle_trigger_emotes(
     for _ in perms.drain_fail(common::structs::PermissionType::PlayEmote) {}
 }
 
-/// Where the movement pipeline drops a scene's waiting emote on input (`SceneEmoteDropped`): after
-/// `track_scene_emote_request` ends the requests that no longer wait, before `animate` takes the
-/// command. The pipeline decides, as it knows what input would move the player.
-#[cfg(feature = "explorer")]
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DropSceneEmoteOnInput;
-
 /// Follows the player's `SceneEmoteRequest` until its emote starts: the request ends once its clip
 /// starts, when `animate` ends the emote before it starts, or when another command replaces it.
 /// A started emote is not dropped on input: the movement scene ends it, its animation no longer
-/// idle.
+/// idle. The movement pipeline drops a request on input (`SceneEmoteDropped`) after this ends the
+/// requests that no longer wait and before `animate` takes the command.
 #[cfg(feature = "explorer")]
-fn track_scene_emote_request(
+pub fn track_scene_emote_request(
     mut commands: Commands,
     player: Query<(
         Entity,
@@ -776,7 +763,7 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
 
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
-fn animate(
+pub fn animate(
     mut commands: Commands,
     mut avatars: Query<(
         Entity,
@@ -2704,7 +2691,7 @@ mod stop_tests {
 
 /// A scene's emote that waits to start, and input dropping it, through the systems the plugin
 /// runs, in its order: the trigger, the request's tracking, a stand-in for the movement pipeline's
-/// input check (`DropSceneEmoteOnInput`, which the forward key drops on) and `animate`, then a
+/// input check (`SceneEmoteDropped`, which the forward key sets) and `animate`, then a
 /// stand-in for the play system that starts every clip at once unless a test holds it loading.
 /// The player stands on a scene's parcel; the HUD's emotes come from a system scene.
 #[cfg(all(test, feature = "explorer"))]
@@ -2989,18 +2976,21 @@ mod scene_emote_input_tests {
         scene
     }
 
+    /// The request is reported as used once, dropped or not.
     #[test]
     fn movement_input_drops_a_waiting_scene_emote() {
         let mut harness = Harness::new();
         harness.scene_emote(WAVE);
         harness.update();
         assert_eq!(harness.playing(), None);
+        assert_eq!(harness.used(), [(WAVE.to_owned(), "scene")]);
 
         harness.press(FORWARD);
         harness.update();
         harness.stand_still();
 
         assert_eq!(harness.playing(), None);
+        assert_eq!(harness.used(), []);
     }
 
     #[test]
@@ -3037,6 +3027,11 @@ mod scene_emote_input_tests {
 
         assert_eq!(harness.upper_body(), urn(WAVE));
         assert_eq!(harness.used(), [(WAVE.to_owned(), "scene")]);
+        assert!(!harness
+            .app
+            .world()
+            .entity(harness.player)
+            .contains::<SceneEmoteRequest>());
     }
 
     /// The request follows the last of two in a frame, the command the player is left with.
@@ -3100,21 +3095,6 @@ mod scene_emote_input_tests {
         harness.stand_still();
 
         assert_eq!(harness.playing(), None);
-    }
-
-    #[test]
-    fn a_dropped_scene_emote_is_reported_as_used_once_at_its_request() {
-        let mut harness = Harness::new();
-        harness.scene_emote(WAVE);
-        harness.update();
-        assert_eq!(harness.used(), [(WAVE.to_owned(), "scene")]);
-
-        harness.press(FORWARD);
-        harness.update();
-        harness.stand_still();
-
-        assert_eq!(harness.playing(), None);
-        assert_eq!(harness.used(), []);
     }
 
     #[test]
