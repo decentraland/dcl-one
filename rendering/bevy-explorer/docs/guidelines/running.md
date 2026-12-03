@@ -591,7 +591,8 @@ State, in every build:
   source was created), `retryDelaySeconds` (the wait before the scheduled one, else null),
   `retryGaveUp` and `lastError`.
 - `/auto_graphics_state`: Auto Graphics' reading (enabled, phase, rung, the shadows, render scale and bloom it
-  lowered, and the messages the controller raised). `/auto_graphics_notice` raises a sample message
+  lowered, the last frame and CPU medians, the display's frame time, the seconds left of the warm-up
+  and before the next descent, and the messages the controller raised). `/auto_graphics_notice` raises a sample message
   (shadows off, 70%, not counted) without changing any setting, to check the HUD's Auto Graphics toast.
 
 On the web only:
