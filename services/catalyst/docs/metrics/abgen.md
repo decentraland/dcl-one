@@ -14,7 +14,7 @@ measures this. A family is absent from the scrape until its first observation.
 | `abgen_conversion_oldest_open_age_seconds` | gauge, seconds | `record_open` | Seconds since the oldest of those rows was queued, or queued again for a resend or an operator requeue (`queued_at`); 0 when none is open. |
 | `abgen_conversion_failed_rows` | gauge | `record_open` | Rows in `ops.abgen_conversion` that are `failed`. |
 
-Only the serve process holding the job's lease reports the gauges, and it sets all three to 0 when
+Only the serve process holding the job's lease reports the gauges, and it sets all four to 0 when
 it loses the lease. Query them with `max(...)` across serve replicas. A growing
 `abgen_conversion_oldest_open_age_seconds` means the function is unreachable, throttling or
 refusing the node's identity (a blocked send keeps its row open); `last_error` of the oldest open
@@ -22,7 +22,9 @@ row says which. Failed rows are entities the function refused individually, that
 attempts or that had no result after three sends; `last_error` says which. A sustained
 `abgen_conversion_awaiting_rows` at 50 stops sends until results appear: the function is slow, at
 its concurrency cap or dropping events. A rate of `unknown` verifications means the CDN does not
-answer. Alert on `max(abgen_conversion_failed_rows) > 0` and on a growing awaiting gauge.
+answer. Many rows failing with "no result appeared after 3 sends" while the function reports successes
+mean `ABGEN_RESULT_CDN` does not name the function's results (a wrong bucket or prefix answers 403 or
+404 to every check). Alert on `max(abgen_conversion_failed_rows) > 0` and on a growing awaiting gauge.
 
 `GET /abgen-conversion/status` reports `enabled`, `open`, `oldestOpenAgeSeconds`,
 `awaitingVerification` and `failed` as JSON counts, read from the table on any replica, for a check

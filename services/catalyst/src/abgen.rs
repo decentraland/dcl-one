@@ -733,8 +733,9 @@ impl Worker {
     async fn verify_due(&self, cancel: &CancellationToken) -> sqlx::Result<()> {
         let started = now();
         let due: Vec<(String, i32, NaiveDateTime)> = sqlx::query_as(
-            // `sent_at` is set with every `sent`; the fallback only keeps the read total.
-            "SELECT entity_id, sends, COALESCE(sent_at, updated_at) FROM ops.abgen_conversion \
+            // `sent_at` is set with every `sent`; the fallback, `queued_at`, only keeps the read total and
+            // does not move with a check, so a row without a `sent_at` still ages out.
+            "SELECT entity_id, sends, COALESCE(sent_at, queued_at) FROM ops.abgen_conversion \
              WHERE status = 'sent' AND next_attempt_at <= $1 \
              ORDER BY next_attempt_at, entity_id LIMIT $2",
         )

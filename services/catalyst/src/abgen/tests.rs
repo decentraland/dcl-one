@@ -1121,10 +1121,73 @@ async fn a_manifest_without_an_exit_code_is_no_answer_and_the_address_is_checked
     cdn.publish("bafynocode", "windows", 0);
     assert_eq!(reader.seen("bafynocode").await, Seen::Converted);
 
-    for bad in ["", "ab-cdn.example.org", "ftp://cdn.example.org", "file:///etc"] {
+    for bad in [
+        "",
+        "ab-cdn.example.org",
+        "ftp://cdn.example.org",
+        "file:///etc",
+        "http://localhost:9",
+        "http://127.0.0.1/",
+        "https://cdn/",
+        "https://user:pass@cdn.example.org",
+        "https://cdn.example.org/?a=1",
+        "https://cdn.example.org/#part",
+    ] {
         assert!(cdn::Cdn::new(bad).is_err(), "{bad}");
     }
     assert!(cdn::Cdn::new("https://cdn.example.org/").is_ok());
+}
+
+#[tokio::test]
+async fn an_oversized_body_and_a_redirect_are_no_answer() {
+    let cdn = cdn::fake::Fake::start().await;
+    let reader = cdn::Cdn::with_client(crate::http::Outbound::for_tests(), &cdn.origin);
+    cdn.answer("bafybig", "mac", 200, &"x".repeat((4 << 20) + 1));
+    assert!(matches!(reader.seen("bafybig").await, Seen::Unknown(_)));
+    cdn.answer("bafymoved", "mac", 302, "");
+    assert!(matches!(reader.seen("bafymoved").await, Seen::Unknown(_)));
+}
+
+#[tokio::test]
+async fn a_sent_row_without_a_send_time_ages_out_from_its_queueing() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let cdn = cdn::fake::Fake::start().await;
+    cdn.fall_back_to(503);
+    let worker = with_cdn(worker(&pool, "http://127.0.0.1:1"), &cdn.origin);
+    let entity = id("bafynosendtime");
+    queue_active(&pool, &entity).await;
+    set_status(&pool, &entity, "sent").await;
+    sqlx::query(
+        "UPDATE ops.abgen_conversion SET sends = 1, \
+         queued_at = timezone('UTC', now()) - interval '200 minutes', \
+         next_attempt_at = timezone('UTC', now()) - interval '1 second' WHERE entity_id = $1",
+    )
+    .bind(&entity)
+    .execute(&pool)
+    .await
+    .unwrap();
+    worker.verify_due(&CancellationToken::new()).await.unwrap();
+    // The send had one send left to spend, and the unreadable result still ends the row.
+    let (status, _, sends, _, error) = verification(&pool, &entity).await;
+    assert_eq!((status.as_str(), sends), ("failed", 1));
+    assert_eq!(
+        error.as_deref(),
+        Some("the result could not be read 3 hours after send 1")
+    );
+}
+
+#[tokio::test]
+async fn a_status_query_that_fails_answers_503_without_caching() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    pool.close().await;
+    let (status, cache, document) = status_document(&pool, true).await;
+    assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(cache, "no-store");
+    assert_eq!(document, serde_json::json!({ "error": "unavailable" }));
 }
 
 #[tokio::test]

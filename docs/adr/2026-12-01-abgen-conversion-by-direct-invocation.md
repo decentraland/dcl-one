@@ -121,11 +121,15 @@ credentials.
   the converter's own manifest per platform, an object the converter writes last, read
   with a size-capped `GET`; the keys are the converter's output, not a
   third party's contract. Availability: the results address is the function's own store; when it does
-  not answer, rows stay `sent`, nothing is resent or failed, and `abgen_conversion_verifications_total`
-  counts `unknown`. Platforms: the two the converter publishes; a third platform or a moved key
+  not answer, rows stay `sent`, nothing is resent, and three hours after the send a row still
+  unreadable ends `failed`; `abgen_conversion_verifications_total` counts `unknown` meanwhile. Platforms: the two the converter publishes; a third platform or a moved key
   changes the check with the converter. Falsification: a function dropping every event ends each row
   `failed` after three sends and about three hours; a function that is only slow stays under the
   50-row gate and converts inside the window.
+- An `ABGEN_RESULT_CDN` that is reachable but does not name the function's results (a wrong bucket
+  or prefix) answers 403 or 404 to every check, so every entity is sent three times and ends
+  `failed`. The node has no way to tell it from a function that converts nothing; the symptom is
+  many `failed` rows with the function reporting successes ([metrics](../../services/catalyst/docs/metrics/abgen.md)).
 - The results address must be a passive store: a GET of a missing manifest must start no work. An
   address that builds on request must not be used, since each check would then start the conversion
   it verifies. This is an operator-side assumption; the node cannot test it.

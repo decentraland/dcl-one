@@ -48,12 +48,22 @@ pub struct Cdn {
 }
 
 impl Cdn {
-    /// A reader of the CDN at `base`, which must be an `http(s)` URL with a
-    /// host; the message names no value.
+    /// A reader of the CDN at `base`: a public `http(s)` URL with no credentials, query
+    /// or fragment; the message names no value.
     pub fn new(base: &str) -> anyhow::Result<Self> {
-        let valid = url::Url::parse(base.trim())
-            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some());
-        anyhow::ensure!(valid, "ABGEN_RESULT_CDN is not an http(s) URL");
+        // The request path refuses private, internal and single-label hosts and follows no
+        // redirect, so such an address would answer `Unknown` for every check: refuse it here.
+        let valid = http::is_safe_http_url(base)
+            && url::Url::parse(base.trim()).is_ok_and(|url| {
+                url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            });
+        anyhow::ensure!(
+            valid,
+            "ABGEN_RESULT_CDN is not a public http(s) URL without credentials, query or fragment"
+        );
         let client = Outbound::new(HttpClientCfg::default().with_total_timeout(REQUEST_TIMEOUT))
             .context("building the asset-bundle CDN client")?;
         Ok(Self::with_client(client, base))

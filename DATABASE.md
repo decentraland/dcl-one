@@ -5812,7 +5812,8 @@ five minutes for up to an hour a send: at most five rows a pass, 500 ms apart,
 a pass each five-second tick and at most two requests for a row, so the CDN sees
 at most ten requests in a burst of about two seconds, about two a second over
 the pass, and at most 50 rows await at once. The status route runs one statement of four counts over the three
-partial indexes, at most once in ten seconds for all callers of a replica.
+partial indexes; an answered query is cached for ten seconds for all callers of a
+replica, a failing one is not (the route answers 503 and the next call asks again).
 
 Invariants:
 
