@@ -19,6 +19,10 @@
   inset: 0;
   pointer-events: none;
 }
+/* Under the full-screen Shop: nothing of the lobby painted (its stage, an empty measured box, stays). */
+.underShop > :not(.stage) {
+  visibility: hidden;
+}
 
 .standIn {
   position: absolute;
@@ -157,7 +161,6 @@
   height: 32px;
   border: 1px solid var(--lobby-white-20);
   border-radius: 16px;
-  background: var(--white) center / cover no-repeat;
 }
 .profileName {
   max-width: 160px;

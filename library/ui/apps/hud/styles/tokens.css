@@ -81,8 +81,6 @@
   --shop-chip-bg: var(--dcl-transparencies-black-20); /* Transparencies/Black 20: a category chip (what an item hides) */
   --brand-purple: var(--dcl-brand-purple); /* Brand/Purple: a card's thumbnail base, the skeleton's band */
   --brand-purple-dark: var(--dcl-brand-purple-dark); /* Brand/Purple Dark: the skeleton's base */
-  --name-card-base: #604cb0; /* the Shop's NAME card art, under its glows */
-  --name-card-shine: #d3d3d3; /* the Shop's NAME card art's shine border */
 
   /* status */
   --online: #57df41;
@@ -326,7 +324,6 @@
   --type-46: 46px; /* the sign-in screens' title */
   --type-48: 48px; /* the sign-in method and code screens' title */
   --type-60: 60px;
-  --type-shop-nametag: 32.44px; /* the Shop's NAMEs nametag over the avatar: the 18px nametag at 1.802× */
   --type-name-card-label: 24.36px; /* the NAME card art's "Name" */
   --type-name-card-domain: 16.24px; /* the NAME card art's "DCL.ETH" */
   --h2-tracking: -0.5px; /* the design's typography/h2 (Inter Semi Bold 60) */
@@ -399,6 +396,7 @@
   --lobby-ink: var(--dcl-neutrals-snow);
   --lobby-ink-dim: rgb(191, 191, 199);
   --ease-outcubic: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --dur-avatar-fade: 500ms; /* the passport's avatar fading in once loaded */
   --type-96: 96px;
   --fw-light: 300;
   --fw-regular: 400;

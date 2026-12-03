@@ -16,6 +16,26 @@
 //! a newer revision. A pass whose sources are not all published builds
 //! nothing and keeps the held grid; until a grid exists the map routes answer
 //! the unavailable envelope naming the source the build waits for.
+//!
+//! Not carried: the atlas's status checks (`/health/live`, `/health/ready`,
+//! `/health/startup`). The map reports its readiness in the node's own
+//! readiness report, the root `/health`, which requires a `map` check (the
+//! grid is held) wherever the map is configured, so the map mounts no
+//! `/health/*` of its own under `/api`.
+//!
+//! Not carried either: the atlas's S3 tile snapshots. It wrote `tiles/v1/latest.json`,
+//! `tiles/v2/latest.json` and `tiles/timestamp.json` to `AWS_S3_BUCKET`
+//! (served through assets-cdn.decentraland.org) and, behind the
+//! `atlas-redirect-to-s3` flag, redirected unfiltered `/v{1,2}/tiles` there
+//! with a 302. This node answers those routes directly with 200, so it
+//! writes none. The other references found in the organization are
+//! `decentraland/explorer-e2e-infra`'s map fixture, which stubs that 302's
+//! target (`/tiles/v1/latest.json` and `/assets-cdn/tiles/v1/latest.json`)
+//! for its local stack, and atlas-server's own tests; Unity Explorer's URL
+//! table (`DecentralandUrlsSource.cs`) names no tile object. At cutover,
+//! operations should confirm no explorer build requests the CDN objects
+//! directly and then expire `tiles/*` in the atlas's bucket, so a reader that
+//! was missed fails visibly instead of reading frozen tiles.
 
 pub mod build;
 pub mod http_cache;
@@ -24,6 +44,7 @@ pub mod png;
 pub use png::FAMILIES;
 pub mod render;
 pub mod tiles;
+pub use tiles::FAMILIES as TILE_FAMILIES;
 
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
@@ -33,7 +54,8 @@ use std::time::{Duration, Instant};
 use crate::shared::routing::get;
 use anyhow::Context as _;
 use axum::Router;
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
 use chrono::NaiveDateTime;
 use parking_lot::RwLock;
 use serde::Deserialize;
@@ -44,7 +66,7 @@ use super::{Shared, mirror};
 use crate::casts;
 use crate::chain_index::source::{Source, unavailable};
 use crate::jobs::JobContext;
-pub use build::{LandMarket, LandMarketError, LandMarketSnapshot};
+pub use build::{LandMarket, LandMarketError, LandMarketSnapshot, ParcelData};
 use tiles::{Tile, TileType};
 
 /// The pass marker in `explore_api.mirror_passes` (`GET /mirrors`).
@@ -70,11 +92,46 @@ pub const CHECK_RECORD_INTERVAL: Duration = Duration::from_secs(60);
 /// many times a minute does not cost that each time.
 pub const MIN_PUBLISH_INTERVAL: Duration = Duration::from_secs(60);
 const RESPONSE_CACHE_TTL: Duration = Duration::from_secs(120);
+/// How long a parcel data document Shop answered is reused
+/// ([`meta::parcel_document`]), and how many are held.
+const PARCEL_DOC_TTL: Duration = Duration::from_secs(60);
+const PARCEL_DOC_ENTRIES: usize = 8192;
+/// Parcel data reads in flight at once, and how long a request waits for a
+/// slot before answering without the document.
+const PARCEL_READS: usize = 4;
+const PARCEL_READ_WAIT: Duration = Duration::from_secs(2);
+/// After a refused or failed read, how long requests answer without asking.
+const PARCEL_REFUSED_BACKOFF: Duration = Duration::from_secs(5);
 const PNG_CACHE_ENTRIES: usize = 256;
 const TILES_CACHE_ENTRIES: usize = 512;
 const PNG_CACHE_BYTES: usize = 128 << 20;
 const TILES_CACHE_BYTES: usize = 256 << 20;
 const FLIGHT_PRUNE_AT: usize = 64;
+
+/// A cached body as a response body that shares the cache's allocation: a
+/// slow reader of a large body holds a reference, not a copy of its own.
+pub(super) fn shared_body(body: Arc<Vec<u8>>) -> bytes::Bytes {
+    struct Held(Arc<Vec<u8>>);
+    impl AsRef<[u8]> for Held {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+    bytes::Bytes::from_owner(Held(body))
+}
+
+/// The answer to a miss that could not start its render or build in time.
+pub(crate) fn busy(what: &'static str) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [
+            (axum::http::header::RETRY_AFTER, "5"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        what,
+    )
+        .into_response()
+}
 
 pub struct Grid {
     pub tiles: HashMap<String, Tile>,
@@ -88,6 +145,12 @@ pub struct Grid {
     pub digest: [u8; 32],
     /// Mixed into ETags and cache keys, so two grids with one stamp still differ.
     pub content_tag: u64,
+    /// `/v2/tiles/info`'s `landVersion` ([`tiles::land_version`]) and
+    /// `overlayVersion` ([`tiles::overlay_version`]), computed once when the
+    /// grid is built or loaded, so every process serving a revision answers
+    /// the same pair; never stored in the row.
+    pub land_version: String,
+    pub overlay_version: String,
     /// estate id -> coords of its owned parcels (estate map.png selection).
     pub estates_owned: HashMap<String, Vec<(i32, i32)>>,
     /// estate id -> coords of every parcel carrying it (the fallback selection).
@@ -178,12 +241,16 @@ impl Grid {
             content_tag ^= b as u64;
             content_tag = content_tag.wrapping_mul(0x0000_0100_0000_01b3);
         }
+        let land_version = tiles::land_version(&tiles);
+        let overlay_version = tiles::overlay_version(&land_version, &tiles);
         Self {
             tiles,
             last_updated_at,
             fetched_at,
             digest,
             content_tag,
+            land_version,
+            overlay_version,
             estates_owned,
             estates_all,
             bounds,
@@ -313,6 +380,15 @@ pub struct MapState {
     png_cache: ResponseCache,
     tiles_cache: ResponseCache,
     tiles_flights: parking_lot::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The tile bodies being built ([`tiles::MAX_CONCURRENT_BUILDS`]).
+    tile_builds: tokio::sync::Semaphore,
+    /// Parcel data documents Shop answered, by LAND token id (`None`: the
+    /// token has none), so a document request rarely takes a connection.
+    parcel_docs: crate::shared::cache::TtlMap<String, Option<ParcelData>>,
+    /// The parcel data reads in flight ([`PARCEL_READS`]).
+    parcel_reads: tokio::sync::Semaphore,
+    /// Until when no parcel data read is made after one was refused.
+    parcel_refused_until: parking_lot::Mutex<Option<Instant>>,
     #[cfg(test)]
     tiles_builds: std::sync::atomic::AtomicUsize,
     /// Awaited by the next [`watch_marks`] right after it reads the cursor:
@@ -345,6 +421,10 @@ impl MapState {
                 TILES_CACHE_BYTES,
             ),
             tiles_flights: Default::default(),
+            tile_builds: tokio::sync::Semaphore::new(tiles::MAX_CONCURRENT_BUILDS),
+            parcel_docs: crate::shared::cache::TtlMap::bounded(PARCEL_DOC_TTL, PARCEL_DOC_ENTRIES),
+            parcel_reads: tokio::sync::Semaphore::new(PARCEL_READS),
+            parcel_refused_until: parking_lot::Mutex::new(None),
             #[cfg(test)]
             tiles_builds: Default::default(),
             #[cfg(test)]
@@ -399,6 +479,11 @@ impl MapState {
             axum::http::HeaderValue::from_static("no-store"),
         );
         resp
+    }
+
+    /// The slots a tiles miss builds its body in.
+    pub(super) fn tile_builds(&self) -> &tokio::sync::Semaphore {
+        &self.tile_builds
     }
 
     /// The lock a tiles miss holds while building `key`'s body.
@@ -997,9 +1082,13 @@ async fn publish(
         items: casts::len_i64(tiles.len()),
         cursor: Some(stamp.to_string()),
     };
-    state
-        .map
-        .install_newer(Grid::from_parts(tiles, stamp, built_at, digest));
+    // Indexing the grid and hashing its versions walks every tile: off the
+    // async workers, as the load path does.
+    let grid =
+        tokio::task::spawn_blocking(move || Grid::from_parts(tiles, stamp, built_at, digest))
+            .await
+            .context("indexing the built grid")?;
+    state.map.install_newer(grid);
     if state.map.last_updated_at() == stamp {
         state
             .map

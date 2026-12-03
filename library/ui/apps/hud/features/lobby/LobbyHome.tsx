@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import closeIcon from '../../assets/map/panel/close-thin.png'
+import creditsIcon from '../../assets/sidebar-shop/credits.svg?no-inline'
 import cursorRotate from '../../assets/lobby/cursor-rotate.png'
 import arrowLeft from '../../assets/map/panel/arrow-left.png'
 import editIcon from '../../assets/lobby/edit-icn.png'
@@ -12,6 +13,7 @@ import mouseLeft from '../../assets/lobby/icon-mouse-left.png'
 import notificationsOff from '../../assets/lobby/notifications-off.png'
 import notificationsOn from '../../assets/lobby/notifications-on.png'
 import placesIcon from '../../assets/lobby/places-off.png'
+import shopIcon from '../../assets/sidebar-rail/shop.svg?no-inline'
 import { BarButton, MaskIcon } from '@dcl/one-ui'
 import { ContextMenu, showToast } from '../../design'
 import { isNativeHud, serviceUrl } from '@hud-host'
@@ -34,8 +36,9 @@ import * as lobbyAnalytics from '@explorer-core/features/lobby/lobbyAnalytics'
 import type { Community, EventData, Friend } from '@explorer-core/engine/protocol'
 import { modalHole } from '../backpack/BackpackModal'
 import { EngineViewport } from '../engine/EngineViewport'
-import { DEGREES_PER_PX } from '../engine/AvatarDragSurface'
+import { createAvatarTurner, type AvatarTurner } from '../engine/avatarTurner'
 import { openCommunityModal } from '../communities/CommunityModal'
+import { useBuyCredits, useCredits, wholeCredits } from '../credits/useCredits'
 import { openEventDetail } from '../events/EventDetail'
 import { eventCalendarUrl, eventCopyLink, eventShareUrl } from '../events/eventFormat'
 import { lobbyEvents } from '../events/eventsStore'
@@ -46,10 +49,11 @@ import { useReelList } from '../gallery/useReelList'
 import { useStoredProfile } from '../login/useStoredProfile'
 import { openPlaceDetail } from '../places/PlaceDetail'
 import { openPassport } from '../profile/Passport'
+import { openWebShop, shopInWorld } from '../shop/whereShopOpens'
 import { signOutOfWorld } from '../gate/signOutOfWorld'
 import { useSession } from '../session/SessionContext'
 import { SIGNING_IN_PICK, type Destination } from '../session/useEngineSession'
-import { profilePictureStyle, type ConnectedFriend } from './LobbyCards'
+import { LobbyPicture, type ConnectedFriend } from './LobbyCards'
 import { CustomizeModal, DropMarker, EditorGrids, WidgetHandle, WidgetPreview, useLayoutEditor } from './LobbyEditor'
 import { openExploreSection, type ExploreSection } from './ExploreSectionModal'
 import { LobbyProfileMenu } from './LobbyProfileMenu'
@@ -204,6 +208,8 @@ export function LobbyHome({
   const startup = onClose == null
   const profile = session.profile.data
   const stored = useStoredProfile(session.login.account ?? undefined)
+  const credits = useCredits(true)
+  const buyCredits = useBuyCredits()
   const rootRef = useRef<HTMLDivElement>(null)
   const { canvas, toCanvas } = useCanvas(rootRef)
 
@@ -304,6 +310,15 @@ export function LobbyHome({
     if (section === 'places' || section === 'events') lobbyAnalytics.sectionOpened(section)
     moveOn()
     openExploreSection(section)
+  }
+  // The whole in-world Shop, over the lobby, where this HUD runs it (as the navigation bar's Shop decides);
+  // otherwise the web Shop in a new tab.
+  const [inWorldShop] = useState(shopInWorld)
+  const openShop = (): void => {
+    clickButton('SHOP', 'LOBBY')
+    moveOn()
+    if (inWorldShop) session.shop.toggle()
+    else openWebShop()
   }
 
   /** False when the place names nowhere to travel to or the pick is refused. */
@@ -478,6 +493,12 @@ export function LobbyHome({
   }
 
   const press = useRef<{ id: number; x: number; lastX: number; dragging: boolean } | null>(null)
+  // The avatar's turn under the drag, coasting after it as the Backpack's does; stopped when the lobby goes.
+  const turnLobby = useRef(session.turnLobbyAvatar)
+  turnLobby.current = session.turnLobbyAvatar
+  const turner = useRef<AvatarTurner | null>(null)
+  turner.current ??= createAvatarTurner((degrees) => turnLobby.current(degrees))
+  useEffect(() => () => turner.current?.stop(), [])
   // a press that turned the avatar ends in no click
   const dragged = useRef(false)
   const onAvatarDown = (e: React.PointerEvent): void => {
@@ -501,7 +522,7 @@ export function LobbyHome({
     rotateAt.current = at
     placeAt(rotateRef.current, at)
     setRotating(true)
-    session.turnLobbyAvatar(((e.clientX - p.lastX) / scale) * DEGREES_PER_PX)
+    turner.current?.drag(e.clientX - p.lastX)
     p.lastX = e.clientX
   }
   const onAvatarUp = (e: React.PointerEvent): void => {
@@ -550,7 +571,9 @@ export function LobbyHome({
   )
 
   return (
-    <div ref={rootRef} className={cx(styles.root, editing && styles.editing)} style={backpackHole}>
+    // Under the full-screen Shop the lobby paints nothing: the Shop's avatar window is the engine's, and the lobby's widgets
+    // and gradient would show through it. Its stage stays where it is, measured, and the lobby comes back as it was.
+    <div ref={rootRef} className={cx(styles.root, editing && styles.editing, session.shop.open && styles.underShop)} style={backpackHole}>
       {/* the Backpack opens over the lobby: the engine sets the lobby's stage aside, as it is, until it closes */}
       <div className={styles.stage}>
         <EngineViewport region="lobby" report={setEngineViewport} />
@@ -615,6 +638,16 @@ export function LobbyHome({
           <img src={eventsIcon} alt="" width={32} height={32} />
           <span className={styles.pillLabel}>Events</span>
         </BarButton>
+        <BarButton open={inWorldShop && session.shop.open} onClick={openShop}>
+          <img src={shopIcon} alt="" width={32} height={32} draggable={false} />
+          <span className={styles.pillLabel}>Shop</span>
+        </BarButton>
+        {credits != null && (
+          <BarButton aria-label={`${wholeCredits(credits)} Credits. Buy Credits`} onClick={(e) => buyCredits(e.detail === 0 ? 'keyboard' : 'pointer')}>
+            <img src={creditsIcon} alt="" width={32} height={32} draggable={false} />
+            <span className={styles.pillLabel}>{wholeCredits(credits)}</span>
+          </BarButton>
+        )}
         <BarButton
           shape="round"
           open={session.notifications.open}
@@ -630,7 +663,7 @@ export function LobbyHome({
           <img src={session.notifications.open ? notificationsOn : notificationsOff} alt="" width={32} height={32} />
         </BarButton>
         <BarButton className={styles.profile} aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
-          <span className={styles.profilePicture} style={profilePictureStyle(nameColor, profile?.picture)} />
+          <LobbyPicture name={profile?.name || 'Guest'} color={nameColor} picture={profile?.picture} size={32} className={styles.profilePicture} />
           <span className={styles.profileName}>{profile?.name || 'Guest'}</span>
         </BarButton>
         {onClose && (
