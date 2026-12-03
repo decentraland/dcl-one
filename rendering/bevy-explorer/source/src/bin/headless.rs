@@ -499,6 +499,23 @@ fn main() -> AppExit {
         wallet,
     );
     app.insert_resource(delegations);
+    // a server's systems are small: running them in order beats handing each to a compute thread
+    if common::util::headless_switch("SINGLE_THREADED") {
+        use bevy::{
+            app::{RunFixedMainLoop, SpawnScene},
+            ecs::schedule::ExecutorKind,
+        };
+        let in_order = |schedule: &mut Schedule| {
+            schedule.set_executor_kind(ExecutorKind::SingleThreaded);
+        };
+        app.edit_schedule(First, in_order)
+            .edit_schedule(PreUpdate, in_order)
+            .edit_schedule(RunFixedMainLoop, in_order)
+            .edit_schedule(Update, in_order)
+            .edit_schedule(SpawnScene, in_order)
+            .edit_schedule(PostUpdate, in_order)
+            .edit_schedule(Last, in_order);
+    }
     if !args.server_mode {
         // a test client answers `/world_state` (and, from the comms plugin, `/chat_history` and
         // `/voice_state`) without a window; with a token, the loopback server runs them

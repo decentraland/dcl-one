@@ -1174,3 +1174,9 @@ mod join_relative_tests {
         }
     }
 }
+
+/// A headless server tuning switch, `DCL_HEADLESS_<name>`: on unless set to `0`. Callers gate it
+/// on running without a renderer.
+pub fn headless_switch(name: &str) -> bool {
+    std::env::var(format!("DCL_HEADLESS_{name}")).map_or(true, |v| v != "0")
+}
