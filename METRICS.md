@@ -1297,3 +1297,22 @@ reads took 7.80 and 7.43 seconds. The Polygon count and page each performed
 Polygon count after a rebuild reached the 300-second statement timeout. Under
 the revised layout it used the reader key of network, contract, and token for
 each lookup.
+
+## Durable webhook receipts
+
+Every serve samples the shared PostgreSQL budget after its independent webhook
+cleanup pass, scheduled every five seconds after the preceding pass.
+`comms_webhook_receipts` counts retained receipts and
+`comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
+Both describe one database and are duplicated by replicas: do not sum replica
+samples to estimate fleet use. Neither measures PostgreSQL table/index/WAL size
+or process memory. `comms_webhook_budget_sample_ok` is one after a successful
+sample and zero after a failed sample; failure retains the previous gauge values,
+which must not be treated as a fresh observation.
+
+`comms_webhook_compacted_receipts_total` and
+`comms_webhook_compacted_bytes_total` count receipts and their accounted bytes
+released by that process after committed cleanup. These process counters can be
+summed across replicas. Cleanup cannot release pending obligations or durable
+room, identity and ingress watermarks. Budget saturation rejects new receipts;
+backoff does not free the space held by an unavailable required receiver.
