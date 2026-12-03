@@ -881,8 +881,10 @@ impl PulseServer {
         wallet: Option<&str>,
         aoi: &[SceneListenerAoi],
     ) -> bool {
-        let trusted_host =
-            wallet.is_some_and(|wallet| self.authoritative_listener_wallets.contains(wallet));
+        let trusted_host = wallet.is_some_and(|wallet| {
+            self.authoritative_listener_wallets
+                .contains(&wallet.to_ascii_lowercase())
+        });
         let trusted_ip = self
             .peers
             .get(&peer)

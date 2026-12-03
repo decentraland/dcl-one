@@ -63,7 +63,7 @@ pub const ENV_DOCS: &[(&str, &str)] = &[
     ),
     (
         "AUTHORITATIVE_SERVER_ADDRESS",
-        "authoritative scene host wallets, comma-separated (catalyst secrets init writes one); every listed wallet can exceed the parcel budget on authenticated listener handshakes and updates for encoded AoIs up to 4096 bytes; a malformed value fails startup",
+        "authoritative scene host wallet (catalyst secrets init writes one); Pulse alone accepts a comma-separated list here. Each listed wallet can exceed the parcel budget on authenticated listener handshakes and updates for encoded AoIs up to 4096 bytes; a malformed value fails startup",
     ),
     (
         "PULSE_BANS_URL",

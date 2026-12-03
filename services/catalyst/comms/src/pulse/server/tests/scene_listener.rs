@@ -800,29 +800,52 @@ async fn scene_listener_handshake_rejects_overlong_realm() {
 }
 
 #[tokio::test]
-async fn scene_listener_handshake_duplicate_wallet_evicts() {
+async fn authoritative_listener_takeover_waives_the_per_realm_charge() {
     let mut srv = PulseServer::new();
     let (base, wallet, now_ms) = signed_handshake_request().await;
+    let checksummed = wallet
+        .parse::<alloy::primitives::Address>()
+        .unwrap()
+        .to_checksum(None);
+    assert_ne!(checksummed, wallet);
+    crate::pulse::env::apply_scene_listener_env(&mut srv, &|key| {
+        (key == "AUTHORITATIVE_SERVER_ADDRESS").then(|| checksummed.clone())
+    })
+    .unwrap();
+    srv.max_scene_listener_parcels = SCENE_LISTENER_REALM_BUDGET_COST + 1;
+    let realms = vec![
+        aoi("realm-a", vec![rect(0, 0, 0, 0)]),
+        aoi("realm-b", vec![rect(1, 1, 1, 1)]),
+    ];
+    assert!(srv.build_listener(&realms, true).is_none());
     authed(&mut srv, 3, &wallet);
     srv.peers
         .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
-    let bytes = one_realm_msg(&base, "realm-a", vec![rect(0, 0, 0, 0)], 0);
-
-    match srv.dispatch(1, channel::RELIABLE, &bytes, now_ms, 0) {
-        Action::AuthenticatedListener {
-            wallet: w,
-            duplicate_of,
-            ..
-        } => {
-            assert_eq!(w, wallet);
-            assert_eq!(
-                duplicate_of,
-                Some(3),
-                "duplicate session across player/listener"
-            );
-        }
-        other => panic!("expected AuthenticatedListener, got {other:?}"),
-    }
+    let bytes = scene_listener_msg(&base, realms.clone(), 0);
+    let action = srv.dispatch(1, channel::RELIABLE, &bytes, now_ms, 0);
+    assert!(matches!(&action, Action::AuthenticatedListener {
+        wallet: w, duplicate_of: Some(3), ..
+    } if w == &wallet));
+    let host = Host::bind(HostConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        max_peers: 4,
+        channel_limit: 3,
+    })
+    .await
+    .unwrap();
+    srv.apply(&mut Transports::enet_only(host, 4), 1, action, 0)
+        .await
+        .unwrap();
+    assert_eq!(srv.identity.wallet_by_peer(3), None);
+    assert_eq!(srv.identity.wallet_by_peer(1), Some(wallet.as_str()));
+    assert_eq!(
+        srv.dispatch(1, channel::RELIABLE, &update_msg(realms), now_ms, 1000),
+        Action::Applied
+    );
+    assert_eq!(
+        srv.peers[&1].scene_listener.as_ref().unwrap().realm_count(),
+        2
+    );
 }
 
 #[tokio::test]
