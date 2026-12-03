@@ -2278,14 +2278,12 @@ mod lease_tests {
         }
     }
 
-    /// [`settings`] for a test that never waits for the keeper or a statement
-    /// timeout. Every lease statement, the first one's connect included, is
-    /// bounded by the keepalive, and 100 ms is not always enough for it on a
-    /// loaded runner; with this keepalive none can time out and the keeper
-    /// never checks during the test.
+    /// These tests do not wait for the keeper or a SQL timeout. Allow a cold
+    /// connection time to open on a loaded runner, while bounding a stalled
+    /// lease statement to 30 seconds.
     fn unhurried(namespace: &str) -> LeaseSettings {
         LeaseSettings {
-            keepalive: Duration::from_secs(300),
+            keepalive: Duration::from_secs(30),
             ..settings(namespace)
         }
     }
@@ -2467,7 +2465,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("dberror")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("dberror")));
         let guard = leases
             .try_acquire("name")
             .await
@@ -2502,7 +2500,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("fatal")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("fatal")));
         let guard = leases
             .try_acquire("name")
             .await
@@ -2617,14 +2615,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        // Every lease statement here (each session's connect included) runs
-        // under the keepalive bound, and nothing here waits on it: on a
-        // loaded runner the 100 ms one timed the second session's connect
-        // out. A bound beyond any CI stall keeps the test on the guard.
-        let settings = LeaseSettings {
-            keepalive: Duration::from_secs(30),
-            ..settings("overlap")
-        };
+        let settings = unhurried("overlap");
         let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let (first, second) = tokio::join!(leases.try_acquire("name"), leases.try_acquire("name"));
         let guards: Vec<LeaseGuard> = [first.unwrap(), second.unwrap()]
@@ -2653,7 +2644,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("released")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("released")));
         let a = leases
             .try_acquire("name")
             .await
@@ -3142,7 +3133,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("missing");
+        let settings = unhurried("missing");
         let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let a = leases.try_acquire("a").await.unwrap().expect("free lease");
         let b = leases.try_acquire("b").await.unwrap().expect("free lease");
@@ -3188,7 +3179,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("moved")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("moved")));
         let held = leases.try_acquire("a").await.unwrap().expect("free lease");
         for holding in leases.held.lock().values_mut() {
             holding.backend_pid += 1;
@@ -3219,7 +3210,7 @@ mod lease_tests {
             return;
         };
         let (first, second) = colliding_names(&pool).await;
-        let settings = settings("collision");
+        let settings = unhurried("collision");
         let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let held = leases.try_acquire(&first).await.unwrap().expect("free");
         for _ in 0..2 {
