@@ -330,6 +330,12 @@ pub fn extract_place(place: &Value) -> Option<MirrorRow> {
         Some(s) if !s.is_empty() => s,
         _ => return None,
     };
+    // `deployer` is the derive pass's own key, the signed identity that curation
+    // inheritance and the removal outbox read: no upstream document supplies it.
+    let mut raw = place.clone();
+    if let Some(document) = raw.as_object_mut() {
+        document.remove("deployer");
+    }
     Some(MirrorRow {
         id: id.to_string(),
         base_position: place
@@ -376,7 +382,7 @@ pub fn extract_place(place: &Value) -> Option<MirrorRow> {
             .get("highlighted")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        raw: place.clone(),
+        raw,
     })
 }
 
@@ -1188,6 +1194,7 @@ mod tests {
             "id": "p1",
             "name": "Genesis Plaza",
             "owner": "0xABC",
+            "deployer": "0xABC",
             "categories": ["poi", 7],
             "likes": 40,
             "deployed_at": "2024-08-08T11:50:58.807Z",
@@ -1197,6 +1204,9 @@ mod tests {
         assert_eq!(row.title, "Genesis Plaza");
         assert_eq!(row.base_position, "0,0");
         assert_eq!(row.creator_address.as_deref(), Some("0xabc"));
+        // The derive pass alone writes a deployer.
+        assert_eq!(row.raw["owner"], "0xABC");
+        assert!(row.raw.get("deployer").is_none());
         assert_eq!(row.categories, vec!["poi"]);
         assert_eq!(row.likes, 40);
         assert!(row.highlighted);
