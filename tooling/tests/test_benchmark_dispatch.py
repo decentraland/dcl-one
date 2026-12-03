@@ -212,6 +212,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn('name: "Dispatch PR #${{ needs.gate.outputs.pr }} at ${{ needs.gate.outputs.change_sha }}', protected)
         self.assertIn('artifact ${{ needs.gate.outputs.artifact_id }}', protected.splitlines()[0])
         self.assertIn('environment: performance-testing-dispatch\n', protected)
+        self.assertIn('group: bevy-benchmark-dispatch-${{ needs.gate.outputs.pr }}\n', protected)
+        self.assertIn('cancel-in-progress: false\n', protected)
         self.assertIn('FROZEN_PR: ${{ needs.gate.outputs.pr }}', protected)
         self.assertIn('FROZEN_CHANGE_SHA: ${{ needs.gate.outputs.change_sha }}', protected)
         self.assertIn('FROZEN_ARTIFACT_ID: ${{ needs.gate.outputs.artifact_id }}', protected)

@@ -38,8 +38,10 @@ optimized and mirror the apps and native benchmark tools by artifact ID into the
 The tools, including the Linux reporter, come from successful pushes to dcl-one main. Laptops
 receive these mirrored artifacts and run one warm-up per build, then alternate measured PR and
 main runs. Operators select the available laptops in performance-testing. A hosted job writes
-the resulting report to the *Performance* section of the existing dcl-one CI comment. The
-private run keeps the report, per-run CSVs and logs.
+the resulting report to the *Performance* section of the existing dcl-one CI comment. That
+section keeps the last report across pushes. Compare the full SHA beside `change:` at the
+top of the report with the current PR head to see whether the numbers apply to this revision.
+The private run keeps the report, per-run CSVs and logs.
 
 ### Set up and pilot
 
@@ -68,8 +70,10 @@ private run keeps the report, per-run CSVs and logs.
    Set the dcl-one Actions repository variable `BEVY_PERF_REMOTE_ENABLED` to `true` and
    start a fresh `pull_request` CI run that builds the pilot PR's web app using the merged
    workflow. Check that the CI run produced an optimized web artifact.
-   Confirm the dispatch waits for approval. Approve only the pilot PR number, full head SHA and web artifact ID,
-   then match them to the run in the private workflow's run list.
+   Leave the first approval waiting and push another web change to the same PR. After its
+   CI succeeds, check which approvals GitHub still shows for that PR. Reject any stale
+   request. Approve the current PR head and web artifact ID, then match both to the
+   private workflow run.
 6. Confirm the private workflow resolves the approved head and main artifacts, rejects stale
    inputs and produces a usable one-laptop report. Open the recorded comment URL and verify
    its *Performance* section contains the report and the other CI sections are intact.

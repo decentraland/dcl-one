@@ -44,7 +44,7 @@ jobs:
     timeout-minutes: 5
     environment: performance-testing-dispatch
     concurrency:
-      group: bevy-benchmark-dispatch-${{ needs.gate.outputs.pr }}-${{ needs.gate.outputs.change_sha }}
+      group: bevy-benchmark-dispatch-${{ needs.gate.outputs.pr }}
       cancel-in-progress: false
     permissions:
       actions: read
