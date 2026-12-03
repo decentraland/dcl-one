@@ -339,8 +339,10 @@ mod tests {
 
     #[test]
     fn a_measured_freeze_after_a_simulated_one_is_measured() {
-        let mut detector = PerformanceIssueDetector::default();
-        detector.simulated_freeze_pending = true;
+        let mut detector = PerformanceIssueDetector {
+            simulated_freeze_pending: true,
+            ..Default::default()
+        };
         assert!(detector
             .advance(true, FAST_FRAME)
             .is_some_and(|detected| detected.simulated));
