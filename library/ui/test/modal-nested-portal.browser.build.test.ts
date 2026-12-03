@@ -110,17 +110,24 @@ describe('when opening an overlay inside a native modal', () => {
   it('should dismiss stacked overlays in reverse opening order', async () => {
     await browser.session.navigate(browser.origin + '?kind=stacked')
     await clickControl('Open overlay')
-    await clickControl('Open inner overlay')
+    await expect
+      .poll(() =>
+        browser.evaluate(
+          'document.getElementById("inner-overlay")?.focus(); document.activeElement.id'
+        )
+      )
+      .toBe('inner-overlay')
+    await pressKey(' ', 32, 'Space')
     const tips = () => browser.evaluate('document.querySelectorAll("[role=tooltip]").length')
-    expect(await tips()).toBe(2)
+    await expect.poll(tips).toBe(2)
     await escape()
-    expect(await tips()).toBe(1)
+    await expect.poll(tips).toBe(1)
     expect(await browser.evaluate('document.querySelector("[role=tooltip]").textContent')).toBe(
       'Open inner overlay'
     )
     expect(await dialogOpen()).toBe(true)
     await escape()
-    expect(await tips()).toBe(0)
+    await expect.poll(tips).toBe(0)
     expect(await dialogOpen()).toBe(true)
     await escape()
     expect(await dialogOpen()).toBe(false)

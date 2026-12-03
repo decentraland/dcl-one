@@ -81,7 +81,9 @@ function Controls({ kind }: { kind: string | null }) {
               onOpenChange={setInnerOpen}
               label="Inner tip"
             >
-              <button onClick={() => setInnerOpen(true)}>Open inner overlay</button>
+              <button id="inner-overlay" onClick={() => setInnerOpen(true)}>
+                Open inner overlay
+              </button>
             </Tooltip>
           }
         >
