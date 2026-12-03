@@ -55,8 +55,6 @@ const MIN_WINDOW_FRAMES: usize = 20;
 const STALL_MS: f32 = 250.0;
 /// The frame is over its target, and worth a lower rung, past this multiple of the target.
 const OVER_TARGET: f32 = 1.1;
-/// The frame is at its target up to this multiple of it.
-const AT_TARGET: f32 = 1.05;
 /// With the CPU side at this share of the frame or more, a lower rung is not tried.
 const CPU_BOUND_SHARE: f32 = 0.85;
 /// A lower rung is kept when the frame got shorter by the larger of these, measured from the rung
@@ -252,7 +250,9 @@ impl Controller {
                 from_steps,
                 from_ms,
             } => {
-                if helped(from_ms, frame_ms) || frame_ms <= target_ms * AT_TARGET {
+                // only a shorter frame keeps a rung: a frame near its target after a descent that
+                // started just over it shows the frame eased, not that the rung did it
+                if helped(from_ms, frame_ms) {
                     self.phase = Phase::Steady;
                     self.lower_hold_until = now + RUNG_HOLD_SECONDS;
                     self.failed_hold_seconds = FIRST_HOLD_SECONDS;

@@ -233,8 +233,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     is over 110% of the target, the CPU side is under 85% of the frame, the verdict allows it
     and no hold is running. Each rung is then read over 10 seconds after a 1 second settle, and
     the descent ends on the first rung whose frame is shorter than where the descent started
-    (by the larger of 1.5 ms and 6%) or at its target; the gain is measured across rungs
-    because frames snap to the display's refresh, so one rung alone may change nothing. The
+    (by the larger of 1.5 ms and 6%). A frame near its target is not enough by itself: after a
+    descent that started just over the threshold it shows the frame eased, not that the rung
+    did it. The gain is measured across rungs because frames snap to the display's refresh, so
+    one rung alone may change nothing. The
     next descent waits 2 minutes. A descent in which no rung helped returns to where it
     started, and the next one waits 2 minutes, doubling each time up to 10 minutes.
   - It never raises graphics within a scene: a frame held at its cap shows no headroom, so a
