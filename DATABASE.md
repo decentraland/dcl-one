@@ -197,6 +197,14 @@ a read. The `catalyst-jobs` crate is its only writer.
   does not need a second process to go wrong.
 - `shop.chain_cursor.owner_generation` stays the fence of the chain index
   projections, and `social.pulse_authority_generation` that of Pulse.
+- Jobs that make the check: `land-authz-index` in each range commit and in its
+  fold, and `credits-usage-index` in each window commit. Both also advance
+  their cursor (`land_authz.index_cursor`, `credits.usage_index_cursor`) only
+  from the block the range was read on top of, so a range read before a
+  replay or a reorg rewound the cursor is refused with or without a second
+  process. A LAND fold takes
+  `pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || network, 0))`:
+  one fold of a network at a time.
 - Rows are never deleted: a generation that restarted at 1 would match a
   stale pass's. A point-in-time restore takes the table back with the data it
   fences, and every process claims again when it starts.
@@ -329,7 +337,14 @@ realm/scene/namespace and player scope. Keep the storage namespace distinct
 from a deployment's content hash. Each world scene has a stable identity
 (`explore.world_scene_place`) following Places' overlap rule: overlapping
 exactly one active scene retains it, including a moved base; overlapping none
-or several creates a new identity. Retired identities keep their storage rows.
+or several creates a new identity. A new identity is the UUIDv5 (URL namespace)
+of `<lowercase world name>:<entity id>` for the deployment that creates it, the
+value Places derives for the same deployment
+([decision](docs/adr/2026-12-02-place-ids-from-the-creating-deployment.md));
+when that id already names an identity of the world, active on other parcels
+or retired, the scene gets a random one. Identities created before this rule
+are random and unchanged. Retired identities keep their storage rows and are
+never bound to a deployment again.
 
 A DCL NAME world's publish is authorized during validation, before its write
 transaction, and re-checked inside that transaction. After the transaction
