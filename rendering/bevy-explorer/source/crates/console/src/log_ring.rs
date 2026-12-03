@@ -22,8 +22,7 @@ use bevy::{
     },
     platform::time::Instant,
 };
-use common::sync::MutexExt;
-use perf_output::{layer::Fields, scrub};
+use common::{log_fields::Fields, scrub, sync::MutexExt};
 
 /// Client lines the ring keeps.
 const CAPACITY: usize = 1000;
