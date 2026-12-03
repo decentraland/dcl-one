@@ -2818,6 +2818,8 @@ pub struct AudioEmitter {
     pub global: bool,
     pub seek_time: Option<f32>,
     pub ty: AudioType,
+    /// How the sound fades with its distance to the listener, unless `global`.
+    pub rolloff: Rolloff,
 }
 
 impl Default for AudioEmitter {
@@ -2831,7 +2833,66 @@ impl Default for AudioEmitter {
             global: false,
             seek_time: None,
             ty: AudioType::System,
+            rolloff: Rolloff::default(),
         }
+    }
+}
+
+impl AudioEmitter {
+    /// The sound's gain before its distance falloff and panning: its bus's slider times its own
+    /// volume (voices take the slider alone). A scene's sound plays only while the player is in
+    /// that scene.
+    pub fn source_volume(&self, settings: &AudioSettings, in_player_scene: bool) -> f32 {
+        match self.ty {
+            AudioType::Voice => settings.voice(),
+            AudioType::System => self.volume * settings.system(),
+            AudioType::Avatar => self.volume * settings.avatar(),
+            AudioType::Scene if in_player_scene => self.volume * settings.scene(),
+            AudioType::Scene => 0.0,
+        }
+    }
+}
+
+/// How a positioned sound's gain falls with its distance (metres) to the listener.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rolloff {
+    /// `(1 - d / 75)²`, silent from 75 m: scene sounds, emote sounds, voices and streams.
+    #[default]
+    Quadratic,
+    /// `1 / d` from 1 m (full volume within) to 32 m, then a smooth fade to silence at 50 m: the
+    /// reference client's curve for an avatar's movement sounds.
+    InverseDistance,
+}
+
+impl Rolloff {
+    /// Metres within which [`Rolloff::InverseDistance`] plays at full volume.
+    pub const MIN_DISTANCE: f32 = 1.0;
+    /// Metres from which [`Rolloff::InverseDistance`] fades from `1 / d` to silence.
+    pub const FADE_DISTANCE: f32 = 32.0;
+    /// Metres from which [`Rolloff::InverseDistance`] is silent.
+    pub const MAX_DISTANCE: f32 = 50.0;
+
+    pub fn gain(self, distance: f32) -> f32 {
+        match self {
+            Rolloff::Quadratic => (1. - distance / 75.0).clamp(0., 1.).powi(2),
+            Rolloff::InverseDistance if distance >= Self::MAX_DISTANCE => 0.0,
+            Rolloff::InverseDistance if distance > Self::FADE_DISTANCE => Self::fade(distance),
+            Rolloff::InverseDistance => Self::MIN_DISTANCE / distance.max(Self::MIN_DISTANCE),
+        }
+    }
+
+    /// The reference curve's last segment: a cubic Hermite from `1 / 32` at 32 m to 0 at 50 m,
+    /// with the curve's slopes at both ends (gain per unit of `d / 50`).
+    fn fade(distance: f32) -> f32 {
+        const START_SLOPE: f32 = -0.048_847_58;
+        const END_SLOPE: f32 = -0.098_127_85;
+        let span = Self::MAX_DISTANCE - Self::FADE_DISTANCE;
+        let tangent_scale = span / Self::MAX_DISTANCE;
+        let s = (distance - Self::FADE_DISTANCE) / span;
+        let (s2, s3) = (s * s, s * s * s);
+        (2. * s3 - 3. * s2 + 1.) * (Self::MIN_DISTANCE / Self::FADE_DISTANCE)
+            + (s3 - 2. * s2 + s) * tangent_scale * START_SLOPE
+            + (s3 - s2) * tangent_scale * END_SLOPE
     }
 }
 
@@ -3370,6 +3431,39 @@ pub struct WorldPasswordPrompter(pub tokio::sync::mpsc::UnboundedSender<WorldPas
 mod tests {
     use super::*;
     use crate::inputs::CommonInputAction;
+
+    #[test]
+    fn an_avatar_sound_plays_at_its_own_volume() {
+        let settings = AudioSettings {
+            avatar: 50,
+            ..Default::default()
+        };
+        let emitter = AudioEmitter {
+            volume: 0.4,
+            ty: AudioType::Avatar,
+            ..Default::default()
+        };
+        assert!((emitter.source_volume(&settings, false) - 0.2).abs() < 1e-6);
+
+        // at the default volume an avatar sound keeps its level: the slider alone
+        let emitter = AudioEmitter {
+            ty: AudioType::Avatar,
+            ..Default::default()
+        };
+        assert_eq!(emitter.source_volume(&settings, false), 0.5);
+    }
+
+    #[test]
+    fn scene_sounds_keep_the_quadratic_rolloff() {
+        assert_eq!(AudioEmitter::default().rolloff, Rolloff::Quadratic);
+        for (distance, expected) in [(0.0, 1.0), (5.27, 0.864_404), (37.5, 0.25), (75.0, 0.0)] {
+            let gain = Rolloff::Quadratic.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-5,
+                "{distance} m: {gain}, expected {expected}"
+            );
+        }
+    }
 
     /// `--autopilot-walk-to` fails the run on these instead of standing still
     #[test]

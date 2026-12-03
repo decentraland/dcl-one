@@ -4,7 +4,8 @@ use bevy::{prelude::*, render::view::RenderLayers};
 use common::{
     sets::{SceneSets, SetupSets},
     structs::{
-        AudioEmitter, AudioType, PrimaryCameraRes, SystemAudio, PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
+        AudioEmitter, AudioType, PrimaryCameraRes, Rolloff, SystemAudio,
+        PRIMARY_AVATAR_LIGHT_LAYER_INDEX,
     },
     util::AudioReceiver,
 };
@@ -103,23 +104,58 @@ fn map_scene_audio_sources(
             }
         });
 
-        let emitter = AudioEmitter {
-            handle,
-            playing: audio_source.0.playing(),
-            playback_speed: audio_source.0.pitch.unwrap_or(1.0),
-            r#loop: audio_source.0.r#loop(),
-            volume: crate::scene_volume(audio_source.0.volume),
-            global: audio_source.0.global(),
-            seek_time,
-            ty: if system_scene {
-                AudioType::System
-            } else {
-                AudioType::Scene
-            },
-        };
+        let emitter = scene_emitter(&audio_source.0, handle, seek_time, system_scene);
 
         debug!("emitter: {emitter:?}");
 
         commands.entity(ent).try_insert(emitter);
+    }
+}
+
+/// A scene's `AudioSource` as an emitter: a super-user scene's sound plays on the system bus.
+fn scene_emitter(
+    audio_source: &PbAudioSource,
+    handle: Handle<bevy_kira_audio::AudioSource>,
+    seek_time: Option<f32>,
+    system_scene: bool,
+) -> AudioEmitter {
+    AudioEmitter {
+        handle,
+        playing: audio_source.playing(),
+        playback_speed: audio_source.pitch.unwrap_or(1.0),
+        r#loop: audio_source.r#loop(),
+        volume: crate::scene_volume(audio_source.volume),
+        global: audio_source.global(),
+        seek_time,
+        ty: if system_scene {
+            AudioType::System
+        } else {
+            AudioType::Scene
+        },
+        rolloff: Rolloff::Quadratic,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Scene sounds keep `(1 - d / 75)²`; only an avatar's movement sounds take the reference
+    /// client's `1 / d` curve.
+    #[test]
+    fn scene_sounds_fade_quadratically() {
+        for system_scene in [false, true] {
+            let emitter = scene_emitter(
+                &PbAudioSource::default(),
+                Handle::default(),
+                None,
+                system_scene,
+            );
+            assert_eq!(
+                emitter.rolloff,
+                Rolloff::Quadratic,
+                "system scene {system_scene}"
+            );
+        }
     }
 }

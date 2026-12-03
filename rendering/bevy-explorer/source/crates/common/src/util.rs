@@ -284,7 +284,7 @@ macro_rules! dcl_assert {
 
 pub use dcl_assert;
 
-use crate::sets::SceneSets;
+use crate::{sets::SceneSets, structs::Rolloff};
 
 // quaternion normalization
 pub trait QuatNormalizeExt {
@@ -439,6 +439,15 @@ impl VolumePanning<'_, '_> {
         translation: Vec3,
         layers: Option<&RenderLayers>,
     ) -> (f32, f32) {
+        self.volume_and_panning_with(translation, layers, Rolloff::Quadratic)
+    }
+
+    pub fn volume_and_panning_with(
+        &self,
+        translation: Vec3,
+        layers: Option<&RenderLayers>,
+        rolloff: Rolloff,
+    ) -> (f32, f32) {
         let (mut left, mut right): (f32, f32) = (0.0, 0.0);
 
         for (transform, _) in self
@@ -447,7 +456,7 @@ impl VolumePanning<'_, '_> {
             .filter(|(_, receiver)| layers.unwrap_or_default().intersects(&receiver.layers))
         {
             let sound_path = translation - transform.translation();
-            let volume = (1. - sound_path.length() / 75.0).clamp(0., 1.).powi(2);
+            let volume = rolloff.gain(sound_path.length());
             let panning = if sound_path.length() > f32::EPSILON {
                 let right_ear_angle = transform.right().angle_between(sound_path);
                 (right_ear_angle.cos() + 1.) / 2.
@@ -464,6 +473,17 @@ impl VolumePanning<'_, '_> {
 
         (volume, panning)
     }
+}
+
+/// The left and right output gains of a mono sound at `volume` and `panning` (0 left, 0.5
+/// centre, 1 right): the native mixer's constant-power law, gain 1 on both channels at the centre.
+/// The web applies these directly, so it plays a sound as loud as native.
+pub fn channel_gains(volume: f32, panning: f32) -> (f32, f32) {
+    let panning = panning.clamp(0., 1.);
+    (
+        volume * (2. * (1. - panning)).sqrt(),
+        volume * (2. * panning).sqrt(),
+    )
 }
 
 pub fn camera_to_render_layers<'a>(
@@ -965,6 +985,24 @@ impl Curve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The web plays a mono buffer through per-channel gains; native kira pans each channel.
+    /// The same volume and panning must give the same output on both.
+    #[test]
+    fn the_web_channel_gains_match_the_native_mixer() {
+        for volume in [1.0, 0.19, 0.0] {
+            for panning in [0.5, 0.0, 0.1, 0.25, 0.75, 0.9, 1.0] {
+                let native = kira::Frame::from_mono(1.0).panned(panning) * volume;
+                let (left, right) = channel_gains(volume, panning);
+                assert!(
+                    (left - native.left).abs() < 1e-5 && (right - native.right).abs() < 1e-5,
+                    "volume {volume}, panning {panning}: web ({left}, {right}), native ({}, {})",
+                    native.left,
+                    native.right
+                );
+            }
+        }
+    }
 
     #[test]
     fn redacts_only_the_access_token() {

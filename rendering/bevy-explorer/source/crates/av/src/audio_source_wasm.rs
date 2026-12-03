@@ -1,7 +1,7 @@
 use bevy::{platform::collections::HashMap, prelude::*, render::view::RenderLayers};
 use common::{
     structs::{AudioEmitter, AudioSettings, AudioType, OneShotAudio, PrimaryUser, SystemAudio},
-    util::VolumePanning,
+    util::{channel_gains, VolumePanning},
 };
 use ipfs::IpfsAssetServer;
 use scene_runner::{ContainingScene, SceneEntity};
@@ -189,21 +189,13 @@ fn manage_audio_sources(
             continue;
         }
 
-        let source_volume = match emitter.ty {
-            AudioType::Voice => settings.voice(),
-            AudioType::System => emitter.volume * settings.system(),
-            AudioType::Avatar => settings.avatar(),
-            AudioType::Scene => {
-                if maybe_scene_ent.is_some_and(|se| current_scenes.contains(&se.root)) {
-                    emitter.volume * settings.scene()
-                } else {
-                    0.0
-                }
-            }
-        };
+        let in_player_scene = maybe_scene_ent.is_some_and(|se| current_scenes.contains(&se.root));
+        let source_volume = emitter.source_volume(&settings, in_player_scene);
 
         let (emitter_volume, panning) = match (emitter.global, maybe_gt) {
-            (false, Some(gt)) => pan.volume_and_panning(gt.translation(), maybe_layers),
+            (false, Some(gt)) => {
+                pan.volume_and_panning_with(gt.translation(), maybe_layers, emitter.rolloff)
+            }
             _ => (1.0, 0.5),
         };
 
@@ -237,11 +229,11 @@ fn manage_audio_sources(
             });
         }
 
-        // PannerNode is -1 to 1, vs kira range of 0 to 1
+        let (left, right) = channel_gains(source_volume * emitter_volume, panning);
         send(AudioCommand::Set {
             instance: instance.instance,
-            gain: source_volume * emitter_volume,
-            pan: panning * 2.0 - 1.0,
+            left,
+            right,
         });
     }
 

@@ -3545,6 +3545,7 @@ dependencies = [
  "hex",
  "image",
  "itertools 0.14.0",
+ "kira",
  "pin-project",
  "platform",
  "rand 0.8.8",

@@ -29,7 +29,7 @@ use common::{
     structs::{
         AudioEmitter, AudioType, AvatarDynamicState, Clips, EmoteCommand, EmoteLifecycle,
         EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, ForeignAvatar, MoveKind,
-        OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser, SceneDrivenAnim,
+        OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser, Rolloff, SceneDrivenAnim,
         SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
     },
     util::TryPushChildrenEx,
@@ -2388,11 +2388,7 @@ fn play_scene_driven_sounds(
                 .spawn((
                     Transform::default(),
                     Visibility::default(),
-                    AudioEmitter {
-                        handle,
-                        ty: AudioType::Avatar,
-                        ..Default::default()
-                    },
+                    movement_sound_emitter(handle),
                     OneShotAudio,
                 ))
                 .id();
@@ -2404,6 +2400,47 @@ fn play_scene_driven_sounds(
     }
     // Drop tracked state for avatars that no longer have the component.
     last_sounds.retain(|e, _| seen.contains(e));
+}
+
+/// A scene-driven movement sound on the avatar bus, fading with distance as the reference
+/// client's avatar sounds do.
+fn movement_sound_emitter(handle: Handle<bevy_kira_audio::AudioSource>) -> AudioEmitter {
+    AudioEmitter {
+        handle,
+        ty: AudioType::Avatar,
+        rolloff: Rolloff::InverseDistance,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod movement_sound_tests {
+    use super::*;
+
+    /// The reference client's avatar sounds fade as 1/d from 1 m to 32 m, then along the curve's
+    /// last segment to silence at 50 m; 5.27 m is the default third-person camera's distance to
+    /// the avatar's feet.
+    #[test]
+    fn a_movement_sound_fades_with_distance_like_the_reference() {
+        let emitter = movement_sound_emitter(Handle::default());
+        for (distance, expected) in [
+            (5.27, 1.0 / 5.27),
+            (0.5, 1.0),
+            (1.0, 1.0),
+            (25.0, 0.04),
+            (32.0, 0.031_25),
+            (40.0, 0.019_682_9),
+            (48.0, 0.003_980_0),
+            (50.0, 0.0),
+            (60.0, 0.0),
+        ] {
+            let gain = emitter.rolloff.gain(distance);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "{distance} m: gain {gain}, expected {expected}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
