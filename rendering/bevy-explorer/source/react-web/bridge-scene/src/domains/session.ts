@@ -7,6 +7,7 @@ import { BevyApi } from '../bevy-api'
 import { relay } from '../system-helpers'
 import { identity } from '../identity'
 import type { Ctx } from '../bridge'
+import type { FeatureFlag } from '@explorer-core/engine/protocol'
 import { GUEST_SESSION_KEY, emailLoginComplete, emailLoginStart, guestLogin, guestSign } from '@explorer-core/features/auth/thirdweb'
 
 // The Bevy engine injects a persistent localStorage into system scenes.
@@ -106,13 +107,14 @@ export function registerSession(ctx: Ctx): void {
     ctx.send({ kind: 'externalUrlOpened', requestId: msg.requestId, ok })
   })
 
-  ctx.on('getLoadingTips', async (msg) => {
+  ctx.on('getFeatureFlags', async (msg) => {
+    let flags: FeatureFlag[] | null = null
     try {
-      ctx.send({ kind: 'loadingTips', requestId: msg.requestId, tips: (await BevyApi.getLoadingTips?.()) ?? null })
+      flags = (await BevyApi.getFeatureFlags?.(msg.names)) ?? null
     } catch (e) {
-      console.error('[session] loading tips read failed', e)
-      ctx.send({ kind: 'loadingTips', requestId: msg.requestId, tips: null })
+      console.error('[session] feature flags read failed', e)
     }
+    ctx.send({ kind: 'featureFlags', requestId: msg.requestId, flags })
   })
 
   // Scene-asset loading stream → React loading screen.

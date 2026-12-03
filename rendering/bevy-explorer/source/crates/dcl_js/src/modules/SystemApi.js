@@ -304,10 +304,12 @@ module.exports.getOfficialWallets = async function() {
     return await Deno.core.ops.op_get_official_wallets()
 }
 
-// { newUsers: string[], returningUsers: string[] } | null: the loading screen's tips the feature
-// flags list, by tip key. Resolves once the engine has read its feature flags.
-module.exports.getLoadingTips = async function() {
-    return await Deno.core.ops.op_get_loading_tips()
+// [{ name: string, on: boolean, variant: { name: string, enabled: boolean,
+//    payload: { type: string, value: string } | null } | null }]: the named feature flags, in
+// the order asked, after the `ff` overrides. A name the client doesn't read is off with no
+// variant. Resolves once the engine has read its feature flags.
+module.exports.getFeatureFlags = async function(names) {
+    return await Deno.core.ops.op_get_feature_flags(names)
 }
 
 // {

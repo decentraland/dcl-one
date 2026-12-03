@@ -21,6 +21,7 @@ import type { FatalError } from '@explorer-core/features/error/fatalError'
 import { createLoadingProgress } from '@explorer-core/features/session/loadingProgress'
 import { MOCK_HOLD_LOADING_PROGRESS, mockHold } from '@explorer-core/engine/mockBridge'
 import { useConnectivity } from './useConnectivity'
+import { LOADING_TIPS_FLAG, flaggedTips, type LoadingTipAudiences } from './loadingTips'
 import { DEFAULT_REALM, serviceUrl } from '@hud-host'
 import { provideHudLogin, provideHudLogout, type HudLoginReply, type HudLoginRequest } from '@explorer-core/lib/hudAutomation'
 import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
@@ -32,7 +33,7 @@ import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
 import { toastFriendOnline, toastFriendResult } from '../friends/friendToasts'
 import { clearNotificationToasts, queueNotificationToasts } from '../notifications/NotificationToast'
 import { clearRewardPopups, queueRewardPopups } from '../rewards/RewardPopup'
-import { clearGiftPopups, queueGiftPopups } from '../gifting/GiftReceivedPopup'
+import { clearGiftPopups } from '../gifting/GiftReceivedPopup'
 import { portableKey, toastPortableChanges } from '../portables/portableToasts'
 import { showTextureOptimization } from '../preview/textureOptimizationToast'
 import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
@@ -108,8 +109,7 @@ import type {
   SatelliteTileMessage,
   PlaceMessage,
   WorldAccessMessage,
-  LoadingTipsMessage,
-  LoadingTipAudiences,
+  FeatureFlagsMessage,
   SignedPlace,
   HoverAction,
   MinimapRotation,
@@ -1085,7 +1085,7 @@ export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
 // camera-reel-service deletes the photo and its thumbnail from S3 in turn, up to 15 s each.
 export const GALLERY_DELETE_TIMEOUT_MS = 60_000
 
-type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage | LoadingTipsMessage
+type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage | FeatureFlagsMessage
 
 export type LoginStatus =
   | 'loading'
@@ -2356,15 +2356,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
               driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
             }
           }
-          // Newest first in the list; toasts, reward popups and gift popups play in arrival order.
+          // Newest first in the list; toasts and reward popups play in arrival order. A gift shows its toast only,
+          // which opens its popup.
           const arrived = [...fresh].reverse()
           queueNotificationToasts(arrived)
           // A popup, unlike the toasts, would still render with the HUD hidden (?hud=0). A backlog (the list never
-          // loaded) may hold rewards and gifts from before the session, which open no popup, as on a first load.
-          if (!bootMode().hideHud && !msg.backlog) {
-            queueRewardPopups(arrived)
-            queueGiftPopups(arrived)
-          }
+          // loaded) may hold rewards from before the session, which open no popup, as on a first load.
+          if (!bootMode().hideHud && !msg.backlog) queueRewardPopups(arrived)
           break
         }
         case 'emotes':
@@ -2897,7 +2895,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'place':
         case 'worldAccess':
         case 'giftingPage':
-        case 'loadingTips': {
+        case 'featureFlags': {
           const resolve = bridgePendingRef.current.get(msg.requestId)
           bridgePendingRef.current.delete(msg.requestId)
           resolve?.(msg)
@@ -3738,8 +3736,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   useEffect(() => {
     if (!bridgeAnswered) return
     let live = true
-    void bridgeCall('loadingTips', (requestId) => ({ kind: 'getLoadingTips', requestId })).then((msg) => {
-      if (live && msg?.tips != null) setLoadingTips(msg.tips)
+    const names = [LOADING_TIPS_FLAG]
+    void bridgeCall('featureFlags', (requestId) => ({ kind: 'getFeatureFlags', requestId, names })).then((msg) => {
+      const tips = flaggedTips(msg?.flags?.find((flag) => flag.name === LOADING_TIPS_FLAG))
+      if (live && tips != null) setLoadingTips(tips)
     })
     return () => {
       live = false

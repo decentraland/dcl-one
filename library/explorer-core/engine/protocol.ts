@@ -26,7 +26,7 @@ import type {
   VoiceChatState,
   WelcomeState,
   WorldAccessVerdict,
-  LoadingTipAudiences,
+  FeatureFlag,
   ItemPurchaseItem,
   ItemPurchaseState,
   ShopRefusal,
@@ -321,7 +321,7 @@ export type PageToScene =
   | QuitRequest
   | GetPlaceRequest
   | GetWorldAccessRequest
-  | GetLoadingTipsRequest
+  | GetFeatureFlagsRequest
   | WatchMapPlayersRequest
   | WatchSkyTimeRequest
   | SetPhotoModeRequest
@@ -1990,8 +1990,8 @@ export interface CommunityPresenceMessage {
 /** Play a UI sound (page → scene → engine). A chat line landing in the selected conversation
  *  (`chatMessage`, or `chatMention` when it mentions the user) or in any other one
  *  (`chatUnfocused`), a line sent, a change of the chat input's text, an emoji or suggestion
- *  taken or the emoji panel opening, the chat's buttons, and a gift's "sent" and "received"
- *  popups showing (`giftPopup`). */
+ *  taken or the emoji panel opening, the chat's buttons, and a gift's "sent" popup, its
+ *  toast as it arrives and its "received" popup showing (`giftPopup`). */
 export type UiSound =
   | 'chatMessage'
   | 'chatMention'
@@ -2089,19 +2089,22 @@ export interface WorldAccessMessage {
   access: WorldAccessVerdict
 }
 
-export type { LoadingTipAudiences } from './generated'
+export type { FeatureFlag, FeatureFlagVariant, FeatureFlagPayload } from './generated'
 
-/** The loading screen's tips the feature flags list (page → scene). */
-export interface GetLoadingTipsRequest {
-  kind: 'getLoadingTips'
+/** The named feature flags, as the engine has them after its `ff` launch overrides (page → scene).
+ *  Answered once the engine has read its flags. */
+export interface GetFeatureFlagsRequest {
+  kind: 'getFeatureFlags'
   requestId: number
+  names: string[]
 }
 
-/** `tips` is null when the flags list none, or the engine could not say. */
-export interface LoadingTipsMessage {
-  kind: 'loadingTips'
+/** `flags` follows the order asked; a name the engine doesn't read is off with no variant. It is
+ *  null when the engine could not say (an older engine, or the read failed). */
+export interface FeatureFlagsMessage {
+  kind: 'featureFlags'
   requestId: number
-  tips: LoadingTipAudiences | null
+  flags: FeatureFlag[] | null
 }
 
 /** Native only: the web page has nothing to close. */
@@ -2820,7 +2823,7 @@ export type SceneToPage =
   | BridgeReadyMessage
   | PlaceMessage
   | WorldAccessMessage
-  | LoadingTipsMessage
+  | FeatureFlagsMessage
   | { kind: 'connectivity'; state: ConnectivitySnapshot }
   /** The time of day for the Skybox menu, while the page watches it (`watchSkyTime`). */
   | { kind: 'skyTime'; state: SkyTime }

@@ -143,6 +143,8 @@ export interface HudShopProps {
   onNavigate: (page: string) => void
   /** the mock bridge drives the HUD: no engine behind it */
   mock: boolean
+  /** Over the lobby: a modal with its own close and no menu bar, as the Backpack and the lobby's sections open. */
+  modal?: boolean
 }
 
 /** What a host gives the HUD that its `@hud-host` module cannot: classes and components, which would
@@ -451,8 +453,9 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
       </SurfaceBoundary>
     </>
   )
-  // The Shop opens over the world and over the lobby (its Shop button), before the world as in it.
-  const shopPage = (
+  // The Shop opens over the world and over the lobby (its Shop button), before the world as in it: over
+  // the lobby, as a modal.
+  const shopPage = (modal: boolean): React.JSX.Element => (
     <SurfaceBoundary
       name="Shop"
       open={session.shop.open}
@@ -461,7 +464,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
         session.closeAllPanels()
       }}
     >
-      <host.ShopPage session={session} onNavigate={goToMenuPage} mock={MODE === 'mock'} />
+      <host.ShopPage session={session} onNavigate={goToMenuPage} mock={MODE === 'mock'} modal={modal} />
     </SurfaceBoundary>
   )
 
@@ -515,7 +518,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={goToMenuPage} setEngineViewport={session.setEngineViewport} previewReady={session.avatarPreviewReady} initialTab={backpackTab} modal />
           </SurfaceBoundary>
           {discoveryPages}
-          {shopPage}
+          {shopPage(true)}
         </>
       )}
       {loadingShown && (
@@ -578,7 +581,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
             <BackpackPage backpack={session.backpack} emotes={session.emotes} profile={session.profile} onNavigate={goToMenuPage} setEngineViewport={session.setEngineViewport} previewReady={session.avatarPreviewReady} initialTab={backpackTab} modal={session.lobbyPage.open} />
           </SurfaceBoundary>
           {discoveryPages}
-          {shopPage}
+          {shopPage(session.lobbyPage.open)}
         </EditorOffered.Provider>
       )}
       {EDITOR_BUILD && EDITOR && editorWanted && (

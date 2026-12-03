@@ -3,14 +3,14 @@
 // SceneLoadingScreenView: a top bar with LOADING N% over a progress line, and a tips carousel.
 
 import { useEffect, useState } from 'react'
-import type { LoadingTipAudiences, SceneLoadingState } from '@explorer-core/engine/protocol'
+import type { SceneLoadingState } from '@explorer-core/engine/protocol'
 import { keyHintFor, useBindingsSnapshot, type BindingsSnapshot } from '../../lib/bindingLabels'
 import { launchCount } from '@explorer-core/lib/launchCount'
 import { bugReportUrl } from '@explorer-core/lib/bugReport'
 import { Icon, LogoPattern } from '../../design'
 import logoIcon from '../../assets/loading/logo-icon.webp'
 import wordmark from '../../assets/loading/wordmark.webp'
-import { TIP_ROTATE_MS, tipsFor, type LoadingTip } from './loadingTips'
+import { TIP_ROTATE_MS, tipsFor, type LoadingTip, type LoadingTipAudiences } from './loadingTips'
 import prevTip from '../../assets/loading/prev-tip.webp'
 import nextTip from '../../assets/loading/next-tip.webp'
 import styles from './SceneLoadingOverlay.module.css'

@@ -3669,6 +3669,7 @@ mod tests {
                 && count.contains("SELECT COUNT(*)::int8 AS total")
                 && !count
                     .replace(&listing_nft_tail_ctes_sql(), "")
+                    .replace(&crate::market::trade_events::caught_up_sql("c"), "")
                     .contains("LIMIT"),
             "{count}"
         );

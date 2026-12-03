@@ -507,6 +507,12 @@ pub enum VoiceChatAction {
     KickPlayer {
         address: String,
     },
+    /// Mark a speaker muted (`true`) or unmuted; the speaker's own client takes its mic down.
+    #[serde(rename_all = "camelCase")]
+    MuteSpeaker {
+        address: String,
+        muted: bool,
+    },
     #[serde(rename_all = "camelCase")]
     RejectSpeakRequest {
         address: String,
@@ -931,15 +937,32 @@ pub enum WorldAccessVerdict {
     Failed,
 }
 
-/// The loading screen's tips as the `alfa-audience-loading-screen-tips` flag lists them, by tip
-/// key: the ones new players see and the ones returning players see. An audience the flag leaves
-/// out is empty.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default, ts_rs::TS)]
-#[serde(rename_all = "camelCase")]
+/// A feature flag as the session has it, after the `ff` launch overrides. A name the client doesn't
+/// read is off, with no variant.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ts_rs::TS)]
 #[ts(export)]
-pub struct LoadingTipAudiences {
-    pub new_users: Vec<String>,
-    pub returning_users: Vec<String>,
+pub struct FeatureFlag {
+    pub name: String,
+    pub on: bool,
+    pub variant: Option<FeatureFlagVariant>,
+}
+
+/// A flag's variant. Unleash names the variant of a switched-off toggle `disabled`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct FeatureFlagVariant {
+    pub name: String,
+    pub enabled: bool,
+    pub payload: Option<FeatureFlagPayload>,
+}
+
+/// A variant's payload. `type` is Unleash's: `string`, `json`, `csv` or `number`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, ts_rs::TS)]
+#[ts(export)]
+pub struct FeatureFlagPayload {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub value: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, ts_rs::TS)]

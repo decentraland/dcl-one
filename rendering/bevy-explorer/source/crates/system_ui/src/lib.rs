@@ -3,7 +3,7 @@
 pub mod change_realm;
 pub mod chat;
 pub mod crash_report;
-mod loading_tips;
+mod feature_flags;
 pub mod lobby_stage;
 pub mod login;
 pub mod oow;
@@ -58,7 +58,7 @@ impl Plugin for SystemUiPlugin {
             ChangeRealmPlugin,
             OowUiPlugin,
             lobby_stage::LobbyStagePlugin,
-            loading_tips::LoadingTipsPlugin,
+            feature_flags::FeatureFlagsApiPlugin,
         ));
 
         app.add_systems(PostUpdate, handle_scene_permissions);
@@ -211,7 +211,7 @@ pub fn handle_scene_permissions(
                 } else {
                     store.remove(&result.ty);
                 }
-                platform::write_config_file(&*config);
+                config.save();
             }
             SystemApi::GetPermanentPermissions(level, sender) => {
                 let perms = match level {

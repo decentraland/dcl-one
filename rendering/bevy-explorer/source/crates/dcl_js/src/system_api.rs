@@ -17,9 +17,9 @@ use system_bridge::{
     settings::SettingInfo, AnalyticsEvent, AvatarModifierState, AvatarShapeNametag,
     BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage, ChatReactionData,
     CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
-    DmHistoryEntryData, DmUserStateData, FriendConnectivityEvent, FriendData, FriendRequestData,
-    FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
-    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LoadingTipAudiences, LobbyStage,
+    DmHistoryEntryData, DmUserStateData, FeatureFlag, FriendConnectivityEvent, FriendData,
+    FriendRequestData, FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent,
+    ItemPurchaseRequest, ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage,
     MapPinInfo, OutfitsData, PermanentPermissionItem, PermissionRequestEvent, PhotoModeState,
     PlatformBanNotice, PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData,
     SatelliteView, SceneLoadingUi, SetAvatarData, SetAvatarResult, SetItemPurchaseState,
@@ -435,15 +435,16 @@ pub async fn op_get_official_wallets(
     rx.await.map_err(|e| anyhow::anyhow!(e))
 }
 
-pub async fn op_get_loading_tips(
+pub async fn op_get_feature_flags(
     state: Rc<RefCell<impl State>>,
-) -> Result<Option<LoadingTipAudiences>, anyhow::Error> {
+    names: Vec<String>,
+) -> Result<Vec<FeatureFlag>, anyhow::Error> {
     let (sx, rx) = RpcResultSender::channel();
 
     state
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
-        .send(SystemApi::GetLoadingTips(sx))
+        .send(SystemApi::GetFeatureFlags(names, sx))
         .unwrap();
 
     rx.await.map_err(|e| anyhow::anyhow!(e))

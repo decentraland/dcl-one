@@ -1018,6 +1018,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         case 'kickPlayer':
           pushVoice({ participants: voice.participants.filter((p) => p.address !== action.address) })
           break
+        case 'muteSpeaker':
+          pushVoice({ participants: voice.participants.map((p) => (p.address === action.address ? { ...p, isMuted: action.muted } : p)) })
+          break
         case 'setMic':
           pushVoice({ micEnabled: action.enabled && voice.localSpeaker })
           break
@@ -1576,9 +1579,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       setTimeout(() => reply({ kind: 'place', requestId: msg.requestId, place: { id: msg.id, user_like: false, user_dislike: false, user_favorite: false, user_visits: 1234, updated_at: new Date().toISOString() } }), 300)
       return
     }
-    if (msg.kind === 'getLoadingTips') {
-      // as with no tips flag: the built-in tips show
-      setTimeout(() => reply({ kind: 'loadingTips', requestId: msg.requestId, tips: null }), 300)
+    if (msg.kind === 'getFeatureFlags') {
+      // as with every flag off
+      const flags = msg.names.map((name) => ({ name, on: false, variant: null }))
+      setTimeout(() => reply({ kind: 'featureFlags', requestId: msg.requestId, flags }), 300)
       return
     }
     if (msg.kind === 'getWorldAccess') {
@@ -1932,7 +1936,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
             { id: 'n8', type: 'social_service_friendship_request', read: false, timestamp: new Date(Date.now() - 1000).toISOString(), metadata: { sender: { address: '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4', name: 'Sharknado' } } },
             // Opens the reward popup as well as its toast.
             { id: 'n9', type: 'reward_in_progress', read: false, timestamp: new Date(Date.now() - 2000).toISOString(), metadata: { title: 'New item unlocked', description: 'Your reward is being processed', tokenName: 'Mock Reward Hat', tokenImage: 'https://picsum.photos/seed/reward/256/256', tokenRarity: 'epic', tokenCategory: 'hat' } },
-            // Opens the gift-received popup as well as its toast; with no token uri its item reads Unknown Item.
+            // Shows the gift toast, which opens the gift-received popup; with no token uri its item reads Unknown Item.
             { id: 'n11', type: 'transfer_received', read: false, timestamp: new Date(Date.now() - 2500).toISOString(), metadata: { senderAddress: '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4' } },
             // Its row and its toast open the Backpack.
             { id: 'n10', type: 'reward_assignment', read: false, timestamp: new Date(Date.now() - 3000).toISOString(), metadata: { title: 'New item received', description: 'Mock Reward Hat is in your Backpack', tokenName: 'Mock Reward Hat', tokenImage: 'https://picsum.photos/seed/reward/256/256', tokenRarity: 'epic' } }
