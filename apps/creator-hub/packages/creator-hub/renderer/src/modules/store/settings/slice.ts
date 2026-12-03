@@ -5,7 +5,7 @@ import { actions as snackbarActions } from '../snackbar/slice';
 import { t } from '../translation/utils';
 import { createAsyncThunk } from '../thunk';
 import type { Status } from '/shared/types/async';
-import type { ReleaseNotes } from '/shared/types/settings';
+import { SKIP_CLEANUP_REARM_MS, type ReleaseNotes } from '/shared/types/settings';
 import { ErrorBase } from '/shared/types/error';
 
 export type UpdateErrorName = 'CHECK_TIMEOUT' | 'CHECK_FAILED';
@@ -19,6 +19,8 @@ export class UpdateError extends ErrorBase<UpdateErrorName> {
   }
 }
 
+export const INSTALL_FALLBACK_MS = SKIP_CLEANUP_REARM_MS + 1000;
+
 export const isUpdateError = (
   error: unknown,
   type: UpdateErrorName | UpdateErrorName[] | '*',
@@ -30,7 +32,7 @@ export type UpdateStatus = {
   lastDownloadedVersion: string | null;
   openNewUpdateModal: boolean;
   openAppSettingsModal: boolean;
-  /** Set from the install click until the app quits, or until the updater reports an error. */
+  /** True from the install click until the app quits, an updater error, or `INSTALL_FALLBACK_MS`. */
   installingUpdate: boolean;
   downloadingUpdate: {
     isDownloading: boolean;
@@ -73,6 +75,11 @@ const initialState: UpdateStatus = {
   releaseNotes: null,
 };
 
+const stopDownloading = (state: UpdateStatus) => {
+  state.downloadingUpdate.isDownloading = false;
+  if (!state.downloadingUpdate.finished) state.downloadingUpdate.progress = 0;
+};
+
 const slice = createSlice({
   name: 'settings',
   initialState,
@@ -98,6 +105,7 @@ const slice = createSlice({
     setInstallingUpdate: (state, action: PayloadAction<boolean>) => {
       state.installingUpdate = action.payload;
     },
+    stopDownloadingUpdate: stopDownloading,
   },
   extraReducers: builder => {
     builder
@@ -113,7 +121,6 @@ const slice = createSlice({
         state.checkForUpdates.status = 'failed';
         state.updateInfo = initialState.updateInfo;
       })
-      // The first progress event can take a few seconds; show the download as started at once.
       .addCase(downloadUpdate.pending, state => {
         state.downloadingUpdate.isDownloading = true;
         state.downloadingUpdate.error = null;
@@ -121,9 +128,7 @@ const slice = createSlice({
       .addCase(downloadUpdate.fulfilled, state => {
         state.downloadingUpdate.isDownloading = false;
       })
-      .addCase(downloadUpdate.rejected, state => {
-        state.downloadingUpdate.isDownloading = false;
-      })
+      .addCase(downloadUpdate.rejected, stopDownloading)
       .addCase(installUpdate.pending, state => {
         state.installingUpdate = true;
       })
@@ -234,6 +239,7 @@ export const subscribeToDownloadingStatus = createAsyncThunk(
       ) => {
         if (progress.error) {
           dispatch(actions.setInstallingUpdate(false));
+          dispatch(actions.stopDownloadingUpdate());
           return dispatch(
             snackbarActions.pushSnackbar({
               id: 'download-update-error',
@@ -285,12 +291,18 @@ export const downloadUpdate = createAsyncThunk(
   { condition: (_, { getState }) => !getState().settings.downloadingUpdate.isDownloading },
 );
 
+let installFallback: ReturnType<typeof setTimeout> | undefined;
+
 export const installUpdate = createAsyncThunk(
   'settings/installUpdate',
   async (_, { dispatch, getState }) => {
+    clearTimeout(installFallback);
     try {
-      // Main closes every scene and process before the installer starts, which takes seconds.
       await settingsPreload.quitAndInstall(getState().settings.downloadingUpdate.version ?? '');
+      installFallback = setTimeout(
+        () => dispatch(actions.setInstallingUpdate(false)),
+        INSTALL_FALLBACK_MS,
+      );
     } catch (error) {
       dispatch(
         snackbarActions.pushSnackbar({
