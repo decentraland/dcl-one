@@ -14773,11 +14773,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.module.css",
-      "sha256": "e9a77c4da7e2aa8c4f543dccbad2db5c5b894e3504fff4f676247ce079aa04ff"
+      "sha256": "81375b6e5255dfa6212ae6dc8846a5847273d123802de5eede4aefee5978f489"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "sha256": "23da4780a5301f24566eeae76e0062702479ed17f7953347bb197cbb6ae4b237"
+      "sha256": "7499316e806061e46381b903cb9ab118ea9129862bc035a1a5a3c405e81b7430"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
@@ -16177,7 +16177,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/backpackModal.test.tsx",
-      "sha256": "45476e753ec95e001e2ae4ec765aab53d293e3728ec60f87fddf41803232527d"
+      "sha256": "f33afc5ac74ba0761d9f827c4d7a4fe09d7788256419f5b76f25705a514710c9"
     },
     {
       "path": "library/ui/apps/hud/test/browser/hud-menus.tsx",
@@ -26132,17 +26132,17 @@
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "to": "library/ui/apps/hud/design/index.ts",
+      "to": "library/ui/apps/hud/assets/events/close-icn-thin.png",
       "kind": "test:runtime"
     },
     {
@@ -26188,6 +26188,21 @@
     {
       "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
       "to": "library/ui/apps/hud/lib/useFocusTrap.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
+      "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
     {

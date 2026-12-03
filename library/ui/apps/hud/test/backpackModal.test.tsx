@@ -81,7 +81,7 @@ describe('the lobby modal', () => {
       )
       const frame = screen.getByRole('dialog', { name: 'Shop' })
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.5')
-      await resized(() => window_(870, 455))
+      await resized(() => window_(870, 500))
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.5')
       await resized(() => window_(435, 2000))
       expect(frame.style.getPropertyValue('--frame-scale')).toBe('0.25')
