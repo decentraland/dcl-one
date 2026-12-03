@@ -14302,7 +14302,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/minimap/sceneBan.ts",
-      "sha256": "6c35f27a0538274044f8c95518893f6cdfc754a41935a563717a4ff415ac2a54"
+      "sha256": "fea5a1a9fcc48ab4553d430601771d1af7b04122cb62f70b89ba69b66b61d602"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationToast.module.css",

@@ -641,12 +641,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   do not run while the player is nearby. The place goes whole: a refused scene has no near or
   far stand-in (`scene_lod`), which would otherwise show its models and block the player for as
   long as the ban stands, and the avatars of the remote players standing on its parcels are
-  hidden (`InRefusedScene`), since they reach the client through the island and not through
-  the room that refused it; Unity Explorer shows both. A player who walks out of the scene
-  shows again. Comms follow Unity Explorer: the gatekeeper keeps the banned player out of the
-  scene room, and the island carries them both ways, so they still hear and read the Nearby
-  voice and chat of the players in the scene, while the clients in the scene drop theirs by
-  the room's ban list (`is_addr_banned_in_scene`, `BlockedOrBanned`). Imposter tiles, drawn from 100 m, still include a refused
+  hidden, nametag included (`PlayerModifiers::hide`, set in the per-player walk of
+  `update_avatar_modifier_area`), since they reach the client through the island and not
+  through the room that refused it; Unity Explorer shows both. A player who walks out of the
+  scene shows again. Only the avatar is hidden: those players still show on the map's People
+  layer, and their avatar still answers the pointer for scenes, though it offers no passport.
+  The gatekeeper keeps the banned player out of the scene room, and the island still carries
+  them both ways. Standing in the scene, the banned player hears no one, since the refusal
+  turns nearby voice off ("A scene can turn nearby voice off"), and still reads the Nearby
+  chat of the players in it; from a neighbouring parcel, where nearby voice is on again, they
+  hear the scene's players without seeing them. The clients in the scene drop the banned
+  player's voice and chat by the room's ban list (`is_addr_banned_in_scene`,
+  `BlockedOrBanned`). Imposter tiles, drawn from 100 m, still include a refused
   scene: they are baked across scenes. The ban is learnt only from the refusal of the scene
   the player stands on, so a banned player still sees the scene from a neighbouring parcel until
   they first step onto it in each wallet and realm session. A later platform refusal is

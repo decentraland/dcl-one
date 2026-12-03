@@ -264,14 +264,6 @@ pub struct SceneRoomModeration {
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BlockedOrBanned;
 
-/// Marks a remote player standing on a parcel of a scene that refuses the local user as banned.
-/// The scene runner keeps it current, since it knows which scene holds a parcel. Their avatar,
-/// and with it what shows over their head, is hidden, so a banned user sees neither the place nor
-/// the people in it. Unlike [`BlockedOrBanned`] it leaves voice and Nearby chat alone: the ban is
-/// the scene's, and the island still carries the player both ways, as in Unity Explorer.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct InRefusedScene;
-
 #[cfg(any(feature = "livekit", test))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum MetadataError {

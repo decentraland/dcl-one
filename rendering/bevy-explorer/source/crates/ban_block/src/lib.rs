@@ -49,8 +49,8 @@ fn hides_player(blocks: &Blocks, room: &SceneRoomView, addr: Address) -> bool {
     blocks.is_blocked_either_way(addr) || room.is_addr_banned_in_scene(addr)
 }
 
-/// Keeps [`BlockedOrBanned`] on exactly the remote players [`hides_player`] answers for, so they
-/// disappear on a block or ban and come back when it is lifted.
+/// Keeps [`BlockedOrBanned`] on exactly the remote players [`hides_player`] answers for,
+/// so they disappear on a block or ban and come back when it is lifted.
 fn mark_hidden_players(
     mut commands: Commands,
     ban_block: BanBlock,
@@ -59,8 +59,7 @@ fn mark_hidden_players(
     let blocks = ban_block.blocks();
     let room = ban_block.scene_room();
     for (entity, player, hidden) in &players {
-        let hide = hides_player(&blocks, &room, player.address);
-        match (hide, hidden) {
+        match (hides_player(&blocks, &room, player.address), hidden) {
             (true, false) => {
                 commands.entity(entity).try_insert(BlockedOrBanned);
             }

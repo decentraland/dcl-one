@@ -13,7 +13,7 @@ export const SCENE_BAN_NOTICE: Record<SceneBanScope, string> = {
   world: 'World access restricted: you are banned from this world. Its scenes stay unloaded, and players here cannot see you or your Nearby chat.'
 }
 
-/** How long the notice stays up by itself, as unity-explorer's ban tooltip does. */
+/** How long the notice stays up by itself: time to read it once. The mark's hover shows it again. */
 export const SCENE_BAN_NOTICE_MS = 10_000
 
 /** The notice's toast key: an admission takes it down. */
