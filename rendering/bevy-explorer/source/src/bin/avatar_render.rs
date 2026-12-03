@@ -60,11 +60,19 @@
 //! wearable that the content server does not hold, or that has no model for the body, is left
 //! out and is not a failure.
 //!
-//! The pictures are taken `--settle-frames` frames after the first frame at which every
-//! avatar is built, a build being done once its models and the textures of their materials
-//! have loaded. `--max-frames` caps the whole wait, and the wait for the pictures after it
-//! starts (the later of `--max-frames` and 30 frames after the pictures were requested). Exits
-//! 0 once every file is written, and:
+//! Each shot is drawn at its full size only for the frames that take the picture, since on a
+//! software Vulkan driver a frame costs about as much as a frame of the whole picture. Until
+//! then a shot's camera draws to a target 16 times smaller on a side (`Shot::warm`), with the
+//! same settings, so the engine loads the avatar and compiles every pipeline it needs (which
+//! depend on the camera's settings, not on the target's size) while drawing almost nothing.
+//! Once every avatar is built, a build being done once its models and the textures of their
+//! materials have loaded, and the render world has drawn the built avatars with no pipeline
+//! left to compile (`PipelinesReport`), the cameras switch to their full targets. The pictures
+//! are taken once every camera reports its target's full size, the render world has drawn a
+//! frame at that size with no pipeline left to compile, and `--settle-frames` frames after the
+//! switch (default 0). `--max-frames` caps the
+//! whole wait, and the wait for the pictures after it starts (the later of `--max-frames` and
+//! 30 frames after the pictures were requested). Exits 0 once every file is written, and:
 //! - 3 ([`EXIT_INCOMPLETE_AVATAR`]), writing no file, when an avatar could not be drawn
 //!   complete: a failure listed above (stderr names the entity and what failed). The run ends
 //!   at once, before a screenshot is requested, and it ends for every entry: one failed avatar
@@ -94,6 +102,8 @@ const EXIT_BAD_ARGUMENTS: u8 = 2;
 /// The frames the pictures may take to come back once they are requested, if `--max-frames` has
 /// passed by then.
 const READBACK_FRAMES: u32 = 30;
+/// How many times smaller on a side a shot's target is until the picture is taken.
+const WARM_DIVISOR: u32 = 16;
 
 use common::sync::MutexExt;
 use std::{
@@ -112,11 +122,14 @@ use bevy::{
     prelude::*,
     render::{
         camera::{RenderTarget, ScalingMode},
-        render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages},
+        render_resource::{
+            Extent3d, PipelineCache, TextureDimension, TextureFormat, TextureUsages,
+        },
         view::{
             screenshot::{Screenshot, ScreenshotCaptured},
             RenderLayers,
         },
+        Render, RenderApp, RenderSet,
     },
 };
 use common::{
@@ -161,6 +174,11 @@ struct Shot {
     path: PathBuf,
     /// the render, `picture::supersample_factor` times the picture on a side
     target: Handle<Image>,
+    /// the target's size in pixels
+    target_size: UVec2,
+    /// what the camera draws to until the picture is taken: the target, [`WARM_DIVISOR`] times
+    /// smaller on a side, in the same format
+    warm: Handle<Image>,
     /// the picture's size
     size: (u32, u32),
     transform: Transform,
@@ -194,9 +212,42 @@ struct LiveBooth {
     booth: BoothInstance,
 }
 
+/// A shot's camera, with the full target it switches to when the picture is taken and that
+/// target's size, which the camera must report before the picture is taken.
+#[derive(Component)]
+struct ShotCamera {
+    target: Handle<Image>,
+    target_size: UVec2,
+}
+
+/// What the render world last drew: the main world's frame it extracted and how many pipelines
+/// were still compiling after it. Shared by the two worlds; the render world writes it.
+#[derive(Resource, Clone, Default)]
+struct PipelinesReport(Arc<Mutex<Option<(u32, usize)>>>);
+
+impl PipelinesReport {
+    /// Whether the render world has drawn a frame the main world extracted after `frame` and
+    /// had no pipeline left to compile after it.
+    fn compiled_after(&self, frame: u32) -> bool {
+        self.0
+            .lock_ignore_poison()
+            .is_some_and(|(drawn, waiting)| drawn > frame && waiting == 0)
+    }
+}
+
+fn report_pipelines(
+    cache: Res<PipelineCache>,
+    frame: Res<FrameCount>,
+    report: Res<PipelinesReport>,
+) {
+    *report.0.lock_ignore_poison() = Some((frame.0, cache.waiting_pipelines().count()));
+}
+
 #[derive(Resource, Default)]
 struct RenderState {
     ready_at: Option<u32>,
+    /// the frame the cameras switched to their full targets at
+    full_size_at: Option<u32>,
     captured: bool,
     /// the frame the pictures were requested at
     captured_at: u32,
@@ -279,9 +330,16 @@ fn shot(
     projection: Projection,
 ) -> Shot {
     let factor = picture::supersample_factor(size.0, size.1);
+    let (width, height) = (size.0 * factor, size.1 * factor);
     Shot {
         path: picture::png_path(&path),
-        target: target_image(images, size.0 * factor, size.1 * factor),
+        target: target_image(images, width, height),
+        target_size: UVec2::new(width, height),
+        warm: target_image(
+            images,
+            (width / WARM_DIVISOR).max(1),
+            (height / WARM_DIVISOR).max(1),
+        ),
         size,
         transform,
         projection,
@@ -316,7 +374,7 @@ fn main() -> AppExit {
     };
     let realm: Option<String> = args.opt_value_from_str("--realm").ok().flatten();
     let content_server: Option<String> = args.opt_value_from_str("--content-server").ok().flatten();
-    let settle_frames: u32 = args.value_from_str("--settle-frames").unwrap_or(30);
+    let settle_frames: u32 = args.value_from_str("--settle-frames").unwrap_or(0);
     let max_frames: u32 = args.value_from_str("--max-frames").unwrap_or(3600);
     let rest = args.finish();
     if !rest.is_empty() {
@@ -466,6 +524,11 @@ fn main() -> AppExit {
         max_frames,
     });
     app.init_resource::<RenderState>();
+    let report = PipelinesReport::default();
+    app.insert_resource(report.clone());
+    app.sub_app_mut(RenderApp)
+        .insert_resource(report)
+        .add_systems(Render, report_pipelines.in_set(RenderSet::Cleanup));
     app.add_systems(Startup, setup);
     log_panics::init();
     app.add_systems(Update, (drive_capture, end_on_frozen_pose_failure));
@@ -505,8 +568,12 @@ fn setup(mut booth: PhotoBooth, jobs: Res<Jobs>, config: Res<AppConfig>, mut com
                     // as the Backpack's texture camera
                     hdr: true,
                     clear_color: ClearColorConfig::Custom(Color::NONE),
-                    target: RenderTarget::Image(shot.target.clone().into()),
+                    target: RenderTarget::Image(shot.warm.clone().into()),
                     ..default()
+                },
+                ShotCamera {
+                    target: shot.target.clone(),
+                    target_size: shot.target_size,
                 },
                 shot.projection.clone(),
                 // the Backpack's lighting: the texture camera's tonemapping and grading, and
@@ -544,6 +611,8 @@ fn drive_capture(
         With<AvatarDefinition>,
     >,
     failures: Query<&AvatarLoadFailures>,
+    pipelines: Res<PipelinesReport>,
+    mut cameras: Query<(&mut Camera, &mut Projection, &ShotCamera)>,
     mut exit: EventWriter<AppExit>,
 ) {
     let expected: usize = jobs.jobs.iter().map(|job| job.shots.len()).sum();
@@ -646,10 +715,47 @@ fn drive_capture(
         return;
     }
 
-    let start = *state.ready_at.get_or_insert(frame.0);
-    if frame.0 - start < jobs.settle_frames {
+    let ready = *state.ready_at.get_or_insert(frame.0);
+    let Some(full_size_at) = state.full_size_at else {
+        // The built avatars' materials are swapped in the frame they are built, so the render of
+        // the frame after it is the first to specialize their pipelines: wait for a render past it
+        // that left none compiling.
+        if pipelines.compiled_after(ready + 1) {
+            for (mut camera, mut projection, shot) in cameras.iter_mut() {
+                camera.target = RenderTarget::Image(shot.target.clone().into());
+                // Bevy's `camera_system` recomputes the size it renders at when the projection,
+                // the viewport or the target image's asset changes, not when the target is
+                // swapped: without this the views keep the warm size and the upscaling pass
+                // stretches that render onto the full target.
+                projection.set_changed();
+            }
+            state.full_size_at = Some(frame.0);
+        }
+        return;
+    };
+    if frame.0 - full_size_at < jobs.settle_frames || !pipelines.compiled_after(full_size_at) {
         return;
     }
+    // A picture is taken only of a render at the full size; a camera that never gets there
+    // runs into `--max-frames`.
+    if let Some((camera, _, shot)) = cameras
+        .iter()
+        .find(|(camera, _, shot)| camera.physical_target_size() != Some(shot.target_size))
+    {
+        if frame.0 + 1 >= jobs.max_frames {
+            eprintln!(
+                "avatar_render: a camera renders at {:?}, not its target's {}",
+                camera.physical_target_size(),
+                shot.target_size
+            );
+        }
+        return;
+    }
+    eprintln!(
+        "avatar_render: built at frame {ready}, full size from frame {full_size_at}, pictures \
+         requested at frame {}",
+        frame.0
+    );
     state.captured = true;
     state.captured_at = frame.0;
 
