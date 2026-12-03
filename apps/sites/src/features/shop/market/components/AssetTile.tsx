@@ -26,14 +26,19 @@ export function listingLabel(asset: Pick<MyAsset, "listing" | "chainId">): React
   );
 }
 
-export default function AssetTile({ asset }: { asset: MyAsset }) {
+/**
+ * `subtitle` replaces the issued number under the name (an account's NFT names its network when it has none), and
+ * `badges` follow the rarity label (an account's NFT: its category, body shape, smart, parcel and rental tags).
+ */
+export default function AssetTile({ asset, subtitle, badges }: { asset: MyAsset; subtitle?: ReactNode; badges?: ReactNode }) {
   const href = shopPath("tokenDetail", { contractAddress: asset.contractAddress, tokenId: asset.tokenId });
   return (
     <ShopCard
       variant="catalogue"
       data-testid="shop-asset-tile"
       name={asset.name}
-      subtitle={asset.issuedId ? `#${asset.issuedId}` : undefined}
+      subtitle={subtitle ?? (asset.issuedId ? `#${asset.issuedId}` : undefined)}
+      badges={badges}
       aria-label={asset.name}
       href={href}
       linkComponent={ChromeLink}

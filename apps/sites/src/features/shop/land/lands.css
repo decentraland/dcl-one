@@ -511,7 +511,6 @@
   .shop-lb-toggle button { height: 52px; width: 37px; }
   .shop-lb-info { margin: 4px 0 8px; min-height: 36px; }
   .shop-lb-info__count { font-size: 15px; }
-  .shop-lb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .shop-lb-skeleton { height: 345px; }
   .shop-lb--map { padding: 0 0 32px; }
   .shop-lb-map { margin-top: -16px; }
@@ -523,4 +522,9 @@
   .shop-lb-maptop__filters { flex-wrap: wrap; gap: 8px 14px; }
   .shop-lb-maptop .shop-lb-square { font-size: 13px; }
   .shop-lb--map > .shop-land-note { margin: 16px; }
+}
+
+/* The Shop's card grid turns to two columns where the catalogue's does (browselayout.css .shop-grid). */
+@media (max-width: 720px) {
+  .shop-lb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 }
