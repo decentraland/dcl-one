@@ -57,6 +57,17 @@ describe("itemsGrid", () => {
     expect(key).toBeNull();
   });
 
+  it("keys a page by the creator-sales rollout, so a page read before the switch is not the answer after it", () => {
+    for (const status of ["all", "on_sale"]) {
+      const filters = { ...itemsFilterDefaults("hat", false), status };
+      const off = itemsGrid(filters, "hat", false).key;
+      const on = itemsGrid(filters, "hat", true).key;
+      expect(off?.[0], status).toBe(on?.[0]);
+      expect(off, status).not.toEqual(on);
+      expect(on?.[1], status).toMatchObject({ creatorSales: true });
+    }
+  });
+
   it("leaves Deals off the read while creator sales are off", () => {
     const { key, isUnified } = itemsGrid({ ...itemsFilterDefaults("hat", false), deals: true }, "hat", false);
     expect(isUnified).toBe(false);

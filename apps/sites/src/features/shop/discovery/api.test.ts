@@ -27,7 +27,7 @@ import {
   unifiedListingToItem,
   withoutSale,
 } from "@shop/discovery/api";
-import { catalogClient, catalogTransport, COLLECTION, CREATOR, ITEM_ID, PRIMARY_WEARABLE, RESALE_WEARABLE, RESELLER, saleWearable, STORE_EMOTE, TOKEN_ID } from "./fixtures";
+import { catalogClient, catalogRow, catalogTransport, COLLECTION, CREATOR, ITEM_ID, PRIMARY_WEARABLE, RESALE_WEARABLE, RESELLER, saleWearable, STORE_EMOTE, TOKEN_ID } from "./fixtures";
 import { needsNotice } from "@shop/discovery/freshnessState";
 import { indexUnavailable, readFreshness, readMirrorFreshness } from "@shop/discovery/freshness";
 import { catalogNetwork } from "@shop/discovery/lib/catalogItem";
@@ -208,6 +208,48 @@ describe("a catalogue page's running sales", () => {
   it("keeps the page as it was when the lookup fails", async () => {
     const client = catalogClient("ok", { "/v3/catalog/unified": () => Promise.reject(new Error("down")) });
     const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: ON });
+    expect(page.items.find((i) => i.itemId === ITEM_ID)?.compareAtCredits).toBeUndefined();
+  });
+
+  it("keeps a row's price when the listings feed now names another trade for the item", async () => {
+    // The creator replaced the listing between the two reads: the sale is the new trade's, not the row's.
+    const replaced = (url: URL) => ({ ...saleFeed(url), data: saleFeed(url).data.map((l) => ({ ...l, tradeId: "trade-replacement" })) });
+    const client = catalogClient("ok", { "/v3/catalog/unified": replaced });
+    const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: ON });
+    const row = page.items.find((i) => i.itemId === ITEM_ID);
+    expect(row).toMatchObject({ tradeId: PRIMARY_WEARABLE.tradeId, priceCredits: PRIMARY_WEARABLE.priceCredits });
+    expect(row?.compareAtCredits).toBeUndefined();
+  });
+
+  it("prices only the row on the sale's chain when an Ethereum and a Polygon item share an address and an id", async () => {
+    const polygon = catalogRow(PRIMARY_WEARABLE);
+    const ethereum = { ...catalogRow({ ...PRIMARY_WEARABLE, tradeId: "trade-l1-7", network: "ETHEREUM", chainId: 1 }), id: "l1" };
+    // The same trade id on the other chain is still not that row's listing.
+    const sameTradeOtherChain = { ...catalogRow({ ...PRIMARY_WEARABLE, network: "ETHEREUM", chainId: 1 }), id: "l1-same-trade" };
+    const client = catalogClient("ok", {
+      "/v3/catalog/items": () => ({ data: [polygon, ethereum, sameTradeOtherChain], total: 3 }),
+      "/v3/catalog/unified": saleFeed,
+    });
+    const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: ON });
+    expect(page.items.map((i) => [i.chainId, i.tradeId, i.priceCredits, i.compareAtCredits])).toEqual([
+      [137, PRIMARY_WEARABLE.tradeId, 14, 20],
+      [1, "trade-l1-7", PRIMARY_WEARABLE.priceCredits, undefined],
+      [1, PRIMARY_WEARABLE.tradeId, PRIMARY_WEARABLE.priceCredits, undefined],
+    ]);
+  });
+
+  it.each([
+    ["an unscoped page", {}],
+    ["a creator's page", { creator: CREATOR }],
+  ])("lays no sale on %s when creator sales are switched off while the listings are read", async (_, scope) => {
+    let on = true;
+    const feed = (url: URL) => {
+      on = false;
+      return saleFeed(url);
+    };
+    const client = catalogClient("ok", { "/v3/catalog/unified": feed, "/v3/catalog/shop": (url: URL) => feed(new URL(`${url.href}&items=${key}`)) });
+    const page = await fetchCatalogItems({ search: "hat", ...scope }, { client, creatorSales: () => on });
+    expect(client.calls).toHaveLength(2);
     expect(page.items.find((i) => i.itemId === ITEM_ID)?.compareAtCredits).toBeUndefined();
   });
 

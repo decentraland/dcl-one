@@ -145,7 +145,9 @@ export function itemsGrid(filterState: ItemsFilterState, q: string, creatorSales
     creators: creators.length ? creators : undefined,
     ...emote,
   };
-  const key = category === "names" || selectsNothing || dealsNotForSale ? null : isUnified ? ["shop-items", unifiedFilters] : ["catalog-items", catalogFilters];
+  // The rollout is part of each page's identity: a page read with creator sales off has its sales stripped (and a
+  // catalogue page no overlay), so it must not be the answer once they are on, nor the other way round.
+  const key = category === "names" || selectsNothing || dealsNotForSale ? null : isUnified ? ["shop-items", { ...unifiedFilters, creatorSales }] : ["catalog-items", { ...catalogFilters, creatorSales }];
   const fetchPage = (skip: number, opts: Parameters<typeof fetchShopItems>[1]) =>
     isUnified ? fetchShopItems({ ...unifiedFilters, first: ITEMS_PAGE_SIZE, skip }, opts) : fetchCatalogItems({ ...catalogFilters, first: ITEMS_PAGE_SIZE, skip }, opts);
   return { defaultStatus, deals, category, status, isUnified, min, max, bodyShape, listingType, wearableGenders, emote, creators, collection, sortOptions, sortOption, key, fetchPage };

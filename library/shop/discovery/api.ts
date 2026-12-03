@@ -342,30 +342,38 @@ export type CatalogItemsFilters = {
  * the whole catalogue) asks for exactly the items on it, so a search result shows the same sale its item page does
  * (upstream's shop#575). Only the listings feed takes `items=`.
  *
- * Skipped with creator sales off, since the mapping strips every sale anyway. Silent on failure: an overlay that cannot
- * resolve leaves the page exactly as it was.
+ * A sale is laid on a row only when it is for the listing that row names: the same trade on the same chain. The two
+ * reads are not one snapshot (the creator may have replaced the listing in between), and an Ethereum and a Polygon
+ * collection can share an address and an item id, so matching by those alone could price a row with another listing's
+ * sale. A row naming no trade (a classic MANA listing) carries no coupon here and keeps its price.
+ *
+ * Skipped with creator sales off, since the mapping strips every sale anyway, and asked again once the read is back, so
+ * a switch turned off meanwhile still wins. Silent on failure: an overlay that cannot resolve leaves the page as it was.
  */
 async function withRunningSales(items: CatalogItem[], scope: { creator?: string; contractAddress?: string }, opts: Opts): Promise<CatalogItem[]> {
-  const keyed = items.filter((i) => i.itemId != null);
+  const keyed = items.filter((i) => i.itemId != null && i.tradeId != null);
   if (keyed.length === 0 || !opts.creatorSales()) return items;
   try {
     const listings: ShopListingRaw[] =
       scope.creator || scope.contractAddress
         ? (await fetchShopListingsRaw({ ...scope, first: 200, listingType: "primary" }, opts)).listings
         : await primaryListingsOf([...new Set(keyed.map((i) => `${i.contractAddress.toLowerCase()}-${i.itemId}`))], opts);
-    const sales = new Map<string, { compareAtCredits: number; saleEndsAt?: number; priceCredits: number }>();
+    if (!opts.creatorSales()) return items;
+    const sales = new Map<string, ShopListingRaw>();
     for (const l of listings) {
-      if (l.listingType !== "primary" || l.itemId == null || l.compareAtCredits == null) continue;
-      sales.set(`${l.contractAddress.toLowerCase()}-${l.itemId}`, {
-        compareAtCredits: l.compareAtCredits,
-        priceCredits: l.priceCredits,
-        ...(l.saleEndsAt != null ? { saleEndsAt: l.saleEndsAt * 1000 } : {}),
-      });
+      if (l.listingType !== "primary" || l.itemId == null || !l.tradeId || l.compareAtCredits == null) continue;
+      sales.set(l.tradeId, l);
     }
     if (sales.size === 0) return items;
     return items.map((item) => {
-      const sale = item.itemId == null ? undefined : sales.get(`${item.contractAddress.toLowerCase()}-${item.itemId}`);
-      return sale ? { ...item, ...sale } : item;
+      const sale = item.tradeId == null ? undefined : sales.get(item.tradeId);
+      if (!sale || sale.chainId !== item.chainId || sale.itemId !== item.itemId || sale.contractAddress.toLowerCase() !== item.contractAddress.toLowerCase()) return item;
+      return {
+        ...item,
+        compareAtCredits: sale.compareAtCredits!,
+        priceCredits: sale.priceCredits,
+        ...(sale.saleEndsAt != null ? { saleEndsAt: sale.saleEndsAt * 1000 } : {}),
+      };
     });
   } catch {
     return items;
