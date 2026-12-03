@@ -175,8 +175,6 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const cartArea = useRef<HTMLDivElement>(null)
   const cartButton = useRef<HTMLButtonElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
-  // Over the lobby the preview runs past the modal: the engine draws it only inside the page's box.
-  const pageBox = useRef<HTMLDivElement>(null)
   // In the lobby's modal, what the engine may draw of the avatar's stage: the frame short of its rounded corners.
   const engineClip = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -603,7 +601,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       </MainMenuShell>
     )
   return shell(
-      <div ref={pageBox} className={modal ? `${styles.page} ${styles.inModal}` : styles.page}>
+      <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page}>
         <div ref={backdrop} className={`${styles.backdrop} ${noEngine || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
         {modal && <div ref={engineClip} className={styles.engineClip} aria-hidden="true" />}
         <header className={styles.head}>
