@@ -209,6 +209,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             })?,
     );
 
+    storage.denylist().bind_authority(pool.clone());
+
     // ONE SyncStatus: the orchestrator writes it, /about and /status read it.
     let sync_status = Arc::new(content::SyncStatus::default());
     let content = Arc::new(content::ContentState::with_sync(
@@ -241,7 +243,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     if !config.node.fleet_jobs_enabled {
         tracing::info!("FLEET_JOBS_ENABLED=false: fleet jobs stand down in this process");
     }
-    let jobs = Arc::new(crate::settings::jobs_from_config(&config, &pool));
+    let jobs = Arc::new(crate::settings::jobs_from_config(&config, &pool)?);
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
     // Every process mirrors the sync leader's state from the database into its
@@ -661,6 +663,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         });
     }
     spawn_staging_sweep(&jobs, storage.clone());
+    spawn_rate_limit_sweep(&jobs, pool.clone());
     // Expired partial uploads (content::partial_deployments) are reclaimed
     // only where they can be made: a node taking local writes.
     if config.writes.content_writes() {
@@ -900,6 +903,20 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .load_withheld()
         .await
         .context("loading camera_reel.withheld_blobs")?;
+    let camera_projection = camera_reel.clone();
+    jobs.spawn_periodic(
+        "camera-withheld-reload",
+        jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
+        move |_ctx| {
+            let state = camera_projection.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), state.load_withheld())
+                    .await
+                    .context("camera moderation reload timed out")??;
+                Ok(())
+            }
+        },
+    );
     camera_reel.spawn_ranking_job(&jobs);
     builder.spawn_jobs(&jobs);
     camera_reel::events::spawn_retention_job(&camera_reel, &jobs);
@@ -1220,6 +1237,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         outfits.eip1654.clone(),
     ));
     subscriptions.spawn_jobs(&jobs);
+    stage5_ops.credits.credits.spawn_packs_reload(&jobs);
     stage5_ops.credits.start_receipts(
         shop::credits::receipts::Sender {
             mailer: Arc::new(adapters::ShopMailer(social.notifications.email.clone())),
@@ -1273,10 +1291,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .gatekeeper
             .set_platform_moderator_flags(social.communities.flags.clone());
     }
-    social
-        .communities
-        .referral
-        .set_denylist(explorer_api.denylist.clone());
     communities::ranking::spawn_jobs(&social.communities, &jobs);
     communities::compliance::spawn_job(&social.communities, &jobs);
     // A permission, access-setting or block edit reaches the running rooms
@@ -1570,7 +1584,24 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             snapshot_gen,
         },
     );
+    jobs.verify_lease_names().await?;
     run_http(addr, app, connector_lifecycle, &jobs).await
+}
+
+/// Shared rate limit buckets that are full again, deleted by one process.
+fn spawn_rate_limit_sweep(jobs: &jobs::Jobs, pool: sqlx::PgPool) {
+    use crate::shared::fleet_limit;
+    jobs.spawn_periodic_leased(
+        fleet_limit::SWEEP_JOB,
+        jobs::PeriodicCfg::every(fleet_limit::SWEEP_INTERVAL),
+        move |_ctx| {
+            let pool = pool.clone();
+            async move {
+                fleet_limit::sweep(&pool).await?;
+                Ok(())
+            }
+        },
+    );
 }
 
 /// Staging files of blob writers that died before their rename, swept by one

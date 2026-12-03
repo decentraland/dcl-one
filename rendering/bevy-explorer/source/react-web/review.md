@@ -27,7 +27,7 @@ pnpm run test:visual        # tier 1.5 — visual regression (headless, no engin
 The bridge scene is type-checked by `sdk-commands build`, not bare `tsc` — its tsconfig trips
 TypeScript's deprecation errors under the installed compiler.
 
-`test:visual` reuses whatever is already serving `:5173` (and `pnpm run dev` reuses `:8100`), so in a
+`test:visual` reuses whatever is already serving `:5173` (and `pnpm run dev` reuses `:8100` and `:8101`), so in a
 worktree make sure those aren't another checkout's servers, or run your own on other ports
 (`E2E_URL=http://localhost:5174`).
 
@@ -367,11 +367,12 @@ from HUD-side key matching. The rules:
   messages (dispatcher in `useEngineSession`); add a `case` there. Cancel/close behaviour
   for leaf UI (a lightbox, an open dropdown) = register on the **cancel-layer stack**
   (`library/explorer-core/lib/cancelLayers.ts`) while open — the dispatcher peels popup → layer → panels, one
-  per press, keyboard and gamepad alike.
+  per press, keyboard and gamepad alike. One exception, owned by the session: the cancel key on
+  a focused slider (stated in `library/ui/apps/hud/lib/bindingLabels.ts`). Do not add another.
 - **The only DOM key handling allowed is inside a focused text field** (chat, map search),
   where the engine deliberately resolves nothing (`UiText`). There: match with
   `isCancelKey`, and `stopPropagation()` anything you consumed so the blur rule doesn't
-  also fire on the same press.
+  also fire on the same press. The blur rule's one addition is the slider exception above.
 - **One exception: moving the focus inside an open menu** (`role="menu"`, the shared
   `ContextMenu` and its `Submenu`, `AnchoredMenu` and the chat's `useAnchoredMenu`). Up and Down,
   Home and End move between rows, Right opens a row's list or page and Left closes it, Space and
@@ -387,9 +388,12 @@ from HUD-side key matching. The rules:
   groups) already does; it still resolves no HUD action twice. Menu code adds no
   other key, and a host with cancel layers never handles Escape in the DOM.
 - **What counts as a text field is one rule in two places**: `isEditableTarget` (the HUD's
-  `text` focus) and the engine page's key forwarding (`isTextField` in
-  `../deploy/web/engine/boot.js`). A checkbox (every switch) or a radio is not one: Escape and
-  movement still reach the engine from it, and Space and Enter press it. Change both together;
+  `text` focus, stated in `library/ui/apps/hud/lib/bindingLabels.ts`) and the engine page's key
+  forwarding (`isTextField` in `../deploy/web/engine/boot.js`). A slider (a range input) keeps
+  its keys like one, so its arrows, Home, End and Page keys never move the avatar; it types
+  nothing, so its cancel key closes the top layer on the first press (the exception above).
+  A checkbox (every switch) or a radio is not one: Escape and movement still reach the engine
+  from it, and Space and Enter press it. Change both together;
   `src/test/bootKeyForwarding.test.ts` fails when they disagree.
 - **A new panel/popup/overlay must be visible to `uiFocus`** — panels via the session's
   `anyPanelOpen`, dialogs via the popup stack (`openPopup`), full-screen input freezes via
@@ -829,8 +833,25 @@ Expectations:
 - **The shell's SEND GIFT waits:** on its confirm step (`GiftTransferPanel`) it answers only `ARM_MS` (500 ms) after
   it appears (`design/ArmedButton`), so a second click of the picker's SEND GIFT sends nothing
   (`test/hosted/giftTransferPanel.test.tsx`).
-- **A `transfer_received` notification** opens the gift-received popup (`features/gifting/GiftReceivedPopup.tsx`),
-  on every host: the item comes from the notification's token URI.
+- **A `transfer_received` notification** opens the gift-received popup as it arrives
+  (`features/gifting/GiftReceivedPopup.tsx`), next to its toast, on every host: the item comes from the
+  notification's token URI. Gifts that arrive together open one after another, in turn with the reward popups
+  (`features/notifications/arrivalPopups.ts`), none with the HUD hidden (`?hud=0`). No more than three gift popups
+  are on screen or waiting (`GIFT_POPUPS_MAX`): a transfer of many items is one notification for each, and the
+  rest show as toasts and in the panel.
+  Its row in the notifications panel and its toast open the popup too, except for a gift on screen or waiting
+  (`test/hosted/giftReceived.session.test.tsx`).
+  In the notifications panel and the toast it shows unity-explorer's fixed gift picture (`assets/gifting/gift-thumbnail.png`,
+  unity's default thumbnail for the type), fitted whole and not cropped, never the item's own (`DEFAULT_THUMBNAILS` in
+  `features/notifications/summary.ts`).
+- **The notifications poll reads from 15 minutes before the newest timestamp it has seen**
+  (`bridge-scene/src/domains/notifications.ts` `POLL_LOOKBACK_MS`) and sends each id once: a gift's notification
+  carries its block's time and is stored minutes later, after newer ones may have arrived
+  (`src/test/bridgeNotifications.test.ts`). The server returns the newest 50, so with 50 or more newer unread ones
+  in that window a late-stored one shows only when the panel fetches the list.
+- **A backlog opens no popup:** when the list fetch at world entry failed, the first poll's unread notifications may
+  be from before the session. The bridge marks that message `backlog`, and the HUD toasts them and opens no reward or
+  gift popup, as on a first load.
 - **Analytics** (`features/gifting/giftTracking.ts`): the host tells of each transfer by its token (`gifting.onTransfer`:
   `started` as the player confirms it in the shell and again for each TRY AGAIN they confirm, then `sent`, `failed`, or
   `cancelled` when the shell's dialog was closed before the wallet signed), and the HUD reports one event for each:

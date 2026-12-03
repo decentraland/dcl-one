@@ -437,7 +437,8 @@ type CatalogPageKey = (CatalogFilters, String, Option<BookCopy>);
 pub struct Cache {
     enabled: bool,
     pages: TtlMap<CatalogPageKey, Page>,
-    picks: TtlMap<Vec<String>, Arc<Vec<PickStats>>>,
+    picks: TtlMap<Vec<String>, (i64, Arc<Vec<PickStats>>)>,
+    picks_revision: std::sync::atomic::AtomicI64,
 }
 
 const CACHE_ENTRIES: usize = 256;
@@ -453,6 +454,7 @@ impl Cache {
             enabled: !ttl.is_zero(),
             pages: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
             picks: TtlMap::bounded(ttl_or_min, CACHE_ENTRIES),
+            picks_revision: std::sync::atomic::AtomicI64::new(0),
         }
     }
 
@@ -497,8 +499,73 @@ impl Cache {
         if !self.enabled {
             return fetch().await;
         }
-        self.picks.get_or_fetch(ids, fetch).await
+        if let Some((revision, hit)) = self.picks.get_fresh(&ids)
+            && revision
+                == self
+                    .picks_revision
+                    .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(hit);
+        }
+        let refreshed = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.picks.get_or_fetch_if(
+                ids.clone(),
+                |(revision, _)| {
+                    *revision
+                        == self
+                            .picks_revision
+                            .load(std::sync::atomic::Ordering::Acquire)
+                },
+                || async {
+                    let revision = self
+                        .picks_revision
+                        .load(std::sync::atomic::Ordering::Acquire);
+                    fetch().await.map(|value| (revision, value))
+                },
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| Err(ApiError::internal("pick display refresh timed out")))
+        .map(|(_, value)| value);
+        match refreshed {
+            Ok(value) => Ok(value),
+            Err(error) => self
+                .picks
+                .get_stale(&ids)
+                .map(|(_, value)| value)
+                .ok_or(error),
+        }
     }
+
+    async fn reload_picks(&self, pool: &sqlx::PgPool) -> anyhow::Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let revision: i64 = tokio::time::timeout(
+            Duration::from_secs(5),
+            sqlx::query_scalar(
+                "SELECT COALESCE((SELECT revision FROM shop.picks_revision WHERE singleton), 0)",
+            )
+            .fetch_one(pool),
+        )
+        .await??;
+        self.picks_revision
+            .store(revision, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+}
+
+pub(crate) fn spawn_picks_reload(state: &Arc<MarketplaceState>, jobs: &crate::jobs::Jobs) {
+    let state = state.clone();
+    jobs.spawn_periodic(
+        "catalogue-picks-reload",
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(5)).after_first_interval(),
+        move |_ctx| {
+            let state = state.clone();
+            async move { state.catalog_cache.reload_picks(&state.pool).await }
+        },
+    );
 }
 
 pub struct Builder {
@@ -569,6 +636,11 @@ pub fn install_served_chains(indexes: &super::chain_walk::IndexSettings) {
     ));
 }
 
+/// Whether this process installed its served chains ([`install_served_chains`]).
+pub fn served_chains_installed() -> bool {
+    SERVED.get().is_some()
+}
+
 /// `(ethereum, matic)`.
 pub fn served_chains() -> (i64, i64) {
     SERVED.get().copied().unwrap_or((1, 137))
@@ -615,7 +687,30 @@ pub(super) fn nft_owner_at_fold_sql(nft: &str, cursor: &str) -> String {
 const POLYGON_TRANSFER_TAIL_LIMIT: i32 = 1_024;
 
 fn nft_owner_at_fold_with_tail_sql(nft: &str, cursor: &str, polygon_tail: bool) -> String {
-    let no_transfer = format!(
+    let tail = if polygon_tail {
+        TransferTail::Polygon
+    } else {
+        TransferTail::PerToken
+    };
+    nft_owner_at_fold_tail_sql(nft, cursor, tail)
+}
+
+/// How a read proves no transfer of a token past the published fold.
+#[derive(Clone, Copy)]
+enum TransferTail {
+    /// A probe of the token's events (`nft_event_token_idx`).
+    PerToken,
+    /// The Polygon tail read once (`polygon_transfer_tail`), per token over
+    /// its limit.
+    Polygon,
+    /// Each network's tail read once (`trade_listing_nft_tail`, with the
+    /// networks over the limit in `trade_listing_nft_tail_full`), per token
+    /// on a network over its limit.
+    Listing,
+}
+
+fn nft_owner_at_fold_tail_sql(nft: &str, cursor: &str, tail: TransferTail) -> String {
+    let per_token = format!(
         "NOT EXISTS (
             SELECT FROM shop.nft_event e
             WHERE e.network = {nft}.network AND e.contract_address = {nft}.contract_address
@@ -625,16 +720,22 @@ fn nft_owner_at_fold_with_tail_sql(nft: &str, cursor: &str, polygon_tail: bool) 
     );
     // If the probe hit its limit, use the complete per-token proof. A
     // partial tail can miss an earlier transfer above the published fold.
-    let no_transfer = if polygon_tail {
-        format!(
+    let no_transfer = match tail {
+        TransferTail::PerToken => per_token,
+        TransferTail::Polygon => format!(
             "CASE WHEN EXISTS (SELECT FROM polygon_transfer_tail OFFSET {POLYGON_TRANSFER_TAIL_LIMIT})
-             THEN {no_transfer}
+             THEN {per_token}
              ELSE ({nft}.contract_address, {nft}.token_id) NOT IN (
                  SELECT e.contract_address, e.token_id FROM polygon_transfer_tail e WHERE e.kind = 'transfer'
              ) END"
-        )
-    } else {
-        no_transfer
+        ),
+        TransferTail::Listing => format!(
+            "CASE WHEN {nft}.network IN (SELECT network FROM trade_listing_nft_tail_full)
+             THEN {per_token}
+             ELSE ({nft}.network, {nft}.contract_address, {nft}.token_id) NOT IN (
+                 SELECT e.network, e.contract_address, e.token_id FROM trade_listing_nft_tail e WHERE e.kind = 'transfer'
+             ) END"
+        ),
     };
     format!(
         "({nft}.transferred_block <= {cursor}.folded_block
@@ -672,8 +773,21 @@ pub(super) fn land_owner_at_fold_sql(right: &str, folded_block: &str) -> String 
     )
 }
 
-/// Ownership of the sent ERC-721 in the same snapshot as the trade verdict.
-fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64) -> String {
+/// The LAND and Estate registries of both Ethereum chains, as a SQL list.
+fn land_registries_sql() -> String {
+    use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
+    format!(
+        "('{}', '{}', '{}', '{}')",
+        LAND_MAINNET.land_registry,
+        LAND_MAINNET.estate_registry,
+        LAND_SEPOLIA.land_registry,
+        LAND_SEPOLIA.estate_registry
+    )
+}
+
+/// The sent ERC-721 (`sent_contract`, token `token_num`) is proven by the
+/// LAND/Estate fold: its signer (`t.signer`) owns it at the published fold.
+fn land_backed_sql(now_p: &str, sent_contract: &str, token_num: &str, eth: i64) -> String {
     use super::chain_walk::{MAX_CLOCK_SKEW, READY_WINDOW};
     use crate::land_authz::{LAND_MAINNET, LAND_SEPOLIA};
     let land = if eth == 11_155_111 {
@@ -681,6 +795,30 @@ fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64) -> S
     } else {
         LAND_MAINNET
     };
+    format!(
+        "EXISTS (
+              SELECT FROM land_authz.index_cursor c
+              JOIN land_authz.token_right n ON n.token_address = {sent_contract}
+                   AND n.token_id = {token_num}
+              WHERE c.network = '{land_network}'
+                AND c.land_registry = '{land_registry}' AND c.estate_registry = '{estate_registry}'
+                AND {sent_contract} IN (c.land_registry, c.estate_registry)
+                AND c.full_replay_started AND c.folded_block IS NOT NULL
+                AND c.folded_at BETWEEN {now_p} - interval '{window} seconds'
+                                    AND {now_p} + interval '{skew} seconds'
+                AND n.owner = lower(t.signer) AND {land_owner_at_fold}
+          )",
+        land_owner_at_fold = land_owner_at_fold_sql("n", "c.folded_block"),
+        window = READY_WINDOW.num_seconds(),
+        skew = MAX_CLOCK_SKEW.num_seconds(),
+        land_network = land.network,
+        land_registry = land.land_registry,
+        estate_registry = land.estate_registry,
+    )
+}
+
+/// Ownership of the sent ERC-721 in the same snapshot as the trade verdict.
+fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64) -> String {
     let nft_ready = crate::chain_index::catalogue::published_sql_on("c", now_p, eth, matic);
     format!(
         "(sent.asset_type = 3 AND {token_num} IS NOT NULL
@@ -688,37 +826,62 @@ fn nft_trade_backed_sql(now_p: &str, token_num: &str, eth: i64, matic: i64) -> S
               SELECT FROM shop.trade_assets other
               WHERE other.trade_id = t.id AND other.direction = 'sent' AND other.id <> sent.id
           )
-          AND CASE WHEN lower(t.network) = 'ethereum' AND sent.contract_address IN
-              ('{main_land}', '{main_estate}', '{test_land}', '{test_estate}')
-          THEN EXISTS (
-              SELECT FROM land_authz.index_cursor c
-              JOIN land_authz.token_right n ON n.token_address = sent.contract_address
-                   AND n.token_id = {token_num}
-              WHERE c.network = '{land_network}'
-                AND c.land_registry = '{land_registry}' AND c.estate_registry = '{estate_registry}'
-                AND sent.contract_address IN (c.land_registry, c.estate_registry)
-                AND c.full_replay_started AND c.folded_block IS NOT NULL
-                AND c.folded_at BETWEEN {now_p} - interval '{window} seconds'
-                                    AND {now_p} + interval '{skew} seconds'
-                AND n.owner = lower(t.signer) AND {land_owner_at_fold}
-          ) ELSE EXISTS (
+          AND CASE WHEN lower(t.network) = 'ethereum' AND sent.contract_address IN {land_registries}
+          THEN {land_backed} ELSE EXISTS (
               SELECT FROM shop.chain_cursor c
               JOIN shop.nft n ON n.network = c.network AND n.contract_address = sent.contract_address
                    AND n.token_id = {token_num}
               WHERE c.indexer = 'nft' AND c.network = lower(t.network) AND {nft_ready}
                 AND n.owner = lower(t.signer) AND {nft_owner_at_fold}
           ) END)",
+        land_registries = land_registries_sql(),
+        land_backed = land_backed_sql(now_p, "sent.contract_address", token_num, eth),
         nft_owner_at_fold = nft_owner_at_fold_sql("n", "c"),
-        land_owner_at_fold = land_owner_at_fold_sql("n", "c.folded_block"),
-        window = READY_WINDOW.num_seconds(),
-        skew = MAX_CLOCK_SKEW.num_seconds(),
-        main_land = LAND_MAINNET.land_registry,
-        main_estate = LAND_MAINNET.estate_registry,
-        test_land = LAND_SEPOLIA.land_registry,
-        test_estate = LAND_SEPOLIA.estate_registry,
-        land_network = land.network,
-        land_registry = land.land_registry,
-        estate_registry = land.estate_registry,
+    )
+}
+
+/// [`nft_trade_backed_sql`] over a listing-legs row `t`
+/// (`shop.trade_listing_legs`): the static clauses held when the row was
+/// built, and the NFT row is the leg's copy of `shop.nft` (present, owner,
+/// transferred block), read against the published fold on this snapshot with
+/// each network's tail read once.
+fn nft_leg_backed_sql(now_p: &str, eth: i64, matic: i64) -> String {
+    let nft_ready = crate::chain_index::catalogue::published_sql_on("c", now_p, eth, matic);
+    format!(
+        "(CASE WHEN t.land_branch
+          THEN {land_backed} ELSE EXISTS (
+              SELECT FROM shop.chain_cursor c
+              CROSS JOIN LATERAL (SELECT t.network_key AS network, t.contract_address_sent AS contract_address,
+                                         t.token_num AS token_id, t.nft_transferred_block AS transferred_block) n
+              WHERE c.indexer = 'nft' AND c.network = t.network_key AND {nft_ready}
+                AND t.nft_present AND t.nft_owner = lower(t.signer) AND {nft_owner_at_fold}
+          ) END)",
+        land_backed = land_backed_sql(now_p, "t.contract_address_sent", "t.token_num", eth),
+        nft_owner_at_fold = nft_owner_at_fold_tail_sql("n", "c", TransferTail::Listing),
+    )
+}
+
+/// An item order of `t` (sending `sent_contract`'s item `item_num`) is
+/// signed by the item's creator and sold through one of the collection's
+/// minters, on the trade's chain (testnets: verified collections only).
+fn item_order_checks_sql(sent_contract: &str, item_num: &str) -> String {
+    use super::chain_walk::ChainNet;
+    let mainnet = format!(
+        "t.chain_id IN ({}, {})",
+        ChainNet::Ethereum.chain_id(),
+        ChainNet::Matic.chain_id()
+    );
+    format!(
+        "(t.type <> 'public_item_order' OR EXISTS ( \
+               SELECT 1 FROM shop.items ci \
+               WHERE ci.network = lower(t.network) AND ci.contract_address = lower({sent_contract}) \
+                 AND ci.chain_id = t.chain_id AND ({mainnet} OR ci.testnet_verified) \
+                 AND ci.item_id = {item_num} AND lower(ci.creator) = lower(t.signer))) \
+         AND (t.type <> 'public_item_order' OR EXISTS ( \
+               SELECT 1 FROM shop.collections mc \
+               WHERE mc.network = lower(t.network) AND mc.contract_address = lower({sent_contract}) \
+                 AND mc.chain_id = t.chain_id AND ({mainnet} OR mc.testnet_verified) \
+                 AND lower(t.contract) = ANY(mc.minters)))"
     )
 }
 
@@ -742,38 +905,101 @@ pub fn unified_trades_cte(now_p: &str, since_p: &str) -> String {
 /// trades that sell from those contracts, as a semi-join that stays hashed
 /// whatever the array's length.
 pub fn unified_trades_cte_of(now_p: &str, since_p: &str, contracts_p: Option<&str>) -> String {
-    unified_trades_cte_for_listing(now_p, since_p, contracts_p, None)
+    unified_trades_cte_for_listing(now_p, since_p, contracts_p, None, None)
 }
 
+/// The trade kinds a listing type reads.
+fn trade_kind_sql(listing_type: Option<super::shop::ShopListingType>) -> &'static str {
+    use super::shop::ShopListingType;
+    match listing_type {
+        Some(ShopListingType::Primary) => "t.type = 'public_item_order'",
+        Some(ShopListingType::Secondary) => "t.type = 'public_nft_order'",
+        None => "t.type IN ('public_item_order', 'public_nft_order')",
+    }
+}
+
+/// [`unified_trades_cte`]'s rows. With the listing legs on
+/// (`trade_listing::reads_enabled`), three disjoint parts on one snapshot:
+/// (A) the legs (`shop.trade_listing_legs`) of each network whose legs are
+/// built and current (`trade_listing_gate`), less the trades the journal
+/// names (`trade_listing_dirty_ids`); (B) those trades, read live; (C) the
+/// networks whose legs are not current, read live. Every part applies the
+/// same predicate fragments; (A) applies the NFT ones to the leg's copy of
+/// its token's `shop.nft` row and reads each network's NFT tail once. With
+/// `reads`, a read of `listing_type` takes only the rows it accepts: a
+/// predicate over the trade `t` and its received asset `recv`, applied in
+/// every part before anything is verified.
 pub(super) fn unified_trades_cte_for_listing(
     now_p: &str,
     since_p: &str,
     contracts_p: Option<&str>,
     listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<&str>,
 ) -> String {
-    use super::shop::ShopListingType;
+    if !super::trade_listing::reads_enabled() {
+        return format!(
+            "unified_trades AS ({})",
+            unified_trades_live_sql(
+                now_p,
+                since_p,
+                contracts_p,
+                listing_type,
+                "shop.trades t",
+                "TRUE",
+                reads,
+            )
+        );
+    }
+    let gate = super::trade_listing::gate_ctes_sql();
+    let tail = listing_nft_tail_ctes_sql();
+    format!(
+        "{gate}, {tail}, unified_trades AS ({legs} UNION ALL {dirty} UNION ALL {stale})",
+        legs = unified_trades_legs_sql(now_p, since_p, contracts_p, listing_type, reads),
+        dirty = unified_trades_live_sql(
+            now_p,
+            since_p,
+            contracts_p,
+            listing_type,
+            "trade_listing_dirty_ids d JOIN shop.trades t ON t.id = d.trade_id AND lower(t.network) = d.network",
+            "TRUE",
+            reads,
+        ),
+        stale = unified_trades_live_sql(
+            now_p,
+            since_p,
+            contracts_p,
+            listing_type,
+            "shop.trades t",
+            "EXISTS (SELECT 1 FROM trade_listing_gate WHERE NOT use_table) \
+             AND lower(t.network) IN (SELECT network FROM trade_listing_gate WHERE NOT use_table)",
+            reads,
+        ),
+    )
+}
 
+/// The live rows of `unified_trades`: the trades `trades_from` names (it
+/// binds `t`), that `scope` keeps, verified on this snapshot. The oracle of
+/// the listing legs.
+pub(super) fn unified_trades_live_sql(
+    now_p: &str,
+    since_p: &str,
+    contracts_p: Option<&str>,
+    listing_type: Option<super::shop::ShopListingType>,
+    trades_from: &str,
+    scope: &str,
+    reads: Option<&str>,
+) -> String {
     // Two price legs can share a materialized CTE. Filter the trade kind
     // before it verifies rows that neither leg can use.
-    let trade_kind = match listing_type {
-        Some(ShopListingType::Primary) => "t.type = 'public_item_order'",
-        Some(ShopListingType::Secondary) => "t.type = 'public_nft_order'",
-        None => "t.type IN ('public_item_order', 'public_nft_order')",
-    };
-    use super::chain_walk::ChainNet;
+    let trade_kind = trade_kind_sql(listing_type);
     let of = contracts_p
         .map(|p| format!(" AND sent.contract_address IN (SELECT unnest({p}::text[]))"))
         .unwrap_or_default();
     let (eth, matic) = served_chains();
     let token_num = uint_or_null("sent_erc721.token_id");
-    let mainnet = format!(
-        "t.chain_id IN ({}, {})",
-        ChainNet::Ethereum.chain_id(),
-        ChainNet::Matic.chain_id()
-    );
+    let item_num = uint_or_null("sent_item.item_id");
     format!(
-        "unified_trades AS ( \
-           SELECT t.id, t.type::text AS type, t.signer, t.created_at, t.expires_at, t.network, t.chain_id, t.contract AS trade_contract, \
+        "SELECT t.id, t.type::text AS type, t.signer, t.created_at, t.expires_at, t.network, t.chain_id, t.contract AS trade_contract, \
                   sent.contract_address AS contract_address_sent, \
                   COALESCE({item_num}, div({token_num}, {shift}::numeric)) AS item_id, \
                   sent_erc721.token_id AS token_id, \
@@ -781,14 +1007,14 @@ pub(super) fn unified_trades_cte_for_listing(
                   recv.contract_address AS received_contract, \
                   recv_erc20.amount AS amount_received, \
                   recv.beneficiary AS beneficiary \
-           FROM shop.trades t \
+           FROM {trades_from} \
            JOIN shop.trade_assets sent ON sent.trade_id = t.id AND sent.direction = 'sent'{of} \
            LEFT JOIN shop.trade_assets_item sent_item ON sent_item.asset_id = sent.id \
            LEFT JOIN shop.trade_assets_erc721 sent_erc721 ON sent_erc721.asset_id = sent.id \
            JOIN shop.trade_assets recv ON recv.trade_id = t.id AND recv.direction = 'received' AND recv.asset_type IN (1, 2) \
            JOIN shop.trade_assets_erc20 recv_erc20 ON recv_erc20.asset_id = recv.id \
-           WHERE {trade_kind} \
-             AND t.expires_at > {now_p} AND t.effective_since <= {now_p} \
+           WHERE {trade_kind} AND ({scope}) \
+             AND t.expires_at > {now_p} AND t.effective_since <= {now_p}{reads} \
              AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
              AND {listable} \
              AND {counted} \
@@ -796,23 +1022,120 @@ pub(super) fn unified_trades_cte_for_listing(
              AND (sent_item.asset_id IS NULL OR {item_num} IS NOT NULL) \
              AND (sent_erc721.asset_id IS NULL OR {token_num} IS NOT NULL) \
              AND (t.type <> 'public_nft_order' OR {backed}) \
-             AND (t.type <> 'public_item_order' OR EXISTS ( \
-                   SELECT 1 FROM shop.items ci \
-                   WHERE ci.network = lower(t.network) AND ci.contract_address = lower(sent.contract_address) \
-                     AND ci.chain_id = t.chain_id AND ({mainnet} OR ci.testnet_verified) \
-                     AND ci.item_id = {item_num} AND lower(ci.creator) = lower(t.signer))) \
-             AND (t.type <> 'public_item_order' OR EXISTS ( \
-                   SELECT 1 FROM shop.collections mc \
-                   WHERE mc.network = lower(t.network) AND mc.contract_address = lower(sent.contract_address) \
-                     AND mc.chain_id = t.chain_id AND ({mainnet} OR mc.testnet_verified) \
-                     AND lower(t.contract) = ANY(mc.minters))) \
-         )",
+             AND {item_checks}",
         served = served_chain_sql("t"),
-        item_num = uint_or_null("sent_item.item_id"),
         shift = ITEM_ID_SHIFT,
         listable = super::trade_events::listable_on_chain_sql("t", now_p),
         backed = nft_trade_backed_sql(now_p, &token_num, eth, matic),
-        counted = super::trades::counted_sql("t.", since_p)
+        counted = super::trades::counted_sql("t.", since_p),
+        item_checks = item_order_checks_sql("sent.contract_address", &item_num),
+        reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
+    )
+}
+
+/// Part (A) of `unified_trades`: the listing legs of the networks whose legs
+/// are current, less the trades the journal names, through the same
+/// read-time fragments as the live rows.
+fn unified_trades_legs_sql(
+    now_p: &str,
+    since_p: &str,
+    contracts_p: Option<&str>,
+    listing_type: Option<super::shop::ShopListingType>,
+    reads: Option<&str>,
+) -> String {
+    let trade_kind = trade_kind_sql(listing_type);
+    let of = contracts_p
+        .map(|p| format!(" AND l.contract_address_sent IN (SELECT unnest({p}::text[]))"))
+        .unwrap_or_default();
+    let (eth, matic) = served_chains();
+    format!(
+        "SELECT t.id, t.type, t.signer, t.created_at, t.expires_at, t.network, t.chain_id, t.trade_contract, \
+                t.contract_address_sent, t.item_id, t.token_id, t.received_asset_type, t.received_contract, \
+                t.amount_received, t.beneficiary \
+           FROM (SELECT l.trade_id AS id, l.type, l.signer, l.created_at, l.expires_at, l.effective_since, \
+                        l.network, l.network_key, l.chain_id, l.trade_contract AS contract, l.trade_contract, \
+                        l.hashed_signature, l.mirrored_from, l.mirrored_at, l.contract_address_sent, l.item_id, \
+                        l.item_num, l.token_num, l.token_id, l.received_asset_type, l.received_contract, \
+                        l.amount_received, l.beneficiary, l.land_branch, l.nft_present, l.nft_owner, \
+                        l.nft_transferred_block \
+                 FROM shop.trade_listing_legs l \
+                 WHERE l.network_key IN (SELECT network FROM trade_listing_gate WHERE use_table) \
+                   AND NOT EXISTS (SELECT 1 FROM trade_listing_dirty_ids d \
+                                   WHERE d.network = l.network_key AND d.trade_id = l.trade_id){of}) t \
+           CROSS JOIN LATERAL (SELECT t.received_asset_type AS asset_type, t.received_contract AS contract_address) recv \
+           WHERE {trade_kind} \
+             AND t.expires_at > {now_p} AND t.effective_since <= {now_p}{reads} \
+             AND NOT EXISTS (SELECT 1 FROM shop.trade_cancellations c WHERE c.target_hashed_signature = t.hashed_signature) \
+             AND {listable} \
+             AND {counted} \
+             AND {served} \
+             AND (t.type <> 'public_nft_order' OR {backed}) \
+             AND {item_checks}",
+        served = served_chain_sql("t"),
+        listable = super::trade_events::listable_on_chain_sql("t", now_p),
+        backed = nft_leg_backed_sql(now_p, eth, matic),
+        counted = super::trades::counted_sql("t.", since_p),
+        item_checks = item_order_checks_sql("t.contract_address_sent", "t.item_num"),
+        reads = reads.map(|p| format!(" AND {p}")).unwrap_or_default(),
+    )
+}
+
+/// Each served network's NFT tail past its published fold, read once in
+/// block order on the event key (`trade_listing_nft_tail`, one extra row to
+/// tell a full tail), and the networks whose tail is over the limit
+/// (`trade_listing_nft_tail_full`): their tokens take the per-token proof.
+pub(super) fn listing_nft_tail_ctes_sql() -> String {
+    format!(
+        "trade_listing_nft_tail AS MATERIALIZED (
+            SELECT c.network, e.contract_address, e.token_id, e.kind
+            FROM shop.chain_cursor c
+            CROSS JOIN LATERAL (
+                SELECT e.contract_address, e.token_id, e.kind FROM shop.nft_event e
+                WHERE e.network = c.network AND e.block_number > c.folded_block
+                ORDER BY e.block_number DESC, e.log_index DESC LIMIT {limit}
+            ) e
+            WHERE c.indexer = 'nft' AND c.network IN (SELECT network FROM trade_listing_gate WHERE use_table)
+        ),
+        trade_listing_nft_tail_full AS MATERIALIZED (
+            SELECT network FROM trade_listing_nft_tail GROUP BY network HAVING count(*) > {POLYGON_TRANSFER_TAIL_LIMIT}
+        )",
+        limit = POLYGON_TRANSFER_TAIL_LIMIT + 1,
+    )
+}
+
+/// The listing legs of the trades `scope` keeps (a predicate on `t`), as
+/// `shop.trade_listing_legs` rows: the join, the projection and the static
+/// clauses of [`unified_trades_live_sql`], with each NFT order's copy of its
+/// token's `shop.nft` row (off the LAND branch). Nothing read-time: no
+/// clock, cursor, verdict, cancellation, catalogue or tail.
+pub(super) fn listing_legs_select_sql(scope: &str) -> String {
+    let token_num = uint_or_null("sent_erc721.token_id");
+    let item_num = uint_or_null("sent_item.item_id");
+    let land_branch = format!(
+        "(lower(t.network) = 'ethereum' AND sent.contract_address IN {})",
+        land_registries_sql()
+    );
+    format!(
+        "SELECT t.id, sent.id, recv.id, t.network, lower(t.network), t.chain_id, t.type::text, t.signer, t.contract, \
+                t.hashed_signature, t.created_at, t.expires_at, t.effective_since, t.mirrored_from, t.mirrored_at, \
+                sent.contract_address, COALESCE({item_num}, div({token_num}, {shift}::numeric)), {item_num}, {token_num}, \
+                sent_erc721.token_id, recv.asset_type::int4, recv.contract_address, recv_erc20.amount, recv.beneficiary, \
+                {land_branch}, n.network IS NOT NULL, n.owner, n.transferred_block \
+         FROM shop.trades t \
+         JOIN shop.trade_assets sent ON sent.trade_id = t.id AND sent.direction = 'sent' \
+         LEFT JOIN shop.trade_assets_item sent_item ON sent_item.asset_id = sent.id \
+         LEFT JOIN shop.trade_assets_erc721 sent_erc721 ON sent_erc721.asset_id = sent.id \
+         JOIN shop.trade_assets recv ON recv.trade_id = t.id AND recv.direction = 'received' AND recv.asset_type IN (1, 2) \
+         JOIN shop.trade_assets_erc20 recv_erc20 ON recv_erc20.asset_id = recv.id \
+         LEFT JOIN shop.nft n ON t.type = 'public_nft_order' AND NOT {land_branch} \
+              AND n.network = lower(t.network) AND n.contract_address = sent.contract_address AND n.token_id = {token_num} \
+         WHERE t.type IN ('public_item_order', 'public_nft_order') AND ({scope}) \
+           AND (sent_item.asset_id IS NULL OR {item_num} IS NOT NULL) \
+           AND (sent_erc721.asset_id IS NULL OR {token_num} IS NOT NULL) \
+           AND (t.type <> 'public_nft_order' OR (sent.asset_type = 3 AND {token_num} IS NOT NULL \
+                AND NOT EXISTS (SELECT FROM shop.trade_assets other \
+                                WHERE other.trade_id = t.id AND other.direction = 'sent' AND other.id <> sent.id)))",
+        shift = ITEM_ID_SHIFT,
     )
 }
 
@@ -2436,9 +2759,157 @@ pub async fn get_catalog_v2(
 }
 
 #[cfg(test)]
+pub(super) async fn fixture_catalog_page(
+    state: &MarketplaceState,
+    filters: &CatalogFilters,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(Vec<CatalogItem>, i64), Response> {
+    let mut read = catalogue::begin_unchecked(state).await;
+    read.now = now;
+    let mut scope = CatalogScope::new(Catalogue::Mainnet, ChainNet::ALL.to_vec());
+    scope.reads_book = true;
+    scope.v3_mints = scope.nets.clone();
+    scope.v3_resales = scope.nets.clone();
+    fetch_page(state, &mut read, filters, false, Some(&scope)).await
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn pick_revision_does_not_accept_an_old_inflight_fill_and_keeps_outage_fallback() {
+        let cache = Arc::new(Cache::new(Duration::from_secs(300)));
+        let ids = vec!["urn:fixture".to_owned()];
+        let old = Arc::new(Vec::new());
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let filling = {
+            let cache = cache.clone();
+            let ids = ids.clone();
+            let old = old.clone();
+            tokio::spawn(async move {
+                cache
+                    .picks_or_fetch(ids, || async {
+                        started_tx.send(()).unwrap();
+                        release_rx.await.unwrap();
+                        Ok(old)
+                    })
+                    .await
+                    .unwrap()
+            })
+        };
+        started_rx.await.unwrap();
+        cache
+            .picks_revision
+            .store(1, std::sync::atomic::Ordering::Release);
+        release_tx.send(()).unwrap();
+        filling.await.unwrap();
+        let fallback = cache
+            .picks_or_fetch(ids.clone(), || async {
+                Err(ApiError::bad_request("database unavailable"))
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&old, &fallback));
+        let new = Arc::new(Vec::new());
+        let current = cache
+            .picks_or_fetch(ids.clone(), || async { Ok(new.clone()) })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&new, &current));
+        let hit = cache
+            .picks_or_fetch(ids, || async {
+                panic!("hot display hit must not query SQL")
+            })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&new, &hit));
+    }
+
+    #[tokio::test]
+    async fn pick_local_invalidation_rejects_an_inflight_fill() {
+        let cache = Cache::new(Duration::from_secs(300));
+        let ids = vec!["urn:fixture".to_owned()];
+        cache
+            .picks_or_fetch(ids.clone(), || async {
+                cache.invalidate();
+                Ok(Arc::new(Vec::new()))
+            })
+            .await
+            .unwrap();
+        assert!(cache.picks.get_stale(&ids).is_none());
+    }
+
+    #[tokio::test]
+    async fn slow_pick_refills_do_not_block_unrelated_cold_keys() {
+        let cache = Arc::new(Cache::new(Duration::from_secs(300)));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let slow = {
+            let cache = cache.clone();
+            tokio::spawn(async move {
+                cache
+                    .picks_or_fetch(vec!["slow".into()], || async {
+                        started_tx.send(()).unwrap();
+                        std::future::pending().await
+                    })
+                    .await
+            })
+        };
+        started_rx.await.unwrap();
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            cache.picks_or_fetch(vec!["cold".into()], || async { Ok(Arc::new(Vec::new())) }),
+        )
+        .await
+        .expect("unrelated keys fill concurrently")
+        .unwrap();
+        slow.abort();
+        let _ = slow.await;
+        cache
+            .picks_or_fetch(vec!["slow".into()], || async { Ok(Arc::new(Vec::new())) })
+            .await
+            .expect("cancelled leader releases its key");
+    }
+
+    #[tokio::test]
+    async fn pick_statement_deadline_releases_a_single_connection_pool() {
+        let Some(db) = super::super::tests::support::OwnDb::create("pick_statement_deadline").await
+        else {
+            return;
+        };
+        let reader = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*db.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let mut lock = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.picks IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(4),
+            super::super::lists::picks_stats(&reader, &["fixture".into()], None),
+        )
+        .await
+        .expect("server cancels before request deadline");
+        let Err(ApiError::Database(sqlx::Error::Database(error))) = result else {
+            panic!("expected a PostgreSQL statement timeout");
+        };
+        assert_eq!(error.code().as_deref(), Some("57014"));
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            sqlx::query("SELECT 1").execute(&reader),
+        )
+        .await
+        .expect("cancelled statement releases the pool connection")
+        .unwrap();
+        lock.rollback().await.unwrap();
+        reader.close().await;
+        db.drop().await;
+    }
 
     #[tokio::test]
     async fn the_book_memo_key_changes_at_the_exact_expiry_boundary() {
@@ -3162,7 +3633,10 @@ mod tests {
             ..Default::default()
         };
         let (v2, _) = build_catalog_query(&f, true, now, None, false);
-        assert!(v2.contains("WITH unified_trades AS"), "{v2}");
+        assert!(
+            v2.starts_with("WITH ") && v2.contains("unified_trades AS ("),
+            "{v2}"
+        );
         assert!(
             v2.contains("NOT EXISTS (SELECT 1 FROM shop.trade_cancellations"),
             "{v2}"
@@ -3190,9 +3664,12 @@ mod tests {
         assert!(v1.contains("NULL::text AS open_item_trade_id"), "{v1}");
         let (count, _) = build_catalog_query(&f, true, now, None, true);
         assert!(
-            count.starts_with("WITH unified_trades")
+            count.starts_with("WITH ")
+                && count.contains("unified_trades AS (")
                 && count.contains("SELECT COUNT(*)::int8 AS total")
-                && !count.contains("LIMIT"),
+                && !count
+                    .replace(&listing_nft_tail_ctes_sql(), "")
+                    .contains("LIMIT"),
             "{count}"
         );
         let ids = CatalogFilters {
