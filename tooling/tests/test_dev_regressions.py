@@ -5,6 +5,7 @@ import re
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import tomllib
@@ -739,6 +740,72 @@ class InventoryTests(unittest.TestCase):
             self.assertIn("passing-fixture: ok. 1 passed; 0 failed", result.stdout)
             self.assertIn("::error title=Rust test binary failed::" + hanging, result.stdout)
 
+    def run_binary(self, directory, text, deadline, **env):
+        binary = directory / "fixture"
+        binary.write_text("#!/bin/sh\n" + text)
+        binary.chmod(0o755)
+        environment = {**os.environ, "CATALYST_TEST_BINARY_TIMEOUT": deadline, **env}
+        return subprocess.Popen(
+            [ROOT / "tooling/catalyst-test-binary.sh", binary, directory],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+
+    def watchdog_sleeps(self, deadline):
+        found = subprocess.run(["pgrep", "-fx", f"sleep {deadline}"], capture_output=True, text=True)
+        return found.stdout.split()
+
+    def test_a_deadline_that_is_not_whole_seconds_refuses_to_run_the_binary(self):
+        with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
+            directory = Path(temporary)
+            for deadline in ("15m", "abc", "-1"):
+                with self.subTest(deadline=deadline):
+                    marker = directory / "ran"
+                    process = self.run_binary(directory, f': > "{marker}"\n', deadline)
+                    out, err = process.communicate(timeout=10)
+                    self.assertEqual(process.returncode, 1, out + err)
+                    self.assertIn("CATALYST_TEST_BINARY_TIMEOUT must be whole seconds", err)
+                    self.assertFalse(marker.exists())
+
+    def test_the_deadline_names_only_the_tests_that_never_reported_a_result(self):
+        with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
+            directory = Path(temporary)
+            fixture = ("printf '%s\\n' 'test x::late has been running for over 60 seconds' 'test x::late ... ok' "
+                       "'test y::stuck has been running for over 60 seconds'\nexec sleep 60\n")
+            out, err = self.run_binary(directory, fixture, "1").communicate(timeout=30)
+            self.assertIn("ran past the 1s deadline; unfinished tests: y::stuck\n", out, err)
+
+    def test_a_single_threaded_binary_past_the_deadline_names_the_test_it_started_last(self):
+        with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
+            directory = Path(temporary)
+            fixture = "printf 'test a::one ... ok\\ntest b::two ... '\nexec sleep 60\n"
+            out, err = self.run_binary(directory, fixture, "1").communicate(timeout=30)
+            self.assertIn("ran past the 1s deadline; unfinished tests: b::two\n", out, err)
+
+    def test_a_passing_binary_leaves_no_watchdog_behind(self):
+        with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
+            process = self.run_binary(Path(temporary), self.PASSING_FIXTURE, "7919")
+            out, err = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 0, out + err)
+            self.assertEqual(self.watchdog_sleeps("7919"), [])
+
+    def test_an_interrupt_stops_the_binary_and_its_watchdog(self):
+        with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
+            directory = Path(temporary)
+            pid_file = directory / "pid"
+            process = self.run_binary(directory, 'echo $$ > "$PID_FILE"\nexec sleep 60\n', "7907",
+                                      PID_FILE=str(pid_file))
+            for _ in range(100):
+                if pid_file.exists() and pid_file.read_text().strip() and self.watchdog_sleeps("7907"):
+                    break
+                subprocess.run(["sleep", "0.1"])
+            binary = int(pid_file.read_text())
+            process.send_signal(signal.SIGINT)
+            out, err = process.communicate(timeout=10)
+            self.assertEqual(process.returncode, 130, out + err)
+            subprocess.run(["sleep", "0.2"])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(binary, 0)
+            self.assertEqual(self.watchdog_sleeps("7907"), [])
+
     def test_failing_binaries_outside_github_actions_print_no_annotations(self):
         with tempfile.TemporaryDirectory(prefix="failing-binaries-") as temporary:
             directory = Path(temporary)
@@ -898,10 +965,13 @@ class InventoryTests(unittest.TestCase):
         script = (ROOT / "tooling/catalyst-test.sh").read_text()
         runner = (ROOT / "tooling/catalyst-test-binary.sh").read_text()
         guard.validate_test_script(script, runner)
-        watchdog = '(sleep "$deadline"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &'
+        watchdog = """(nap=; trap 'kill "$nap" 2>/dev/null; exit 0' TERM; sleep "$deadline" & nap=$!; wait "$nap"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &"""
+        interrupt = """trap '[ -z "$watchdog" ] || kill "$watchdog" 2>/dev/null; kill -9 "$running" 2>/dev/null; exit 130' INT TERM"""
         for bad in [runner.replace(watchdog, ""),
                     runner.replace(watchdog, watchdog.replace("kill -9", "true")),
                     runner.replace('deadline="${CATALYST_TEST_BINARY_TIMEOUT:-900}"', "deadline=0"),
+                    runner.replace("*[!0-9]*)", "*[!0-9a-z]*)"),
+                    runner.replace(interrupt, ""),
                     runner.replace('"$binary" > "$log" 2>&1 &', '"$binary" > "$log" 2>&1'),
                     runner.replace('wait "$running" || status=$?', "status=0"),
                     runner.replace('echo "$line" >> "$logs/failures"', ""),

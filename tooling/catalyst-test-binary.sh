@@ -13,17 +13,22 @@ case "$name" in
   sockets_*) RUST_TEST_THREADS="$4"; export RUST_TEST_THREADS ;;
 esac
 deadline="${CATALYST_TEST_BINARY_TIMEOUT:-900}"
+case $deadline in
+  *[!0-9]*) echo "catalyst-test: CATALYST_TEST_BINARY_TIMEOUT must be whole seconds, not '$deadline'" >&2; exit 1 ;;
+esac
 overdue="$logs/$name.overdue"
 rm -f "$overdue"
 "$binary" > "$log" 2>&1 &
 running=$!
 watchdog=
 if [ "$deadline" -gt 0 ]; then
-  (sleep "$deadline"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &
+  (nap=; trap 'kill "$nap" 2>/dev/null; exit 0' TERM; sleep "$deadline" & nap=$!; wait "$nap"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &
   watchdog=$!
 fi
+trap '[ -z "$watchdog" ] || kill "$watchdog" 2>/dev/null; kill -9 "$running" 2>/dev/null; exit 130' INT TERM
 status=0
 wait "$running" || status=$?
+trap - INT TERM
 [ -z "$watchdog" ] || kill "$watchdog" 2>/dev/null || true
 if [ "$status" -eq 0 ]; then
   sed -n "s|^test result|$name|p" "$log"
@@ -31,7 +36,14 @@ if [ "$status" -eq 0 ]; then
 fi
 cat "$log"
 if [ -e "$overdue" ]; then
-  unfinished=$(sed -n 's/^test \(.*\) has been running for over .*/\1/p' "$log" | sort -u | tr '\n' ' ' | sed 's/ $//')
+  unfinished=$(awk '
+    / has been running for over / { t = $0; sub(/^test /, "", t); sub(/ has been running for over .*/, "", t); warned[t] = 1; slow++; next }
+    /^test .* \.\.\. (ok|FAILED|ignored)/ { t = $0; sub(/^test /, "", t); sub(/ \.\.\. .*/, "", t); done[t] = 1; next }
+    /^test .* \.\.\. *$/ { last = $0; sub(/^test /, "", last); sub(/ \.\.\. *$/, "", last) }
+    END {
+      for (t in warned) if (!(t in done)) print t
+      if (!slow && last != "" && !(last in done)) print last
+    }' "$log" | sort -u | tr '\n' ' ' | sed 's/ $//')
   line="catalyst-test: $name ran past the ${deadline}s deadline; unfinished tests: ${unfinished:-none reported, see the end of its log above}"
 else
   if [ "$status" -gt 128 ]; then why="was killed by signal $((status - 128))"; else why="exited with status $status"; fi

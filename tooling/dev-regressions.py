@@ -357,8 +357,10 @@ TEST_SCRIPT = [
 ]
 BINARY_SCRIPT = [
     'deadline="${CATALYST_TEST_BINARY_TIMEOUT:-900}"',
+    "*[!0-9]*) echo \"catalyst-test: CATALYST_TEST_BINARY_TIMEOUT must be whole seconds, not '$deadline'\" >&2; exit 1 ;;",
     '"$binary" > "$log" 2>&1 &',
-    '(sleep "$deadline"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &',
+    """(nap=; trap 'kill "$nap" 2>/dev/null; exit 0' TERM; sleep "$deadline" & nap=$!; wait "$nap"; : > "$overdue"; kill -9 "$running" 2>/dev/null) >/dev/null 2>&1 &""",
+    """trap '[ -z "$watchdog" ] || kill "$watchdog" 2>/dev/null; kill -9 "$running" 2>/dev/null; exit 130' INT TERM""",
     'wait "$running" || status=$?',
     'sed -n "s|^test result|$name|p" "$log"',
     'cat "$log"',
