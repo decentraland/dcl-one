@@ -13,6 +13,8 @@ export interface NearbyVoice {
   volume: number
   setVolume: (volume: number) => void
   speaking: boolean
+  /** A press of the mic key is holding the mic open. */
+  keyHeld: boolean
   /** The local player's voice is being picked up right now. */
   talking: boolean
   micAvailable: boolean
@@ -33,10 +35,12 @@ export function useNearbyVoice(session: EngineSession): NearbyVoice {
     if (v > 0) saveVolume(v)
   }, [set])
 
-  const { enabled, toggle } = session.mic
+  const { enabled, toggle, setHearing: setEngineHearing } = session.mic
   const setHearing = useCallback((on: boolean) => {
     setHearOthers(on)
     setHearingState(on)
+    // before the mic closes below, so the engine closes it as hearing going off: no closing chime
+    setEngineHearing(on)
     if (on) {
       set(VOICE_SETTING, savedVolume())
       return
@@ -44,12 +48,12 @@ export function useNearbyVoice(session: EngineSession): NearbyVoice {
     if (volume > 0) saveVolume(volume)
     set(VOICE_SETTING, 0)
     if (enabled) toggle()
-  }, [set, volume, enabled, toggle])
+  }, [set, volume, enabled, toggle, setEngineHearing])
 
   const toggleSpeak = useCallback(() => {
     if (!enabled) markVoiceUsed()
     toggle()
   }, [enabled, toggle])
 
-  return { hearing, setHearing, volume, setVolume, speaking: enabled, talking, micAvailable: session.mic.available, toggleSpeak, blocked: session.mic.sceneBlocked }
+  return { hearing, setHearing, volume, setVolume, speaking: enabled, keyHeld: session.mic.keyHeld, talking, micAvailable: session.mic.available, toggleSpeak, blocked: session.mic.sceneBlocked }
 }

@@ -246,6 +246,8 @@ pub enum SystemApi {
     SetInteractableArea(Vec4),
     GetMicState(RpcResultSender<MicState>),
     SetMicEnabled(bool),
+    /// Whether the player hears nearby voice ("Hear others"); off also keeps the nearby mic closed.
+    SetNearbyHearing(bool),
     /// Trusted HUD recovery request; terminal access decisions remain unchanged.
     RetryConnectivity,
     /// The current safe snapshot, followed by changes until the consumer closes.

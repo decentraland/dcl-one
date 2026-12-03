@@ -132,7 +132,7 @@ pub fn show_conversation(
 
     if let Ok(mut style) = container.single_mut() {
         if style.display == Display::None {
-            commands.send_event(SystemAudio(
+            commands.send_event(SystemAudio::new(
                 "embedded://sounds/ui/toggle_enable.wav".to_owned(),
             ));
             style.display = Display::Flex;

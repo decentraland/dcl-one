@@ -773,7 +773,7 @@ fn drive_voice_chat(
         if let Some(ring) = voice.ring.as_mut() {
             ring.tick(time.delta());
             if ring.just_finished() {
-                commands.send_event(SystemAudio(
+                commands.send_event(SystemAudio::new(
                     sound_clip(Sound::RingStart).unwrap_or_default().to_owned(),
                 ));
             }
@@ -853,7 +853,7 @@ fn drive_voice_chat(
                     _ => {}
                 }
                 if let Some(clip) = sound_clip(sound) {
-                    commands.send_event(SystemAudio(clip.to_owned()));
+                    commands.send_event(SystemAudio::new(clip.to_owned()));
                 }
             }
             Effect::SetCallMic(enabled) => {

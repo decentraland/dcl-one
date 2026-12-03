@@ -531,6 +531,11 @@ pub async fn op_set_mic_enabled(state: &WorkerContext, enabled: bool) {
 }
 
 #[wasm_bindgen]
+pub async fn op_set_nearby_hearing(state: &WorkerContext, on: bool) {
+    dcl_js::system_api::op_set_nearby_hearing(state.rc(), on).await;
+}
+
+#[wasm_bindgen]
 pub async fn op_get_voice_stream(state: &WorkerContext) -> u32 {
     dcl_js::system_api::op_get_voice_stream(state.rc()).await
 }

@@ -97,6 +97,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_set_interactable_area(),
             op_get_mic_state(),
             op_set_mic_enabled(),
+            op_set_nearby_hearing(),
             op_get_voice_stream(),
             op_read_voice_stream(),
             op_set_nearby_muted(),
@@ -699,6 +700,11 @@ pub async fn op_get_mic_state(state: Rc<RefCell<OpState>>) -> Result<JsPlain<Mic
 #[op2]
 pub async fn op_set_mic_enabled(state: Rc<RefCell<OpState>>, enabled: bool) {
     dcl_js::system_api::op_set_mic_enabled(state, enabled).await;
+}
+
+#[op2]
+pub async fn op_set_nearby_hearing(state: Rc<RefCell<OpState>>, on: bool) {
+    dcl_js::system_api::op_set_nearby_hearing(state, on).await;
 }
 
 #[op2]

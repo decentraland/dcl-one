@@ -154,12 +154,12 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>, ui_root: Res<Sy
                 |mut commands: Commands, mut q: Query<&mut Node, With<ChatboxContainer>>| {
                     if let Ok(mut style) = q.single_mut() {
                         style.display = if style.display == Display::Flex {
-                            commands.send_event(SystemAudio(
+                            commands.send_event(SystemAudio::new(
                                 "embedded://sounds/ui/toggle_disable.wav".to_owned(),
                             ));
                             Display::None
                         } else {
-                            commands.send_event(SystemAudio(
+                            commands.send_event(SystemAudio::new(
                                 "embedded://sounds/ui/toggle_enable.wav".to_owned(),
                             ));
                             Display::Flex
@@ -191,7 +191,7 @@ fn keyboard_popup(
     if input_manager.just_down(SystemAction::Chat, InputPriority::None) {
         if let Ok(mut style) = container.single_mut() {
             if style.display == Display::None {
-                commands.send_event(SystemAudio(
+                commands.send_event(SystemAudio::new(
                     "embedded://sounds/ui/toggle_enable.wav".to_owned(),
                 ));
                 style.display = Display::Flex;
@@ -288,7 +288,7 @@ fn setup_chat_popup(mut commands: Commands, root: Res<SystemUiRoot>, dui: Res<Du
             return;
         };
         style.display = Display::None;
-        commands.send_event(SystemAudio(
+        commands.send_event(SystemAudio::new(
             "embedded://sounds/ui/toggle_disable.wav".to_owned(),
         ));
     };
@@ -638,7 +638,7 @@ fn emit_user_chat(
             // This panel's own send sound. A line sent from the HUD page is sounded by the
             // page, which knows the notification ping setting.
             if output.active_tab == "Nearby" && !message.starts_with('/') {
-                commands.send_event(SystemAudio(
+                commands.send_event(SystemAudio::new(
                     "embedded://sounds/ui/widget_chat_message_private_send.wav".to_owned(),
                 ));
             }

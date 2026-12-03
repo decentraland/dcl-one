@@ -199,7 +199,7 @@ fn login(
         match login {
             LoginType::ExistingRemote => {
                 info!("existing remote");
-                commands.send_event(SystemAudio(
+                commands.send_event(SystemAudio::new(
                     "embedded://sounds/ui/toggle_enable.wav".to_owned(),
                 ));
                 let (sx, rx) = RpcResultSender::<Result<(), String>>::channel();
@@ -209,7 +209,7 @@ fn login(
             LoginType::NewRemote => {
                 info!("new remote");
 
-                commands.send_event(SystemAudio(
+                commands.send_event(SystemAudio::new(
                     "embedded://sounds/ui/toggle_enable.wav".to_owned(),
                 ));
                 let (scode, rcode) = RpcResultSender::<Result<Option<i32>, String>>::channel();
@@ -243,7 +243,7 @@ fn login(
                     "login profile",
                     "Warning: Guest profile will not persist beyond the current session",
                 );
-                commands.send_event(SystemAudio(
+                commands.send_event(SystemAudio::new(
                     "embedded://sounds/ui/toggle_enable.wav".to_owned(),
                 ));
                 bridge.write(SystemApi::LoginGuest);
@@ -252,7 +252,7 @@ fn login(
                 *req_code = None;
                 *req_done = None;
                 *dialog = None;
-                commands.send_event(SystemAudio(
+                commands.send_event(SystemAudio::new(
                     "embedded://sounds/ui/toggle_disable.wav".to_owned(),
                 ));
                 bridge.write(SystemApi::LoginCancel);

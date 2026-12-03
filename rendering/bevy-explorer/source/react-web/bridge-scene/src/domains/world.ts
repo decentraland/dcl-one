@@ -138,6 +138,10 @@ export function registerWorld(ctx: Ctx): void {
     BevyApi.setMicEnabled(msg.enabled)
   })
 
+  ctx.on('setNearbyHearing', (msg) => {
+    BevyApi.setNearbyHearing?.(msg.on)
+  })
+
   // Player pose → the minimap (position in metres, avatar and camera yaw in degrees).
   let poseAcc = 0
   let lastX = NaN
@@ -266,11 +270,12 @@ export function registerWorld(ctx: Ctx): void {
     BevyApi.getMicState()
       .then((s) => {
         // a refusal leaves the rest unchanged but must still reset the HUD's optimistic toggle
-        const key = `${String(s.enabled)}|${String(s.available)}|${String(s.scene_blocked)}|${String(s.refusals)}`
+        const keyHeld = s.key_held === true
+        const key = `${String(s.enabled)}|${String(s.available)}|${String(s.scene_blocked)}|${String(s.refusals)}|${String(keyHeld)}`
         if (key === lastKey) return
         lastKey = key
         setNearbyVoiceBlocked(s.scene_blocked)
-        ctx.send({ kind: 'mic', enabled: s.enabled, available: s.available, sceneBlocked: s.scene_blocked, refusals: s.refusals })
+        ctx.send({ kind: 'mic', enabled: s.enabled, available: s.available, sceneBlocked: s.scene_blocked, refusals: s.refusals, keyHeld })
       })
       .catch(() => undefined)
   })

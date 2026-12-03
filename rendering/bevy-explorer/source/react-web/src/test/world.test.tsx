@@ -3,6 +3,7 @@ import { act } from '@testing-library/react'
 import { renderSession, enterAsGuest } from '@hud/test/harness'
 import { DEFAULT_REALM } from '../lib/baseDomain'
 import { GENESIS_SATELLITE_VIEW } from '@explorer-core/features/map/atlas'
+import { setHearOthers } from '@explorer-core/features/voice/nearbyVoicePrefs'
 
 // DOMAIN: world — map state (parcel), teleport, microphone toggle/state.
 describe('world domain', () => {
@@ -68,5 +69,29 @@ describe('world domain', () => {
     expect(h.session().mic.enabled).toBe(true)
     h.driver.emit({ kind: 'mic', enabled: true, available: true })
     expect(h.session().mic).toMatchObject({ enabled: true, available: true })
+  })
+
+  it('the mic stream says whether the mic key holds the mic open', async () => {
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit({ kind: 'mic', enabled: true, available: true, keyHeld: true })
+    expect(h.session().mic.keyHeld).toBe(true)
+    h.driver.emit({ kind: 'mic', enabled: true, available: true })
+    expect(h.session().mic.keyHeld).toBe(false)
+  })
+
+  // The engine keeps the nearby mic closed while "Hear others" is off, and only the HUD stores it.
+  it('each bridge start and each change tells the engine whether the player hears nearby voice', async () => {
+    setHearOthers(false)
+    const h = renderSession()
+    await enterAsGuest(h)
+    h.driver.emit({ kind: 'bridgeReady' })
+    expect(h.driver.last('setNearbyHearing')).toEqual({ kind: 'setNearbyHearing', on: false })
+    act(() => h.session().mic.setHearing(true))
+    expect(h.driver.last('setNearbyHearing')).toEqual({ kind: 'setNearbyHearing', on: true })
+    setHearOthers(true)
+    h.driver.emit({ kind: 'bridgeReady' })
+    expect(h.driver.sentOf('setNearbyHearing')).toHaveLength(3)
+    expect(h.driver.last('setNearbyHearing')).toEqual({ kind: 'setNearbyHearing', on: true })
   })
 })

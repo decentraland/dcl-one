@@ -322,7 +322,11 @@ fn add_ping_systems(world: &mut World) {
         schedules.add_systems(
             OnEnter(MicrophoneTransmissionState::Disabled),
             ping_disabled.run_if(|mic_state: Res<MicState>, last: Res<LastTransmission>| {
-                !last.focus_paused && mic_off_pings(mic_state.scene_blocked(), last.call)
+                !last.focus_paused
+                    && mic_off_pings(
+                        mic_state.scene_blocked() || mic_state.hearing_off(),
+                        last.call,
+                    )
             }),
         );
     });
@@ -365,9 +369,21 @@ impl MicrophoneFocus<'_> {
     }
 }
 
-/// While the scene blocks nearby voice, only the call's mic can be the one that stopped by choice.
-fn mic_off_pings(scene_blocked: bool, call_was_transmitting: bool) -> bool {
-    !scene_blocked || call_was_transmitting
+/// While nearby voice is off (the scene blocks it, or the player turned hearing off), only the
+/// call's mic can be the one that stopped by choice.
+fn mic_off_pings(nearby_off: bool, call_was_transmitting: bool) -> bool {
+    !nearby_off || call_was_transmitting
+}
+
+/// How loud the mic chimes play for a nearby mic the key opened, so quick presses stay quiet.
+const NEARBY_KEY_CHIME_VOLUME: f32 = 0.2;
+
+fn mic_chime_volume(mic_state: &MicState, call_was_transmitting: bool) -> f32 {
+    if !call_was_transmitting && mic_state.opened_by_key() {
+        NEARBY_KEY_CHIME_VOLUME
+    } else {
+        1.0
+    }
 }
 
 fn transmission_state(
@@ -524,7 +540,10 @@ fn tear_down_microphone(mut commands: Commands) {
 
 /// A call holds the nearby mic off without changing the user's setting.
 const fn nearby_mic_on(mic_state: &MicState, call_mic: &CallMic) -> bool {
-    mic_state.enabled && !mic_state.scene_blocked() && !call_mic.suppress_nearby
+    mic_state.enabled
+        && !mic_state.scene_blocked()
+        && !mic_state.hearing_off()
+        && !call_mic.suppress_nearby
 }
 
 /// True while focused and the nearby mic or the call mic is on.
@@ -1064,16 +1083,18 @@ async fn build_audio_local_track(
     .await
 }
 
-fn ping_enabled(mut commands: Commands) {
-    commands.send_event(SystemAudio(
-        "embedded://sounds/ui/voice_chat_mic_on.wav".to_owned(),
-    ));
+fn ping_enabled(mut commands: Commands, mic_state: Res<MicState>, last: Res<LastTransmission>) {
+    commands.send_event(
+        SystemAudio::new("embedded://sounds/ui/voice_chat_mic_on.wav")
+            .with_volume(mic_chime_volume(&mic_state, last.call)),
+    );
 }
 
-fn ping_disabled(mut commands: Commands) {
-    commands.send_event(SystemAudio(
-        "embedded://sounds/ui/voice_chat_mic_off.wav".to_owned(),
-    ));
+fn ping_disabled(mut commands: Commands, mic_state: Res<MicState>, last: Res<LastTransmission>) {
+    commands.send_event(
+        SystemAudio::new("embedded://sounds/ui/voice_chat_mic_off.wav")
+            .with_volume(mic_chime_volume(&mic_state, last.call)),
+    );
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1484,6 +1505,32 @@ mod routing_tests {
     }
 
     #[test]
+    fn only_a_nearby_mic_the_key_opened_chimes_quietly() {
+        let mut mic = mic_state(true, false);
+        mic.request_enabled(true);
+        assert_eq!(mic_chime_volume(&mic, false), 1.0, "opened from the HUD");
+        mic.request_enabled(false);
+        mic.key_down();
+        assert_eq!(mic_chime_volume(&mic, false), NEARBY_KEY_CHIME_VOLUME);
+        mic.key_up();
+        assert_eq!(
+            mic_chime_volume(&mic, false),
+            NEARBY_KEY_CHIME_VOLUME,
+            "the closing chime of a key press"
+        );
+        assert_eq!(mic_chime_volume(&mic, true), 1.0, "the call's mic");
+    }
+
+    #[test]
+    fn hearing_off_holds_the_nearby_mic_off() {
+        let mut mic = mic_state(true, true);
+        assert!(nearby_mic_on(&mic, &CallMic::default()));
+        mic.set_hearing_off(true);
+        mic.enabled = true;
+        assert!(!nearby_mic_on(&mic, &CallMic::default()));
+    }
+
+    #[test]
     fn the_nearby_mic_captures_only_while_the_window_has_focus() {
         let mic = mic_state(true, true);
         let call_mic = CallMic::default();
@@ -1558,6 +1605,7 @@ mod routing_tests {
         app.world_mut()
             .spawn((publication, <HostedBy as Relationship>::from(room)));
         // two frames: one to request the transmission state, one to enter it
+        let volume = std::cell::Cell::new(0.0);
         let chimes = |app: &mut App| {
             (0..2)
                 .map(|_| {
@@ -1565,6 +1613,7 @@ mod routing_tests {
                     app.world()
                         .resource::<Events<SystemAudio>>()
                         .iter_current_update_events()
+                        .inspect(|chime| volume.set(chime.volume))
                         .count()
                 })
                 .sum::<usize>()
@@ -1575,6 +1624,25 @@ mod routing_tests {
 
         transmit(true);
         assert_eq!(chimes(&mut app), 1, "the player opens the mic");
+        assert_eq!(volume.get(), 1.0, "a mic the key did not open");
+
+        transmit(false);
+        assert_eq!(chimes(&mut app), 1, "the player closes the mic");
+        app.world_mut().resource_mut::<MicState>().enabled = false;
+        app.world_mut().resource_mut::<MicState>().key_down();
+        transmit(true);
+        assert_eq!(chimes(&mut app), 1, "the key opens the mic");
+        assert_eq!(volume.get(), NEARBY_KEY_CHIME_VOLUME);
+        app.world_mut().resource_mut::<MicState>().key_up();
+        transmit(false);
+        assert_eq!(chimes(&mut app), 1, "the key's release closes the mic");
+        assert_eq!(volume.get(), NEARBY_KEY_CHIME_VOLUME);
+        app.world_mut()
+            .resource_mut::<MicState>()
+            .request_enabled(true);
+        transmit(true);
+        assert_eq!(chimes(&mut app), 1, "the player opens the mic");
+        assert_eq!(volume.get(), 1.0);
 
         app.insert_resource(ClientWindowFocus::NoFocus);
         transmit(false);

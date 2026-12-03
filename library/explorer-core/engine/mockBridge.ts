@@ -620,6 +620,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
   // `?mockWearables=once` has failed its one wearables page.
   let mockWearablesFailedOnce = false
   const mockNearbyMuted = new Set<string>([MOCK_NEARBY[1].address.toLowerCase()])
+  let mockNearbyHearing = true
   // Stateful so markNotificationsRead persists across reopens (like the real service).
   const mockNow = 1_700_000_000_000
   // Shapes mirror the real notifications service: friendship notifications carry the other user
@@ -1491,8 +1492,13 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       reply({ kind: 'nearbyMutes', addresses: [...mockNearbyMuted] })
       return
     }
+    if (msg.kind === 'setNearbyHearing') {
+      mockNearbyHearing = msg.on
+      if (!msg.on) reply({ kind: 'mic', enabled: false, available: true })
+      return
+    }
     if (msg.kind === 'setMic') {
-      reply({ kind: 'mic', enabled: msg.enabled, available: true })
+      reply({ kind: 'mic', enabled: msg.enabled && mockNearbyHearing, available: true })
       return
     }
     if (msg.kind === 'getMap') {

@@ -596,6 +596,10 @@ module.exports.setMicEnabled = function(enabled) {
     Deno.core.ops.op_set_mic_enabled(enabled);
 }
 
+module.exports.setNearbyHearing = function(on) {
+    Deno.core.ops.op_set_nearby_hearing(on);
+}
+
 // [{ userId: string, hideAvatar: bool, hideProfile: bool, pulseAbsent: bool }]
 // An entry can report Pulse absence with both hide flags false.
 module.exports.getAvatarModifiers = async function() {
