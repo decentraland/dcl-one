@@ -6702,6 +6702,18 @@ shorten the interval and trigger a fresh read. The partial
 future expiry per network. A request waiting for a fetch of the same key
 releases its database connection.
 
+Unless the same setting is 0, each serve process reads the Shop's default
+feeds every 60 s (`shop::market::feed_warmer`).
+- **The feeds** are All, wearable, emote and ens on `/v3/catalog/unified`:
+  newest first, on sale, one row per item, first page of 48.
+- **How it reads.** It is the route's own read, one feed at a time, and the
+  first pass runs at start. Its page statement runs under a 60 s bound, where
+  a request's is 10 s, so a cold page is read in full.
+- **What it does and doesn't do.** It answers no request: every request
+  still reads live under its own bound, with its own gate and proofs. It only
+  keeps the pages those feeds touch in the database's cache, so a request
+  finds them cold less often.
+
 The transaction holds a pooled connection, so a reader never waits on
 anything else while it holds it:
 - pool work that reads no catalogue row runs before the transaction opens or

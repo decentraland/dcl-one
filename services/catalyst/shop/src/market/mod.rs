@@ -90,6 +90,7 @@ mod ethereum_bid_refold;
 pub mod ethereum_sales;
 pub mod features;
 pub mod federation;
+pub mod feed_warmer;
 mod historical;
 pub mod items;
 pub mod lambdas_catalog;
@@ -970,6 +971,7 @@ impl MarketplaceState {
 
     pub fn spawn_api_jobs(self: &Arc<Self>, jobs: &Jobs) {
         catalog::spawn_picks_reload(self, jobs);
+        feed_warmer::spawn(self, jobs);
         features::spawn_job(self, jobs);
         crate::coupons::spawn_job(self, jobs);
         federation::spawn_job(self, jobs);

@@ -2199,6 +2199,10 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
     }
     selling.readers.end_refresh(&directory, hold, true);
 
+    // The Shop feed warmer reads the default feeds the route answers.
+    super::feed_warmer::served::the_default_feeds_are_read_under_the_warming_bound(&selling, &pool)
+        .await;
+
     sqlx::query("DELETE FROM shop.usage_grants WHERE grantee_address = $1")
         .bind(WALLET_A)
         .execute(&pool)
