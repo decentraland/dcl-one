@@ -50,6 +50,8 @@ pub(super) fn session_with_link(role: PulseRole) -> (PulseSession, PulseDriverCh
         placed_realm: None,
         grant_carried: None,
         grant_refused: false,
+        held_peers: BTreeMap::new(),
+        held_until: 0.0,
         state: Connection::Connecting,
     };
     (session, driver)
@@ -1963,6 +1965,152 @@ fn a_grant_that_expires_no_later_keeps_the_session() {
         assert!(harness.session().link.is_some());
         assert_eq!(harness.session().grant_carried, Some(carried));
     }
+}
+
+/// A listener with `W1` in parcel 0 and `W2` in parcel 5 that closed its session at 6 s to renew.
+fn renewing_listener() -> (Harness, [(Entity, mpsc::Receiver<NetworkUpdate>); 2]) {
+    renewing_listener_after(None)
+}
+
+/// `renewing_listener`, with `last` the last thing its first session heard.
+fn renewing_listener_after(
+    last: Option<pulse::server_message::Message>,
+) -> (Harness, [(Entity, mpsc::Receiver<NetworkUpdate>); 2]) {
+    use crate::pulse::grant::PulseListenerGrants;
+    let (mut harness, scenes) = Harness::listener([IVec2::new(0, 0), IVec2::new(5, 0)]);
+    harness.receive(joined_at(1, W1, parcel_index(0)));
+    harness.receive(joined_at(2, W2, parcel_index(5)));
+    if let Some(last) = last {
+        harness.receive(last);
+    }
+    harness.pump_at(5.0);
+
+    let mut grants = PulseListenerGrants::required();
+    let mut renewal = granted(3600);
+    renewal.signature = "0x01".to_owned();
+    grants.set("scene", renewal);
+    harness.world.insert_resource(grants);
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(60)));
+    harness.pump_at(6.0);
+    assert!(harness.session().link.is_none());
+    (harness, scenes)
+}
+
+/// The renewed session of `renewing_listener` is accepted at `now`.
+fn accept_renewed(harness: &mut Harness, now: f64) {
+    harness.redial(Connection::AwaitingResponse {
+        timeout_at: now + HANDSHAKE_RESPONSE_TIMEOUT_SECS,
+    });
+    let mut renewal = granted(3600);
+    renewal.signature = "0x01".to_owned();
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), renewal));
+    harness.receive(handshake_response(true));
+}
+
+/// A peer the renewed session names never leaves; one it does not name leaves after 5 s.
+#[test]
+fn a_renewal_keeps_the_peers_the_new_session_names() {
+    let (mut harness, [(_, mut first_updates), (second, mut second_updates)]) = renewing_listener();
+    assert!(departures(&mut first_updates).is_empty());
+    assert!(departures(&mut second_updates).is_empty());
+
+    accept_renewed(&mut harness, 7.0);
+    harness.receive(joined_at(9, W1, parcel_index(0)));
+    harness.pump_at(7.0);
+    assert!(matches!(harness.session().state, Connection::Established));
+    harness.pump_at(11.5);
+    assert!(
+        departures(&mut second_updates).is_empty(),
+        "still within its time"
+    );
+
+    harness.pump_at(12.5);
+    assert!(departures(&mut first_updates).is_empty());
+    assert_eq!(departures(&mut second_updates), [(second, address(W2))]);
+}
+
+/// A peer that crossed into another hosted scene during the renewal leaves the one it was in.
+#[test]
+fn a_renewal_rehomes_a_peer_that_moved_meanwhile() {
+    let (mut harness, [(first, mut first_updates), (_, mut second_updates)]) = renewing_listener();
+
+    accept_renewed(&mut harness, 7.0);
+    harness.receive(joined_at(9, W1, parcel_index(5)));
+    harness.receive(joined_at(8, W2, parcel_index(5)));
+    harness.pump_at(7.0);
+    harness.pump_at(20.0);
+
+    assert_eq!(departures(&mut first_updates), [(first, address(W1))]);
+    assert!(departures(&mut second_updates).is_empty());
+}
+
+/// A renewed session that fails to come up is a drop like any other: the held peers leave.
+#[test]
+fn a_renewal_that_fails_reports_the_held_peers_as_left() {
+    let (mut harness, [(first, mut first_updates), (second, mut second_updates)]) =
+        renewing_listener();
+
+    harness.redial(Connection::Connecting);
+    harness.report(PulseStatus::Disconnected(PulseDisconnect::None));
+    harness.pump_at(7.0);
+
+    assert_eq!(departures(&mut first_updates), [(first, address(W1))]);
+    assert_eq!(departures(&mut second_updates), [(second, address(W2))]);
+}
+
+/// A renewal that never dials again does not hold its peers for ever.
+#[test]
+fn a_renewal_that_never_redials_lets_its_peers_go() {
+    let (mut harness, [(first, mut first_updates), (second, mut second_updates)]) =
+        renewing_listener();
+
+    harness.pump_at(20.5);
+    assert!(departures(&mut first_updates).is_empty());
+    assert!(departures(&mut second_updates).is_empty());
+
+    harness.pump_at(21.5);
+    assert_eq!(departures(&mut first_updates), [(first, address(W1))]);
+    assert_eq!(departures(&mut second_updates), [(second, address(W2))]);
+}
+
+/// A stop can be missed between the sessions, so a held peer that was emoting is told to stop.
+#[test]
+fn a_renewal_stops_the_emote_a_held_peer_was_playing() {
+    let (mut harness, [(_, mut first_updates), (_, mut second_updates)]) =
+        renewing_listener_after(Some(pulse::server_message::Message::EmoteStarted(
+            pulse::EmoteStarted {
+                subject_id: 1,
+                sequence: 1,
+                server_tick: 1,
+                emote_id: "wave".to_owned(),
+                player_state: Some(pulse::PlayerState {
+                    parcel_index: parcel_index(0),
+                    ..default()
+                }),
+                mask: None,
+            },
+        )));
+    let stops = |updates: &mut mpsc::Receiver<NetworkUpdate>| {
+        std::iter::from_fn(|| updates.try_recv().ok())
+            .filter(|update| {
+                matches!(
+                    update,
+                    NetworkUpdate::Player(player)
+                        if matches!(player.message, PlayerMessage::EmoteStop { .. })
+                )
+            })
+            .count()
+    };
+    assert_eq!(stops(&mut first_updates), 0);
+    assert_eq!(stops(&mut second_updates), 0);
+
+    accept_renewed(&mut harness, 7.0);
+    harness.receive(joined_at(9, W1, parcel_index(0)));
+    harness.receive(joined_at(8, W2, parcel_index(5)));
+    harness.pump_at(7.0);
+
+    assert_eq!(stops(&mut first_updates), 1);
+    assert_eq!(stops(&mut second_updates), 0);
 }
 
 /// Pulse ends a session whose grant ran out with `AuthFailed`: the listener redials.

@@ -967,6 +967,15 @@ impl PulseDecoder {
         }
     }
 
+    /// The wallets whose subject has an emote playing.
+    pub(crate) fn emoting(&self) -> Vec<Address> {
+        self.subjects
+            .values()
+            .filter(|subject| subject.emote.active.is_some())
+            .map(|subject| subject.wallet)
+            .collect()
+    }
+
     /// Forget every subject and return each wallet that was held, once. For a new connection: the
     /// server starts it with an empty view set and re-announces everyone, and the ids it hands out
     /// are its own, so nothing from the previous connection can be trusted — least of all the

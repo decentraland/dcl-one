@@ -275,6 +275,9 @@ supervisor answers
 grant that expires later than the one the connected listener carries makes it reconnect with that
 grant at once, before Pulse ends the old session. One that expires no later, such as a grant sent
 twice, is stored for the next dial and causes no reconnect.
+That reconnect is not a departure for the scene. The engine keeps the players it held; one the new
+session names again never leaves, and one it does not name within 5 s of acceptance is reported
+as left. If the new session fails, or is not accepted within 15 s, they all leave, as on any drop.
 When Pulse refuses a grant (disconnect 20), the engine emits
 `{"type":"pulse-grant-rejected","scene":"<hash>"}` and discards the grant it sent. If a newer
 grant arrived meanwhile, the engine keeps it and dials with it without asking again. Otherwise it

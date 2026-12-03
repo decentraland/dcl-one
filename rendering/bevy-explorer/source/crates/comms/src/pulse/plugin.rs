@@ -22,6 +22,7 @@
 //! from `Down` when the [`ReconnectPolicy`] says, or parks in `Dead` for a terminal reason. Initial
 //! connect is just the first such build.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use alloy_core::primitives::Address;
@@ -113,6 +114,11 @@ const RETRY_COOLDOWN_SECS: f64 = 2.0;
 /// How long the server has to answer the handshake, from the moment it is sent, before the
 /// connection is closed as failed. The servers' own pre-auth deadline is 30 s.
 const HANDSHAKE_RESPONSE_TIMEOUT_SECS: f64 = 10.0;
+
+/// How long a renewing listener has to be accepted again before its held peers are let go.
+const RENEWAL_REDIAL_SECS: f64 = 15.0;
+/// How long the accepted session has to name a held peer: Pulse marks no end of its first view.
+const RENEWAL_SETTLE_SECS: f64 = 5.0;
 /// Minimum spacing between a listener's `SceneListenerUpdate`s. An update rides the server's
 /// discrete-event bucket (20/s sustained, 16 burst) and overrunning it is a terminal disconnect,
 /// while a busy server's scene set changes many frames in a row — an orchestrator re-adding every
@@ -183,6 +189,10 @@ pub(crate) struct PulseSession {
     grant_carried: Option<(String, pulse::SceneListenerGrant)>,
     /// Pulse refused that grant (disconnect 20); handled once per refusal.
     grant_refused: bool,
+    /// Peers kept through a grant renewal until the next session names them, and whether emoting.
+    held_peers: BTreeMap<Address, bool>,
+    /// When the peers still held are given up.
+    held_until: f64,
 }
 
 /// Where the LSD realm key for the realm we're on is at — see `resolve_lsd_realm`.
@@ -760,6 +770,8 @@ fn connect_pulse(
         state: Connection::Down { respawn_at: 0.0 },
         grant_carried: None,
         grant_refused: false,
+        held_peers: BTreeMap::new(),
+        held_until: 0.0,
     });
 
     info!(
@@ -1003,6 +1015,7 @@ fn pump_pulse(
         profile_version,
         now,
     );
+    settle_held_peers(session, &sinks, now);
     retry_resyncs(session, Instant::now(), now);
     flush_listener_aoi(session, now);
     if let (Connection::Established, Some((scene, _))) = (&session.state, &session.grant_carried) {
@@ -1064,9 +1077,7 @@ fn follow_grant(
                 {
                     info!("pulse: listener grant renewed — reconnecting with it");
                     session.grant_carried = None;
-                    lost_connection(session, sinks, Failure::Unreached, now);
-                    session.policy.reset();
-                    session.state = Connection::Down { respawn_at: now };
+                    renew_connection(session, sinks, now);
                 }
                 _ => grants.renew_if_due(unix_millis(), now),
             }
@@ -1519,6 +1530,14 @@ fn drain_inbound(
                     if !for_engine(&realm) {
                         continue;
                     }
+                    // its stop may have been missed; Pulse names the emote again if it plays
+                    if session.held_peers.remove(&address) == Some(true) {
+                        session.forward(
+                            sinks,
+                            address,
+                            PlayerMessage::EmoteStop { completed: false },
+                        );
+                    }
                     session.forward_at(sinks, address, &realm, parcel, PlayerMessage::Joined);
                     bridge_profile_version(session, sinks, address, profile_version);
                 }
@@ -1587,6 +1606,8 @@ fn lost_connection(
     for wallet in session.decoder.reset() {
         session.forget(sinks, wallet);
     }
+    // a renewal that did not come back up: the peers it held go too
+    release_held_peers(session, sinks);
     session.accepted = false;
     session.state = match session.policy.next(failure, now) {
         Next::RetryAt(respawn_at) => {
@@ -1609,6 +1630,39 @@ fn lost_connection(
             Connection::Dead
         }
     };
+}
+
+/// Close the link to dial again with a renewed grant, holding the peers instead of dropping them.
+fn renew_connection(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: f64) {
+    // an earlier renewal's leftovers were not named by the session now closing
+    release_held_peers(session, sinks);
+    session.link = None;
+    session._driver = None;
+    let emoting = session.decoder.emoting();
+    session.held_peers = session
+        .decoder
+        .reset()
+        .into_iter()
+        .map(|wallet| (wallet, emoting.contains(&wallet)))
+        .collect();
+    session.held_until = now + RENEWAL_REDIAL_SECS;
+    session.accepted = false;
+    session.policy.reset();
+    session.state = Connection::Down { respawn_at: now };
+}
+
+/// Report every peer still held from a renewal as left.
+fn release_held_peers(session: &mut PulseSession, sinks: &Query<&PulseSink>) {
+    for wallet in std::mem::take(&mut session.held_peers).into_keys() {
+        session.forget(sinks, wallet);
+    }
+}
+
+/// Let go of held peers the new session did not name in time, or that it never came up for.
+fn settle_held_peers(session: &mut PulseSession, sinks: &Query<&PulseSink>, now: f64) {
+    if now >= session.held_until {
+        release_held_peers(session, sinks);
+    }
 }
 
 /// Handle the server's `HandshakeResponse`. On success, send the first gameplay message — a
@@ -1642,6 +1696,7 @@ fn on_handshake_response(
     // A listener has no position to announce and is refused every message but `Resync`; its AoI went
     // out with the handshake.
     if matches!(session.role, PulseRole::Listener(_)) {
+        session.held_until = now + RENEWAL_SETTLE_SECS;
         return;
     }
     // Suppress the connect-time teleport while out of world — our position is provisional behind the
