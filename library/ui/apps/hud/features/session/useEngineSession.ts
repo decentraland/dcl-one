@@ -26,7 +26,7 @@ import { provideHudLogin, provideHudLogout, type HudLoginReply, type HudLoginReq
 import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
 import { entryRealm } from '@hud-host'
 import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
-import { closeTopPopup, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
+import { closeTopPopup, dismissToast, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
 import { closeDebugPanel, isDebugPanelOpen, requestDebugPanel } from '../debug/useDebugPanel'
 import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
 import { toastFriendOnline, toastFriendResult } from '../friends/friendToasts'
@@ -35,7 +35,9 @@ import { clearRewardPopups, queueRewardPopups } from '../rewards/RewardPopup'
 import { clearGiftPopups, queueGiftPopups } from '../gifting/GiftReceivedPopup'
 import { portableKey, toastPortableChanges } from '../portables/portableToasts'
 import { showTextureOptimization } from '../preview/textureOptimizationToast'
+import { offerPerformanceIssueReport, PERFORMANCE_ISSUE_TOAST_KEY } from '../performance/performanceIssueToast'
 import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
+import { openBugReport } from '../../lib/openBugReport'
 import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { showHideUiToast, type UiHidden } from '../hideUi/hideUiToast'
 import { getBindingsSnapshot, isCancelKey, isEditableTarget, isSliderTarget, keyHintFor, setBindingsSnapshot, useBindingsSnapshot } from '../../lib/bindingLabels'
@@ -1884,6 +1886,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const skyboxSentAt = useRef(0)
   // Catalog fetches done once per session (cache; relays re-emit on change).
   const fetchedRef = useRef<Set<string>>(new Set())
+  // `nav` for the engine message handler, which is set up once, before `nav` is declared.
+  const navRef = useRef<(action: NavAction) => void>(() => undefined)
 
   useEffect(() => {
     const driver = createDriver()
@@ -2006,6 +2010,11 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'textureOptimization':
           // a scene preview's texture import; Reload drops the scene as a preview file save does
           showTextureOptimization(msg, (scene) => driver.send({ kind: 'reloadScene', scene }))
+          break
+        case 'performanceIssue':
+          // an unattended run has nobody to ask
+          if (unattendedRun() != null) break
+          offerPerformanceIssueReport(msg.issue, { popupOpen: hasOpenPopup(), report: () => openBugReport(navRef.current) })
           break
         case 'hover': {
           const next = msg.actions
@@ -4703,6 +4712,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     closeAllPanels()
     driverRef.current?.send({ kind: 'navAction', action })
   }, [closeAllPanels])
+  navRef.current = nav
 
   const setEditorMode = useCallback((mode: EditorHudMode) => {
     if (mode !== 'off') panelSetters.forEach((set) => set(false))
@@ -4781,6 +4791,8 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     clearNotificationToasts()
     clearRewardPopups()
     clearGiftPopups()
+    // the offer reports the session that is ending
+    dismissToast(PERFORMANCE_ISSUE_TOAST_KEY)
     // the engine sends its state again after an account change
     setVoiceChatState(null)
     // the live streams are per account (`isMember`)
