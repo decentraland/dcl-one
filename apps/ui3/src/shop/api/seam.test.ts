@@ -14,10 +14,7 @@ const WEB_CORE = resolve(SRC, "../../../library/web-core");
 const WEB_CORE_ALIAS = "@web-core/";
 const ONE_UI = resolve(SRC, "../../../library/ui");
 const ONE_UI_ALIAS = "@dcl/one-ui/";
-// The read modules still in ui3. Those already moved (the client, the catalogue, the item, credits, the flags file,
-// the LAND and NAME contracts, the NAME reads) are held by library/shop/boundary.test.ts, which compiles them without
-// a host at all.
-const SEAM = ["shop/checkout/lib/api.ts", "shop/checkout/lib/trade.ts"];
+const SEAM = ["../../../library/shop/checkout/lib/api.ts", "../../../library/shop/checkout/lib/trade.ts"];
 
 /**
  * Every module a file names, read from its raw source as library/shop/boundary.test.ts reads it, so that a mistake
@@ -226,7 +223,7 @@ describe("the host seam of the Shop's read modules", () => {
     expect(hostImports(file, 'import { readBannedNames } from "../../names/reads";')).toHaveLength(1);
     expect(hostImports(file, 'import { requireChain } from "../../wallet/chain";')).toHaveLength(1);
     expect(hostImports(file, 'import { ASSET_TYPE } from "./trade";')).toEqual([]);
-    expect(hostImports(file, 'import type { SaleRecord } from "../../history/activity";')).toEqual([]);
+    expect(hostImports(file, 'import type { SaleRecord } from "@shop/market/activity";')).toEqual([]);
     expect(hostImports(file, 'import { isShopApiError } from "@shop/api/client";')).toEqual([]);
     expect(hostImports(file, 'const host = require("../../api/host");')).toHaveLength(1);
     expect(hostImports(file, 'import { hostApiOptions } from "../../api/host.js";')).toHaveLength(1);
