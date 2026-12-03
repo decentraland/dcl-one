@@ -43,8 +43,10 @@ export function KebabMenu({ label, items, size = 'md', onClosed, whileOpen }: Ke
     closed.current?.()
   }, [])
   const modal = useModalEscape(open && whileOpen == null, () => {
+    if (surface.current?.contains(document.activeElement)) {
+      trigger.current?.focus({ preventScroll: true })
+    }
     close()
-    trigger.current?.focus()
   })
   const portal = modal?.portal
   const focusFirstRow = () => {

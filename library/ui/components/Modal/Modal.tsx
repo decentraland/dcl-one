@@ -81,6 +81,7 @@ export type ModalProps = Omit<
 // The width below which a `pageContent` dialog sits in the page instead of above it. Modal.module.css
 // repeats it for the in-page and pre-hydration styles; change the three together.
 const PAGE_ON_PHONE = '(max-width: 599.95px)'
+const nativeDialogs = new Set<HTMLDialogElement>()
 
 function isOutside(dialog: HTMLDialogElement, x: number, y: number) {
   const box = dialog.getBoundingClientRect()
@@ -90,8 +91,10 @@ function isOutside(dialog: HTMLDialogElement, x: number, y: number) {
 // A browser without modal dialogs still shows and hides the dialog; only the inert page is lost.
 function show(dialog: HTMLDialogElement) {
   if (dialog.open) return
-  if (typeof dialog.showModal === 'function') dialog.showModal()
-  else dialog.setAttribute('open', '')
+  if (typeof dialog.showModal === 'function') {
+    dialog.showModal()
+    nativeDialogs.add(dialog)
+  } else dialog.setAttribute('open', '')
 }
 
 // Shown in the page flow: not modal, so the page stays interactive and scrolls.
@@ -102,6 +105,7 @@ function showInPage(dialog: HTMLDialogElement) {
 }
 
 function hide(dialog: HTMLDialogElement) {
+  nativeDialogs.delete(dialog)
   if (!dialog.open) return
   if (typeof dialog.close === 'function') dialog.close()
   else dialog.removeAttribute('open')
@@ -160,6 +164,7 @@ export function Modal({
     if (!dismissOverlay() && closeOnEscape) dismiss()
   }
   const pressedOutside = useRef(false)
+  const reopenAfterCancel = useRef(false)
   const titleId = useId()
   const descriptionId = useId()
   const dismiss = () => {
@@ -212,17 +217,22 @@ export function Modal({
       show(dialog)
       initialFocusRef?.current?.focus()
     }
-    const dismissOnPageEscape = (event: KeyboardEvent) => {
-      if (!phone?.matches || event.key !== 'Escape' || event.defaultPrevented) return
+    const dismissFromOutside = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
       if (event.target instanceof Node && dialog.contains(event.target)) return
+      // A native dialog can lose focus to the body. Only the topmost modal gets that Escape.
+      const top = Array.from(nativeDialogs)
+        .filter((candidate) => candidate.open)
+        .at(-1)
+      if (top ? top !== dialog : !phone?.matches) return
       if (dismissOverlay()) event.preventDefault()
     }
     place()
     phone?.addEventListener('change', place)
-    if (phone) document.addEventListener('keydown', dismissOnPageEscape)
+    document.addEventListener('keydown', dismissFromOutside)
     return () => {
       phone?.removeEventListener('change', place)
-      if (phone) document.removeEventListener('keydown', dismissOnPageEscape)
+      document.removeEventListener('keydown', dismissFromOutside)
       hide(dialog)
       unlock()
       const target = returnTo?.isConnected ? returnTo : returnFocusFallbackRef?.current
@@ -276,16 +286,23 @@ export function Modal({
       }}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return
-        event.preventDefault()
-        dismissLayer()
+        if (event.cancelable) {
+          event.preventDefault()
+          dismissLayer()
+        } else {
+          reopenAfterCancel.current = dismissOverlay()
+        }
       }}
-      // A close the browser forces (a repeated Escape, a back gesture) cannot be refused: show the
-      // dialog again while it must stay open, otherwise let the caller follow.
       onClose={(event) => {
+        if (event.target !== event.currentTarget) return
         const dialog = event.currentTarget
+        const reopen = reopenAfterCancel.current
+        reopenAfterCancel.current = false
         // The event arrives a task later: a dialog already shown again has nothing to follow.
-        if (!dialog || !open || dialog.open) return
-        if (dismissible && closeOnEscape) onClose()
+        if (!open || dialog.open) return
+        nativeDialogs.delete(dialog)
+        // A platform close can be forced even when only the overlay should have closed.
+        if (!reopen && dismissible && closeOnEscape) onClose()
         else show(dialog)
       }}
       onPointerDown={(event) => {

@@ -57,6 +57,19 @@ async function setViewport(width: number) {
   })
 }
 
+async function hoverOverlay(focus: 'outside' | 'body' = 'body') {
+  const point = await browser.evaluate<{ x: number; y: number }>(`(async () => {
+    for (let i = 0; i < 60 && !document.querySelector('dialog[open]'); i++) await new Promise(requestAnimationFrame);
+    if (${JSON.stringify(focus)} === 'outside') document.getElementById('outside').focus();
+    else document.activeElement.blur();
+    const button = [...document.querySelectorAll('button')].find(node => node.textContent === 'Open overlay');
+    const { left, top, width, height } = button.getBoundingClientRect();
+    return { x: left + width / 2, y: top + height / 2 };
+  })()`)
+  await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+  await expect.poll(() => browser.evaluate('!!document.querySelector("[role=tooltip]")')).toBe(true)
+}
+
 describe('when opening an overlay inside a native modal', () => {
   it.each(['tooltip', 'menu', 'kebab', 'dropdown'])(
     'should receive pointer clicks in the %s',
@@ -167,6 +180,31 @@ describe('when opening an overlay inside a native modal', () => {
     )
     expect(await dialogOpen()).toBe(true)
   })
+
+  it('should dismiss the tip first when a modal has no focused control', async () => {
+    await browser.session.navigate(browser.origin + '?kind=hover')
+    await hoverOverlay()
+    expect(await browser.evaluate('document.activeElement.localName')).toBe('body')
+    await escape()
+    await expect
+      .poll(() => browser.evaluate('!!document.querySelector("[role=tooltip]")'))
+      .toBe(false)
+    expect(await dialogOpen()).toBe(true)
+  })
+
+  it('should reopen the modal if a native close could only dismiss its overlay', async () => {
+    await browser.session.navigate(browser.origin + '?kind=tooltip')
+    await clickControl('Open overlay')
+    await browser.evaluate(`(() => {
+      const dialog = document.querySelector('dialog:modal');
+      dialog.dispatchEvent(new Event('cancel'));
+      dialog.close();
+    })()`)
+    await expect.poll(dialogOpen).toBe(true)
+    expect(await browser.evaluate('!!document.querySelector("[role=tooltip]")')).toBe(false)
+    await escape()
+    await expect.poll(dialogOpen).toBe(false)
+  })
 })
 
 describe('when opening a portaled overlay outside a modal', () => {
@@ -182,27 +220,14 @@ describe('when opening a portaled overlay outside a modal', () => {
 })
 
 describe('when a scene dialog is in the page on a narrow screen', () => {
-  it.each(['outside', 'body'])(
+  it.each(['outside', 'body'] as const)(
     'should dismiss a hovered tip on Escape with focus on %s',
     async (focus) => {
       await setViewport(480)
       try {
         await browser.session.navigate(browser.origin + '?page&kind=hover')
-        const point = await browser.evaluate<{ x: number; y: number }>(`(async () => {
-        for (let i = 0; i < 60 && !document.querySelector('dialog[open]'); i++) await new Promise(requestAnimationFrame);
-        if (${JSON.stringify(focus)} === 'outside') document.getElementById('outside').focus();
-        else document.activeElement.blur();
-        const button = [...document.querySelectorAll('button')].find(node => node.textContent === 'Open overlay');
-        const { left, top, width, height } = button.getBoundingClientRect();
-        return { x: left + width / 2, y: top + height / 2 };
-      })()`)
-        await browser.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
-        expect(
-          await browser.evaluate(`(async () => {
-        for (let i = 0; i < 60 && !document.querySelector('[role=tooltip]'); i++) await new Promise(requestAnimationFrame);
-        return !!document.querySelector('[role=tooltip]') && !document.querySelector('dialog:modal');
-      })()`)
-        ).toBe(true)
+        await hoverOverlay(focus)
+        expect(await browser.evaluate('!document.querySelector("dialog:modal")')).toBe(true)
         await escape()
         expect(await browser.evaluate('!!document.querySelector("[role=tooltip]")')).toBe(false)
         expect(await dialogOpen()).toBe(true)
@@ -227,6 +252,22 @@ describe('when a scene dialog is in the page on a narrow screen', () => {
       })()`)
       expect(result.scrollbar).toBeGreaterThan(0)
       expect(result.offset).toBeCloseTo(0, 0)
+    } finally {
+      await setViewport(1440)
+    }
+  })
+
+  it('should keep focus outside when Escape dismisses a kebab menu', async () => {
+    await setViewport(480)
+    try {
+      await browser.session.navigate(browser.origin + '?page&kind=kebab')
+      await clickControl('Open overlay')
+      await browser.evaluate('document.getElementById("outside").focus()')
+      expect(await browser.evaluate('!!document.querySelector("[role=menu]")')).toBe(true)
+      await escape()
+      expect(await browser.evaluate('!!document.querySelector("[role=menu]")')).toBe(false)
+      expect(await browser.evaluate('document.activeElement.id')).toBe('outside')
+      expect(await dialogOpen()).toBe(true)
     } finally {
       await setViewport(1440)
     }

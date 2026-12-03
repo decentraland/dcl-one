@@ -75,7 +75,7 @@ export function useTransformPreview(entities: Entity[]) {
   const [preview, setPreview] = useState<TransformPreview | null>(null);
   const [released, setReleased] = useState(0);
   const live = useRef<Live>(new Map());
-  const timeout = useRef<ReturnType<typeof setTimeout>>();
+  const timeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const entitiesKey = entities.join(',');
 
   const clearPreview = useCallback(() => {
