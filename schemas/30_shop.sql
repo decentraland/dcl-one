@@ -16885,6 +16885,38 @@ CREATE TABLE shop.coupon_favorites_announcement (
     next_attempt_at timestamp(3) without time zone
 );
 
+-- The coupon import (shop::coupons::sync, `COUPONS_SYNC_UPSTREAM_URL`): the
+-- pass over the upstream's discounted listings and its cursor, the absolute
+-- row of the next unprocessed listing. `last_page_*` is the last page read
+-- (its offset and the hash of its ordered listing identities), to catch an
+-- upstream that answers the same page at another offset; `attempted` the
+-- candidate keys (hashed signatures) the coupon manager was asked about this
+-- pass. Workload: one row, written by the one leased job after each manager
+-- read and at the end of each page and tick (tens of writes a tick, every 15
+-- minutes), each write fenced on the job's lease.
+CREATE TABLE shop.coupon_sync_state (
+    id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    upstream_url text NOT NULL,
+    pass bigint NOT NULL DEFAULT 0,
+    next_row bigint NOT NULL DEFAULT 0 CHECK (next_row >= 0),
+    started_at timestamp(3) without time zone,
+    completed_at timestamp(3) without time zone,
+    failed boolean NOT NULL DEFAULT false,
+    partial boolean NOT NULL DEFAULT false,
+    last_page_skip bigint,
+    last_page_fingerprint text,
+    attempted text[] NOT NULL DEFAULT '{}',
+    rows bigint NOT NULL DEFAULT 0,
+    candidates bigint NOT NULL DEFAULT 0,
+    imported bigint NOT NULL DEFAULT 0,
+    held bigint NOT NULL DEFAULT 0,
+    refused bigint NOT NULL DEFAULT 0,
+    retry bigint NOT NULL DEFAULT 0,
+    no_rpc bigint NOT NULL DEFAULT 0,
+    last_error text,
+    updated_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3)
+);
+
 -- The market federation's signed-action log (src/marketplace/federation.rs,
 -- the old market_{bids,orders,trades}_local, market_cancellations and
 -- market_bid_acceptances folded into `kind`): each wallet-signed envelope of
