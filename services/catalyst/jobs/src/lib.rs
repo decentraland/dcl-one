@@ -2278,6 +2278,18 @@ mod lease_tests {
         }
     }
 
+    /// [`settings`] for a test that never waits for the keeper or a statement
+    /// timeout. Every lease statement, the first one's connect included, is
+    /// bounded by the keepalive, and 100 ms is not always enough for it on a
+    /// loaded runner; with this keepalive none can time out and the keeper
+    /// never checks during the test.
+    fn unhurried(namespace: &str) -> LeaseSettings {
+        LeaseSettings {
+            keepalive: Duration::from_secs(300),
+            ..settings(namespace)
+        }
+    }
+
     async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !cond() {
@@ -2328,16 +2340,8 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        // The keeper waits one keepalive before its first check, so with a
-        // keepalive far beyond the 10 s `wait_until` bound it never checks
-        // during this test, and no lease statement or connect can time out
-        // under CI load. The lease-loss path is covered by the keeper tests
-        // below.
-        const KEEPALIVE_BEYOND_THE_WAITS: Duration = Duration::from_secs(300);
-        let settings = LeaseSettings {
-            keepalive: KEEPALIVE_BEYOND_THE_WAITS,
-            ..settings("failover")
-        };
+        // The lease-loss path is covered by the keeper tests below.
+        let settings = unhurried("failover");
         let a = Jobs::with_leases(pool.clone(), settings.clone());
         let b = Jobs::with_leases(pool.clone(), settings.clone());
         let (runs_a, runs_b) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -2434,7 +2438,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("visible")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("visible")));
         let guard = leases
             .try_acquire("sync")
             .await
@@ -3389,7 +3393,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(8).await else {
             return;
         };
-        let settings = settings("fenced");
+        let settings = unhurried("fenced");
         let old = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let stale = old.try_acquire("job").await.unwrap().expect("free");
         let mut tx = pool.begin().await.unwrap();
@@ -3546,7 +3550,7 @@ mod lease_tests {
                 }
             }
         };
-        let leased = Jobs::with_leases(pool.clone(), settings("body"));
+        let leased = Jobs::with_leases(pool.clone(), unhurried("body"));
         leased.spawn_leased("job", body(pool.clone(), tx.clone()));
         assert_eq!(rx.recv().await, Some((Some(1), true)));
         leased.shutdown(Duration::from_secs(5)).await;
@@ -3562,7 +3566,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("unfenced");
+        let settings = unhurried("unfenced");
         let leases = Arc::new(Leases::unfenced(pool.clone(), settings.clone()));
         let held = leases.try_acquire("job").await.unwrap().expect("free");
         assert_eq!(held.fence().generation(), 0);
