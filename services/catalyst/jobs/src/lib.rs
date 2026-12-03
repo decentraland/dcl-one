@@ -3557,6 +3557,126 @@ mod lease_tests {
         unleased.shutdown(Duration::from_secs(5)).await;
     }
 
+    /// Two instances over one database, each with its own registry and lease
+    /// session. The first loses its lease session in the middle of a pass
+    /// (after its read, before its write) and has not noticed; the second
+    /// takes the lease and commits. The first pass's write is then refused,
+    /// so what stands is the second instance's.
+    #[tokio::test]
+    async fn a_pass_whose_lease_session_died_mid_pass_writes_nothing_after_the_takeover() {
+        let Some(pool) = catalyst_db::scratch::pool(8).await else {
+            return;
+        };
+        // Beyond the test, so the first instance's keeper never notices.
+        let settings = LeaseSettings {
+            keepalive: Duration::from_secs(300),
+            ..settings("takeover")
+        };
+        let table = format!("ops.lease_takeover_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TABLE {table} (writer text NOT NULL, writes integer NOT NULL)"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} VALUES ('nobody', 0)"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        #[derive(Debug, PartialEq)]
+        enum Step {
+            Read,
+            Committed,
+            Refused,
+        }
+        // One pass: read, wait for `gate`, then write and check the fence.
+        let pass = |writer: &'static str,
+                    gate: Arc<tokio::sync::Notify>,
+                    steps: tokio::sync::mpsc::UnboundedSender<Step>| {
+            let (pool, table) = (pool.clone(), table.clone());
+            move |ctx: JobContext| {
+                let (pool, table, gate, steps) =
+                    (pool.clone(), table.clone(), gate.clone(), steps.clone());
+                async move {
+                    let _read: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                        "SELECT writes FROM {table}"
+                    )))
+                    .fetch_one(&pool)
+                    .await?;
+                    let _ = steps.send(Step::Read);
+                    gate.notified().await;
+                    let mut tx = pool.begin().await?;
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "UPDATE {table} SET writer = $1, writes = writes + 1"
+                    )))
+                    .bind(writer)
+                    .execute(&mut *tx)
+                    .await?;
+                    match ctx.check_fence(&mut tx).await {
+                        Ok(()) => {
+                            tx.commit().await?;
+                            let _ = steps.send(Step::Committed);
+                        }
+                        Err(refused) => {
+                            assert!(refused.is_fenced(), "{refused}");
+                            let _ = steps.send(Step::Refused);
+                        }
+                    }
+                    ctx.cancel.cancelled().await;
+                    Ok(())
+                }
+            }
+        };
+
+        let first = Jobs::with_leases(pool.clone(), settings.clone());
+        let (first_gate, (first_tx, mut first_steps)) = (
+            Arc::new(tokio::sync::Notify::new()),
+            tokio::sync::mpsc::unbounded_channel(),
+        );
+        first.spawn_leased("pass", pass("first", first_gate.clone(), first_tx));
+        assert_eq!(first_steps.recv().await, Some(Step::Read));
+
+        end_session_silently(&pool, first.leases().unwrap()).await;
+
+        let second = Jobs::with_leases(pool.clone(), settings.clone());
+        let (second_gate, (second_tx, mut second_steps)) = (
+            Arc::new(tokio::sync::Notify::new()),
+            tokio::sync::mpsc::unbounded_channel(),
+        );
+        second_gate.notify_one();
+        second.spawn_leased("pass", pass("second", second_gate, second_tx));
+        assert_eq!(second_steps.recv().await, Some(Step::Read));
+        assert_eq!(second_steps.recv().await, Some(Step::Committed));
+
+        first_gate.notify_one();
+        assert_eq!(first_steps.recv().await, Some(Step::Refused));
+        let stands: (String, i32) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT writer, writes FROM {table}"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stands, ("second".to_string(), 1));
+        let generation: i64 = sqlx::query_scalar(
+            "SELECT generation FROM ops.job_lease_fence WHERE namespace = $1 AND name = 'pass'",
+        )
+        .bind(&settings.namespace)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(generation, 2, "one claim per instance");
+
+        first.shutdown(Duration::from_secs(5)).await;
+        second.shutdown(Duration::from_secs(5)).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn unfenced_leases_claim_nothing_and_their_fence_accepts_nothing() {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
