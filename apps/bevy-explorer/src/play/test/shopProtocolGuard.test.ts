@@ -34,6 +34,12 @@ describe('the shop.buy request', () => {
     expect(parseBuyRequest({ ...ok, cart: true }).cart).toBe(true)
     expect(parseBuyRequest({ ...ok, cart: true, receipts: true }).receipts).toBe(true)
     expect(() => parseBuyRequest({ ...ok, receipts: 'yes' })).toThrow()
+    // The cart's stamp, only on a cart request, as a bounded id.
+    expect(parseBuyRequest({ ...ok, cart: true, receipts: true, cartStamp: 'stamp-0001-abc' }).cartStamp).toBe('stamp-0001-abc')
+    expect(() => parseBuyRequest({ ...ok, cartStamp: 'stamp-0001-abc' })).toThrow(/cartStamp/)
+    expect(() => parseBuyRequest({ ...ok, cart: true, cartStamp: 'no' })).toThrow(/cartStamp/)
+    expect(() => parseBuyRequest({ ...ok, cart: true, cartStamp: 7 })).toThrow(/cartStamp/)
+    expect(() => parseBuyRequest({ ...ok, cart: true, cartStamp: 'a'.repeat(65) })).toThrow(/cartStamp/)
     const cart = parseBuyRequest({ ...ok, items: [line, { ...line, itemId: '8', quantity: 3 }, { ...line, contract: '0x' + 'cd'.repeat(20) }] })
     expect(cart.items.map((l) => `${l.itemId}x${l.quantity}`)).toEqual(['7x1', '8x3', '7x1'])
     expect(() => parseBuyRequest({ ...ok, input: 'touch' })).toThrow()
