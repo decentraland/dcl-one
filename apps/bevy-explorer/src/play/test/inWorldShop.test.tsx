@@ -9,7 +9,8 @@ import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { defaultFilters, pageCount, readsListings, serverSort, SHOP_PAGE_SIZE, shopQueries, statusOf, type CatalogueFilters } from '@dcl/one-ui/apps/shop/catalogueQuery'
 import { PopupHost, resetPopups } from '@hud/design'
 import type { Wearable } from '@explorer-core/engine/protocol'
-import { fakeProfileState } from '@hud/test/harness'
+import { fakeProfileState, fakeSession } from '@hud/test/harness'
+import { SessionProvider } from '@hud/features/session/SessionContext'
 
 const CONTRACT = '0x1111111111111111111111111111111111111111'
 const CREATOR = '0x2222222222222222222222222222222222222222'
@@ -438,6 +439,72 @@ describe('in-world shop', () => {
     await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ARMOR_URN]))
   })
 
+  // The Ethereum item at the Golden Armor's address and ID, which the catalogue lists first.
+  const ETHEREUM_URN = 'urn:decentraland:ethereum:collections-v1:twin_collection:twin_armor'
+  const ethereumTwin = (): Record<string, unknown> => catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1, urn: ETHEREUM_URN })
+  const namedOutfit = (network?: string) => ({
+    id: 'o1',
+    name: 'Neon Night',
+    thumbnailHash: '',
+    items: [{ contractAddress: CONTRACT, itemId: '1', ...(network ? { network } : {}) }],
+    gradientFrom: '#ff0000',
+    gradientTo: '#0000ff'
+  })
+
+  it('dresses the avatar in the item an outfit names on its network, not the other network’s at its address', async () => {
+    // The Polygon twin listed first: a lookup by contract and ID alone would take it.
+    serve({ outfits: [namedOutfit('ETHEREUM')], byIds: [catalogueRow(), ethereumTwin()] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ETHEREUM_URN]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+  })
+
+  for (const [order, first, second, worn] of [
+    ['the Ethereum one first', 'ETHEREUM', 'MATIC', ETHEREUM_URN],
+    ['the Polygon one first', 'MATIC', 'ETHEREUM', ARMOR_URN]
+  ] as const) {
+    it(`dresses the avatar in one of two named twins in one slot (${order})`, async () => {
+      const twins = { ...namedOutfit(), items: [{ contractAddress: CONTRACT, itemId: '1', network: first }, { contractAddress: CONTRACT, itemId: '1', network: second }] }
+      serve({ outfits: [twins], byIds: [catalogueRow(), ethereumTwin()] })
+      const { props } = renderShop()
+      await openTab('All')
+      await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+      await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, worn]))
+    })
+  }
+
+  it('dresses the avatar in both named twins when they sit in two slots', async () => {
+    const twins = { ...namedOutfit(), items: [{ contractAddress: CONTRACT, itemId: '1', network: 'ETHEREUM' }, { contractAddress: CONTRACT, itemId: '1', network: 'MATIC' }] }
+    const hat = { ...ethereumTwin(), data: { wearable: { category: 'hat', bodyShapes: [], isSmart: false } } }
+    serve({ outfits: [twins], byIds: [catalogueRow(), hat] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ETHEREUM_URN, ARMOR_URN]))
+  })
+
+  it('dresses the avatar in none of an Ethereum item the catalogue sends without a URN, never in its Polygon twin', async () => {
+    const { urn: _, ...bare } = ethereumTwin()
+    serve({ outfits: [namedOutfit('ETHEREUM')], byIds: [catalogueRow(), bare] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+  })
+
+  it('dresses the avatar in none of an outfit item saved without a network when both networks have one', async () => {
+    serve({ outfits: [namedOutfit()], byIds: [catalogueRow(), ethereumTwin()] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ETHEREUM_URN])
+  })
+
   it('lists the wearables on sale a page at a time, with their credits price and creator', async () => {
     const f = serve({ listings: [[listingRow()]], total: 120 })
     renderShop()
@@ -813,6 +880,72 @@ describe('in-world shop', () => {
     serve({})
     const { props } = renderShop({ noEngine: true })
     expect(props.stage).not.toHaveBeenCalled()
+  })
+
+  it('opens as a modal over the lobby: its own close, and no menu bar', async () => {
+    serve({})
+    const toggle = vi.fn()
+    const props: InWorldShopProps = {
+      shop: { open: true, toggle },
+      profile: fakeProfileState(),
+      onNavigate: vi.fn(),
+      setEngineViewport: vi.fn(),
+      equipped: LOOK,
+      preview: vi.fn(),
+      focus: vi.fn(),
+      stage: vi.fn(),
+      nametag: vi.fn(),
+      emote: vi.fn(),
+      rotate: vi.fn(),
+      zoom: vi.fn(),
+      modal: true
+    }
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <SessionProvider value={fakeSession()}>
+          <InWorldShop {...props} />
+        </SessionProvider>
+      </QueryClientProvider>
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Shop' })
+    expect(within(dialog).getByRole('heading', { level: 1, name: 'Shop' })).toBeInTheDocument()
+    expect(screen.queryAllByRole('navigation').filter((n) => n.getAttribute('aria-label') !== 'Pages')).toHaveLength(0)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(toggle).toHaveBeenCalledOnce()
+  })
+
+  it('keeps its backdrop whole in the modal until the engine has drawn the avatar, then opens the avatar\'s window', () => {
+    serve({})
+    const props: InWorldShopProps = {
+      shop: { open: true, toggle: vi.fn() },
+      profile: fakeProfileState(),
+      onNavigate: vi.fn(),
+      setEngineViewport: vi.fn(),
+      equipped: LOOK,
+      preview: vi.fn(),
+      focus: vi.fn(),
+      stage: vi.fn(),
+      nametag: vi.fn(),
+      emote: vi.fn(),
+      rotate: vi.fn(),
+      zoom: vi.fn(),
+      modal: true,
+      previewReady: false
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const session = fakeSession()
+    const view = (ready: boolean): React.JSX.Element => (
+      <QueryClientProvider client={client}>
+        <SessionProvider value={session}>
+          <InWorldShop {...props} previewReady={ready} />
+        </SessionProvider>
+      </QueryClientProvider>
+    )
+    const { container, rerender } = render(view(false))
+    const backdrop = (): Element => container.ownerDocument.querySelector('[role="dialog"][aria-label="Shop"] [aria-hidden="true"][class*="backdrop"]')!
+    expect(backdrop().className).not.toMatch(/cutout/)
+    rerender(view(true))
+    expect(backdrop().className).toMatch(/cutout/)
   })
 
   it('opens from the menu, right after Places', () => {

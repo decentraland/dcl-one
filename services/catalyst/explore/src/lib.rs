@@ -579,6 +579,7 @@ impl ExploreState {
             });
         }
         events::recurrence::spawn(self.pool.clone(), jobs);
+        places::visits::spawn(jobs, self.pool.clone());
         if let Some(scope) = self.settings.places_derive {
             places::derive::spawn_job(
                 jobs,
@@ -605,13 +606,14 @@ impl ExploreState {
             jobs.spawn_periodic_leased("places-mirror", cfg(interval), move |ctx| {
                 let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
                 async move {
-                    let out = places::mirror::run_places_pass(
+                    let out = places::mirror::run_places_pass_fenced(
                         &client,
                         &pool,
                         &source,
                         interval,
                         &places::mirror::PAGE_RETRY_DELAYS,
                         &ctx.cancel,
+                        ctx.fence(),
                     )
                     .await?;
                     ctx.progress(format!(
@@ -644,13 +646,14 @@ impl ExploreState {
             jobs.spawn_periodic_leased("worlds-mirror", cfg(interval), move |ctx| {
                 let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
                 async move {
-                    let out = places::mirror::run_worlds_pass(
+                    let out = places::mirror::run_worlds_pass_fenced(
                         &client,
                         &pool,
                         &source,
                         interval,
                         &places::mirror::PAGE_RETRY_DELAYS,
                         &ctx.cancel,
+                        ctx.fence(),
                     )
                     .await?;
                     ctx.progress(format!(
@@ -695,9 +698,15 @@ impl ExploreState {
             jobs.spawn_periodic_leased("events-mirror", cfg(interval), move |ctx| {
                 let (client, pool, source) = (client.clone(), pool.clone(), source.clone());
                 async move {
-                    let out =
-                        events::mirror::run_pass(&client, &pool, &source, interval, &ctx.cancel)
-                            .await?;
+                    let out = events::mirror::run_pass_fenced(
+                        &client,
+                        &pool,
+                        &source,
+                        interval,
+                        &ctx.cancel,
+                        ctx.fence(),
+                    )
+                    .await?;
                     if out.adopted {
                         ctx.progress(
                             "adopted: the mirror writes nothing; unset EVENTS_MIRROR_UPSTREAM",
