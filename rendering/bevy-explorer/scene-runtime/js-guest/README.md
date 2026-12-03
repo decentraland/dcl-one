@@ -13,7 +13,10 @@ handed where the scene's time went. How the hosts run it and what it can call is
   way by this runtime, and a scene is given no module for them.
 - `src/ecs.rs`, `src/component_bytes.rs`: the native core an SDK built from
   `library/js-sdk-toolchain` hands its components to (`ecs` on `~system/EngineApi`; `NativeCore`
-  in `@dcl/ecs`). An SDK that does not look for it runs as before.
+  in `@dcl/ecs`). An SDK that does not look for it runs as before. `pending` answers with
+  the components the core writes that have anything to tell, so an SDK's send loop asks once
+  and passes over the rest where it would have asked each: both of the SDK's CRDT systems do
+  (`systems/crdt/listed.ts` in `@dcl/ecs`, for `index.ts` and `authoritative.ts`).
 - `src/store.rs`: the components' own collections, kept by that core (`store` on it;
   `NativeStore` in `@dcl/ecs`). Every last-write-wins component's values and its set of changed
   entities are tables here, a scene's own components included, and the accessors a scene calls
@@ -107,13 +110,49 @@ handed where the scene's time went. How the hosts run it and what it can call is
   (`quickjs-plain-places.patch`), so the place one object had a field at is tried on the
   next, and the name is looked up only where that was not it. A field an object does not have
   for itself, a getter and a proxy are asked for by name, as before.
-- `src/jit.rs`, `src/jit_ops.rs`: runtime bytecode-to-wasm micro-JIT for hot QuickJS
-  functions (`quickjs-wasm-jit.patch`). Once a normal function crosses the call threshold it is
-  compiled into a Wasm 1.0 side-module sharing the guest's `memory` and growable
-  `__indirect_function_table` via the `dcl_engine.jit_compile` host import. Eligible functions
-  emit a register-resident fast entry called directly through `call_indirect`; unsupported
-  opcodes deopt back into `JS_CallInternal` at the exact bytecode PC, and if the host refuses
-  compilation the function keeps running in the interpreter.
+- `src/jit.rs`, `src/jit_ops.rs`: a scene's hot functions compiled from QuickJS's bytecode to
+  wasm while the scene runs (`quickjs-wasm-jit.patch` is the interpreter's side: the counts,
+  the call into compiled code, and the helpers it calls). How a host takes part, and when a
+  batch is compiled, is in
+  [the guideline](../../docs/guidelines/scene-container.md#hot-functions-are-compiled).
+  - What is hot: an ordinary function (no generator, no async function) counts its calls,
+    eight for each turn of a loop and seven for a call from compiled code, and the count
+    halves each update (`dcl_on_update` tells QuickJS an update has begun). At the threshold
+    in two updates it is queued, unless it has no loop and is not worth it: it cannot have a
+    fast entry, it is under five operations (two when compiled code calls it), or more than
+    a third of it is operations left to the runtime.
+  - What the code is: wasm 1.0 with the bytecode's own control flow, keeping the
+    interpreter's values as they are, so either can go on from the other's state. Numbers
+    are added, compared and passed to `Math` in line; a field or a method is read from where
+    the last object of that shape kept it, checked against the object's shape and a count of
+    changes to prototypes; an object literal is made with a shape kept for that literal;
+    `for…of` over an array reads the array. Anything else is a call to a helper in
+    QuickJS, or the function hands back: it stores what it has and returns, and the
+    interpreter goes on at that instruction. A function that hands back four times, and in a
+    quarter of its recent calls, is not entered again.
+  - A function with at most four arguments, 48 variables and a stack of 64, which takes no
+    variable from an enclosing function and uses only operations allowed there, also has a
+    *fast entry*: arguments and variables in wasm locals and no interpreter frame. Compiled
+    code calls it straight from the table, and the interpreter enters it before it would
+    make a frame.
+  - A batch is compiled as the guest is about to answer the host that it waits, having put
+    the CRDT exchange to the engine in that entry point (`leave` in `lib.rs`,
+    `on_engine_wait`): the script's stack is unwound and the scene has nothing to run until
+    the engine answers. The count of updates that decides when a batch is due goes by there
+    too, once an update, and at the start of the next update where one never waited.
+  - Every compiled function is in one module, made again with each batch
+    (`assemble_combined_wasm`): its element segments write each function's table entries
+    again, so the earlier module's code is no longer reached, and a call between two of its
+    functions whose target has been the same is a direct call behind a check. A function
+    still queued has its entries held by a stub module. Past 512 functions or 2 MiB a
+    function is a module of its own.
+  - The module's imports are the guest's memory and table and the helpers this crate
+    exports as `jit_*`. Addresses in the guest's memory are written into the code, so a
+    module is good only for the guest instance that made it.
+  - Frames of compiled code are on the host's stack, which the interpreter's own limit does
+    not see. Each call, compiled or not, is charged what its frame takes against
+    one budget (768 KiB; `dcl_set_stack_budget`), and a call that would pass it throws the
+    `RangeError` a deep recursion gets.
 - `src/profile.rs`: where a scene's script time goes, for `/scene_profile`. Between
   `dcl_profile_start(interval_ms)` and `dcl_profile_stop()`, which a host calls between entry
   points, the running script's stack is noted each `interval_ms` of the time the guest spends
@@ -174,8 +213,10 @@ allocator, flushed automatically on allocation pressure),
 `quickjs-fill-in-place.patch` (`Array.prototype.fill` sets the entries an array holds in
 place, whether it keeps them in a row or as properties), `quickjs-trim-last.patch` (an
 array whose last entry is deleted, as `splice` deletes, goes on keeping its entries in a
-row) and `quickjs-wasm-jit.patch` (runtime hooks, inline-cache helpers and hot-function
-dispatch for `src/jit.rs`).
+row), `quickjs-interrupt-period.patch` (how many calls and jumps of a script go by between
+two calls of the interrupt handler, for `src/profile.rs`) and `quickjs-wasm-jit.patch` (the
+counts that find a hot function, the call into its compiled code, and the helpers that code
+calls, for `src/jit.rs`).
 The copy is made again whenever a patch changes. `rquickjs` builds QuickJS for
 `wasm32-unknown-unknown` against a libc it carries, so the build needs only a C compiler that
 targets wasm32 and `protoc`. Apple's clang does not target wasm32; the script uses Homebrew's

@@ -19,7 +19,9 @@ scene format yet: the imports and the method ids may change without notice.
 
 A JavaScript scene runs in the interpreter guest (`../scene-runtime/js-guest`: QuickJS built
 to wasm), which also imports `dcl_engine`, through which the host hands it the scene's
-bundle. A scene's own module that imports `dcl_engine` never starts. Every JavaScript scene
+bundle and takes the wasm the guest makes of a scene's
+[hot functions](#hot-functions-are-compiled). A scene's own module that imports
+`dcl_engine` never starts. Every JavaScript scene
 runs there, the movement scene and the system scene included. That guest also exports
 `dcl_profile_start` and `dcl_profile_stop`, for [`/scene_profile`](#where-a-scenes-script-time-goes).
 
@@ -99,6 +101,51 @@ which does most of the work of a tick in the scenes that use it.
   bundle keeps.
 - Each scene logs which methods were replaced.
 
+## Hot functions are compiled
+
+The interpreter guest compiles the functions a scene spends its time in to wasm while the
+scene runs (`../scene-runtime/js-guest/src/jit.rs`;
+[its README](../../scene-runtime/js-guest/README.md) has what the compiled code does in
+line). Nothing is asked of a scene or of how it was built, and a scene sends and logs what it
+would interpreted: where compiled code meets something it does not handle, it hands the
+function back to the interpreter at the instruction it had reached.
+
+- **Which functions.** A function's calls are counted, and each turn of a loop in it as eight.
+  The count halves with every update. A function that reaches the threshold (200) in two
+  updates is compiled; one without a loop only if it is plain enough to be called without the
+  interpreter's frame and little of it is calls into the runtime. So nothing is compiled
+  while a scene starts, and a scene in which nothing is hot compiles nothing. A compiled
+  function that keeps handing back is interpreted again for good.
+- **The host's part** is one import, `dcl_engine.jit_compile(ptr, len)`. The guest hands
+  over a wasm module; the host compiles and instantiates it and answers with where its
+  function is in the guest's function table, or with a negative number, after which those
+  functions stay interpreted. The module is given the guest's memory, the guest's function
+  table and the guest's own exports named `jit_*`, and nothing else: compiled code reaches
+  what the guest reaches. Native: `jit_compile` in `crates/dcl_wasmtime/src/wasm_guest.rs`.
+  Web: `jit_compile` in `deploy/web/engine/scene_guest.js`.
+- **When.** Functions that become hot wait to be compiled together: one, four or fifteen
+  updates after the first of them (the more are compiled already, the longer), or at once
+  when 64 are waiting. They are compiled where an update has put its messages to the engine
+  and the guest is left waiting for the answer, so the scene's messages are not held back by
+  it; an update that never waits for the engine has them compiled as the next one starts.
+  Each time, the host is handed one module holding every function compiled so far, whose
+  table entries take the place of the earlier ones, so that compiled functions call each
+  other directly. Past 512 functions or 2 MiB of them, further ones go as modules of their
+  own. The host compiles the module there and then, on the scene's thread. V8 leaves the
+  code of each function of a module until the function is first called, so on web part of
+  the cost is still paid in the update that follows, before its messages leave.
+- **The stack.** A compiled function's frame is on the host's stack, of which a browser
+  gives a worker about a megabyte. The guest counts what each frame takes, compiled or
+  interpreted, against 768 KiB, and throws the `RangeError` a scene can catch when that is
+  spent. Compiled code may recurse deeper before it than the interpreter does.
+- **Settings.** The guest exports `dcl_set_jit_threshold(n)` (0: compile nothing; 1 to 23:
+  at a function's nth call, for tests; 24 and over: the count above) and
+  `dcl_set_stack_budget(bytes)`. The web host hands the first on as `setJitThreshold`.
+  Nothing calls either, so every scene runs with the defaults.
+- **Tests.** The container's tests play their scenes with the default threshold, so they
+  compile only what a few updates make hot. No test yet plays a scene with every function
+  compiled.
+
 ## What a client needs built
 
 `just scene-runtime` builds the interpreter guest, the rewrite's packed tables and its library
@@ -164,6 +211,10 @@ hosts, deployed or in preview, and costs nothing while no one asks.
 - A line and column are where the function last made a call, not the line that was running.
 - Time in a function that is not the script's (a built-in such as `Array.prototype.sort`, the
   native core, a call the host answers at once) is its caller's own, at the line of the call.
+- The times add up to what the script took whether its functions were
+  [compiled](#hot-functions-are-compiled) or not. How the time divides between compiled
+  functions has not been held to the interpreter's division: read the split of a scene with
+  much compiled code as approximate.
 - A scene whose `main` is a wasm module, and a scene run in V8 or in the worker's own
   JavaScript engine, answers that no profile is kept.
 

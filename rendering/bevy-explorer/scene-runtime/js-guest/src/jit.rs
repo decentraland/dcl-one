@@ -5803,8 +5803,35 @@ fn flush_queued_batch(queue: Vec<(*mut std::ffi::c_void, *mut std::ffi::c_void)>
     }
 }
 
+thread_local! {
+    // whether the update that is running has had its batch tick at its wait for the engine
+    static WAITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// An update begins: the counts that find a hot function go by it. The batch tick that
+/// follows an update is taken where that update waits for the engine (`on_engine_wait`);
+/// it is taken here for the first update and after an update that never waited.
 pub(crate) fn on_tick() {
     unsafe { qjs_jit_on_tick() };
+    if !WAITED.replace(false) {
+        batch_tick();
+    }
+}
+
+/// The guest is about to wait for the engine's answer to an update's messages, with nothing
+/// of the scene to run until it comes: what is queued is compiled in that wait, where the
+/// next update's start would have compiled it in the scene's own time. Once an update, and
+/// not before the first.
+pub(crate) fn on_engine_wait() {
+    if COMBINED.with(|c| c.borrow().cur_tick) == 0 {
+        return;
+    }
+    if !WAITED.replace(true) {
+        batch_tick();
+    }
+}
+
+fn batch_tick() {
     enum TickAction {
         None,
         FlushBatch(Vec<(*mut std::ffi::c_void, *mut std::ffi::c_void)>),
@@ -6151,7 +6178,7 @@ fn compile_entry_bodies(
 #[no_mangle]
 pub extern "C" fn dcl_jit_compile_fn(ctx: *mut std::ffi::c_void, b: *mut std::ffi::c_void) -> i32 {
     // During onUpdate ticks (cur_tick > 0), queue for batched combined-module compilation in
-    // `on_tick()` so many newly hot functions compile together in one module build instead of
+    // `batch_tick()` so many newly hot functions compile together in one module build instead of
     // rebuilding the entire combined module per function.
     let queued = COMBINED.with(|c| {
         let mut c = c.borrow_mut();

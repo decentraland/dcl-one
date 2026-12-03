@@ -1217,6 +1217,7 @@ pub fn flush<'js>(
     }
 
     let result = Object::new(ctx.clone())?;
+    crate::engine_asked();
     let handle = unsafe { crate::crdt_send(out.as_ptr(), out.len()) };
     // (for an SDK that has the core receive, the reply stays here and `received` is empty)
     crate::receive::sent(handle);

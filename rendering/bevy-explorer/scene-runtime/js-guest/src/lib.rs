@@ -11,7 +11,10 @@
 //! (`require`, the `~system/*` modules, `console`) is `prelude.js`, `fetch`, `WebSocket` and
 //! the web platform around them are `web.js`, and `Intl` is `intl.js`, which asks the host.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 
 use prost_reflect::MessageDescriptor;
 use rquickjs::{
@@ -102,6 +105,23 @@ thread_local! {
     static ENTRY: RefCell<Option<Persistent<Promise<'static>>>> = const { RefCell::new(None) };
     // promises that were rejected with nothing listening, and why
     static UNHEARD: RefCell<Vec<(Persistent<Value<'static>>, String)>> = const { RefCell::new(Vec::new()) };
+    // whether the entry point that is running has put the CRDT exchange to the engine
+    static ENGINE_ASKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The CRDT exchange has been put to the engine (`crdt_send`, `crdt_recv`).
+pub(crate) fn engine_asked() {
+    ENGINE_ASKED.set(true);
+}
+
+// What an entry point answers the host with. Where it has put the CRDT exchange to the engine
+// and is left waiting, the scene has nothing to run until the engine answers: what the JIT
+// has queued is compiled in that wait.
+fn leave(status: i32) -> i32 {
+    if ENGINE_ASKED.replace(false) && status == PENDING {
+        jit::on_engine_wait();
+    }
+    status
 }
 
 /// The one import QuickJS's C side needs: microseconds since the unix epoch. Defined here so
@@ -328,12 +348,14 @@ fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
         "crdtSend",
         Function::new(ctx.clone(), |ctx: Ctx<'js>, data: TypedArray<'js, u8>| {
             let data = bytes(&data);
+            engine_asked();
             waiting_on(&ctx, unsafe { crdt_send(data.as_ptr(), data.len()) }, None)
         })?,
     )?;
     dcl.set(
         "crdtRecv",
         Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+            engine_asked();
             waiting_on(&ctx, unsafe { crdt_recv() }, None)
         })?,
     )?;
@@ -602,24 +624,24 @@ pub extern "C" fn dcl_on_start() -> i32 {
             panic!("could not start the interpreter: {error}");
         }
     }
-    enter(|guest| &guest.start, ())
+    leave(enter(|guest| &guest.start, ()))
 }
 
 #[no_mangle]
 pub extern "C" fn dcl_on_update(dt: f64) -> i32 {
     jit::on_tick();
-    enter(|guest| &guest.update, (dt,))
+    leave(enter(|guest| &guest.update, (dt,)))
 }
 
 #[no_mangle]
 pub extern "C" fn dcl_resume() -> i32 {
-    GUEST.with(|guest| match guest.borrow().as_ref() {
+    leave(GUEST.with(|guest| match guest.borrow().as_ref() {
         Some(guest) => {
             let _entered = profile::entered();
             guest.context.with(|ctx| drive(&ctx))
         }
         None => SCENE_ERROR,
-    })
+    }))
 }
 
 /// Begins noting where the script's time goes: its stack, each `interval_ms` of its time.

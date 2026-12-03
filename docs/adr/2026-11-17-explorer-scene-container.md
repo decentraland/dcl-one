@@ -27,6 +27,12 @@ scene's sandbox worker.
   rewrite also replaces methods of a library a scene carries (the physics library cannon-es)
   with native code in the guest, which has to give the result the method gives and leaves the
   method to the scene's own code wherever it is not sure that it does.
+- **The guest compiles a scene's hot functions** to wasm as the scene runs and hands each
+  module to the host to instantiate (`dcl_engine.jit_compile`). The module is given the
+  guest's own memory, function table and exports and nothing else, so compiled code is still
+  guest code: it reaches the engine only as the guest does, through the `dcl` imports. What it
+  cannot do it hands back to the interpreter, and a host that declines a module leaves those
+  functions interpreted.
 - **V8 stays**, for debugging a scene's JavaScript: behind the sidecar's `v8` feature on
   native (`--v8`), which the default build leaves out, and as the `sceneJs` page parameter on
   web, which is put to the user before the page boots because a scene is less tightly confined
@@ -77,8 +83,11 @@ for a set of inputs (`apps/bevy-explorer/build-scene-runtime.py`).
 - The default native build links no V8.
 - A web scene is held to the same network permission, allowance and address rules as a native
   one, except on a page opened with `sceneJs`.
-- A scene's JavaScript is interpreted. What the native core does for it is native code; the
-  rest runs slower than under a compiling engine.
+- A scene's JavaScript is interpreted until a function is hot, and compiled by the guest
+  from then on. What the native core does for it is native code; the rest runs slower than
+  under an optimising engine.
+- A host compiles wasm while a scene runs, on the scene's thread. Where a platform does not
+  allow that, every function stays interpreted.
 - A client needs the scene runtime built before any JavaScript scene starts.
 - The guest is held to V8 by tests that play the same scene in both and compare what each
   sends and logs; where the two are known to differ, a test holds each to its answer
@@ -92,3 +101,5 @@ for a set of inputs (`apps/bevy-explorer/build-scene-runtime.py`).
    runs them today.
 3. A creator's own wasm module as a supported scene format: a stable interface and its
    documentation.
+4. Play the comparison tests with every function compiled: they run with the default
+   threshold, under which a short test scene compiles little.
