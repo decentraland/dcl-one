@@ -205,10 +205,17 @@ async fn broadcast_action(
                 tracing::info!(idempotency_key = %key, action = action.as_str(), prior = claim.status(), "re-arming escrow action (its prior attempt failed or stopped before its record, or was released as dead)");
             } else if !claim.claimed {
                 match claim.status() {
-                    "sent" => {
+                    // A confirmed action replays too: an admin grant reclaim
+                    // whose send timed out after its record, and which the
+                    // reconciler then re-sent and settled, finishes its
+                    // revoke and refund on the operator's retry.
+                    "sent" | "confirmed" => {
+                        if !replays_same_item(&state.pool, &request).await? {
+                            return Err(refuse_unrearmed(&state.pool, &request).await?);
+                        }
                         let tx_hash = claim.tx_hash.ok_or_else(|| {
                             ApiError::Internal(format!(
-                                "escrow action for idempotencyKey {key:?} is 'sent' but has no recorded txHash"
+                                "escrow action for idempotencyKey {key:?} is sent or confirmed but has no recorded txHash"
                             ))
                         })?;
                         tracing::info!(idempotency_key = %key, tx_hash = %tx_hash, action = action.as_str(), "escrow action idempotent replay \u{2192} returning recorded txHash");
@@ -276,6 +283,34 @@ async fn broadcast_action(
         "escrow action recorded + broadcast"
     );
     Ok(tx_hash)
+}
+
+/// Whether a settled (`sent` or `confirmed`) row may be replayed to this
+/// request: the same action, collection, token and buyer, as a re-arm
+/// requires. The stored `token_id` is compared in canonical decimal, so a
+/// row written with leading zeros before claims stored the canonical form
+/// still replays. The escrow address is not compared: a settled row's
+/// transaction went to the escrow it names, and after the configured escrow
+/// changes, the operator settles an old row as `confirmed` for its
+/// fixed-key caller to finish on replay.
+async fn replays_same_item(
+    pool: &sqlx::PgPool,
+    claim: &EscrowActionClaim<'_>,
+) -> Result<bool, ApiError> {
+    let same: Option<bool> = sqlx::query_scalar(
+        "SELECT action = $2 AND collection IS NOT DISTINCT FROM $3 \
+                AND COALESCE(NULLIF(ltrim(token_id, '0'), ''), '0') IS NOT DISTINCT FROM $4 \
+                AND buyer IS NOT DISTINCT FROM $5 \
+         FROM shop.escrow_actions WHERE idempotency_key = $1",
+    )
+    .bind(claim.key)
+    .bind(claim.action)
+    .bind(claim.collection)
+    .bind(claim.token_id)
+    .bind(claim.buyer)
+    .fetch_optional(pool)
+    .await?;
+    Ok(same.unwrap_or(false))
 }
 
 /// The 409 for a keyed claim whose `error` or `pending` row was not re-armed,

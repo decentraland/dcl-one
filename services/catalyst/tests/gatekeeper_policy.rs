@@ -2660,7 +2660,7 @@ mod world_mint {
             .execute(pool)
             .await
             .unwrap();
-        let step = "0112_world_admission_redemption";
+        let step = "0113_world_admission_redemption";
         let removed = sqlx::query("DELETE FROM meta.schema_steps WHERE step=$1")
             .bind(step)
             .execute(pool)
