@@ -42,7 +42,7 @@ entities behind its cursors and processed snapshots.
   same transaction before the content. Otherwise the request answers 503.
 - **Passes stay full.** Each pass rereads the whole history and starts
   `SYNC_ITEM_REPLAY_INTERVAL_SECS` after the previous one started (default
-  1200; 0 turns the replay off).
+  0, which turns the replay off).
 - **Only a builder node replays.** A node with `CREATE_WRITES_ENABLED=false`
   runs no pass whatever the interval: every builder write answers 503 there,
   so nothing reads the proof.
