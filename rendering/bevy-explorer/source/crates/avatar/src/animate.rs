@@ -8,6 +8,7 @@ use bevy::{
         graph::{AnimationMask, AnimationNodeType},
         RepeatAnimation,
     },
+    app::PropagateStop,
     ecs::system::SystemParam,
     gltf::Gltf,
     math::Vec3Swizzles,
@@ -42,14 +43,13 @@ use console::DoAddConsoleCommand;
 use ipfs::partition::PartitionedEmoteDownloads;
 use ipfs::IpfsAssetServer;
 use scene_material::{
-    gltf_scene_material, insert_gltf_scene_material, SceneBound, SceneMaterial,
-    SCENE_MATERIAL_NO_DITHERING_MESH_TAG,
+    gltf_scene_material, highlight::Highlight, insert_gltf_scene_material, SceneBound,
+    SceneMaterial, SCENE_MATERIAL_NO_DITHERING_MESH_TAG,
 };
 #[cfg(feature = "explorer")]
 use scene_runner::{asset_preload::plugin::PreloadedGltf, permissions::Permission};
 
 use crate::{
-    hover_glow::{can_glow, set_hover_glows},
     process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarRenderDefinition, AvatarShape,
     AVATAR_DITHER_BASE_OPACITY,
 };
@@ -1372,7 +1372,8 @@ enum PropState {
 ///
 /// Its meshes are drawn with scene materials, as a scene's glTF models are, clipped by the
 /// avatar's bounds and faded near the camera as its body is (the player's own body is not, nor
-/// its prop). They take none of the avatar's style (toon shading, outline, facial lighting).
+/// its prop). They take none of the avatar's style (toon shading, outline, facial lighting) and
+/// no hover glow.
 fn ensure_prop(
     commands: &mut Commands,
     params: &mut PlayParams,
@@ -1388,8 +1389,14 @@ fn ensure_prop(
         return PropState::None;
     };
     let Some(spawned) = extras.get_mut(&avatar) else {
+        // a prop takes no part in its avatar's hover glow
         let wrapper = commands
-            .spawn((Transform::default(), Visibility::Hidden, ChildOf(avatar)))
+            .spawn((
+                Transform::default(),
+                Visibility::Hidden,
+                PropagateStop::<Highlight>::default(),
+                ChildOf(avatar),
+            ))
             .id();
         let scene = params.scene_spawner.spawn_as_child(props, wrapper);
         let mut spawned = SpawnedExtras::new(urn.clone());
@@ -1434,11 +1441,6 @@ fn ensure_prop(
                 upload_cpu_mesh(&mut params.meshes, mesh);
                 let base = material.and_then(|material| params.std_materials.get(material));
                 let mut mesh = commands.entity(spawned_ent);
-                // the hover glow follows the wearables' rule: blended meshes stay unlit
-                set_hover_glows(
-                    &mut mesh,
-                    base.is_some_and(|base| can_glow(base.alpha_mode)),
-                );
                 if let (Some(material), Some(base)) = (material, base) {
                     let scene_material = prop_materials
                         .entry(material.id())
@@ -2860,6 +2862,49 @@ mod prop_tests {
         app.update();
         prop_material(&app, lit);
         assert!(drawn(&app, lit));
+    }
+
+    #[test]
+    fn an_emote_prop_takes_no_hover_glow() {
+        use bevy::app::{HierarchyPropagatePlugin, Propagate};
+        use scene_material::highlight::Highlight;
+
+        let (mut app, _) = prop_app(SceneBounds::unbounded(), false);
+        // the app is finished, so the propagation is built in by hand
+        HierarchyPropagatePlugin::<Highlight>::default().build(&mut app);
+        // the avatar glows, as a hovered player does
+        let glow = Highlight {
+            color: LinearRgba::GREEN,
+            width: 0.01,
+        };
+        let avatar = app
+            .world_mut()
+            .query_filtered::<Entity, With<ActiveEmote>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut().entity_mut(avatar).insert(Propagate(glow));
+        app.update();
+        app.update();
+        app.update();
+
+        let world = app.world();
+        let definition = world
+            .entity(avatar)
+            .get::<Children>()
+            .and_then(|children| {
+                children
+                    .iter()
+                    .find(|child| world.get::<AvatarDefinition>(*child).is_some())
+            })
+            .unwrap();
+        assert_eq!(
+            world.get::<Highlight>(definition),
+            Some(&glow),
+            "the glow spreads"
+        );
+        let lit = named(&mut app, "Glider");
+        prop_material(&app, lit);
+        assert_eq!(app.world().get::<Highlight>(lit), None);
     }
 
     #[test]
