@@ -5653,7 +5653,8 @@ its own while the other drains on time. A pass in which every network it
 ran failed is reported as failed; while every network is waiting, the next
 pass waits for the first to become eligible before it reads anything, so a
 shared outage completes no pass and polls nothing until a network may run
-(`trade_listing::job_pass`). It runs where the index jobs run
+(`trade_listing::job_pass`). A wait cut short by shutdown or a lost lease
+ends that pass as failed: it drained nothing. It runs where the index jobs run
 (`spawn_index_jobs`), and that process installs the same served chains as
 the readers (`catalog::install_served_chains`), so the legs record the
 chain the readers require; a deployment without that role has no consumer,
