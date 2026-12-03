@@ -42,6 +42,7 @@
   - [Inspector Package](#inspector-package)
   - [Creator Hub App](#creator-hub-app)
   - [Release Strategy](#release-strategy)
+  - [Versioning](#versioning)
   - [Asset Distribution](#asset-distribution)
 - [🔧 Troubleshooting](#-troubleshooting)
   - [Common Issues](#common-issues)
@@ -554,7 +555,7 @@ The project uses a specific release strategy to ensure electron-updater works co
 
 ### Versioning
 
-A release run picks the next Creator Hub version from the commits since the last `creator-hub@X.Y.Z` tag that touch the app's paths (`creator-hub-desktop.yml`, `change_path`):
+A release run picks the next Creator Hub version from the commits since the last `creator-hub@X.Y.Z` tag that touch the app's paths: `apps/creator-hub` and the `library/ui`, `library/shop` and `library/web-core` paths that the renderer bundles (`change_path` in `creator-hub-desktop.yml`):
 
 - a commit whose subject or body starts with `major` or `breaking` (lowercase) raises the major version (`0.61.0` → `1.0.0`);
 - one whose subject or body starts with `minor` or `feat` raises the minor version;
