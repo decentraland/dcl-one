@@ -1336,6 +1336,10 @@ CREATE TABLE social.profile_image_jobs (
 -- The claim: open jobs, readers first, then the newest profile.
 CREATE INDEX profile_image_jobs_open_idx ON social.profile_image_jobs (priority, entity_timestamp DESC)
     WHERE status IN ('queued', 'rendering');
+-- The claim of a job that retries alone: without it a worker reads every
+-- open job to learn that none retries. Few rows: only jobs a run failed on.
+CREATE INDEX profile_image_jobs_alone_idx ON social.profile_image_jobs (priority, entity_timestamp DESC)
+    WHERE status IN ('queued', 'rendering') AND alone;
 -- The retention delete of closed jobs, each kind by its own age.
 CREATE INDEX profile_image_jobs_closed_idx ON social.profile_image_jobs (status, updated_at)
     WHERE status NOT IN ('queued', 'rendering');

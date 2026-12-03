@@ -13,9 +13,10 @@
 //! worker runs each avatar of the run alone, and one that stays broken is
 //! retried with a growing wait and ends its job `failed`, so it is not
 //! rendered again on every request. Any other end (2, a panic, a signal) is a
-//! crash: the same, and fewer renderers are started for a while. A renderer
-//! that could not start is the node's own trouble and counts against no
-//! avatar. Pictures written by a non-zero exit are still kept. The godot
+//! crash and is handled the same: a host too short of memory for even one
+//! avatar therefore fails its jobs. A renderer that could not start is the
+//! node's own trouble and counts against no avatar; the worker then claims
+//! nothing for a while. Pictures written by a non-zero exit are still kept. The godot
 //! backend has no code for an incomplete avatar.
 
 use std::collections::HashMap;

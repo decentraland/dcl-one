@@ -133,11 +133,36 @@ pub async fn enqueue(
     Ok(())
 }
 
-/// Claims up to `limit` due jobs for `lease`, the newest profile first. One
-/// probe of `profile_image_jobs_open_idx`. Every job of the call carries one
-/// new token. A job is due by the later of `now` and the database's clock: a
-/// queued job is stamped by the database, and a worker whose clock runs
-/// behind it would otherwise find the job it was just woken for not due yet.
+/// The claim, for one kind of job. The kind is spelled out in each statement
+/// and not bound, so the planner can use it: a reader's claim is a probe of
+/// `profile_image_jobs_open_idx` at priority 0, a retry's a probe of
+/// `profile_image_jobs_alone_idx`, and shared work reads the newest open
+/// jobs. Bound, the first two would read every open job to find none.
+macro_rules! claim_statement {
+    ($kind:literal) => {
+        concat!(
+            "UPDATE social.profile_image_jobs j \
+             SET status = 'rendering', attempts = j.attempts + 1, claim = $4, \
+                 next_attempt_at = $1 + make_interval(secs => $2), updated_at = $1 \
+             WHERE j.entity_id IN ( \
+                 SELECT entity_id FROM social.profile_image_jobs \
+                 WHERE status IN ('queued', 'rendering') \
+                   AND next_attempt_at <= GREATEST($1, timezone('UTC', now())) \
+                   AND ",
+            $kind,
+            " ORDER BY priority, entity_timestamp DESC \
+                 LIMIT $3 \
+                 FOR UPDATE SKIP LOCKED) \
+             RETURNING j.entity_id, j.priority, j.attempts, j.alone, j.claim"
+        )
+    };
+}
+
+/// Claims up to `limit` due jobs of one kind for `lease`, the newest profile
+/// first. Every job of the call carries one new token. A job is due by the
+/// later of `now` and the database's clock: a queued job is stamped by the
+/// database, and a worker whose clock runs behind it would otherwise find
+/// the job it was just woken for not due yet.
 pub async fn claim(
     pool: &PgPool,
     now: NaiveDateTime,
@@ -145,33 +170,18 @@ pub async fn claim(
     take: Take,
     limit: i64,
 ) -> Result<Vec<Claimed>, sqlx::Error> {
-    let (alone, readers) = match take {
-        Take::Shared => (Some(false), false),
-        Take::Alone => (Some(true), false),
-        Take::Reader => (None, true),
+    let statement = match take {
+        Take::Reader => claim_statement!("priority = 0"),
+        Take::Alone => claim_statement!("alone AND priority > 0"),
+        Take::Shared => claim_statement!("NOT alone AND priority > 0"),
     };
-    sqlx::query_as(
-        "UPDATE social.profile_image_jobs j \
-         SET status = 'rendering', attempts = j.attempts + 1, claim = $6, \
-             next_attempt_at = $1 + make_interval(secs => $2), updated_at = $1 \
-         WHERE j.entity_id IN ( \
-             SELECT entity_id FROM social.profile_image_jobs \
-             WHERE status IN ('queued', 'rendering') \
-               AND next_attempt_at <= GREATEST($1, timezone('UTC', now())) \
-               AND ($3::boolean IS NULL OR alone = $3) AND (priority = 0) = $4 \
-             ORDER BY priority, entity_timestamp DESC \
-             LIMIT $5 \
-             FOR UPDATE SKIP LOCKED) \
-         RETURNING j.entity_id, j.priority, j.attempts, j.alone, j.claim",
-    )
-    .bind(now)
-    .bind(lease.as_secs_f64())
-    .bind(alone)
-    .bind(readers)
-    .bind(limit)
-    .bind(Uuid::new_v4())
-    .fetch_all(pool)
-    .await
+    sqlx::query_as(statement)
+        .bind(now)
+        .bind(lease.as_secs_f64())
+        .bind(limit)
+        .bind(Uuid::new_v4())
+        .fetch_all(pool)
+        .await
 }
 
 /// Closes the job a worker holds under `claim`, on the connection that

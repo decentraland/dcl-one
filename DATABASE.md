@@ -1510,8 +1510,14 @@ Writers, all through `social.enqueue_profile_image_job`:
 The worker's statements:
 
 - the claim: `UPDATE ... WHERE entity_id IN (SELECT ... ORDER BY priority, entity_timestamp DESC
-  LIMIT n FOR UPDATE SKIP LOCKED)` over `profile_image_jobs_open_idx` (`(priority,
-  entity_timestamp DESC)`, open jobs only). It sets `rendering`, stamps the claim's token in
+  LIMIT n FOR UPDATE SKIP LOCKED)`, one statement per kind of job with the kind spelled out,
+  so each is a probe and none reads the backlog to find nothing: a reader's job
+  (`priority = 0`) and shared work (`NOT alone AND priority > 0`) over
+  `profile_image_jobs_open_idx` (`(priority, entity_timestamp DESC)`, open jobs only), a job
+  that retries alone over `profile_image_jobs_alone_idx` (the same columns, open jobs with
+  `alone` only: the few a run failed on). On 300,000 queued jobs with no reader and no retry
+  waiting, the reader's and the retry's claim read 6 and 2 buffers; as one statement with the
+  kind bound they read all 300,000 entries, 30 ms each. It sets `rendering`, stamps the claim's token in
   `claim` and moves `next_attempt_at` to the end of the lease (the run's time limit plus 60 s),
   so a job whose worker died is claimed again after it, and several workers never hold one job.
   What ends a claim (close, fail, give back) matches the token, so a worker past its lease
