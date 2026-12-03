@@ -2,7 +2,7 @@
 // canonical /shop-api paths (SHOP_API_MODE=legacy sends them to the legacy aliases while a node has
 // not mounted /shop-api), unsigned: the server never reads anything on a visitor's behalf, so only
 // public catalogue answers are fetched and primed into the page's query cache. Each answer is primed
-// under the exact key the ui3 page asks for, so the first paint and hydration show it and the page's
+// under the exact key the Shop page asks for, so the first paint and hydration show it and the page's
 // own hooks keep it current (a money read such as a listing is refetched on mount, never trusted).
 
 import { createShopClient, type ShopClient } from "@shop/api/shop";
@@ -16,7 +16,7 @@ import { dealsRequestedIn, itemsFilterDefaults, itemsGrid, itemsPageIndex, items
 import { readUrlFilters } from "@shop/discovery/lib/urlFilters";
 import { REMOTE_FLAG, remoteFlagOn } from "@shop/discovery/lib/rolloutFlags";
 import { RAIL_KEYS, readDeals, readListings, readTrending } from "@shop/discovery/overviewRails";
-import type { ShopPageId } from "@ui/shop/routes";
+import type { ShopPageId } from "@shop/route-pages";
 
 import { catalystUrl, processEnv, publicPageUrl, type BaseEnv } from "../catalyst/bases";
 import { dappsFlagsAnswer, hasCachedDappsFlags, type DappsFlags, type DappsFlagsAnswer, type DappsFlagVariants } from "../feature-flags.server";
