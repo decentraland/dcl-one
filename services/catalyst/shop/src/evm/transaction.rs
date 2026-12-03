@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{Address, B256, U256};
 use chrono::NaiveDateTime;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -573,13 +573,7 @@ impl TransactionComponent {
         session_id: &str,
         tx_hash: &str,
     ) -> Result<(), ApiError> {
-        sqlx::query(
-            "UPDATE economy.transactions SET tx_hash = $1, session_id = NULL WHERE session_id = $2",
-        )
-        .bind(tx_hash)
-        .bind(session_id)
-        .execute(&self.pool)
-        .await?;
+        confirm_reservation_with(&self.pool, session_id, tx_hash).await?;
         Ok(())
     }
 
@@ -605,12 +599,14 @@ impl TransactionComponent {
         Ok(rows)
     }
 
+    /// Checks a relay request; its sender, and what its signature was verified against (`None`
+    /// on a node that forwards to an upstream without a chain, which leaves the check to it).
     pub async fn check_data(
         &self,
         settings: &Settings,
         contracts: &ContractsComponent,
         tx: &TransactionData,
-    ) -> Result<MetaTxSender, ApiError> {
+    ) -> Result<(MetaTxSender, Option<VerifiedSignature>), ApiError> {
         self.check_function_selector(tx)?;
         check_nested_meta_tx(tx)?;
         let sender = MetaTxSender::from_meta_tx_calldata(&tx.from, &tx.params[1])?;
@@ -629,16 +625,17 @@ impl TransactionComponent {
         self.check_self_relay(&sender).await?;
         self.check_contract_address(contracts, tx).await?;
         check_sale_price(settings, tx)?;
-        if self.chain.is_some() {
+        let verified = if self.chain.is_some() {
             tokio::try_join!(
                 self.check_meta_tx_signature(tx),
                 self.check_gas_price(settings),
                 self.check_transaction(tx)
-            )?;
+            )?
+            .0
         } else {
-            self.check_meta_tx_signature(tx).await?;
-        }
-        Ok(sender)
+            self.check_meta_tx_signature(tx).await?
+        };
+        Ok((sender, verified))
     }
 
     /// Refuses a meta-transaction whose `userAddress` is one of this node's relayer accounts,
@@ -681,7 +678,10 @@ impl TransactionComponent {
     /// sign. Without a chain a route that makes this node the relayer
     /// (Oz/Direct) fails closed; the upstream forward defers to the
     /// upstream, which verifies before it broadcasts.
-    async fn check_meta_tx_signature(&self, tx: &TransactionData) -> Result<(), ApiError> {
+    async fn check_meta_tx_signature(
+        &self,
+        tx: &TransactionData,
+    ) -> Result<Option<VerifiedSignature>, ApiError> {
         let Some(chain) = self.chain.as_ref() else {
             // Provisioning is immutable. Do not let a disabled toggle or an
             // unavailable preference skip verification before a concurrent edit.
@@ -692,7 +692,7 @@ impl TransactionComponent {
                         .into(),
                 ))
             } else {
-                Ok(())
+                Ok(None)
             };
         };
         let contract = tx.params[0].trim().parse::<Address>().map_err(|_| {
@@ -764,7 +764,11 @@ impl TransactionComponent {
                  account's nonce {nonce} on the target."
             )));
         }
-        Ok(())
+        Ok(Some(VerifiedSignature {
+            nonce,
+            domain_separator,
+            struct_kind,
+        }))
     }
 
     fn check_function_selector(&self, tx: &TransactionData) -> Result<(), ApiError> {
@@ -987,6 +991,89 @@ fn is_session_id(s: &str) -> bool {
 
 fn hex_to_bytes(s: &str) -> Option<Vec<u8>> {
     crate::auth::decode_hex_0x(s).ok()
+}
+
+/// Records `tx_hash` on the quota reservation `session_id` took, on `executor`: the pool, or a
+/// transaction it must commit with (an approval request's settlement).
+pub(crate) async fn confirm_reservation_with<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    session_id: &str,
+    tx_hash: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE economy.transactions SET tx_hash = $1, session_id = NULL WHERE session_id = $2",
+    )
+    .bind(tx_hash)
+    .bind(session_id)
+    .execute(executor)
+    .await
+    .map(drop)
+}
+
+/// What a meta-transaction's signature was verified against: the account's nonce on the target
+/// and the target's EIP-712 domain, as read when it was checked. A later post of the same
+/// signed call, or of another signature over the same nonce, is authenticated against them
+/// without reading the chain again ([`VerifiedSignature::authenticates`]), once the chain has
+/// moved on (the nonce consumed by the call it sent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifiedSignature {
+    nonce: U256,
+    domain_separator: B256,
+    struct_kind: MetaTxStruct,
+}
+
+impl VerifiedSignature {
+    /// `<nonce>:<domain separator>:<s|d>`, the struct being `functionSignature` or `functionData`.
+    pub fn encode(&self) -> String {
+        let kind = match self.struct_kind {
+            MetaTxStruct::FunctionSignature => "s",
+            MetaTxStruct::FunctionData => "d",
+        };
+        format!("{}:{:#x}:{kind}", self.nonce, self.domain_separator)
+    }
+
+    pub fn decode(encoded: &str) -> Option<Self> {
+        let mut parts = encoded.split(':');
+        let nonce = parts.next()?.parse::<U256>().ok()?;
+        let domain_separator = parts.next()?.parse::<B256>().ok()?;
+        let struct_kind = match parts.next()? {
+            "s" => MetaTxStruct::FunctionSignature,
+            "d" => MetaTxStruct::FunctionData,
+            _ => return None,
+        };
+        parts.next().is_none().then_some(Self {
+            nonce,
+            domain_separator,
+            struct_kind,
+        })
+    }
+
+    /// Whether `calldata`'s signature, rebuilt over this nonce and domain, was produced by
+    /// `sender`, the account it acts for.
+    pub fn authenticates(&self, calldata: &str, sender: &str) -> bool {
+        let Some(decoded) = hex_to_bytes(calldata).and_then(|d| abi::decode_meta_tx_full(&d))
+        else {
+            return false;
+        };
+        if !format!("{:#x}", decoded.user_address).eq_ignore_ascii_case(sender) {
+            return false;
+        }
+        let digest = meta_tx_digest(
+            self.domain_separator,
+            self.nonce,
+            decoded.user_address,
+            &decoded.function_signature,
+            self.struct_kind,
+        );
+        recover_meta_tx_signer(digest, &decoded.signature)
+            .is_ok_and(|signer| signer == decoded.user_address)
+    }
+}
+
+/// The call an `executeMetaTransaction` calldata executes (its `functionSignature` or
+/// `functionData`), either overload; `None` when it is not one.
+pub(crate) fn meta_tx_inner_call(calldata: &str) -> Option<Vec<u8>> {
+    abi::decode_meta_tx_full(&hex_to_bytes(calldata)?).map(|call| call.function_signature)
 }
 
 /// [`next_slot_at`] for a refusal already decided: a failed read is logged and leaves the 429

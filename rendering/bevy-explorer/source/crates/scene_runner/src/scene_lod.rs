@@ -437,8 +437,9 @@ impl Visuals {
 }
 
 /// The root of a stand-in's colliders part: a hidden child of the stand-in's root, with the
-/// collider data its models' colliders join and a resource lookup of its own, so its meshes, held
-/// in main-world memory only, are never handed to a visual container.
+/// collider data its models' colliders join and a resource lookup of its own. Its meshes, held in
+/// main-world memory only, are never handed to a visual container, because the shared mesh cache
+/// keys them as not drawn.
 #[derive(Component)]
 pub struct StandInColliders;
 
@@ -2264,7 +2265,7 @@ mod tests {
     fn a_stand_in_collides_while_nothing_is_drawn() {
         use bevy::{
             diagnostic::FrameCount,
-            gltf::{Gltf, GltfMesh},
+            gltf::{Gltf, GltfMesh, GltfNode},
         };
         use dcl_component::proto_components::sdk::components::ColliderLayer;
 
@@ -2278,6 +2279,7 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<Gltf>()
             .init_asset::<GltfMesh>()
+            .init_asset::<GltfNode>()
             .init_resource::<FrameCount>()
             .insert_resource(ipfs_resource())
             .add_systems(Update, update_colliders::<CtCollider>);
