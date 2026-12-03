@@ -16,4 +16,4 @@ After the recipient answers, the caller receives its room credentials in the exi
 
 Idle subscriptions generate no polling queries. A pending catch-up can wait for local subscription readiness within the call lifetime. Its database work shares a bounded portion of the existing SQL pool. Older replicas ignore the new hint during a rolling upgrade. A missed hint, a busy database, a slow socket or another disconnect can leave a call unanswered until expiry. The caller can hang up and redial. Delivery of a later acceptance still requires the caller's connection.
 
-See the [private voice workload](../../DATABASE.md#private-voice-pending-and-media-workload) for the read and delivery bounds.
+The delivery check skips a call row locked by another transaction. If that transaction leaves the call pending, a later catch-up can offer it again before expiry. Without another catch-up, the caller may need to redial. The guard counts a skipped row under `not_pending` because its query returns no row for either contention or absence. See the [private voice workload](../../DATABASE.md#private-voice-pending-and-media-workload) for the read and delivery bounds.

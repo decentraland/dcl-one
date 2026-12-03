@@ -102,6 +102,7 @@ mod webhook_startup_tests {
         drop(listener);
         let config = crate::config::Config::parse_env_for_tests([
             ("DATABASE_URL", "not-a-postgres-url"),
+            ("SERVE_STANDALONE", "true"),
             ("SERVE_METRICS_BIND", bind.as_str()),
             ("LIVEKIT_API_KEY", "APItest"),
             ("LIVEKIT_API_SECRET", "test-secret"),
