@@ -35,6 +35,7 @@ import {
 import type { ActivityHit } from './activity';
 import { bus } from './bus';
 import { isGizmoActive } from './gizmo-visibility';
+import { shiftSelectionToOffset } from './scene-origin';
 import { getSpawnMarkerTarget } from './spawn-markers';
 import { AVATAR_HITBOX_MESH, resolveAvatarHitbox } from './avatar-hitbox-owners';
 
@@ -517,10 +518,19 @@ export function isGizmoDragging(): boolean {
   return drag !== null || grabPending;
 }
 
-/** Set the scene-local → engine-world offset from the inspected scene's base
- * parcel (x,y in parcels): world = local + (base.x*16, 0, base.y*16). */
-export function setSceneOffset(baseParcelX: number, baseParcelY: number): void {
-  sceneOffset = Vector3.create(baseParcelX * 16, 0, baseParcelY * 16);
+/** Set the scene-local → engine-world offset (see scene-origin.ts). The held
+ * selection was placed with the previous offset, so it moves with it: the
+ * inspector sends the scene base after the selection on boot. */
+export function setSceneOffset(offset: { x: number; y: number; z: number }): void {
+  const next = Vector3.create(offset.x, offset.y, offset.z);
+  const shifted = shiftSelectionToOffset(
+    { entities: selectedEntities, pos: selectedPos },
+    sceneOffset,
+    next,
+  );
+  sceneOffset = next;
+  selectedEntities = shifted.entities;
+  selectedPos = shifted.pos;
 }
 
 /** The current scene-local → engine-world offset (see setSceneOffset). Other

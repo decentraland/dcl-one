@@ -29,9 +29,18 @@ function clear(): void {
   clearAvatarHitboxOwners();
 }
 
+// The last set the inspector sent, redrawn when the scene offset changes.
+let lastHitboxes: AvatarHitbox[] = [];
+
+/** Redraw the current NPC hitboxes at the current scene offset. */
+export function redrawAvatarHitboxes(): void {
+  setAvatarHitboxes(lastHitboxes);
+}
+
 /** Replace the NPC hitboxes with `hitboxes` (empty clears them). */
 export function setAvatarHitboxes(hitboxes: AvatarHitbox[]): void {
   clear();
+  lastHitboxes = hitboxes;
   const offset = getSceneOffset();
   for (const { entity, position, rotation, scale } of hitboxes) {
     const root = engine.addEntity();
