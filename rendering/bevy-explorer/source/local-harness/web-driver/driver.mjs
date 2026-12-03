@@ -74,7 +74,7 @@ function chromeCandidates(env) {
 const isFile = (file) => statSync(file, { throwIfNoEntry: false })?.isFile() === true;
 
 /** How much of the page's console is kept. */
-const CONSOLE_KEEP = 4000; // DIAGNOSTIC (temporary): 300
+const CONSOLE_KEEP = 300;
 
 /** A console argument as text: a primitive's value, else what DevTools would show. */
 const argumentText = (arg) => (arg.value !== undefined ? String(arg.value) : (arg.description ?? arg.type));
