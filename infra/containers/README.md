@@ -352,8 +352,9 @@ once per 30 s.
 
 Collections index upgrade: run `catalyst schema migrate` before deploying the updated index worker.
 Step `0063_shop_collections_index` admits the `collections` index in `shop.chain_cursor`. The mirror
-posture enables `MARKETPLACE_COLLECTIONS_INDEX_ENABLED`. A Polygon RPC in `TRADE_RPC_URLS` (chain 137)
-lets it walk from block 15,202,000. Polygon accounts and creator rankings return HTTP 503
+posture enables `MARKETPLACE_COLLECTIONS_INDEX_ENABLED`. A Polygon RPC for the node's chain
+(`TRADE_RPC_URLS`, else `RPC_ENDPOINT_POLYGON`) lets it walk from block 15,202,000 on mainnet
+and 5,763,249 on Amoy. Polygon accounts and creator rankings return HTTP 503
 until the collections and sales indexes publish their required history. Polygon accounts also require
 a fresh committee fold covering the published sales block. On `GET /v1/accounts`, a disabled or
 unpublished committee cursor returns HTTP 503 `committee-index` when Polygon is selected.
@@ -368,7 +369,8 @@ On a populated ledger, prebuild `collection_event_creatorship_position_idx` with
 `CREATE INDEX CONCURRENTLY` before running `catalyst schema migrate`. See the sales-read
 index procedure in `DATABASE.md`.
 The mainnet mirror posture gives the collections index ownership of both
-catalogues by default. Apply the [mainnet catalogue cutover runbook](../../DATABASE.md#mainnet-catalogue-cutover)
+catalogues by default, and the Sepolia one of Polygon, whose walk follows the
+node's Polygon chain; the collections-v1 walk stays Ethereum mainnet's. Apply the [mainnet catalogue cutover runbook](../../DATABASE.md#mainnet-catalogue-cutover)
 when upgrading an existing writer. During warming, set
 `MARKETPLACE_COLLECTIONS_INDEX_OWNS=` on every writer and align the
 readers' ownership settings. Enable `MARKETPLACE_MIRRORS_ENABLED=true`

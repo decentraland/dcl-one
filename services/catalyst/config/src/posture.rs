@@ -154,17 +154,25 @@ struct CollectionsNetwork {
     names: [&'static str; 2],
     replay_start: &'static str,
     replay_stop: &'static str,
+    chain_key: &'static str,
+    /// The chains the walk has contracts for: the pair's mainnet one, and
+    /// its testnet one where the walk runs off mainnet too.
+    chains: (&'static str, Option<&'static str>),
 }
 
 const ETH_COLLECTIONS: CollectionsNetwork = CollectionsNetwork {
     names: ["ethereum", "mainnet"],
     replay_start: "MARKETPLACE_INDEX_START_BLOCK_ETHEREUM",
     replay_stop: "MARKETPLACE_INDEX_STOP_BLOCK_ETHEREUM",
+    chain_key: "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM",
+    chains: ("1", None),
 };
 const MATIC_COLLECTIONS: CollectionsNetwork = CollectionsNetwork {
     names: ["matic", "polygon"],
     replay_start: "MARKETPLACE_INDEX_START_BLOCK_MATIC",
     replay_stop: "MARKETPLACE_INDEX_STOP_BLOCK_MATIC",
+    chain_key: "MARKETPLACE_INDEX_CHAIN_ID_MATIC",
+    chains: ("137", Some("80002")),
 };
 
 fn owns_collections(raw: &str, names: [&str; 2]) -> bool {
@@ -173,13 +181,20 @@ fn owns_collections(raw: &str, names: [&str; 2]) -> bool {
         .any(|name| names.iter().any(|alias| name.eq_ignore_ascii_case(alias)))
 }
 
-fn walks_mainnet_collections(lookup: &Lookup) -> bool {
-    mainnet(lookup)
-        && lookup("MARKETPLACE_COLLECTIONS_INDEX_ENABLED")
-            .is_none_or(|value| value.trim() == "true")
-        && set(lookup, "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM")
-            .is_none_or(|value| value.trim() == "1")
-        && set(lookup, "MARKETPLACE_INDEX_CHAIN_ID_MATIC").is_none_or(|value| value.trim() == "137")
+/// Whether the collections walk of `network` runs here: its switch is on and
+/// the chain it indexes is the one the pair `ETH_NETWORK` names and the walk
+/// has contracts for. Polygon walks mainnet and Amoy; Ethereum's
+/// collections-v1 set is mainnet's alone.
+fn walks_collections(lookup: &Lookup, network: CollectionsNetwork) -> bool {
+    let chain = if mainnet(lookup) {
+        Some(network.chains.0)
+    } else {
+        network.chains.1
+    };
+    chain.is_some_and(|chain| {
+        lookup("MARKETPLACE_COLLECTIONS_INDEX_ENABLED").is_none_or(|value| value.trim() == "true")
+            && set(lookup, network.chain_key).is_none_or(|value| value.trim() == chain)
+    })
 }
 
 fn default_collections_ownership(lookup: &Lookup) -> Option<String> {
@@ -194,14 +209,14 @@ fn default_collections_ownership(lookup: &Lookup) -> Option<String> {
 }
 
 fn can_default_to_projection(lookup: &Lookup, network: CollectionsNetwork) -> bool {
-    walks_mainnet_collections(lookup)
+    walks_collections(lookup, network)
         && set(lookup, network.replay_start).is_none()
         && set(lookup, network.replay_stop).is_none()
 }
 
 /// Whether the collections index owns `network` for the posture's mirror
-/// defaults: it walks mainnet collections unbounded on that network (no
-/// replay start or stop block, as the default ownership list requires) and
+/// defaults: it walks that network unbounded (no replay start or stop
+/// block, as the default ownership list requires) and
 /// `MARKETPLACE_COLLECTIONS_INDEX_OWNS` (expanded before the rows that ask)
 /// names the network. A bounded network listed explicitly keeps its mirror
 /// and source, which its bounded projection needs.
@@ -429,8 +444,8 @@ const ROWS: &[Row] = &[
         From("Sepolia when ETH_NETWORK selects it", |env| {
             sepolia(env).then(|| "11155111".into())
         }),
-        Default("Ethereum mainnet"),
-        Default("Ethereum mainnet"),
+        Default("the Ethereum chain ETH_NETWORK pairs"),
+        Default("the Ethereum chain ETH_NETWORK pairs"),
     ),
     row(
         "mirrors",
@@ -438,14 +453,14 @@ const ROWS: &[Row] = &[
         From("Amoy when ETH_NETWORK selects Sepolia", |env| {
             sepolia(env).then(|| "80002".into())
         }),
-        Default("Polygon mainnet"),
-        Default("Polygon mainnet"),
+        Default("the Polygon chain ETH_NETWORK pairs"),
+        Default("the Polygon chain ETH_NETWORK pairs"),
     ),
     row(
         "mirrors",
         "MARKETPLACE_COLLECTIONS_INDEX_OWNS",
         From(
-            "Ethereum and Polygon when walking mainnet collections",
+            "every network whose collections the index walks here",
             default_collections_ownership,
         ),
         Is(""),
@@ -1165,7 +1180,7 @@ fn refuse_unfiltered_profiles(config: &Config, env: &Lookup) -> anyhow::Result<(
         // Builder routes). A command-line override that hands the network back
         // leaves it with no catalogue writer unless the effective settings
         // give it a mirror and a source.
-        let assumed_owned = walks_mainnet_collections(env)
+        let assumed_owned = walks_collections(env, network)
             && env("MARKETPLACE_COLLECTIONS_INDEX_OWNS")
                 .or_else(|| default_collections_ownership(env))
                 .is_some_and(|owns| owns_collections(&owns, network.names));
