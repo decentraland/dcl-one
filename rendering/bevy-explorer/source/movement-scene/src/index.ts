@@ -63,17 +63,24 @@ const FOOTSTEPS: Record<string, [number[], string[]]> = {
   [LOCOMOTION.run]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
 };
 
-// Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
-// clip hitches while its GLB streams in (most visible on the first jump/glide of a session).
-const PRELOAD_CLIPS: string[] = Object.keys(CHARACTER_ANIMATOR.clips);
+// Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(), which
+// the engine holds while the scene runs: otherwise the first use of a clip hitches while its GLB streams in (most
+// visible on the first jump/glide of a session), and the first play of a sound starts late.
+export const PRELOAD_ASSETS: string[] = [
+  ...Object.keys(CHARACTER_ANIMATOR.clips),
+  ...WALK_STEP_SOUNDS,
+  ...RUN_STEP_SOUNDS,
+  ...JUMP_SOUNDS,
+  ...LAND_SOUNDS,
+];
 
 // export all the functions required to make the scene work
 export * from '@dcl/sdk'
 
 // setup
 export function main() {
-  // Pre-load every movement clip up front so playback never hitches on first use.
-  AssetLoad.create(engine.addEntity(), { assets: PRELOAD_CLIPS });
+  // Pre-load every movement clip and sound up front so playback never hitches or starts late on first use.
+  AssetLoad.create(engine.addEntity(), { assets: PRELOAD_ASSETS });
 
   initGroundRaycast();
   initStepCasts();
