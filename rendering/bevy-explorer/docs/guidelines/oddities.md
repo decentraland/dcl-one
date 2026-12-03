@@ -24,11 +24,13 @@ than once. Check here before correcting something surprising.
   adaptations of later upstream work.
 - **A preloaded emote prop shows up as an orphan scene at zero scale.** When a scene's
   `AssetLoad` glb has loaded and carries an avatar clip and meshes,
-  `crates/avatar/src/prop_warmup.rs` spawns its default scene once at zero scale with
-  `NoFrustumCulling` on its meshes, and despawns it 120 frames later. The renderer asks for a mesh's pipelines only while a view
-  draws it, so this moves the prop's pipeline compile from its first play to the preload; on
-  web that compile left the glider out of the first glide for most of a second. Hiding the
-  copy instead (`Visibility::Hidden`) or culling it would skip the compile.
+  `crates/avatar/src/prop_warmup.rs` spawns its default scene once at the world origin, at zero
+  scale, with `NoFrustumCulling` on its meshes and without its lights, and despawns it after
+  `PROP_WARMUP_FRAMES`. The renderer asks for a mesh's pipelines only while a view draws it, so
+  this moves the prop's pipeline compile from its first play to the preload. Hiding the copy
+  instead (`Visibility::Hidden`) or culling it would skip the compile. The hover glow's
+  pipeline still compiles on the prop's first hover: the copy must not get `Highlight`, whose
+  glow is drawn in screen space and would show at the origin.
 - **bevy 0.16 ignores `Changed<MeshTag>`** in GPU mesh extraction. A tag that changes on its own
   stays stale in the mesh uniform. After writing the tag, call `set_changed` on the `Mesh3d`
   so the entity re-extracts. The particle system does this every frame.
