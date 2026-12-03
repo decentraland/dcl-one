@@ -682,19 +682,31 @@ export function registerBevyRenderer(): void {
           void bevy.context.operations.dispatch();
         },
       });
-      bevy.setSpawnGizmoPoster(position => spawnGizmo.show(position));
+
+      // The spawn markers show only while the scene is stopped, and not while a Play
+      // waits for a reload to finish: a hot reload while playing stops the scene and
+      // asks to play again at once, so the markers stay hidden through it.
+      const spawnMarkersShown = () => sceneRunBridge.isStopped() && !bevy.hasPendingRun();
+      // The spawn point's move-handle goes with them: a paused scene keeps a spawn
+      // point selected, and its handle would float where no marker is drawn.
+      let spawnGizmoPosition: { x: number; y: number; z: number } | null = null;
+      const showSpawnGizmo = () => spawnGizmo.show(spawnMarkersShown() ? spawnGizmoPosition : null);
+      bevy.setSpawnGizmoPoster(position => {
+        spawnGizmoPosition = position;
+        showSpawnGizmo();
+      });
+
+      // The scene's base parcel: the agent's scene-local → engine-world origin for
+      // the gizmo, the camera and every marker below. Without it the agent assumes
+      // the parcels' south-west corner, which is wrong when the base is elsewhere.
+      const disconnectSceneBase = createSceneBaseBridge({ context: bevy.context });
 
       // Spawn areas (#1374): draw a translucent box per spawn point (all of them,
       // while the scene is stopped) so the user sees where the avatar can spawn —
       // including ranges and multiple points. A camera target shows only while its
       // spawn point is selected. Watches the Scene metadata's spawnPoints and
       // posts the boxes to the agent, which renders them in the viewport.
-      // The scene's base parcel: the agent's scene-local → engine-world origin for
-      // the gizmo, the camera and every marker below. Without it the agent assumes
-      // the parcels' south-west corner, which is wrong when the base is elsewhere.
-      const disconnectSceneBase = createSceneBaseBridge({ context: bevy.context });
-
-      const disconnectSpawnAreas = createSpawnAreasBridge({
+      const spawnAreas = createSpawnAreasBridge({
         context: bevy.context,
         // Honor the tree's per-spawn-point eye toggle: a hidden spawn point's
         // marker is omitted, and toggling re-posts.
@@ -706,7 +718,18 @@ export function registerBevyRenderer(): void {
           getSelectedIndex: () => bevy.spawnPoints.getSelectedIndex(),
           onChange: cb => bevy.spawnPoints.onSelectionChange(() => cb()),
         },
+        isShown: spawnMarkersShown,
       });
+      // Read a microtask later: the hot reload's Play request lands right after the
+      // stop, in the same task.
+      let spawnMarkersLive = true;
+      const offSpawnMarkersStopped = sceneRunBridge.onStoppedChange(() =>
+        queueMicrotask(() => {
+          if (!spawnMarkersLive) return;
+          spawnAreas.refresh();
+          showSpawnGizmo();
+        }),
+      );
 
       // Broken-asset markers (#1465): draw a placeholder for each entity whose
       // GltfContainer src is invalid (the engine renders nothing, so a deselected
@@ -758,7 +781,9 @@ export function registerBevyRenderer(): void {
           disconnectPreview();
           spawnGizmo.disconnect();
           disconnectSceneBase();
-          disconnectSpawnAreas();
+          spawnMarkersLive = false;
+          offSpawnMarkersStopped();
+          spawnAreas.disconnect();
           disconnectBrokenAssets();
           avatarHitboxes?.disconnect();
           sceneRunBridge.disconnect();

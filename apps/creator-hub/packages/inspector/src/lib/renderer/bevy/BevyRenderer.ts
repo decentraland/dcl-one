@@ -224,6 +224,7 @@ export class BevyRenderer implements IRenderer {
     );
     this.#offSceneChange = this.context.onChange((_entity, _op, component) => {
       if (component === undefined || !sceneComponentIds.has(component.componentId)) return;
+      this.#spawnPointController.dropMissingSelection();
       this.#spawnPointController.refreshHandle();
       // The Scene layout drives the minimap's ground planes; the layout can land
       // AFTER the minimap has mounted (the scene loads async), so notify metrics

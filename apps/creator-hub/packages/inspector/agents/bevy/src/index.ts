@@ -23,12 +23,7 @@ import {
   setSceneOffset,
   setEditingEnabled,
 } from './gizmo';
-import {
-  getDefaultSpawnWorld,
-  redrawSpawnAreas,
-  setSpawnAreas,
-  setSpawnMarkersShown,
-} from './spawn-areas';
+import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-areas';
 import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
 import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
 import { nextSceneOffset } from './scene-origin';
@@ -167,7 +162,7 @@ export function main(): void {
     }
     // Draw the scene's spawn areas (translucent boxes; #1374).
     if (msg.kind === 'set-spawn-areas') {
-      setSpawnAreas(msg.areas);
+      setSpawnAreas(msg.areas, msg.shown);
       return;
     }
     if (msg.kind === 'set-broken-assets') {
@@ -181,14 +176,11 @@ export function main(): void {
     // Freeze (static) or run the inspected scene (the toolbar's run/freeze toggle).
     if (msg.kind === 'set-scene-frozen') {
       setActivitySceneFrozen(msg.frozen);
-      // Spawn markers leave with Play; a Pause keeps them hidden, Stop brings them back.
-      if (!msg.frozen) setSpawnMarkersShown(false);
       void setSceneFrozen(msg.frozen);
       return;
     }
     // Stop/reset: restart the inspected scene to its initial state (toolbar Stop).
     if (msg.kind === 'reset-scene') {
-      setSpawnMarkersShown(true);
       void resetScene();
       return;
     }

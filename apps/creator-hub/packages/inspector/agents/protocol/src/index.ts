@@ -294,11 +294,14 @@ export type PageToScene =
   // so the agent needs this to turn scene-local positions into engine-world ones.
   // Sent when the agent reports `editor-ready` and whenever the base changes.
   | { kind: 'set-scene-base'; base: { x: number; y: number } }
-  // Draw the scene's spawn AREAS (#1374): a translucent box per spawn point,
-  // always visible, so the user sees where the avatar can spawn (incl. ranges and
-  // multiple points). The inspector recomputes + resends the full set whenever the
-  // scene's spawnPoints metadata changes; an empty array clears them.
-  | { kind: 'set-spawn-areas'; areas: SpawnArea[] }
+  // Draw the scene's spawn AREAS (#1374): a translucent box per spawn point, so
+  // the user sees where the avatar can spawn (incl. ranges and multiple points).
+  // The inspector recomputes + resends the full set whenever the scene's
+  // spawnPoints metadata, the spawn selection or the run state changes; an empty
+  // array clears them. `shown` is false while the scene is not stopped (it plays,
+  // is paused, or a Play waits on a reload): the agent then draws nothing but
+  // keeps the areas, for the Stop teleport to the default spawn.
+  | { kind: 'set-spawn-areas'; areas: SpawnArea[]; shown: boolean }
   // Draw a placeholder marker for each entity whose GltfContainer asset is
   // missing/invalid (#1465), so a broken asset is visible in the viewport even
   // when deselected. The inspector recomputes + resends the full set whenever a

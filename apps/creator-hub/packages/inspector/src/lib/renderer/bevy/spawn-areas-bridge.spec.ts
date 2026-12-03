@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { BevySceneContext } from './BevySceneContext';
 import { createSpawnAreasBridge, toSpawnAreas } from './spawn-areas-bridge';
+import type { SpawnAreasBridge } from './spawn-areas-bridge';
 
 /**
  * toSpawnAreas maps the Scene metadata's spawn points to drawable boxes: each
@@ -141,9 +142,9 @@ describe('toSpawnAreas', () => {
 
 describe('createSpawnAreasBridge', () => {
   let ctx: BevySceneContext;
-  let posted: Array<{ to?: string; msg?: { kind?: string; areas?: unknown } }>;
+  let posted: Array<{ to?: string; msg?: { kind?: string; areas?: unknown; shown?: boolean } }>;
   let onmessage: ((ev: { data: unknown }) => void) | null;
-  let disconnect: () => void;
+  let bridge: SpawnAreasBridge;
 
   const setSpawnPoints = async (spawnPoints: unknown[]) => {
     ctx.editorComponents.Scene.createOrReplace(ctx.engine.RootEntity, {
@@ -177,7 +178,7 @@ describe('createSpawnAreasBridge', () => {
     ctx = new BevySceneContext();
     posted = [];
     onmessage = null;
-    disconnect = createSpawnAreasBridge({
+    bridge = createSpawnAreasBridge({
       context: ctx,
       channel: {
         postMessage: m => posted.push(m as never),
@@ -193,7 +194,7 @@ describe('createSpawnAreasBridge', () => {
   });
 
   afterEach(() => {
-    disconnect();
+    bridge.disconnect();
     ctx.dispose();
   });
 
@@ -220,8 +221,8 @@ describe('createSpawnAreasBridge', () => {
   it('should omit hidden spawn points and re-post when visibility changes', async () => {
     const hidden = new Set<string>();
     let notify: (() => void) | undefined;
-    disconnect(); // rebuild the bridge with a visibility source
-    disconnect = createSpawnAreasBridge({
+    bridge.disconnect(); // rebuild the bridge with a visibility source
+    bridge = createSpawnAreasBridge({
       context: ctx,
       visibility: {
         isHidden: name => hidden.has(name),
@@ -270,8 +271,8 @@ describe('createSpawnAreasBridge', () => {
   });
 
   it("should keep each area's metadata index when an earlier spawn point is hidden", async () => {
-    disconnect();
-    disconnect = createSpawnAreasBridge({
+    bridge.disconnect();
+    bridge = createSpawnAreasBridge({
       context: ctx,
       visibility: { isHidden: name => name === 'a', onChange: () => () => {} },
       channel: {
@@ -293,8 +294,8 @@ describe('createSpawnAreasBridge', () => {
 
     beforeEach(async () => {
       selectedIndex = null;
-      disconnect();
-      disconnect = createSpawnAreasBridge({
+      bridge.disconnect();
+      bridge = createSpawnAreasBridge({
         context: ctx,
         selection: {
           getSelectedIndex: () => selectedIndex,
@@ -346,6 +347,53 @@ describe('createSpawnAreasBridge', () => {
 
     it('should keep the avatar facing its camera target while the target is hidden', () => {
       expect(lastAreas()[0].facingY).toBeCloseTo(0);
+    });
+  });
+
+  describe('while the scene is not stopped', () => {
+    let shown: boolean;
+
+    beforeEach(async () => {
+      shown = true;
+      bridge.disconnect();
+      bridge = createSpawnAreasBridge({
+        context: ctx,
+        isShown: () => shown,
+        channel: { postMessage: m => posted.push(m as never), onmessage: null, close: () => {} },
+      });
+      await setSpawnPoints([{ name: 'a', default: true, position: point(3) }]);
+    });
+
+    const lastPost = () => posted.filter(p => p.msg?.kind === 'set-spawn-areas').at(-1)!.msg!;
+
+    it('should post shown:false on refresh, still with the areas for the Stop teleport', () => {
+      expect(lastPost().shown).toBe(true);
+      shown = false; // Play
+      bridge.refresh();
+      expect(lastPost().shown).toBe(false);
+      expect(lastPost().areas).toHaveLength(1);
+    });
+
+    it('should post shown:true again once the scene is stopped', () => {
+      shown = false;
+      bridge.refresh();
+      shown = true; // Stop
+      bridge.refresh();
+      expect(lastPost().shown).toBe(true);
+    });
+
+    it('should not post a refresh that changes nothing', () => {
+      const before = posted.length;
+      bridge.refresh();
+      expect(posted).toHaveLength(before);
+    });
+
+    it('should not post after disconnect', () => {
+      bridge.disconnect();
+      const before = posted.length;
+      shown = false;
+      bridge.refresh();
+      expect(posted).toHaveLength(before);
     });
   });
 
