@@ -19,10 +19,9 @@ import { useEffect, useRef, useState } from "react";
 import { liveWhile, NO_REVIEW, ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { useReviewAttempts } from "../../checkout/useReviewAttempts";
 
-import { Button } from "@dcl/one-ui";
-import Modal from "../../../components/Modal";
+import { Button, Modal } from "@dcl/one-ui";
 import { authorizeUsdCredit, cancelUsdIntents } from "@shop/credits/credits";
-import { invalidateAfterPurchase } from "../../checkout/lib/after-purchase";
+import { invalidateAfterPurchase } from "@shop/checkout/lib/after-purchase";
 import { isSignatureDeclined } from "../../checkout/chain/metatx";
 import { isPendingTxError, isRevertedTxError } from "../../checkout/chain/wallet";
 import AuthorizeStep from "../../checkout/components/AuthorizeStep";
@@ -41,8 +40,8 @@ import {
   setAuthorization,
   type ShopAuthorization,
 } from "../../checkout/lib/authorizations";
-import { friendlyError, isRejection } from "../../checkout/lib/errors";
-import { webLock } from "../../checkout/lib/web-lock";
+import { friendlyError, isRejection } from "@shop/checkout/lib/errors";
+import { webLock } from "@web-core/web-lock";
 import { isSettlementPending } from "../../checkout/purchase/gasless";
 import { purchaseTargetFor, resolveLine, tradeManaPrice } from "../../checkout/purchase/cart";
 import { buyMintWithCreditsAndMana, buyWithCreditsAndMana, manaSpenderFor, SaleCancelledError, splitTerms, type PurchaseTarget, type SplitDispatch } from "../../checkout/purchase/mana";
@@ -71,15 +70,15 @@ import { splitEnvelope, type SplitSale } from "../../checkout/purchase/splitEvid
 import { createSpendGuard } from "@shop/checkout/purchase/spend-guard";
 import { isMetaTxPending } from "../../checkout/purchase/tx-confirm";
 import { useShopServices } from "../../checkout/services";
-import type { CartAddInput } from "../../cart/store";
+import type { CartAddInput } from "@shop/cart/store";
 import { parseAssetKey } from "@shop/model/asset";
 import { Link } from "react-router";
-import { itemRoute, tokenRoute } from "../../discovery/lib/routes";
+import { itemRoute, tokenRoute } from "@shop/discovery/lib/routes";
 import { formatMana } from "@shop/model/money";
 import type { CartLine, PurchaseOffer } from "@shop/model/purchase";
 import type { MixedPayment } from "@shop/payment/present";
-import { subscribeWallet } from "../../wallet/chain";
-import { useShopWallet } from "../../wallet/context";
+import { subscribeWallet } from "@web-core/auth/wallet-events";
+import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import "./legacyorderbuy.css";
 
 export type CombinedBuyProps = {
@@ -88,7 +87,6 @@ export type CombinedBuyProps = {
   mixed: MixedPayment;
   onClose(): void;
   onDone?(txHash: string | null): void;
-  portal?: boolean;
   /** The page moved to another asset or listing since this dialog opened: it asks for review again instead of buying. */
   changed?: boolean;
 };
@@ -926,7 +924,7 @@ export function useCombinedBuy({
   };
 }
 
-export default function CombinedBuy({ line, offer, mixed, onClose, onDone, portal, changed = false }: CombinedBuyProps) {
+export default function CombinedBuy({ line, offer, mixed, onClose, onDone, changed = false }: CombinedBuyProps) {
   const { phase, busy, agreed, blocked, start, grant, approved, declined, remembered, checkable, checking, notice, unsent, checkAgain } = useCombinedBuy({ line, offer, mixed, onDone, changed });
   const title = `Buy ${line.display.name}`;
   const credits = `${mixed.credits} ${mixed.credits === 1 ? "Credit" : "Credits"}`;
@@ -940,13 +938,12 @@ export default function CombinedBuy({ line, offer, mixed, onClose, onDone, porta
 
   if (phase.kind === "approve") {
     if (changed) return null;
-    return <AuthorizeStep auth={phase.auth} requiredWei={(agreed ?? mixed).manaWei} portal={portal} grant={grant} onAuthorized={approved} onCancel={declined} />;
+    return <AuthorizeStep auth={phase.auth} requiredWei={(agreed ?? mixed).manaWei} grant={grant} onAuthorized={approved} onCancel={declined} />;
   }
 
   return (
-    <Modal onClose={busy ? undefined : onClose} closeOnBackdrop={!busy} closeOnEsc={!busy} showClose={!busy} width={460} portal={portal} ariaLabel={title}>
-      <div className="shop-orderbuy" data-testid="combined-buy">
-        <h2>{title}</h2>
+    <Modal title={title} onClose={onClose} dismissible={!busy} closeButton={!busy} data-testid="combined-buy">
+      <div className="shop-orderbuy">
         {phase.kind === "success" ? (
           <>
             <p role="status">Purchase complete. {line.display.name} is on its way to your wallet.</p>
