@@ -92,7 +92,10 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         if (!fresh || (fresh.released && !viewing(fresh.id))) return
         const updated = await reconcile(fresh)
         latest = updated
-        if (nameState(updated) !== 'pending' || updated.ownership?.owner !== fresh.ownership?.owner) {
+        const [before, after] = [fresh.handoffs.at(-1), updated.handoffs.at(-1)]
+        // A moved hash or a new ambiguous answer is shown at once, while still pending.
+        if (nameState(updated) !== 'pending' || updated.ownership?.owner !== fresh.ownership?.owner ||
+            before?.hash !== after?.hash || before?.ambiguous !== after?.ambiguous) {
           const owner = ctx.slot.holder()
           const view = owner && openViews.get(owner)
           if (view?.id === updated.id) await view.display(updated)
@@ -104,15 +107,16 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       watch(latest)
     }, 15_000)
   }
-  async function reconcile(record: NameRecord, checked?: Evidence) {
+  async function reconcile(record: NameRecord, checked?: Evidence, settling = false): Promise<NameRecord> {
     if (record.released && nameState(record) === 'pending') {
       const observed = await readNameOwnership(record, rpc).catch(() => undefined)
       if (observed) record = await journal.observe(record, observed)
     }
     const h = record.handoffs.at(-1)
+    if (!settling && h?.outcome === 'pending' && h.hash === null && h.ambiguous) return settle(record, h.ambiguous)
     if (!h?.hash || h.outcome !== 'pending') return record
     const outcome = checked ?? await checkNameEvidence(record, rpc).catch(() => 'pending' as const)
-    if (outcome === 'mismatch') return reattribute(record, h.hash)
+    if (outcome === 'mismatch') return settling ? record : settle(record, h.hash)
     if (outcome !== 'confirmed' && outcome !== 'reverted') return record
     const updated = await journal.update(record.buyer, record.id, h.id, { hash: h.hash, outcome })
     if (updated) {
@@ -121,29 +125,30 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
     }
     return (await journal.read(record.buyer)).find(row => row.id === record.id) ?? record
   }
-  // A bound hash proven another call's: the attempt whose call it is, checked by the same evidence, takes it once that
-  // evidence is final; this attempt keeps it as ambiguous, with the disclosed exit.
-  async function reattribute(record: NameRecord, hash: string) {
-    let claimant: NameRecord | null = null
-    for (const row of await journal.read(record.buyer)) {
-      const c = row.handoffs.at(-1)
-      if (row.id === record.id || !c || c.ambiguous !== hash || c.hash !== null || c.outcome !== 'pending') continue
+  // Who holds a hash several attempts claim, bound or as a wallet's ambiguous answer: the attempt whose own call the
+  // finalized transaction is, and nobody when it is none of theirs. Started from any claimant and recomputed from storage
+  // each time, so an interrupted move or an evidence read that failed is settled by a later check.
+  async function settle(record: NameRecord, hash: string) {
+    const claims = await journal.claims(record.buyer, hash)
+    const verdicts = await Promise.all(claims.map(row => {
       const trial = structuredClone(row)
       const step = trial.handoffs.at(-1)!
       step.hash = hash
       delete step.ambiguous
-      const evidence = await checkNameEvidence(trial, rpc).catch(() => 'pending' as const)
-      if (evidence === 'confirmed' || evidence === 'reverted') {
-        claimant = row
-        break
-      }
-    }
-    // A record that changed meanwhile is left as it now is, for the next check.
-    const moved = await journal.reattribute(record, hash, claimant).catch(() => null)
-    if (!moved) return (await journal.read(record.buyer)).find(row => row.id === record.id) ?? record
-    publish(moved.op)
-    if (moved.owner) publish(await reconcile(moved.owner).catch(() => moved.owner!))
-    return moved.op
+      return checkNameEvidence(trial, rpc).catch(() => 'pending' as const)
+    }))
+    const owners = claims.filter((_, i) => verdicts[i] === 'confirmed' || verdicts[i] === 'reverted')
+    const latest = async () => (await journal.read(record.buyer)).find(row => row.id === record.id) ?? record
+    // Decided only once one call is proven the owner, or every claim is proven not to be.
+    if (!(owners.length === 1 || (owners.length === 0 && verdicts.length > 0 && verdicts.every(v => v === 'mismatch')))) return latest()
+    const owner = owners[0]?.id ?? null
+    const expected = claims.map(row => ({ id: row.id, attempt: row.handoffs.at(-1)!.id }))
+    if (!await journal.settleClaims(record.buyer, hash, expected, owner).catch(() => null)) return latest()
+    const rows = await journal.read(record.buyer)
+    for (const row of rows) if (expected.some(e => e.id === row.id)) publish(row)
+    const credited = owner && rows.find(row => row.id === owner)
+    if (credited) await reconcile(credited, undefined, true).catch(() => undefined)
+    return latest()
   }
   // Keep the original wallet answer available for another storage attempt while this page lives.
   // The possibly-sent checkpoint already survives a reload even if saving the hash never succeeds.

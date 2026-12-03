@@ -32,6 +32,8 @@ export type NameReadRpc = (method: 'eth_call' | 'eth_getBlockByNumber' | 'eth_ge
 const object = (v: unknown): Record<string, unknown> | null => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null
 const eq = (a: unknown, b: string) => typeof a === 'string' && a.toLowerCase() === b.toLowerCase()
 const quantity = (v: unknown): bigint | null => typeof v === 'string' && /^0x(0|[1-9a-f][0-9a-f]*)$/i.test(v) ? BigInt(v) : null
+const address = (v: unknown): v is string => typeof v === 'string' && /^0x[0-9a-f]{40}$/i.test(v)
+const calldata = (v: unknown): v is string => typeof v === 'string' && /^0x([0-9a-f]{2})*$/i.test(v)
 
 /** Observe the token independently of the original request, at one finalized mainnet block. */
 export async function readNameOwnership(op: NameRecord, rpc: NameReadRpc): Promise<OwnershipObservation> {
@@ -75,8 +77,11 @@ export async function checkNameEvidence(op: NameRecord, rpc: NameReadRpc): Promi
   if (!block || quantity(block.number) !== height || !eq(block.hash, receipt.blockHash) || !Array.isArray(block.transactions)) return 'pending'
   const tx = object(block.transactions[Number(index)])
   if (!tx || !eq(tx.hash, hash) || !eq(tx.blockHash, receipt.blockHash) || quantity(tx.blockNumber) !== height || quantity(tx.transactionIndex) !== index) return 'pending'
-  if (!eq(tx.from, op.buyer) || !eq(tx.to, h.to) || !eq(tx.input, h.data) || quantity(tx.value) !== 0n ||
-      (receipt.from !== undefined && !eq(receipt.from, op.buyer)) || (receipt.to !== undefined && !eq(receipt.to, h.to))) return finalized < height ? 'pending' : 'mismatch'
+  // A mismatch is asserted only from a complete call that its receipt agrees with; anything less is read again.
+  if (!address(tx.from) || !(tx.to === null || address(tx.to)) || !calldata(tx.input) || quantity(tx.value) === null ||
+      (receipt.from !== undefined && !eq(receipt.from, tx.from)) ||
+      (receipt.to !== undefined && !(receipt.to === null ? tx.to === null : tx.to !== null && eq(receipt.to, tx.to)))) return 'pending'
+  if (!eq(tx.from, op.buyer) || !eq(tx.to, h.to) || !eq(tx.input, h.data) || quantity(tx.value) !== 0n) return finalized < height ? 'pending' : 'mismatch'
   if (receipt.status === '0x0') return finalized < height ? 'unfinalized' : 'reverted'
   if (receipt.status !== '0x1') return 'pending'
   const success = finalized < height ? 'unfinalized' : 'confirmed'

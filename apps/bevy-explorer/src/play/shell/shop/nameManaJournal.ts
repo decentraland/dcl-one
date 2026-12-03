@@ -80,6 +80,11 @@ export class NameSenderUnavailable extends Error {}
 export class NameJournalError extends Error {}
 const storageError = () => new NameJournalError('This browser couldn’t read or save your Ethereum NAME purchase.')
 const damaged = () => new ShellError(SHOP_NAME_JOURNAL_DAMAGED, 'An Ethereum NAME checkout record is damaged.')
+/** A pending attempt holding `hash`, bound or as its ambiguous answer. */
+function claimsHash(op: NameRecord, hash: string) {
+  const h = op.handoffs.at(-1)
+  return !!h && h.outcome === 'pending' && (h.hash === hash || (h.hash === null && h.ambiguous === hash))
+}
 function prefix(buyer: string): string {
   if (!ADDRESS.test(buyer) || buyer !== buyer.toLowerCase()) throw storageError()
   return `dcl:shop:name-mana:v1:1:${buyer}:${network.mana}:${network.nameController}:`
@@ -305,29 +310,38 @@ export function nameManaJournal(storage: () => Storage | null, locks: () => Lock
       for (let i = 0; i < s.length; i++) if (s.key(i)?.startsWith(base)) return false
       return true
     },
+    /** Every pending attempt claiming `hash`, bound or as an ambiguous answer, from one read. */
+    async claims(buyer: string, hash: string) {
+      return (await locked(buyer, rows => rows)).filter(row => claimsHash(row, hash))
+    },
     /**
-     * `hash`, bound to `record`'s attempt, is proven another call's: it becomes that attempt's ambiguous answer, and the
-     * attempt whose own call it is (`claimant`, holding it as ambiguous) takes it. Both are rechecked under the lock.
+     * Settles who holds `hash` among the `expected` claims (each id and attempt), once the evidence named `owner`, the
+     * attempt whose own call it is, or none. Rechecked under the buyer lock: the same claims, all still pending. The
+     * owner is written first, so an interrupted write leaves a state the next check settles again.
      */
-    async reattribute(record: NameRecord, hash: string, claimant: NameRecord | null) {
-      return locked(record.buyer, rows => {
-        const op = rows.find(row => row.id === record.id)
-        const h = op?.handoffs.at(-1)
-        if (!op || !h || h.id !== record.handoffs.at(-1)!.id || h.hash !== hash || h.outcome !== 'pending') throw shopBusy()
-        const owner = claimant && rows.find(row => row.id === claimant.id)
-        const c = owner?.handoffs.at(-1)
-        if (claimant && (!owner || !c || c.id !== claimant.handoffs.at(-1)!.id || c.ambiguous !== hash || c.hash !== null || c.outcome !== 'pending')) throw shopBusy()
-        h.hash = null
-        h.ambiguous = hash
-        if (owner && c) {
-          c.hash = hash
-          delete c.ambiguous
+    async settleClaims(buyer: string, hash: string, expected: { id: string; attempt: string }[], owner: string | null) {
+      return locked(buyer, rows => {
+        const claiming = rows.filter(row => claimsHash(row, hash))
+        const same = claiming.length === expected.length &&
+          expected.every(e => claiming.some(row => row.id === e.id && row.handoffs.at(-1)!.id === e.attempt))
+        if (!same || (owner !== null && !claiming.some(row => row.id === owner))) throw shopBusy()
+        const ordered = [...claiming.filter(row => row.id === owner), ...claiming.filter(row => row.id !== owner)]
+        for (const op of ordered) {
+          const h = op.handoffs.at(-1)!
+          if (op.id === owner) {
+            if (h.hash === hash) continue
+            h.hash = hash
+            delete h.ambiguous
+          } else {
+            if (h.hash !== hash) continue
+            h.hash = null
+            h.ambiguous = hash
+            // An ended attempt's release named the hash it ended with; it now ends hashless.
+            if (op.released?.attempt === h.id && op.released.basis !== 'hashless') op.released = { ...op.released, hash: null, basis: 'hashless' }
+          }
+          save(op)
         }
-        // An ended attempt's release recorded the hash it ended with; the ambiguous one now ends it hashless.
-        if (op.released?.attempt === h.id) op.released = { ...op.released, hash: null, basis: 'hashless' }
-        save(op)
-        if (owner && owner !== op) save(owner)
-        return { op, owner: owner ?? null }
+        return claiming
       })
     },
     async observe(record: NameRecord, observation: OwnershipObservation) {

@@ -1143,4 +1143,118 @@ describe('mainnet NAME registration', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(rpc).not.toHaveBeenCalled()
   })
+
+  it.each(['a transaction without input', 'a receipt from another sender'] as const)('keeps the right binding through %s, then confirms it from a healthy read', async broken => {
+    const { ctx, slot, terms } = setup('direct')
+    const journal = nameManaJournal(ctx.storage, ctx.locks), op = input()
+    await journal.handoff(op, async () => 'register')
+    const bound = (await journal.update(buyer, op.id, op.attempt, { hash }))!
+    const { rpc, tx, receipt } = evidenceChain(bound)
+    const input0 = tx.input
+    if (broken === 'a transaction without input') delete (tx as Partial<typeof tx>).input
+    else (receipt as Record<string, unknown>).from = other
+    expect(await nameEvidence(bound, rpc)).toBe('pending')
+    const rail = createLiveNamePurchase(ctx, terms, rpc)
+    await rail.buy({ ...request, name: op.name })
+    const shown = slot.shown()!.view
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(() => expect(slot.shown()!.view).not.toBe(shown))
+    expect((await journal.read(buyer))[0].handoffs[0]).toMatchObject({ hash, outcome: 'pending' })
+    expect((await journal.read(buyer))[0].handoffs[0]).not.toHaveProperty('ambiguous')
+    expect(slot.shown()!.handlers.onEndCheckout).toBeUndefined()
+    tx.input = input0
+    delete (receipt as { from?: string }).from
+    slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ result: 'registered', hash }))
+  })
+
+  // Beta holds Alpha's finalized registration hash; Alpha's wallet answered it too.
+  async function wrongFirst() {
+    const t = setup('direct')
+    const journal = nameManaJournal(t.ctx.storage, t.ctx.locks)
+    const alpha = input('Alpha'), beta = input('Beta')
+    await journal.release(await journal.handoff(alpha, async () => 'register'), 'hashless', Date.now(), () => true)
+    await journal.handoff(beta, async () => 'register')
+    await journal.update(buyer, beta.id, beta.attempt, { hash })
+    await journal.update(buyer, alpha.id, alpha.attempt, { hash })
+    const alphaRow = (await journal.read(buyer)).find(row => row.id === alpha.id)!
+    const chain = evidenceChain({ ...alphaRow, handoffs: [{ ...alphaRow.handoffs[0], hash, ambiguous: undefined }] })
+    const row = async (id: string) => (await journal.read(buyer)).find(r => r.id === id)!
+    return { ...t, journal, alpha, beta, chain, row }
+  }
+  async function settledOnReload(w: Awaited<ReturnType<typeof wrongFirst>>, from: 'Alpha' | 'Beta') {
+    const rail = createLiveNamePurchase(w.ctx, w.terms, w.chain.rpc)
+    const id = from === 'Alpha' ? w.alpha.id : w.beta.id
+    await rail.buy({ ...request, name: from, operation: id })
+    w.slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(async () => expect(nameState(await w.row(w.alpha.id))).toBe('succeeded'))
+    expect((await w.row(w.beta.id)).handoffs[0]).toMatchObject({ hash: null, ambiguous: hash, outcome: 'pending' })
+    expect((await w.journal.read(buyer)).filter(r => nameState(r) === 'succeeded').map(r => r.id)).toEqual([w.alpha.id])
+    w.slot.shown()?.handlers.onClose()
+    await rail.buy({ ...request, name: 'Beta', operation: w.beta.id })
+    expect(w.slot.shown()?.view).toMatchObject({ step: 'namePending', message: expect.stringContaining('belongs to another checkout') })
+    expect(w.slot.shown()!.handlers.onEndCheckout).toBeTypeOf('function')
+  }
+
+  it('settles a move interrupted after crediting the owner, from a reloaded page', async () => {
+    const w = await wrongFirst()
+    const db = w.ctx.storage()
+    const write = db.setItem.bind(db)
+    // The owner is written first; the write taking the hash from Beta fails.
+    const set = vi.spyOn(db, 'setItem').mockImplementation((key, raw) => {
+      if (key.endsWith(w.beta.id) && raw.includes('"ambiguous"')) throw Error('unwritable')
+      write(key, raw)
+    })
+    const rail = createLiveNamePurchase(w.ctx, w.terms, w.chain.rpc)
+    await rail.buy({ ...request, name: 'Beta' })
+    w.slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(async () => expect((await w.row(w.alpha.id)).handoffs[0].hash).toBe(hash))
+    expect((await w.row(w.beta.id)).handoffs[0].hash).toBe(hash)
+    w.slot.shown()?.handlers.onClose()
+    set.mockImplementation(write)
+    await settledOnReload(w, 'Beta')
+  })
+
+  it('settles a hash left only as ambiguous answers, from either operation by its ID', async () => {
+    for (const from of ['Alpha', 'Beta'] as const) {
+      const w = await wrongFirst()
+      // The state an interrupted older move leaves: neither holds the hash.
+      const beta = await w.row(w.beta.id)
+      beta.handoffs[0] = { ...beta.handoffs[0], hash: null, ambiguous: hash }
+      const db = w.ctx.storage()
+      for (let i = 0; i < db.length; i++) if (db.key(i)!.endsWith(w.beta.id)) db.setItem(db.key(i)!, JSON.stringify(beta))
+      expect((await w.journal.read(buyer)).every(r => r.handoffs[0].hash === null)).toBe(true)
+      await settledOnReload(w, from)
+    }
+  })
+
+  it('moves nothing while one claim’s evidence is unreadable, and settles once it reads', async () => {
+    const w = await wrongFirst()
+    let calls = 0
+    // Beta's own check reads three times; the next read is Alpha's evidence, which fails once.
+    const flaky: NameReadRpc = (method, params) => ++calls === 4 ? Promise.reject(Error('timeout')) : w.chain.rpc(method, params)
+    const rail = createLiveNamePurchase(w.ctx, w.terms, flaky)
+    await rail.buy({ ...request, name: 'Beta' })
+    const shown = w.slot.shown()!.view
+    w.slot.shown()!.handlers.onCheckAgain!()
+    await vi.waitFor(() => expect(w.slot.shown()!.view).not.toBe(shown))
+    expect(calls).toBeGreaterThan(4)
+    expect((await w.row(w.beta.id)).handoffs[0].hash).toBe(hash)
+    expect((await w.row(w.alpha.id)).handoffs[0]).toMatchObject({ hash: null, ambiguous: hash })
+    w.slot.shown()?.handlers.onClose()
+    await settledOnReload(w, 'Alpha')
+  })
+
+  it('shows a hash its watcher moved in the open dialog, with the exit, before any Check again', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const w = await wrongFirst()
+    const rail = createLiveNamePurchase(w.ctx, w.terms, w.chain.rpc)
+    await rail.buy({ ...request, name: 'Beta' })
+    expect(w.slot.shown()?.view).toMatchObject({ step: 'namePending', nameTransaction: { hash } })
+    await vi.advanceTimersByTimeAsync(15_000)
+    await vi.waitFor(() => expect(w.slot.shown()?.view).toMatchObject({ step: 'namePending', nameTransaction: { hash: null }, message: expect.stringContaining('belongs to another checkout') }))
+    expect(w.slot.shown()!.handlers.onEndCheckout).toBeTypeOf('function')
+    expect(nameState(await w.row(w.alpha.id))).toBe('succeeded')
+  })
 })
