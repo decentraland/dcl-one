@@ -25,6 +25,7 @@ type EmailCardProps = {
   unconfirmedEmail: string;
   details: SubscriptionDetails | undefined;
   loading: boolean;
+  lastReadBeforeError?: number;
   onToggleAll: (enabled: boolean) => void;
 };
 
@@ -38,21 +39,28 @@ function emailDescription(email: string, unconfirmed: string, confirmationSent: 
  * The address and the master switch. The field is a draft seeded from the server's address: an edit
  * survives a re-read, a failed save keeps it, and a saved one gives way to what the server now holds.
  */
-function EmailCard({ identity, email, unconfirmedEmail, details, loading, onToggleAll }: EmailCardProps) {
+function EmailCard({ identity, email, unconfirmedEmail, details, loading, lastReadBeforeError, onToggleAll }: EmailCardProps) {
   const titleId = useId();
   const setEmail = useSetEmail();
   const upstream = unconfirmedEmail || email;
   const [draft, setDraft] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
+
+  const requestedAddress = setEmail.variables?.identity.signer === identity.signer ? setEmail.variables.email : undefined;
+  const savedAddress = setEmail.isSuccess ? requestedAddress : undefined;
+  if (lastReadBeforeError !== undefined) {
+    return savedAddress !== undefined && setEmail.submittedAt > lastReadBeforeError
+      ? <p className={styles.cardDescription} role="status">{COPY.email.saved}</p>
+      : null;
+  }
   const value = draft ?? upstream;
   const trimmed = value.trim();
 
   const confirmed = !!email && !unconfirmedEmail;
-  const confirmationSent =
-    setEmail.isSuccess &&
-    setEmail.variables.identity.signer === identity.signer &&
-    setEmail.variables.email === unconfirmedEmail &&
-    trimmed === unconfirmedEmail;
+  const confirmationSent = savedAddress === unconfirmedEmail && trimmed === unconfirmedEmail;
+  const description = setEmail.isPending && requestedAddress === unconfirmedEmail
+    ? COPY.email.resending
+    : emailDescription(email, unconfirmedEmail, confirmationSent);
   const label = !upstream
     ? COPY.email.submit
     : unconfirmedEmail && unconfirmedEmail === trimmed
@@ -93,7 +101,7 @@ function EmailCard({ identity, email, unconfirmedEmail, details, loading, onTogg
           />
         ) : null}
       </div>
-      <p className={styles.cardDescription}>{emailDescription(email, unconfirmedEmail, confirmationSent)}</p>
+      <p className={styles.cardDescription}>{description}</p>
       <form className={styles.emailForm} onSubmit={submit} noValidate>
         <InputWebCreatorTools
           label={COPY.email.label}
@@ -126,7 +134,7 @@ export function NotificationsSettings({ identity }: { identity: AuthIdentity }) 
   const titleId = useId();
   const subscription = useSubscription(identity);
   const update = useUpdateSubscription();
-  const data = subscription.data;
+  const data = subscription.isRefetchError ? undefined : subscription.data;
   const details = data?.details;
   const email = data?.email || "";
   const unconfirmedEmail = data?.unconfirmedEmail || "";
@@ -149,10 +157,11 @@ export function NotificationsSettings({ identity }: { identity: AuthIdentity }) 
         unconfirmedEmail={unconfirmedEmail}
         details={details}
         loading={subscription.isPending || !details}
+        lastReadBeforeError={subscription.isRefetchError ? subscription.dataUpdatedAt : undefined}
         onToggleAll={(enabled) => details && save(setAllEmail(details, enabled))}
       />
 
-      {subscription.isError && !details ? (
+      {subscription.isError ? (
         <div className={styles.loadError}>
           <p className={styles.error} role="alert">
             {COPY.loadError}
