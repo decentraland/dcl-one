@@ -30,12 +30,14 @@ const item = (itemId: string, over: Partial<InWorldCartInput> = {}): InWorldCart
   ...over,
 });
 
-function cart(storage: CartStorage | null = memory()) {
+/** The model over `storage`, its lock this page's own unless `crossTab` (a lock across the origin's tabs, as Web Locks give). */
+function cart(storage: CartStorage | null = memory(), opts: { crossTab?: boolean } = {}) {
   let id = 0;
   return createInWorldCart({
     storage: () => storage,
     watch: () => () => {},
     lock: localCartLock(),
+    crossTab: () => opts.crossTab === true,
     newId: () => `00000000-${String(++id).padStart(4, "0")}`,
     now: () => 1,
   });
@@ -233,7 +235,7 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
     const adopted = [{ id: "0f3a9c2e-0002", taken: [{ contract: CONTRACT, itemId: "1", units: 1 }] }];
     storage.setItem(key, JSON.stringify({ v: 2, lines: [line], applied: [OPERATION], adopted }));
     expect(stampOf(storage)).toBeNull();
-    const c = cart(storage);
+    const c = cart(storage, { crossTab: true });
     const snapshot = await c.checkoutSnapshot(A);
     expect(snapshot).toEqual({ lines: [{ contract: CONTRACT, itemId: "1", quantity: 2 }], stamp: expect.any(String) });
     expect(JSON.parse(storage.getItem(key)!)).toEqual({ v: 2, lines: [line], applied: [OPERATION], adopted, stamp: (snapshot as { stamp: string }).stamp });
@@ -304,12 +306,26 @@ describe("the cart's stamp, which CHECKOUT buys at", () => {
     stamped.arm();
     expect(await c1.checkoutSnapshot(A)).toEqual({ lines: [{ contract: CONTRACT, itemId: "1", quantity: 2 }], stamp: "0f3a9c2e-0000-4000-8000-0000000000aa" });
     expect(stamped.storage.getItem(key)).toBe(broken);
-    // Unstamped: storage no longer holds what was read, so it isn't stamped over, and nothing is bought.
+    // Unstamped, under a lock across tabs: storage no longer holds what was read, so it isn't stamped over, and nothing is bought.
     const older = racing(JSON.stringify({ v: 2, lines: [line], applied: [] }));
-    const c2 = cart(older.wrapped);
+    const c2 = cart(older.wrapped, { crossTab: true });
     older.arm();
     expect(await c2.checkoutSnapshot(A)).toBe("unsaved");
     expect(older.storage.getItem(key)).toBe(broken);
+  });
+
+  it("writes no stamp on an older cart without a lock across tabs: nothing is bought, as this browser can't keep it to one window", async () => {
+    const line = { contract: CONTRACT, itemId: "1", quantity: 2, name: "Item 1", rarity: "epic", creator: A, credits: 10, available: null, addedAt: 1 };
+    const storage = memory();
+    const raw = JSON.stringify({ v: 2, lines: [line], applied: [] });
+    storage.setItem(key, raw);
+    const writes: string[] = [];
+    const counted: CartStorage = { getItem: (k) => storage.getItem(k), setItem: (k, v) => (writes.push(k), storage.setItem(k, v)), removeItem: (k) => storage.removeItem(k) };
+    expect(await cart(counted).checkoutSnapshot(A)).toBe("oneWindow");
+    expect(writes).toEqual([]);
+    expect(storage.getItem(key)).toBe(raw);
+    // The same cart under a lock across tabs is stamped.
+    expect(await cart(counted, { crossTab: true }).checkoutSnapshot(A)).toEqual({ lines: [{ contract: CONTRACT, itemId: "1", quantity: 2 }], stamp: expect.any(String) });
   });
 
   it("refuses an empty cart: there is nothing to buy", async () => {

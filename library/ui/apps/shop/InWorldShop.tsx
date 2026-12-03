@@ -486,6 +486,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         return
       }
       const snapshot = await inWorldCart.checkoutSnapshot(cartAccount)
+      if (snapshot === 'oneWindow') {
+        showToast("This browser can't keep a purchase from your cart to one window, so nothing was bought. You can still buy it on the website.", { tone: 'error' })
+        return
+      }
       if (snapshot === 'unreadable') {
         showToast("This browser couldn't read your cart, so nothing was bought. Change your cart, then check out again.", { tone: 'error' })
         return

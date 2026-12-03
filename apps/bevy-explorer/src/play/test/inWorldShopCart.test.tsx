@@ -545,6 +545,26 @@ describe('the in-world Shop’s cart', () => {
       expect(localStorage.getItem(key)).toBe(raw)
     })
 
+    it('stamps no older cart without a lock across tabs on CHECKOUT: it says why and asks the shell for nothing', async () => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      await userEvent.click(cartButton())
+      // Last written by an older page (no stamp), in a browser without Web Locks.
+      const key = `dcl-inworld-shop:cart:v2:${BUYER.toLowerCase()}`
+      const { stamp: _stamp, ...older } = JSON.parse(localStorage.getItem(key)!) as { stamp?: string }
+      const raw = JSON.stringify(older)
+      localStorage.setItem(key, raw)
+      delete (navigator as { locks?: unknown }).locks
+      const said = (): number => screen.queryAllByText(/can't keep a purchase from your cart to one window, so nothing was bought/).length
+      const before = said()
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(said()).toBeGreaterThan(before))
+      expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
+      expect(localStorage.getItem(key)).toBe(raw)
+    })
+
     it('asks the shell for nothing on CHECKOUT while a change of the cart isn’t saved', async () => {
       answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
       renderShop()

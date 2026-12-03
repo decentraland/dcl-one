@@ -306,9 +306,11 @@ export interface InWorldCart {
    * What CHECKOUT buys from `account`'s cart: its lines and stamp exactly as storage holds them, read under the lock. `unsaved`
    * while a change of this page's isn't written yet, or when the cart is empty or can't be stamped; `unreadable` when what
    * storage holds doesn't read whole (a malformed line, say), which only a change of the cart rewrites. Nothing is bought
-   * then. A record an older page wrote last (no stamp) is written again, whole, with one first.
+   * then. A record an older page wrote last (no stamp) is written again, whole, with one first, but only under the cart's
+   * lock across tabs; without it nothing is written and it is `oneWindow`, as this browser can't keep the purchase to one
+   * window.
    */
-  checkoutSnapshot(account: string): Promise<CheckoutSnapshot | "unsaved" | "unreadable">;
+  checkoutSnapshot(account: string): Promise<CheckoutSnapshot | "unsaved" | "unreadable" | "oneWindow">;
 }
 
 /** The cart CHECKOUT buys: its lines and the stamp of the record they were read from. */
@@ -854,8 +856,8 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
     }
     return record ? { record, raw } : "partial";
   };
-  const checkoutSnapshot = (who: string): Promise<CheckoutSnapshot | "unsaved" | "unreadable"> =>
-    lock((): CheckoutSnapshot | "unsaved" | "unreadable" => {
+  const checkoutSnapshot = (who: string): Promise<CheckoutSnapshot | "unsaved" | "unreadable" | "oneWindow"> =>
+    lock((): CheckoutSnapshot | "unsaved" | "unreadable" | "oneWindow" => {
       const buyer = who.toLowerCase();
       const key = keyOf(buyer);
       // A change of this page's that storage didn't take yet: what CHECKOUT shows isn't what the cart holds.
@@ -868,9 +870,11 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       if (typeof read === "string") return "unsaved";
       let record = read.record;
       if (record.lines.length === 0) return "unsaved";
-      // Last written by an older page: written again, whole (its taken-out and transfer history with it), with a stamp; only
-      // if storage still holds what was read (without Web Locks another tab may have written since), and read back strictly.
+      // Last written by an older page: written again, whole (its taken-out and transfer history with it), with a stamp. Only
+      // under the cart's lock across tabs: a page-local one can't keep another tab from writing between this read and that
+      // write, whose change it would then lose. Even so, only if storage still holds what was read, and read back strictly.
       if (!record.stamp) {
+        if (!crossTab()) return "oneWindow";
         try {
           if (readStored(key) !== read.raw) return "unsaved";
         } catch {
