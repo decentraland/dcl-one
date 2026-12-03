@@ -376,6 +376,7 @@ async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
         auth_sockets: Default::default(),
         land_authz: std::sync::OnceLock::new(),
         land_market: std::sync::OnceLock::new(),
+        world_layouts: std::sync::OnceLock::new(),
     });
     Node { state, _tmp: tmp }
 }
@@ -537,6 +538,65 @@ async fn every_replica_reloads_the_shared_denylist() {
     .await
     .expect("and its removal");
     jobs.shutdown(std::time::Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+/// A list read before another process took the mirror's lease does not
+/// replace that process's newer one: the wallet it added stays denied.
+#[tokio::test]
+async fn a_denylist_read_before_the_lease_was_taken_replaces_nothing() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let entry = |wallet: &str| denylist::UserEntry {
+        wallet: wallet.into(),
+    };
+    let namespace = format!("denylist-fence-{}", std::process::id());
+    let leased = Jobs::with_leases(
+        db.pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let guard = leased
+        .leases()
+        .unwrap()
+        .try_acquire("explorer-denylist-mirror")
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = guard.fence().clone();
+    denylist::replace_fenced(&db.pool, &[entry("0xOlder")], Some(&fence))
+        .await
+        .unwrap();
+
+    // Another acquisition claims the lease and stores a newer list.
+    sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 \
+         WHERE namespace = $1 AND name = 'explorer-denylist-mirror'",
+    )
+    .bind(&namespace)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    denylist::replace(&db.pool, &[entry("0xOlder"), entry("0xBanned")])
+        .await
+        .unwrap();
+
+    let refused = denylist::replace_fenced(&db.pool, &[entry("0xOlder")], Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("was taken again"),
+        "{refused:#}"
+    );
+    assert!(
+        denylist::contains_authoritative(&db.pool, "0xBanned")
+            .await
+            .unwrap()
+    );
+    leased.shutdown(Duration::from_secs(2)).await;
     db.teardown().await;
 }
 
@@ -2571,6 +2631,7 @@ async fn map_grid_is_built_from_the_land_index_and_shop_and_waits_for_unpublishe
     map::run_pass(&node.state, &ctx).await.unwrap();
     let stamp = node.state.map.last_updated_at();
     assert!(stamp > 0);
+    let grid = node.state.map.snapshot().unwrap();
     let before = chrono::Utc::now().timestamp_millis();
     let (status, mut info) = call_json(&app, "GET", "/api/v2/tiles/info", None).await;
     let server_now = info["serverNow"].take().as_i64().expect("serverNow");
@@ -2582,7 +2643,13 @@ async fn map_grid_is_built_from_the_land_index_and_shop_and_waits_for_unpublishe
         (status, info),
         (
             StatusCode::OK,
-            json!({"lastUpdatedAt": stamp, "checkedAt": stamp, "serverNow": null}),
+            json!({
+                "lastUpdatedAt": stamp,
+                "landVersion": grid.land_version,
+                "overlayVersion": grid.overlay_version,
+                "checkedAt": stamp,
+                "serverNow": null,
+            }),
         ),
         "a build finds the grid it stores current"
     );
@@ -3032,12 +3099,13 @@ async fn a_cancelled_or_too_early_build_stores_nothing() {
     db.teardown().await;
 }
 
-/// A leased build stores on its lease's own session. With the stored row
-/// locked by another session, the guarded write waits on that session; the
-/// lease is lost there (its backend ends) with no other revision stored in
-/// between, and the write goes with it: the row keeps the earlier revision.
+/// A leased build stores in a transaction of the pool, not on its lease's
+/// session: with the stored row locked by another session the guarded write
+/// waits there, and the session that keeps this process's leases stays free.
+/// The lease is taken again while it waits, with no other revision stored in
+/// between, and the write is not committed: the row keeps the earlier revision.
 #[tokio::test]
-async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
+async fn a_lease_taken_again_while_the_write_waits_leaves_the_row_unchanged() {
     let Some(db) = scratch_database().await else {
         return;
     };
@@ -3072,11 +3140,12 @@ async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
         .await
         .unwrap();
 
-    // One leased build; after a lost lease it does not run again.
+    // One leased build.
+    let namespace = format!("map-grid-lease-{}", std::process::id());
     let leased = Jobs::with_leases(
         db.pool.clone(),
         crate::jobs::LeaseSettings {
-            namespace: format!("map-grid-lease-{}", std::process::id()),
+            namespace: namespace.clone(),
             poll: Duration::from_secs(60),
             keepalive: Duration::from_secs(30),
         },
@@ -3095,7 +3164,7 @@ async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
         }
     });
 
-    // The write waits on the row lock, on the session holding the lease.
+    // The write waits on the row lock, on a session other than the lease's.
     let mut waiting_pid = None;
     for _ in 0..600 {
         waiting_pid = sqlx::query_scalar::<_, i32>(
@@ -3120,28 +3189,29 @@ async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    assert_eq!(
+    assert_ne!(
         waiting_pid, lease_pid,
-        "the write runs on the lease's session"
+        "the write stays off the session that keeps the leases"
     );
 
-    // The lease is lost while the statement waits; no other revision is
-    // stored in between. Then the row is released.
-    let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
-        .bind(lease_pid)
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert!(ended);
+    // Another acquisition claims the lease while the statement waits; no
+    // other revision is stored in between. Then the row is released.
+    let claimed = sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 \
+         WHERE namespace = $1 AND name = 'map-grid-lease-test'",
+    )
+    .bind(&namespace)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
     locker.rollback().await.unwrap();
     let result = tokio::time::timeout(Duration::from_secs(30), outcome)
         .await
         .expect("the leased build ends")
         .unwrap();
-    assert!(
-        result.is_err(),
-        "the build fails with its lease: {result:?}"
-    );
+    let refused = result.expect_err("the build fails with its lease");
+    assert!(refused.contains("was taken again"), "{refused}");
     assert_eq!(
         revision().await,
         r0,
@@ -3255,9 +3325,17 @@ async fn the_map_grid_builds_when_its_inputs_move_and_records_checks() {
     )
     .await;
     assert!(info["serverNow"].take().as_i64().is_some());
+    let built = node.state.map.snapshot().unwrap();
     assert_eq!(
         info,
-        json!({"lastUpdatedAt": first, "checkedAt": checked_ms, "serverNow": null})
+        json!({
+            "lastUpdatedAt": first,
+            "landVersion": built.land_version,
+            "overlayVersion": built.overlay_version,
+            "checkedAt": checked_ms,
+            "serverNow": null,
+        }),
+        "a follower answers the builder's versions"
     );
     let (_, info) = call_json(&app, "GET", "/api/v2/tiles/info", None).await;
     assert!(info["checkedAt"].as_i64().unwrap() >= checked_ms);

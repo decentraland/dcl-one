@@ -23,6 +23,10 @@ import { openCommunityModal } from '../../features/communities/CommunityModal'
 import { ConnectedFriends, FriendCard } from '../../features/lobby/LobbyCards'
 import cardStyles from '../../features/lobby/LobbyCards.module.css'
 import menuStyles from '../../features/lobby/LobbyProfileMenu.module.css'
+import { openWebShop, shopInWorld } from '../../features/shop/whereShopOpens'
+
+// Where the Shop pill goes is whereShopOpens' to decide (its own test covers the host and `?mock=1`): here it answers as told.
+vi.mock('../../features/shop/whereShopOpens', () => ({ shopInWorld: vi.fn(() => false), openWebShop: vi.fn() }))
 
 vi.mock('../../features/communities/CommunityModal', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../features/communities/CommunityModal')>()),
@@ -80,6 +84,44 @@ function lobbyRead(session: ReturnType<typeof fakeSession>, events: EventData[],
 }
 
 describe('lobby controls', () => {
+  it('opens the whole Shop from its pill where this HUD runs it, else the web Shop, as whereShopOpens decides', () => {
+    const session = fakeSession()
+    vi.mocked(shopInWorld).mockReturnValue(false)
+    const web = render(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Shop' }))
+    expect(openWebShop).toHaveBeenCalledOnce()
+    expect(session.shop.toggle).not.toHaveBeenCalled()
+    web.unmount()
+    vi.mocked(shopInWorld).mockReturnValue(true)
+    render(lobby(session))
+    fireEvent.click(screen.getByRole('button', { name: 'Shop' }))
+    expect(session.shop.toggle).toHaveBeenCalledOnce()
+    expect(openWebShop).toHaveBeenCalledOnce()
+  })
+
+  it('stays under the Shop\'s modal, with a hole where the engine draws the Shop\'s avatar once drawn', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 1600, 850))
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1920)
+    const session = fakeSession()
+    session.shop.open = true
+    const view = (): React.JSX.Element => (
+      <SessionProvider value={session}>
+        <LobbyHome onPick={session.pickDestination} setEngineViewport={session.setEngineViewport} />
+        <BackpackModal label="Shop" onClose={session.shop.toggle}>
+          <div />
+        </BackpackModal>
+      </SessionProvider>
+    )
+    const { rerender } = render(view())
+    const page = screen.getByRole('button', { name: 'Customize' }).parentElement!
+    expect(screen.getByRole('dialog', { name: 'Shop' })).toBeInTheDocument()
+    expect(page.style.clipPath).toBe('')
+    session.avatarPreviewRect = { x: 90, y: 130, width: 600, height: 800 }
+    session.avatarPreviewReady = true
+    rerender(view())
+    expect(page.style.clipPath).toMatch(/^polygon\(evenodd,/)
+  })
+
   it('disables Customize until the player is ready', async () => {
     const session = { ...fakeSession(), playerReady: false }
     const { rerender } = render(lobby(session))

@@ -8,7 +8,6 @@
   "WORLDS_CONTENT_SERVER_URL": "https://dcl.dev/worlds-content-server",
   "SOCIAL_API_URL": "https://dcl.dev/social-api",
   "PEER_TESTING_URL": "https://peer-testing.decentraland.org",
-  "ASSET_BUNDLE_REGISTRY_URL": "https://dcl.dev/asset-bundle-registry",
   "ASSET_BUNDLE_REGISTRY_ABGEN_URL": "https://dcl.dev/asset-bundle-registry",
   "DCL_LISTS_URL": "https://dcl.dev/dcl-lists",
   "ATLAS_SERVER_API_URL": "https://dcl.dev/api/v2",

@@ -389,7 +389,7 @@ async fn canonical_mint_preserves_previously_valid_webhook_room_byte_budgets() {
             .as_str()
             .unwrap()
             .to_owned();
-        let raw = serde_json::to_vec(&serde_json::json!({"id":"EV_boundary","createdAt":1718900000,"event":"participant_joined","room":{"name":room},"participant":{"identity":address_of(KEY),"sid":"PA_boundary"}})).unwrap();
+        let raw = serde_json::to_vec(&serde_json::json!({"id":format!("EV_boundary_{}",tag()),"createdAt":1718900000,"event":"participant_joined","room":{"name":room},"participant":{"identity":address_of(KEY),"sid":"PA_boundary"}})).unwrap();
         let bearer = super::super::webhook::test_support::webhook_jwt(
             &raw,
             &state.livekit.api_key,
@@ -554,7 +554,11 @@ impl super::super::events::RoomEventSink for ProjectedSink {
 async fn canonical_webhook_projects_world_scene_lobby_and_shared_identity_once() {
     use crate::protocol::bus::room_events::{RoomEventKind, RoomType};
     let sink = Arc::new(ProjectedSink::default());
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let mut state = canonical_state().with_room_event_sink(sink.clone());
+    state.pool = pool;
     state.livekit.configured = true;
     // This fixture projects identity without a current moderation footprint.
     // Initial metadata writes have their own SQL/SFU-backed conformance tests.
@@ -653,7 +657,7 @@ impl SceneIdentity for RetryCatalogue {
     }
 
     async fn resolve(&self, request: RoomRequest<'_>) -> Result<ResolvedRoom, ResolveError> {
-        if self.0.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(ResolveError::Db(sqlx::Error::PoolClosed));
         }
         let mut resolved = match request {
@@ -695,9 +699,14 @@ impl SceneIdentity for RetryCatalogue {
 #[tokio::test]
 async fn canonical_webhook_catalogue_fault_retries_before_marking_applied() {
     let sink = Arc::new(ProjectedSink::default());
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let mut state = canonical_state().with_room_event_sink(sink.clone());
+    state.pool = pool.clone();
     state.livekit.configured = true;
-    state.scenes = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(true)));
+    let catalogue = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(true)));
+    state.scenes = catalogue.clone();
     let raw=serde_json::to_vec(&serde_json::json!({"id":"EV_retry","createdAt":1718900000,"event":"participant_joined","room":{"name":"w1:d:mixed.dcl.ethSceneA"},"participant":{"identity":"0xAaAa","sid":"PA_retry"}})).unwrap();
     let jwt = super::super::webhook::test_support::webhook_jwt(
         &raw,
@@ -710,6 +719,15 @@ async fn canonical_webhook_catalogue_fault_retries_before_marking_applied() {
         StatusCode::SERVICE_UNAVAILABLE
     );
     assert!(sink.0.lock().is_empty());
+    catalogue
+        .0
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        post_webhook(&app, Some(&jwt), &raw).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(sink.0.lock().is_empty());
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='EV_retry'").execute(&pool).await.unwrap();
     assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
     assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
     assert_eq!(sink.0.lock().len(), 1);
@@ -718,7 +736,11 @@ async fn canonical_webhook_catalogue_fault_retries_before_marking_applied() {
 #[tokio::test]
 async fn canonical_webhook_removed_deployment_leave_invalidates_without_inventing_observation() {
     let sink = Arc::new(ProjectedSink::default());
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let mut state = canonical_state().with_room_event_sink(sink.clone());
+    state.pool = pool;
     state.livekit.configured = true;
     state.presence.peer_joined(
         "0xAaAa",
@@ -1007,6 +1029,9 @@ async fn canonical_world_scene_name_resolves_original_case_before_relay_authoriz
 
 #[tokio::test]
 async fn canonical_moderation_metadata_and_kick_target_the_joined_scene_and_lobby() {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
     let observed = Arc::new(parking_lot::Mutex::new(
         Vec::<(String, serde_json::Value)>::new(),
     ));
@@ -1014,7 +1039,7 @@ async fn canonical_moderation_metadata_and_kick_target_the_joined_scene_and_lobb
     let api=axum::Router::new().route("/twirp/livekit.RoomService/{method}",axum::routing::post(move |Path(method):Path<String>,Json(body):Json<serde_json::Value>|{
         let capture=capture.clone(); async move {
             capture.lock().push((method.clone(),body.clone()));
-            if method=="ListRooms" { Json(serde_json::json!({"rooms":[{"name":body["names"][0],"metadata":"{\"presenters\":[\"retained\"]}"}]})) }
+            if method=="ListRooms" { Json(serde_json::json!({"rooms":[{"name":body["names"][0],"sid":"RM_canonical","metadata":"{\"presenters\":[\"retained\"]}"}]})) }
             else if method=="ListParticipants" {
                 // The banned wallet's Cast watcher and another viewer's.
                 let room = body["room"].as_str().unwrap();
@@ -1023,11 +1048,17 @@ async fn canonical_moderation_metadata_and_kick_target_the_joined_scene_and_lobb
                     {"identity":format!("watch:{room}:other"),"sid":"PA_w2","attributes":{"dcl.castWatcher":address_of(OUTSIDER_KEY)}},
                 ]}))
             }
-            else { Json(serde_json::json!({})) }
+            else { Json(serde_json::json!({"name":body["room"],"sid":"RM_canonical"})) }
         }
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut state = canonical_state();
+    let mut state = comms_state(pool.clone(), Settings::for_tests());
+    state.scenes = Arc::new(Catalogue);
+    state.policy = Arc::new(super::toolkit_moderation::ActorPolicy {
+        pool: Some(pool.clone()),
+        unavailable: false,
+        protected: Default::default(),
+    });
     state.livekit.configured = true;
     state.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
@@ -1050,6 +1081,18 @@ async fn canonical_moderation_metadata_and_kick_target_the_joined_scene_and_lobb
     let rooms = scene::resolve_rooms(&state, &ctx, &place).await.unwrap();
     assert_eq!(rooms, ["world-mixed.dcl.eth", "w1:d:mixed.dcl.ethSceneB"]);
     let actor = Address::parse(&address_of(KEY)).unwrap();
+    state
+        .moderation
+        .scene_ban(
+            "mixed.dcl.eth:1,1",
+            &actor,
+            &actor,
+            &rooms,
+            "Scene",
+            Some("world-mixed.dcl.eth"),
+        )
+        .await
+        .unwrap();
     scene::add_ban(&state, &rooms, &actor).await;
     scene::kick(&state, &rooms, &actor).await;
     let requests = observed.lock();
@@ -1197,7 +1240,11 @@ async fn canonical_world_revocation_inventory_rejects_another_worlds_shared_pref
 #[tokio::test]
 async fn refused_complete_rooms_never_project_webhook_identity_or_host_events() {
     let sink = Arc::new(ProjectedSink::default());
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let mut state = canonical_state().with_room_event_sink(sink.clone());
+    state.pool = pool;
     state.livekit.configured = true;
     let presence = state.presence.clone();
     let key = state.livekit.api_key.clone();
@@ -1300,7 +1347,8 @@ async fn world_inventory_is_target_scoped_and_independent_of_catalogue_authority
             .is_empty()
     );
     assert!(scene::live_world_rooms(&state, &world).await.is_err());
-    state.scenes = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(true)));
+    let catalogue = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(true)));
+    state.scenes = catalogue.clone();
     assert_eq!(
         scene::live_world_rooms(&state, &world).await.unwrap(),
         vec!["world-mixed.dcl.eth"]

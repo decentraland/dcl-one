@@ -285,10 +285,46 @@ pub(crate) const LOGIN_CREDITS_FAILED: CounterFamily<0> = CounterFamily::new(
     &[],
 );
 
+pub(crate) const WEBHOOK_RESERVED_BYTES: GaugeFamily<0> = GaugeFamily::new(
+    "comms_webhook_reserved_bytes",
+    "Database-wide logical webhook reservation bytes, excluding PostgreSQL physical storage.",
+    Some(Unit::Bytes),
+    &[],
+);
+pub(crate) const WEBHOOK_RECEIPTS: GaugeFamily<0> = GaugeFamily::new(
+    "comms_webhook_receipts",
+    "Database-wide retained webhook receipts.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const WEBHOOK_BUDGET_SAMPLE_OK: GaugeFamily<0> = GaugeFamily::new(
+    "comms_webhook_budget_sample_ok",
+    "Whether this replica's latest webhook budget sample succeeded; failed samples retain prior values.",
+    None,
+    &[],
+);
+pub(crate) const WEBHOOK_COMPACTED_RECEIPTS: CounterFamily<0> = CounterFamily::new(
+    "comms_webhook_compacted_receipts_total",
+    "Expired completed receipts released by this replica.",
+    Some(Unit::Count),
+    &[],
+);
+pub(crate) const WEBHOOK_COMPACTED_BYTES: CounterFamily<0> = CounterFamily::new(
+    "comms_webhook_compacted_bytes_total",
+    "Logical reservation bytes released by this replica.",
+    Some(Unit::Bytes),
+    &[],
+);
+
 pub const FAMILIES: &[Descriptor] = &[
     LOGIN_CREDITS_DROPPED.descriptor,
     LOGIN_CREDITS_REFUSED.descriptor,
     LOGIN_CREDITS_FAILED.descriptor,
+    WEBHOOK_RESERVED_BYTES.descriptor,
+    WEBHOOK_RECEIPTS.descriptor,
+    WEBHOOK_BUDGET_SAMPLE_OK.descriptor,
+    WEBHOOK_COMPACTED_RECEIPTS.descriptor,
+    WEBHOOK_COMPACTED_BYTES.descriptor,
     WORK_REJECTED.descriptor,
     SELECTED_SLOTS.descriptor,
     SELECTED_REFUSED.descriptor,
