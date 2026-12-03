@@ -225,6 +225,9 @@ export function useRelayedSubmission({
   useEffect(() => () => followAbortRef.current?.abort(), []);
   const followRelay = useCallback(
     async (relay: RelayView) => {
+      // A page that left follows nothing: an answer reaching it late (its post's, say) shows nothing and asks nothing.
+      // A page that adopted its claim looks the request up for itself.
+      if (!mountedRef.current) return;
       followingRelayRef.current = true;
       setDelivery("delivered");
       if (relay.state === "sent") {

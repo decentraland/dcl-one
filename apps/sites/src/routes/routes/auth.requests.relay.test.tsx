@@ -662,4 +662,51 @@ describe("a tip whose call another device relays: the node's relay holds the req
     expect(await screen.findByText("This request was already handled")).toBeTruthy();
     expect(posts(calls, "/outcome")).toEqual([]);
   });
+
+  /** A relayer post held until the test answers it. */
+  function heldPost() {
+    let release: (value: { status: number; body: unknown }) => void = () => {};
+    const posted = new Promise<{ status: number; body: unknown }>((resolve) => {
+      release = resolve;
+    });
+    return { answer: () => posted, release: (value: { status: number; body: unknown }) => release(value) };
+  }
+  const reads = (calls: Call[]) => calls.filter((c) => c.method === "GET" && c.url.endsWith(`/v2/requests/${REQUEST_ID}`)).length;
+
+  it("asks the node nothing once the page left, when its post is answered relay_in_flight", async () => {
+    browserWallet();
+    const post = heldPost();
+    const calls = serve(tipRequest, undefined, { relay: (read) => (read <= 1 ? undefined : { state: "in_flight" }), answer: post.answer });
+    open();
+    await confirmTransfer();
+    await waitFor(() => expect(posts(calls, "/transactions")).toHaveLength(1));
+    cleanup();
+    const before = reads(calls);
+    post.release(inFlight());
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(reads(calls)).toBe(before);
+    expect(posts(calls, "/outcome")).toEqual([]);
+    expect(readRelayedSubmission(REQUEST_ID)).toBeNull();
+  });
+
+  it("has a page opened again follow the node itself, when the first page's post is answered relay_in_flight", async () => {
+    browserWallet();
+    const post = heldPost();
+    let answered = false;
+    const calls = serve(tipRequest, undefined, {
+      relay: () => (answered ? { state: "sent", txHash: TX_HASH } : undefined),
+      answer: post.answer,
+    });
+    open();
+    await confirmTransfer();
+    await waitFor(() => expect(posts(calls, "/transactions")).toHaveLength(1));
+    cleanup();
+    open();
+    expect(await screen.findByText("This tip is being sent from another tab")).toBeTruthy();
+    answered = true;
+    post.release(inFlight());
+    expect(await screen.findByText(/^Success!/, undefined, settled)).toBeTruthy();
+    expect(posts(calls, "/transactions")).toHaveLength(1);
+    expect(posts(calls, "/outcome")).toEqual([]);
+  });
 });

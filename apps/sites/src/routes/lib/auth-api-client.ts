@@ -11,12 +11,24 @@ function authApiDeadline(): AbortSignal | undefined {
     : undefined;
 }
 
-/** The auth API's deadline, and `signal` too when one is given: whichever aborts first. */
+/**
+ * The auth API's deadline, and `signal` too when one is given: whichever aborts first. Both hold where
+ * `AbortSignal.any` is missing too.
+ */
 function deadlineOr(signal?: AbortSignal): AbortSignal | undefined {
   const deadline = authApiDeadline();
   if (!signal) return deadline;
   if (!deadline) return signal;
-  return typeof AbortSignal.any === "function" ? AbortSignal.any([signal, deadline]) : signal;
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([signal, deadline]);
+  const either = new AbortController();
+  for (const source of [signal, deadline]) {
+    if (source.aborted) {
+      either.abort(source.reason);
+      break;
+    }
+    source.addEventListener("abort", () => either.abort(source.reason), { once: true });
+  }
+  return either.signal;
 }
 
 export function withDeadline<T>(promise: Promise<T>, ms: number, onTimeout: T): Promise<T> {

@@ -121,4 +121,29 @@ describe("a request the app already read", () => {
     stop.abort();
     expect((await loading).kind).toBe("error");
   });
+
+  it("keeps both its own deadline and its caller's signal where AbortSignal.any is missing", async () => {
+    for (const fire of ["deadline", "caller"] as const) {
+      const deadline = new AbortController();
+      // A browser with AbortSignal.timeout and no AbortSignal.any.
+      vi.stubGlobal("AbortSignal", { timeout: () => deadline.signal });
+      const seen: AbortSignal[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_url: string, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              if (init?.signal) seen.push(init.signal);
+              init?.signal?.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError")));
+            }),
+        ),
+      );
+      const caller = new AbortController();
+      const loading = authApiClient("/auth-api").loadRequest(ID, caller.signal);
+      (fire === "deadline" ? deadline : caller).abort();
+      expect((await loading).kind).toBe("error");
+      expect(seen[0]?.aborted).toBe(true);
+      vi.unstubAllGlobals();
+    }
+  });
 });

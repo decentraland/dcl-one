@@ -598,6 +598,34 @@ describe("awaitRelaySettled", () => {
     expect(signals[0]?.aborted).toBe(true);
   });
 
+  it("asks again when one lookup outlives its own bound while time is left", async () => {
+    const signals: AbortSignal[] = [];
+    const load = vi.fn((_id: string, signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      // The first lookup stalls; the next one finds the hash.
+      return load.mock.calls.length === 1
+        ? new Promise<LoadResult>(() => {})
+        : Promise.resolve(ok({ state: "sent", txHash: TX_HASH }));
+    });
+    expect(await awaitRelaySettled(ID, load, { timeoutMs: 2_000, intervalMs: 10, lookupMs: 20 })).toEqual({
+      kind: "sent",
+      txHash: TX_HASH,
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it("reads nothing a lookup brings back past the deadline", async () => {
+    const { load: answer, options, advance } = node(ok());
+    // The lookup answers that the call let go of the request, but only once the follow's time is up.
+    const load = vi.fn(async (id: string, signal?: AbortSignal) => {
+      advance(10_001);
+      return answer(id, signal);
+    });
+    expect(await awaitRelaySettled(ID, load, options)).toEqual({ kind: "pending" });
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
   it("stops following when the page left, the lookup in flight included", async () => {
     const page = new AbortController();
     const signals: AbortSignal[] = [];
