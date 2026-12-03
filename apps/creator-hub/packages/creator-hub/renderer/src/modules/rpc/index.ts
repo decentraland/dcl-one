@@ -29,6 +29,7 @@ export interface Callbacks {
   // push into a fresh inspector belongs here, not at the iframe's load event: the server
   // boots asynchronously after load, and a push sent before it exists times out and is lost.
   onReady?: (rpcInfo: RPCInfo) => void;
+  onSceneEdited?: () => void;
 }
 
 /**
@@ -39,16 +40,27 @@ export interface Callbacks {
  * place the two roots are enforced. Rejects rather than clamping, which the Inspector already
  * handles — a refused path surfaces there as an ordinary failed filesystem call.
  */
-export const getPath = async (filePath: string, project: Project) => {
+export const getPath = (filePath: string, project: Project) =>
+  resolveInRoot(filePath, project, fs.resolveWithin);
+
+/** `getPath` for a path the Inspector creates, changes or deletes. */
+export const getWritablePath = (filePath: string, project: Project) =>
+  resolveInRoot(filePath, project, fs.resolveWritableWithin);
+
+async function resolveInRoot(
+  filePath: string,
+  project: Project,
+  resolve: (base: string, relativePath: string) => Promise<string>,
+) {
   const normalizedPath = filePath.replace(/\\/g, '/');
 
   if (normalizedPath === 'custom' || normalizedPath.startsWith('custom/')) {
     const customPath = normalizedPath === 'custom' ? '' : normalizedPath.slice('custom/'.length);
-    return fs.resolveWithin(await custom.getPath(), customPath);
+    return resolve(await custom.getPath(), customPath);
   }
 
-  return fs.resolveWithin(project.path, normalizedPath);
-};
+  return resolve(project.path, normalizedPath);
+}
 
 export function initRpc(iframe: HTMLIFrameElement, project: Project, cbs: Partial<Callbacks> = {}) {
   const transport = new AuthenticatedMessageTransport(iframe);
@@ -74,6 +86,7 @@ export function initRpc(iframe: HTMLIFrameElement, project: Project, cbs: Partia
       notifyActiveSceneReady(sceneClient);
       cbs.onReady?.(params);
     },
+    onSceneEdited: () => cbs.onSceneEdited?.(),
   });
   const storage = new StorageRPC(transport, cbs, params);
   setActiveSceneClient(sceneClient);

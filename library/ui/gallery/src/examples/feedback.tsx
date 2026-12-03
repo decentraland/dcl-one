@@ -27,7 +27,9 @@ import {
   VoiceBars,
   DclLogo,
   MaskIcon,
-  ScrollThumb
+  ScrollThumb,
+  StarWalletIcon,
+  textClasses
 } from '@dcl/one-ui'
 import { EmbeddedCanvas } from '../embedded'
 import type { GalleryEntry } from '../registry'
@@ -85,6 +87,40 @@ function ModalDemo({ open: initiallyOpen = false, trigger, actions, ...props }: 
         />
       ) : null}
     </>
+  )
+}
+
+// A detail cover draws its own visible title; the dialog's hidden title names it.
+function DetailCover({ title, src }: { title: string; src: string }) {
+  return (
+    <div style={{ position: 'relative', aspectRatio: '880 / 449' }}>
+      <img
+        src={src}
+        alt=""
+        style={{
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover'
+        }}
+      />
+      <p
+        aria-hidden="true"
+        className={textClasses.heading3}
+        style={{ position: 'absolute', left: 32, bottom: 24, margin: 0 }}
+      >
+        {title}
+      </p>
+    </div>
+  )
+}
+
+function DetailBody() {
+  return (
+    <p className={textClasses.bodyMd} style={{ margin: 0, padding: 32 }}>
+      What to expect: music, games and friends until the sun goes down.
+    </p>
   )
 }
 
@@ -269,6 +305,65 @@ export const feedbackEntries: GalleryEntry[] = [
             titleHidden
             image={<img src={covers.festival} alt="Festival stage" />}
           />
+        )
+      },
+      {
+        id: 'drawer',
+        title: 'Drawer layout: a side panel at the right edge',
+        render: () => (
+          <ModalDemo
+            trigger="Open drawer"
+            layout="drawer"
+            title="Filters"
+            closeLabel="Close filters"
+          >
+            <p className={textClasses.bodyMd} style={{ margin: 0 }}>
+              Category
+            </p>
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'detail',
+        title: 'Detail layout: an 880px card under an edge-to-edge cover',
+        render: () => (
+          <ModalDemo
+            trigger="Open detail dialog"
+            layout="detail"
+            title="Sunset party"
+            image={<DetailCover title="Sunset party" src={covers.festival} />}
+          >
+            <DetailBody />
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'scene',
+        title: 'Scene layout: the place card on the scene gradient',
+        render: () => (
+          <ModalDemo
+            trigger="Open scene dialog"
+            layout="scene"
+            title="Genesis Plaza"
+            image={<DetailCover title="Genesis Plaza" src={covers.plaza} />}
+          >
+            <DetailBody />
+          </ModalDemo>
+        )
+      },
+      {
+        id: 'scene-page',
+        title: "Scene layout as a page's own content: in the page flow below 600px",
+        render: () => (
+          <ModalDemo
+            trigger="Open page card"
+            layout="scene"
+            pageContent
+            title="Genesis Plaza"
+            image={<DetailCover title="Genesis Plaza" src={covers.plaza} />}
+          >
+            <DetailBody />
+          </ModalDemo>
         )
       },
       {
@@ -622,6 +717,27 @@ export const feedbackEntries: GalleryEntry[] = [
             </span>
             <span style={{ color: 'var(--dcl-brand-orange)', display: 'inline-flex' }}>
               <MaskIcon src={MASK_EXAMPLE} size={40} />
+            </span>
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'StarWalletIcon',
+    group: 'Feedback',
+    summary:
+      'The outlined wallet with a star shown when a page needs a connected wallet. It takes the text colour.',
+    components: ['StarWalletIcon'],
+    examples: [
+      {
+        id: 'colours',
+        title: 'In the default and the brand text colour',
+        render: () => (
+          <div className={layout.row}>
+            <StarWalletIcon />
+            <span style={{ color: 'var(--dcl-brand-ruby)', display: 'inline-flex' }}>
+              <StarWalletIcon />
             </span>
           </div>
         )

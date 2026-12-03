@@ -9,20 +9,25 @@ use std::time::Duration;
 /// jobs down on an API replica (`FLEET_JOBS_ENABLED=false`). One builder
 /// keeps the two processes, which contend for the same leases, on the same
 /// lease settings.
-pub(crate) fn jobs_from_config(config: &Config, pool: &sqlx::PgPool) -> jobs::Jobs {
+pub(crate) fn jobs_from_config(config: &Config, pool: &sqlx::PgPool) -> anyhow::Result<jobs::Jobs> {
     let jobs = if config.node.job_leases_enabled {
-        jobs::Jobs::with_leases(
-            pool.clone(),
-            jobs::LeaseSettings {
-                namespace: config.node.job_lease_namespace.clone(),
-                ..jobs::LeaseSettings::default()
-            },
-        )
+        jobs::Jobs::with_leases(pool.clone(), lease_settings(config)?)
     } else {
         jobs::Jobs::new()
     };
-    jobs.with_fleet_jobs(config.node.fleet_jobs_enabled)
-        .with_first_pass_now(config.node.jobs_first_pass_now)
+    Ok(jobs
+        .with_fleet_jobs(config.node.fleet_jobs_enabled)
+        .with_first_pass_now(config.node.jobs_first_pass_now))
+}
+
+/// `JOB_LEASE_NAMESPACE`, `JOB_LEASE_KEEPALIVE_MS` and `JOB_LEASE_POLL_MS`.
+pub(crate) fn lease_settings(config: &Config) -> anyhow::Result<jobs::LeaseSettings> {
+    jobs::LeaseSettings::from_millis(
+        config.node.job_lease_namespace.clone(),
+        config.node.job_lease_keepalive_ms,
+        config.node.job_lease_poll_ms,
+    )
+    .map_err(anyhow::Error::msg)
 }
 
 pub(crate) fn market_settings(
@@ -86,9 +91,12 @@ pub(crate) fn market_settings(
                         })
                         .transpose()?
                         .map(|address| (ChainId(config.economy.collections_chain_id), address));
-                    let publication_manager =
-                        EvmAddress::parse(catalyst_builder::publication::COLLECTION_MANAGER)
-                            .context("Builder's Polygon CollectionManager")?;
+                    let publication_manager = EvmAddress::parse(
+                        catalyst_builder::network::for_eth_network(&config.node.eth_network)
+                            .unwrap_or_default()
+                            .collection_manager,
+                    )
+                    .context("Builder's Polygon CollectionManager")?;
                     shop::market::wert::WertPolicy::new(
                         credits_manager,
                         publication_manager,

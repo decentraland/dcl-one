@@ -1,7 +1,7 @@
 // What each HUD host supplies through the `@hud-host` alias: the behaviours that differ between the
 // Explorer's own HUD (rendering/bevy-explorer/source/react-web) and the Sites /play host. Each host
 // maps `@hud-host` to a module implementing this contract (react-web/src/host.ts,
-// apps/ui3/src/play/host.ts), so the shared HUD code stays one copy.
+// apps/bevy-explorer/src/play/host.ts), so the shared HUD code stays one copy.
 import type { LoginDriver } from './engine/driver'
 import type { LaunchOptions } from './lib/webParams'
 
@@ -54,14 +54,14 @@ export interface EngineLaunch {
   pageSwitches?(): void
 }
 
-/** A place to tip: a Genesis City parcel (any of the place's), or a World by its name. */
-export type DonatePlace = { parcel: { x: number; y: number } } | { world: string }
+/** A place to tip: a Genesis City parcel (any of the place's), or a World by its name, with the parcel of the scene when one is known. */
+export type DonatePlace = { parcel: { x: number; y: number } } | { world: string; parcel?: { x: number; y: number } }
 
 /** Tipping a place's creator in MANA, where the host's page holds a wallet that can sign (Sites /play). */
 export interface HostDonations {
   /** Whether this session may tip here at all (the feature on, a web3 wallet sign-in); false on any failure. */
   available(): Promise<boolean>
-  /** Whether `place` has a creator to tip; false on any failure. */
+  /** Whether `place`'s scene names a creator to tip, other than the player; false on any failure. */
   tippable(place: DonatePlace): Promise<boolean>
   /** Opens the host's Donate panel for `place`; the host resolves the creator and takes the amount itself. */
   open(place: DonatePlace, input?: 'pointer' | 'keyboard'): Promise<void>
@@ -106,6 +106,26 @@ export interface HostGifting {
   onSent(fn: (gift: PendingGift) => void): () => void
   /** Calls `fn` with a token's urn as its transfer starts and as it ends; returns the unsubscribe. */
   onTransfer(fn: (urn: string, state: GiftTransferState) => void): () => void
+}
+
+/** The player's Credits balance, where the host's page can read it as the signed-in account (Sites /play). */
+export interface HostCredits {
+  /** The signed-in account's whole Credits; null where there is none to show (nobody signed in, a guest) and on any failure. */
+  balance(): Promise<number | null>
+  /** Calls `fn` when the balance may have changed; returns the unsubscribe. */
+  onChange(fn: () => void): () => void
+}
+
+/** The player's Credits balance, where the host's page can read it as the signed-in account (Sites /play). */
+export interface HostCredits {
+  /** The signed-in account's whole Credits; null where there is none to show (nobody signed in, a guest) and on any failure. */
+  balance(): Promise<number | null>
+  /** Calls `fn` when the balance may have changed; returns the unsubscribe. */
+  onChange(fn: () => void): () => void
+  /** Whether this session can buy Credits in the host's own dialog; false on any failure. */
+  canBuy(): Promise<boolean>
+  /** Opens the host's Buy Credits dialog, which lists the packs, opens the payment page and watches the order. */
+  buy(input?: 'pointer' | 'keyboard'): Promise<void>
 }
 
 export interface HudHost {
@@ -162,13 +182,14 @@ export interface HudHost {
   donations: HostDonations | null
   /** Gifting, where this host can sign a transfer; null where it can't (the Explorer's own HUD). */
   gifting: HostGifting | null
+  /** The Credits balance, where this host can read it; null where it can't (the Explorer's own HUD). */
+  credits: HostCredits | null
   /** The Sites build revision serving this page ('' when Sites reports none), or null where no Sites serves the HUD. */
   siteRevision(): string | null
   /** Whether the engine ended its own run (react-web's benchmark autopilot): the bridge scene went
    *  with it, so its silence is no fault. */
   engineExited(): boolean
-  /** Set the bridge session id the engine forwards to the scene sandbox, before it boots (/play's
-   *  editor embed uses the editor's); a no-op where the host has none. */
+  /** Set the bridge session id the engine forwards to the scene sandbox, before it boots; a no-op where the host has none. */
   seedBridgeSession(): void
   /** The web engine's launch for this entry url. */
   engineLaunch(params: URLSearchParams): EngineLaunch

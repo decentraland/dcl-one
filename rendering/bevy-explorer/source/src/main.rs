@@ -256,7 +256,7 @@ fn decentraland_app_arguments() -> Result<DecentralandArguments, UserError> {
             })?;
     }
 
-    webgpu_build::launch::latch(&args.launch).map_err(|e| {
+    webgpu_build::launch::latch(&args.launch, None).map_err(|e| {
         error!("{e}");
         UserError(USAGE_ERROR)
     })?;
@@ -274,6 +274,9 @@ fn decentraland_app_arguments() -> Result<DecentralandArguments, UserError> {
     args.hud = args.client.system_scene.is_none();
     if args.client.system_scene.is_none() {
         args.client.system_scene = default_ui_scene();
+    }
+    if args.launch.bundled_portables.is_none() {
+        args.launch.bundled_portables = bundled_realm(native_hud_roots(), MOVEMENT_SCENE);
     }
     Ok(args)
 }
@@ -304,22 +307,34 @@ fn apply_place_link(
 }
 
 /// react HUD builds default to the bundled bridge-scene static export (a file realm, loaded with
-/// no server; `pnpm run bundle:native` in react-web generates it). Checked against the cwd
-/// (packaged runs) and the compile-time checkout dir (dev `cargo run` from any directory). If
-/// absent there is NO ui scene — the react HUD's built-in fallback relay covers login/chat/loading.
+/// no server; `pnpm run bundle:native` in react-web generates it). If absent there is NO ui
+/// scene — the react HUD's built-in fallback relay covers login/chat/loading.
 fn default_ui_scene() -> Option<String> {
     #[cfg(feature = "react-hud-cef")]
     {
-        for root in native_hud_roots() {
-            let local = root.join("assets/bridge-scene/BevyExplorerUI");
-            if local.join("about").is_file() {
-                return Some(local.to_string_lossy().into_owned());
-            }
-        }
-        None
+        bundled_realm(native_hud_roots(), "assets/bridge-scene/BevyExplorerUI")
     }
     #[cfg(not(feature = "react-hud-cef"))]
     None
+}
+
+/// The movement scene this build ships, the default portable when `--portables` is absent: its
+/// static export (`pnpm run export-native` in movement-scene writes it), a file realm like the
+/// bundled bridge scene. Absent, the engine's default stands (`DEFAULT_PORTABLES`, the movement
+/// scene's world).
+const MOVEMENT_SCENE: &str = "assets/movement-scene/MovementScene";
+
+/// A file realm the build ships, `realm` under the first of `roots` that has its `about`. The
+/// bridge scene and the movement scene both resolve here, so they share roots and order.
+fn bundled_realm(
+    roots: impl IntoIterator<Item = std::path::PathBuf>,
+    realm: &str,
+) -> Option<String> {
+    roots
+        .into_iter()
+        .map(|root| root.join(realm))
+        .find(|realm| realm.join("about").is_file())
+        .map(|realm| realm.to_string_lossy().into_owned())
 }
 
 #[inline(always)]
@@ -395,9 +410,8 @@ impl Display for UserError {
 
 impl Error for UserError {}
 
-// Roots to search for the bundled native HUD files: cwd, the executable's directory (packaged
-// layouts), and the dev checkout (`cargo run` from any directory).
-#[cfg(feature = "react-hud-cef")]
+// Roots to search for the bundled native HUD files and movement scene: cwd, the dev checkout
+// (`cargo run` from any directory), and the executable's directory (packaged layouts).
 fn native_hud_roots() -> Vec<std::path::PathBuf> {
     let mut roots = vec![
         std::path::PathBuf::from("."),
@@ -417,6 +431,27 @@ mod tests {
     use std::{ffi::OsString, path::Path};
 
     use super::*;
+
+    #[test]
+    fn the_first_root_with_an_exported_movement_scene_is_the_default_portable() {
+        let base = std::env::temp_dir().join(format!("bundled_movement_{}", std::process::id()));
+        let (empty, bundled, later) =
+            (base.join("empty"), base.join("bundled"), base.join("later"));
+        for root in [&bundled, &later] {
+            let realm = root.join("assets/movement-scene/MovementScene");
+            std::fs::create_dir_all(&realm).unwrap();
+            std::fs::write(realm.join("about"), "{}").unwrap();
+        }
+        std::fs::create_dir_all(empty.join("assets/movement-scene/MovementScene")).unwrap();
+        let found = bundled_realm([empty.clone(), bundled.clone(), later], MOVEMENT_SCENE);
+        let none = bundled_realm([empty], MOVEMENT_SCENE);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert_eq!(
+            found.map(std::path::PathBuf::from),
+            Some(bundled.join("assets/movement-scene/MovementScene"))
+        );
+        assert_eq!(none, None);
+    }
 
     fn spelled(args: &[&str]) -> Vec<OsString> {
         harness_spellings(args.iter().map(OsString::from)).collect()
@@ -684,5 +719,14 @@ mod tests {
     fn the_flag_as_the_harness_spells_it_is_not_clap_s_own() {
         // why `harness_spellings` exists
         assert!(DecentralandArguments::try_parse_from(["x", "-logFile", "run.log"]).is_err());
+    }
+
+    #[test]
+    fn the_headless_only_service_flags_are_unknown_to_the_client() {
+        for flag in ["--storage", "--credits"] {
+            assert!(
+                DecentralandArguments::try_parse_from(["x", flag, "https://example.org"]).is_err()
+            );
+        }
     }
 }
