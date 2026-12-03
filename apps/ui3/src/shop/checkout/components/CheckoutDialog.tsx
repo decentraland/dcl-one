@@ -7,6 +7,7 @@
 // cart's (CartCheckoutModal.tsx). It holds the dialog's behaviour (focus moves in and back, Tab stays inside, Escape
 // closes, the browser asks before leaving a purchase being sent) and the screens both draw: the head with the Credits
 // balance, an item, the packs that finish a purchase the Credits fall short of, the progress and the failure panel.
+import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import {
   useEffect,
   useMemo,
@@ -22,18 +23,19 @@ import {
 
 import loaderLogo from "../../credits/assets/loader-logo.svg?url";
 import { useCreditPacks } from "../../credits/hooks";
-import { isIapMode } from "../../credits/iap";
-import { createPackCheckout, MAX_OFFER_PACKS, offerablePacks } from "../../credits/payments";
+import { isIapMode } from "@dcl/one-ui/apps/shop/iap";
+import { MAX_OFFER_PACKS, offerablePacks } from "@shop/credits/packs";
+import { createPackCheckout } from "../../credits/payments";
 import CategoryFlap from "../../discovery/components/CategoryFlap";
 import Icon from "../../discovery/components/Icon";
-import { useCreatorName } from "../../discovery/hooks";
+import { useCreatorName } from "@dcl/one-ui/apps/shop/useShopProfiles";
 import { rarityCardPalette } from "@shop/discovery/lib/rarity";
 import type { CartLineDisplay } from "@shop/model/purchase";
 import { Link } from "react-router";
-import { SHOP_BASE } from "../../routes";
+import { SHOP_BASE } from "@shop/route-aliases";
 import buyErrorArt from "../assets/buy-error.png?url";
 import packCoin from "../assets/pack-coin.webp?url";
-import { friendlyError } from "../lib/errors";
+import { friendlyError } from "@shop/checkout/lib/errors";
 import { useShopServices } from "../services";
 import styles from "./CheckoutDialog.module.css";
 
@@ -69,7 +71,7 @@ export function useDialog(busy: boolean, onClose: () => void): DialogHandle {
   closeRef.current = onClose;
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") closeRef.current();
+      if (e.key === "Escape" && !e.defaultPrevented && ref.current) closeRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -256,6 +258,11 @@ export function NoFundsBody(props: {
   /** A status line above the buttons (why the purchase waits). */
   notice?: ReactNode;
   testId: string;
+  /**
+   * The buyer's confirmation the pack checkout is for (`@shop/model/review`), begun at the click: read before the order is
+   * created and again once it is. Ended by then, nothing leaves and the hand-off is dropped.
+   */
+  review(): ReviewToken;
   /** Leaves the hand-off; returns its attempt, which a failure drops. */
   onLeave(): string | null;
   onFailed(attempt: string | null): void;
@@ -295,17 +302,25 @@ export function NoFundsBody(props: {
     if (!selected || props.checking) return;
     setBusy(true);
     setError(null);
+    const review = props.review();
     const leaving = props.onLeave();
     try {
-      const session = await createPackCheckout(selected.id, client);
-      if (!mounted.current) {
+      const session = await createPackCheckout(selected.id, review, client);
+      // The order's answer may come late: a dialog gone, or a review ended meanwhile, leaves for no checkout.
+      if (!mounted.current || !review.live()) {
         props.onFailed(leaving);
+        if (mounted.current) setBusy(false);
         return;
       }
       props.onCheckout(session);
     } catch (e) {
       props.onFailed(leaving);
       if (!mounted.current) return;
+      // Ended while the order was created: the dialog already says why, and nothing is to be tried again here.
+      if (e instanceof ReviewEndedError) {
+        setBusy(false);
+        return;
+      }
       setError(friendlyError(e, TEXT.packsFailed));
       setBusy(false);
     }

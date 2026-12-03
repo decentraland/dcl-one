@@ -11,12 +11,14 @@ import {
   useMatches,
 } from "react-router";
 
-// The shared tokens, not foundations.css: the Inter faces are the app's own (@ui/atoms/inter.css, through primitives.css).
+// The shared tokens, not foundations.css: the Inter faces are the app's own (the Sites Inter sheet, the faces the
+// Shop's text is set in, served from /fonts), and app.css holds the document's base rules.
 import "@dcl/one-ui/foundations/colors/colors.css";
 import "@dcl/one-ui/foundations/spacing/spacing.css";
 import "@dcl/one-ui/foundations/layout/layout.css";
 import "@dcl/one-ui/apps/sites/profile-tokens.css";
-import "@ui/atoms/primitives.css";
+import "@dcl/one-ui/apps/sites/inter.css";
+import "./app.css";
 import {
   dclLogoUrl as logo,
   StatusPage,
@@ -36,7 +38,7 @@ import { reloadingForAccount } from "@/features/components/chrome/explorer-host"
 import { sessionChangePending, useSessionChangeRevalidation } from "@/data/lib/auth/session-change";
 import NotFoundPage from "@/features/not-found/NotFoundPage";
 import { EMBED_BOOT_SCRIPT } from "@/core/lib/embed";
-import { isShopPath } from "@ui/shop/native-contract";
+import { isShopPath } from "./shop/native-contract";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
 import { isPublicResponsePath, pageSid, parseCookies, publicResponseContext, readVerifiedWallet, sessionMiddleware } from "@/core/lib/telemetry/session";
 import { useNotFoundPageView, useRoutePageView } from "@/core/lib/telemetry/page-view";
@@ -44,6 +46,8 @@ import { sitesSegmentPublicConfig } from "@/core/lib/telemetry/public-config.ser
 import { readWallet } from "@/data/lib/auth/wallet-cookie";
 import { browserCatalystBase } from "@/data/lib/catalyst/bases";
 import { isCommitteeMember } from "@/data/lib/catalyst/creator-hub/committee-membership.server";
+import { nodeAbout } from "@/data/lib/catalyst/node-network.server";
+import { followsNodeNetwork } from "@/data/lib/creators/config/env";
 import { serverShopApiMode } from "@/data/lib/shop/mode";
 import { homeMeta, notFoundMeta } from "./lib/social-meta";
 import type { Route } from "./+types/root";
@@ -74,10 +78,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   // A response a shared cache may store names no visitor: the nav reads the account on the client after hydration.
   const shared = context.get(publicResponseContext);
   const wallet = shared ? null : readWallet(request);
-  // Only the Creator Hub reads the committee seat: other pages do not ask the node for the curation committee.
-  const committee = wallet && isCreatorPath(requestUrl.pathname)
-    ? await isCommitteeMember(wallet, request.signal).catch(() => false)
-    : false;
+  const [about, committee] = await Promise.all([
+    followsNodeNetwork(requestUrl.host) ? nodeAbout() : undefined,
+    wallet && isCreatorPath(requestUrl.pathname)
+      ? isCommitteeMember(wallet, request.signal).catch(() => false)
+      : false
+  ]);
   return {
     thirdwebClientId,
     walletConnectProjectId,
@@ -89,6 +95,10 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     docsBase,
     commitHash,
     pulseServer,
+    /** The node's Ethereum network id, where the Creator Hub's environment follows it. */
+    nodeNetworkId: about?.networkId,
+    /** The address the node serves lambdas at, which a collection it publishes names as its token metadata base. */
+    nodeLambdasUrl: about?.lambdasUrl,
     catalystBase,
     publicPageBase: catalystBase || requestUrl.origin,
     shopApiMode,
@@ -195,7 +205,7 @@ export function RouteHeadScripts() {
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const data = useRouteLoaderData("root") as
-    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale }
+    | { thirdwebClientId?: string; walletConnectProjectId?: string; magicApiKey?: string; segmentWriteKey?: string; segmentApiHost?: string; shopSegmentWriteKey?: string; authSegmentWriteKey?: string; docsBase?: string; commitHash?: string; pulseServer?: string; nodeNetworkId?: number; nodeLambdasUrl?: string; catalystBase?: string; publicPageBase?: string; shopApiMode?: string; locale?: SitesLocale }
     | undefined;
   const [selectedLocale, setLocale] = useState<SitesLocale>();
   const homeData = useRouteLoaderData("routes/_index") as { locale?: SitesLocale } | undefined;
@@ -212,6 +222,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     docsBase: data?.docsBase ?? "",
     commitHash: data?.commitHash ?? "",
     pulseServer: data?.pulseServer ?? "",
+    nodeNetworkId: data?.nodeNetworkId,
+    nodeLambdasUrl: data?.nodeLambdasUrl,
   }).replace(/</g, "\\u003c");
   const catalystBase = data?.catalystBase
     ? `;window.__CATALYST_BASE__=${JSON.stringify(data.catalystBase).replace(/</g, "\\u003c")}`

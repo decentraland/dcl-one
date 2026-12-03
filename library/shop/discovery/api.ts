@@ -9,6 +9,7 @@ import type { ShopCoupon } from "@catalyst-api/market/ShopCoupon";
 import type { SuggestionReason } from "@catalyst-api/market/SuggestionReason";
 import { type ShopClient } from "../api/shop";
 import { readFreshness, type IndexFreshness } from "./freshness";
+import { catalogRowsByIds } from "./lib/catalogRows";
 import { catalogCategoryParams } from "./lib/categories";
 import { toCatalogItem, type CatalogItem, type CatalogNetwork, type ListingAcquisition, type ListingSource, type RawCollectionItem } from "./lib/catalogItem";
 import type { QueryParams } from "../api/client";
@@ -311,18 +312,7 @@ export async function fetchSuggestedItems(
  * have a row on each network: a caller that has to tell them apart reads them all here.
  */
 export async function fetchCatalogRowsByIds(ids: string[], opts: Opts): Promise<CatalogItem[]> {
-  if (ids.length === 0) return [];
-  const CHUNK = 50;
-  const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += CHUNK) chunks.push(ids.slice(i, i + CHUNK));
-  const pages = await Promise.all(
-    chunks.map(async (chunk) => {
-      // Room for both networks' rows of each id.
-      const json = await opts.client.catalog.items<DataTotal<RawCollectionItem>>({ first: chunk.length * 2, id: chunk }, o(opts));
-      return (json.data ?? []).map(toCatalogItem);
-    }),
-  );
-  return pages.flat();
+  return (await catalogRowsByIds<RawCollectionItem>(opts.client, ids, opts.signal)).map(toCatalogItem);
 }
 
 export async function fetchCatalogByIds(ids: string[], opts: Opts): Promise<CatalogItem[]> {

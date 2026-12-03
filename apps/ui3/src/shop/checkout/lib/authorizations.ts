@@ -1,8 +1,9 @@
 // from: shop@94584a5c:app/src/lib/authorizations.ts; marketplace@f3956826:webapp/src/components/SettingsPage/SettingsPage.tsx
 //       (the MANA/NFT approvals a buyer and seller hold). Marketplace UI: Apache-2.0, Copyright 2020 Metaverse Holdings Ltd.
+import { ReviewEndedError, type ReviewToken } from "@shop/model/review";
 import { decodeFunctionResult, encodeFunctionData, maxUint256, type Hex } from "viem";
 
-import type { Eip1193Provider } from "../../../data/auth/wallet";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import type { ChainId } from "@shop/model/chain";
 import type { WalletKind } from "../../wallet/session";
 import { COLLECTION_MINTER_ABI, ERC20_ABI, ERC721_ABI } from "@shop/checkout/chain/abi";
@@ -11,9 +12,14 @@ import { COLLECTION_V2_DOMAIN, requireContracts } from "../chain/contracts";
 import { decodeExecuteMetaTransaction, isSignatureDeclined, NonceMovedError, provedNotSent, readMetaTxNonce, relayMetaTransaction, relaySignedMetaTransaction, type MetaTxTarget } from "../chain/metatx";
 import { shopChainReader, waitForReceipt, type ChainReader } from "../chain/rpc";
 import { sendAndConfirm, TxPendingError, TxRevertedError } from "../chain/wallet";
-import { activeChainId } from "./network";
-import { newAttemptId, pageLocks, webLock } from "./web-lock";
-import { canPayGasItself, showsWalletConfirmations } from "./wallet-kind";
+import { readChainId as activeChainId } from "@shop/checkout/chain/wallet-network";
+import { pageLocalStorage } from "@web-core/pageStorage";
+import { createPendingGrantStore, PENDING_GRANT_HOLD_MS, type PendingGrant } from "@shop/checkout/pendingGrant";
+export { PENDING_GRANT_HOLD_MS } from "@shop/checkout/pendingGrant";
+import { exactGrantLock } from "@shop/checkout/persistenceKeys";
+export { exactGrantLock } from "@shop/checkout/persistenceKeys";
+import { newAttemptId, pageLocks, webLock } from "@web-core/web-lock";
+import { canPayGasItself, showsWalletConfirmations } from "@shop/checkout/lib/wallet-kind";
 
 export enum AuthorizationKind {
   Allowance = "allowance",
@@ -112,11 +118,12 @@ export type AuthorizationContext = {
   /** The caller already holds the exact grant's lock (`exactGrantLock`): a sale holds it across its own dispatch. */
   grantLockHeld?: boolean;
   /**
-   * Whether the purchase an exact grant is for still goes on (the in-world Shop's dialog may be closed or cancelled while
-   * the wallet asks). Read once the approve is signed and before it is recorded or sent, and before a recorded one is sent
-   * again: false records and sends nothing (`GrantCancelledError`), and leaves a recorded one as it is.
+   * The buyer's confirmation the grant is for (`@shop/model/review`): its dialog may close, or its listing change, while
+   * the wallet asks. Read before the wallet is asked, once the approve is signed and before it is recorded or sent (or
+   * handed to the wallet to send), and before a recorded exact one is sent again: ended, nothing is recorded or sent
+   * (`ReviewEndedError`), and a recorded one is left as it is.
    */
-  live?: () => boolean;
+  review: ReviewToken;
 };
 
 async function onChain(provider: Eip1193Provider, chainId: number): Promise<boolean> {
@@ -151,20 +158,6 @@ export class GrantInProgressElsewhereError extends AuthorizationPendingError {
   }
 }
 
-/**
- * How long a retry after a lost answer waits before sending the same signed approve again. It only ever allows that
- * check-and-resend: no time lets a recorded grant go.
- */
-export const PENDING_GRANT_HOLD_MS = 60_000;
-const PENDING_GRANT_KEY = "dcl-shop-exact-grant:v2:";
-
-/**
- * An exact grant sent and not seen to land, kept for every tab of this browser and across a restart: the execution it
- * signed (sent again as is it can still run at most once, since it names one nonce), the allowance it sets (`amount`, in
- * wei) and the attempt that made it, the only one that changes or clears it.
- */
-export type PendingGrant = { at: number; attempt: string; amount: string; to: string; data: Hex; nonce: string };
-
 /** The grant could not be recorded before it left, so it was not sent. */
 export class GrantNotRecordedError extends Error {
   constructor() {
@@ -174,7 +167,7 @@ export class GrantNotRecordedError extends Error {
 }
 
 /** The purchase the approval was for was cancelled before it went out: nothing was recorded or sent. */
-export class GrantCancelledError extends Error {
+export class GrantCancelledError extends ReviewEndedError {
   /** `message`: why, when the caller knows better than "cancelled" (another purchase holding it, say). */
   constructor(message = "The approval was cancelled, so nothing was sent.") {
     super(message);
@@ -214,45 +207,8 @@ export class ExactGrantUnavailableError extends Error {
 
 const NO_LOCKS = "This browser can't make sure the MANA approval is sent only once, so it wasn't sent.";
 
-function grantStorage(): Storage | null {
-  try {
-    return typeof localStorage !== "undefined" ? localStorage : null;
-  } catch {
-    return null;
-  }
-}
-
-function pendingGrantKey(auth: ShopAuthorization, account: string): string {
-  return `${PENDING_GRANT_KEY}${account.toLowerCase()}:${auth.chainId}:${auth.contractAddress.toLowerCase()}:${auth.spenderAddress.toLowerCase()}`;
-}
-
-/**
- * The Web Lock an exact grant to `auth` by `account` is reconciled and sent under, in every tab: the approval step's and
- * a sale's alike. A sale takes it before its item's lock.
- */
-export function exactGrantLock(auth: ShopAuthorization, account: string): string {
-  return `dcl-shop-exact-grant:${account.toLowerCase()}:${auth.chainId}:${auth.contractAddress.toLowerCase()}:${auth.spenderAddress.toLowerCase()}`;
-}
-
-const digits = (v: unknown): v is string => typeof v === "string" && /^\d+$/.test(v);
-
-/**
- * The exact grant to `auth` this account sent, from any tab, as recorded; whether it can still run is `pendingGrantOpen`'s.
- * A record whose call is not this account's approve of its `amount` to `auth`'s spender, at `auth`'s token, is none: it is
- * no signed call of this code, and nothing would be sent again from it.
- */
-export function readPendingGrant(auth: ShopAuthorization, account: string): PendingGrant | null {
-  try {
-    const raw = grantStorage()?.getItem(pendingGrantKey(auth, account)) ?? null;
-    const g = raw ? (JSON.parse(raw) as Record<string, unknown> | null) : null;
-    if (!g || typeof g.at !== "number" || typeof g.attempt !== "string" || !digits(g.amount)) return null;
-    if (typeof g.to !== "string" || typeof g.data !== "string" || !digits(g.nonce)) return null;
-    const grant: PendingGrant = { at: g.at, attempt: g.attempt, amount: g.amount, to: g.to, data: g.data as Hex, nonce: g.nonce };
-    return signedCallMatches(grant, auth, account) ? grant : null;
-  } catch {
-    return null;
-  }
-}
+const { readPendingGrant, writePendingGrant, replacePendingGrant, clearPendingGrant } = createPendingGrantStore(pageLocalStorage, signedCallMatches);
+export { readPendingGrant };
 
 /** Whether a recorded call is `account`'s relayed approve of the recorded amount to `auth`'s spender, at `auth`'s token. */
 function signedCallMatches(grant: PendingGrant, auth: ShopAuthorization, account: string): boolean {
@@ -260,39 +216,6 @@ function signedCallMatches(grant: PendingGrant, auth: ShopAuthorization, account
   if (!target || grant.to.toLowerCase() !== target.address.toLowerCase()) return false;
   const call = decodeExecuteMetaTransaction(target.metaTx, grant.data);
   return !!call && call.from === account.toLowerCase() && call.functionData.toLowerCase() === encodeAuthorizationCall(auth, true, BigInt(grant.amount)).toLowerCase();
-}
-
-/** Whether the record was kept (written and read back): a grant is sent only once it is. */
-function writePendingGrant(auth: ShopAuthorization, account: string, grant: PendingGrant): boolean {
-  try {
-    const storage = grantStorage();
-    if (!storage) return false;
-    const key = pendingGrantKey(auth, account);
-    const value = JSON.stringify(grant);
-    storage.setItem(key, value);
-    return storage.getItem(key) === value;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Puts `next` in `current`'s place, in one write, only while the record is `current`'s attempt. Should the write fail,
- * `current` stays: callers rely on that (a replacement left at the very nonce it shares with `next` still holds the sale).
- */
-function replacePendingGrant(auth: ShopAuthorization, account: string, current: PendingGrant, next: PendingGrant): boolean {
-  if (readPendingGrant(auth, account)?.attempt !== current.attempt) return false;
-  return writePendingGrant(auth, account, next);
-}
-
-/** Clears the record only while it is `grant`'s attempt: another attempt's stays. */
-function clearPendingGrant(auth: ShopAuthorization, account: string, grant: PendingGrant | null): void {
-  if (!grant) return;
-  try {
-    if (readPendingGrant(auth, account)?.attempt === grant.attempt) grantStorage()?.removeItem(pendingGrantKey(auth, account));
-  } catch {
-    // Nothing was stored.
-  }
 }
 
 /** Whether a recorded grant can still run: while the target's nonce has not passed the one it signed. A failed read is no answer. */
@@ -365,7 +288,7 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
       // for another gap, and a lost approve never keeps this account waiting.
       if (BigInt(pending.amount) === amount) {
         // A cancelled purchase sends nothing, not even again: the recorded approve stays as it is, to reconcile later.
-        if (opts.live?.() === false) throw new GrantCancelledError();
+        if (!opts.review.live()) throw new GrantCancelledError();
         return resendPendingGrant(opts, pending, reader);
       }
       supersede = pending;
@@ -387,11 +310,12 @@ async function grantExactlyHeld(opts: AuthorizationContext & { auth: ShopAuthori
       functionData,
       relayerUrl: opts.relayerUrl,
       fetchImpl: opts.fetchImpl,
+      review: opts.review,
       // A replacement is signed only at the replaced one's own nonce, read as exactly that before the wallet is asked.
       ...(supersede ? { exactNonce: BigInt(supersede.nonce) } : {}),
       onSignedCall: ({ to, data, nonce }) => {
         // Signed, not yet recorded or sent: a purchase cancelled meanwhile leaves no record and sends nothing.
-        if (opts.live?.() === false) throw new GrantCancelledError();
+        if (!opts.review.live()) throw new GrantCancelledError();
         // Never over another attempt's record (one written by a window without the lock): this one is not sent.
         if (readPendingGrant(auth, account)?.attempt !== supersede?.attempt) throw new AuthorizationPendingError();
         const grant: PendingGrant = { at: Date.now(), attempt, amount: amount.toString(), to, data, nonce: nonce.toString() };
@@ -465,7 +389,7 @@ async function confirmGrant(opts: AuthorizationContext & { auth: ShopAuthorizati
 async function resendPendingGrant(opts: AuthorizationContext & { auth: ShopAuthorization }, grant: PendingGrant, reader: ChainReader): Promise<void> {
   const { auth, account } = opts;
   try {
-    const txHash = await relaySignedMetaTransaction({ from: account, to: grant.to, data: grant.data, relayerUrl: opts.relayerUrl, fetchImpl: opts.fetchImpl });
+    const txHash = await relaySignedMetaTransaction({ from: account, to: grant.to, data: grant.data, relayerUrl: opts.relayerUrl, fetchImpl: opts.fetchImpl, review: opts.review });
     const receipt = await waitForReceipt(reader, auth.chainId, txHash);
     if (!receipt) throw new TxPendingError(txHash, "The authorization");
     if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The authorization");
@@ -478,7 +402,15 @@ async function resendPendingGrant(opts: AuthorizationContext & { auth: ShopAutho
 }
 
 /** `amount`: an allowance granted at exactly that value instead of in full (see `encodeAuthorizationCall`, `grantExactly`). */
+/**
+ * Sets `auth` on or off. A grant whose review ended before it was signed or sent (`ReviewToken`) throws
+ * `GrantCancelledError`: nothing of it was recorded or sent.
+ */
 export async function setAuthorization(opts: AuthorizationContext & { auth: ShopAuthorization; active: boolean; amount?: bigint }): Promise<void> {
+  return asGrantCancelled(() => setAuthorizationNow(opts));
+}
+
+async function setAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuthorization; active: boolean; amount?: bigint }): Promise<void> {
   const { auth, active, provider, account } = opts;
   if (opts.amount !== undefined && (auth.kind !== AuthorizationKind.Allowance || opts.amount <= 0n || !active)) {
     throw new Error("An exact amount is granted only as a positive MANA allowance");
@@ -489,13 +421,24 @@ export async function setAuthorization(opts: AuthorizationContext & { auth: Shop
   const target = metaTxTargetFor(auth);
   if (gaslessEnabled() && target) {
     try {
-      const { txHash } = await relayMetaTransaction({ provider, reader, target, from: account, functionData, relayerUrl: opts.relayerUrl, fetchImpl: opts.fetchImpl });
+      const { txHash } = await relayMetaTransaction({
+        provider,
+        reader,
+        target,
+        from: account,
+        functionData,
+        relayerUrl: opts.relayerUrl,
+        fetchImpl: opts.fetchImpl,
+        // Read before the wallet is asked and again once it has signed, before the relay: a purchase gone meanwhile sends
+        // no approval for it.
+        review: opts.review,
+      });
       const receipt = await waitForReceipt(reader, auth.chainId, txHash);
       if (!receipt) throw new TxPendingError(txHash, "The authorization");
       if (receipt.status === "reverted") throw new TxRevertedError(receipt, "The authorization");
       return;
     } catch (e) {
-      if (isSignatureDeclined(e) || e instanceof TxPendingError) throw e;
+      if (isSignatureDeclined(e) || e instanceof TxPendingError || e instanceof ReviewEndedError) throw e;
       // Unlike a purchase, this falls back to the wallet even when the relay may have sent the
       // call (`relayer-unreachable`): the same change applied twice leaves it applied once, so the
       // cost is a second prompt and its gas, and a web3 buyer can still approve or revoke while the
@@ -507,7 +450,17 @@ export async function setAuthorization(opts: AuthorizationContext & { auth: Shop
       if (!fallback) throw e;
     }
   }
-  await sendAndConfirm({ provider, reader, chainId: auth.chainId, from: account, to: auth.contractAddress, data: functionData, what: "The authorization" });
+  await sendAndConfirm({
+    provider,
+    reader,
+    chainId: auth.chainId,
+    from: account,
+    to: auth.contractAddress,
+    data: functionData,
+    what: "The authorization",
+    // Read right before the wallet is asked to send it: a purchase gone by now isn't approved for.
+    review: opts.review,
+  });
 }
 
 /**
@@ -516,6 +469,10 @@ export async function setAuthorization(opts: AuthorizationContext & { auth: Shop
  * run (`grantExactly`); otherwise it is granted in full.
  */
 export async function ensureAuthorization(opts: AuthorizationContext & { auth: ShopAuthorization; requiredWei?: bigint; exact?: boolean }): Promise<void> {
+  return asGrantCancelled(() => ensureAuthorizationNow(opts));
+}
+
+async function ensureAuthorizationNow(opts: AuthorizationContext & { auth: ShopAuthorization; requiredWei?: bigint; exact?: boolean }): Promise<void> {
   if (opts.exact && (opts.requiredWei === undefined || opts.requiredWei <= 0n)) {
     throw new Error("An exact allowance needs a positive amount");
   }
@@ -524,7 +481,16 @@ export async function ensureAuthorization(opts: AuthorizationContext & { auth: S
   if (exact) return grantExactly({ ...rest, amount: requiredWei! });
   const authorized = await getAuthorizationStatus(opts.auth, opts.account, requiredWei, opts.reader ?? readProvider());
   if (authorized) return;
-  await setAuthorization({ ...rest, active: true });
+  await setAuthorizationNow({ ...rest, active: true });
+}
+
+/** A review that ended inside a grant (read by the relay or the wallet's send) is the grant's cancellation, as its callers say it. */
+async function asGrantCancelled<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (e) {
+    throw e instanceof ReviewEndedError && !(e instanceof GrantCancelledError) ? new GrantCancelledError() : e;
+  }
 }
 
 export function needsApprovalStep(walletKind: WalletKind | null | undefined, isAuthorized: boolean): boolean {

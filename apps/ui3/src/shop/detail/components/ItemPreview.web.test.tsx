@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
-import { invalidateShopQueries, primeShopQuery } from "../../discovery/query";
+import { invalidateShopQueries, primeShopQuery } from "@shop/discovery/queryCache";
 import { primeRemoteFlags } from "../../discovery/lib/remoteFlags";
 import { resetMeasuredLinkForTests } from "../lib/previewDevice";
 import ItemPreview from "./ItemPreview";
@@ -25,7 +25,7 @@ const env = vi.hoisted(() => ({
   probes: 0,
 }));
 
-vi.mock("../../wallet/context", () => ({ useShopWallet: () => ({ account: env.account }) }));
+vi.mock("@dcl/one-ui/apps/shop/wallet-account", async (original) => ({ ...await original<typeof import("@dcl/one-ui/apps/shop/wallet-account")>(), useShopWallet: () => ({ account: env.account }) }));
 vi.mock("../lib/pickRenderer", () => ({
   pickRenderer: (measuredMbps: number | null = null) =>
     env.linkUndecided && measuredMbps === null
@@ -38,7 +38,7 @@ vi.mock("@web-core/connection-speed", () => ({
     return new Promise(() => {});
   },
 }));
-vi.mock("../../../data/catalyst/profile", () => ({
+vi.mock("@web-core/catalyst/profile", () => ({
   fetchProfile: () => new Promise((resolve) => (env.profile = resolve)),
 }));
 vi.mock("../../../wearable-preview/WearablePreview", () => ({
@@ -173,6 +173,15 @@ describe("what the iframe mounts with", () => {
     render(<ItemPreview item={item({ category: "ens" } as Partial<CatalogItem>)} />);
     expect(env.probes).toBe(0);
     expect(frame()).toBeNull();
+  });
+
+  test("a NAME, which has no image, shows its art in the preview's place", () => {
+    render(<ItemPreview item={item({ category: "ens", name: "jedinotaur", thumbnail: "" } as Partial<CatalogItem>)} />);
+    const art = screen.getByRole("img", { name: "jedinotaur.dcl.eth" });
+    expect(art).toHaveTextContent(/^jedinotaurDCL\.ETH$/);
+    expect(art.getAttribute("style")).toContain("linear-gradient");
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("show-3d")).toBeNull();
   });
 
   test("an emote plays on the avatar, with no view type and a closer wheel zoom", () => {
