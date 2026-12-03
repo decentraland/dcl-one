@@ -69,6 +69,7 @@ import { OptimizeModal } from '../OptimizeModal';
 import type { SplitButtonHandle } from '../SplitButton';
 import { DeployModal } from './DeployModal';
 import { SaveStatus } from './SaveStatus';
+import { TitleBarReload } from './TitleBarReload';
 import { PreviewOptions, PublishOptions } from './MenuOptions';
 import { getPublishButtonText, getPublishOptions } from './utils';
 import { buildInspectorUrl } from './inspectorUrl';
@@ -350,7 +351,6 @@ export function EditorPage() {
     [project, updateScene, featureFlags, markSceneEdited],
   );
 
-  // Babylon only: under Bevy the viewport toolbar's Reload, beside Run, takes this place.
   const handleRefresh = useCallback(() => {
     const rpc = iframeRef.current;
     if (!rpc) return;
@@ -888,22 +888,10 @@ export function EditorPage() {
               </div>
               <div className="title">{project.title}</div>
               <SaveStatus status={saveStatus} />
-              {!useBevy && (
-                <Tooltip
-                  label={t('editor.header.actions.refresh')}
-                  side="bottom"
-                  portal
-                  className="refresh-tip"
-                >
-                  <div
-                    className="refresh"
-                    onClick={handleRefresh}
-                    aria-label="refresh-inspector"
-                  >
-                    <RefreshIcon />
-                  </div>
-                </Tooltip>
-              )}
+              <TitleBarReload
+                renderer={settings.renderer}
+                onRefresh={handleRefresh}
+              />
             </>
             <div className="actions">
               {/* The Record button lives in the assistant panel. With the panel closed, a
