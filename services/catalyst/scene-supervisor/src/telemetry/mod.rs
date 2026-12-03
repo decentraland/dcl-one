@@ -5,8 +5,9 @@
 //! Logs are batched every second, in a queue bounded at 20,000 records whose last 1,000 slots
 //! are kept for drop notices; scene lines go through the per-scene budget ([`limiter`]) and a
 //! limited scene gets a WARN notice at most every 10 s. Stats are exported every 10 s: one
-//! snapshot per [`MIN_SNAPSHOT_INTERVAL`] is kept (the engine sends one per 10 s), at most 360
-//! pending and 20 per export. A failed batch is dropped and counted, never retried: retrying an
+//! snapshot per [`MIN_SNAPSHOT_INTERVAL_MS`] of the engine's own clock is kept (it sends one per
+//! 10 s), so windows delivered together after a stall all count; at most 360 are pending and 20
+//! go in one export. A failed batch is dropped and counted, never retried: retrying an
 //! ambiguous insert could double a sum. The daily quota is the collector's.
 //!
 //! Records carry the scene labels from the pod's annotations; the collector overwrites them
@@ -36,8 +37,9 @@ const NOTICE_RESERVE: usize = 1_000;
 const LOG_MAX_BATCH: usize = 2_000;
 const METRIC_MAX_PENDING: usize = 360;
 const METRIC_MAX_BATCH: usize = 20;
-/// Snapshots arriving faster are dropped (each carries up to 47 points).
-pub const MIN_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5);
+/// Snapshots observed closer together are dropped (each carries up to 47 points). Measured on
+/// `observed_at_ms`, or on arrival for a snapshot without one.
+pub const MIN_SNAPSHOT_INTERVAL_MS: i64 = 5_000;
 const MAX_BODY_UTF16: usize = 32 * 1024;
 const NOTICE_INTERVAL_MS: u64 = 10_000;
 const SHUTDOWN_MARGIN: Duration = Duration::from_millis(500);
@@ -80,7 +82,8 @@ struct State {
     snapshots: VecDeque<Snapshot>,
     pending_snapshots: usize,
     order: stats::Ordering,
-    last_snapshot: Option<Instant>,
+    /// When the last kept snapshot was observed, in wall milliseconds.
+    last_snapshot_ms: Option<i64>,
     engine_start: Option<u64>,
     stopped: bool,
 }
@@ -157,7 +160,7 @@ impl Telemetry {
             snapshots: VecDeque::new(),
             pending_snapshots: 0,
             order: stats::Ordering::default(),
-            last_snapshot: None,
+            last_snapshot_ms: None,
             engine_start: None,
             stopped: config.exporter.is_none(),
         };
@@ -374,7 +377,7 @@ impl TelemetrySink for Telemetry {
     fn new_incarnation(&self) {
         let mut state = self.state();
         state.order = stats::Ordering::default();
-        state.last_snapshot = None;
+        state.last_snapshot_ms = None;
         state.engine_start = None;
     }
 
@@ -382,7 +385,7 @@ impl TelemetrySink for Telemetry {
         let mut state = self.state();
         // an engine that was still exiting may have reported on these pipes first
         state.order = stats::Ordering::default();
-        state.last_snapshot = None;
+        state.last_snapshot_ms = None;
         state.engine_start = Some(engine_start);
     }
 
@@ -429,10 +432,11 @@ impl TelemetrySink for Telemetry {
             return;
         };
         snapshot.engine_start = state.engine_start;
-        let now = Instant::now();
+        // sums are deltas: a window that arrived late is kept, a repeated or earlier one is not
+        let at_ms = snapshot.observed_at_ms.unwrap_or(snapshot.received_at_ms);
         if state
-            .last_snapshot
-            .is_some_and(|at| now.duration_since(at) < MIN_SNAPSHOT_INTERVAL)
+            .last_snapshot_ms
+            .is_some_and(|last| at_ms.saturating_sub(last) < MIN_SNAPSHOT_INTERVAL_MS)
         {
             metrics::metric_snapshots_dropped("rate_limit", 1);
             return;
@@ -441,7 +445,7 @@ impl TelemetrySink for Telemetry {
             metrics::metric_snapshots_dropped("queue_full", 1);
             return;
         }
-        state.last_snapshot = Some(now);
+        state.last_snapshot_ms = Some(at_ms);
         state.pending_snapshots += 1;
         state.snapshots.push_back(snapshot);
     }
@@ -565,19 +569,58 @@ mod tests {
                 environment: "dev".into(),
             },
         );
-        let snapshot = |seq: i64| {
+        let now = wall_ms();
+        let observed = |seq: i64, at_ms: i64| {
             serde_json::json!({"scene": "bafkreiscene", "window_s": 10.0, "sample_seq": seq,
-                "observed_at_ms": wall_ms(), "execution": "1", "cpu": {"run_ms": 1.0}})
+                "observed_at_ms": at_ms, "execution": "1", "cpu": {"run_ms": 1.0}})
             .to_string()
         };
         for seq in 1..=50 {
-            telemetry.scene_stats(&snapshot(seq));
+            telemetry.scene_stats(&observed(seq, now - 60_000));
         }
         assert_eq!(telemetry.state().pending_snapshots, 1);
         // a new engine run starts its own cadence
         telemetry.engine_started(1);
-        telemetry.scene_stats(&snapshot(1));
+        telemetry.scene_stats(&observed(1, now - 60_000));
         assert_eq!(telemetry.state().pending_snapshots, 2);
+        // an earlier window is not kept after a later one
+        telemetry.scene_stats(&observed(2, now - 70_000));
+        assert_eq!(telemetry.state().pending_snapshots, 2);
+    }
+
+    #[test]
+    fn windows_delivered_together_are_all_kept() {
+        let endpoint = "http://127.0.0.1:9".parse().unwrap();
+        let telemetry = Telemetry::new(
+            &SceneMeta::parse(&sample_file("bafkreiscene")).unwrap(),
+            Config {
+                exporter: Some(
+                    Exporter::new(&endpoint, "t".into(), Duration::from_secs(1)).unwrap(),
+                ),
+                limits: Limits::default(),
+                timings: Timings::default(),
+                service_name: "s".into(),
+                instance_id: "i".into(),
+                environment: "dev".into(),
+            },
+        );
+        // three 10 s windows the pipe held back, read in one burst
+        let now = wall_ms();
+        for (seq, age_ms) in [(1, 20_000), (2, 10_000), (3, 0)] {
+            let line = serde_json::json!({"scene": "bafkreiscene", "window_s": 10.0,
+                "sample_seq": seq, "observed_at_ms": now - age_ms, "execution": "1",
+                "cpu": {"run_ms": 1.0}});
+            telemetry.scene_stats(&line.to_string());
+        }
+        assert_eq!(telemetry.state().pending_snapshots, 3);
+        // without the engine's clock the interval is measured on arrival
+        telemetry.new_incarnation();
+        for _ in 0..3 {
+            let line = serde_json::json!({"scene": "bafkreiscene", "window_s": 10.0,
+                "cpu": {"run_ms": 1.0}});
+            telemetry.scene_stats(&line.to_string());
+        }
+        assert_eq!(telemetry.state().pending_snapshots, 4);
     }
 
     #[test]
