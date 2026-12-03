@@ -114,6 +114,8 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0101_shop_escrow_name_recorded_sends",
             "0104_display_cache_revisions",
             "0105_display_revision_changes",
+            "0106_explore_place_ranking_highlighted_image",
+            "0107_explore_place_ingestion_notices",
             "0110_shop_broker_recorded_at",
         ])
         .collect()
