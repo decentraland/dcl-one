@@ -45,7 +45,7 @@ use wallet::Wallet;
 #[path = "debug.rs"]
 mod debug;
 
-use super::grant::PulseListenerGrants;
+use super::grant::{expires_at_ms, PulseListenerGrants};
 use super::pacing::DiscreteEventPacer;
 use super::reconnect::{Failure, Next, ReconnectPolicy};
 use super::transport::{
@@ -179,8 +179,8 @@ pub(crate) struct PulseSession {
     /// never owed: a realm the server never hears of would leave the avatar frozen in the old one.
     placed_realm: Option<String>,
     state: Connection,
-    /// The scene and signature of the grant the current listener handshake carried.
-    grant_carried: Option<(String, String)>,
+    /// The scene and grant the current listener handshake carried.
+    grant_carried: Option<(String, pulse::SceneListenerGrant)>,
     /// Pulse refused that grant (disconnect 20); handled once per refusal.
     grant_refused: bool,
 }
@@ -1034,8 +1034,8 @@ fn follow_grant(
     if refused {
         info!("pulse: listener grant refused — waiting for a new one");
         let discarded = session.grant_carried.take();
-        if let Some((scene, signature)) = &discarded {
-            grants.on_refused(scene, signature, now);
+        if let Some((scene, grant)) = &discarded {
+            grants.on_refused(scene, &grant.signature, now);
         }
         // terminal for that grant only: `drive_connection` dials again once a usable one lands
         session.policy.reset();
@@ -1058,7 +1058,10 @@ fn follow_grant(
     if matches!(session.state, Connection::Established) && session.link.is_some() {
         if let Some((scene, carried)) = session.grant_carried.clone() {
             match grants.listened() {
-                Some((listened, grant)) if listened == scene && grant.signature != carried => {
+                // only a grant that outlives the carried one is worth a reconnect
+                Some((listened, grant))
+                    if listened == scene && expires_at_ms(grant) > expires_at_ms(&carried) =>
+                {
                     info!("pulse: listener grant renewed — reconnecting with it");
                     session.grant_carried = None;
                     lost_connection(session, sinks, Failure::Unreached, now);
@@ -1345,8 +1348,8 @@ fn drive_connection(
             };
             if let Announcement::Listener { grant, .. } = &mut announcement {
                 let listened = required.and_then(PulseListenerGrants::listened);
-                session.grant_carried = listened
-                    .map(|(scene, listened)| (scene.to_owned(), listened.signature.clone()));
+                session.grant_carried =
+                    listened.map(|(scene, listened)| (scene.to_owned(), listened.clone()));
                 *grant = listened.map(|(_, listened)| listened.clone());
             }
             // What the handshake carries is what the server will hold once it is accepted; a

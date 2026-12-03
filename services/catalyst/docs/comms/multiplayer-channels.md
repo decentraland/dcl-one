@@ -272,8 +272,9 @@ the grant the engine carries expires within 5 minutes, before dialling and while
 engine emits `{"type":"pulse-grant-request","scene":"<hash>"}`, at most once per 30 s. The
 supervisor answers
 `{"type":"pulse-grant-response","sceneId":"<hash>","grant":{"payload":…,"signature":…}}`. A new
-grant that arrives while the listener is connected makes it reconnect with that grant at once,
-before Pulse ends the old session.
+grant that expires later than the one the connected listener carries makes it reconnect with that
+grant at once, before Pulse ends the old session. One that expires no later, such as a grant sent
+twice, is stored for the next dial and causes no reconnect.
 When Pulse refuses a grant (disconnect 20), the engine emits
 `{"type":"pulse-grant-rejected","scene":"<hash>"}` and discards the grant it sent. If a newer
 grant arrived meanwhile, the engine keeps it and dials with it without asking again. Otherwise it

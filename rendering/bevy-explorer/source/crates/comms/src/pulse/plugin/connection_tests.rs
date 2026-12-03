@@ -1682,7 +1682,7 @@ fn a_refused_grant_waits_for_a_new_one() {
     let mut grants = PulseListenerGrants::required();
     grants.set("scene", granted(3600));
     harness.world.insert_resource(grants);
-    harness.session_mut().grant_carried = Some(("scene".to_owned(), "0x00".to_owned()));
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(3600)));
 
     harness.report(PulseStatus::Disconnected(
         PulseDisconnect::SceneListenerGrantRejected,
@@ -1757,7 +1757,7 @@ fn the_listener_handshake_carries_the_grant() {
     }
     assert_eq!(
         harness.session().grant_carried,
-        Some(("scene".to_owned(), "0x00".to_owned()))
+        Some(("scene".to_owned(), grant.clone()))
     );
     let frame = harness.driver.outbound.try_recv().unwrap();
     let message = pulse::ClientMessage::decode(frame.bytes.as_slice()).unwrap();
@@ -1831,7 +1831,7 @@ fn a_renewal_in_flight_survives_the_refusal() {
     renewal.signature = "0x01".to_owned();
     grants.set("scene", renewal.clone());
     harness.world.insert_resource(grants);
-    harness.session_mut().grant_carried = Some(("scene".to_owned(), "0x00".to_owned()));
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(3600)));
 
     harness.report(PulseStatus::Disconnected(
         PulseDisconnect::SceneListenerGrantRejected,
@@ -1886,7 +1886,7 @@ fn an_established_listener_renews_its_grant_ahead_of_expiry() {
     grants.set("scene", granted(60));
     harness.world.insert_resource(grants);
     harness.session_mut().state = Connection::Established;
-    harness.session_mut().grant_carried = Some(("scene".to_owned(), "0x00".to_owned()));
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(60)));
 
     harness.pump_at(1.0);
     harness.pump_at(2.0);
@@ -1911,7 +1911,7 @@ fn an_established_listener_with_a_fresh_grant_asks_nothing() {
     grants.set("scene", granted(3600));
     harness.world.insert_resource(grants);
     harness.session_mut().state = Connection::Established;
-    harness.session_mut().grant_carried = Some(("scene".to_owned(), "0x00".to_owned()));
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(3600)));
 
     harness.pump_at(1.0);
 
@@ -1930,7 +1930,7 @@ fn a_renewed_grant_moves_the_listener_over_before_expiry() {
     grants.set("scene", renewal);
     harness.world.insert_resource(grants);
     harness.session_mut().state = Connection::Established;
-    harness.session_mut().grant_carried = Some(("scene".to_owned(), "0x00".to_owned()));
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(60)));
 
     harness.pump_at(5.0);
 
@@ -1940,6 +1940,29 @@ fn a_renewed_grant_moves_the_listener_over_before_expiry() {
     ));
     assert_eq!(harness.session().grant_carried, None);
     assert!(!harness.world.resource::<PulseListenerGrants>().has_events());
+}
+
+/// A grant that does not outlive the carried one, re-sent or shorter, is no reason to reconnect.
+#[test]
+fn a_grant_that_expires_no_later_keeps_the_session() {
+    use crate::pulse::grant::PulseListenerGrants;
+    for expires_in_secs in [1800, 600] {
+        let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+        let mut grants = PulseListenerGrants::required();
+        let mut resent = granted(expires_in_secs);
+        resent.signature = "0x01".to_owned();
+        grants.set("scene", resent);
+        harness.world.insert_resource(grants);
+        harness.session_mut().state = Connection::Established;
+        let carried = ("scene".to_owned(), granted(1800));
+        harness.session_mut().grant_carried = Some(carried.clone());
+
+        harness.pump_at(5.0);
+
+        assert!(matches!(harness.session().state, Connection::Established));
+        assert!(harness.session().link.is_some());
+        assert_eq!(harness.session().grant_carried, Some(carried));
+    }
 }
 
 /// Pulse ends a session whose grant ran out with `AuthFailed`: the listener redials.
@@ -1952,7 +1975,7 @@ fn a_session_ended_at_grant_expiry_is_redialled() {
     harness.world.insert_resource(grants);
     harness.session_mut().state = Connection::Established;
     harness.session_mut().accepted = true;
-    harness.session_mut().grant_carried = Some(("scene".to_owned(), "0x00".to_owned()));
+    harness.session_mut().grant_carried = Some(("scene".to_owned(), granted(-60)));
 
     harness.report(PulseStatus::Disconnected(PulseDisconnect::AuthFailed));
     harness.pump_at(2.0);
