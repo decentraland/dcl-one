@@ -6,7 +6,7 @@
   gap: 50px;
 }
 
-.resultBody :global(.btn) {
+.resultBody :global([data-button-appearance="creator-desktop"]) {
   width: 100%;
 }
 

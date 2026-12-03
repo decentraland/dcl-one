@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import type { CSSProperties, HTMLAttributes } from 'react'
+import type { CSSProperties, HTMLAttributes, ReactNode } from 'react'
 import { ConnectionStatus, type ConnectionStatusValue } from './ConnectionStatus'
 import styles from './ProfilePic.module.css'
+import creatorStyles from './CreatorProfilePic.module.css'
 
 export type ProfilePicSize = 76 | 72 | 60 | 56 | 48 | 40 | 32 | 28 | 24 | 20
 
@@ -56,7 +57,19 @@ type HudLook = {
   dotPosition?: 'bottom' | 'top'
 }
 
-export type ProfilePicProps = Common & (DefaultLook | HudLook)
+export type CreatorProfilePicSize = 'tiny' | 'small' | 'medium' | 'large'
+
+type CreatorLook = {
+  appearance: 'creator'
+  /** Portrait diameters of 20, 32, 48 and 108 pixels. */
+  size?: CreatorProfilePicSize
+  /** Keeps the wrapper on the same text line. */
+  inline?: boolean
+  /** The caller's decorative artwork for unavailable images. */
+  fallback: ReactNode
+}
+
+export type ProfilePicProps = Common & (DefaultLook | HudLook | CreatorLook)
 
 function initialOf(name: string): string {
   for (const character of name.trim()) return character.toUpperCase()
@@ -141,6 +154,8 @@ function HudProfilePic({
 export function ProfilePic({ appearance = 'default', ...props }: ProfilePicProps) {
   if (appearance === 'hud')
     return <HudProfilePic {...(props as Omit<Extract<ProfilePicProps, { appearance: 'hud' }>, 'appearance'>)} />
+  if (appearance === 'creator')
+    return <CreatorProfilePic {...(props as Common & Omit<CreatorLook, 'appearance'>)} />
   return <DefaultProfilePic {...(props as Common & Omit<DefaultLook, 'appearance'>)} />
 }
 
@@ -162,14 +177,7 @@ function DefaultProfilePic({
   style,
   ...rest
 }: Common & Omit<DefaultLook, 'appearance'>) {
-  const image = useRef<HTMLImageElement>(null)
-  const [failed, setFailed] = useState<string>()
-  // On a server-rendered page a picture can fail before React attaches `onError`.
-  useEffect(() => {
-    const element = image.current
-    if (src && element?.complete && element.naturalWidth === 0) setFailed(src)
-  }, [src])
-  const shown = src !== undefined && src !== '' && failed !== src
+  const { image, shown, handleImageError } = useProfilePicture(src, onPictureError)
   return (
     <span
       {...rest}
@@ -191,10 +199,7 @@ function DefaultProfilePic({
             loading={loading}
             decoding={loading === 'lazy' ? 'async' : undefined}
             onLoad={onPictureLoad}
-            onError={() => {
-              setFailed(src)
-              onPictureError?.()
-            }}
+            onError={handleImageError}
           />
         ) : (
           <span
@@ -208,6 +213,71 @@ function DefaultProfilePic({
       {status && size >= 32 && (
         <ConnectionStatus className={styles.status} status={status} label={statusLabel} />
       )}
+    </span>
+  )
+}
+
+function useProfilePicture(src: string | undefined, onPictureError?: () => void) {
+  const image = useRef<HTMLImageElement>(null)
+  const [failed, setFailed] = useState<string>()
+  // On a server-rendered page a picture can fail before React attaches `onError`.
+  useEffect(() => {
+    const element = image.current
+    if (src && element?.complete && element.naturalWidth === 0) setFailed(src)
+  }, [src])
+
+  function handleImageError() {
+    setFailed(src)
+    onPictureError?.()
+  }
+
+  return { image, shown: src !== undefined && src !== '' && failed !== src, handleImageError }
+}
+
+function CreatorProfilePic({
+  name,
+  src,
+  alt = name,
+  size = 'small',
+  inline = false,
+  fallback,
+  className,
+  nameColor,
+  onPictureLoad,
+  onPictureError,
+  style,
+  ...rest
+}: Common & Omit<CreatorLook, 'appearance'>) {
+  const { image, shown, handleImageError } = useProfilePicture(src, onPictureError)
+  const fallbackName = !shown && alt ? alt : undefined
+
+  return (
+    <span
+      {...rest}
+      className={[creatorStyles.root, className].filter(Boolean).join(' ')}
+      data-size={size}
+      data-inline={inline ? '' : undefined}
+      style={nameColor ? ({ ...style, '--avatar-face-bg': nameColor } as CSSProperties) : style}
+    >
+      <span
+        className={creatorStyles.face}
+        role={fallbackName ? 'img' : undefined}
+        aria-label={fallbackName}
+        aria-hidden={!shown && !fallbackName ? true : undefined}
+      >
+        {shown ? (
+          <img
+            ref={image}
+            className={styles.image}
+            src={src}
+            alt={alt}
+            onLoad={onPictureLoad}
+            onError={handleImageError}
+          />
+        ) : (
+          fallback
+        )}
+      </span>
     </span>
   )
 }

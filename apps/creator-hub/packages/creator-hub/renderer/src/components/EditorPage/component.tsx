@@ -8,9 +8,13 @@ import {
   PublicIcon,
   RefreshIcon,
 } from '/@/atoms/icons-material';
-import IconButton from '/@/atoms/IconButton';
+import {
+  CreatorIconButton as IconButton,
+  Tooltip,
+  CreatorDesktopButton as Button,
+} from '@dcl/one-ui';
+
 import Spinner from '/@/atoms/Spinner';
-import { Tooltip } from '@dcl/one-ui';
 
 import { isClientNotInstalledError } from '/shared/types/client';
 import { isProjectError } from '/shared/types/projects';
@@ -55,7 +59,7 @@ import {
   createCustomNotification,
   createGenericNotification,
 } from '/@/modules/store/snackbar/utils';
-import Button from '/@/atoms/Button';
+
 import { Header } from '../Header';
 import { Row } from '../Row';
 import { SplitButton } from '../SplitButton';

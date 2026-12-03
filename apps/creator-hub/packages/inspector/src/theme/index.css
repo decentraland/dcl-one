@@ -38,3 +38,30 @@ textarea::selection {
   max-height: calc(30vh);
   overflow-y: auto;
 }
+
+/* The shared desktop button takes its theme from the editor document. */
+:root {
+  --creator-brand: var(--brand);
+  --creator-brand-cta: var(--brand-cta);
+  --creator-brand-hover: var(--brand-hover);
+  --creator-ctl-pad-lg: var(--ctl-pad-lg);
+  --creator-ctl-pad-md: var(--ctl-pad-md);
+  --creator-ctl-pad-sm: var(--ctl-pad-sm);
+  --creator-ctl-radius: var(--ctl-radius);
+  --creator-ctl-tracking: var(--ctl-tracking);
+  --creator-ctl-weight: var(--ctl-weight);
+  --creator-error: var(--error);
+  --creator-fill-3: var(--fill-3);
+  --creator-fill-4: var(--fill-4);
+  --creator-fill-5: var(--fill-5);
+  --creator-focus-ring-color: var(--focus-ring-color);
+  --creator-focus-ring-offset: var(--focus-ring-offset);
+  --creator-focus-ring-width: var(--focus-ring-width);
+  --creator-ink-45: var(--ink-45);
+  --creator-ink-85: var(--ink-85);
+  --creator-on-brand: var(--on-brand);
+  --creator-r-pill: var(--r-pill);
+  --creator-success: var(--success);
+  --creator-text: var(--text);
+  --creator-warning: var(--warning);
+}

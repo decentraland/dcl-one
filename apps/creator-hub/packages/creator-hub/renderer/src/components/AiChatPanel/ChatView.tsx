@@ -20,13 +20,19 @@ import {
 } from '/@/atoms/icons-material';
 import { cx } from '/@/lib/cx';
 import Markdown, { type MarkdownToJSX } from 'markdown-to-jsx';
-import Button from '/@/atoms/Button';
-import IconButton from '/@/atoms/IconButton';
-import { Menu, MenuItem, MenuSeparator } from '/@/atoms/Menu';
-import { Select, SelectOption } from '/@/atoms/Select';
+import {
+  CreatorDesktopButton as Button,
+  Menu,
+  MenuItem,
+  MenuSeparator,
+  Select,
+  SelectOption,
+  CreatorIconButton as IconButton,
+  CreatorTextField as TextField,
+  Tooltip,
+} from '@dcl/one-ui';
+
 import Spinner from '/@/atoms/Spinner';
-import TextField from '/@/atoms/TextField';
-import { Tooltip } from '@dcl/one-ui';
 
 import type {
   AiAssetMention,

@@ -5,6 +5,9 @@ import {
   Chip,
   CloseButton,
   CopyFeedback,
+  CreatorChip,
+  CreatorDesktopButton,
+  CreatorIconButton,
   FriendCTA,
   GeneralAdd,
   GeneralBell,
@@ -22,6 +25,7 @@ import {
   JumpInIcon,
   ProfilePic,
   RailButton,
+  RemovableChip,
   SocialLink,
   type FriendCTAStatus
 } from '@dcl/one-ui'
@@ -47,8 +51,23 @@ export const actionEntries: GalleryEntry[] = [
     name: 'Button',
     group: 'Actions',
     summary: 'Native button, or an anchor with href.',
-    components: ['Button'],
+    components: ['Button', 'CreatorDesktopButton', 'CreatorIconButton'],
     examples: [
+      {
+        id: 'creator-tools',
+        title: 'Creator tools',
+        render: () => (
+          <div className={layout.row}>
+            <CreatorDesktopButton>Open project</CreatorDesktopButton>
+            <CreatorIconButton aria-label="Edit project">
+              <GeneralEdit />
+            </CreatorIconButton>
+            <Button appearance="creator-web" variant="gradient">
+              Start creating
+            </Button>
+          </div>
+        )
+      },
       {
         id: 'variants',
         title: 'Variants',
@@ -338,8 +357,8 @@ export const actionEntries: GalleryEntry[] = [
   {
     name: 'Chip',
     group: 'Actions',
-    summary: 'A filter chip: a toggle with an optional icon and an optional clear button.',
-    components: ['Chip'],
+    summary: 'Filter chips and compact Creator Hub labels or actions.',
+    components: ['Chip', 'CreatorChip', 'RemovableChip'],
     examples: [
       {
         id: 'variants',
@@ -368,6 +387,25 @@ export const actionEntries: GalleryEntry[] = [
               />
             </div>
           </div>
+        )
+      },
+      {
+        id: 'creator',
+        title: 'Static labels and compact Creator Hub actions',
+        render: () => (
+          <div className={layout.row}>
+            <CreatorChip label="Beta" size="small" />
+            <CreatorChip label="Intermediate" variant="outlined" />
+            <CreatorChip label="Pinned" aria-pressed onClick={() => {}} />
+            <CreatorChip label="Disabled" disabled onClick={() => {}} />
+          </div>
+        )
+      },
+      {
+        id: 'removable',
+        title: 'A selected value with a separate removal action',
+        render: () => (
+          <RemovableChip label="state.score" removeLabel="Unbind score" onRemove={() => {}} />
         )
       }
     ]

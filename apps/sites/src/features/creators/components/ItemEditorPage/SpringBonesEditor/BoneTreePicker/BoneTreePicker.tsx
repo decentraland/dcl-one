@@ -1,12 +1,11 @@
 import { useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { portalRoot } from '../../../../portalRoot'
+import { CreatorPortal } from '../../../../portalRoot'
 import {
   ArrowDropDownIcon as ChevronIcon,
   ChevronRightIcon as CaretIcon,
   CloseIcon as ClearIcon
 } from '../../../Icons'
-import { useListbox } from '../../../Select/useListbox'
+import { useBoneList } from './useBoneList'
 import type { BoneNode, BoneTreeNode } from '@/data/lib/creators/springBones'
 import styles from './BoneTreePicker.module.css'
 
@@ -71,7 +70,7 @@ export function BoneTreePicker({
     [rows]
   )
 
-  const { open, active, setActive, wrapRef, listRef, listStyle, listId, toggle, pick, onKeyDown } = useListbox({
+  const { open, active, setActive, wrapRef, listRef, listStyle, listId, toggle, pick, onKeyDown } = useBoneList({
     options,
     current: value ?? NO_BONE,
     onPick: name => onChange(name === NO_BONE ? undefined : name),
@@ -121,7 +120,7 @@ export function BoneTreePicker({
         </button>
       )}
       {open &&
-        createPortal(
+        <CreatorPortal>
           <ul
             className={styles.tree}
             ref={listRef}
@@ -174,9 +173,8 @@ export function BoneTreePicker({
                 <span title={row.bone.name}>{row.bone.name}</span>
               </li>
             ))}
-          </ul>,
-          portalRoot()
-        )}
+          </ul>
+        </CreatorPortal>}
     </div>
   )
 }

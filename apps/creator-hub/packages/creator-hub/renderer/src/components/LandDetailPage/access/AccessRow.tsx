@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import IconButton from '/@/atoms/IconButton';
+import { CreatorIconButton as IconButton } from '@dcl/one-ui';
 
 import { t } from '/@/modules/store/translation/utils';
 

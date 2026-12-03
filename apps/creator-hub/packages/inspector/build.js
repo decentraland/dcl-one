@@ -12,10 +12,9 @@ const PRODUCTION = process.argv.includes('--production');
 
 const externalModulesArray = getNotBundledModules();
 
-// The Creator Hub atoms and the library/ui components are bundled from source. Their files sit
+// The library/ui components are bundled from source. Their files sit
 // outside this package, so `react` is pinned to the copy installed here: one React per bundle.
 const SHARED_ALIAS = {
-  '@atoms': path.resolve(__dirname, '../creator-hub/renderer/src/atoms'),
   '@dcl/one-ui': path.resolve(__dirname, '../../../../library/ui'),
   '@dcl/one-ui/foundations.css': path.resolve(
     __dirname,

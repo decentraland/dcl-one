@@ -6,6 +6,8 @@ import {
   GeneralSearch,
   InputExplorerNames,
   InputWebCreatorTools,
+  Radio,
+  RadioGroup,
   SearchBar,
   Switch,
   WebSelect,
@@ -253,6 +255,27 @@ export const formEntries: GalleryEntry[] = [
             <Checkbox aria-label="Disabled" disabled />
             <Checkbox aria-label="Disabled checked" disabled defaultChecked />
           </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'Radio',
+    group: 'Forms',
+    summary: 'A native radio group with an optional visible legend.',
+    components: ['Radio', 'RadioGroup'],
+    examples: [
+      {
+        id: 'group',
+        title: 'Choose project access',
+        render: () => (
+          <RadioGroup label="Project access" defaultValue="private" row>
+            <Radio value="public">Public</Radio>
+            <Radio value="private">Private</Radio>
+            <Radio value="invite" disabled>
+              Invite only
+            </Radio>
+          </RadioGroup>
         )
       }
     ]
@@ -696,9 +719,23 @@ export const formEntries: GalleryEntry[] = [
   {
     name: 'Slider',
     group: 'Forms',
-    summary: 'A range input with a ruby fill, in four tracks, with optional steppers.',
+    summary: 'A range input with a ruby fill and optional steppers.',
     components: ['Slider'],
     examples: [
+      {
+        id: 'compact',
+        title: 'Compact texture quality',
+        render: () => (
+          <Slider
+            aria-label="Texture quality"
+            variant="compact"
+            min={1}
+            max={100}
+            value={75}
+            onChange={() => {}}
+          />
+        )
+      },
       {
         id: 'variants',
         title: 'Thin, thick with steppers, pin with steppers, rail, and disabled',

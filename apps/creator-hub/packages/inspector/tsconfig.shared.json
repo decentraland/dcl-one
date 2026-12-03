@@ -27,11 +27,5 @@
       "@catalyst-api/*": ["../../../../library/catalyst-api/*"]
     }
   },
-  "files": [
-    "src/css-modules.d.ts",
-    "../creator-hub/renderer/src/atoms/Button.tsx",
-    "../creator-hub/renderer/src/atoms/Spinner.tsx",
-    "../creator-hub/renderer/src/atoms/DclLogomark.tsx",
-    "../creator-hub/renderer/src/atoms/dclLogomarkPaths.ts"
-  ]
+  "files": ["src/css-modules.d.ts"]
 }

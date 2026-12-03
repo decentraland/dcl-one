@@ -1,8 +1,11 @@
 import { useContext, useRef, useState } from 'react'
 import {
+  Address,
+  Alert,
   Button,
   ConnectionStatus,
   CountBadge,
+  GeneralPlayersFilled,
   ItemLabel,
   Modal,
   ModalActions,
@@ -10,6 +13,7 @@ import {
   ModalCard,
   ModalShell,
   ModalTitle,
+  Popover,
   ProfilePic,
   ProgressBar,
   Skeleton,
@@ -17,6 +21,7 @@ import {
   Tag,
   Toast,
   Tooltip,
+  type CreatorProfilePicSize,
   type ModalProps,
   type ProfilePicSize,
   type TagVariant,
@@ -36,6 +41,7 @@ import type { GalleryEntry } from '../registry'
 import { covers, people } from './data'
 import layout from './layout.module.css'
 
+const creatorPicSizes: CreatorProfilePicSize[] = ['tiny', 'small', 'medium', 'large']
 const picSizes: ProfilePicSize[] = [76, 72, 60, 48, 40, 32, 28, 24, 20]
 const tagVariants: TagVariant[] = [
   'live',
@@ -178,7 +184,30 @@ function ToastDemo({ variant }: { variant: ToastVariant }) {
   )
 }
 
+function PopoverDemo() {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button ref={setAnchor} aria-expanded={open} onClick={() => setOpen((visible) => !visible)}>
+        Open settings
+      </Button>
+      <Popover open={open} anchor={anchor} onClose={() => setOpen(false)}>
+        <Button onClick={() => setOpen(false)}>Apply settings</Button>
+      </Popover>
+    </>
+  )
+}
+
 export const feedbackEntries: GalleryEntry[] = [
+  {
+    name: 'Popover',
+    group: 'Feedback',
+    summary: 'An anchored surface that can dismiss on Escape or a press outside.',
+    components: ['Popover'],
+    examples: [{ id: 'anchored', title: 'Anchored settings', render: () => <PopoverDemo /> }]
+  },
+
   {
     name: 'ModalCard',
     group: 'Feedback',
@@ -378,6 +407,32 @@ export const feedbackEntries: GalleryEntry[] = [
             closeButton={false}
             actions={['Close example']}
           />
+        )
+      }
+    ]
+  },
+  {
+    name: 'Alert',
+    group: 'Feedback',
+    summary: 'An inline notice with severity, an optional title and an optional action.',
+    components: ['Alert'],
+    examples: [
+      {
+        id: 'severity',
+        title: 'Information, success, warning and error',
+        render: () => (
+          <div className={layout.stack}>
+            <Alert>Changes are saved automatically.</Alert>
+            <Alert severity="success" title="Published" variant="outlined">
+              Your scene is live.
+            </Alert>
+            <Alert severity="warning" title="Unsaved changes">
+              Save your scene before closing.
+            </Alert>
+            <Alert severity="error" variant="filled">
+              The asset could not be uploaded.
+            </Alert>
+          </div>
         )
       }
     ]
@@ -832,6 +887,25 @@ export const feedbackEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'Address',
+    group: 'Feedback',
+    summary:
+      'A wallet address that can be shortened visually while retaining its full accessible text.',
+    components: ['Address'],
+    examples: [
+      {
+        id: 'display',
+        title: 'Short and full wallet addresses',
+        render: () => (
+          <div className={layout.stack}>
+            <Address value="0x1234567890abcdef1234567890abcdef12345678" strong />
+            <Address value="0x1234567890abcdef1234567890abcdef12345678" shorten={false} />
+          </div>
+        )
+      }
+    ]
+  },
+  {
     name: 'ItemLabel',
     group: 'Feedback',
     summary: 'The small label on an item: new, smart or an amount.',
@@ -856,6 +930,16 @@ export const feedbackEntries: GalleryEntry[] = [
     summary: 'Progress towards a goal, with an optional value label and completed state.',
     components: ['ProgressBar'],
     examples: [
+      {
+        id: 'compact',
+        title: 'Compact and indeterminate',
+        render: () => (
+          <div className={layout.stack}>
+            <ProgressBar aria-label="Uploading" appearance="compact" value={45} />
+            <ProgressBar aria-label="Installing" appearance="compact" indeterminate />
+          </div>
+        )
+      },
       {
         id: 'values',
         title: 'Empty, partial, non-linear and complete',
@@ -972,6 +1056,24 @@ export const feedbackEntries: GalleryEntry[] = [
             <ProfilePic name="Ada" src={people.ada.picture} size={76} compactOnMobile />
             <ProfilePic name="Ada" src={people.ada.picture} size={48} status="online" />
             <ProfilePic name={people.grace.name} size={32} status="away" />
+          </div>
+        )
+      },
+      {
+        id: 'creator',
+        title: 'Creator Hub portrait sizes and guest glyph',
+        render: () => (
+          <div className={layout.row}>
+            {creatorPicSizes.map((size) => (
+              <ProfilePic
+                key={size}
+                appearance="creator"
+                name={people.ada.name}
+                src={size === 'large' ? people.ada.picture : undefined}
+                size={size}
+                fallback={<GeneralPlayersFilled size="75%" aria-hidden="true" focusable={false} />}
+              />
+            ))}
           </div>
         )
       },

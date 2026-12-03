@@ -34,7 +34,6 @@ import ChromeAuthBridge from "@/features/components/chrome/ChromeAuthBridge";
 import ChromeNavBridge from "@/features/components/chrome/ChromeNavBridge";
 import RoutePending, { NAV_PENDING_SCRIPT } from "@/features/components/chrome/RoutePending";
 import EmbedBridge from "@/features/components/chrome/EmbedBridge";
-import { reloadingForAccount } from "@/features/components/chrome/explorer-host";
 import { sessionChangePending, useSessionChangeRevalidation } from "@/data/lib/auth/session-change";
 import NotFoundPage from "@/features/not-found/NotFoundPage";
 import { EMBED_BOOT_SCRIPT } from "@/core/lib/embed";
@@ -146,10 +145,6 @@ export function shouldRevalidate({
   }
   if (formMethod) {
     return defaultShouldRevalidate;
-  }
-  // The Creator Hub framed by the Explorer reloads in place for another account.
-  if (reloadingForAccount()) {
-    return true;
   }
   if (currentUrl.pathname === nextUrl.pathname) {
     return false;

@@ -55,13 +55,14 @@
 
 .ConnectionModal .retry-button {
   --brand-cta: var(--dcl);
+  --creator-brand-cta: var(--dcl);
   --btn-icon-margin: 0 0 0 -4px;
 
   width: 100%;
 }
 
 /* The icon before the label is 22px and goes 4px into the left padding (--btn-icon-margin). */
-.ConnectionModal .retry-button.btn svg {
+.ConnectionModal .retry-button[data-button-appearance="creator-desktop"] svg {
   font-size: 22px;
 }
 

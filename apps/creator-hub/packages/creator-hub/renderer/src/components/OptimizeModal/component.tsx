@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import Button from '/@/atoms/Button';
+import {
+  CreatorDesktopButton as Button,
+  Select,
+  SelectOption,
+  ProgressBar,
+  Slider,
+  Tooltip,
+} from '@dcl/one-ui';
+
 import Checkbox from '/@/atoms/Checkbox';
 import { ExpandMoreIcon, InfoOutlinedIcon, OpenInNewIcon } from '/@/atoms/icons-material';
-import ProgressBar from '/@/atoms/ProgressBar';
-import { Select, SelectOption } from '/@/atoms/Select';
-import Slider from '/@/atoms/Slider';
 import Text from '/@/atoms/Text';
 import Toggle from '/@/atoms/Toggle';
-import { Tooltip } from '@dcl/one-ui';
 
 import {
   DEFAULT_OPTIMIZE_OPTIONS,
@@ -119,10 +123,31 @@ function SizeField({
 }
 
 // Label + info icon, for a switch or a field. `id` lets the control take the text as its name.
-function LabelWithInfo({ id, text, tip }: { id?: string; text: string; tip: string }) {
+function LabelWithInfo({
+  id,
+  text,
+  tip,
+  htmlFor,
+}: {
+  id?: string;
+  text: string;
+  tip: string;
+  htmlFor?: string;
+}) {
   return (
     <span className="label-with-info">
-      <span id={id}>{text}</span>
+      <>
+        {htmlFor ? (
+          <label
+            id={id}
+            htmlFor={htmlFor}
+          >
+            {text}
+          </label>
+        ) : (
+          <span id={id}>{text}</span>
+        )}
+      </>
       <InfoTip tip={tip} />
     </span>
   );
@@ -141,18 +166,20 @@ function ToggleRow({
 }) {
   const labelId = useId();
   return (
-    <label className="toggle-row">
+    <div className="toggle-row">
       <Toggle
         checked={checked}
         ariaLabelledBy={labelId}
+        id={`${labelId}-switch`}
         onChange={onChange}
       />
       <LabelWithInfo
         id={labelId}
         text={text}
         tip={tip}
+        htmlFor={`${labelId}-switch`}
       />
-    </label>
+    </div>
   );
 }
 
@@ -419,6 +446,7 @@ export function OptimizeModal({ project }: { project?: Project | null }) {
           ) : (
             <div className="progress">
               <ProgressBar
+                appearance="compact"
                 indeterminate
                 aria-label={t('optimize.tools.installing')}
               />
@@ -538,13 +566,22 @@ export function OptimizeModal({ project }: { project?: Project | null }) {
                       text={t('optimize.options.textures.quality')}
                       tip={t('optimize.options.textures.quality_tip')}
                     />
-                    <Slider
-                      min={1}
-                      max={100}
-                      value={options.textures.quality}
-                      ariaLabelledBy={qualityLabelId}
-                      onChange={quality => updateTextures({ quality })}
-                    />
+                    <div className="texture-quality-control">
+                      <Slider
+                        variant="compact"
+                        min={1}
+                        max={100}
+                        value={options.textures.quality}
+                        aria-labelledby={qualityLabelId}
+                        onChange={quality => updateTextures({ quality })}
+                      />
+                      <span
+                        className="texture-quality-value"
+                        aria-hidden="true"
+                      >
+                        {Math.round(options.textures.quality)}
+                      </span>
+                    </div>
                   </div>
                 )}
 
@@ -571,6 +608,7 @@ export function OptimizeModal({ project }: { project?: Project | null }) {
           {isRunning && (
             <div className="progress">
               <ProgressBar
+                appearance="compact"
                 indeterminate={!(progress && progress.total > 0)}
                 value={percent}
                 aria-label={t('optimize.running')}

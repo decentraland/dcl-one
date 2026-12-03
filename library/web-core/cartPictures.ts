@@ -12,9 +12,9 @@ type Json = Record<string, unknown>;
  * merges them: the lines of the signed-in account, then the anonymous lines that it does not have. It runs while the
  * document's head parses, before the page's code. Thus it uses nothing outside its own body, and it repeats the checks
  * of the cart readers that the page uses: `readLines` and `decodeLine`. `account` gives the lower-case signer of the
- * stored session, null when signed out, or false while the page must not read the stored session. It only reads.
+ * stored session or null when signed out. It only reads.
  */
-function preloadCartPictures(config: CartPicturesConfig, account: () => string | false | null): void {
+function preloadCartPictures(config: CartPicturesConfig, account: () => string | null): void {
   const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
   const DECIMAL = /^[0-9]{1,78}$/;
   const record = (value: unknown): Json | null => (value && typeof value === "object" ? (value as Json) : null);
@@ -27,7 +27,6 @@ function preloadCartPictures(config: CartPicturesConfig, account: () => string |
   };
   try {
     const signer = account();
-    if (signer === false) return;
     const storage = window.localStorage;
     const decimal = (value: unknown) => typeof value === "string" && DECIMAL.test(value) && BigInt(value) < 2n ** 256n;
     const lines = (owner: string): { id: string; picture: unknown }[] => {

@@ -1,56 +1,47 @@
-/* Figma "Status Tab": pill, 2px/8px padding, hairline border, tinted fill at low alpha. */
 .pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  border: 0.8px solid;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  text-transform: uppercase;
-  gap: 4px;
-  white-space: nowrap;
+  &:is([data-status='published'], [data-state='approved']) {
+    --outlined-tag-color: var(--color-green);
+    --outlined-tag-background: var(--color-green-tint);
+  }
 
-  &[data-status="published"] {
-    color: var(--color-green);
-    border-color: var(--color-green);
-    background: var(--color-green-tint);
+  &[data-status='under_review'],
+  &[data-status='ready_to_push'] {
+    --outlined-tag-color: var(--color-amber);
+    --outlined-tag-background: var(--color-orange-tint);
   }
-  &[data-status="under_review"],
-  &[data-status="ready_to_push"] {
-    color: var(--color-amber);
-    border-color: var(--color-amber);
-    background: var(--color-orange-tint);
+
+  &[data-status='draft'],
+  &[data-status='publishing'],
+  &[data-status='not_published'],
+  &[data-status='ready_to_publish'],
+  &[data-state='to_review'] {
+    --outlined-tag-color: var(--dcl-system-blue-light-2);
+    --outlined-tag-border: var(--dcl-system-blue-light-1);
+    --outlined-tag-background: var(--color-info-tint);
   }
-  &[data-status="draft"],
-  &[data-status="publishing"],
-  &[data-status="not_published"],
-  &[data-status="ready_to_publish"] {
-    color: var(--dcl-system-blue-light-2);
-    border-color: var(--dcl-system-blue-light-1);
-    background: var(--color-info-tint);
+
+  &:is([data-status='rejected'], [data-state='rejected']) {
+    --outlined-tag-color: var(--color-red-bright);
+    --outlined-tag-background: var(--color-red-tint);
   }
-  &[data-status="rejected"] {
-    color: var(--color-red-bright);
-    border-color: var(--color-red-bright);
-    background: var(--color-red-tint);
+
+  &[data-status='pending_mapping'],
+  &[data-status='pending_migration'],
+  &[data-state='auto_reviewing'] {
+    --outlined-tag-color: var(--color-warning-text);
+    --outlined-tag-border: var(--color-amber);
+    --outlined-tag-background: var(--color-warning-overlay);
   }
-  &[data-status="pending_mapping"],
-  &[data-status="pending_migration"] {
-    color: var(--color-warning-text);
-    border-color: var(--color-amber);
-    background: var(--color-warning-overlay);
+
+  &:is([data-status='disabled'], [data-state='disabled']) {
+    --outlined-tag-color: var(--dcl-neutrals-gray);
+    --outlined-tag-border: var(--dcl-neutrals-silver);
+    --outlined-tag-background: var(--color-muted-tint);
   }
-  &[data-status="disabled"] {
-    color: var(--dcl-neutrals-gray);
-    border-color: var(--dcl-neutrals-silver);
-    background: var(--color-muted-tint);
-  }
-  &[data-status="linked"] {
-    color: var(--dcl-rarities-legendary-light);
-    border-color: var(--dcl-rarities-legendary-light);
-    background: var(--color-violet-tint);
+
+  &[data-status='linked'] {
+    --outlined-tag-color: var(--dcl-rarities-legendary-light);
+    --outlined-tag-background: var(--color-violet-tint);
 
     & svg {
       font-size: 16px;

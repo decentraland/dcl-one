@@ -9,8 +9,7 @@ import {
   type CSSProperties,
   type KeyboardEvent
 } from 'react'
-import { createPortal } from 'react-dom'
-import { portalRoot } from '../../../portalRoot'
+import { CreatorPortal } from '../../../portalRoot'
 import { CloseIcon, ExpandMoreIcon as ChevronIcon } from '../../Icons'
 import { useTranslation } from '@/data/lib/creators/intl'
 import { useProfile } from '../../../hooks/useProfile'
@@ -302,7 +301,7 @@ export function BeneficiaryInput({
           </button>
         )}
         {showList &&
-          createPortal(
+          <CreatorPortal>
             <ul
               className={styles.options}
               ref={listRef}
@@ -346,9 +345,8 @@ export function BeneficiaryInput({
                   {t('sell_item_modal.beneficiary.friends_loading')}
                 </li>
               )}
-            </ul>,
-            portalRoot()
-          )}
+            </ul>
+        </CreatorPortal>}
       </div>
       {listError ? (
         <p className={styles.errorText} data-testid={`${testId}-error`}>

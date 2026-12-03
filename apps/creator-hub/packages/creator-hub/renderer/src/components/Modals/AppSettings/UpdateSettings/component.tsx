@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
 import { InfoOutlinedIcon as InfoOutlined } from '/@/atoms/icons-material';

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
 import { InfoTooltip } from '../InfoTooltip';
+import { MIXED_VALUE } from '../utils';
 import { CheckboxField } from '.';
 
 describe('CheckboxField color', () => {
@@ -117,6 +118,43 @@ describe('CheckboxField accessible name', () => {
       renderWithTooltip(onChange);
       fireEvent.click(screen.getByText('Global'));
       expect(onChange).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe('CheckboxField mixed value', () => {
+  describe('when selected entities have different values', () => {
+    it('should expose the mixed state through its forwarded native input and clear it when values match', () => {
+      const onChange = vi.fn();
+      const ref = vi.fn();
+      const { rerender } = render(
+        <CheckboxField
+          label="Loop"
+          value={MIXED_VALUE}
+          checked
+          onChange={onChange}
+          ref={ref}
+        />,
+      );
+      const box = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Loop' });
+
+      expect(box.indeterminate).toBe(true);
+      expect(box.checked).toBe(false);
+      expect(ref).toHaveBeenLastCalledWith(box);
+
+      fireEvent.click(screen.getByText('Loop'));
+      expect(onChange).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <CheckboxField
+          label="Loop"
+          checked
+          onChange={onChange}
+          ref={ref}
+        />,
+      );
+      expect(box.indeterminate).toBe(false);
+      expect(box.checked).toBe(true);
     });
   });
 });

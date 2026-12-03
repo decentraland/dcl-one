@@ -488,6 +488,16 @@ export const navigationEntries: GalleryEntry[] = [
     components: ['TabsBar'],
     examples: [
       {
+        id: 'creator-vertical',
+        title: 'Creator Hub vertical tabs',
+        render: () => (
+          <TabsBar appearance="creator" label="Settings" orientation="vertical" activation="manual">
+            <Tabs appearance="creator" label="General" selected />
+            <Tabs appearance="creator" label="Advanced" />
+          </TabsBar>
+        )
+      },
+      {
         id: 'hud',
         title: 'Explorer HUD strips: pill, underline, section, shop, subtab and a filled underline',
         render: () => (

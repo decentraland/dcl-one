@@ -1,6 +1,6 @@
 import React, { useCallback, type InputHTMLAttributes, type ReactNode } from 'react';
 import { cx } from '/@/lib/cx';
-import TextField from '/@/atoms/TextField';
+import { CreatorTextField as TextField } from '@dcl/one-ui';
 import { SearchIcon } from '/@/atoms/icons-material';
 import { debounce } from '/shared/utils';
 import styles from './component.module.css';

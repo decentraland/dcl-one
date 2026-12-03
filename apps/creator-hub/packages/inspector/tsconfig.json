@@ -22,7 +22,6 @@
     "rootDir": "src/",
     "types": ["node"],
     "paths": {
-      "@atoms/*": ["../creator-hub/renderer/src/atoms/*"],
       "@dcl/one-ui": ["../../../../library/ui/index.ts"]
     }
   },

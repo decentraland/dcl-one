@@ -3,7 +3,7 @@
   width: auto;
 }
 
-.MoreOptionsMenu .MoreOptionsButton.btn {
+.MoreOptionsMenu .MoreOptionsButton[data-button-appearance="creator-desktop"] {
   background-color: transparent;
   border-color: transparent;
   color: white;
@@ -13,7 +13,7 @@
   line-height: 18px;
 }
 
-.MoreOptionsMenu .MoreOptionsButton.btn:hover:not(:disabled) {
+.MoreOptionsMenu .MoreOptionsButton[data-button-appearance="creator-desktop"]:hover:not(:disabled) {
   background-color: transparent;
 }
 
@@ -29,7 +29,7 @@
   box-shadow: 0px 3px 5px -1px rgba(0, 0, 0, 0.4);
 }
 
-.MoreOptionsContent .btn {
+.MoreOptionsContent [data-button-appearance="creator-desktop"] {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -38,14 +38,14 @@
   line-height: 18px;
 }
 
-.MoreOptionsContent .btn:not(:hover) {
+.MoreOptionsContent [data-button-appearance="creator-desktop"]:not(:hover) {
   background-color: transparent;
 }
 
-.MoreOptionsContent .btn:hover:not(:disabled) {
+.MoreOptionsContent [data-button-appearance="creator-desktop"]:hover:not(:disabled) {
   background-color: var(--primary-main);
 }
 
-.MoreOptionsContent .btn:disabled {
+.MoreOptionsContent [data-button-appearance="creator-desktop"]:disabled {
   opacity: 0.5;
 }

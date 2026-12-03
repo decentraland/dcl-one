@@ -10,19 +10,6 @@ afterEach(() => {
 });
 
 describe('Toggle', () => {
-  test('a call with the props ui3 uses today keeps its markup', () => {
-    const { container } = render(
-      <Toggle
-        ariaLabel="Mute"
-        defaultChecked
-      />,
-    );
-
-    expect(container.innerHTML).toBe(
-      '<button type="button" role="switch" aria-checked="true" aria-label="Mute" class="toggle is-on"><span class="toggle__knob"></span></button>',
-    );
-  });
-
   test('it is a switch with a name that click, Space and Enter toggle', async () => {
     const onChange = vi.fn();
     render(
@@ -45,20 +32,17 @@ describe('Toggle', () => {
     expect(onChange.mock.calls.map(call => call[0])).toEqual([true, false, true]);
   });
 
-  test('the small size is a class, and the default size adds none', () => {
-    const { container } = render(
-      <>
-        <Toggle
-          ariaLabel="Small"
-          size="small"
-        />
-        <Toggle ariaLabel="Default" />
-      </>,
+  test('selects the compact size on the shared switch', () => {
+    render(
+      <Toggle
+        ariaLabel="Small"
+        size="small"
+      />,
     );
-
-    expect(screen.getByRole('switch', { name: 'Small' }).className).toBe('toggle toggle--small');
-    expect(screen.getByRole('switch', { name: 'Default' }).className).toBe('toggle');
-    expect(container.querySelectorAll('.toggle__knob')).toHaveLength(2);
+    expect(screen.getByRole('switch', { name: 'Small' }).closest('label')).toHaveAttribute(
+      'data-switch-size',
+      'sm',
+    );
   });
 
   test('ariaLabelledBy names the switch', () => {
@@ -117,7 +101,7 @@ describe('Toggle', () => {
 
     const toggle = screen.getByRole('switch', { name: 'Mute' });
     expect(toggle).toHaveAttribute('id', 't');
-    expect(toggle).toHaveClass('toggle', 'mine');
+    expect(toggle.closest('label')).toHaveClass('mine');
   });
 
   test('a development build warns about a switch with no name and a production build does not', () => {

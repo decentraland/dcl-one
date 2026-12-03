@@ -1,5 +1,5 @@
 import { cx } from '/@/lib/cx';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { Actions, Description } from '/@/components/ErrorBoundary';
 import { t } from '/@/modules/store/translation/utils';

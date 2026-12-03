@@ -4,13 +4,12 @@ import {
   InsertDriveFileOutlinedIcon as FileIcon,
   SearchIcon,
 } from '/@/atoms/icons-material';
-import { Tab, Tabs } from '/@/atoms/Tabs';
+import { Tabs as Tab, TabsBar, CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { useAuth } from '/@/hooks/useAuth';
 import communities, { getCommunityThumbnailUrl, type CommunityMinimal } from '/@/lib/communities';
 import { t } from '/@/modules/store/translation/utils';
 
-import Button from '/@/atoms/Button';
 import { RecipientField, type Recipient } from '../../../ManagePage/RecipientField';
 import { FormTextInput } from '../../../TextInput';
 import { parseCsv, type CsvResult } from './csv';
@@ -288,27 +287,34 @@ export function InviteForm({ disabled, onAddWallet, onAddCommunity, onAddCsv }: 
       className={styles.inviteBlock}
       disabled={disabled}
     >
-      <Tabs
+      <TabsBar
         className={styles.tabs}
-        value={tab}
-        onChange={next => setTab(next as InviteTab)}
+        appearance="creator"
+        activation="manual"
+        label={t('world_detail.settings.access.invitation_only')}
       >
         <Tab
-          value="user"
+          appearance="creator"
+          selected={tab === 'user'}
+          onClick={() => setTab('user')}
           label={t('world_detail.settings.access.tab_user')}
           aria-controls={panelId}
         />
         <Tab
-          value="community"
+          appearance="creator"
+          selected={tab === 'community'}
+          onClick={() => setTab('community')}
           label={t('world_detail.settings.access.tab_community')}
           aria-controls={panelId}
         />
         <Tab
-          value="csv"
+          appearance="creator"
+          selected={tab === 'csv'}
+          onClick={() => setTab('csv')}
           label={t('world_detail.settings.access.tab_csv')}
           aria-controls={panelId}
         />
-      </Tabs>
+      </TabsBar>
       <div
         role="tabpanel"
         id={panelId}

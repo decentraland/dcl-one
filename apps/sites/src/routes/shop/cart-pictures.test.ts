@@ -8,7 +8,6 @@ import { privateKeyToAccount } from "viem/accounts";
 import { PRIORITY_LINE_COUNT } from "@shop/cart/pictureConfig";
 import { hat, picture, preloaded } from "@/features/shop/cart/pictures.test-helper";
 import { createCartStore } from "@dcl/one-ui/apps/shop/wallet-account";
-import { installCreatorHubHost } from "@web-core/creator-hub-host";
 
 import { headAccountScript } from "@/data/lib/auth/head-account";
 import { clearIdentity, SESSION_STORAGE_KEY, setIdentity, suspendWalletIdentity } from "@/data/lib/auth/session";
@@ -62,7 +61,7 @@ async function pageFirst(): Promise<string[]> {
 const run = () => new Function(cartPicturesHeadScript())();
 
 /** The account that the head script's account function finds. */
-const headAccount = (): string | false | null => new Function(`return (${headAccountScript()})()`)();
+const headAccount = (): string | null => new Function(`return (${headAccountScript()})()`)();
 
 const sharedKey = (signer: string) => SINGLE_SIGN_ON_PREFIX + signer.toLowerCase();
 
@@ -134,14 +133,6 @@ describe("the cart document's head script", () => {
     expect(preloaded()).toEqual(await pageFirst());
   });
 
-  it("does nothing while the Explorer's Create panel frames the page with its own session", () => {
-    fill(null, [3]);
-    const parent = {} as Window;
-    installCreatorHubHost(parent, { version: 1, identity: () => null, subscribe: () => () => {}, signIn() {}, walletProvider: () => null, openLink() {} });
-    vi.spyOn(window, "parent", "get").mockReturnValue(parent);
-    run();
-    expect(preloaded()).toEqual([]);
-  });
 });
 
 describe("the account that the head script finds", () => {

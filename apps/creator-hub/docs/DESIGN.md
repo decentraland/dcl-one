@@ -2,7 +2,7 @@
 
 The visual language for the two UIs in this repo: the **`@dcl/inspector`** web UI (the Babylon.js scene inspector and its panels, including the UI Designer) and the **Creator Hub** Electron renderer around it. It's the reference for every color, spacing, focus, and motion decision in their `.css`/`.tsx`.
 
-**Scope: two systems, one boundary.** Creator Hub renders the inspector inside an `<iframe>`, and no token crosses that boundary. Inspector code uses only the `vars.css` tokens documented in most of this file. Creator Hub renderer code uses only the ui3 atoms and the tokens in `theme.css` and `ui3-bridge.css` ([Creator Hub (renderer)](#creator-hub-renderer)). Don't import renderer tokens into the inspector, and don't apply `vars.css` to Creator Hub.
+Creator Hub and the inspector load the shared foundations in their own documents. The inspector runs in an iframe in Creator Hub and also supports a VS Code webview, where its `vars.css` resolves editor theme values. The Creator Hub renderer defines its own theme in `theme.css` and `ui3-bridge.css`. Both surfaces use the public `@dcl/one-ui` entry for reusable controls.
 
 **The UI moves to `library/ui`.** The components the inspector and Creator Hub share with other apps move to dcl-one's [`library/ui`](../../../library/ui) and are imported from `@dcl/one-ui` ([ADR](../../../docs/adr/2026-11-24-library-ui-single-source.md)). Today the renderer and the inspector use the atoms in `packages/creator-hub/renderer/src/atoms` and token names follow ui3's ([Token naming](#token-naming)). Until a component moves, this file documents the current inspector and Creator Hub, and Figma still wins where it draws.
 
@@ -3072,12 +3072,12 @@ The bar's `Sound` frame. The cell sits at −1 / −1 inside its frame, so the O
 
 ## Creator Hub (renderer)
 
-Creator Hub's own chrome (home, scenes list, editor shell, settings, and modals) is built from its atoms (`packages/creator-hub/renderer/src/atoms`, imported as `/@/atoms/*`) and CSS Modules, with the renderer's own token values. The focus, contrast, ARIA, and motion rules in [Component & CSS conventions](#component--css-conventions) apply here too. The tokens don't.
+Creator Hub composes the home, scenes list, editor shell, settings and desktop dialogs from shared controls and local CSS Modules. The focus, contrast, ARIA and motion rules in [Component & CSS conventions](#component--css-conventions) apply to these surfaces.
 
 ### Creator Hub token sources
 
 - **Tokens:** `:root` in `packages/creator-hub/renderer/src/themes/theme.css`: colours, shape and type, plus the page base (box sizing, body colour and font, scrollbars). The app root has no theme provider.
-- **ui3 bridge:** `themes/ui3-bridge.css` defines the tokens that the ui3 atoms read and `theme.css` does not, with the values that keep the renderer's look. A name that `theme.css` defines is not repeated there.
+- **Control theme:** `themes/ui3-bridge.css` supplies the renderer's values for shared controls. The renderer sets `--creator-*` custom properties where it needs a distinct visual treatment.
 
 ### `theme.css` by role
 

@@ -1,7 +1,6 @@
 import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router';
-import Chip from '/@/atoms/Chip';
-import { SelectOption } from '/@/atoms/Select';
+import { CreatorChip, SelectOption } from '@dcl/one-ui';
 import Text from '/@/atoms/Text';
 
 import { useWorkspace } from '/@/hooks/useWorkspace';
@@ -149,7 +148,7 @@ export function TemplatesPage() {
                 height={480}
                 onClick={handleClickTemplate(template.repo)}
                 content={template.tags.map($ => (
-                  <Chip
+                  <CreatorChip
                     key={$}
                     className="tag-chip"
                     label={$}
@@ -192,7 +191,7 @@ function Filters({
     <div className="filter-by">
       <Text variant="body1">{t('templates.filters.title')}</Text>
       {DIFFICULTY_FILTERS.map(filter => (
-        <Chip
+        <CreatorChip
           key={filter.value}
           className="filter-chip"
           label={t(filter.label)}

@@ -1,0 +1,47 @@
+@layer dcl.components {
+.root {
+  display: flex;
+  align-items: center;
+  padding: 0px 4px;
+  background: var(--removable-chip-background, var(--dcl-bg-hover));
+  border-radius: 20px;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.label {
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 500;
+  line-height: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  color: var(--removable-chip-text, var(--dcl-text-primary));
+  padding: 2px 0 2px 2px;
+}
+
+.remove {
+  display: flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: none;
+  /* A <button> resets the inherited font, and the icon is sized in em. */
+  font: inherit;
+  cursor: pointer;
+  color: var(--removable-chip-remove, var(--dcl-text-secondary));
+}
+
+.remove:hover {
+  color: var(--removable-chip-remove-hover, var(--dcl-text-primary));
+}
+
+.remove:focus-visible {
+  outline: 2px solid var(--removable-chip-focus, var(--dcl-text-primary));
+  outline-offset: -2px;
+  border-radius: 50%;
+}
+}

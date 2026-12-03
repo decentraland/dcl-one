@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import { Select, SelectOption } from './Select';
+import { Select, SelectOption } from '@dcl/one-ui';
 
 afterEach(() => {
   vi.restoreAllMocks();

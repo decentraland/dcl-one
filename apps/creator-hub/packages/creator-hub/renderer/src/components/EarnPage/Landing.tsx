@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { analytics, misc } from '#preload';
 

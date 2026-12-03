@@ -1,5 +1,5 @@
 import { useTranslation } from '@/data/lib/creators/intl'
-import styles from './RequiredPermissions.module.css'
+import { RequiredPermissionsView } from '@dcl/one-ui'
 
 type Props = {
   permissions: string[]
@@ -13,24 +13,13 @@ const DOCS_URL =
 export function RequiredPermissions({ permissions, testId = 'required-permissions' }: Props) {
   const { t } = useTranslation()
   return (
-    <div className={styles.wrap} data-testid={testId}>
-      <span className={styles.title}>
-        {t('required_permissions.title')}
-        <a className={styles.docsLink} href={DOCS_URL} target="_blank" rel="noreferrer">
-          {t('required_permissions.learn_more')}
-        </a>
-      </span>
-      {permissions.length === 0 ? (
-        <span>{t('required_permissions.none')}</span>
-      ) : (
-        <ul className={styles.list}>
-          {permissions.map(permission => (
-            <li className={styles.chip} key={permission} data-testid={`${testId}-${permission}`}>
-              {t(`required_permissions.permission.${permission}`)}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <RequiredPermissionsView
+      title={t('required_permissions.title')}
+      docsHref={DOCS_URL}
+      docsLabel={t('required_permissions.learn_more')}
+      emptyLabel={t('required_permissions.none')}
+      permissions={permissions.map(id => ({ id, label: t(`required_permissions.permission.${id}`) }))}
+      testId={testId}
+    />
   )
 }

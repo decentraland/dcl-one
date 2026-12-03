@@ -1,9 +1,12 @@
 import { useId, useState } from 'react';
-import Button from '/@/atoms/Button';
-import IconButton from '/@/atoms/IconButton';
-import Popover from '/@/atoms/Popover';
+import {
+  CreatorDesktopButton as Button,
+  CreatorIconButton as IconButton,
+  Popover,
+  Tooltip,
+} from '@dcl/one-ui';
+
 import Toggle from '/@/atoms/Toggle';
-import { Tooltip } from '@dcl/one-ui';
 import {
   ChevronRightIcon,
   CloseIcon,

@@ -113,7 +113,9 @@
 
 .tabBar.tabBar {
   --focus-ring-color: var(--palette-info-light);
+  --creator-focus-ring-color: var(--palette-info-light);
   --focus-ring-width: 2px;
+  --creator-focus-ring-width: 2px;
 
   gap: 40px;
   min-height: 0;

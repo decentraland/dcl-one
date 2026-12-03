@@ -6,7 +6,8 @@ import { t } from '/@/modules/store/translation/utils';
 import FallbackThumbnail from '/assets/images/scene-thumbnail-fallback.png';
 import type { LandPlace } from '/shared/types/manage';
 
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import { Dropdown } from '../../Dropdown';
 import type { Option } from '../../Dropdown';
 import { MapPinIcon, ScenesIcon } from '../../Icons';

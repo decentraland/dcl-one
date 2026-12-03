@@ -218,23 +218,23 @@
   --toggle-disabled-opacity: 1;
   margin: 6px 12px 12px;
   border-radius: 7px;
-  background: rgba(0, 0, 0, 0.38);
+  --switch-track: rgba(0, 0, 0, 0.38);
   transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-[role="dialog"] .SelectWorld .AdvancedSettings .toggle.is-on {
-  background: color-mix(in srgb, var(--brand) 50%, transparent);
+[role="dialog"] .SelectWorld .AdvancedSettings .toggle:has(input:checked) {
+  --switch-on: color-mix(in srgb, var(--brand) 50%, transparent);
 }
 
-[role="dialog"] .SelectWorld .AdvancedSettings .toggle:disabled {
-  background: rgba(0, 0, 0, 0.12);
+[role="dialog"] .SelectWorld .AdvancedSettings .toggle[data-disabled] {
+  --switch-track: rgba(0, 0, 0, 0.12);
 }
 
-[role="dialog"] .SelectWorld .AdvancedSettings .toggle.is-on:disabled {
-  background: color-mix(in srgb, var(--brand) 12%, transparent);
+[role="dialog"] .SelectWorld .AdvancedSettings .toggle:has(input:checked)[data-disabled] {
+  --switch-on: color-mix(in srgb, var(--brand) 12%, transparent);
 }
 
-[role="dialog"] .SelectWorld .AdvancedSettings .toggle .toggle__knob {
+[role="dialog"] .SelectWorld .AdvancedSettings .toggle [data-switch-thumb] {
   top: -3px;
   left: -3px;
   width: 20px;
@@ -247,21 +247,21 @@
   transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-[role="dialog"] .SelectWorld .AdvancedSettings .toggle.is-on .toggle__knob {
+[role="dialog"] .SelectWorld .AdvancedSettings .toggle:has(input:checked) [data-switch-thumb] {
   transform: translateX(20px);
   background: var(--brand);
 }
 
-[role="dialog"] .SelectWorld .AdvancedSettings .toggle:disabled .toggle__knob {
+[role="dialog"] .SelectWorld .AdvancedSettings .toggle[data-disabled] [data-switch-thumb] {
   background: #f5f5f5;
 }
 
-[role="dialog"] .SelectWorld .AdvancedSettings .toggle.is-on:disabled .toggle__knob {
+[role="dialog"] .SelectWorld .AdvancedSettings .toggle:has(input:checked)[data-disabled] [data-switch-thumb] {
   background: color-mix(in srgb, var(--brand) 38%, #ffffff);
 }
 
 /* The hover ring around the knob. */
-[role="dialog"] .SelectWorld .AdvancedSettings .toggle:hover:not(:disabled) .toggle__knob::before {
+[role="dialog"] .SelectWorld .AdvancedSettings .toggle:hover:not([data-disabled]) [data-switch-thumb]::before {
   content: "";
   position: absolute;
   inset: -9px;
@@ -272,8 +272,8 @@
 [role="dialog"]
   .SelectWorld
   .AdvancedSettings
-  .toggle.is-on:hover:not(:disabled)
-  .toggle__knob::before {
+  .toggle:has(input:checked):hover:not([data-disabled])
+  [data-switch-thumb]::before {
   background: color-mix(in srgb, var(--brand) 4%, transparent);
 }
 

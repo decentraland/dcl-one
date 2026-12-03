@@ -1,12 +1,16 @@
 import type {
   AnchorHTMLAttributes,
   ButtonHTMLAttributes,
+  ComponentPropsWithoutRef,
+  ForwardedRef,
   KeyboardEvent,
   MouseEvent,
   ReactNode,
   Ref
 } from 'react'
+import { forwardRef } from 'react'
 import styles from './Button.module.css'
+import creators from './CreatorButton.module.css'
 import { secureRel } from '../../link.helpers'
 
 type AccessibleName = { 'aria-label': string } | { 'aria-labelledby': string }
@@ -104,6 +108,10 @@ type DefaultLook = (
   endIcon?: ReactNode
   forceState?: 'hover' | 'pressed' | 'focus'
   contentLayout?: 'intrinsic' | 'fill'
+  fullWidth?: never
+  creatorIcon?: never
+  creatorEdge?: never
+  creatorIconTone?: never
 } & ({ iconOnly?: false } | ({ iconOnly: true } & AccessibleName)) &
   ({ variant?: Exclude<Variant, 'iconOnly'> } | ({ variant: 'iconOnly' } & AccessibleName)) &
   ({ tone?: never } | { tone?: 'danger'; variant?: 'primary' | 'outline'; iconOnly?: false }) &
@@ -187,6 +195,118 @@ type HudHeaderLook = {
   radius?: never
 }
 
+export type CreatorDesktopButtonVariant = 'primary' | 'secondary' | 'ghost' | 'text' | 'outline'
+export type CreatorWebButtonVariant =
+  'primary' | 'gradient' | 'secondary' | 'dark' | 'glass' | 'light' | 'ghost'
+export type CreatorWebButtonSize = 'md' | 'sm' | 'icon' | 'compact' | 'lg' | 'hero'
+
+type CreatorLook = (
+  | {
+      appearance: 'creator-desktop'
+      variant?: CreatorDesktopButtonVariant
+      size?: 'sm' | 'md' | 'lg'
+      tone?: 'danger' | 'success' | 'warning' | 'neutral'
+    }
+  | {
+      appearance: 'creator-web'
+      variant?: CreatorWebButtonVariant
+      size?: CreatorWebButtonSize
+      tone?: never
+    }
+) & {
+  startIcon?: ReactNode
+  endIcon?: ReactNode
+  fullWidth?: boolean
+  creatorIcon?: 'small' | 'medium' | 'large'
+  creatorEdge?: 'start' | 'end'
+  creatorIconTone?: 'default' | 'inherit' | 'primary'
+  loading?: boolean
+  viewport?: never
+  leadingIcon?: never
+  trailingIcon?: never
+  iconOnly?: never
+  iconSize?: never
+  round?: never
+  forceState?: never
+  contentLayout?: never
+}
+
+type CreatorDesktopOptions = {
+  variant?: CreatorDesktopButtonVariant
+  size?: 'sm' | 'md' | 'lg'
+  tone?: 'danger' | 'success' | 'warning' | 'neutral'
+  startIcon?: ReactNode
+  endIcon?: ReactNode
+  fullWidth?: boolean
+}
+
+export type CreatorDesktopButtonProps = CreatorDesktopOptions &
+  (
+    | ({ as?: 'button' } & Omit<ComponentPropsWithoutRef<'button'>, 'dangerouslySetInnerHTML'>)
+    | ({ as: 'a'; href: string } & Omit<
+        ComponentPropsWithoutRef<'a'>,
+        'type' | 'dangerouslySetInnerHTML'
+      >)
+  )
+
+type Name =
+  | { 'aria-label': string; 'aria-labelledby'?: string }
+  | { 'aria-label'?: string; 'aria-labelledby': string }
+
+export type CreatorIconButtonProps = Omit<
+  ComponentPropsWithoutRef<'button'>,
+  'aria-label' | 'aria-labelledby' | 'dangerouslySetInnerHTML'
+> &
+  Name & {
+    size?: 'small' | 'medium' | 'large'
+    edge?: 'start' | 'end'
+    tone?: 'default' | 'inherit' | 'primary'
+  }
+
+/** The compact icon action used in Creator Hub toolbars and panels. */
+export const CreatorIconButton = forwardRef<HTMLButtonElement, CreatorIconButtonProps>(
+  function CreatorIconButton(
+    { size = 'medium', edge, tone = 'default', children, ...native },
+    ref
+  ) {
+    return (
+      <Button
+        {...native}
+        appearance="creator-desktop"
+        creatorIcon={size}
+        creatorEdge={edge}
+        creatorIconTone={tone}
+        ref={ref}
+      >
+        {typeof children === 'boolean' ? '' : (children ?? '')}
+      </Button>
+    )
+  }
+)
+
+/** Projects and tools use these sizes and tones for the desktop and editor controls. */
+export const CreatorDesktopButton = forwardRef<
+  HTMLAnchorElement | HTMLButtonElement,
+  CreatorDesktopButtonProps
+>(function CreatorDesktopButton(props, ref) {
+  if (props.as === 'a') {
+    const { children, ...native } = props
+    delete (native as Partial<typeof native>).as
+    return (
+      <Button {...native} appearance="creator-desktop" ref={ref as ForwardedRef<HTMLAnchorElement>}>
+        {typeof children === 'boolean' ? '' : (children ?? '')}
+      </Button>
+    )
+  }
+  const { children, ...native } = props
+  delete native.as
+  return (
+    <Button {...native} appearance="creator-desktop" ref={ref as ForwardedRef<HTMLButtonElement>}>
+      {typeof children === 'boolean' ? '' : (children ?? '')}
+    </Button>
+  )
+})
+
 export type ButtonProps = NativeProps &
   Content & {
     /**
@@ -196,10 +316,10 @@ export type ButtonProps = NativeProps &
     dangerouslySetInnerHTML?: never
     children?: ReactNode
     label?: ReactNode
-  } & (DefaultLook | HudLook | HudControlLook | HudHeaderLook)
+  } & (DefaultLook | CreatorLook | HudLook | HudControlLook | HudHeaderLook)
 
-type HudProps<T = ButtonProps> = T extends { appearance: 'hud' } ? Omit<T, 'appearance'> : never
-type DefaultProps<T = ButtonProps> = T extends { appearance: 'hud' } ? never : Omit<T, 'appearance'>
+type HudProps<T = ButtonProps> = T extends { appearance: 'hud' } ? T : never
+type DefaultProps<T = ButtonProps> = T extends { appearance: 'hud' } ? never : T
 
 function hudLook(
   control: HudProps['control'],
@@ -227,6 +347,7 @@ function hudLook(
 }
 
 function HudButton({
+  appearance,
   variant,
   size,
   radius,
@@ -239,7 +360,11 @@ function HudButton({
   ...native
 }: HudProps) {
   const look = hudLook(control, variant, size, radius, active)
-  const common = { ...look, className: [look.className, className].filter(Boolean).join(' ') }
+  const common = {
+    ...look,
+    'data-button-appearance': appearance,
+    className: [look.className, className].filter(Boolean).join(' ')
+  }
   const toggle = control === 'square' || control === 'circle' || control === 'pill'
   const content = children === undefined ? label : children
   if (typeof native.href === 'string') {
@@ -280,17 +405,20 @@ function HudButton({
   )
 }
 
-export function Button({ appearance = 'default', ...props }: ButtonProps) {
-  if (appearance === 'hud') return <HudButton {...(props as HudProps)} />
-  return <DefaultButton {...(props as DefaultProps)} />
+export function Button(props: ButtonProps) {
+  if (props.appearance === 'hud') return <HudButton {...props} />
+  return <DefaultButton {...props} />
 }
 
 function DefaultButton(props: DefaultProps) {
   const {
+    appearance: kind = 'default',
     children,
     label,
     variant = 'primary',
-    size = 'xl',
+    size = props.appearance === 'creator-desktop' || props.appearance === 'creator-web'
+      ? 'md'
+      : 'xl',
     tone,
     viewport = 'desktop',
     loading = false,
@@ -305,13 +433,30 @@ function DefaultButton(props: DefaultProps) {
     className,
     contentLayout = 'intrinsic',
     disabled = false,
+    fullWidth = false,
+    creatorIcon,
+    creatorEdge,
+    creatorIconTone,
     ...native
   } = props
   const layout = contentLayout === 'fill' ? 'fill' : 'intrinsic'
   const compact = iconOnly || variant === 'iconOnly'
   const unavailable =
     disabled || loading || native['aria-disabled'] === true || native['aria-disabled'] === 'true'
-  const classes = [styles.root, className].filter(Boolean).join(' ')
+  const desktop = kind === 'creator-desktop'
+  const web = kind === 'creator-web'
+  const classes = [
+    creatorIcon
+      ? creators.iconAction
+      : desktop
+        ? creators.desktop
+        : web
+          ? creators.web
+          : styles.root,
+    className
+  ]
+    .filter(Boolean)
+    .join(' ')
   const appearance =
     variant === 'tertiary'
       ? 'outline'
@@ -320,35 +465,56 @@ function DefaultButton(props: DefaultProps) {
         : variant === 'iconOnly'
           ? 'primary'
           : variant
-  const content = (
+  const iconClass = desktop ? creators.icon : styles.icon
+  const inner = children === undefined ? label : children
+  const contents = (
     <>
-      <span
-        className={styles.content}
-        data-loading={loading || undefined}
-        data-content-layout={compact ? 'intrinsic' : layout}
-      >
-        {(leadingIcon ?? startIcon) != null && (
-          <span className={styles.icon} aria-hidden="true">
-            {leadingIcon ?? startIcon}
-          </span>
-        )}
-        <span className={styles.label} data-button-label>
-          {children === undefined ? label : children}
+      {(leadingIcon ?? startIcon) != null && (
+        <span className={iconClass} aria-hidden="true">
+          {leadingIcon ?? startIcon}
         </span>
-        {(trailingIcon ?? endIcon) != null && (
-          <span className={styles.icon} aria-hidden="true">
-            {trailingIcon ?? endIcon}
-          </span>
-        )}
-      </span>
-      {loading && <span className={styles.spinner} data-loading-indicator aria-hidden="true" />}
+      )}
+      {desktop || web ? (
+        inner
+      ) : (
+        <span className={styles.label} data-button-label>
+          {inner}
+        </span>
+      )}
+      {(trailingIcon ?? endIcon) != null && (
+        <span className={iconClass} aria-hidden="true">
+          {trailingIcon ?? endIcon}
+        </span>
+      )}
     </>
   )
+  const content =
+    desktop || web ? (
+      loading ? (
+        <span className={creators.spinner} data-testid="button-spinner" aria-hidden="true" />
+      ) : (
+        contents
+      )
+    ) : (
+      <>
+        <span
+          className={styles.content}
+          data-loading={loading || undefined}
+          data-content-layout={compact ? 'intrinsic' : layout}
+        >
+          {contents}
+        </span>
+        {loading && <span className={styles.spinner} data-loading-indicator aria-hidden="true" />}
+      </>
+    )
   const common = {
     className: classes,
+    'data-button-appearance': desktop || web ? kind : undefined,
+    'data-full-width': fullWidth || undefined,
     'data-variant': appearance,
-    'data-tone': tone,
-    'data-size': size,
+    'data-tone': creatorIconTone ?? tone,
+    'data-size': creatorIcon ?? size,
+    'data-edge': creatorEdge,
     'data-viewport': viewport,
     'data-icon-only': compact || undefined,
     'data-round': (compact && round) || undefined,
@@ -408,7 +574,7 @@ function DefaultButton(props: DefaultProps) {
       {...common}
       dangerouslySetInnerHTML={undefined}
       type={type}
-      disabled={disabled}
+      disabled={disabled || (web && loading)}
       onClick={guardClick(onClick)}
       onAuxClick={guardClick(onAuxClick)}
       onKeyDown={guardKey(onKeyDown)}

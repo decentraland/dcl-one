@@ -21,7 +21,6 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: '@', replacement: resolve(__dirname, './src') },
-      { find: '@atoms', replacement: resolve(__dirname, '../creator-hub/renderer/src/atoms') },
       {
         find: '@dcl/one-ui/text-styles.module.css',
         replacement: resolve(

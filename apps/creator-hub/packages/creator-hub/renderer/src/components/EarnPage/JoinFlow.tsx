@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { cx } from '/@/lib/cx';
-import Button from '/@/atoms/Button';
-import Dialog from '/@/atoms/Dialog';
-import IconButton from '/@/atoms/IconButton';
+import { CreatorDesktopButton as Button, CreatorIconButton as IconButton } from '@dcl/one-ui';
+
+import Dialog from '/@/components/Modals/Dialog/Dialog';
 
 import welcomeImage from '/assets/images/earn/welcome.webp';
 

@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
-import TextField from '/@/atoms/TextField';
+import { CreatorTextField as TextField, CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { t } from '/@/modules/store/translation/utils';
 import { getBaseName, isValidFolderName } from '/shared/utils';
 
 import { Modal } from '..';
-import Button from '/@/atoms/Button';
 
 import type { Props } from './types';
 

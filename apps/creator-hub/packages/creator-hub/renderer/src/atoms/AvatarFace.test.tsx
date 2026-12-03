@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
 import AvatarFace from './AvatarFace';
@@ -6,11 +6,17 @@ import AvatarFace from './AvatarFace';
 const profile = (face256?: string) => ({ name: 'Ada', avatar: { snapshots: { face256 } } });
 
 describe('AvatarFace', () => {
+  beforeEach(() => {
+    // Happy DOM completes images without a decoded intrinsic size. Provide the browser's loading state.
+    vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(false);
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
   test('the face is an image named after the profile', () => {
     render(<AvatarFace avatar={profile('https://content.example/face.png')} />);
 
-    expect(screen.getByRole('img', { name: 'Ada' })).toHaveAttribute(
-      'src',
+    expect(screen.getByRole('img', { name: 'Ada' }).getAttribute('src')).toBe(
       'https://content.example/face.png',
     );
   });
@@ -23,8 +29,7 @@ describe('AvatarFace', () => {
       />,
     );
 
-    expect(screen.getByRole('img', { name: 'Ada' })).toHaveAttribute(
-      'src',
+    expect(screen.getByRole('img', { name: 'Ada' }).getAttribute('src')).toBe(
       'https://content.example/contents/bafyface',
     );
   });
@@ -34,7 +39,7 @@ describe('AvatarFace', () => {
 
     const face = screen.getByRole('img', { name: 'Ada' });
     expect(face.tagName).toBe('SPAN');
-    expect(face.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(face.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
   });
 
   test('an image that fails to load falls back to the guest glyph', () => {
@@ -56,7 +61,7 @@ describe('AvatarFace', () => {
     );
 
     expect(screen.queryByRole('img')).toBeNull();
-    expect(container.querySelector('img')).toHaveAttribute('alt', '');
+    expect(container.querySelector('img')?.getAttribute('alt')).toBe('');
 
     rerender(
       <AvatarFace
@@ -78,8 +83,8 @@ describe('AvatarFace', () => {
     );
 
     const root = container.firstElementChild;
-    expect(root).toHaveAttribute('data-size', 'tiny');
-    expect(root).toHaveAttribute('data-inline');
-    expect(root).toHaveClass('mine');
+    expect(root?.getAttribute('data-size')).toBe('tiny');
+    expect(root?.hasAttribute('data-inline')).toBe(true);
+    expect(root?.classList.contains('mine')).toBe(true);
   });
 });

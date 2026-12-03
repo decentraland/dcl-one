@@ -320,16 +320,16 @@
 }
 
 /* The box keeps the 24px glyph in a round 42px area. */
-.Deploy .publish-warning .dont-show-again .checkbox__icon {
+.Deploy .publish-warning .dont-show-again [data-checkbox-icon] {
   padding: 9px;
   border-radius: 50%;
   color: var(--text-tone-secondary);
 }
 
-.Deploy .publish-warning .dont-show-again .checkbox__icon:hover {
+.Deploy .publish-warning .dont-show-again [data-checkbox-icon]:hover {
   background-color: color-mix(in srgb, var(--brand) 4%, transparent);
 }
 
-.Deploy .publish-warning .dont-show-again .checkbox__input:checked + .checkbox__icon {
+.Deploy .publish-warning .dont-show-again input[type="checkbox"]:checked ~ [data-checkbox-icon] {
   color: var(--brand);
 }

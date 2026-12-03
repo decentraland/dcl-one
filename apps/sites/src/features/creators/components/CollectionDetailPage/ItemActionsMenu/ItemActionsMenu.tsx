@@ -22,7 +22,7 @@ import type { Session } from '@/data/lib/creators/auth'
 import type { ItemListing } from '@/data/lib/creators/listings'
 import { useNotifications } from '@/data/lib/creators/notifications'
 import { media } from '@/data/lib/creators/theme'
-import { ActionsMenu, ActionsMenuDivider, ActionsMenuItem } from '../../ActionsMenu'
+import { ActionsMenu } from '../../ActionsMenu'
 import { DeleteItemModal } from '../DeleteItemModal'
 import { MoveItemModal } from './MoveItemModal'
 import { ResetItemModal } from './ResetItemModal'
@@ -148,46 +148,21 @@ export function ItemActionsMenu({ item, collection, address, sync, listing, revi
 
   return (
     <>
-      <ActionsMenu label={t('collection_detail_page.row_actions')} variant="row" testId="item-actions">
-        {canCopyUrn && (
-          <ActionsMenuItem testId="item-copy-urn" onClick={() => void copyUrn()}>
-            {t('collection_detail_page.item_actions.copy_urn')}
-          </ActionsMenuItem>
-        )}
-        {canPreview && (
-          <ActionsMenuItem testId="item-preview" onClick={openEditor}>
-            {t('collection_detail_page.item_actions.preview')}
-          </ActionsMenuItem>
-        )}
-        {canEditDraft && (
-          <ActionsMenuItem testId="item-move" onClick={() => setDialog('move')}>
-            {t('collection_detail_page.item_actions.move')}
-          </ActionsMenuItem>
-        )}
-        {canEditPrice && (
-          <ActionsMenuItem testId="item-edit-price" onClick={() => openSaleDialog('update-price')}>
-            {t('collection_detail_page.item_actions.edit_price')}
-          </ActionsMenuItem>
-        )}
-        {canRemove && (
-          <ActionsMenuItem testId="item-remove-from-sale" onClick={() => openSaleDialog('remove-listing')}>
-            {t('collection_detail_page.item_actions.remove_from_sale')}
-          </ActionsMenuItem>
-        )}
-        {canReset && (
-          <ActionsMenuItem testId="item-reset" onClick={() => setDialog('reset')}>
-            {t('collection_detail_page.item_actions.reset')}
-          </ActionsMenuItem>
-        )}
-        {canDelete && (
-          <>
-            <ActionsMenuDivider />
-            <ActionsMenuItem testId="item-delete" onClick={() => setDialog('delete')}>
-              {t('collection_detail_page.item_actions.delete')}
-            </ActionsMenuItem>
-          </>
-        )}
-      </ActionsMenu>
+      <ActionsMenu
+        label={t('collection_detail_page.row_actions')}
+        variant="row"
+        testId="item-actions"
+        items={[
+          canCopyUrn && { testId: 'item-copy-urn', onClick: () => void copyUrn(), label: t('collection_detail_page.item_actions.copy_urn') },
+          canPreview && { testId: 'item-preview', onClick: openEditor, label: t('collection_detail_page.item_actions.preview') },
+          canEditDraft && { testId: 'item-move', onClick: () => setDialog('move'), label: t('collection_detail_page.item_actions.move') },
+          canEditPrice && { testId: 'item-edit-price', onClick: () => openSaleDialog('update-price'), label: t('collection_detail_page.item_actions.edit_price') },
+          canRemove && { testId: 'item-remove-from-sale', onClick: () => openSaleDialog('remove-listing'), label: t('collection_detail_page.item_actions.remove_from_sale') },
+          canReset && { testId: 'item-reset', onClick: () => setDialog('reset'), label: t('collection_detail_page.item_actions.reset') },
+          canDelete && { kind: 'separator' },
+          canDelete && { testId: 'item-delete', onClick: () => setDialog('delete'), label: t('collection_detail_page.item_actions.delete') }
+        ]}
+      />
 
       {dialog === 'move' && (
         <MoveItemModal

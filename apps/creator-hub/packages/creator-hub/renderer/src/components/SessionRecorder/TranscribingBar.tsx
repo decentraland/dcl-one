@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
-import IconButton from '/@/atoms/IconButton';
+import { CreatorIconButton as IconButton } from '@dcl/one-ui';
+
 import Spinner from '/@/atoms/Spinner';
 
 import sendIcon from '/assets/images/recording/send.svg';

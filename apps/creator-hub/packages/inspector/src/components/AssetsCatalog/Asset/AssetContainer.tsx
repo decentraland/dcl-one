@@ -1,6 +1,6 @@
 import React, { useEffect, useCallback, useMemo, useState, useRef } from 'react';
 
-import DclLogomark from '@atoms/DclLogomark';
+import { DclLogo } from '@dcl/one-ui';
 
 import {
   getBuiltInEmote,
@@ -156,7 +156,7 @@ const SmartItemTooltipContent: React.FC<{ asset: AssetType }> = ({ asset }) => {
             <div className="SmartItemTooltipAuthor">
               <span>Created by</span>{' '}
               {isFoundationAuthor ? (
-                <DclLogomark size={16} />
+                <DclLogo size={16} />
               ) : (
                 author?.avatar && (
                   <img

@@ -72,6 +72,7 @@
     "../../library/ui/index.ts",
     "../../library/ui/link.helpers.ts",
     "../../library/ui/text-styles.ts",
+    "../../library/web-core/docs.ts",
     "../../library/web-core/flow-map/explorer.ts",
     "../../library/web-core/flow-map/index.ts",
     "../../library/web-core/flow-map/model.ts",

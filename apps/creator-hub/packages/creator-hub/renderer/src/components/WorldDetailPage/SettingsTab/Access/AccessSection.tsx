@@ -7,7 +7,8 @@ import { fetchWorldPermissions } from '/@/modules/store/management/slice';
 import type { TranslationPath } from '/@/modules/store/translation/types';
 import { t } from '/@/modules/store/translation/utils';
 
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
+
 import { FieldTitle } from '../../../LandDetailPage/DetailsTab/DetailsTab.styled';
 import { DefaultModal } from '../../../Modals/DefaultModal';
 import { FieldSelect, OptionCheck, SelectOption } from '../../FieldSelect';

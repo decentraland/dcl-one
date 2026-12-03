@@ -37,6 +37,28 @@ function pressBackdrop(dialog: HTMLElement) {
 }
 
 describe('Modal', () => {
+  it('uses the current creator dialog dismissal action when its focused input is removed', () => {
+    const onClose = vi.fn()
+    const currentOnClose = vi.fn()
+    const { rerender } = render(
+      <Modal title="Recipients" layout="creator" onClose={onClose}>
+        <input aria-label="Recipient" />
+      </Modal>
+    )
+    screen.getByRole('textbox', { name: 'Recipient' }).focus()
+    rerender(
+      <Modal title="Recipients" layout="creator" onClose={currentOnClose} dismissible={false} />
+    )
+    expect(document.activeElement).toBe(document.body)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(currentOnClose).not.toHaveBeenCalled()
+
+    rerender(<Modal title="Recipients" layout="creator" onClose={currentOnClose} />)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(currentOnClose).toHaveBeenCalledOnce()
+  })
+
   it('keeps an explicit-cancel step open for Escape and the native cancel event', () => {
     const onClose = vi.fn()
     render(<Modal title="Approval" onClose={onClose} closeOnEscape={false} />)

@@ -1,9 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router'
-import { TabsBar, type TabsBarItem, type TabsBarLinkProps } from '@dcl/one-ui'
+import { CreatorSubNavView, type TabsBarItem, type TabsBarLinkProps } from '@dcl/one-ui'
 import { afterLoadIdle } from '@/data/lib/creators/idle'
 import '../../styles/tokens.css'
-import styles from './SubNav.module.css'
 
 // The Curation tab needs the visitor's session and the committee list. It loads once the page is idle, so the
 // tabs themselves cost a page nothing and are there from its first render.
@@ -53,31 +52,14 @@ export function SubNav({ landing = false }: Props) {
     })
   }, [])
 
-  const tabs = (
-    <div className={styles.subnav} data-testid="subnav">
+  return (
+    <>
       {idle && (
         <Suspense fallback={null}>
           <CurationAvailability onChange={setIsCurator} />
         </Suspense>
       )}
-      <TabsBar
-        mode="navigation"
-        page="create"
-        label="Creator Hub sections"
-        items={items}
-        activeId={activeId}
-        LinkComponent={RouteLink}
-      />
-    </div>
-  )
-
-  if (!landing) return tabs
-  return (
-    <>
-      <div className={styles.field} aria-hidden />
-      <div className={styles.topBarSpace} aria-hidden />
-      {tabs}
-      <div className={styles.heroOffset} aria-hidden />
+      <CreatorSubNavView landing={landing} items={items} activeId={activeId} LinkComponent={RouteLink} />
     </>
   )
 }

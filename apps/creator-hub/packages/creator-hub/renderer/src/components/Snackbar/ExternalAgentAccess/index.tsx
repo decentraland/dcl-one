@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { SmartToyOutlinedIcon } from '/@/atoms/icons-material';
-import Button from '/@/atoms/Button';
+import { CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { t } from '/@/modules/store/translation/utils';
 import { useSettings } from '/@/hooks/useSettings';

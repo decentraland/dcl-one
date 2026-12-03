@@ -7,8 +7,11 @@
 }
 
 .DeployProgress .upload {
-  /* The track keeps the light tint of the brand it had before the ui3 atom. */
   --progress-track: #ffafbe;
+  --progress-fill: var(--brand);
+  --progress-transition: width 0.4s linear;
+  --progress-indeterminate-width: auto;
+  --progress-indeterminate-animation: deploy-progress-first 2.1s cubic-bezier(0.65, 0.815, 0.735, 0.395) infinite;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -33,19 +36,8 @@
   font-size: 14px;
 }
 
-/* The upload bar keeps the motion it had before the ui3 atom: a known value moves in 0.4 s, and with no known
-   value two bars cross the track. The second bar is the ::after box. */
-.DeployProgress .upload [role='progressbar'] > span {
-  transition: width 0.4s linear;
-}
-
+/* The upload animation uses a second bar beside the shared indeterminate fill. */
 @media (prefers-reduced-motion: no-preference) {
-  .DeployProgress .upload [role='progressbar'][data-indeterminate] > span {
-    left: 0;
-    width: auto;
-    animation: deploy-progress-first 2.1s cubic-bezier(0.65, 0.815, 0.735, 0.395) infinite;
-  }
-
   .DeployProgress .upload [role='progressbar'][data-indeterminate]::after {
     content: '';
     position: absolute;

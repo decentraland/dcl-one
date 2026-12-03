@@ -2,6 +2,7 @@
 .Select {
   /* The fill shows the focus, so the trigger has no ring. */
   --focus-ring-width: 0px;
+  --creator-focus-ring-width: 0px;
   padding: 4px 12px 2px 12px;
   border-radius: 8px;
 }

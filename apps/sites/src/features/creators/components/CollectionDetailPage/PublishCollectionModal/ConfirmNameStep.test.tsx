@@ -45,7 +45,7 @@ describe('ConfirmNameStep', () => {
     await userEvent.clear(input)
     await userEvent.type(input, '  Spooky Hats ')
     expect(screen.getByTestId('publish-name-count')).toHaveTextContent('14/32')
-    expect(screen.getByTestId('publish-name-accept').parentElement).toHaveTextContent('"Spooky Hats"')
+    expect(screen.getByTestId('publish-name-accept')).toHaveAccessibleName(/"Spooky Hats"/)
     await userEvent.click(screen.getByTestId('publish-name-accept'))
     await userEvent.click(screen.getByTestId('publish-name-confirm'))
     expect(onConfirm).toHaveBeenCalledWith({ name: 'Spooky Hats', email: 'jane.doe@example.com' })

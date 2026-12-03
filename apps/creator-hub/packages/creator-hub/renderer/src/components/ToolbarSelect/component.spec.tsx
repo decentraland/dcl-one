@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { SelectOption } from '/@/atoms/Select';
+import { SelectOption } from '@dcl/one-ui';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TestProviders } from '../../../tests/utils/TestProviders';

@@ -182,9 +182,9 @@ describe('PropertiesPanel', () => {
   it('exposes the wearable options as switches', async () => {
     render(<Harness />, { wrapper: Providers })
     const vrm = await screen.findByTestId('properties-panel-vrm-export')
-    expect(vrm).toHaveAttribute('aria-checked', 'true')
+    expect(vrm).toBeChecked()
     await userEvent.click(vrm)
-    expect(vrm).toHaveAttribute('aria-checked', 'false')
+    expect(vrm).not.toBeChecked()
     expect(screen.getByTestId('properties-panel-save')).toBeEnabled()
   })
 

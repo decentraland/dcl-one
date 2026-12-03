@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { cx } from '/@/lib/cx';
-import Popover from '/@/atoms/Popover';
+import { Popover } from '@dcl/one-ui';
 import { misc } from '#preload';
 import { t } from '/@/modules/store/translation/utils';
 import './styles.css';

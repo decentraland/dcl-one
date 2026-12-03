@@ -22,21 +22,21 @@
 }
 
 /* The export button: an outlined button with the disabled ink and a 20px start icon. */
-.AnalyticsDetailPage .DetailHeader .ExportAction .btn {
+.AnalyticsDetailPage .DetailHeader .ExportAction [data-button-appearance="creator-desktop"] {
   --btn-icon-margin: 0 0 0 -4px;
 
   min-width: 64px;
   letter-spacing: 0.4px;
 }
 
-.AnalyticsDetailPage .DetailHeader .ExportAction .btn[aria-disabled="true"] {
+.AnalyticsDetailPage .DetailHeader .ExportAction [data-button-appearance="creator-desktop"][aria-disabled="true"] {
   padding: 5px 15px;
   border: 1px solid var(--fill-5);
   box-shadow: none;
   color: var(--ctl-disabled-ink);
 }
 
-.AnalyticsDetailPage .DetailHeader .ExportAction .btn svg {
+.AnalyticsDetailPage .DetailHeader .ExportAction [data-button-appearance="creator-desktop"] svg {
   font-size: 20px;
 }
 

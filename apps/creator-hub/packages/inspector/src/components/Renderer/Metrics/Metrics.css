@@ -18,7 +18,7 @@
   gap: 8px;
 }
 
-.Metrics .Buttons .btn {
+.Metrics .Buttons [data-button-appearance="creator-desktop"] {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -30,24 +30,24 @@
   position: relative;
 }
 
-.Metrics .Buttons .btn:hover {
+.Metrics .Buttons [data-button-appearance="creator-desktop"]:hover {
   background-color: transparent;
 }
 
-.Metrics .Buttons .btn.Active svg {
+.Metrics .Buttons [data-button-appearance="creator-desktop"].Active svg {
   color: var(--base-06);
 }
 
-.Metrics .Buttons .btn.Disabled {
+.Metrics .Buttons [data-button-appearance="creator-desktop"].Disabled {
   opacity: 0.35;
   cursor: not-allowed;
 }
 
-.Metrics .Buttons .btn svg {
+.Metrics .Buttons [data-button-appearance="creator-desktop"] svg {
   color: var(--base-02);
 }
 
-.Metrics .Buttons .btn .WarningDot {
+.Metrics .Buttons [data-button-appearance="creator-desktop"] .WarningDot {
   position: absolute;
   top: 4px;
   right: 4px;
@@ -159,13 +159,13 @@
   background-color: var(--base-13);
 }
 
-.Metrics .Buttons .btn.LimitExceeded svg,
+.Metrics .Buttons [data-button-appearance="creator-desktop"].LimitExceeded svg,
 .Metrics > .Overlay .Item .Description.LimitExceeded,
 .Metrics > .Overlay .Item .Description.LimitExceeded .secondary {
   color: var(--warning-main);
 }
 
-.Metrics .Buttons .btn.Active.LimitExceeded svg {
+.Metrics .Buttons [data-button-appearance="creator-desktop"].Active.LimitExceeded svg {
   color: var(--warning-main);
 }
 

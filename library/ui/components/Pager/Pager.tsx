@@ -24,8 +24,9 @@ export type PagerProps = {
   /**
    * `backpack` has 34px page buttons and violet arrows. `shop` has 38px round pages, white-washed
    * arrows, and an ellipsis while more pages follow the window. The web catalogue keeps the first and last pages visible and stops at either end.
+   * Creators use a five-page window with both ends bounded.
    */
-  variant?: 'backpack' | 'shop' | 'catalogue'
+  variant?: 'backpack' | 'shop' | 'catalogue' | 'creators'
   /** The glyph of the previous arrow, 12px; the next arrow mirrors it. A chevron by default. */
   arrowIcon?: ReactNode
   /** The landmark's accessible name. "Pages" by default. */
@@ -66,6 +67,7 @@ export function Pager({
 }: PagerProps) {
   if (!(count > 1)) return null
   const catalogue = variant === 'catalogue'
+  const bounded = catalogue || variant === 'creators'
   const pages = catalogue ? catalogueWindow(page, count) : pageWindow(page, count)
   const lastVisiblePage = pages[pages.length - 1]
   const more =
@@ -82,7 +84,7 @@ export function Pager({
         type="button"
         className={styles.arrow}
         aria-label={previousLabel}
-        disabled={catalogue && page <= 0}
+        disabled={bounded && page <= 0}
         onClick={() => onChange(page === 0 ? count - 1 : page - 1)}
       >
         <span className={styles.glyph}>{arrowIcon}</span>
@@ -115,7 +117,7 @@ export function Pager({
         type="button"
         className={`${styles.arrow} ${styles.next}`}
         aria-label={nextLabel}
-        disabled={catalogue && page >= count - 1}
+        disabled={bounded && page >= count - 1}
         onClick={() => onChange(page >= count - 1 ? 0 : page + 1)}
       >
         <span className={styles.glyph}>{arrowIcon}</span>

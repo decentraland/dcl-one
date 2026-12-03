@@ -167,8 +167,11 @@ class UIDesignerPageObject {
       () => page.locator('role=menuitem').first().waitFor({ state: 'visible', timeout: 2_000 }),
       { retries: 4 },
     );
-    const items = await page.locator('role=menuitem').allTextContents();
+    const menuItems = page.getByRole('menuitem');
+    const items = await menuItems.allTextContents();
     await page.keyboard.press('Escape');
+    // A closing menu remains visible through its exit animation.
+    await menuItems.first().waitFor({ state: 'hidden', timeout: 2_000 });
     return items.map(t => t.trim());
   }
 

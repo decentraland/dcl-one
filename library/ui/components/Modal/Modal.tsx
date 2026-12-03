@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { DialogHTMLAttributes, ReactNode, RefObject } from 'react'
 import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
 import { CloseButton } from '../CloseButton/CloseButton'
 import styles from './Modal.module.css'
+import creatorStyles from './CreatorModal.module.css'
 import { ModalPortalContext } from './ModalPortalContext'
 
 export type ModalProps = Omit<
@@ -30,7 +31,11 @@ export type ModalProps = Omit<
    * a start-aligned card on the Sites gradient that fills the screen on a phone. Its column
    * lets an overflowing child list shrink and scroll while the heading and other controls stay in view.
    */
-  layout?: 'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list'
+  layout?: 'message' | 'gallery' | 'drawer' | 'sheet' | 'detail' | 'scene' | 'list' | 'creator'
+  /** The creator form dialog can fit a success message, a wizard or an edge-to-edge editor. */
+  creatorSize?: 'default' | 'medium' | 'large' | 'wide'
+  creatorCompact?: boolean
+  creatorFlush?: boolean
   /**
    * `scene` only: the dialog is the page's main content, such as a place's own page. It is
    * server-rendered shown, so it paints before the page hydrates, its title is the page's `h1`, and
@@ -70,6 +75,7 @@ export type ModalProps = Omit<
   /** Shows the close button in the corner. Defaults to `true`; without it an action must close the dialog. */
   closeButton?: boolean
   closeLabel?: string
+  closeButtonTestId?: string
   /** Where focus goes when the dialog closes. Defaults to the element that had focus when it opened. */
   returnFocusRef?: RefObject<HTMLElement | null>
   /** Where focus goes if the opener or designated return element was removed while open. */
@@ -82,6 +88,27 @@ export type ModalProps = Omit<
 // repeats it for the in-page and pre-hydration styles; change the three together.
 const PAGE_ON_PHONE = '(max-width: 599.95px)'
 const nativeDialogs = new Set<HTMLDialogElement>()
+let scrollLocks = 0
+let restoreScroll: (() => void) | undefined
+
+function lockPageScroll() {
+  const root = document.documentElement
+  if (scrollLocks++ === 0) {
+    const { overflow, paddingRight } = root.style
+    const scrollbar = window.innerWidth - root.clientWidth
+    root.style.overflow = 'hidden'
+    if (scrollbar > 0) root.style.paddingRight = `${scrollbar}px`
+    restoreScroll = () => {
+      root.style.overflow = overflow
+      root.style.paddingRight = paddingRight
+    }
+  }
+  return () => {
+    if (--scrollLocks !== 0) return
+    restoreScroll?.()
+    restoreScroll = undefined
+  }
+}
 
 function isOutside(dialog: HTMLDialogElement, x: number, y: number) {
   const box = dialog.getBoundingClientRect()
@@ -93,8 +120,8 @@ function show(dialog: HTMLDialogElement) {
   if (dialog.open) return
   if (typeof dialog.showModal === 'function') {
     dialog.showModal()
-    nativeDialogs.add(dialog)
   } else dialog.setAttribute('open', '')
+  nativeDialogs.add(dialog)
 }
 
 // Shown in the page flow: not modal, so the page stays interactive and scrolls.
@@ -120,6 +147,9 @@ function hide(dialog: HTMLDialogElement) {
 export function Modal({
   title,
   layout = 'message',
+  creatorSize = 'default',
+  creatorCompact = false,
+  creatorFlush = false,
   open = true,
   pageContent = false,
   titleHidden = false,
@@ -135,6 +165,7 @@ export function Modal({
   closeOnEscape = true,
   closeButton = true,
   closeLabel = 'Close',
+  closeButtonTestId,
   returnFocusRef,
   returnFocusFallbackRef,
   initialFocusRef,
@@ -144,19 +175,21 @@ export function Modal({
   ...rest
 }: ModalProps) {
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null)
-  const overlays = useRef(new Set<() => void>())
-  const register = useCallback((close: () => void) => {
-    overlays.current.add(close)
+  const parentModal = useContext(ModalPortalContext)
+  const overlays = useRef(new Map<() => void, boolean>())
+  const register = useCallback((close: () => void, keepPriority = false) => {
+    overlays.current.set(close, keepPriority)
     return () => {
       overlays.current.delete(close)
     }
   }, [])
   const modal = useMemo(() => ({ portal: dialog, register }), [dialog, register])
   const dismissOverlay = useCallback(() => {
-    const closeOverlay = Array.from(overlays.current).at(-1)
-    if (!closeOverlay) return false
+    const top = Array.from(overlays.current).at(-1)
+    if (!top) return false
+    const [closeOverlay, keepPriority] = top
     // A controlled overlay can keep itself open after a dismissal request.
-    overlays.current.delete(closeOverlay)
+    if (!keepPriority) overlays.current.delete(closeOverlay)
     closeOverlay()
     return true
   }, [])
@@ -173,6 +206,7 @@ export function Modal({
 
   const inPage = pageContent && layout === 'scene'
   const detailed = layout === 'detail' || layout === 'scene'
+  const creator = layout === 'creator'
   // A page's own card names the page too, so its title is the page's main heading.
   const Heading = inPage ? 'h1' : 'h2'
   const heading = (
@@ -189,12 +223,12 @@ export function Modal({
     if (!dialog || !open) return
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const returnTo = returnFocusRef?.current ?? opener
-    const root = document.documentElement
-    const { overflow, paddingRight } = root.style
     let modal = false
+    let active = true
+    let releaseScroll: (() => void) | undefined
     const unlock = () => {
-      root.style.overflow = overflow
-      root.style.paddingRight = paddingRight
+      releaseScroll?.()
+      releaseScroll = undefined
     }
     const phone =
       inPage && typeof window.matchMedia === 'function' ? window.matchMedia(PAGE_ON_PHONE) : null
@@ -210,29 +244,21 @@ export function Modal({
       if (modal) return
       if (inPage) hide(dialog)
       modal = true
-      // The scrollbar's width becomes padding, so hiding it does not shift the page.
-      const scrollbar = window.innerWidth - root.clientWidth
-      root.style.overflow = 'hidden'
-      if (scrollbar > 0) root.style.paddingRight = `${scrollbar}px`
+      releaseScroll = lockPageScroll()
       show(dialog)
-      initialFocusRef?.current?.focus()
+      const initial = initialFocusRef?.current ?? (creator ? dialog : null)
+      initial?.focus()
     }
-    const dismissFromOutside = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
-      if (event.target instanceof Node && dialog.contains(event.target)) return
-      // A native dialog can lose focus to the body. Only the topmost modal gets that Escape.
-      const top = Array.from(nativeDialogs)
-        .filter((candidate) => candidate.open)
-        .at(-1)
-      if (top ? top !== dialog : !phone?.matches) return
-      if (dismissOverlay()) event.preventDefault()
-    }
-    place()
+    // Effects of a nested dialog can run before its containing dialog's effect.
+    if (parentModal)
+      queueMicrotask(() => {
+        if (active) place()
+      })
+    else place()
     phone?.addEventListener('change', place)
-    document.addEventListener('keydown', dismissFromOutside)
     return () => {
+      active = false
       phone?.removeEventListener('change', place)
-      document.removeEventListener('keydown', dismissFromOutside)
       hide(dialog)
       unlock()
       const target = returnTo?.isConnected ? returnTo : returnFocusFallbackRef?.current
@@ -245,8 +271,33 @@ export function Modal({
     initialFocusRef,
     inPage,
     open,
-    dismissOverlay
+    parentModal,
+    creator
   ])
+
+  useEffect(() => {
+    if (!dialog || !open) return
+    const dismissFromOutside = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.target instanceof Node && dialog.contains(event.target)) return
+      // Removing the focused control can leave focus on the body.
+      const top = Array.from(nativeDialogs)
+        .filter((candidate) => candidate.open)
+        .at(-1)
+      const inFlow = inPage && window.matchMedia?.(PAGE_ON_PHONE).matches
+      if (top ? top !== dialog : !inFlow) return
+      if (dismissOverlay()) {
+        event.preventDefault()
+        return
+      }
+      if (creator && closeOnEscape && dismissible) {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    document.addEventListener('keydown', dismissFromOutside)
+    return () => document.removeEventListener('keydown', dismissFromOutside)
+  }, [dialog, open, dismissOverlay, inPage, creator, closeOnEscape, dismissible, onClose])
 
   const describedByIds = [description != null ? descriptionId : undefined, describedBy]
     .filter(Boolean)
@@ -256,9 +307,13 @@ export function Modal({
     <dialog
       {...rest}
       ref={setDialog}
-      className={[styles.root, className].filter(Boolean).join(' ')}
+      className={[styles.root, creator && creatorStyles.root, className].filter(Boolean).join(' ')}
       data-layout={layout === 'message' ? undefined : layout}
+      data-creator-size={creator ? creatorSize : undefined}
+      data-compact={(creator && creatorCompact) || undefined}
+      data-flush={(creator && creatorFlush) || undefined}
       data-page={inPage || undefined}
+      tabIndex={creator ? -1 : rest.tabIndex}
       // A page dialog is server-rendered shown; the effect then decides between the page and the top layer.
       open={(open && inPage) || undefined}
       aria-labelledby={titleId}
@@ -266,6 +321,10 @@ export function Modal({
       onKeyDown={(event) => {
         onKeyDown?.(event)
         if (event.defaultPrevented) return
+        const top = Array.from(nativeDialogs)
+          .filter((candidate) => candidate.open)
+          .at(-1)
+        if (top && top !== event.currentTarget) return
         if (event.key === 'Escape') {
           event.preventDefault()
           dismissLayer()
@@ -319,42 +378,71 @@ export function Modal({
       }}
     >
       <ModalPortalContext.Provider value={modal}>
-        {closeButton ? (
-          <CloseButton
-            variant={detailed ? 'filled' : 'plain'}
-            className={styles.close}
-            aria-label={closeLabel}
-            onClick={dismiss}
-            disabled={!dismissible}
-          />
-        ) : null}
-        {/* A cover carries its own visible title, so the hidden one is read first, before it. */}
-        {detailed ? heading : null}
-        {image != null ? <div className={styles.image}>{image}</div> : null}
-        <div className={styles.body}>
-          {detailed && description == null ? null : (
-            <div className={styles.text}>
-              {detailed ? null : heading}
-              {description != null ? (
-                <div id={descriptionId} className={styles.description}>
-                  {description}
+        {creator ? (
+          <>
+            <div className={creatorStyles.titleBar} data-hidden={titleHidden || undefined}>
+              <h2
+                id={titleId}
+                className={creatorStyles.title}
+                data-hidden={titleHidden || undefined}
+              >
+                {title}
+              </h2>
+              {closeButton && (
+                <CloseButton
+                  className={creatorStyles.close}
+                  aria-label={closeLabel}
+                  data-testid={closeButtonTestId}
+                  onClick={dismiss}
+                  disabled={!dismissible}
+                />
+              )}
+            </div>
+            <div className={creatorStyles.body} data-titleless={titleHidden || undefined}>
+              {children}
+            </div>
+          </>
+        ) : (
+          <>
+            {closeButton ? (
+              <CloseButton
+                variant={detailed ? 'filled' : 'plain'}
+                className={styles.close}
+                aria-label={closeLabel}
+                data-testid={closeButtonTestId}
+                onClick={dismiss}
+                disabled={!dismissible}
+              />
+            ) : null}
+            {/* A cover carries its own visible title, so the hidden one is read first, before it. */}
+            {detailed ? heading : null}
+            {image != null ? <div className={styles.image}>{image}</div> : null}
+            <div className={styles.body}>
+              {detailed && description == null ? null : (
+                <div className={styles.text}>
+                  {detailed ? null : heading}
+                  {description != null ? (
+                    <div id={descriptionId} className={styles.description}>
+                      {description}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+              {children != null ? <div className={styles.content}>{children}</div> : null}
+              {checkbox ? (
+                <div className={styles.checkbox}>
+                  <CheckboxLabel {...checkbox} />
                 </div>
               ) : null}
             </div>
-          )}
-          {children != null ? <div className={styles.content}>{children}</div> : null}
-          {checkbox ? (
-            <div className={styles.checkbox}>
-              <CheckboxLabel {...checkbox} />
-            </div>
-          ) : null}
-        </div>
-        {actions != null ? (
-          <div className={styles.actions}>
-            {divider ? <hr className={styles.divider} /> : null}
-            <div className={styles.buttons}>{actions}</div>
-          </div>
-        ) : null}
+            {actions != null ? (
+              <div className={styles.actions}>
+                {divider ? <hr className={styles.divider} /> : null}
+                <div className={styles.buttons}>{actions}</div>
+              </div>
+            ) : null}
+          </>
+        )}
       </ModalPortalContext.Provider>
     </dialog>
   )

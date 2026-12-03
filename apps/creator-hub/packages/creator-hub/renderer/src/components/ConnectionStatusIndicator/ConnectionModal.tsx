@@ -1,6 +1,6 @@
 import { useCallback, useState, useEffect, useRef } from 'react';
-import Button from '/@/atoms/Button';
-import IconButton from '/@/atoms/IconButton';
+import { CreatorDesktopButton as Button, CreatorIconButton as IconButton } from '@dcl/one-ui';
+
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
 import { SignalWifiOffIcon, RefreshIcon, CloseIcon } from '/@/atoms/icons-material';

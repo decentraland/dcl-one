@@ -1,5 +1,6 @@
 // Path data: @mui/icons-material 5.18.0 (MIT). The licence text is in ./assets/mui-icons-material/LICENSE.
 import type { ReactNode, SVGAttributes } from 'react';
+import { GeneralAdd } from '@dcl/one-ui';
 import styles from './icons-material.module.css';
 
 export type IconProps = Omit<SVGAttributes<SVGSVGElement>, 'fontSize' | 'title'> & {
@@ -8,7 +9,7 @@ export type IconProps = Omit<SVGAttributes<SVGSVGElement>, 'fontSize' | 'title'>
   title?: string;
 };
 
-function icon(body: ReactNode) {
+function icon(body: ReactNode | typeof GeneralAdd) {
   return function Icon({
     fontSize = 'medium',
     tone = 'inherit',
@@ -16,17 +17,30 @@ function icon(body: ReactNode) {
     className,
     ...rest
   }: IconProps) {
+    const svgProps = {
+      className: className ? styles.root + ' ' + className : styles.root,
+      'data-size': fontSize,
+      'data-tone': tone,
+      focusable: false,
+      role: title ? 'img' : undefined,
+      'aria-label': title,
+      'aria-hidden': title ? undefined : true,
+      ...rest,
+    };
+    if (typeof body === 'function') {
+      const SharedIcon = body;
+      return (
+        <SharedIcon
+          size="1em"
+          {...svgProps}
+        />
+      );
+    }
+
     return (
       <svg
-        className={className ? styles.root + ' ' + className : styles.root}
         viewBox="0 0 24 24"
-        data-size={fontSize}
-        data-tone={tone}
-        focusable="false"
-        role={title ? 'img' : undefined}
-        aria-label={title}
-        aria-hidden={title ? undefined : true}
-        {...rest}
+        {...svgProps}
       >
         {title ? <title>{title}</title> : null}
         {body}
@@ -38,7 +52,7 @@ function icon(body: ReactNode) {
 export const AccountTreeOutlinedIcon = icon(
   <path d="M22 11V3h-7v3H9V3H2v8h7V8h2v10h4v3h7v-8h-7v3h-2V8h2v3zM7 9H4V5h3zm10 6h3v4h-3zm0-10h3v4h-3z" />,
 );
-export const AddIcon = icon(<path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z" />);
+export const AddIcon = icon(GeneralAdd);
 export const AddCommentOutlinedIcon = icon(
   <path d="M22 4c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h14l4 4zm-2 13.17L18.83 16H4V4h16zM13 5h-2v4H7v2h4v4h2v-4h4V9h-4z" />,
 );

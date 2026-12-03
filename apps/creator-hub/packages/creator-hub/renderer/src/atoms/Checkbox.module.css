@@ -1,0 +1,15 @@
+.root {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-7);
+  user-select: none;
+}
+.root [data-checkbox-label] { line-height: 18px; }
+.root [data-checkbox-label] :is(a, b) { color: var(--text); }
+.root[data-disabled] { cursor: default; opacity: .5; }
+.root[data-size='sm'] { gap: 8px; }
+.root[data-size='sm'] [data-checkbox-label] { line-height: 14px; }

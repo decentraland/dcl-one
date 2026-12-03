@@ -1,8 +1,11 @@
 /* The tip renders in a portal on the body: it gets the tokens of the shared tooltip here. */
 .InfoTooltip {
   --panel: var(--gray-0);
+  --creator-panel: var(--gray-0);
   --text: var(--title);
+  --creator-text: var(--title);
   --shadow-panel: var(--shadow-tooltip);
+  --creator-shadow-panel: var(--shadow-tooltip);
 }
 
 .InfoTooltip a {

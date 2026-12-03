@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import './toggle.css';
+import { useEffect } from 'react';
+import { Switch } from '@dcl/one-ui';
 
 type ToggleProps = {
   checked?: boolean;
@@ -10,61 +10,45 @@ type ToggleProps = {
   disabled?: boolean;
   id?: string;
   className?: string;
+  label?: string;
   /** "small" is 34 x 20, for a switch inside a menu row. */
   size?: 'medium' | 'small';
 };
 
-// A host that is not built by Vite has no `import.meta.env`.
-function isDev(): boolean {
-  return import.meta.env?.DEV === true;
-}
-
 export default function Toggle({
   checked,
-  defaultChecked = false,
+  defaultChecked,
   onChange,
   ariaLabel,
   ariaLabelledBy,
-  disabled = false,
+  disabled,
   id,
   className,
-  size = 'medium',
+  label,
+  size,
 }: ToggleProps) {
-  const [internal, setInternal] = useState(defaultChecked);
-  const isControlled = checked !== undefined;
-  const on = isControlled ? checked : internal;
-
   useEffect(() => {
-    if (isDev() && !ariaLabel && !ariaLabelledBy) {
-      console.warn(
-        'Toggle: rendered without ariaLabel/ariaLabelledBy \u{2014} the switch has no accessible name. Pass ariaLabel (or ariaLabelledBy) so screen readers can announce what it controls.',
-      );
+    if (import.meta.env?.DEV === true && !label && !ariaLabel && !ariaLabelledBy) {
+      console.warn('Toggle requires a label or a labelled element.');
     }
-  }, [ariaLabel, ariaLabelledBy]);
-
-  function toggle() {
-    if (!isControlled) setInternal(!on);
-    onChange?.(!on);
-  }
+  }, [label, ariaLabel, ariaLabelledBy]);
 
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
+    <Switch
+      appearance="creator-desktop"
+      label={label ?? ariaLabel ?? ''}
+      labelHidden={label === undefined}
+      labelPosition="end"
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
-      id={id}
-      className={
-        'toggle' +
-        (size === 'small' ? ' toggle--small' : '') +
-        (on ? ' is-on' : '') +
-        (className ? ' ' + className : '')
-      }
+      aria-checked={checked}
+      checked={checked}
+      defaultChecked={checked === undefined ? defaultChecked : undefined}
       disabled={disabled}
-      onClick={toggle}
-    >
-      <span className="toggle__knob" />
-    </button>
+      onCheckedChange={onChange}
+      id={id}
+      size={size === 'small' ? 'sm' : 'md'}
+      className={['toggle', className].filter(Boolean).join(' ')}
+    />
   );
 }

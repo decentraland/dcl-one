@@ -1,16 +1,19 @@
 import { useCallback, useState } from 'react';
-import IconButton from '/@/atoms/IconButton';
+import {
+  CreatorIconButton as IconButton,
+  CreatorTextField as TextField,
+  CreatorDesktopButton as Button,
+} from '@dcl/one-ui';
+
 import { FolderIcon } from '/@/atoms/icons-material';
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
-import TextField from '/@/atoms/TextField';
 
 import { t } from '/@/modules/store/translation/utils';
 
 import { useWorkspace } from '/@/hooks/useWorkspace';
 
 import { PublishModal as Modal } from '../PublishProject/PublishModal';
-import Button from '/@/atoms/Button';
 
 import type { Props, Value } from './types';
 

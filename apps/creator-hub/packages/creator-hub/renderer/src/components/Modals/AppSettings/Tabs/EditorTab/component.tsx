@@ -1,7 +1,7 @@
 import { useCallback, useId } from 'react';
 import Checkbox from '/@/atoms/Checkbox';
-import IconButton from '/@/atoms/IconButton';
-import Select, { SelectOption } from '/@/atoms/Select';
+import { CreatorIconButton as IconButton, Select, SelectOption } from '@dcl/one-ui';
+
 import Spinner from '/@/atoms/Spinner';
 import Text from '/@/atoms/Text';
 

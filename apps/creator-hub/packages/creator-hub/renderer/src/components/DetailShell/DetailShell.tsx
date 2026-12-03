@@ -1,13 +1,13 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import AvatarFace from '/@/atoms/AvatarFace';
-import { Tab, Tabs } from '/@/atoms/Tabs';
+import { Tabs as Tab, TabsBar, CreatorDesktopButton as Button } from '@dcl/one-ui';
 
 import { useProfile } from '/@/hooks/useProfile';
 import { t } from '/@/modules/store/translation/utils';
 
 import { AvatarWithInfo } from '../AvatarWithInfo';
-import Button from '/@/atoms/Button';
+
 import { Container } from '../Container';
 import { useDisplayName } from '../LandDetailPage/access/useDisplayName';
 import { EmptyState } from '../ManagePage/EmptyState';
@@ -191,22 +191,27 @@ export function DetailShell({ title, basePath, people, menu, tabs, activeTab, ch
           {menu}
         </div>
       </div>
-      <Tabs
+      <TabsBar
         className={styles.tabBar}
-        value={activeTab}
+        appearance="creator"
+        activation="manual"
+        label=""
         aria-labelledby={titleId}
-        onChange={next => leave(`${basePath}/${next}`, true)}
       >
         {tabs.map(tab => (
           <Tab
             key={tab.value}
             className={styles.tab}
-            value={tab.value}
+            appearance="creator"
+            selected={activeTab === tab.value}
+            onClick={() => {
+              if (activeTab !== tab.value) leave(`${basePath}/${tab.value}`, true);
+            }}
             label={tab.label}
             aria-controls={PANEL_ID}
           />
         ))}
-      </Tabs>
+      </TabsBar>
       <div
         role="tabpanel"
         id={PANEL_ID}
