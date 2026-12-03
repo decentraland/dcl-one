@@ -385,6 +385,10 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   short by `--timeout-frames`. `/debug_pointer [true|false]` (preview only) shows or hides the
   pointer target in the debug overlay and replies JSON with what the pointer targets now: its
   `kind`, `container`, `inPlayerScene`, distances, entries and the `ray`.
+- Scene logs: `/scene_logs [count] [--since seq] [--severity level] [--client]` reads the scene's
+  log lines after a header `latestSeq=N dropped=N source=scene`: pass the last `latestSeq` as
+  `--since` to get only newer lines, `--client` adds the engine's warnings and errors as
+  `[client:<target>]` (`docs/guidelines/running.md`).
 - Scenes: `/teleport x y [realm] --wait [--timeout-seconds S]` and `/reload --current --wait`
   answer once the parcel's scene runs, shows its content (past tick 5, nothing blocking it) and a
   frame with it was presented (`settled`, `sceneState`, `ticksWaited`, `renderedFrames`,
