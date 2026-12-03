@@ -50,6 +50,8 @@ use wallet::{
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
 const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
+const SCENE_HOST_ARENAS: &str = "2";
+const SCENE_HOST_TRIM_SECS: &str = "10";
 
 // The shared launch params (realm, position, preview, base domain, pulse server, content
 // server, and whatever gets added later — accepted here automatically) plus the headless-only
@@ -453,6 +455,18 @@ fn main() -> AppExit {
     }
     if std::env::var_os(dcl_deno_ipc::SCENE_DROP_SOURCE_ENV).is_none() {
         std::env::set_var(dcl_deno_ipc::SCENE_DROP_SOURCE_ENV, "1");
+    }
+    // V8's native allocations: capped arenas, freed memory returned as the engine's own is
+    if common::util::headless_switch("SCENE_HOST_ALLOCATOR") {
+        if std::env::var_os(dcl_deno_ipc::SCENE_MALLOC_ARENAS_ENV).is_none() {
+            std::env::set_var(dcl_deno_ipc::SCENE_MALLOC_ARENAS_ENV, SCENE_HOST_ARENAS);
+        }
+        if std::env::var_os(dcl_deno_ipc::SCENE_MALLOC_TRIM_SECS_ENV).is_none() {
+            std::env::set_var(
+                dcl_deno_ipc::SCENE_MALLOC_TRIM_SECS_ENV,
+                SCENE_HOST_TRIM_SECS,
+            );
+        }
     }
     // one V8 background thread: idle scene isolates need little GC help
     if std::env::var_os(dcl_deno_ipc::SCENE_V8_PLATFORM_THREADS_ENV).is_none() {

@@ -47,6 +47,8 @@ pub const SCENE_V8_FLAGS_ENV: &str = "DCL_SCENE_V8_FLAGS";
 
 /// must be called from main thread on linux before any isolates are created
 pub fn init_runtime() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    configure_native_allocator();
     if let Ok(flags) = std::env::var(SCENE_V8_FLAGS_ENV) {
         // the first entry stands for the program name
         let args = std::iter::once(String::new())
@@ -68,6 +70,52 @@ pub fn init_runtime() {
     deno_core::JsRuntime::init_platform(
         threads.map(|n| deno_core::v8::new_default_platform(n, false).make_shared()),
     );
+}
+
+/// Cap on glibc malloc arenas, which hold V8's native allocations; the headless server sets it
+/// for its JS sidecar. Unset or 0 = glibc's default of one per scene thread.
+pub const SCENE_MALLOC_ARENAS_ENV: &str = "DCL_SCENE_MALLOC_ARENAS";
+
+/// Seconds between returning freed native memory to the OS; the headless server sets it for its
+/// JS sidecar. Unset or 0 = never.
+pub const SCENE_MALLOC_TRIM_SECS_ENV: &str = "DCL_SCENE_MALLOC_TRIM_SECS";
+
+/// V8 allocates its native memory with glibc malloc, whatever the Rust allocator is: a removed
+/// scene's arena stays committed and a scene added later gets a new one.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn configure_native_allocator() {
+    let number = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|n| *n > 0)
+    };
+    if let Some(arenas) = number(SCENE_MALLOC_ARENAS_ENV) {
+        // SAFETY: mallopt takes integers; called before V8 starts any thread
+        if unsafe {
+            libc::mallopt(
+                libc::M_ARENA_MAX,
+                libc::c_int::try_from(arenas).unwrap_or(libc::c_int::MAX),
+            )
+        } != 1
+        {
+            bevy::log::warn!("could not limit malloc arenas to {arenas}");
+        }
+    }
+    if let Some(secs) = number(SCENE_MALLOC_TRIM_SECS_ENV) {
+        let interval = std::time::Duration::from_secs(u64::from(secs));
+        let spawned = std::thread::Builder::new()
+            .name("malloc-trim".into())
+            .stack_size(64 * 1024)
+            .spawn(move || loop {
+                std::thread::sleep(interval);
+                // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
+                unsafe { libc::malloc_trim(0) };
+            });
+        if let Err(e) = spawned {
+            bevy::log::warn!("could not start the malloc trim thread: {e}");
+        }
+    }
 }
 
 /// `1`: a scene's source is dropped once loaded; the headless server sets it for its sidecar.
