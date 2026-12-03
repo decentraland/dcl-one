@@ -14,8 +14,9 @@ type Next = (error?: unknown) => void;
 
 /**
  * The file under `base` that the static handler answers `pathname` with, if it may be one.
- * `pathname` is the request's path as sent: the static handler reads it without resolving it as
- * a URL, so `//a/b.js` is `a/b.js` here too. Paths it would resolve further get no validator.
+ * `pathname` is the request's path as sent, up to the first `?` or `#`: the static handler reads
+ * it without resolving it as a URL, so `//a/b.js` is `a/b.js` here too. Paths it would resolve
+ * further get no validator.
  */
 export function staticFile(base: string, pathname: string): string | undefined {
   let decoded: string;
@@ -43,9 +44,11 @@ async function digest(file: string): Promise<string> {
  * Sets `ETag` from the bytes of the file the static handler mounted on `root` is about to send.
  * Mount it before that handler, which keeps a validator already set and answers conditional
  * requests against it. Each file is read once for as long as its size and time stay the same;
- * `warm` reads every file ahead of its first request.
+ * `warm` reads every file ahead of its first request. A read that fails is tried again by the
+ * next request. Pair it with `lastModified: false` on the static handler: the fixed time is a
+ * validator too, and a cache revalidating by date alone would keep a changed file.
  */
-export function contentEtag(root: string) {
+export function contentEtag(root: string, read: (file: string) => Promise<string> = digest) {
   const base = resolve(root);
   const known = new Map<string, Known>();
   const etagOf = async (file: string): Promise<string | undefined> => {
@@ -53,7 +56,7 @@ export function contentEtag(root: string) {
     if (!found.isFile()) return undefined;
     let entry = known.get(file);
     if (!entry || entry.size !== found.size || entry.mtimeMs !== found.mtimeMs) {
-      entry = { size: found.size, mtimeMs: found.mtimeMs, etag: digest(file) };
+      entry = { size: found.size, mtimeMs: found.mtimeMs, etag: read(file) };
       known.set(file, entry);
       entry.etag.catch(() => known.get(file) === entry && known.delete(file));
     }
@@ -76,7 +79,7 @@ export function contentEtag(root: string) {
   const handler = async (req: IncomingMessage, res: ServerResponse, next: Next) => {
     if (req.method === "GET" || req.method === "HEAD") {
       try {
-        const file = staticFile(base, (req.url ?? "/").split("?")[0]);
+        const file = staticFile(base, (req.url ?? "/").split(/[?#]/)[0]);
         const etag = file && (await etagOf(file));
         if (etag) res.setHeader("ETag", etag);
       } catch {

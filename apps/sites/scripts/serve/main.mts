@@ -1,7 +1,7 @@
 // The built Sites server: `node scripts/serve/main.mts <server-build-path>`. It serves what
 // @react-router/serve's own CLI serves, the same way (/assets immutable, every other client file
 // revalidated, then the routes; PORT and HOST name the listener), with one difference: the
-// revalidated files answer with a validator of their bytes (content-etag.mts). It follows that
+// revalidated files answer with a validator of their bytes and no date (content-etag.mts). It follows that
 // CLI as of the version upstream.test.mts names; compare the two again when the version changes.
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -49,10 +49,12 @@ const app = express();
 app.disable("x-powered-by");
 app.use(compression());
 app.use(path.posix.join(mount, "assets"), express.static(path.join(client, "assets"), { immutable: true, maxAge: "1y" }));
+// The revalidated files: validated by their bytes alone, so without the packaged build's one date.
 const validators = contentEtag(client);
-app.use(mount, validators, express.static(client), dropEtag);
+app.use(mount, validators, express.static(client, { lastModified: false }), dropEtag);
 app.use(express.static("public", { maxAge: "1h" }));
-app.use("/.well-known", express.static(path.join(client, ".well-known")));
+const wellKnown = path.join(client, ".well-known");
+app.use("/.well-known", contentEtag(wellKnown), express.static(wellKnown, { lastModified: false }), dropEtag);
 app.use(morgan("tiny"));
 app.all("/{*splat}", createRequestHandler({ build, mode: process.env.NODE_ENV }));
 

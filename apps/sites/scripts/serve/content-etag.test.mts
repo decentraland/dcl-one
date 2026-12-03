@@ -64,6 +64,19 @@ describe("contentEtag", () => {
     expect(await etag(contentEtag(root), "/a.js")).not.toBe(first);
   });
 
+  it("tries a failed read again on the next request", async () => {
+    put("a.js", "one");
+    let reads = 0;
+    const handler = contentEtag(root, async () => {
+      if (++reads === 1) throw new Error("unreadable");
+      return 'W/"second"';
+    });
+    expect(await etag(handler, "/a.js")).toBeUndefined();
+    expect(await etag(handler, "/a.js")).toBe('W/"second"');
+    expect(await etag(handler, "/a.js")).toBe('W/"second"');
+    expect(reads).toBe(2);
+  });
+
   it("warms every file but the skipped directories", async () => {
     put("play/engine/a.wasm", "one");
     put("assets/b.js", "one");
@@ -83,6 +96,8 @@ describe("contentEtag", () => {
     expect(await etag(handler, "//a/b.js")).toBe(await etag(handler, "/a/b.js"));
     expect(await etag(handler, "//a/b.js")).not.toBe(await etag(handler, "/b.js"));
     expect(await etag(handler, "//[")).toBeUndefined();
+    put("b.js#x", "fragment");
+    expect(await etag(handler, "/b.js#x")).toBe(await etag(handler, "/b.js"));
   });
 
   it("answers a directory with its index page", async () => {

@@ -3,7 +3,7 @@
 // conditional requests against it, and a request it leaves to the routes carries none.
 import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import type { Server } from "node:http";
+import { request, type Server } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -25,7 +25,13 @@ beforeAll(async () => {
   writeFileSync(join(root, "play/build.js"), GLUE);
   utimesSync(join(root, "play/build.js"), new Date(1000), new Date(1000));
   const app = express();
-  app.use("/", contentEtag(root), express.static(root), dropEtag);
+  mkdirSync(join(root, ".well-known"));
+  writeFileSync(join(root, ".well-known/build.json"), GLUE);
+  utimesSync(join(root, ".well-known/build.json"), new Date(1000), new Date(1000));
+  // As main.mts mounts them.
+  app.use("/", contentEtag(root), express.static(root, { lastModified: false }), dropEtag);
+  const wellKnown = join(root, ".well-known");
+  app.use("/.well-known", contentEtag(wellKnown), express.static(wellKnown, { lastModified: false }), dropEtag);
   app.all("/{*splat}", (_req: unknown, res: { json(body: unknown): void }) => res.json({ route: true }));
   await new Promise<void>((listening) => {
     server = app.listen(0, "127.0.0.1", () => listening());
@@ -38,25 +44,47 @@ afterAll(() => {
 });
 
 const expected = `W/"${createHash("sha256").update(GLUE).digest("hex").slice(0, 32)}"`;
+// The validator of the file's size and the packaged build's time, and that time as a date.
+const SIZED = `W/"${GLUE.length.toString(16)}-3e8"`;
+const PACKAGED = new Date(1000).toUTCString();
+
+// Not fetch(): with a conditional header it also sends `Cache-Control: no-cache`, and the static
+// handler then answers 200 whatever the validator.
+function revalidate(path: string, headers: Record<string, string>): Promise<{ status: number; etag?: string }> {
+  return new Promise((done, fail) => {
+    request(`${origin}${path}`, { headers }, (res) => {
+      res.resume();
+      done({ status: res.statusCode ?? 0, etag: res.headers.etag });
+    })
+      .on("error", fail)
+      .end();
+  });
+}
 
 describe("the static handler behind contentEtag", () => {
   it("sends the validator of the file's bytes", async () => {
     const response = await fetch(`${origin}/play/build.js`);
     expect(response.status).toBe(200);
     expect(response.headers.get("etag")).toBe(expected);
+    expect(response.headers.get("last-modified")).toBeNull();
     expect(await response.text()).toBe(GLUE);
   });
 
   it("answers 304 to that validator", async () => {
-    const response = await fetch(`${origin}/play/build.js`, { headers: { "If-None-Match": expected } });
-    expect(response.status).toBe(304);
+    expect((await revalidate("/play/build.js", { "If-None-Match": expected })).status).toBe(304);
   });
 
   it("sends the file again to a validator of its size and time", async () => {
-    const sized = `W/"${GLUE.length.toString(16)}-3e8"`;
-    const response = await fetch(`${origin}/play/build.js`, { headers: { "If-None-Match": sized } });
-    expect(response.status).toBe(200);
-    expect(response.headers.get("etag")).toBe(expected);
+    expect(await revalidate("/play/build.js", { "If-None-Match": SIZED })).toEqual({ status: 200, etag: expected });
+  });
+
+  it("sends the file again to a revalidation by date alone", async () => {
+    expect(await revalidate("/play/build.js", { "If-Modified-Since": PACKAGED })).toEqual({ status: 200, etag: expected });
+  });
+
+  it("validates /.well-known the same way", async () => {
+    expect(await revalidate("/.well-known/build.json", { "If-None-Match": SIZED })).toEqual({ status: 200, etag: expected });
+    expect((await revalidate("/.well-known/build.json", { "If-None-Match": expected })).status).toBe(304);
   });
 
   it("leaves a route's response without a file validator", async () => {
