@@ -818,6 +818,7 @@ async fn authoritative_listener_takeover_waives_the_per_realm_charge() {
         aoi("realm-b", vec![rect(1, 1, 1, 1)]),
     ];
     assert!(srv.build_listener(&realms, true).is_none());
+    assert!(!srv.enforces_listener_budget(1, Some(&checksummed), &realms));
     authed(&mut srv, 3, &wallet);
     srv.peers
         .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
@@ -846,6 +847,31 @@ async fn authoritative_listener_takeover_waives_the_per_realm_charge() {
         srv.peers[&1].scene_listener.as_ref().unwrap().realm_count(),
         2
     );
+}
+
+#[test]
+fn listener_updates_use_the_wallet_bound_to_the_connection() {
+    let mut srv = PulseServer::new();
+    srv.max_scene_listener_parcels = 5;
+    let host = "0x1111111111111111111111111111111111111111";
+    srv.authoritative_listener_wallets.insert(host.into());
+    let origin = srv.encoder.encode(0, 0);
+    listener(
+        &mut srv,
+        1,
+        "0x2222222222222222222222222222222222222222",
+        "realm",
+        &[origin],
+    );
+    srv.identity.set(1, host.into());
+    let update = update_msg(vec![aoi("realm", vec![rect(0, 0, 2, 0)])]);
+    assert!(matches!(
+        srv.dispatch(1, channel::RELIABLE, &update, 0, 1000),
+        Action::Reject {
+            reason: DisconnectReason::InvalidSceneListenerField,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]

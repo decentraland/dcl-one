@@ -734,8 +734,11 @@ impl PulseServer {
             return self.reject_gameplay(peer, DisconnectReason::DiscreteEventRateExceeded);
         }
 
-        let enforce_budget =
-            self.enforces_listener_budget(peer, self.identity.wallet_by_peer(peer), &req.aoi);
+        let wallet = self
+            .peers
+            .get(&peer)
+            .and_then(|state| state.wallet_id.as_deref());
+        let enforce_budget = self.enforces_listener_budget(peer, wallet, &req.aoi);
         let Some(updated) = self.build_listener(&req.aoi, enforce_budget) else {
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.connection_state = PeerConnectionState::PendingDisconnect;
