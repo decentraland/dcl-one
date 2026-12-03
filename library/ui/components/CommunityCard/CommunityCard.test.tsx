@@ -93,6 +93,14 @@ describe('CommunityCard', () => {
   })
 
   describe('when the host supplies buttons and badges', () => {
+    it('renders the supplied icon inside the default action', () => {
+      render(
+        <CommunityCard {...base} viewIcon={<span data-testid="view-icon" aria-hidden="true" />} />
+      )
+
+      expect(screen.getByText('View')).toContainElement(screen.getByTestId('view-icon'))
+    })
+
     it('keeps opening the community separate from its other actions', () => {
       const open = vi.fn()
       const join = vi.fn()
@@ -115,6 +123,7 @@ describe('CommunityCard', () => {
       expect(screen.getByText('Moderator')).toBeInTheDocument()
       expect(screen.getByText('Friend online')).toBeInTheDocument()
       expect(screen.queryByText('Public')).not.toBeInTheDocument()
+      expect(screen.queryByText('View')).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Join' }))
       fireEvent.click(screen.getByRole('button', { name: 'Copy link' }))
       expect(join).toHaveBeenCalledOnce()
