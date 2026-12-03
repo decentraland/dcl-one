@@ -223,11 +223,14 @@ impl Commands {
         match self.0.try_send(outgoing) {
             Ok(()) => true,
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                tracing::warn!(
-                    command = command.kind(),
-                    "engine stdin unavailable; command dropped"
-                );
+                static GATE: protocol::LogGate = protocol::LogGate::new("command_dropped");
                 metrics::command_dropped();
+                if GATE.allow() {
+                    tracing::warn!(
+                        command = command.kind(),
+                        "engine stdin unavailable; command dropped"
+                    );
+                }
                 false
             }
         }
@@ -546,6 +549,35 @@ mod tests {
             true
         }));
         assert_eq!(seen, ["a", "b"]);
+    }
+
+    #[test]
+    fn dropped_commands_are_counted_and_their_warning_is_bounded() {
+        let recorder = metrics::test_recorder();
+        let handle = recorder.handle();
+        // a rendezvous channel nobody reads: every send fails as a full queue would
+        let (tx, _rx) = std::sync::mpsc::sync_channel(0);
+        let commands = Commands::new(tx);
+        let command = Command::RemoveScene {
+            scene_id: "h".into(),
+        };
+        let sends = protocol::LogGate::PER_MINUTE * 3;
+        dcl_metrics::with_local_recorder(&recorder, || {
+            for _ in 0..sends {
+                assert!(!commands.send(&command));
+            }
+        });
+        let text = handle.render();
+        assert!(
+            text.contains(&format!("scene_supervisor_commands_dropped_total {sends}")),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                r#"scene_supervisor_engine_logs_suppressed_total{site="command_dropped"}"#
+            ),
+            "{text}"
+        );
     }
 
     #[test]
