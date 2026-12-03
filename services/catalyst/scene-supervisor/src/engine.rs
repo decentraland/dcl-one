@@ -302,7 +302,8 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
 
 /// Opens `ctl.out` for reading and `ctl.in` for writing at the same time; each blocks until
 /// the engine opens the other end. When one open fails, the other is released by opening its
-/// counterpart without blocking, so a failure never leaves a thread parked on a FIFO.
+/// counterpart without blocking, so a failure never leaves a thread parked on a FIFO. A path
+/// that stops being a FIFO while an open is parked is an error at once.
 fn open_pair(paths: &Paths) -> std::io::Result<(File, File)> {
     let (tx, rx) = std::sync::mpsc::channel();
     let spawn_open = |path: PathBuf, write: bool, tx: std::sync::mpsc::Sender<_>| {
@@ -326,10 +327,16 @@ fn open_pair(paths: &Paths) -> std::io::Result<(File, File)> {
                     }
                     break;
                 }
-                Err(RecvTimeoutError::Timeout) if failure.is_some() => {
-                    release(paths, stdout.is_none(), stdin.is_none());
+                Err(RecvTimeoutError::Timeout) => {
+                    let replaced = paths.check_fifos().err();
+                    if replaced.is_some() || failure.is_some() {
+                        release(paths, stdout.is_none(), stdin.is_none());
+                    }
+                    // an open parked on a replaced FIFO waits on the old inode and never returns
+                    if let Some(e) = replaced {
+                        return Err(failure.unwrap_or(e));
+                    }
                 }
-                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(std::io::Error::other("FIFO open thread ended"));
                 }
@@ -651,6 +658,31 @@ mod tests {
             .expect("open_pair stayed parked");
         assert!(result.is_err());
         assert!(paths.check_fifos().is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_fifo_replaced_while_the_opens_are_parked_is_an_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "ssv-parked-{}",
+            &uuid::Uuid::new_v4().to_string()[..8]
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = Paths::in_dir(&dir);
+        paths.create_fifos().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = paths.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_pair(&p).map(|_| ()));
+        });
+        // no engine yet: both opens park on the FIFOs
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        std::fs::remove_file(&paths.ctl_in).unwrap();
+        std::fs::write(&paths.ctl_in, "not a fifo").unwrap();
+        let result = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("open_pair stayed parked");
+        assert!(result.is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
