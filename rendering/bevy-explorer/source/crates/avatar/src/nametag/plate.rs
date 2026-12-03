@@ -36,8 +36,9 @@ pub(super) struct NametagPlate {
     pub(super) border: Color,
 }
 
-/// A scene's colour as a display colour. A channel that is not a number reads 0.
-fn display(color: Color3) -> Color {
+/// A scene's colour as a display colour: a channel that isn't finite reads 0, and each channel is
+/// held to 0..=1. A system scene's tag colour reads the same way.
+pub(super) fn display(color: Color3) -> Color {
     let finite = |value: f32| if value.is_finite() { value } else { 0.0 };
     Color3 {
         r: finite(color.r),
