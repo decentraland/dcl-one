@@ -226,7 +226,8 @@ enum ControlCommand {
         #[serde(rename = "sceneId")]
         scene_id: String,
         urn: String,
-        /// pre-minted comms adapter (livekit:wss://host?access_token=T). If absent in
+        /// pre-minted comms adapter (`livekit:wss://host?access_token=T`, or `scene-ws:` for the
+        /// multiplayer-server's scene socket relay). If absent in
         /// --preview mode, the engine mints one from the local gatekeeper (smoke tests only).
         adapter: Option<String>,
         /// base64 world-storage delegation minted by the orchestrator for this scene
@@ -293,7 +294,7 @@ struct WantedScene {
 }
 
 enum RoomCredential {
-    /// a livekit adapter: dialled when the scene has no room, re-dialled on the scene's room
+    /// a livekit or scene-socket adapter: dialled when the scene has no room, re-dialled on the scene's room
     /// when it differs from the one that room was dialled with
     Adapter(String),
     /// refused or kicked: never dialled again, a new adapter replaces it
@@ -736,16 +737,22 @@ struct SceneRoomAdapter(String);
 #[derive(Component)]
 struct DisconnectReported;
 
-/// ONLY livekit adapters: any other protocol (signed-login, ws-room, fixed-adapter
-/// recursion) could make the engine sign a remote-chosen payload with its identity. Applies
-/// to orchestrator input AND gatekeeper mint responses alike.
-fn livekit_address(adapter: &str) -> Result<&str, String> {
-    adapter.strip_prefix("livekit:").ok_or_else(|| {
-        format!(
-            "refusing non-livekit adapter: {}",
-            adapter.chars().take(24).collect::<String>()
-        )
-    })
+/// ONLY livekit and scene-socket adapters: any other protocol (signed-login, ws-room,
+/// fixed-adapter recursion) could make the engine sign a remote-chosen payload with its
+/// identity; a serving scene socket signs nothing. Applies to orchestrator input AND
+/// gatekeeper mint responses alike.
+fn scene_room_adapter(adapter: &str) -> Result<(), String> {
+    if adapter.starts_with("livekit:") || adapter.starts_with("scene-ws:") {
+        return Ok(());
+    }
+    Err(format!(
+        "refusing adapter that is neither livekit nor scene-ws: {}",
+        adapter.chars().take(24).collect::<String>()
+    ))
+}
+
+fn livekit_address(adapter: &str) -> Option<&str> {
+    adapter.strip_prefix("livekit:")
 }
 
 /// Dial a scene room.
@@ -756,7 +763,7 @@ fn dial_scene_room(
     manager: &mut AdapterManager,
     commands: &mut Commands,
 ) -> Result<Entity, String> {
-    livekit_address(adapter)?;
+    scene_room_adapter(adapter)?;
     // a scene room, never the realm island: it must not bring up Pulse
     let entity = manager
         .connect_scene(adapter, context)
@@ -987,7 +994,7 @@ fn drain_control_commands(
                 let credential = match adapter {
                     // pre-minted by the trusted orchestrator: never sign anything ourselves
                     Some(adapter) => {
-                        if let Err(error) = livekit_address(&adapter) {
+                        if let Err(error) = scene_room_adapter(&adapter) {
                             // a scene already running keeps its room, but not its Credits
                             // assignment, if it had one, ended above; a new one never starts
                             let (event, error) = if !orch.wanted.contains_key(&scene_id) {
@@ -1171,6 +1178,16 @@ fn reconcile_scene_rooms(
                     .map(|_| ())
             }),
             Some((_, _, current, ..)) if current.0 == adapter => None,
+            // only a LiveKit room re-dials in place, and only onto another LiveKit adapter;
+            // anything else is dropped here and dialled afresh next frame
+            Some((entity, _, current, ..))
+                if livekit_address(&current.0).is_none() || livekit_address(&adapter).is_none() =>
+            {
+                if let Ok(mut c) = commands.get_entity(entity) {
+                    c.despawn();
+                }
+                None
+            }
             // dialled this frame: its transport arrives next frame
             Some((_, _, _, None, ..)) => None,
             // a dial is in flight: the new adapter waits for it to settle
@@ -1187,15 +1204,17 @@ fn reconcile_scene_rooms(
                     .remove::<LivekitRoom>();
                 None
             }
-            Some((entity, _, _, Some(mut transport), true, false)) => {
-                Some(livekit_address(&adapter).map(|address| {
-                    transport.address = address.to_owned();
-                    commands
-                        .entity(entity)
-                        .try_insert((SceneRoomAdapter(adapter.clone()), Connecting))
-                        .remove::<DisconnectReported>();
-                }))
-            }
+            Some((entity, _, _, Some(mut transport), true, false)) => Some(
+                livekit_address(&adapter)
+                    .map(|address| {
+                        transport.address = address.to_owned();
+                        commands
+                            .entity(entity)
+                            .try_insert((SceneRoomAdapter(adapter.clone()), Connecting))
+                            .remove::<DisconnectReported>();
+                    })
+                    .ok_or_else(|| "not a livekit adapter".to_owned()),
+            ),
         };
         match result {
             Some(Ok(())) => {

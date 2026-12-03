@@ -27,6 +27,7 @@ mod scene_bans;
 mod scene_crdt;
 pub mod scene_messages;
 pub mod scene_rooms;
+pub mod scene_socket;
 pub mod scene_topics;
 pub mod signed_login;
 pub mod speaking;
@@ -112,12 +113,15 @@ impl Plugin for CommsPlugin {
             .init_resource::<DisableSceneRoomGatekeeper>()
             .insert_resource(SceneRoomAdapterOverride(
                 std::env::var("DCL_SCENE_ROOM_ADAPTER").ok(),
-            ));
+            ))
+            .insert_resource(SceneServerSocket(std::env::var("DCL_SCENE_SERVER_WS").ok()))
+            .init_resource::<SceneServerLink>();
 
         app.add_plugins((
             room_connection::RoomConnectionPlugin,
             connectivity::ConnectivityPlugin,
             WebsocketRoomPlugin,
+            scene_socket::SceneSocketPlugin,
             SignedLoginPlugin,
             ArchipelagoPlugin,
             BroadcastPositionPlugin,
@@ -151,6 +155,7 @@ impl Plugin for CommsPlugin {
                 (connect_scene_room, update_scene_connection)
                     .chain()
                     .before(room_connection::finish_credentials),
+                connect_scene_server_socket.after(connect_scene_room),
             ),
         );
 
@@ -168,6 +173,8 @@ pub enum TransportType {
     /// channel feeds a bridge that converts rfc4 bytes into Pulse `ClientMessage`s; spawned only on
     /// livekit realms (see `pulse::plugin`).
     Pulse,
+    /// Authoritative-scene traffic to and from the scene's server (see `scene_socket`).
+    SceneSocket,
 }
 
 bitflags::bitflags! {
@@ -189,6 +196,8 @@ bitflags::bitflags! {
         /// the only carrier of avatar state — movement, emotes and profile-version announcements
         /// all target this alone.
         const PULSE = 1 << 4;
+        /// The scene's server over its socket; only server-bound messages belong here.
+        const SCENE_SOCKET = 1 << 5;
     }
 }
 
@@ -199,6 +208,7 @@ impl BroadcastTarget {
             TransportType::Livekit => BroadcastTarget::LIVEKIT,
             TransportType::Archipelago => BroadcastTarget::ARCHIPELAGO,
             TransportType::Pulse => BroadcastTarget::PULSE,
+            TransportType::SceneSocket => BroadcastTarget::SCENE_SOCKET,
         }
     }
 
@@ -507,11 +517,12 @@ pub fn broadcast<'a, B: Broadcast + Clone + 'static>(
     unreliable: bool,
     message: B,
 ) {
-    // Avatar state that rides Pulse still has to reach the LiveKit `authoritative-server` participant
-    // (scene room / a LiveKit realm island) while it has no Pulse feed. So a Pulse-targeted broadcast
-    // also fans a copy out to the auth server on every LiveKit transport (a no-op where no such
-    // participant exists), targeted at the auth server alone: human peers already get avatar state
-    // via Pulse. Client only: a server is the auth server. Temporary.
+    // Avatar state that rides Pulse still has to reach the `authoritative-server` (the LiveKit
+    // participant in a scene room / realm island, or the scene socket) while it has no Pulse feed.
+    // So a Pulse-targeted broadcast also fans a copy out to the auth server on every LiveKit and
+    // scene-socket transport (a no-op where no such participant exists), targeted at the auth
+    // server alone: human peers already get avatar state via Pulse. Client only: a server is the
+    // auth server. Temporary.
     let auth_server_fanout = !common::structs::server_mode()
         && target.contains(BroadcastTarget::PULSE)
         && !target.contains(BroadcastTarget::LIVEKIT);
@@ -524,7 +535,9 @@ pub fn broadcast<'a, B: Broadcast + Clone + 'static>(
                 recipient: NetworkMessageRecipient::All,
                 topic: None,
             });
-        } else if auth_server_fanout && BroadcastTarget::LIVEKIT.includes(&transport.transport_type)
+        } else if auth_server_fanout
+            && (BroadcastTarget::LIVEKIT | BroadcastTarget::SCENE_SOCKET)
+                .includes(&transport.transport_type)
         {
             let _ = transport.sender.try_send(NetworkMessage {
                 message: Box::new(message.clone()),
@@ -782,6 +795,52 @@ fn connect_scene_room(
     }
 }
 
+/// Where a client reaches the servers of authoritative scenes over a scene socket: a URL with
+/// `{scene}` standing for the scene id. Unset, that traffic stays on the LiveKit scene room.
+#[derive(Resource, Default)]
+pub struct SceneServerSocket(pub Option<String>);
+
+/// The client's scene socket: (scene id, transport). Messages for the scene's server use it
+/// while it is open; everything else stays on the scene room.
+#[derive(Resource, Default)]
+pub struct SceneServerLink(pub Option<(String, Entity)>);
+
+/// Keeps a scene socket dialled to the server of the scene whose room the client asked for.
+fn connect_scene_server_socket(
+    mut commands: Commands,
+    mut manager: AdapterManager,
+    template: Res<SceneServerSocket>,
+    rooms: Query<&SceneRoomTarget>,
+    contexts: Query<Entity, With<global_crdt::GlobalCrdtState>>,
+    mut link: ResMut<SceneServerLink>,
+) {
+    if common::structs::server_mode() {
+        return;
+    }
+    let Some(template) = template.0.as_ref() else {
+        return;
+    };
+    let wanted = rooms.iter().next().map(|room| room.scene.scene_id.as_str());
+    if link.0.as_ref().map(|(scene, _)| scene.as_str()) == wanted {
+        return;
+    }
+    if let Some((_, entity)) = link.0.take() {
+        if let Ok(mut socket) = commands.get_entity(entity) {
+            socket.despawn();
+        }
+    }
+    let (Some(scene_id), Ok(context)) = (wanted, contexts.single()) else {
+        return;
+    };
+    let adapter = format!("scene-ws:{}", template.replace("{scene}", scene_id));
+    if let Some(entity) = manager.connect_scene(&adapter, context) {
+        commands
+            .entity(entity)
+            .insert(SceneRoom(scene_id.to_owned()));
+        link.0 = Some((scene_id.to_owned(), entity));
+    }
+}
+
 /// Signed metadata of a scene-room credential request. Always the explorer's own handshake
 /// (`signer`, `intent`, `isGuest`), never a scene's; `realm.serverName` only where the server reads
 /// it (server mode, worlds), and a world's comms `secret` only for a world.
@@ -894,6 +953,12 @@ impl AdapterManager<'_, '_> {
                     address,
                     context,
                 });
+            }
+            AdapterKind::SceneSocket => {
+                let Some(context) = context else {
+                    return;
+                };
+                scene_socket::start(&mut self.commands, entity, address, context);
             }
             AdapterKind::SignedLogin => {
                 let Some(context) = context else {

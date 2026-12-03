@@ -120,6 +120,14 @@ where
     Ok(WebSocket { _meta, stream })
 }
 
+/// The browser owns the socket options; same as [`websocket`] here.
+pub async fn websocket_low_latency<R>(request: R) -> Result<WebSocket, anyhow::Error>
+where
+    R: IntoClientRequest + Unpin,
+{
+    websocket(request).await
+}
+
 pub trait ReqwestBuilderExt {
     fn connect_timeout(self, timeout: Duration) -> Self;
     fn use_native_tls(self) -> Self;

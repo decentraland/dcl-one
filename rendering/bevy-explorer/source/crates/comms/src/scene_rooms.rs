@@ -5,7 +5,10 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
 use common::structs::{server_mode, CurrentRealm};
 
-use crate::{SceneRoomConnection, ServerSceneRooms, Transport};
+use crate::{
+    scene_socket, NetworkMessageRecipient, SceneRoomConnection, SceneServerLink, ServerSceneRooms,
+    Transport,
+};
 
 #[cfg(feature = "livekit")]
 use crate::livekit::room::Connected;
@@ -50,6 +53,8 @@ fn scene_room(
 pub struct SceneRooms<'w, 's> {
     connection: Res<'w, SceneRoomConnection>,
     server_rooms: Res<'w, ServerSceneRooms>,
+    /// absent in systems' tests that hold no scene socket
+    server_link: Option<Res<'w, SceneServerLink>>,
     realm: Res<'w, CurrentRealm>,
     rooms: Query<
         'w,
@@ -60,6 +65,7 @@ pub struct SceneRooms<'w, 's> {
             Option<&'static crate::SceneRoomModeration>,
         ),
     >,
+    open_sockets: Query<'w, 's, (), With<scene_socket::Open>>,
 }
 
 impl SceneRooms<'_, '_> {
@@ -79,19 +85,46 @@ impl SceneRooms<'_, '_> {
         Some(transport)
     }
 
+    /// A client's scene socket to the scene's server, once the relay has welcomed it.
+    fn server_socket(&self, scene_hash: &str) -> Option<Entity> {
+        let (scene, socket) = self.server_link.as_ref()?.0.as_ref()?;
+        (scene.eq_ignore_ascii_case(scene_hash) && self.open_sockets.contains(*socket))
+            .then_some(*socket)
+    }
+
+    /// The transport a scene message for `recipient` goes out on: the scene socket for the
+    /// scene's server while one is open, the scene's room otherwise.
+    pub fn transport_to(
+        &self,
+        scene_hash: &str,
+        recipient: &NetworkMessageRecipient,
+    ) -> Option<&Transport> {
+        if matches!(recipient, NetworkMessageRecipient::AuthServer) {
+            if let Some(socket) = self.server_socket(scene_hash) {
+                return self.rooms.get(socket).ok().map(|(transport, ..)| transport);
+            }
+        }
+        self.transport(scene_hash)
+    }
+
     pub fn moderation(&self, scene_hash: &str) -> Option<&crate::SceneRoomModeration> {
         self.rooms.get(self.room(scene_hash)?).ok()?.2
     }
 
     /// Whether the room that carries the scene is connected: `isConnectedSceneRoom`.
     pub fn connected(&self, scene_hash: &str) -> bool {
-        self.room(scene_hash)
-            .and_then(|room| self.rooms.get(room).ok())
-            .is_some_and(|(_, connected, _)| connected)
+        self.room(scene_hash).is_some_and(|room| {
+            self.open_sockets.contains(room)
+                || self
+                    .rooms
+                    .get(room)
+                    .is_ok_and(|(_, connected, _)| connected)
+        })
     }
 
     pub(crate) fn carries(&self, transport: Entity, scene_hash: &str) -> bool {
         self.room(scene_hash) == Some(transport)
+            || self.server_socket(scene_hash) == Some(transport)
     }
 
     pub(crate) fn isolated(&self) -> bool {
