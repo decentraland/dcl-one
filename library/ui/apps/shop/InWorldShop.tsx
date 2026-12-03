@@ -583,7 +583,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const categories = categoriesFor(kind)
   const shell = (body: React.ReactNode): React.JSX.Element =>
     modal ? (
-      <BackpackModal label="Shop" onClose={shop.toggle}>
+      <BackpackModal label="Shop" size="wide" onClose={shop.toggle}>
         {body}
       </BackpackModal>
     ) : (
@@ -710,6 +710,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           <section className={styles.content} aria-label={section === 'all' ? 'Shop home' : section === 'emotes' ? 'Emotes' : section === 'names' ? 'Names' : 'Wearables'}>
             {section === 'names' ? (
               <ShopNames
+                fit={modal}
                 tab={namesTab}
                 onTab={setNameTab}
                 resale={
