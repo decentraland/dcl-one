@@ -6,7 +6,7 @@ use bevy_console::ConsoleCommand;
 use chrono::{DateTime, Utc};
 use common::{
     rpc::RpcStreamSender,
-    runtime_analytics::RuntimeAnalytics,
+    runtime_analytics::{AvatarLoadReport, RuntimeAnalytics},
     structs::{AppConfig, CurrentRealm, PreviewMode},
     util::{is_loopback_url, reqwest_client, TaskCompat, TaskExt},
 };
@@ -16,7 +16,7 @@ use system_bridge::{AnalyticsEvent, SystemApi};
 use uuid::Uuid;
 
 use crate::data_definition::{
-    build_segment_event_batch_item, SegmentEvent, SegmentEventCommonExplorerFields,
+    build_segment_event_batch_item, SegmentEvent, SegmentEventCommonExplorerFields, UNAUTHENTICATED,
 };
 pub struct SegmentMetricPlugin;
 
@@ -59,6 +59,8 @@ pub struct SegmentConfig {
     user_id: String,
     write_key: String,
     common: SegmentEventCommonExplorerFields,
+    /// First avatar report written under the current identity. The player entity survives logout.
+    pub(crate) first_avatar_report: usize,
     /// The run was asked for a scene being developed (a preview, the editor, a loopback realm):
     /// what `is_local_scene` means until the realm resolves and can say itself.
     boot_local: bool,
@@ -537,6 +539,7 @@ impl SegmentConfig {
         Self {
             user_id,
             common,
+            first_avatar_report: 0,
             write_key: write_key().into(),
             boot_local,
         }
@@ -564,7 +567,26 @@ impl SegmentConfig {
         });
     }
 
-    pub fn update_identity(&mut self, dcl_eth_address: String, dcl_is_guest: bool) {
+    fn update_avatar_scope(
+        &mut self,
+        address: &str,
+        guest: bool,
+        reports: &Events<AvatarLoadReport>,
+    ) {
+        if !self.common.dcl_eth_address.eq_ignore_ascii_case(address)
+            || self.common.dcl_is_guest != guest
+        {
+            self.first_avatar_report = reports.oldest_event_count() + reports.len();
+        }
+    }
+
+    pub fn update_identity(
+        &mut self,
+        dcl_eth_address: String,
+        dcl_is_guest: bool,
+        reports: &Events<AvatarLoadReport>,
+    ) {
+        self.update_avatar_scope(&dcl_eth_address, dcl_is_guest, reports);
         self.common.dcl_eth_address = dcl_eth_address;
         self.common.dcl_is_guest = dcl_is_guest;
     }
@@ -587,7 +609,8 @@ impl SegmentConfig {
     }
 
     /// Signed out: what comes next is nobody's, as before the sign-in.
-    pub fn reset_identity(&mut self) {
+    pub fn reset_identity(&mut self, reports: &Events<AvatarLoadReport>) {
+        self.update_avatar_scope(UNAUTHENTICATED, false, reports);
         self.common.reset_identity();
     }
 
@@ -877,9 +900,9 @@ pub(crate) mod tests {
     fn the_signed_out_wallet_is_not_on_later_events() {
         let mut config = SegmentConfig::new("user".into(), "s".into(), "1.0".into(), None, false);
         let mut metrics = SegmentMetricsEvents::default();
-        config.update_identity("0xabc".into(), false);
+        config.update_identity("0xabc".into(), false, &Default::default());
         first_move(&mut metrics, config.common());
-        config.reset_identity();
+        config.reset_identity(&Default::default());
         first_move(&mut metrics, config.common());
 
         let batch = batch_items(&mut metrics, Utc::now());
@@ -902,7 +925,7 @@ pub(crate) mod tests {
         let mut wallet = wallet::Wallet::default();
         wallet.finalize(address, ephemeral, delegates, guest_account);
         let mut config = SegmentConfig::new("user".into(), "s".into(), "1.0".into(), None, false);
-        config.update_identity(format!("{address:#x}"), guest_account);
+        config.update_identity(format!("{address:#x}"), guest_account, &Default::default());
         (wallet, config)
     }
 
@@ -927,13 +950,17 @@ pub(crate) mod tests {
         assert!(config.client_event_common(&wallet).is_none());
 
         let (wallet, mut config) = signed_in(Utc::now().timestamp_millis(), false);
-        config.reset_identity();
+        config.reset_identity(&Default::default());
         assert!(config.client_event_common(&wallet).is_none());
 
         let mut guest = wallet::Wallet::default();
         assert!(config.client_event_common(&guest).is_none());
         guest.finalize_as_guest();
-        config.update_identity(format!("{:#x}", guest.address().unwrap()), true);
+        config.update_identity(
+            format!("{:#x}", guest.address().unwrap()),
+            true,
+            &Default::default(),
+        );
         assert!(config.client_event_common(&guest).is_none());
     }
 

@@ -100,6 +100,7 @@ fn reportable_scene_hash(hash: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct AvatarTiming {
     owner: Option<Entity>,
+    first_report: usize,
     last_reported_outfit: Option<u64>,
     resolving: Option<Instant>,
     assembling: Option<AvatarAssembly>,
@@ -115,10 +116,11 @@ struct AvatarAssembly {
 }
 
 impl AvatarTiming {
-    fn select_owner(&mut self, owner: Option<Entity>) {
-        if self.owner != owner {
+    fn select_scope(&mut self, owner: Option<Entity>, first_report: usize) {
+        if self.owner != owner || self.first_report != first_report {
             *self = Self {
                 owner,
+                first_report,
                 ..Default::default()
             };
         }
@@ -195,8 +197,11 @@ pub(crate) fn report_avatar(
     config: Res<SegmentConfig>,
     mut metrics: ResMut<SegmentMetricsEvents>,
 ) {
-    timing.select_owner(player.single().ok());
-    for report in reports.read() {
+    timing.select_scope(player.single().ok(), config.first_avatar_report);
+    for (report, id) in reports.read_with_id() {
+        if id.id < config.first_avatar_report {
+            continue;
+        }
         if let Some(event) = timing.observe(report) {
             metrics.add_event(SegmentEvent::Runtime(event), config.common());
         }
@@ -336,7 +341,7 @@ mod tests {
         let mut world = World::new();
         let [local, remote, failed, ready] = std::array::from_fn(|_| world.spawn_empty().id());
         let mut state = AvatarTiming::default();
-        state.select_owner(Some(local));
+        state.select_scope(Some(local), 0);
         let start = Instant::now();
         let mut observe = |owner, stage, ms| {
             state.observe(&AvatarLoadReport {
@@ -383,7 +388,7 @@ mod tests {
         let mut world = World::new();
         let player = world.spawn_empty().id();
         let mut timing = AvatarTiming::default();
-        timing.select_owner(Some(player));
+        timing.select_scope(Some(player), 0);
         let mut complete = |outfit_key| {
             let build = world.spawn_empty().id();
             for stage in [
@@ -417,6 +422,97 @@ mod tests {
             assert!(!complete(Some(1))); // scene removes its override
         }
         assert!(complete(Some(2))); // a new player profile finishes assembling
+    }
+
+    #[test]
+    fn account_switch_resets_avatar_timing_on_the_same_player() {
+        let (mut app, mut listener) = runtime_app();
+        app.add_event::<AvatarLoadReport>()
+            .add_systems(Update, report_avatar);
+        let player = app.world_mut().spawn(PrimaryUser::default()).id();
+        let [first, pending, buffered, second] =
+            std::array::from_fn(|_| app.world_mut().spawn_empty().id());
+        let send = |app: &mut App, stage| {
+            app.world_mut()
+                .send_event(AvatarLoadReport::now(player, stage));
+        };
+        let start = |app: &mut App, build, key| {
+            send(app, AvatarLoadStage::Resolving);
+            send(
+                app,
+                AvatarLoadStage::Loading {
+                    build,
+                    outfit_key: Some(key),
+                    body_shape: "body".into(),
+                    wearables_count: 7,
+                    visible_wearables_count: 5,
+                },
+            );
+        };
+        let finish = |app: &mut App, build| {
+            send(
+                app,
+                AvatarLoadStage::Finished {
+                    build,
+                    body_shape: "body".into(),
+                },
+            );
+        };
+        let identify = |app: &mut App, account: Option<(&str, bool)>| {
+            app.world_mut()
+                .resource_scope(|world, mut config: Mut<SegmentConfig>| {
+                    let reports = world.resource::<Events<AvatarLoadReport>>();
+                    if let Some((address, guest)) = account {
+                        config.update_identity(address.into(), guest, reports);
+                    } else {
+                        config.reset_identity(reports);
+                    }
+                });
+        };
+
+        identify(&mut app, Some(("0xa", false)));
+        start(&mut app, first, 1);
+        finish(&mut app, first);
+        start(&mut app, pending, 2);
+        app.update();
+        assert_eq!(listener.try_recv().unwrap().event, "avatar_resolved");
+
+        start(&mut app, buffered, 3);
+        finish(&mut app, buffered);
+        identify(&mut app, None);
+        identify(&mut app, Some(("0xb", false)));
+        finish(&mut app, pending);
+        app.update();
+        assert!(
+            listener.try_recv().is_err(),
+            "a previous account's build was reported"
+        );
+
+        start(&mut app, second, 1);
+        finish(&mut app, second);
+        app.update();
+        assert_eq!(listener.try_recv().unwrap().event, "avatar_resolved");
+        identify(&mut app, Some(("0xB", false)));
+        start(&mut app, second, 1);
+        finish(&mut app, second);
+        app.update();
+        assert!(
+            listener.try_recv().is_err(),
+            "the same account and outfit were reported twice"
+        );
+
+        identify(&mut app, None);
+        identify(&mut app, Some(("0xb", false)));
+        start(&mut app, second, 1);
+        finish(&mut app, second);
+        app.update();
+        assert_eq!(listener.try_recv().unwrap().event, "avatar_resolved");
+
+        identify(&mut app, Some(("0xb", true)));
+        start(&mut app, second, 1);
+        finish(&mut app, second);
+        app.update();
+        assert_eq!(listener.try_recv().unwrap().event, "avatar_resolved");
     }
 
     #[test]
@@ -464,7 +560,7 @@ mod tests {
         }
     }
 
-    fn media_app() -> (
+    fn runtime_app() -> (
         App,
         common::rpc::RpcStreamReceiver<system_bridge::AnalyticsEvent>,
     ) {
@@ -489,7 +585,7 @@ mod tests {
     fn media_open_on_the_last_scene_update_is_counted_once() {
         use bevy::ecs::schedule::{LogLevel, ScheduleBuildSettings};
 
-        let (mut app, mut listener) = media_app();
+        let (mut app, mut listener) = runtime_app();
         let scene = app.world_mut().spawn_empty().id();
         let publish = move |mut writer: EventWriter<RuntimeAnalytics>| {
             for _ in 0..2 {
@@ -524,7 +620,7 @@ mod tests {
 
     #[test]
     fn media_opens_are_sampled_once_per_kind_and_source_in_each_loaded_scene() {
-        let (mut app, mut listener) = media_app();
+        let (mut app, mut listener) = runtime_app();
         let open = |app: &mut App, scene, video, source_type| {
             app.world_mut()
                 .send_event(RuntimeAnalytics::MediaStreamOpened {

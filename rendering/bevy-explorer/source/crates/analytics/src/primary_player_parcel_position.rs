@@ -276,7 +276,7 @@ mod tests {
         let (ephemeral, delegates) =
             wallet::local_guest::sign_identity(&root, Utc::now().timestamp_millis()).unwrap();
         let mut config = SegmentConfig::new("user".into(), "s".into(), "1.0".into(), None, false);
-        config.update_identity(format!("{:#x}", root.address()), false);
+        config.update_identity(format!("{:#x}", root.address()), false, &Default::default());
         let (mut app, _, mut receiver) = app(config);
         let mut wallet = Wallet::default();
         app.insert_resource(wallet.clone());
