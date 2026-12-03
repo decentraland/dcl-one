@@ -291,9 +291,8 @@ across workers:
 - `Interaction::Pressed` is dropped when the pointer leaves the node.
 - Layout runs on taffy 0.7.7 plus the series in `rendering/bevy-explorer/patches/taffy`, a
   backport of upstream DioxusLabs/taffy#1152: a flex container sized by its content counts a
-  non-shrinking child's negative main-axis margin as a length. Stock 0.7.7 multiplies it by the
-  child's size and collapses the container to its padding. Drop the series when bevy takes a
-  taffy release that has the fix.
+  non-shrinking child's negative main-axis margin as a negative length, so its width is the sum
+  of its children's outer widths. Drop the series when bevy moves to taffy >= 0.14.
 
 ## Visibility and small changes
 

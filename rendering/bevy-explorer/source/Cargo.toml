@@ -569,9 +569,8 @@ livekit-signaling = { git = "https://github.com/decentraland/dcl-one", rev = "b2
 # naga_oil main is 0.22; revisit only if bevy's pinned naga_oil moves.
 naga_oil = { git = "https://github.com/decentraland/dcl-one", rev = "b90aa836dcd1f0226779473c5550e9e04b37f224" }
 # taffy 0.7.7 plus upstream DioxusLabs/taffy#1152: a flex row sized by its content counts a
-# non-shrinking child's negative main-axis margin as a length. Without it the row collapses to
-# its padding (scene UI that Yoga lays out correctly). Drop the patch when bevy moves to a taffy
-# release that has the fix.
+# non-shrinking child's negative main-axis margin as a negative length. Drop the patch when bevy
+# moves to taffy >= 0.14.
 taffy = { git = "https://github.com/decentraland/dcl-one", rev = "51faa58a6162f96cbd773cfcf5c4bb29dd3d38d5" }
 # rANS refill never refills on 32-bit targets (wasm32), corrupting every stream
 # whose encoder chose the branchless refill strategy. fix PR'd upstream as

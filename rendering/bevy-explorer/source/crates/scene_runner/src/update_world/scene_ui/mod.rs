@@ -1974,10 +1974,10 @@ mod tests {
         }
     }
 
-    // Rat Scape's level timer: a centred row sized by its content holds an icon, the time and the
-    // tenths, which a negative margin pulls back under the time. Yoga, which scenes are written
-    // against, sizes the row to its children's outer widths; taffy 0.7.7 collapsed it to its
-    // padding whenever a non-shrinking child had a negative main-axis margin.
+    // A row sized by its content includes a negative main-axis margin on a non-shrinking child as
+    // a negative length, so its width is the sum of the children's outer widths. The layout is a
+    // level timer: an icon, the time, and the tenths pulled back under the time by a negative
+    // margin. Bevy runs scene UI layout on taffy, so this also guards the patched taffy pin.
     #[test]
     fn a_content_sized_row_subtracts_a_negative_margin_of_a_non_shrinking_child() {
         use taffy::prelude::*;
