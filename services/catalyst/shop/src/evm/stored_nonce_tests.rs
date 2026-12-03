@@ -260,6 +260,20 @@ async fn on_the_sends(pool: &PgPool, signer: &DirectSigner, sql: &'static str) {
         .unwrap();
 }
 
+/// The transaction hash stored at `nonce` for `signer`'s wallet.
+async fn stored_hash(pool: &PgPool, signer: &DirectSigner, nonce: i64) -> String {
+    sqlx::query_scalar(
+        "SELECT tx_hash FROM shop.relayer_sent_nonces \
+          WHERE chain_id = $1 AND address = $2 AND nonce = $3",
+    )
+    .bind(i64::try_from(signer.chain_id()).unwrap())
+    .bind(format!("{:#x}", signer.relayer_address()))
+    .bind(nonce)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 /// Moves every stored send of `signer`'s wallet's `sent_at` past the window.
 async fn age_the_sends(pool: &PgPool, signer: &DirectSigner) {
     sqlx::query(
@@ -350,10 +364,11 @@ async fn a_lost_send_leaves_a_gap_that_is_filled_after_the_window() {
     assert_eq!(node.signed(), vec![0, 1, 0, 2, 3], "one fill per window");
 }
 
-/// Several sends lost in a row leave several gaps. Each is filled in its own window, lowest
-/// first, a rise of the count in between restarting the window, until the wallet is contiguous.
+/// Several sends lost in a row leave several gaps. Once the window and their sends are old, they
+/// are filled on consecutive sends, lowest first: a fill leaves the window running, and the rise
+/// of the count its own transaction brings does not restart it.
 #[tokio::test]
-async fn several_gaps_in_a_row_are_filled_one_window_each() {
+async fn several_gaps_are_filled_on_consecutive_sends() {
     let Some((pool, node, a, _)) = twins().await else {
         return;
     };
@@ -362,13 +377,34 @@ async fn several_gaps_in_a_row_are_filled_one_window_each() {
         send(&a).await.unwrap();
     }
     node.lose.store(false, SeqCst);
-    for _ in 0..6 {
-        age_past_the_window(&pool, &a).await;
-        age_the_sends(&pool, &a).await;
+    age_past_the_window(&pool, &a).await;
+    age_the_sends(&pool, &a).await;
+    for _ in 0..4 {
         send(&a).await.unwrap();
     }
-    assert_eq!(node.signed(), vec![0, 1, 2, 0, 3, 1, 4, 2, 5]);
-    assert_eq!(node.pending(), 6, "no gap is left");
+    assert_eq!(node.signed(), vec![0, 1, 2, 0, 1, 2, 3]);
+    assert_eq!(node.pending(), 4, "no gap is left");
+}
+
+/// The same with a backend stuck at the old count: each fill is passed over by the next send,
+/// since its own send is new, and the next gap is filled.
+#[tokio::test]
+async fn several_gaps_are_filled_on_consecutive_sends_behind_a_stuck_count() {
+    let Some((pool, node, a, b)) = twins().await else {
+        return;
+    };
+    node.lose.store(true, SeqCst);
+    for _ in 0..3 {
+        send(&a).await.unwrap();
+    }
+    node.lose.store(false, SeqCst);
+    node.stale(Some(0));
+    age_past_the_window(&pool, &a).await;
+    age_the_sends(&pool, &a).await;
+    for signer in [&b, &a, &b, &a] {
+        send(signer).await.unwrap();
+    }
+    assert_eq!(node.signed(), vec![0, 1, 2, 0, 1, 2, 3]);
 }
 
 /// A `pending` count that rises but stays at or below the stored nonce is a node catching up: it
@@ -484,6 +520,44 @@ async fn a_recent_send_the_node_answers_null_for_is_not_filled() {
         node.signed(),
         vec![0, 1, 2, 1],
         "1 filled once a window old"
+    );
+}
+
+/// An unrecorded send whose broadcast fails with an error that says nothing may have gone out, so
+/// its nonce is stored. A gap fill that fails so, though, keeps the transaction already stored at
+/// its nonce (a refusal such as "replacement transaction underpriced" says a node may still hold
+/// it) and restarts that send's age, so the next send does not try the nonce again at once.
+#[tokio::test]
+async fn an_unclear_failure_advances_a_send_but_not_a_fill() {
+    let Some((pool, node, a, b)) = twins().await else {
+        return;
+    };
+    node.fail.store(true, SeqCst);
+    let err = send(&a).await.unwrap_err();
+    assert!(matches!(err, ApiError::RelayerTimeout(_)), "{err:?}");
+    assert_eq!(last_nonce(&pool, &a).await, Some(0), "may have gone out");
+    node.fail.store(false, SeqCst);
+    let stored = stored_hash(&pool, &a, 0).await;
+
+    age_past_the_window(&pool, &a).await;
+    age_the_sends(&pool, &a).await;
+    node.fail.store(true, SeqCst);
+    let err = send(&b).await.unwrap_err();
+    assert!(matches!(err, ApiError::RelayerTimeout(_)), "{err:?}");
+    node.fail.store(false, SeqCst);
+    assert_eq!(node.signed(), vec![0, 0], "the fill was tried");
+    assert_eq!(
+        stored_hash(&pool, &a, 0).await,
+        stored,
+        "the stored hash is kept"
+    );
+    assert_eq!(last_nonce(&pool, &a).await, Some(0));
+
+    send(&b).await.unwrap();
+    assert_eq!(
+        node.signed(),
+        vec![0, 0, 1],
+        "nonce 0 not tried again at once"
     );
 }
 
@@ -655,6 +729,44 @@ async fn a_send_dropped_mid_send_still_stores_its_nonce() {
     let dropped = tokio::spawn({
         let a = a.clone();
         async move { send(&a).await }
+    });
+    while node.held_sends.load(SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    dropped.abort();
+    let _ = dropped.await;
+    node.hold_sends.store(false, SeqCst);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while last_nonce(&pool, &a).await.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the dropped send's nonce is stored");
+    assert_eq!(node.pending(), 1, "the dropped send went out");
+    node.stale(Some(0));
+    tokio::time::timeout(Duration::from_secs(5), send(&b))
+        .await
+        .expect("the lock was released")
+        .unwrap();
+    assert_eq!(node.signed(), vec![0, 1]);
+}
+
+/// A recorded send whose caller is dropped mid-send still finishes: the recorded transaction goes
+/// out, its nonce is stored and the lock is released.
+#[tokio::test]
+async fn a_recorded_send_dropped_mid_send_still_stores_its_nonce() {
+    let Some((pool, node, a, b)) = twins().await else {
+        return;
+    };
+    let a = Arc::new(a);
+    node.hold_sends.store(true, SeqCst);
+    let dropped = tokio::spawn({
+        let a = a.clone();
+        async move {
+            a.send_direct_call_recorded(TO, Bytes::new(), |_| async { Ok(()) })
+                .await
+        }
     });
     while node.held_sends.load(SeqCst) == 0 {
         tokio::time::sleep(Duration::from_millis(5)).await;

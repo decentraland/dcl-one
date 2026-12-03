@@ -57,8 +57,9 @@ Under the lock, with `p` the `pending` count:
     receipt (`Lookup::Absent`), and the transaction was stored at least
     `NONCE_GAP_SECS` ago, `n` is taken as a send that reached no node. The
     nonce is `n`, which fills the gap, and a warning is logged. A null for a
-    transaction stored more recently fills nothing: the nonce is
-    `last_nonce + 1`;
+    transaction stored more recently (a fill made moments before included)
+    does not fill `n`: the backend asked may not have seen it yet, and the
+    next nonce is tried;
   - when the node finds the transaction (pending or mined), `n` is held,
     whether the transaction is slow to mine or the count came from another
     backend, and the next nonce is tried;
@@ -104,7 +105,14 @@ a lock session that ended before the send, or a node refusal of a transaction it
 does not hold (answered as not sent). A recorded send advances it once its
 recorded bytes were sent, because a resume re-sends those bytes at that nonce.
 The same statement stores the transaction at its nonce in
-`shop.relayer_sent_nonces`. Every 64 nonces, a send also reads the wallet's
+`shop.relayer_sent_nonces`. A gap fill is stored only when the node took it.
+When its send fails, whatever the error, the transaction already stored at
+that nonce is kept and only its `sent_at` is set to the clock. A refusal such
+as "replacement transaction underpriced" or "nonce too low" means that a node
+still holds that transaction or mined it, so overwriting its hash would leave
+nothing to find it by. Setting `sent_at` keeps the nonce from being tried
+again within the window. A recorded fill whose send failed is still re-sent
+by a resume. Every 64 nonces, a send also reads the wallet's
 `finalized` transaction count and deletes the wallet's rows below it in that
 statement: a finalized nonce cannot be taken again, so its row is never needed.
 A backend that lags answers a lower count and prunes less. The table then holds
@@ -112,16 +120,20 @@ the wallet's nonces from the finalized count up, plus up to 64 sent since the
 last prune. While the `finalized` read fails, nothing is pruned and the rows
 grow by one per send. `rebroadcast` allocates no nonce and writes nothing.
 
-A send signed at the `pending` count also sets `pending_rose_at` to the database
-clock. This includes a gap fill. The window then always runs from the last
-such send. A lagging count read right after one is taken as lag, not as a gap,
-even when the count had stopped rising long before. It also means a wallet
-fills at most one gap per window. A send at `last_nonce + 1` leaves the window
-running, so a gap behind a busy wallet is still filled.
+A send signed at the `pending` count above `last_nonce` also sets
+`pending_rose_at` to the database clock, so the window runs from the last such
+send. A lagging count read right after one is taken as lag, not as a gap, even
+when the count had stopped rising long before. A send at `last_nonce + 1` and a
+gap fill leave the window running. Each fill is protected by its own `sent_at`
+instead, and the fill also raises `max_pending` to `n + 1`, the count its own
+transaction brings, so that rise does not restart the window. Several gaps,
+once their sends are a window old, are therefore filled on consecutive sends,
+one per send, lowest first.
 
 From `eth_sendRawTransaction` on, a send runs in a task of its own. That task
 owns the process send lock, the nonce lock's transaction and the signed bytes,
-and it sends, stores the nonce and commits. A caller dropped mid-send, such as
+and it sends, stores the nonce, commits and logs the outcome (the hash, or the
+error), so a send whose caller went away still leaves a log line. A caller dropped mid-send, such as
 an HTTP request whose client went away, therefore cannot roll back the stored
 nonce of a transaction that is already out. Signing and a recorded send's
 `record` step stay in the caller, because they borrow the caller's state.
@@ -145,10 +157,10 @@ close it. Two transactions can still be signed with one nonce:
 - when the stored write fails after the send; the failure is logged.
 
 A send that reached no node delays the wallet's later transactions by up to
-`NONCE_GAP_SECS`: they queue behind the gap until it is filled. Each further
-gap takes one more window, and a gap is filled only by a later send. A shorter
-`NONCE_GAP_SECS` recovers sooner and tolerates less lag. The lookup cannot
-shorten it safely.
+`NONCE_GAP_SECS`: they queue behind the gap until it is filled. Further gaps
+whose sends are as old are filled on the sends that follow, one each, and a gap
+is filled only by a later send. A shorter `NONCE_GAP_SECS` recovers sooner and
+tolerates less lag. The lookup cannot shorten it safely.
 
 Each send runs one more statement under the lock to read the row and one
 statement after the send that writes both tables, both on the lock's connection

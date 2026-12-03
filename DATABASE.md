@@ -2256,8 +2256,9 @@ section's worst case, and touches only the wallet's `shop.relayer_nonces` and
 `shop.relayer_nonces` holds one row per chain and lowercase relayer address
 (primary key `(chain_id, address)`, checked lowercase): `last_nonce`, the
 highest nonce a send was attempted with; `max_pending`, the highest `pending`
-count read; and `pending_rose_at`, the database clock (`clock_timestamp()`)
-when that count last rose or a send was last signed at it or filled a gap.
+count read, or brought by a gap fill; and `pending_rose_at`, the database clock
+(`clock_timestamp()`) when that count last rose or a send was last signed at it
+above `last_nonce`.
 `shop.relayer_sent_nonces` holds, per chain, lowercase relayer address and
 nonce (primary key `(chain_id, address, nonce)`), the transaction a send was
 attempted with there (`tx_hash`) and when (`sent_at`). Under the lock the signer
@@ -2269,22 +2270,29 @@ the database clock. After that the signer reads up to four
 `shop.relayer_sent_nonces` rows from `p` up (one primary-key range read) and
 looks up each transaction in nonce order. It fills the first nonce whose
 transaction the node answers an explicit null for, both the transaction and its
-receipt, once that transaction's `sent_at` is `NONCE_GAP_SECS` old; a null for
-a newer one fills nothing. It passes over a nonce whose transaction the node finds, and logs an
-error when that transaction was sent more than ten minutes before. It signs
+receipt, once that transaction's `sent_at` is `NONCE_GAP_SECS` old. It passes
+over a nonce whose transaction is newer and answered null, and a nonce whose
+transaction the node finds, logging an error when the latter was sent more
+than ten minutes before. It signs
 `last_nonce + 1` when a lookup fails, when a nonce has no row, or when the rows
 it read are all held. After `eth_sendRawTransaction` was attempted, one statement
 upserts the transaction at its nonce in `shop.relayer_sent_nonces` and upserts
 `shop.relayer_nonces`, setting `last_nonce` to `GREATEST(last_nonce, nonce)`.
-When the nonce was the `pending` count or a gap fill, it also sets
-`pending_rose_at` to the clock. Every 64 nonces the same statement deletes the
+When the nonce was the `pending` count above `last_nonce`, it also sets
+`pending_rose_at` to the clock. A gap fill leaves the window running and sets
+`max_pending` to at least its nonce plus one, so several aged gaps are filled
+on consecutive sends. A gap fill whose send fails, whatever the error, stores
+nothing new: one statement sets the existing row's `sent_at` to the clock and
+keeps its `tx_hash`, since a refusal such as "replacement
+transaction underpriced" says a node holds that transaction. Every 64 nonces the same statement deletes the
 wallet's `shop.relayer_sent_nonces` rows below the `finalized` transaction
 count read just before it. A definite not-sent answer (an error before the
 send, a lock session that ended, a node refusal answered as not sent) writes
 nothing. `rebroadcast` writes nothing. Both statements run on the lock's
 transaction, so they commit when the lock is released, and a session that ends
 early loses them with it. The send, the write and the commit run in a task of
-their own, so a dropped caller cannot roll back a nonce already sent. An
+their own, and that task logs the outcome, so a dropped caller cannot roll
+back a nonce already sent and still leaves a log line. An
 operator clears a nonce held by a transaction that never mines by sending a
 replacement at that nonce with a higher fee, and a gap at a nonce with no row
 by sending a transaction at it. See the

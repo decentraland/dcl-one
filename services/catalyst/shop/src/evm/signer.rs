@@ -387,18 +387,32 @@ impl DirectSigner {
             let _guard = guard;
             let mut lock = lock;
             let sent = wallet.send_signed(&signed).await;
-            // `send_signed` answers `RelayerFailed` only when the node refused the transaction
-            // and holds no copy of it: the one attempted send that took no nonce.
-            if !matches!(sent, Err(ApiError::RelayerFailed(_))) {
-                wallet
-                    .advance_nonce(&mut lock, allocation, &signed.hash)
-                    .await;
+            match &sent {
+                // A gap fill the node did not take may have been refused because the node holds
+                // the transaction already stored at that nonce: that one is kept.
+                Err(_) if allocation.fill => wallet.keep_fill(&mut lock, allocation).await,
+                // `send_signed` answers `RelayerFailed` only when the node refused the
+                // transaction and holds no copy of it: the one attempted send that took no nonce.
+                Err(ApiError::RelayerFailed(_)) => {}
+                _ => {
+                    wallet
+                        .advance_nonce(&mut lock, allocation, &signed.hash)
+                        .await;
+                }
             }
             wallet.release_nonce(lock).await;
+            // Logged here, so a send whose caller went away still leaves its outcome.
+            match &sent {
+                Ok(hash) => {
+                    tracing::info!(tx_hash = %hash, relayer = %wallet.relayer_address, nonce = allocation.nonce, "{log_msg}");
+                }
+                Err(e) => {
+                    tracing::warn!(tx_hash = %signed.hash, relayer = %wallet.relayer_address, nonce = allocation.nonce, error = %e, "direct send failed");
+                }
+            }
             sent
         })
         .await?;
-        tracing::info!(tx_hash = %sent, relayer = %self.relayer_address, "{log_msg}");
         Ok(sent)
     }
 
@@ -456,8 +470,15 @@ impl DirectSigner {
             let mut lock = lock;
             let tx_hash = task_hash;
             let sent = wallet.send_raw(&raw).await;
-            // Recorded bytes keep their nonce whatever the send answered: a resume re-sends them.
-            wallet.advance_nonce(&mut lock, allocation, &tx_hash).await;
+            if sent.is_err() && allocation.fill {
+                // As for a plain send, a failed gap fill keeps the transaction stored at its
+                // nonce; a resume still re-sends these recorded bytes.
+                wallet.keep_fill(&mut lock, allocation).await;
+            } else {
+                // Recorded bytes keep their nonce whatever the send answered: a resume re-sends
+                // them.
+                wallet.advance_nonce(&mut lock, allocation, &tx_hash).await;
+            }
             wallet.release_nonce(lock).await;
             if let Err(e) = sent {
                 log_an_unfunded_send(&tx_hash, &e);
@@ -467,10 +488,11 @@ impl DirectSigner {
                      same key to re-send it"
                 )));
             }
+            // Logged here, so a send whose caller went away still leaves its outcome.
+            tracing::info!(tx_hash = %tx_hash, relayer = %wallet.relayer_address, nonce = allocation.nonce, "broadcast recorded contract call via JSON-RPC");
             Ok(())
         })
         .await?;
-        tracing::info!(tx_hash = %tx_hash, relayer = %self.relayer_address, "broadcast recorded contract call via JSON-RPC");
         Ok(tx_hash)
     }
 
@@ -741,6 +763,7 @@ impl DirectSigner {
             nonce: pending,
             pending,
             restarts_window: true,
+            fill: false,
         };
         let Some(tx) = lock.as_mut() else {
             return Ok(at_pending);
@@ -783,6 +806,7 @@ impl DirectSigner {
                 nonce: last.saturating_add(1),
                 pending,
                 restarts_window: false,
+                fill: false,
             });
         }
         self.fill_or_pass(lock, pending, last, since_rose).await
@@ -797,8 +821,9 @@ impl DirectSigner {
     /// - [`Lookup::Absent`] (an explicit null for both the transaction and
     ///   its receipt) for a send stored at least [`NONCE_GAP_SECS`] ago: `n`
     ///   is a gap a send that reached no node left, and is filled. A send
-    ///   stored more recently may only be unseen by the backend asked, so
-    ///   nothing is filled: `last + 1`;
+    ///   stored more recently (a fill just made included) may only be unseen
+    ///   by the backend asked, so `n` is not filled and the next nonce is
+    ///   tried;
     /// - [`Lookup::Found`]: the node holds `n` (slow to mine, or the count
     ///   came from a backend that has not seen it), so the next nonce is
     ///   tried. A send held longer than [`NONCE_HELD_ALERT_SECS`] is logged
@@ -823,6 +848,7 @@ impl DirectSigner {
             nonce: last.saturating_add(1),
             pending,
             restarts_window: false,
+            fill: false,
         };
         let Some(tx) = lock.as_mut() else {
             return Ok(past_last);
@@ -859,8 +885,8 @@ impl DirectSigner {
             }
             match self.look_up(&tx_hash).await {
                 Lookup::Absent if held_secs < f64::from(NONCE_GAP_SECS) => {
-                    tracing::warn!(relayer = %self.relayer_address, chain_id = self.chain_id, nonce = candidate, tx_hash = %tx_hash, held_secs, pending, last_nonce = last, "the node does not know the relayer transaction stored at this nonce, but it was sent within the window and the backend asked may not have seen it yet; signing past the stored nonce");
-                    return Ok(past_last);
+                    tracing::warn!(relayer = %self.relayer_address, chain_id = self.chain_id, nonce = candidate, tx_hash = %tx_hash, held_secs, pending, last_nonce = last, "the node does not know the relayer transaction stored at this nonce, but it was sent within the window and the backend asked may not have seen it yet; passing over it");
+                    candidate += 1;
                 }
                 Lookup::Absent => {
                     tracing::warn!(
@@ -878,7 +904,8 @@ impl DirectSigner {
                     return Ok(Allocation {
                         nonce: candidate,
                         pending,
-                        restarts_window: true,
+                        restarts_window: false,
+                        fill: true,
                     });
                 }
                 Lookup::Found if held_secs >= f64::from(NONCE_HELD_ALERT_SECS) => {
@@ -1123,12 +1150,14 @@ impl Wallet {
     /// replaces the send stored there), prunes the wallet's sends below the
     /// finalized count when one was read ([`Self::finalized_count`]), and
     /// advances `shop.relayer_nonces`: `last_nonce` never goes back, and a
-    /// send that restarts the window (one signed at the `pending` count, or a
-    /// gap fill) sets the window's start to the clock. The window then always
-    /// runs from the last such send: a lagging count read right after it
-    /// cannot be taken as a gap, and a wallet fills at most one gap per
-    /// window. A send at `last_nonce + 1` leaves the window running, so a gap
-    /// behind a busy wallet is still filled. The wallet's row is updated, or
+    /// send signed at the `pending` count above `last_nonce` sets the
+    /// window's start to the clock, so a lagging count read right after it
+    /// cannot be taken as a gap. A send at `last_nonce + 1` or a gap fill
+    /// leaves the window running, so gaps behind a busy wallet are still
+    /// filled, one per send; the fill's own `sent_at` keeps its nonce from
+    /// being filled again within the window, and `max_pending` is raised to
+    /// the count the fill brings, so its own rise does not restart the
+    /// window. The wallet's row is updated, or
     /// inserted when it has none: no other writer runs under the lock. A
     /// failure changes no answer: the transaction is already out, and the
     /// rows stay as they were.
@@ -1145,8 +1174,15 @@ impl Wallet {
         let Some(tx) = lock.as_mut() else {
             return;
         };
+        // A fill at `n` the node takes raises the `pending` count to `n + 1`
+        // at least: that rise is expected, so it does not restart the window.
+        let seen = if allocation.fill {
+            allocation.pending.max(allocation.nonce.saturating_add(1))
+        } else {
+            allocation.pending
+        };
         let (Ok((chain_id, address, pending)), Ok(nonce), Ok(finalized)) = (
-            nonce_row_key(self.chain_id, self.relayer_address, allocation.pending),
+            nonce_row_key(self.chain_id, self.relayer_address, seen),
             i64::try_from(allocation.nonce),
             i64::try_from(finalized),
         ) else {
@@ -1187,6 +1223,39 @@ impl Wallet {
         .await;
         if let Err(e) = stored {
             tracing::warn!(relayer = %self.relayer_address, chain_id = self.chain_id, nonce = allocation.nonce, error = %e, "the relayer nonce sent could not be stored; the next send reads the pending count alone");
+        }
+    }
+
+    /// After a gap fill the node did not take, in the nonce lock's
+    /// transaction: keeps the transaction stored at the fill's nonce, which a
+    /// refusal ("replacement transaction underpriced", "nonce too low") says
+    /// a node may still hold or have mined, and restarts that send's age, so
+    /// the nonce is not tried again within the window. A failure changes no
+    /// answer.
+    async fn keep_fill(
+        &self,
+        lock: &mut Option<Transaction<'static, Postgres>>,
+        allocation: Allocation,
+    ) {
+        let Some(tx) = lock.as_mut() else {
+            return;
+        };
+        let Ok((chain_id, address, nonce)) =
+            nonce_row_key(self.chain_id, self.relayer_address, allocation.nonce)
+        else {
+            return;
+        };
+        let kept = sqlx::query(
+            "UPDATE shop.relayer_sent_nonces SET sent_at = timezone('UTC', clock_timestamp()) \
+              WHERE chain_id = $1 AND address = $2 AND nonce = $3",
+        )
+        .bind(chain_id)
+        .bind(&address)
+        .bind(nonce)
+        .execute(&mut **tx)
+        .await;
+        if let Err(e) = kept {
+            tracing::warn!(relayer = %self.relayer_address, chain_id = self.chain_id, nonce = allocation.nonce, error = %e, "the failed relayer gap fill could not be recorded");
         }
     }
 
@@ -1287,14 +1356,16 @@ const NONCE_HELD_ALERT_SECS: u32 = 600;
 /// wallet's stored sends below it ([`Wallet::finalized_count`]).
 const SENT_NONCES_PRUNE_EVERY: u64 = 64;
 
-/// The nonce a send signed, the `pending` count it was chosen from, and
-/// whether storing it restarts the window: a send at the `pending` count or a
-/// gap fill does, a send at `last_nonce + 1` does not.
+/// The nonce a send signed, the `pending` count it was chosen from, whether
+/// storing it restarts the window (a send at the `pending` count above
+/// `last_nonce` does; a send at `last_nonce + 1` or a gap fill does not), and
+/// whether it fills a gap below `last_nonce`.
 #[derive(Debug, Clone, Copy)]
 struct Allocation {
     nonce: u64,
     pending: u64,
     restarts_window: bool,
+    fill: bool,
 }
 
 /// The advisory lock key text of a wallet's nonces on a chain, hashed by

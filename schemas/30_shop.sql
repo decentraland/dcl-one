@@ -42,7 +42,8 @@ INSERT INTO shop.relayer_control (singleton) VALUES (true);
 -- (`pg_advisory_xact_lock`, `shop/src/evm/signer.rs`), so a write commits
 -- when the lock is released. `max_pending` is the highest `pending`
 -- transaction count read for the wallet and `pending_rose_at` the database
--- clock when it last rose or a send was last signed at it (or a gap filled):
+-- clock when it last rose or a send was last signed at it above `last_nonce`
+-- (a gap fill raises `max_pending` to the count it brings instead):
 -- a `pending` count at or below `last_nonce` is taken as a lagging node while
 -- that is recent. One row per wallet and chain, one primary-key upsert per
 -- send.
