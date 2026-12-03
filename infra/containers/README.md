@@ -9,6 +9,7 @@ are external. Explorer images: pipeline.
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
+| `image-profile-images` (`foundation-profile-images:nix`, in `legacyPackages`) | `catalyst profile-images`; `avatar_render` under lavapipe | `/data` (`serve`'s blobs), `/tmp`; PostgreSQL |
 
 - Probe each API replica at `GET /health` for readiness. HTTP 503 means a required replica check failed. The JSON body also reports shared dependencies for alerting. See [Catalyst API readiness](../../docs/adr/2026-11-24-serve-readiness.md).
 - Run API, indexer, Pulse and migrations from one `apis` digest; domain crates are not separate services.
@@ -38,10 +39,17 @@ are external. Explorer images: pipeline.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
 - Profile pictures are drawn by `catalyst profile-images`, a process beside `serve`
   ([decision](../../docs/adr/2026-12-01-profile-image-worker.md)). The APIs image does not carry its
-  renderer, the Explorer's `avatar_render`, so no image runs that process yet. Where one is run, it needs
-  `DATABASE_URL` (after `schema`), `serve`'s `STORAGE_ROOT_FOLDER` on the same volume,
-  `PROFILE_IMAGES_AVATAR_RENDER_BIN`, the content URL settings `serve` has and a Vulkan device, hardware or
-  software. It scrapes at `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`). Set
+  renderer, the Explorer's `avatar_render`; the profile-images image does (`.#image-profile-images`,
+  `infra/containers/profile-images.nix`, AMD64 and ARM64): the same `catalyst`, the renderer and its
+  scene sidecar built by `infra/packages/avatar-render.nix`, and Mesa's software Vulkan driver, lavapipe,
+  so it needs no GPU. Run it from the same commit as the APIs image. It sets
+  `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
+  and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
+  mount `serve`'s blob volume at `/data` and a writable `/tmp`. It also needs `DATABASE_URL` (after
+  `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
+  host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
+  `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. It scrapes at
+  `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`). Set
   `PROFILE_IMAGES_RENDER_ENABLED=true` on `serve` only where such a worker runs: `serve` then queues a
   picture nobody stored and waits for the worker, and answers 503 while none draws it. Each such wait holds
   one of `serve`'s 16 picture productions for up to 25 s, so with the switch on and the worker down,
