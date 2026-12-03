@@ -477,18 +477,20 @@ impl Settings {
     }
 
     pub fn add_enum_setting<S: EnumAppSetting>(&mut self, config: &AppConfig) {
-        fn index_of<S: EnumAppSetting>(value: &S) -> usize {
-            S::variants().iter().position(|s| s == value).unwrap_or(0)
+        fn index_of<S: EnumAppSetting>(value: &S) -> Option<usize> {
+            S::variants().iter().position(|s| s == value)
         }
+        /// The variant's index, or one past the last for a value that is none of them (a run's
+        /// `--fps 1000`), which the HUD shows as "Other".
         fn displayed<S: EnumAppSetting>(config: &AppConfig) -> f32 {
             if S::is_unset(config) {
                 -1.0
             } else {
-                index_of(&S::load(config)) as f32
+                index_of(&S::load(config)).unwrap_or(S::variants().len()) as f32
             }
         }
         let value = S::load(config);
-        let default_index = index_of(&S::load(&AppConfig::default()));
+        let default_index = index_of(&S::load(&AppConfig::default())).unwrap_or(0);
         self.settings.push(Setting {
             info: SettingInfo {
                 name: S::title(),
@@ -729,6 +731,19 @@ mod tests {
         assert!(!info.disabled);
         assert_eq!(info.value, high);
         assert_eq!(config.graphics.dof, DofSetting::High);
+    }
+
+    #[test]
+    fn a_value_none_of_the_choices_shows_one_past_them() {
+        let mut config = AppConfig::default();
+        config.override_for_run(common::structs::ConfigValue::FpsTarget(1000));
+        let mut settings = Settings {
+            settings: Vec::default(),
+        };
+        settings.add_enum_setting::<FpsTargetSetting>(&config);
+        let info = settings.get().remove(0);
+        assert_eq!(info.value, FpsTargetSetting::variants().len() as f32);
+        assert!(info.disabled);
     }
 
     #[test]

@@ -957,7 +957,6 @@ fn update_app_config_from_arguments(
     arguments: &DecentralandArguments,
 ) {
     // these settings flags hold for this run only: the config file keeps the player's values
-    // (`--distance` and `--unload`, below, are still merged into it)
     let flags = [
         arguments.vsync.map(ConfigValue::Vsync),
         arguments.fps_target.map(ConfigValue::FpsTarget),
