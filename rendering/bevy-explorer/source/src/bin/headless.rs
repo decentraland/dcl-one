@@ -102,6 +102,14 @@ struct Args {
     )]
     compute_threads: Option<usize>,
 
+    /// Per-scene JS heap cap in MiB; absent = 512
+    #[arg(
+        long,
+        value_name = "mb",
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(16..), help_heading = HEADLESS
+    )]
+    scene_heap_mb: Option<usize>,
+
     /// Scene tick rate
     #[arg(
         long,
@@ -439,6 +447,16 @@ fn main() -> AppExit {
     // semi-spaces in full while idle
     if std::env::var_os(dcl_deno_ipc::SCENE_V8_FLAGS_ENV).is_none() {
         std::env::set_var(dcl_deno_ipc::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
+    }
+    if let Some(mb) = args.scene_heap_mb {
+        std::env::set_var(dcl_deno_ipc::SCENE_HEAP_MB_ENV, mb.to_string());
+    }
+    if std::env::var_os(dcl_deno_ipc::SCENE_DROP_SOURCE_ENV).is_none() {
+        std::env::set_var(dcl_deno_ipc::SCENE_DROP_SOURCE_ENV, "1");
+    }
+    // one V8 background thread: idle scene isolates need little GC help
+    if std::env::var_os(dcl_deno_ipc::SCENE_V8_PLATFORM_THREADS_ENV).is_none() {
+        std::env::set_var(dcl_deno_ipc::SCENE_V8_PLATFORM_THREADS_ENV, "1");
     }
     init_runtime().unwrap();
 

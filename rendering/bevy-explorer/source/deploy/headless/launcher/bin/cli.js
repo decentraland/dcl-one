@@ -56,6 +56,8 @@ function translate(argv) {
     '--tick-hz': true,
     '--timeout': true,
     '--scene-threads': true,
+    '--compute-threads': true,
+    '--scene-heap-mb': true,
     '--pulse-realm': true,
     '--pulse-server': true,
     '--base-domain': true,

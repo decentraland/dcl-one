@@ -249,13 +249,26 @@ const SCENE_LIMITS: SceneLimits = SceneLimits {
     array_buffers: MAX_SCENE_ARRAY_BUFFER_BYTES,
 };
 
+/// The cap in MiB from `DCL_SCENE_HEAP_MB` (the headless server's `--scene-heap-mb`), else 512.
+fn scene_heap_bytes() -> usize {
+    std::env::var(crate::SCENE_HEAP_MB_ENV)
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|mb| *mb > 0)
+        .map_or(MAX_SCENE_HEAP_BYTES, |mb| mb * 1024 * 1024)
+}
+
 pub fn create_runtime(
     inspect: bool,
     super_user: bool,
     storage_root: &str,
     kill_flag: KillFlag,
 ) -> (JsRuntime, Option<InspectorServer>) {
-    create_runtime_with_limits(inspect, super_user, storage_root, kill_flag, SCENE_LIMITS)
+    let limits = SceneLimits {
+        heap: scene_heap_bytes(),
+        ..SCENE_LIMITS
+    };
+    create_runtime_with_limits(inspect, super_user, storage_root, kill_flag, limits)
 }
 
 fn create_runtime_with_limits(
@@ -823,6 +836,13 @@ const SYSTEM_MODULES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The scene's source is handed over on its first load instead of kept for the scene's life;
+/// the headless server opts in with `DCL_SCENE_DROP_SOURCE=1`.
+fn drop_scene_source() -> bool {
+    static DROP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DROP.get_or_init(|| std::env::var(crate::SCENE_DROP_SOURCE_ENV).is_ok_and(|v| v == "1"))
+}
+
 // synchronously returns a string containing JS code from the file system
 #[op2]
 #[string]
@@ -834,6 +854,13 @@ fn op_require(
 
     match module_spec.as_str() {
         // user module load
+        "~scene.js" if drop_scene_source() => state
+            .borrow_mut()
+            .try_take::<SceneJsFile>()
+            .map(|file| {
+                std::sync::Arc::try_unwrap(file.0).unwrap_or_else(|shared| (*shared).clone())
+            })
+            .ok_or_else(|| generic_error("the scene source was already loaded").into()),
         "~scene.js" => Ok(state.borrow().borrow::<SceneJsFile>().0.as_ref().clone()),
         // system api (only allowed for su scene)
         "~system/BevyExplorerApi" => {
