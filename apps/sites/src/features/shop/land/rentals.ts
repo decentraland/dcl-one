@@ -35,7 +35,7 @@ import {
   walletReader,
   type ApprovalStage,
   type ChainReader,
-} from "@ui/shop/land/evm";
+} from "@dcl/one-ui/apps/shop/land/evm";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -196,7 +196,8 @@ export async function upsertRental(input: UpsertRentalInput): Promise<RentalList
     target: ZERO_ADDRESS,
   };
   const client = input.client ?? shopClient();
-  return unwrapRentalResponse<RentalListing>(await client.rentals.create<unknown>(creation));
+  // Read again after the request is signed, right before it is sent (the Shop client).
+  return unwrapRentalResponse<RentalListing>(await client.rentals.create<unknown>(creation, { review: input.review }));
 }
 
 export type RentalTxStage = ApprovalStage | "awaiting-confirmation" | "confirming" | "indexing";

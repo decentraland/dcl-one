@@ -29,6 +29,7 @@ import { subscribeHudScale } from '@explorer-core/lib/hudScale'
 import { AvatarDragSurface } from '@hud/features/engine/AvatarDragSurface'
 import { EngineViewport } from '@hud/features/engine/EngineViewport'
 import { MainMenuShell } from '@hud/features/menu/MainMenuShell'
+import { BackpackModal } from '@hud/features/backpack/BackpackModal'
 import type { ProfileState, ShopState } from '@hud/features/session/useEngineSession'
 import allIcon from '@hud/assets/category-icons/all.png'
 import upperBodyIcon from '@hud/assets/category-icons/upper_body.png'
@@ -101,6 +102,11 @@ export interface InWorldShopProps {
   zoom: (zoom: number, anchor: number) => void
   /** No engine draws the avatar (the UI-only mock): the stage shows whole, without the avatar's window. */
   noEngine?: boolean
+  /** Over the lobby: a modal with its own close and no menu bar, as the Backpack opens there. */
+  modal?: boolean
+  /** The engine has drawn the avatar in the preview. In the modal the backdrop stays whole until then, as the
+   *  layers under the modal open their holes only once it has. */
+  previewReady?: boolean
   /** Emotes tried on on the avatar (TRY ON, playing on select, STOP EMOTE): on wherever an engine draws the
    *  avatar. The engine plays the emote once, then the avatar idles; STOP EMOTE stays until pressed, as the
    *  page doesn't hear when it ends. */
@@ -130,7 +136,7 @@ async function openWebShop(url: string | null, where: 'Shop' | 'Marketplace' = '
   if (go && (!beforeLeaving || await beforeLeaving())) window.open(url, '_blank', 'noopener')
 }
 
-export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine }: InWorldShopProps): React.JSX.Element | null {
+export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false }: InWorldShopProps): React.JSX.Element | null {
   // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
   const queryClient = useQueryClient()
@@ -169,6 +175,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const cartArea = useRef<HTMLDivElement>(null)
   const cartButton = useRef<HTMLButtonElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
+  // Over the lobby the preview runs past the modal: the engine draws it only inside the page's box.
+  const pageBox = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const homeScroller = useRef<HTMLDivElement>(null)
 
@@ -271,7 +279,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [])
   const purchase = useShopPurchase(() => onNavigate('backpack'), { onPreviewName: previewName, observed: observedNames })
   // A guest login's cart is the signed-out one, which the account takes over once one signs in.
-  const cart = useInWorldCart(capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null))
+  const cartAccount = capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null)
+  const cart = useInWorldCart(cartAccount)
   // Escape or the cart's X closes it, the focus back on the cart button; a press anywhere else closes it
   // where the press went.
   const closeCart = useCallback((refocus: boolean) => {
@@ -469,18 +478,42 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       })
     }
   }
+  // CHECKOUT buys the cart as storage holds it, at its stamp, never the lines drawn here: a change of this page's not written
+  // yet, or another tab's since this rendered, is what the shell is asked about, or nothing is.
+  // A guest's CHECKOUT asks the shell to sign them in (its dialog's first step), with their cart left as it is: nothing is bought
+  // from a cart without its buyer's stamp, so the CHECKOUT after signing in reads the buyer's own cart afresh.
   const checkout = (input: PressedWith): void => {
     setCartOpen(false)
-    void purchase.checkout(cartRequestLines(cart), input).then((opening) => {
+    void (async () => {
+      if (cartAccount == null) {
+        const opening = await purchase.checkout({ lines: cartRequestLines(cart) }, input)
+        if (opening === 'unavailable') showToast("The purchase couldn't open. Try again in a moment.", { tone: 'error' })
+        return
+      }
+      const snapshot = await inWorldCart.checkoutSnapshot(cartAccount)
+      if (snapshot === 'oneWindow') {
+        showToast("This browser can't keep a purchase from your cart to one window, so nothing was bought. You can still buy it on the website.", { tone: 'error' })
+        return
+      }
+      if (snapshot === 'unreadable') {
+        showToast("This browser couldn't read your cart, so nothing was bought. Change your cart, then check out again.", { tone: 'error' })
+        return
+      }
+      if (snapshot === 'unsaved') {
+        showToast("Your cart couldn't be saved, so nothing was bought. Try again in a moment.", { tone: 'error' })
+        return
+      }
+      const opening = await purchase.checkout(snapshot, input)
       if (opening === 'unavailable') showToast("The purchase couldn't open. Try again in a moment.", { tone: 'error' })
-    })
+    })()
   }
   // An outfit's tile counts its items and prices them when every one of them has a credits price as a single
   // item's BUY reads it (cardPrice: sold out, a closed mint or no credits sale leave none), as the web Shop's
   // outfit page prices one; its overview card only checks each price. BUY buys the whole outfit in one
   // purchase where purchases run (the web shell) and it is priced so; not the cart's purchase, so what it buys
   // stays in the cart. Anywhere else, or when the shell can't open it, BUY opens the outfit on the web Shop, as
-  // an item's BUY does.
+  // an item's BUY does. It is priced only with an item for every reference (homeQueries.outfitItems: none for one
+  // that names no item or a network's twin it can't tell apart), each one a Polygon sale in credits.
   const outfitOffer = (outfit: OutfitSummary): ShopHomeOutfitOffer => {
     if (outfit.items.length === 0) return { items: 0 }
     const read = outfitReads[outfits.data?.indexOf(outfit) ?? -1]
@@ -594,19 +627,28 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const narrowed =
     JSON.stringify({ ...filters, sort: 'newest', status: statusOf(filters) }) !== JSON.stringify({ ...defaultFilters(kind), status: statusOf(defaultFilters(kind)) })
   const categories = categoriesFor(kind)
-  return (
-    <MainMenuShell
-      active="shop"
-      profileName={p?.name}
-      profilePicture={p?.picture}
-      profileAddress={p?.address}
-      profileClaimed={p?.hasClaimedName}
-      onNavigate={onNavigate}
-      onClose={shop.toggle}
-      transparentBody
-    >
-      <div className={styles.page}>
-        <div ref={backdrop} className={`${styles.backdrop} ${noEngine ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+  const shell = (body: React.ReactNode): React.JSX.Element =>
+    modal ? (
+      <BackpackModal label="Shop" size="wide" onClose={shop.toggle}>
+        {body}
+      </BackpackModal>
+    ) : (
+      <MainMenuShell
+        active="shop"
+        profileName={p?.name}
+        profilePicture={p?.picture}
+        profileAddress={p?.address}
+        profileClaimed={p?.hasClaimedName}
+        onNavigate={onNavigate}
+        onClose={shop.toggle}
+        transparentBody
+      >
+        {body}
+      </MainMenuShell>
+    )
+  return shell(
+      <div ref={pageBox} className={modal ? `${styles.page} ${styles.inModal}` : styles.page}>
+        <div ref={backdrop} className={`${styles.backdrop} ${noEngine || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
         <header className={styles.head}>
           <h1 className={styles.title}>Shop</h1>
           <Tabs variant="shop" items={SECTIONS} value={section} onChange={pickSection} aria-label="Shop sections" />
@@ -693,7 +735,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         <div className={styles.stage}>
           {/* The engine draws the avatar preview here, seen through the backdrop's hole. */}
           <div className={styles.preview}>
-            <EngineViewport region="avatarPreview" report={setEngineViewport} />
+            <EngineViewport region="avatarPreview" report={setEngineViewport} clip={modal ? pageBox : undefined} />
             {/* Drag to turn the avatar, the wheel to zoom: wherever an engine draws it. */}
             {!noEngine && (
               <AvatarDragSurface
@@ -714,6 +756,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           <section className={styles.content} aria-label={section === 'all' ? 'Shop home' : section === 'emotes' ? 'Emotes' : section === 'names' ? 'Names' : 'Wearables'}>
             {section === 'names' ? (
               <ShopNames
+                fit={modal}
                 tab={namesTab}
                 onTab={setNameTab}
                 resale={
@@ -888,6 +931,5 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           </section>
         </div>
       </div>
-    </MainMenuShell>
   )
 }

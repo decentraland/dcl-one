@@ -24,7 +24,7 @@ vi.mock('@explorer-core/lib/shell', () => ({
 
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import { webNameUrl } from '@dcl/one-ui/apps/shop/itemLinks'
-import { primeRemoteFlags } from '@ui/shop/discovery/lib/remoteFlags'
+import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { ShellError } from '@explorer-core/lib/shellReply'
 import { nameFallbackStatus, ObservedNamePurchases } from '@dcl/one-ui/apps/shop/purchaseQuery'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_NAME_JOURNAL_DAMAGED, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
