@@ -7776,7 +7776,9 @@ identities (100 per network). No production rate is measured.
     first is mined). Any other post goes through every check, then claims
     the request before any quota reservation or send, only on a node that
     verified the signature itself (a node that leaves it to an upstream
-    refuses a named post before writing), for the request's sender, a
+    refuses a named post before writing, answered like a refused check:
+    `not_sent` only for a request still there that no call holds), for the
+    request's sender, a
     pending request and a transaction the page could relay, read by the
     page's rules: `eth_sendTransaction` of one transaction object, its
     calldata in `data` alone (no `input` or `extraCallData`), `to` an

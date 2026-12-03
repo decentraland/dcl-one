@@ -335,10 +335,12 @@ async fn recovered(
 /// Claims the approval request `request_id` for the post's call.
 ///
 /// Only a call this node verified the signature of itself can claim a request: a node that
-/// leaves the check to an upstream relay refuses, before any write. Another post holding the
-/// request answers for this one ([`held_answer`]). A request that cannot be claimed for this call
-/// (none open, another sender, another call, answered without a relay) is refused with
-/// `not_sent`, and nothing is reserved.
+/// leaves the check to an upstream relay refuses, before any write, as a refused check is
+/// ([`reconciled`]): a claim another node holds for this call answers it, a request with no record
+/// left is unknown, and only a request still there with no claim for it is `not_sent`. Another
+/// post holding the request answers for this one ([`held_answer`]). A request that cannot be
+/// claimed for this call (expired, another sender, another call, answered without a relay) is
+/// refused with `not_sent`, and nothing is reserved; one with no record left is unknown.
 async fn claim_request(
     state: &SharedState,
     request_id: String,
@@ -349,11 +351,14 @@ async fn claim_request(
 ) -> Result<Claimed, Failure> {
     use Failure::NotSent;
     let Some(verified) = verified else {
-        return Err(NotSent(ApiError::RelayerUnavailable(
+        let refused = ApiError::RelayerUnavailable(
             "This node does not verify meta-transaction signatures itself, so it relays no call \
              for an approval request."
                 .into(),
-        )));
+        );
+        return reconciled(state, Some(&request_id), tx, refused)
+            .await
+            .map(Claimed::Answer);
     };
     let (contract, calldata) = (&tx.params[0], &tx.params[1]);
     let inner = meta_tx_inner_call(calldata).ok_or_else(|| {

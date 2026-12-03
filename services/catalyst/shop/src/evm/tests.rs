@@ -8688,8 +8688,11 @@ async fn a_stale_claim_in_flight_reads_as_unknown() {
 }
 
 /// A node that leaves signature checks to an upstream relay (no chain) cannot authenticate a
-/// post's sender, so it claims no request: the named post is refused before anything is written.
-/// The legacy, unnamed forward is unchanged.
+/// post's sender, so it claims no request: the named post is refused before anything is written,
+/// with `not_sent` while the request is there unclaimed. A request with no record left (another
+/// replica may have sent its call before it was cleaned up or revoked) is answered
+/// `relay_unknown`, without `not_sent`, and nothing is forwarded either. The legacy, unnamed
+/// forward is unchanged.
 #[tokio::test]
 async fn a_node_that_cannot_verify_signatures_claims_no_request() {
     let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
@@ -8738,6 +8741,31 @@ async fn a_node_that_cannot_verify_signatures_claims_no_request() {
     assert_eq!(relay_claim_row(&pool, &id).await, None);
     assert_eq!(row_count(&pool, &buyer).await, 0);
     assert!(seen.lock().unwrap().is_none(), "nothing forwarded");
+
+    // The same call naming a request with no record left.
+    sqlx::query("DELETE FROM explore_api.auth_requests WHERE request_id = $1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (code, text) = send(
+        &app,
+        "POST",
+        "/v1/transactions",
+        Some(tx_body(&buyer, COLLECTION, &split_sig_calldata(&buyer))),
+        &[
+            ("authorization", "Bearer loki-local-secret"),
+            (crate::shared::auth_relays::HEADER, &id),
+        ],
+    )
+    .await;
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(code, 409, "{text}");
+    assert_eq!(body["code"], "relay_unknown", "{text}");
+    assert!(body.get("not_sent").is_none(), "{text}");
+    assert_eq!(row_count(&pool, &buyer).await, 0);
+    assert!(seen.lock().unwrap().is_none(), "nothing forwarded");
+
     let (code, text) = post_with_auth(
         &app,
         &tx_body(&buyer, COLLECTION, &split_sig_calldata(&buyer)),
