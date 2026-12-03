@@ -14773,7 +14773,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackModal.tsx",
-      "sha256": "8ac8779a1049b82853b2450961a9396759c12e1b666c0ffcee9f2133c130c22d"
+      "sha256": "23da4780a5301f24566eeae76e0062702479ed17f7953347bb197cbb6ae4b237"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.module.css",
@@ -16173,7 +16173,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/backpackModal.test.tsx",
-      "sha256": "8fcb736b157665e5669993efbf5926a73b6c119ceb6354f4f30a49fd49be29dc"
+      "sha256": "45476e753ec95e001e2ae4ec765aab53d293e3728ec60f87fddf41803232527d"
     },
     {
       "path": "library/ui/apps/hud/test/browser/hud-menus.tsx",
