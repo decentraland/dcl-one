@@ -25,6 +25,7 @@ import {
 } from './gizmo';
 import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-areas';
 import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
+import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
 import { nextSceneOffset } from './scene-origin';
 import type { ParcelCoords } from './scene-origin';
 import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
@@ -74,6 +75,7 @@ function applySceneOrigin(): void {
   if (!next.changed) return;
   redrawSpawnAreas();
   redrawBrokenAssets();
+  redrawAvatarHitboxes();
 }
 
 /** The inspected scene's UI: hidden while stopped, shown from Play on (a Pause
@@ -165,6 +167,10 @@ export function main(): void {
     }
     if (msg.kind === 'set-broken-assets') {
       setBrokenAssets(msg.assets);
+      return;
+    }
+    if (msg.kind === 'set-avatar-hitboxes') {
+      setAvatarHitboxes(msg.hitboxes);
       return;
     }
     // Freeze (static) or run the inspected scene (the toolbar's run/freeze toggle).
