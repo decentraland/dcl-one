@@ -29,6 +29,7 @@ pub(super) enum CapacityError {
 struct Grant {
     id: Uuid,
     issued: i64,
+    marked: bool,
 }
 
 #[derive(Debug)]
@@ -56,6 +57,9 @@ pub(super) async fn mint(
     scenes: bool,
     token: AccessToken,
 ) -> Result<String, CapacityError> {
+    // Every UUID has the same encoded length. Decide whether the relay can
+    // carry the extra attribute at the actual signed issue time.
+    let token = token.with_attribute(WORLD_ADMISSION_GRANT, Uuid::nil().to_string());
     let read = || state.presence.admission_roster(state, world.key(), scenes);
     let first = read()
         .await
@@ -98,10 +102,24 @@ pub(super) async fn mint(
     let grant = tokio::time::timeout(DATABASE_DEADLINE, issue)
         .await
         .map_err(|e| CapacityError::Unavailable(e.into()))??;
+    let mut token = token;
+    if grant.marked {
+        token
+            .attributes
+            .insert(WORLD_ADMISSION_GRANT.to_owned(), grant.id.to_string());
+    } else {
+        token.attributes.remove(WORLD_ADMISSION_GRANT);
+    }
     token
-        .with_attribute(WORLD_ADMISSION_GRANT, grant.id.to_string())
         .to_jwt_at(u64::try_from(grant.issued).map_err(|e| CapacityError::Signing(e.into()))?)
         .map_err(|e| CapacityError::Signing(e.into()))
+}
+
+fn marker_fits(token: &AccessToken, issued: i64) -> anyhow::Result<bool> {
+    let jwt = token.to_jwt_at(u64::try_from(issued)?)?;
+    Ok(jwt.rsplit_once('.').is_some_and(|(claims, _)| {
+        claims.len() <= crate::protocol::room_authority::MAX_CLAIMS_BYTES
+    }))
 }
 
 async fn reserve_on(
@@ -228,6 +246,7 @@ async fn reserve_on(
                 reuse = Some(Grant {
                     id: grant,
                     issued: expiry - lifetime,
+                    marked: true,
                 });
             }
             if pending && !exact {
@@ -246,6 +265,22 @@ async fn reserve_on(
     drop(holds);
     if charged == limit && !same_slot {
         return Ok(Decision::Full);
+    }
+    let marker_allowed = marker_fits(
+        token,
+        reuse.as_ref().map_or(clock.timestamp(), |g| g.issued),
+    )?;
+    if !marker_allowed {
+        // A replacement for an already-confirmed session needs a pending
+        // seat of its own. A retry of a pending seat keeps its original life.
+        if same_pending {
+            if let Some(prior) = &mut reuse {
+                prior.marked = false;
+            }
+        } else {
+            reuse = None;
+        }
+        reused_connection = false;
     }
     if !reused_connection && !same_pending && (pending_wallet || pending_source >= SOURCE_LIMIT) {
         return Ok(Decision::PendingLimit);
@@ -270,6 +305,7 @@ async fn reserve_on(
         Grant {
             id,
             issued: clock.timestamp(),
+            marked: marker_allowed,
         }
     };
     sqlx::query(
@@ -324,6 +360,7 @@ mod tests {
 
     fn token(room: &str, identity: &str) -> AccessToken {
         AccessToken::new("key", "secret", identity, join_grants(room))
+            .with_attribute(WORLD_ADMISSION_GRANT, Uuid::nil().to_string())
     }
 
     async fn world(pool: &PgPool) -> WorldName {
@@ -349,6 +386,34 @@ mod tests {
                 _ => panic!("player should be admitted"),
             }
         }
+    }
+
+    #[test]
+    fn marker_preserves_the_maximum_relay_proof() {
+        use crate::protocol::room_authority::MAX_CLAIMS_BYTES;
+        let at = 1_800_000_000;
+        let mut player = token("scene", "wallet");
+        let mut low = 0;
+        let mut high = MAX_CLAIMS_BYTES;
+        while low < high {
+            let mid = (low + high) / 2;
+            player.name = Some("x".repeat(mid));
+            if marker_fits(&player, at).unwrap() {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let name = "x".repeat(low);
+        player.name = Some(name.clone());
+        assert!(!marker_fits(&player, at).unwrap());
+        player.attributes.remove(WORLD_ADMISSION_GRANT);
+        let jwt = player.to_jwt_at(u64::try_from(at).unwrap()).unwrap();
+        assert!(jwt.rsplit_once('.').unwrap().0.len() <= MAX_CLAIMS_BYTES);
+        assert_eq!(
+            crate::shared::livekit::decode_jwt_payload(&jwt)["name"],
+            name
+        );
     }
 
     #[tokio::test]
@@ -550,6 +615,54 @@ mod tests {
             "SELECT redeemed_at IS NULL FROM social.world_admission_reservations WHERE grant_id=$1",
         )
         .bind(moved.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(pending);
+    }
+
+    #[tokio::test]
+    async fn confirmed_reissues_keep_the_expiry_and_unmarked_replacements_hold_a_pending_slot() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let world = world(&pool).await;
+        let p = empty();
+        let token = token("scene-a", "one");
+        let first = reserve_on(&pool, &world, true, &token, &p, 2, b"source")
+            .await
+            .unwrap()
+            .grant();
+        let start: i64 = sqlx::query_scalar("SELECT ceil(extract(epoch FROM created_at)*1000)::bigint FROM social.world_admission_reservations WHERE grant_id=$1")
+            .bind(first.id).fetch_one(&pool).await.unwrap();
+        p.peer_joined_with_grant("one", world.key(), "scene-a", true, first.id, start);
+        let reused = reserve_on(&pool, &world, true, &token, &p, 2, b"source")
+            .await
+            .unwrap()
+            .grant();
+        assert_eq!((reused.id, reused.issued), (first.id, first.issued));
+        assert!(reused.marked);
+        let confirmed: bool = sqlx::query_scalar("SELECT redeemed_at IS NOT NULL FROM social.world_admission_reservations WHERE grant_id=$1")
+            .bind(first.id).fetch_one(&pool).await.unwrap();
+        assert!(confirmed);
+        let mut large = token;
+        large.name = Some("a".repeat(crate::protocol::room_authority::MAX_CLAIMS_BYTES));
+        let next = reserve_on(&pool, &world, true, &large, &p, 2, b"source")
+            .await
+            .unwrap()
+            .grant();
+        assert!(!next.marked);
+        assert_ne!(next.id, first.id);
+        let retried = reserve_on(&pool, &world, true, &large, &empty(), 2, b"other")
+            .await
+            .unwrap()
+            .grant();
+        assert!(!retried.marked);
+        assert_eq!((next.id, next.issued), (retried.id, retried.issued));
+        let pending: bool = sqlx::query_scalar(
+            "SELECT redeemed_at IS NULL FROM social.world_admission_reservations WHERE grant_id=$1",
+        )
+        .bind(next.id)
         .fetch_one(&pool)
         .await
         .unwrap();

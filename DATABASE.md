@@ -3627,7 +3627,8 @@ PostgreSQL supplies the issue time for the JWT and its reservation. Expiry
 allows for the original token lifetime, the provider's 60-second verification
 leeway, the final whole second, and the five-second occupancy sample. The
 grant stays charged if the caller disconnects before receiving its response.
-The signed token carries `grant_id`. The provider must report a matching
+When the relay claim size permits, the signed token carries `grant_id`.
+The provider must report a matching
 grant ID, room and wallet, and a session starting at or after `created_at`.
 Confirmation records `redeemed_at`. A replica whose observation started
 before redemption still charges the place. A later observation can account

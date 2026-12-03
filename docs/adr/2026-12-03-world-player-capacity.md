@@ -42,6 +42,11 @@ expiry. A retry for a pending grant retains its original token expiry while
 that token is usable. After nominal token expiry, another grant for that
 same room and wallet can occupy the same place.
 
+The relay accepts at most 3,072 bytes of encoded JWT header and payload. If
+the grant ID would exceed that budget, the gatekeeper preserves the original
+claims and leaves the seat pending. Confirmation then requires a later
+correlated grant for that seat, or the pending reservation expires.
+
 Replicas share unchanged participant records between the complete and scoped
 occupancy snapshots. A scoped refresh stores the membership differences and
 drops expired scoped entries. Together the cached views stay within the decoded record and byte bounds.
