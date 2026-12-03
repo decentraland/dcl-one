@@ -58,15 +58,15 @@ describe('linkSkillsIntoProject', () => {
     }
   });
 
-  it('is idempotent — a second run repoints without throwing', () => {
+  it('is idempotent — a second run keeps the links without throwing', () => {
     const { cache, project } = setup();
     linkSkillsIntoProject(project, cache, noop);
     expect(() => linkSkillsIntoProject(project, cache, noop)).not.toThrow();
     expect(fs.lstatSync(path.join(project, '.claude', 'skills')).isSymbolicLink()).toBe(true);
   });
 
-  it('repoints its own links on later runs without logging a failure', () => {
-    // linkSkillsIntoProject catches and logs, so "doesn't throw" can't see a failed relink.
+  it('keeps its own links on later runs without logging a failure', () => {
+    // linkSkillsIntoProject catches and logs, so "doesn't throw" can't see a failed link.
     const { cache, project } = setup();
     const logged: string[] = [];
     linkSkillsIntoProject(project, cache, msg => logged.push(msg));
@@ -75,6 +75,80 @@ describe('linkSkillsIntoProject', () => {
     expect(
       fs.readFileSync(path.join(project, '.claude', 'skills', 'skill-a', 'SKILL.md'), 'utf8'),
     ).toBe('# a');
+  });
+
+  it('leaves links that already point at the cache in place on later turns', () => {
+    // The scene's preview server watches the scene folder, and on Windows a recreated junction
+    // can hold it busy long enough to stop a preview whose watcher has no error listener.
+    const { cache, project } = setup();
+    const userSkills = path.join(project, '.agents', 'skills');
+    fs.mkdirSync(userSkills, { recursive: true }); // per-skill links in .agents, one whole-dir link in .claude
+    linkSkillsIntoProject(project, cache, noop);
+
+    const symlink = vi.spyOn(fs, 'symlinkSync');
+    const unlink = vi.spyOn(fs, 'unlinkSync');
+    try {
+      linkSkillsIntoProject(project, cache, noop);
+      expect(symlink).not.toHaveBeenCalled();
+      expect(unlink).not.toHaveBeenCalled();
+    } finally {
+      symlink.mockRestore();
+      unlink.mockRestore();
+    }
+    expect(fs.readdirSync(path.join(project, '.claude', 'skills')).sort()).toEqual([
+      'skill-a',
+      'skill-b',
+    ]);
+    expect(fs.realpathSync(path.join(userSkills, 'skill-a'))).toBe(
+      fs.realpathSync(path.join(cache, 'skill-a')),
+    );
+  });
+
+  it('leaves Windows junctions that read back with a \\\\?\\ prefix in place', () => {
+    // On Windows, readlink of a junction returns its target as \\?\C:\...; that must still
+    // count as pointing at the cache, or every turn recreates the links.
+    const { cache, project } = setup();
+    fs.mkdirSync(path.join(project, '.agents', 'skills'), { recursive: true });
+    linkSkillsIntoProject(project, cache, noop);
+
+    const readlinkSync = fs.readlinkSync;
+    const readlink = vi
+      .spyOn(fs, 'readlinkSync')
+      .mockImplementation(
+        ((p: fs.PathLike) => '\\\\?\\' + readlinkSync(p)) as typeof fs.readlinkSync,
+      );
+    const symlink = vi.spyOn(fs, 'symlinkSync');
+    const unlink = vi.spyOn(fs, 'unlinkSync');
+    const logged: string[] = [];
+    try {
+      linkSkillsIntoProject(project, cache, msg => logged.push(msg));
+      expect(readlink).toHaveBeenCalled();
+      // Without the prefix strip the link reads as user-made and is skipped, which also
+      // leaves it untouched; only the log tells the two apart.
+      expect(logged.filter(msg => msg.includes('user-made'))).toEqual([]);
+      expect(symlink).not.toHaveBeenCalled();
+      expect(unlink).not.toHaveBeenCalled();
+    } finally {
+      readlink.mockRestore();
+      symlink.mockRestore();
+      unlink.mockRestore();
+    }
+  });
+
+  it('repoints its own links that point elsewhere in the cache', () => {
+    const { cache, project } = setup();
+    fs.mkdirSync(path.join(project, '.claude'), { recursive: true });
+    fs.symlinkSync(path.join(cache, 'skill-a'), path.join(project, '.claude', 'skills'), 'dir');
+    const userSkills = path.join(project, '.agents', 'skills');
+    fs.mkdirSync(userSkills, { recursive: true });
+    fs.symlinkSync(path.join(cache, 'skill-b'), path.join(userSkills, 'skill-a'), 'dir');
+
+    linkSkillsIntoProject(project, cache, noop);
+
+    expect(fs.realpathSync(path.join(project, '.claude', 'skills'))).toBe(fs.realpathSync(cache));
+    expect(fs.realpathSync(path.join(userSkills, 'skill-a'))).toBe(
+      fs.realpathSync(path.join(cache, 'skill-a')),
+    );
   });
 
   it('merges into a user-owned real skills dir without touching their skills', () => {

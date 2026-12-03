@@ -44,6 +44,27 @@ export type CompileOptions = {
   customEntryPoint: boolean
 }
 
+/**
+ * The compiler watcher's `ignored` test. Dot-files and dot-folders (any path segment that
+ * starts with `.`, so a root `.eslintrc.js` too) hold no scene source and change outside
+ * the scene's control: `.git`, editor settings, and the `.claude/skills` and
+ * `.agents/skills` links an AI assistant's host recreates.
+ */
+export function compilerWatchIgnored(root: string, outputFile: string) {
+  return (file: string) => {
+    const absolute = path.resolve(root, file)
+    const parts = path.relative(root, absolute).split(path.sep)
+    return (
+      parts.some((part) => part.startsWith('.') && part !== '..') ||
+      parts.includes('node_modules') ||
+      parts.includes('dist') ||
+      absolute.endsWith('.crdt') ||
+      absolute.endsWith('.d.ts') ||
+      absolute === outputFile
+    )
+  }
+}
+
 const MAX_STEP = 2
 
 // Keep only the last 10KB of output to prevent memory leaks in watch mode
@@ -294,18 +315,19 @@ export async function bundleSingleProject(components: BundleComponents, options:
     const root = path.resolve(options.workingDirectory)
     const outputFile = path.resolve(options.outputFile)
     const watcher = watch(root, {
-      ignored: (file: string) => {
-        const absolute = path.resolve(root, file)
-        const parts = path.relative(root, absolute).split(path.sep)
-        return (
-          parts.includes('node_modules') ||
-          parts.includes('dist') ||
-          absolute.endsWith('.crdt') ||
-          absolute.endsWith('.d.ts') ||
-          absolute === outputFile
-        )
-      },
+      ignored: compilerWatchIgnored(root, outputFile),
       ignoreInitial: true
+    })
+
+    // An 'error' event with no listener is thrown as an uncaught exception and ends
+    // `sdk-commands start`. Windows reports EBUSY or EPERM while another process holds a
+    // watched folder, for example while Creator Hub relinks `.claude/skills`.
+    // chokidar does not watch a folder again after its handle fails, so say what to do.
+    watcher.on('error', (err) => {
+      components.logger.error(
+        `The compiler's file watcher reported an error: ${String(err)}. ` +
+          'Changes may stop rebuilding the scene; restart the preview if they do.'
+      )
     })
 
     const debouncedRebuild = debounce(async () => {

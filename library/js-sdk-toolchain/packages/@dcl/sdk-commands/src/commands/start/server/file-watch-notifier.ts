@@ -27,7 +27,14 @@ export async function wireFileWatcherToWebSockets(
   const ig = ignore().add(await getDCLIgnorePatterns(components, projectRoot))
   const sceneId = b64HashingFunction(projectRoot)
 
-  chokidar
+  const notify = debounce(async (_: string, file: string) => {
+    updateScene(sceneId, file)
+    // Legacy JSON protocol: still the only one Bevy and Godot explorers understand.
+    // Remove once both consume the protobuf WsSceneMessage.
+    __LEGACY__updateScene(projectRoot, sceneUpdateClients, projectKind)
+  }, 800)
+
+  return chokidar
     .watch(root, {
       atomic: false,
       ignored: dclIgnored(root, ig),
@@ -37,15 +44,32 @@ export async function wireFileWatcherToWebSockets(
     .on('unlink', (file: string) => {
       removeModel(sceneId, file)
     })
-    .on(
-      'all',
-      debounce(async (_, file) => {
-        updateScene(sceneId, file)
-        // Legacy JSON protocol: still the only one Bevy and Godot explorers understand.
-        // Remove once both consume the protobuf WsSceneMessage.
-        __LEGACY__updateScene(projectRoot, sceneUpdateClients, projectKind)
-      }, 800)
-    )
+    .on('all', (event: string, file: string) => {
+      if (!isRebuiltByBundler(file)) notify(event, file)
+    })
+    .on('error', (err) => {
+      // Without a listener, chokidar's 'error' event is thrown as an uncaught exception
+      // and ends the preview server. Windows reports EBUSY or EPERM while another process
+      // holds a watched folder, for example while Creator Hub relinks `.claude/skills`.
+      // chokidar does not watch a folder again after its handle fails, so say what to do.
+      components.logger.error(
+        `The scene file watcher reported an error: ${String(err)}. ` +
+          'Changes may stop reloading the preview; restart the preview if they do.'
+      )
+    })
+}
+
+/**
+ * True for a source the bundler rebuilds from, today a `.composite`. The preview watches
+ * only in watch mode, where the bundle watcher always rebuilds on a composite change, and
+ * the reload comes from what that rebuild writes: `main.crdt`, which holds every
+ * composite's entities, and `bin/index.js`, which inlines a root `main.composite` and the
+ * Script layouts. Each is written only when its bytes change (`getAllComposites`,
+ * `rebuildToDisk`). Notifying for the composite as well would reload the scene on the old
+ * output whenever the rebuild takes longer than the debounce, then again on the new one.
+ */
+export function isRebuiltByBundler(file: string) {
+  return file.endsWith('.composite')
 }
 
 /** The watcher's `ignored` test: true for a path in the project that `.dclignore` names. */
