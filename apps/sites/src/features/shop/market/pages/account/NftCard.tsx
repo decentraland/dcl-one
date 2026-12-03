@@ -4,7 +4,7 @@
 // One NFT of an account's inventory, on the Shop's card (AssetTile, the design system's shop-card, as My Items
 // draws it): the network under the name when there is no issued number, and the Marketplace card's tags as badges.
 // A rental is the card's own label (Rented, or Listed for rent), so it is not repeated as a badge, unless the label
-// is a sale's price: then an executed rental is the Rented badge.
+// is a sale's price: then the rental is a badge with the same words.
 
 import { ShopGlyph as Icon } from "@dcl/one-ui";
 import { categoryIcon, genderIcon } from "../../../discovery/lib/itemIcons";
@@ -38,8 +38,13 @@ export default function NftCard({ asset }: { asset: AccountNft }) {
       </span>
     ) : null,
     asset.estateSize != null ? <span key="estate" className="acct-card__coord">{asset.estateSize} LAND</span> : null,
-    // A parcel both for sale and held by a tenant: the label is the sale's price, so the rental is a badge.
-    asset.isOnSale && asset.rentalStatus === "executed" ? <span key="rented" className="acct-card__coord">Rented</span> : null,
+    // A parcel both for sale and offered for rent or held by a tenant: the label is the sale's price, so the rental
+    // is a badge, in the words the label would use.
+    asset.isOnSale && asset.openRentalId ? (
+      <span key="rental" className="acct-card__coord">
+        {asset.rentalStatus === "executed" ? "Rented" : "Listed for rent"}
+      </span>
+    ) : null,
   ].filter(Boolean);
   return (
     <AssetTile

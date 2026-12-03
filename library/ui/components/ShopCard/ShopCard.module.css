@@ -418,7 +418,7 @@
 
   /* The web shop-card's info (type=item): 16px by 12px insets; the creator in body/xs at its 1.5 line; the tags
      4px apart, the rarity tag (rarity-tag, semi-transparent) 26px high in label/sm-caps, its rarity at 40%
-     behind its Light; the hover actions inset as the info is. */
+     behind its Light. (The hover actions are inset as the info is, in their own block below.) */
   .catalogue .info {
     padding: var(--dcl-space-16) var(--dcl-space-12);
   }
@@ -445,11 +445,6 @@
     line-height: 1.25;
   }
 
-  .catalogue .actions {
-    right: var(--dcl-space-12);
-    left: var(--dcl-space-12);
-  }
-
   /* The web shop-card's hover (the design system's state=hover): its ruby to lavender stroke, 4px wide,
      outside the card and on its edge, shown at once; the card stays in place. The actions rise from the
      bottom of the info as the creator and price rows fade (150ms); the info clips them while they slide. */
@@ -464,6 +459,8 @@
   }
 
   .catalogue .actions {
+    right: var(--dcl-space-12);
+    left: var(--dcl-space-12);
     transform: translateY(100%);
     transition:
       opacity 150ms ease-out,

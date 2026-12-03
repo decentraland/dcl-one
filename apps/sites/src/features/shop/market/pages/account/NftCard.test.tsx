@@ -54,6 +54,13 @@ describe("an account's LAND card", () => {
     expect(screen.queryByText("Listed for rent")).toBeNull();
   });
 
+  it("keeps Listed for rent as a badge beside the sale price when a parcel for sale is also offered for rent", () => {
+    draw(parcel({ id: "rental-1", status: "open" }, true));
+    expect(screen.getByTestId("shop-asset-price")).toHaveTextContent("12.5");
+    expect(screen.getAllByText("Listed for rent")).toHaveLength(1);
+    expect(screen.queryByText("Rented")).toBeNull();
+  });
+
   it("keeps the parcel's coordinates as a badge and NOT FOR SALE when it has no rental", () => {
     draw(parcel(null));
     expect(screen.getByText("10,20")).toBeInTheDocument();
