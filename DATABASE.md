@@ -356,8 +356,12 @@ Worlds jobs and the fence:
   any transaction, so one already on its way when the lease moves still
   arrives. A row of `worlds.forward_outbox` is also not claimed while another
   row of the same world and target is `sending`, claimed less than half the
-  upstream's five-minute window ago (2.5 min): the upstream applies the last
-  publish it receives, so a world's rows go one at a time. The bound is below
+  upstream's five-minute window ago (2.5 min), so a world's rows go one at a
+  time. The upstream's source (`decentraland/worlds-content-server` at
+  `ebbf8d4`) refuses a scene when a deployed one with a greater entity
+  timestamp, ties broken by entity id, holds any of its parcels, under a lock
+  per world; that covers publishes of overlapping parcels, read from the
+  source and not checked against the server that runs. The bound is below
   the claim's own 15 minutes because a worker that died with its claim must
   not hold the world's next publish until its signature is too old; a send
   still in flight past the bound can therefore arrive after a newer one. The
