@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { DialogHTMLAttributes, ReactNode, RefObject } from 'react'
 import { CheckboxLabel } from '../CheckboxLabel/CheckboxLabel'
 import type { CheckboxLabelProps } from '../CheckboxLabel/CheckboxLabel'
 import { CloseButton } from '../CloseButton/CloseButton'
 import styles from './Modal.module.css'
+import { ModalPortalContext } from './ModalPortalContext'
 
 export type ModalProps = Omit<
   DialogHTMLAttributes<HTMLDialogElement>,
@@ -138,7 +139,20 @@ export function Modal({
   'aria-describedby': describedBy,
   ...rest
 }: ModalProps) {
-  const ref = useRef<HTMLDialogElement>(null)
+  const [dialog, setDialog] = useState<HTMLDialogElement | null>(null)
+  const overlays = useRef(new Set<() => void>())
+  const register = useCallback((close: () => void) => {
+    overlays.current.add(close)
+    return () => {
+      overlays.current.delete(close)
+    }
+  }, [])
+  const modal = useMemo(() => ({ portal: dialog, register }), [dialog, register])
+  const dismissLayer = () => {
+    const closeOverlay = Array.from(overlays.current).at(-1)
+    if (closeOverlay) closeOverlay()
+    else if (closeOnEscape) dismiss()
+  }
   const pressedOutside = useRef(false)
   const titleId = useId()
   const descriptionId = useId()
@@ -161,7 +175,6 @@ export function Modal({
   )
 
   useEffect(() => {
-    const dialog = ref.current
     if (!dialog || !open) return
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const returnTo = returnFocusRef?.current ?? opener
@@ -202,7 +215,7 @@ export function Modal({
       const target = returnTo?.isConnected ? returnTo : returnFocusFallbackRef?.current
       if (target?.isConnected) target.focus()
     }
-  }, [returnFocusRef, returnFocusFallbackRef, initialFocusRef, inPage, open])
+  }, [dialog, returnFocusRef, returnFocusFallbackRef, initialFocusRef, inPage, open])
 
   const describedByIds = [description != null ? descriptionId : undefined, describedBy]
     .filter(Boolean)
@@ -211,7 +224,7 @@ export function Modal({
   return (
     <dialog
       {...rest}
-      ref={ref}
+      ref={setDialog}
       className={[styles.root, className].filter(Boolean).join(' ')}
       data-layout={layout === 'message' ? undefined : layout}
       data-page={inPage || undefined}
@@ -224,7 +237,7 @@ export function Modal({
         if (event.defaultPrevented) return
         if (event.key === 'Escape') {
           event.preventDefault()
-          if (closeOnEscape) dismiss()
+          dismissLayer()
         } else if (event.key === 'Tab' && typeof event.currentTarget.showModal !== 'function') {
           // A browser without showModal still needs to wrap focus between the visible controls.
           const controls = event.currentTarget.querySelectorAll<HTMLElement>(
@@ -241,13 +254,14 @@ export function Modal({
         }
       }}
       onCancel={(event) => {
+        if (event.target !== event.currentTarget) return
         event.preventDefault()
-        if (closeOnEscape) dismiss()
+        dismissLayer()
       }}
       // A close the browser forces (a repeated Escape, a back gesture) cannot be refused: show the
       // dialog again while it must stay open, otherwise let the caller follow.
-      onClose={() => {
-        const dialog = ref.current
+      onClose={(event) => {
+        const dialog = event.currentTarget
         // The event arrives a task later: a dialog already shown again has nothing to follow.
         if (!dialog || !open || dialog.open) return
         if (dismissible && closeOnEscape) onClose()
@@ -266,42 +280,44 @@ export function Modal({
         if (isOutside(event.currentTarget, event.clientX, event.clientY)) dismiss()
       }}
     >
-      {closeButton ? (
-        <CloseButton
-          variant={detailed ? 'filled' : 'plain'}
-          className={styles.close}
-          aria-label={closeLabel}
-          onClick={dismiss}
-          disabled={!dismissible}
-        />
-      ) : null}
-      {/* A cover carries its own visible title, so the hidden one is read first, before it. */}
-      {detailed ? heading : null}
-      {image != null ? <div className={styles.image}>{image}</div> : null}
-      <div className={styles.body}>
-        {detailed && description == null ? null : (
-          <div className={styles.text}>
-            {detailed ? null : heading}
-            {description != null ? (
-              <div id={descriptionId} className={styles.description}>
-                {description}
-              </div>
-            ) : null}
-          </div>
-        )}
-        {children != null ? <div className={styles.content}>{children}</div> : null}
-        {checkbox ? (
-          <div className={styles.checkbox}>
-            <CheckboxLabel {...checkbox} />
+      <ModalPortalContext.Provider value={modal}>
+        {closeButton ? (
+          <CloseButton
+            variant={detailed ? 'filled' : 'plain'}
+            className={styles.close}
+            aria-label={closeLabel}
+            onClick={dismiss}
+            disabled={!dismissible}
+          />
+        ) : null}
+        {/* A cover carries its own visible title, so the hidden one is read first, before it. */}
+        {detailed ? heading : null}
+        {image != null ? <div className={styles.image}>{image}</div> : null}
+        <div className={styles.body}>
+          {detailed && description == null ? null : (
+            <div className={styles.text}>
+              {detailed ? null : heading}
+              {description != null ? (
+                <div id={descriptionId} className={styles.description}>
+                  {description}
+                </div>
+              ) : null}
+            </div>
+          )}
+          {children != null ? <div className={styles.content}>{children}</div> : null}
+          {checkbox ? (
+            <div className={styles.checkbox}>
+              <CheckboxLabel {...checkbox} />
+            </div>
+          ) : null}
+        </div>
+        {actions != null ? (
+          <div className={styles.actions}>
+            {divider ? <hr className={styles.divider} /> : null}
+            <div className={styles.buttons}>{actions}</div>
           </div>
         ) : null}
-      </div>
-      {actions != null ? (
-        <div className={styles.actions}>
-          {divider ? <hr className={styles.divider} /> : null}
-          <div className={styles.buttons}>{actions}</div>
-        </div>
-      ) : null}
+      </ModalPortalContext.Provider>
     </dialog>
   )
 }

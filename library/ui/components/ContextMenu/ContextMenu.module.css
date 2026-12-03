@@ -202,12 +202,18 @@
 .kebabWrap {
   position: relative;
 }
+.kebabMenu,
+.kebabPortal {
+  margin-top: var(--dcl-space-4);
+  z-index: 1;
+}
 .kebabMenu {
   position: absolute;
   top: 100%;
   right: 0;
-  margin-top: var(--dcl-space-4);
-  z-index: 1;
+}
+.kebabPortal {
+  position: fixed;
 }
 
 /* Opened from a point and portaled to the body, so it re-applies the scale its opener is drawn at. */

@@ -10257,6 +10257,10 @@
           "kind": "regular"
         },
         {
+          "name": "ModalPortalContext.ts",
+          "kind": "regular"
+        },
+        {
           "name": "ModalSingleCTA.figma.ts",
           "kind": "regular"
         }
@@ -19105,19 +19109,19 @@
     },
     {
       "path": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
-      "sha256": "cbf063bd37df08f93e46c53c38a965d8082a645263452ff02d4687111aecbdbb"
+      "sha256": "7e06e6c719a5404725c915b1d2df32d78f339c392c3d94c1ce55a2bb38e7002a"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.module.css",
-      "sha256": "e19b86a421c762054e379f84ac3007ddbbd22381312e58fabd3f7d7086583570"
+      "sha256": "4895d8383a40ea0c66435030dd3e2cc267a09d055b6223b54859cdf41d793a3c"
     },
     {
       "path": "library/ui/components/ContextMenu/ContextMenu.tsx",
-      "sha256": "7b59036a67aa27fc37125582f44626c45a86afc88ef7d377044e70c1587aac9b"
+      "sha256": "6acf5b4c917e8858d8c8ec63844d35235e53f05e5c4b35bca83c920a459b1efb"
     },
     {
       "path": "library/ui/components/ContextMenu/KebabMenu.tsx",
-      "sha256": "f6485abaf770a98e760f6dadd74401ea10afa9be2af5cc974ab976900a908d4e"
+      "sha256": "0ecc1c13efad02e432381fa5e0779e753f92785a9e8602559d7c03360c6b3308"
     },
     {
       "path": "library/ui/components/ContextMenu/pressedWith.ts",
@@ -19281,7 +19285,11 @@
     },
     {
       "path": "library/ui/components/Modal/Modal.tsx",
-      "sha256": "0a377a1714770618552649f05e2a126d549adceef606c71b1f074562f15060e0"
+      "sha256": "ae42a6c2a1d7963304bdd38e9ad8be9f8bf549814a391b3fb6c7eca2efb537ee"
+    },
+    {
+      "path": "library/ui/components/Modal/ModalPortalContext.ts",
+      "sha256": "c260eaee5986d29429bc73c4f37b512fbdbfacda477ba5cfce92da702685759c"
     },
     {
       "path": "library/ui/components/ModalCard/ModalCard.module.css",
@@ -19585,7 +19593,7 @@
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.tsx",
-      "sha256": "7443dd1521442363da2f01056f1c39b816a1e9605b72bf2f85eb60f20b2dde21"
+      "sha256": "9d6331af921e9736f970f218ad47af2b005bb00eb200ac36b1caa5bf803a2519"
     },
     {
       "path": "library/ui/components/VoiceBars/VoiceBars.module.css",
@@ -71048,6 +71056,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/AnchoredMenu.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/ContextMenu/ContextMenu.tsx",
       "to": "library/ui/components/ContextMenu/ContextMenu.module.css",
       "kind": "native:runtime"
@@ -71150,6 +71173,21 @@
     {
       "from": "library/ui/components/ContextMenu/KebabMenu.tsx",
       "to": "library/ui/components/ContextMenu/ContextMenu.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/ContextMenu/KebabMenu.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
       "kind": "test:runtime"
     },
     {
@@ -71825,6 +71863,21 @@
     {
       "from": "library/ui/components/Modal/Modal.tsx",
       "to": "library/ui/components/Modal/Modal.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Modal/Modal.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
       "kind": "test:runtime"
     },
     {
@@ -72935,6 +72988,21 @@
     {
       "from": "library/ui/components/Toast/Toast.tsx",
       "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/Tooltip/Tooltip.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/Tooltip/Tooltip.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/Tooltip/Tooltip.tsx",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
       "kind": "test:runtime"
     },
     {
@@ -80050,6 +80118,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/Modal/ModalPortalContext.ts",
       "kind": "type"
     },
     {
