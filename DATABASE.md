@@ -7093,7 +7093,7 @@ the page and its count first and aggregates legacy listings for those items.
 The default cheapest sort orders candidates by the same price the page
 displays. For two-network v1 pages and requests scoped to Polygon within
 the first 1,000 results, the reader can use a prefix of 2,049 live orders from
-`legacy_order_open_price_idx` when membership does not depend on listings
+`legacy_order_open_price_expiry_idx` when membership does not depend on listings
 and the request has no explicit contract or item filter. Polygon requests
 limit the prefix to Polygon orders before taking the cheapest rows. The reader
 ranks those orders after the usual ownership proof, together with the mint prices.
@@ -9683,8 +9683,13 @@ no network), `legacy_order_seller_idx` (an owner's orders newest first),
 `legacy_order_created_idx` and `legacy_order_updated_idx` (the newest-first
 and recently-updated windows with no filter), `legacy_order_open_idx` (a
 contract's open orders by price) and `legacy_order_open_price_idx` (every
-open order by price). `legacy_order_open_expiry_idx` reads the next open
-order expiry on each network for the v1 catalog memo.
+open order by price). `legacy_order_open_price_expiry_idx` is every open order
+by price with its expiry as the second key. The v1 catalogue's price prefix
+reads `expires_at > now` in price order and tests the expiry on the index
+entry, so an expired order that is still `open` costs no heap fetch
+([measurement](METRICS.md#open-price-and-expiry-index-2026-12-03)).
+`legacy_order_open_expiry_idx` reads the next open order expiry
+on each network for the v1 catalog memo.
 `legacy_order_issued_idx` supports unscoped token
 ID sorts in either direction, with an incremental sort for order ID ties.
 `legacy_order_price_idx` sorts unscoped orders by price and order ID
@@ -9703,6 +9708,8 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS legacy_order_price_idx
   ON shop.legacy_order (price, order_id);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS legacy_order_open_expiry_idx
   ON shop.legacy_order (network, expires_at) WHERE status = 'open';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS legacy_order_open_price_expiry_idx
+  ON shop.legacy_order (price, expires_at) WHERE status = 'open';
 ```
 
 Schema status checks index names. Before migrating, verify that these indexes
