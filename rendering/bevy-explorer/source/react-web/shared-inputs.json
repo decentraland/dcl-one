@@ -16113,7 +16113,7 @@
     },
     {
       "path": "library/ui/apps/hud/lib/useFocusTrap.ts",
-      "sha256": "8b30600d944e137ce3224dcd53ef20abf9271c71bccb9ef9bcee71537c164780"
+      "sha256": "c0df984ad4de56e4d1f09c8a4925b9d2dc029fbab548789a04f02d7864ae8634"
     },
     {
       "path": "library/ui/apps/hud/lib/useFps.ts",
@@ -16153,7 +16153,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/backpackModal.test.tsx",
-      "sha256": "c0cab335c66258895899e9c5f7c1c36891e3f2d7a90059ae3a8f3beb4441860a"
+      "sha256": "fb6c503aab6f3327070629399a998adb62ebb9aa28a842580aa6e23ead8f152a"
     },
     {
       "path": "library/ui/apps/hud/test/browser/hud-menus.tsx",
