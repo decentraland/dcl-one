@@ -15,7 +15,7 @@ describe('Christmas banner', () => {
   it('invites visitors to Genesis City at 0,0 with a tree illustration', () => {
     render(<ChristmasBanner />)
     expect(screen.getByRole('heading', { name: 'Christmas is coming!' })).toBeVisible()
-    expect(screen.getByRole('img', { name: 'Decorated Christmas tree' })).toBeVisible()
+    expect(screen.getByRole('img', { name: 'Snow-covered Christmas tree' })).toBeVisible()
     expect(screen.getByRole('link', { name: 'Jump in' })).toHaveAttribute(
       'href',
       '/play/?position=0,0'
