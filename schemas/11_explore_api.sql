@@ -117,8 +117,8 @@ CREATE INDEX auth_requests_expiration_idx ON explore_api.auth_requests (expirati
 -- only the one that takes this row is ever submitted. The relay writes it
 -- through catalyst-shared's auth_relays; the auth API reads it. It goes with
 -- its request, which the auth API's sweep and eviction keep while it has this
--- row, until an hour past its expiry (DATABASE.md, "Auth API relay state
--- workload").
+-- row, until an hour past the later of its expiry and in_flight_until
+-- (DATABASE.md, "Auth API relay state workload").
 CREATE TABLE explore_api.auth_request_relays (
     request_id text PRIMARY KEY
         REFERENCES explore_api.auth_requests (request_id) ON DELETE CASCADE,

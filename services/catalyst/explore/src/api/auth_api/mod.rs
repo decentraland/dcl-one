@@ -625,43 +625,59 @@ async fn health_live() -> impl IntoResponse {
     })
 }
 
-/// Drops requests past their expiry, but keeps one whose call was relayed (it has a claim) for
-/// [`auth_relays::CLAIM_RETENTION`] past it, so a later post of that call is answered from the
-/// claim. Like every writer of a claim, it locks a request's row before reading whether it has
-/// one: a claim being taken has committed by then, and a row another transaction holds is left
-/// to the next sweep.
+/// Sets the transaction just begun on `conn` to READ COMMITTED, whatever the database's default:
+/// each statement then reads what committed before it, which the request cleanup's locked
+/// re-read of claims relies on ([`delete_expired_requests`]).
+async fn read_committed(conn: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(conn)
+        .await
+        .map(drop)
+}
+
+/// The periodic sweep's [`delete_expired_requests`], in a READ COMMITTED transaction of its own.
 pub async fn sweep_expired_requests(
     conn: &mut PgConnection,
     now: DateTime<Utc>,
 ) -> sqlx::Result<u64> {
-    const UNCLAIMED_OR_PAST_RETENTION: &str = "(r.expiration < $2 OR NOT EXISTS ( \
-         SELECT 1 FROM explore_api.auth_request_relays c WHERE c.request_id = r.request_id))";
-    let retained = naive(now - auth_relays::CLAIM_RETENTION);
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+    read_committed(&mut tx).await?;
+    let removed = delete_expired_requests(&mut tx, now).await?;
+    tx.commit().await?;
+    Ok(removed)
+}
+
+/// Drops requests past their expiry, but keeps one whose call was relayed (it has a claim) until
+/// [`auth_relays::kept_until`]: an hour past the later of its expiry and its claim's ceiling, so a
+/// later post of that call is answered from the claim and its relay can still settle it. Like
+/// every writer of a claim, it locks a request's row before reading whether it has one: a claim
+/// being taken has committed by then, and a row another transaction holds is left to the next
+/// sweep. `conn` is in a READ COMMITTED transaction ([`read_committed`]), so the second statement
+/// reads the claims committed before the rows were locked.
+async fn delete_expired_requests(conn: &mut PgConnection, now: DateTime<Utc>) -> sqlx::Result<u64> {
+    const NOT_KEPT: &str = "NOT EXISTS (SELECT 1 FROM explore_api.auth_request_relays c \
+         WHERE c.request_id = r.request_id AND greatest(r.expiration, c.in_flight_until) >= $2)";
+    let retained = naive(now - auth_relays::CLAIM_RETENTION);
     let expired: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT r.request_id FROM explore_api.auth_requests r \
-         WHERE r.expiration < $1 AND {UNCLAIMED_OR_PAST_RETENTION} \
+         WHERE r.expiration < $1 AND {NOT_KEPT} \
          FOR UPDATE OF r SKIP LOCKED"
     )))
     .bind(naive(now))
     .bind(retained)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *conn)
     .await?;
     if expired.is_empty() {
-        tx.commit().await?;
         return Ok(0);
     }
-    let removed = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DELETE FROM explore_api.auth_requests r \
-         WHERE r.request_id = ANY($1) AND {UNCLAIMED_OR_PAST_RETENTION}"
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM explore_api.auth_requests r WHERE r.request_id = ANY($1) AND {NOT_KEPT}"
     )))
     .bind(&expired)
     .bind(retained)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    tx.commit().await?;
-    Ok(removed)
+    .execute(&mut *conn)
+    .await
+    .map(|done| done.rows_affected())
 }
 
 /// The network a request comes from, for the pending caps, IPv6 by its /64:
@@ -752,7 +768,8 @@ async fn request_counts(
 
 /// Refuses a new request once the relay or its network holds too many
 /// unexpired requests whose outcome has not been delivered. Runs inside the
-/// create's transaction, after [`admission_lock`].
+/// create's READ COMMITTED transaction ([`begin_admission`]), after
+/// [`admission_lock`].
 async fn request_capacity_refusal(
     conn: &mut PgConnection,
     source: Option<&str>,
@@ -761,7 +778,7 @@ async fn request_capacity_refusal(
     let max = casts::len_i64(MAX_PENDING_REQUESTS);
     let mut counts = request_counts(conn, source, now).await?;
     if counts.0 >= max {
-        sweep_expired_requests(conn, now).await?;
+        delete_expired_requests(conn, now).await?;
         // Delivered records only answer 410; under pressure the oldest go,
         // just enough to admit one more. One whose call was relayed stays: a
         // later post of that call is answered from its claim (a delivered
@@ -959,7 +976,7 @@ async fn admit_request(
 ) -> sqlx::Result<Option<Response>> {
     // The caller already refused a network over its cap (`network_at_cap`);
     // under the lock the count is taken again, exactly.
-    let mut tx = state.pool.begin().await?;
+    let mut tx = begin_admission(&state.pool).await?;
     admission_lock(&mut tx, REQUEST_ADMISSION_LOCK).await?;
     if let Some(refusal) = request_capacity_refusal(&mut tx, record.source.as_deref(), now).await? {
         return Ok(Some(refusal));
@@ -967,6 +984,17 @@ async fn admit_request(
     insert_request(&mut tx, record).await?;
     tx.commit().await?;
     Ok(None)
+}
+
+/// A request create's transaction, READ COMMITTED whatever the database's default: its counts
+/// read what committed before the admission lock was granted, and its cleanup of expired requests
+/// re-reads claims after it locks their rows ([`delete_expired_requests`]).
+async fn begin_admission(
+    pool: &sqlx::PgPool,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    read_committed(&mut tx).await?;
+    Ok(tx)
 }
 
 /// The answer for a request that is not there to work with, or the record.
@@ -2722,7 +2750,7 @@ mod tests {
         source: Option<&str>,
         now: DateTime<Utc>,
     ) -> Option<StatusCode> {
-        let mut tx = state.pool.begin().await.unwrap();
+        let mut tx = begin_admission(&state.pool).await.unwrap();
         admission_lock(&mut tx, REQUEST_ADMISSION_LOCK)
             .await
             .unwrap();
@@ -3806,18 +3834,37 @@ mod tests {
 
     /// A claim taken late can outlive its request, and its call may land after the request
     /// expired: the claim answers that call's posts past the expiry (a claim, or the relay's
-    /// recovery read), and the sweep keeps the request with its claim for `CLAIM_RETENTION`.
-    /// An expired request without a claim is refused and swept at once, as before.
+    /// recovery read), and the sweep keeps the request with its claim until `kept_until`, an hour
+    /// past the later of its expiry and its claim's ceiling (here the ceiling). An expired
+    /// request without a claim is refused (`Expired`) and swept at once. A request with no record
+    /// left is `Missing`, never a refusal: nothing shows what was sent for it.
     #[tokio::test]
     async fn a_claimed_request_answers_its_posts_past_expiry_until_its_retention() {
         let Some((_db, state)) = replica().await else {
             return;
         };
         let claimed = relayed_request(&state, None).await;
-        claim_relayed(&state, &claimed, Duration::minutes(3)).await;
+        let taken = relay_claim(&state, &claimed, "session").await;
         let unclaimed = relayed_request(&state, None).await;
         let expiry = now_micros() - Duration::seconds(1);
         expire_requests(&state, &[&claimed, &unclaimed], expiry).await;
+        let ceiling: chrono::NaiveDateTime = sqlx::query_scalar(
+            "SELECT in_flight_until FROM explore_api.auth_request_relays WHERE request_id = $1",
+        )
+        .bind(&claimed)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        let kept = auth_relays::kept_until(naive(expiry), ceiling);
+        assert_eq!(
+            kept,
+            ceiling + auth_relays::CLAIM_RETENTION,
+            "the ceiling is later"
+        );
+        assert!(
+            matches!(taken, auth_relays::Claim::Taken { kept_until, .. } if kept_until > naive(now_micros())),
+            "{taken:?}"
+        );
 
         let held = relay_claim(&state, &claimed, "late").await;
         assert!(
@@ -3830,15 +3877,21 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
-        assert!(
+        assert!(matches!(
             auth_relays::recover_settled(&state.pool, &claimed)
                 .await
-                .unwrap()
-                .is_some()
-        );
+                .unwrap(),
+            auth_relays::Lookup::Claimed(_)
+        ));
         assert_eq!(
             relay_claim(&state, &unclaimed, "late").await,
-            auth_relays::Claim::Refused(auth_relays::Refusal::NoRequest)
+            auth_relays::Claim::Refused(auth_relays::Refusal::Expired)
+        );
+        assert_eq!(
+            auth_relays::recover_settled(&state.pool, &unclaimed)
+                .await
+                .unwrap(),
+            auth_relays::Lookup::Unclaimed
         );
 
         let mut conn = state.pool.acquire().await.unwrap();
@@ -3848,30 +3901,113 @@ mod tests {
             1,
             "the unclaimed request goes"
         );
-        let retention = auth_relays::CLAIM_RETENTION;
         assert_eq!(
-            sweep_expired_requests(&mut conn, expiry + retention - Duration::seconds(1))
+            auth_relays::recover_settled(&state.pool, &unclaimed)
+                .await
+                .unwrap(),
+            auth_relays::Lookup::Missing
+        );
+        let retention = auth_relays::CLAIM_RETENTION;
+        let at = |t: chrono::NaiveDateTime| t.and_utc();
+        assert_eq!(
+            sweep_expired_requests(&mut conn, expiry + retention + Duration::seconds(1))
                 .await
                 .unwrap(),
             0,
-            "the claimed one stays within its retention"
+            "past an hour after its expiry, the claim's ceiling still keeps it"
+        );
+        assert_eq!(
+            sweep_expired_requests(&mut conn, at(kept) - Duration::seconds(1))
+                .await
+                .unwrap(),
+            0,
+            "the claimed one stays until kept_until"
         );
         assert!(matches!(
             relay_claim(&state, &claimed, "late").await,
             auth_relays::Claim::Held(_)
         ));
         assert_eq!(
-            sweep_expired_requests(&mut conn, expiry + retention + Duration::seconds(1))
+            sweep_expired_requests(&mut conn, at(kept) + Duration::seconds(1))
                 .await
                 .unwrap(),
             1,
-            "past its retention it goes"
+            "past kept_until it goes"
         );
         drop(conn);
         assert_eq!(
             relay_claim(&state, &claimed, "late").await,
-            auth_relays::Claim::Refused(auth_relays::Refusal::NoRequest)
+            auth_relays::Claim::Missing
         );
+        assert_eq!(
+            auth_relays::recover_settled(&state.pool, &claimed)
+                .await
+                .unwrap(),
+            auth_relays::Lookup::Missing
+        );
+    }
+
+    /// The cleanup of expired requests runs READ COMMITTED whatever the database's default, at
+    /// both of its entries. Under a REPEATABLE READ default, a create's admission transaction
+    /// that took its snapshot before a claim committed would select the claimed request, delete
+    /// it with that old snapshot and fail on the claim (40001). Both the capacity check of a
+    /// create and the periodic sweep keep the claimed request and remove the unclaimed one.
+    #[tokio::test]
+    async fn the_request_cleanup_reads_committed_claims_under_a_repeatable_read_default() {
+        let Some((db, _)) = replica().await else {
+            return;
+        };
+        let pool = db
+            .pool_with_settings(&[("default_transaction_isolation", "repeatable read")])
+            .await;
+        let state = crate::api::tests_support::state_on_pool(pool.clone()).await;
+        let now = now_micros();
+        seed_requests(
+            &state,
+            MAX_PENDING_REQUESTS,
+            ChallengeStatus::Fulfilled,
+            now + Duration::seconds(REQUEST_TTL_SECONDS),
+            now,
+        )
+        .await;
+        let claimed = relayed_request(&state, None).await;
+        expire_requests(&state, &[&claimed], now - Duration::minutes(2)).await;
+
+        // The create's transaction takes its snapshot, then a claim on the expired request
+        // commits (inserted as a relay would have, before the request expired).
+        let mut admitting = begin_admission(&pool).await.unwrap();
+        admission_lock(&mut admitting, REQUEST_ADMISSION_LOCK)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO explore_api.auth_request_relays \
+             (request_id, call_hash, reviewed_call, verified_as, token, state, claimed_at, \
+              in_flight_until) \
+             VALUES ($1, '0x00', '0x00', '0:0x00:s', 'session', 'unknown', $2, $2)",
+        )
+        .bind(&claimed)
+        .bind(naive(now - Duration::minutes(3)))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let refused = request_capacity_refusal(&mut admitting, Some("new"), now)
+            .await
+            .unwrap();
+        assert!(refused.is_none());
+        admitting.commit().await.unwrap();
+        assert!(
+            request_ids(&state).await.contains(&claimed),
+            "the claimed request stays"
+        );
+
+        let unclaimed = relayed_request(&state, None).await;
+        expire_requests(&state, &[&unclaimed], now - Duration::minutes(2)).await;
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(sweep_expired_requests(&mut conn, now).await.unwrap(), 1);
+        drop(conn);
+        let ids = request_ids(&state).await;
+        assert!(ids.contains(&claimed) && !ids.contains(&unclaimed));
+        db.teardown().await;
     }
 
     /// The sweep never deletes a request whose claim is being taken: it locks the expired rows

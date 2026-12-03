@@ -280,16 +280,26 @@ pub struct CallClaim<'a> {
     pub ceiling: TimeDelta,
 }
 
-/// How long a request whose call was relayed (it has a claim) is kept past its expiry: until
-/// then a later post of the call is answered from the claim, never told nothing was sent. The
-/// auth API's sweep deletes such a request only once it is past this.
+/// How long a request whose call was relayed (it has a claim) is kept past the later of its
+/// expiry and its claim's ceiling ([`kept_until`]): until then a later post of the call is
+/// answered from the claim, and the relay may still settle it. The auth API's sweep deletes such
+/// a request only once it is past this.
 pub const CLAIM_RETENTION: TimeDelta = TimeDelta::hours(1);
+
+/// Until when a claimed request is kept: [`CLAIM_RETENTION`] past the later of the request's
+/// `expiration` and its claim's `in_flight_until` (UTC), the rule the auth API's sweep applies.
+pub fn kept_until(expiration: NaiveDateTime, in_flight_until: NaiveDateTime) -> NaiveDateTime {
+    expiration
+        .max(in_flight_until)
+        .checked_add_signed(CLAIM_RETENTION)
+        .unwrap_or(NaiveDateTime::MAX)
+}
 
 /// Why a call cannot claim a request: nothing is claimed, and nothing is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    /// No request has this id, or it expired without a claim.
-    NoRequest,
+    /// The request expired without a claim.
+    Expired,
     /// The call is signed by someone other than the request's sender.
     NotTheSender,
     /// The call is not the one the request reviewed.
@@ -300,14 +310,20 @@ pub enum Refusal {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Claim {
-    /// The request is this call's to relay, until the request expires (`expires_at`, UTC).
+    /// The request is this call's to relay, until the request expires (`expires_at`, UTC). Its
+    /// record, with the claim, is kept until `kept_until` ([`kept_until`]).
     Taken {
         expires_at: NaiveDateTime,
+        kept_until: NaiveDateTime,
     },
     /// Another post holds it, for this same reviewed call: this call is not
     /// sent.
     Held(RelayClaim),
     Refused(Refusal),
+    /// No record of the request: it never existed, or it was deleted (past its retention, or
+    /// revoked) with any claim it had. Nothing is claimed, but whether a call was relayed for it
+    /// is unknown: this is no evidence that nothing was sent.
+    Missing,
 }
 
 /// The text of the outcome the node stores for a relayed call whose fate is unknown: the
@@ -506,12 +522,12 @@ async fn expire_if_stale(
 /// Only the request's sender can claim it, with the call it reviewed ([`reviews`]). A request
 /// already claimed answers its claim to its sender for the same reviewed call, whatever its
 /// state (a stale claim first ends as unknown) and whether or not the request has expired (it
-/// is kept [`CLAIM_RETENTION`] past then); one answered without a claim, or expired without one,
-/// is refused.
+/// is kept until [`kept_until`]); one answered without a claim, or expired without one, is
+/// refused. A request with no record is [`Claim::Missing`]: nothing is known of its call.
 pub async fn claim(pool: &PgPool, call: &CallClaim<'_>) -> sqlx::Result<Claim> {
     let mut tx = begin(pool).await?;
     let Some(mut locked) = lock(&mut tx, call.request_id).await? else {
-        return Ok(Claim::Refused(Refusal::NoRequest));
+        return Ok(Claim::Missing);
     };
     if !locked
         .sender
@@ -531,7 +547,7 @@ pub async fn claim(pool: &PgPool, call: &CallClaim<'_>) -> sqlx::Result<Claim> {
         });
     }
     if locked.expired {
-        return Ok(Claim::Refused(Refusal::NoRequest));
+        return Ok(Claim::Refused(Refusal::Expired));
     }
     if locked.status != "pending" {
         return Ok(Claim::Refused(Refusal::Answered));
@@ -540,6 +556,13 @@ pub async fn claim(pool: &PgPool, call: &CallClaim<'_>) -> sqlx::Result<Claim> {
     if !reviews(&locked.method, &params, &call.call) {
         return Ok(Claim::Refused(Refusal::NotTheReviewedCall));
     }
+    // A ceiling past the calendar (a misconfiguration) never makes the claim stale at once.
+    let in_flight_until = naive(
+        locked
+            .now
+            .checked_add_signed(call.ceiling)
+            .unwrap_or(DateTime::<Utc>::MAX_UTC),
+    );
     sqlx::query(
         "INSERT INTO explore_api.auth_request_relays \
          (request_id, call_hash, reviewed_call, verified_as, token, state, claimed_at, \
@@ -552,18 +575,13 @@ pub async fn claim(pool: &PgPool, call: &CallClaim<'_>) -> sqlx::Result<Claim> {
     .bind(call.verified_as)
     .bind(call.token)
     .bind(naive(locked.now))
-    .bind(naive(
-        // A ceiling past the calendar (a misconfiguration) never makes the claim stale at once.
-        locked
-            .now
-            .checked_add_signed(call.ceiling)
-            .unwrap_or(DateTime::<Utc>::MAX_UTC),
-    ))
+    .bind(in_flight_until)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(Claim::Taken {
         expires_at: locked.expiration,
+        kept_until: kept_until(locked.expiration, in_flight_until),
     })
 }
 
@@ -577,24 +595,42 @@ pub struct Recovery {
 }
 
 /// The claim on `request_id`, with its request's sender, read in one statement, whether or not
-/// the request has expired (a claimed request is kept [`CLAIM_RETENTION`] past its expiry);
-/// `None` when it is not claimed. It writes nothing.
+/// the request has expired (a claimed request is kept until [`kept_until`]); `None` when it is
+/// not claimed or has no record. It writes nothing.
 pub async fn recover(pool: &PgPool, request_id: &str) -> sqlx::Result<Option<Recovery>> {
     read_recovery(pool, request_id).await
 }
 
+/// What [`recover_settled`] found for a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup {
+    /// Claimed, by this recovery's call.
+    Claimed(Recovery),
+    /// The request is there and no call holds it.
+    Unclaimed,
+    /// No record of the request (as [`Claim::Missing`]): whether a call was relayed for it is
+    /// unknown.
+    Missing,
+}
+
 /// [`recover`], read once the request row's lock is held (then let go): a claim another post is
-/// taking meanwhile has committed or rolled back by then, so `None` means no post holds the
-/// request. A post its own checks refused reads this before it is told nothing was sent.
-pub async fn recover_settled(pool: &PgPool, request_id: &str) -> sqlx::Result<Option<Recovery>> {
+/// taking meanwhile has committed or rolled back by then, so [`Lookup::Unclaimed`] means no post
+/// holds the request. A post its own checks refused reads this before it is told nothing was
+/// sent; a request with no record is [`Lookup::Missing`], never evidence of that.
+pub async fn recover_settled(pool: &PgPool, request_id: &str) -> sqlx::Result<Lookup> {
     let mut tx = begin(pool).await?;
-    sqlx::query("SELECT 1 FROM explore_api.auth_requests WHERE request_id = $1 FOR UPDATE")
-        .bind(request_id)
-        .execute(&mut *tx)
-        .await?;
+    let locked =
+        sqlx::query("SELECT 1 FROM explore_api.auth_requests WHERE request_id = $1 FOR UPDATE")
+            .bind(request_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    if locked == 0 {
+        return Ok(Lookup::Missing);
+    }
     let recovery = read_recovery(&mut *tx, request_id).await?;
     tx.commit().await?;
-    Ok(recovery)
+    Ok(recovery.map_or(Lookup::Unclaimed, Lookup::Claimed))
 }
 
 async fn read_recovery<'e>(
@@ -966,6 +1002,20 @@ mod tests {
         );
         assert_eq!(reviewed_call("0xAB", &[1]), reviewed_call("0xab", &[1]));
         assert_ne!(reviewed_call("0xab", &[1]), reviewed_call("0xab", &[1, 0]));
+    }
+
+    /// A claimed request is kept an hour past the later of its expiry and its claim's ceiling,
+    /// and a ceiling past the calendar keeps it for good.
+    #[test]
+    fn a_claimed_request_is_kept_past_the_later_of_its_expiry_and_its_ceiling() {
+        let t = |s: i64| {
+            DateTime::<Utc>::from_timestamp(1_800_000_000 + s, 0)
+                .unwrap()
+                .naive_utc()
+        };
+        assert_eq!(kept_until(t(300), t(100)), t(300) + CLAIM_RETENTION);
+        assert_eq!(kept_until(t(300), t(9_000)), t(9_000) + CLAIM_RETENTION);
+        assert_eq!(kept_until(t(300), NaiveDateTime::MAX), NaiveDateTime::MAX);
     }
 
     #[test]

@@ -8562,13 +8562,6 @@ async fn a_request_is_claimed_only_by_its_sender_for_its_reviewed_call() {
             "request_answered",
         ),
         (
-            "no such request",
-            Uuid::new_v4().to_string(),
-            call.clone(),
-            400,
-            "invalid_transaction",
-        ),
-        (
             "an id that is no UUID",
             "not-a-uuid".to_string(),
             call.clone(),
@@ -8584,6 +8577,16 @@ async fn a_request_is_claimed_only_by_its_sender_for_its_reviewed_call() {
         assert_eq!(relay_claim_row(&pool, &id).await, None, "{case}: no claim");
         assert_eq!(row_count(&pool, &user).await, 0, "{case}: no quota slot");
     }
+
+    // A request with no record left (never there, or deleted with any claim it had) sends and
+    // claims nothing, but is no evidence that nothing was relayed for it: no `not_sent`.
+    let missing = Uuid::new_v4().to_string();
+    let (got, body) = post_for_request(&app, &user, COLLECTION, &call, &missing).await;
+    assert_eq!(got, 409, "{body}");
+    assert_eq!(body["code"], "relay_unknown", "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
+    assert_eq!(relay_claim_row(&pool, &missing).await, None);
+    assert_eq!(row_count(&pool, &user).await, 0, "no quota slot");
 
     // The contract in another case is the same contract.
     let upper = format!(
@@ -9100,8 +9103,9 @@ async fn a_relayer_that_gave_up_on_a_broadcast_call_never_answers_the_app_its_ha
     }
 }
 
-/// A request deleted (swept, evicted or revoked) takes its claim with it, and a later post
-/// naming it is refused as naming no open request, with `not_sent`: nothing is sent.
+/// A request deleted (swept past its retention, or revoked) takes its claim with it, and a later
+/// post naming it sends nothing. It is answered `relay_unknown`, without `not_sent`: with no
+/// record left, nothing shows whether a call was relayed for the request.
 #[tokio::test]
 async fn a_deleted_request_takes_its_claim_and_a_later_post_sends_nothing() {
     use std::sync::atomic::Ordering;
@@ -9153,8 +9157,9 @@ async fn a_deleted_request_takes_its_claim_and_a_later_post_sends_nothing() {
         &id,
     )
     .await;
-    assert_eq!(code, 400, "{body}");
-    assert_eq!(body["not_sent"], true, "{body}");
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["code"], "relay_unknown", "{body}");
+    assert!(body.get("not_sent").is_none(), "{body}");
     assert_eq!(submissions.load(Ordering::SeqCst), 1, "nothing sent again");
     cleanup_user(&pool, &user).await;
 }
@@ -9763,10 +9768,11 @@ async fn a_sent_call_whose_recording_fails_for_a_while_reaches_the_app() {
     }
 }
 
-/// A sent call whose recording keeps failing is retried until its request expires, then left:
-/// counted as expired, and nothing is written for it afterwards, even once the database is back.
+/// A sent call whose recording keeps failing is retried until its claim's record may be deleted
+/// (`kept_until`, here brought forward to a second from now), then left: counted as expired,
+/// and nothing is written for it afterwards, even once the database is back.
 #[tokio::test]
-async fn a_sent_calls_recording_is_retried_until_its_request_expires() {
+async fn a_sent_calls_recording_is_retried_until_its_claims_record_may_be_deleted() {
     use super::handlers::transactions::failpoint;
     let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
         .lock()
@@ -9787,10 +9793,14 @@ async fn a_sent_calls_recording_is_retried_until_its_request_expires() {
         COLLECTION,
         FS,
         "pending",
-        chrono::TimeDelta::seconds(1),
+        chrono::TimeDelta::minutes(5),
     )
     .await;
     failpoint::fail_settlements(&id, usize::MAX);
+    failpoint::retry_until(
+        &id,
+        chrono::Utc::now().naive_utc() + chrono::TimeDelta::seconds(1),
+    );
     let (code, body) = post_for_request(
         &app,
         &user,
@@ -9820,6 +9830,254 @@ async fn a_sent_calls_recording_is_retried_until_its_request_expires() {
         confirmed_hash(&pool, &user).await,
         None,
         "nothing confirmed"
+    );
+    cleanup_user(&pool, &user).await;
+}
+
+/// A sent call whose recording fails until after its request expired is still settled: the
+/// retries go on past the request's expiry (until its claim's record may be deleted), and once
+/// the database is back the claim, the quota slot and another device's post all get the hash
+/// from the one submission.
+#[tokio::test]
+async fn a_sent_call_recorded_after_its_request_expired_reaches_another_device() {
+    use super::handlers::transactions::failpoint;
+    use std::sync::atomic::Ordering;
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let sent = json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xe5), "status": "submitted" } });
+    let (relayer, submissions) = spawn_oz_scripted(vec![sent.clone()], sent).await;
+    let (chain, _) = spawn_fake_chain().await;
+    let app = oz_app_over_chain(&pool, relayer, chain);
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::seconds(2),
+    )
+    .await;
+    failpoint::fail_settlements(&id, usize::MAX);
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    let hash = body["txHash"].as_str().unwrap().to_string();
+
+    // Past the request's expiry, the retries keep failing and keep going.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let retries = failpoint::retry_results(&id);
+    assert!(!retries.contains(&"expired"), "{retries:?}");
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("in_flight".into(), None))
+    );
+
+    failpoint::fail_settlements(&id, 0);
+    for _ in 0..200 {
+        if failpoint::retry_results(&id).contains(&"settled") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        relay_claim_row(&pool, &id).await,
+        Some(("sent".into(), Some(hash.clone())))
+    );
+    assert_eq!(
+        confirmed_hash(&pool, &user).await.as_deref(),
+        Some(hash.as_str())
+    );
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_combined_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["txHash"], hash.as_str(), "{body}");
+    assert_eq!(body["deduplicated"], true, "{body}");
+    assert_eq!(submissions.load(Ordering::SeqCst), 1, "one submission");
+    cleanup_user(&pool, &user).await;
+}
+
+/// A deleted request takes its claim with it (its retention ended, or an operator revoked it),
+/// and nothing left shows what was relayed for it: a later post is answered `relay_unknown`,
+/// never `not_sent`, both when the chain refuses it (the first call was mined) and when it
+/// reaches the claim (the first call is still with the relayer). A request still there, expired
+/// and never claimed, is refused with `not_sent` on both paths.
+#[tokio::test]
+async fn a_post_whose_request_has_no_record_left_is_never_told_not_sent() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let _mirror_rows = crate::market::tests::support::MIRROR_STATE_LOCK
+        .lock()
+        .await;
+    let Some(pool) = scratch_pool().await else {
+        return;
+    };
+    seed_collection(&pool, COLLECTION).await;
+    let delete_request = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("DELETE FROM explore_api.auth_requests WHERE request_id = $1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    let assert_unknown = |(code, body): (u16, Value), case: &str| {
+        assert_eq!(code, 409, "{case}: {body}");
+        assert_eq!(body["code"], "relay_unknown", "{case}: {body}");
+        assert!(body.get("not_sent").is_none(), "{case}: {body}");
+    };
+    let assert_not_sent = |(code, body): (u16, Value), case: &str| {
+        assert!((400..500).contains(&code), "{case}: {code} {body}");
+        assert_eq!(body["not_sent"], true, "{case}: {body}");
+    };
+
+    // Cleaned up after the call was sent and mined: the later post fails on the spent nonce.
+    let nonce = Arc::new(AtomicU64::new(0));
+    let (chain, _) = spawn_fake_chain_with_nonce(nonce.clone()).await;
+    let sent = json!({ "success": true, "data": { "id": "oz-sent", "hash": format!("0x{:064x}", 0xe6), "status": "submitted" } });
+    let (relayer, submissions) = spawn_oz_scripted(vec![sent.clone()], sent).await;
+    let app = oz_app_over_chain(&pool, relayer, chain);
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let (code, body) = post_for_request(
+        &app,
+        &user,
+        COLLECTION,
+        &signed_split_calldata(&key, FS),
+        &id,
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    nonce.store(1, Ordering::SeqCst);
+    delete_request(id.clone()).await;
+    assert_unknown(
+        post_for_request(
+            &app,
+            &user,
+            COLLECTION,
+            &signed_combined_calldata(&key, FS),
+            &id,
+        )
+        .await,
+        "cleaned up, spent nonce",
+    );
+    assert_eq!(submissions.load(Ordering::SeqCst), 1);
+
+    // Never claimed, expired but still there, with a spent nonce: nothing was relayed for it.
+    let expired = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::seconds(-1),
+    )
+    .await;
+    assert_not_sent(
+        post_for_request(
+            &app,
+            &user,
+            COLLECTION,
+            &signed_combined_calldata(&key, FS),
+            &expired,
+        )
+        .await,
+        "never claimed, spent nonce",
+    );
+    cleanup_user(&pool, &user).await;
+
+    // Revoked while the call is with the relayer: the later post reaches the claim step.
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (relayer, submissions) = spawn_oz_gated(release.clone()).await;
+    let app = oz_app_over(&pool, relayer).await;
+    let key = PrivateKeySigner::random();
+    let user = format!("{:#x}", key.address());
+    let id = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::minutes(5),
+    )
+    .await;
+    let first = tokio::spawn({
+        let (app, user, id) = (app.clone(), user.clone(), id.clone());
+        let call = signed_split_calldata(&key, FS);
+        async move { post_for_request(&app, &user, COLLECTION, &call, &id).await }
+    });
+    for _ in 0..500 {
+        if submissions.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(submissions.load(Ordering::SeqCst), 1);
+    delete_request(id.clone()).await;
+    assert_unknown(
+        post_for_request(
+            &app,
+            &user,
+            COLLECTION,
+            &signed_combined_calldata(&key, FS),
+            &id,
+        )
+        .await,
+        "revoked, in flight",
+    );
+    release.add_permits(1);
+    let (code, body) = first.await.unwrap();
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(submissions.load(Ordering::SeqCst), 1, "one submission");
+
+    // Never claimed, expired but still there: refused at the claim.
+    let expired = seed_auth_request(
+        &pool,
+        &user,
+        COLLECTION,
+        FS,
+        "pending",
+        chrono::TimeDelta::seconds(-1),
+    )
+    .await;
+    assert_not_sent(
+        post_for_request(
+            &app,
+            &user,
+            COLLECTION,
+            &signed_combined_calldata(&key, FS),
+            &expired,
+        )
+        .await,
+        "never claimed, at the claim",
     );
     cleanup_user(&pool, &user).await;
 }
