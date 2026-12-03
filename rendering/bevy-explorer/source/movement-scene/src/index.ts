@@ -1,4 +1,4 @@
-import { AssetLoad, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, MovementAnimation, Transform } from '@dcl/sdk/ecs'
+import { AssetLoad, AudioSource, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, Entity, MovementAnimation, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
 import { gait, moveSpeed, orientation, relativeDegrees, updateHorizontalVelocity } from './horizontal';
@@ -12,6 +12,7 @@ import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
+import { GLIDER_SOUNDS, GliderLoop, GliderSound } from './glider-sound';
 
 // Avatar-bus audio clip pools published via MovementAnimation.sounds. Engine
 // plays each listed clip once per frame on the avatar's local audio bus — the
@@ -78,6 +79,7 @@ export function main() {
   initGroundRaycast();
   initStepCasts();
   initWalkSystem();
+  initGliderLoops();
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
@@ -253,9 +255,44 @@ function selectAnimation(): MovementAnimation {
   const sounds = [
     ...(newJump ? [pickRandom(JUMP_SOUNDS)] : []),
     ...(justLanded && drop > 0.5 ? [pickRandom(LAND_SOUNDS)] : []),
+    ...updateGliderSound(),
   ];
   if (sounds.length > 0) animation.sounds = [...(animation.sounds ?? []), ...sounds];
   return animation;
+}
+
+// --- Glider sound ---
+// The glider's one-shots go out with the avatar's animation, so they play on the avatar's audio with the glider's
+// clips. Its idle and moving loops are AudioSources of the scene: their volume changes every tick, which the
+// animation's one-shots cannot do. They play at constant volume (`global`), as the avatar is near the camera.
+const gliderSound = new GliderSound();
+const gliderLoops: { entity: Entity; written: GliderLoop }[] = [];
+
+// The loops' sources exist from the start, stopped, so their clips are loaded before the first glide.
+function initGliderLoops() {
+  for (const audioClipUrl of [GLIDER_SOUNDS.idle, GLIDER_SOUNDS.moving]) {
+    const entity = engine.addEntity();
+    AudioSource.create(entity, { audioClipUrl, loop: true, playing: false, volume: 0, global: true });
+    gliderLoops.push({ entity, written: { playing: false, volume: 0 } });
+  }
+}
+
+// Updates the glider's sound for this tick: writes the loops that changed and returns the one-shots to play.
+// `currentTime` stays unset, so a volume change keeps the loop playing where it is.
+function updateGliderSound(): string[] {
+  const frame = gliderSound.update(glideProp, velocity.x, velocity.z, tickTime);
+  [frame.idle, frame.moving].forEach((loop, i) => {
+    const target = gliderLoops[i];
+    if (target === undefined) return;
+    // in hundredths, so a tick writes to the engine only when the volume moves by one
+    const volume = Math.round(loop.volume * 100) / 100;
+    if (target.written.playing === loop.playing && target.written.volume === volume) return;
+    const source = AudioSource.getMutable(target.entity);
+    source.playing = loop.playing;
+    source.volume = volume;
+    target.written = { playing: loop.playing, volume };
+  });
+  return frame.oneShots;
 }
 
 // The clip, its speed, its start and its cross-fade come from the animation parameters, so the ground and the jump

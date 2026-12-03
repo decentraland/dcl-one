@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { GLIDER_SOUNDS, GliderSound, GliderSoundFrame } from '../src/glider-sound'
+import { GlideProp } from '../src/vertical'
+import { DT, Player } from './player'
+
+// The player with its glider sound: each tick the model steps and the sound updates from the glider's state and the
+// horizontal velocity, as the scene updates it.
+class SoundingPlayer extends Player {
+  readonly sound = new GliderSound()
+  frame: GliderSoundFrame | undefined
+  vx = 0
+  vz = 0
+
+  override tick(onGround: boolean, frames = 1) {
+    super.tick(onGround, frames)
+    this.frame = this.sound.update(this.s.prop, this.vx, this.vz, frames * DT)
+  }
+
+  // ticks until the glider's state is `prop`, with the one-shots they played
+  ticksUntil(prop: GlideProp, onGround: boolean, max = 120): string[] {
+    const oneShots: string[] = []
+    for (let i = 0; i < max && this.s.prop !== prop; i++) {
+      this.tick(onGround)
+      oneShots.push(...this.frame!.oneShots)
+    }
+    assert.equal(this.s.prop, prop)
+    return oneShots
+  }
+}
+
+// A jump, an air jump, then the key pressed and held in the air: the glider opens.
+function pressedToGlide(): SoundingPlayer {
+  const player = new SoundingPlayer()
+  player.ticks(30, true)
+  player.press()
+  player.tick(true)
+  player.ticks(5, false)
+  player.release()
+  player.ticks(18, false)
+  player.press()
+  player.tick(false)
+  player.release()
+  player.ticks(36, false)
+  player.press()
+  return player
+}
+
+test('the glider plays its opening sound once, on the tick it starts opening', () => {
+  const player = pressedToGlide()
+  const oneShots = player.ticksUntil(GlideProp.OPENING, false)
+  assert.deepEqual(oneShots, [GLIDER_SOUNDS.open])
+  assert.deepEqual(player.ticksUntil(GlideProp.GLIDING, false), [])
+})
+
+test('the glider plays its closing sound once, on the tick it starts closing', () => {
+  const player = pressedToGlide()
+  player.ticksUntil(GlideProp.GLIDING, false)
+  player.ticks(30, false)
+  player.release()
+  assert.deepEqual(player.ticksUntil(GlideProp.CLOSING, false), [GLIDER_SOUNDS.close])
+  assert.deepEqual(player.ticksUntil(GlideProp.CLOSED, false), [])
+})
+
+test('the loops play from the glider opening until it has closed, and not while it is closed', () => {
+  const player = pressedToGlide()
+  // the frame of the last tick before the press
+  assert.equal(player.frame!.idle.playing, false)
+  assert.equal(player.frame!.moving.playing, false)
+  player.ticksUntil(GlideProp.OPENING, false)
+  assert.equal(player.frame!.idle.playing, true)
+  assert.equal(player.frame!.moving.playing, true)
+  player.ticksUntil(GlideProp.GLIDING, false)
+  player.ticks(30, false)
+  player.release()
+  player.ticksUntil(GlideProp.CLOSING, false)
+  assert.equal(player.frame!.idle.playing, true)
+  player.ticksUntil(GlideProp.CLOSED, false)
+  assert.deepEqual(player.frame!.idle, { playing: false, volume: 0 })
+  assert.deepEqual(player.frame!.moving, { playing: false, volume: 0 })
+})
+
+test('the loops are silent while the glider opens and fade in over a quarter second of gliding', () => {
+  const sound = new GliderSound()
+  let frame = sound.update(GlideProp.OPENING, 0, 0, 0.36)
+  assert.equal(frame.idle.volume, 0)
+  frame = sound.update(GlideProp.GLIDING, 0, 0, 0.125)
+  assert.ok(Math.abs(frame.idle.volume - 0.5) < 1e-9, `idle at ${frame.idle.volume} after 0.125 s`)
+  frame = sound.update(GlideProp.GLIDING, 0, 0, 0.125)
+  assert.equal(frame.idle.volume, 1)
+  assert.equal(frame.moving.volume, 0)
+})
+
+test('the moving loop takes over from the idle loop as the glide speeds up, over a second to full speed', () => {
+  const sound = new GliderSound()
+  sound.update(GlideProp.GLIDING, 0, 0, 1)
+  // 6 m/s on one axis is full speed
+  let frame = sound.update(GlideProp.GLIDING, 6, 0, 0.5)
+  assert.ok(Math.abs(frame.moving.volume - 0.5) < 1e-9, `moving at ${frame.moving.volume} after 0.5 s`)
+  assert.ok(Math.abs(frame.idle.volume - 0.5) < 1e-9, `idle at ${frame.idle.volume} after 0.5 s`)
+  frame = sound.update(GlideProp.GLIDING, 0, -6, 0.5)
+  assert.equal(frame.moving.volume, 1)
+  assert.equal(frame.idle.volume, 0)
+  // the level is the larger horizontal axis over full speed: 3 m/s on each axis is half speed
+  frame = sound.update(GlideProp.GLIDING, 3, 3, 1)
+  assert.ok(Math.abs(frame.moving.volume - 0.5) < 1e-9, `moving at ${frame.moving.volume} at half speed`)
+  assert.ok(Math.abs(frame.idle.volume - 0.5) < 1e-9, `idle at ${frame.idle.volume} at half speed`)
+  // faster than full speed stays at full
+  frame = sound.update(GlideProp.GLIDING, 20, 0, 1)
+  assert.equal(frame.moving.volume, 1)
+})
+
+test('the loops fade out while the glider closes and keep their level for the next opening', () => {
+  const sound = new GliderSound()
+  sound.update(GlideProp.GLIDING, 6, 0, 2)
+  let frame = sound.update(GlideProp.CLOSING, 6, 0, 0.125)
+  assert.ok(Math.abs(frame.moving.volume - 0.875 * 0.5) < 1e-9, `moving at ${frame.moving.volume} while closing`)
+  frame = sound.update(GlideProp.CLOSED, 6, 0, 0.15)
+  assert.deepEqual(frame.moving, { playing: false, volume: 0 })
+  // the next opening starts from where the close left them, level 0.875 and fade 0.5, and both settle toward zero
+  // while the glider opens
+  frame = sound.update(GlideProp.OPENING, 0, 0, 0.36)
+  assert.equal(frame.moving.volume, 0)
+  frame = sound.update(GlideProp.GLIDING, 6, 0, 0.125)
+  assert.ok(Math.abs(frame.moving.volume - 0.64 * 0.5) < 1e-9, `moving at ${frame.moving.volume} on reopening`)
+})
