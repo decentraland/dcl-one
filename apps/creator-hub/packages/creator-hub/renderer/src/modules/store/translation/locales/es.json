@@ -720,9 +720,8 @@
         },
         "renderer": {
           "label": "Motor de renderizado",
-          "babylon": "Babylon (predeterminado)",
-          "bevy": "Bevy (experimental)",
-          "toggle": "Activar el renderizador Bevy"
+          "toggle": "Usar el renderizador Bevy",
+          "help": "Bevy es el renderizador del Explorer de Decentraland, así que el editor muestra tu escena como la verán los jugadores. Desactívalo para usar el renderizador Babylon. Las escenas abiertas se recargan al cambiarlo."
         },
         "experimental": {
           "label": "Funciones experimentales"

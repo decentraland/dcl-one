@@ -720,9 +720,8 @@
         },
         "renderer": {
           "label": "场景渲染器",
-          "babylon": "Babylon（默认）",
-          "bevy": "Bevy（实验性）",
-          "toggle": "启用 Bevy 场景渲染器"
+          "toggle": "使用 Bevy 渲染器",
+          "help": "Bevy 是 Decentraland Explorer 使用的渲染器，因此编辑器显示的场景与玩家看到的一致。关闭后改用 Babylon 渲染器。更改后，已打开的场景会重新加载。"
         },
         "experimental": {
           "label": "实验性功能"

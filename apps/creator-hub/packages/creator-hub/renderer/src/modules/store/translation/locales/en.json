@@ -720,9 +720,8 @@
         },
         "renderer": {
           "label": "Scene renderer",
-          "babylon": "Babylon (default)",
-          "bevy": "Bevy (experimental)",
-          "toggle": "Enable Bevy Scene Renderer"
+          "toggle": "Use the Bevy renderer",
+          "help": "Bevy is the renderer the Decentraland Explorer uses, so the editor shows your scene as players will see it. Turn this off to use the Babylon renderer instead. Open scenes reload when you change it."
         },
         "experimental": {
           "label": "Experimental features"
