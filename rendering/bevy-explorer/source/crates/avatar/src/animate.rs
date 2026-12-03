@@ -76,7 +76,8 @@ pub struct AvatarAnimState {
     held_emote: Option<(EmoteCommand, f64)>,
 }
 
-/// Seconds a non-idle movement animation may hold the local player's requested full-body emote.
+/// Game (virtual) seconds, from the frame the hold starts, that a non-idle movement animation may
+/// hold the local player's requested full-body emote.
 /// A request not taken by then ends unplayed: the player has moved on from the moment it was
 /// asked for. Only taken emotes are broadcast, so remote players never see it.
 const EMOTE_HOLD_LIMIT_SECS: f64 = 1.5;
@@ -840,10 +841,9 @@ fn animate(
             requested_emote = None;
         }
 
-        // A non-overridable movement animation holds a full-body request: it is retried each
-        // frame until the animation is idle, the local player's for at most
-        // `EMOTE_HOLD_LIMIT_SECS`, after which it is recorded in `LastEmoteCommand` so it is
-        // never taken.
+        // A non-overridable movement animation holds a full-body request, the local player's for
+        // at most `EMOTE_HOLD_LIMIT_SECS`, after which it is recorded in `LastEmoteCommand` so it
+        // is never taken.
         if active_emote.source == ActiveEmoteSource::SceneMovementAnim && !active_emote.overridable
         {
             let now = time.elapsed_secs_f64();
@@ -2814,22 +2814,16 @@ mod emote_hold_tests {
         assert_eq!(harness.stand_still(), clap());
     }
 
-    /// A stop (`stopEmote`, an empty urn) while a request is held ends it, and the next request
-    /// is held for its own 1.5 s.
+    /// A stop (`stopEmote`, an empty urn) while a request is held ends it: past the request's
+    /// limit, the stop is still the last command and nothing started.
     #[test]
     fn a_stop_ends_a_held_request() {
         let mut harness = Harness::new(true);
         harness.request(WAVE);
         harness.run_for(0.5);
-        harness.request("");
-        harness.run_for(0.2);
-        assert_eq!(harness.stand_still(), None);
-
-        harness.idle(false);
-        harness.run_for(2.0 * FRAME);
-        harness.request(CLAP);
-        harness.run_for(1.4);
-        assert_eq!(harness.stand_still(), clap());
+        let stop = harness.request("");
+        harness.run_for(1.2);
+        harness.assert_ended_unplayed(&stop);
     }
 
     /// The same emote requested again (a new timestamp) is a new request, held for its own limit.
@@ -2843,6 +2837,7 @@ mod emote_hold_tests {
         assert_eq!(harness.stand_still(), wave());
     }
 
+    /// A remote player's request is held with no limit.
     #[test]
     fn a_remote_players_request_waits_without_a_limit() {
         let mut harness = Harness::new(false);

@@ -1472,7 +1472,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   jump height: the animation stays non-idle until the landing has blended into locomotion,
   0.95 s after the take-off for a jump key released on its first frame, 1.07 s for one held
   0.1 s and 1.37 s at full height, so a request at the take-off plays after the landing. Only
-  played emotes are broadcast, and remote players' requests wait as before. Kept differences:
+  played emotes are broadcast, and remote players' requests wait with no limit. Kept differences:
   - Unity drops a scene's waiting emote at once on movement or jump input. Here it plays when
     the animation turns idle within 1.5 s of the hold starting: a stop from a walk takes about
     0.13 s to turn idle, so a player who stops within about 1.35 s still sees it. A scene's
