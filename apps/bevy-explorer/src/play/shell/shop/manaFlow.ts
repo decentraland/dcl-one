@@ -137,7 +137,7 @@ export interface ManaFlow {
    * One sale of a checkout of several (`progress`), as `op`'s own, already reviewed (`sold`), under the shop-wide hold its
    * caller keeps. `current` is read before every step that could spend.
    */
-  runCartSale(op: Operation, quote: Quote, sale: ManaQuotePart, wallet: Eip1193Provider, current: () => boolean, progress: ShopPaymentProgress, sold: ManaSale): Promise<ManaRun>
+  runCartSale(op: Operation, quote: Quote, sale: ManaQuotePart, wallet: Eip1193Provider, current: () => boolean, progress: ShopPaymentProgress | undefined, sold: ManaSale): Promise<ManaRun>
   /** Whether `op`'s sale is on chain as itself past its checkpoint, final or not. */
   included(op: Operation): Promise<boolean>
 }
@@ -511,7 +511,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
     sale: ManaQuotePart,
     wallet: Eip1193Provider,
     current: () => boolean,
-    opts: { release: () => void; cart?: { progress: ShopPaymentProgress; sale: ManaSale } }
+    opts: { release: () => void; cart?: { progress?: ShopPaymentProgress; sale: ManaSale } }
   ): Promise<ManaRun> => {
     const { part } = sale
     const { group } = part
@@ -523,7 +523,7 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       publish(op)
       return { kind: 'refused', message, retry }
     }
-    const working: ShellPurchaseView = { step: 'processing', balance: null, count: quote.items.length, ...(cart ? { progress: cart.progress } : {}) }
+    const working: ShellPurchaseView = { step: 'processing', balance: null, count: quote.items.length, ...(cart?.progress ? { progress: cart.progress } : {}) }
     op.items = part.items
     op.displays = part.displays
     op.chainId = chainId
@@ -839,8 +839,8 @@ export function createManaFlow(host: ManaFlowHost): ManaFlow {
       draw()
     })
 
-  const runCartSale = (op: Operation, quote: Quote, sale: ManaQuotePart, wallet: Eip1193Provider, current: () => boolean, progress: ShopPaymentProgress, sold: ManaSale): Promise<ManaRun> =>
-    runMana(op, quote, sale, wallet, current, { release: () => {}, cart: { progress, sale: sold } })
+  const runCartSale = (op: Operation, quote: Quote, sale: ManaQuotePart, wallet: Eip1193Provider, current: () => boolean, progress: ShopPaymentProgress | undefined, sold: ManaSale): Promise<ManaRun> =>
+    runMana(op, quote, sale, wallet, current, { release: () => {}, cart: { ...(progress ? { progress } : {}), sale: sold } })
 
   return { showPending, checkMana, readManaInTime, quoteMana, settleMana, saleOf, runCartSale, included }
 }

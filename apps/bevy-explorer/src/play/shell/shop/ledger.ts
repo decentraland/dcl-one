@@ -79,6 +79,12 @@ export interface OperationRecord {
   cartSplit?: { planId: string; part: number }
   /** When it was first recorded bought (succeeded), for the cart's receipt. */
   boughtAt?: number
+  /**
+   * An operation of a cart's checkout, from a shell that buys a cart by a plan (CartSplitRecord) whatever it is paid with: kept
+   * under its own prefix (`record:cart-op-v1`) from its first write, whatever its payment, which no build before it reads,
+   * adopts, settles or prunes. A part of a plan leaves only with its plan (its retirement).
+   */
+  isolated?: true
   createdAt: number
   updatedAt: number
 }
@@ -97,8 +103,18 @@ const splitKey = (buyer: string, id: string): string => splitPrefix(buyer) + id
  */
 const keptPrefix = (buyer: string): string => `${NS}:record:kept-v1:${buyer}:`
 const keptKey = (buyer: string, id: string): string => keptPrefix(buyer) + id
-/** The key a record belongs under, by how it pays, and the keys it must not be left under. */
+/** A cart checkout's operations (OperationRecord.isolated), whatever they pay with: a prefix no build before plans knows. */
+const cartOpPrefix = (buyer: string): string => `${NS}:record:cart-op-v1:${buyer}:`
+const cartOpKey = (buyer: string, id: string): string => cartOpPrefix(buyer) + id
+/** The keys an operation's record may be found under before plans, by how it pays. */
+const legacyKeys = (buyer: string, id: string): string[] => [recordKey(buyer, id), manaKey(buyer, id), splitKey(buyer, id), keptKey(buyer, id)]
+/**
+ * The key a record belongs under, by how it pays, and the keys it must not be left under. A cart checkout's operation has one
+ * key whatever it pays with, and none it clears: a copy under a key before plans isn't one this page wrote, and it is left as
+ * it is, for a strict read to refuse.
+ */
 const keysOf = (record: OperationRecord & { buyer: string }): { key: string; others: string[] } => {
+  if (record.isolated) return { key: cartOpKey(record.buyer, record.id), others: [] }
   const all = { mana: manaKey(record.buyer, record.id), split: splitKey(record.buyer, record.id), kept: keptKey(record.buyer, record.id), credits: recordKey(record.buyer, record.id) }
   const kind = record.mana ? 'mana' : record.split ? 'split' : record.sale ? 'kept' : 'credits'
   return { key: all[kind], others: Object.entries(all).filter(([k]) => k !== kind).map(([, v]) => v) }
@@ -210,6 +226,7 @@ function isRecord(v: unknown, buyer: string): v is OperationRecord {
     (v.cartSplit === undefined ||
       (isObject(v.cartSplit) && typeof v.cartSplit.planId === 'string' && /^[0-9a-f-]{36}$/.test(v.cartSplit.planId) && Number.isSafeInteger(v.cartSplit.part) && (v.cartSplit.part as number) >= 0 && v.cart === undefined)) &&
     (v.boughtAt === undefined || isTime(v.boughtAt)) &&
+    (v.isolated === undefined || v.isolated === true) &&
     isTime(v.createdAt) &&
     isTime(v.updatedAt)
   )
@@ -276,6 +293,17 @@ export interface CartSplitRecord {
    * runner went with some parts over and the rest never started (each part keeps its own outcome).
    */
   closed?: { at: number; reason: 'replaced' | 'notSent' | 'stopped'; by?: string }
+  /**
+   * How the checkout pays: absent for Credits and MANA together (its parts the split one, Credits groups and MANA sales);
+   * `credits` for Credits alone (a part per group), `mana` for MANA alone (a part per sale).
+   */
+  method?: 'credits' | 'mana'
+  /**
+   * Retired: over, every bought part's word from the cart kept, and its evidence being let go (receipts, the cart's words,
+   * its parts' records, then the plan). Written and read back before anything of it is deleted: whatever is left of a retired
+   * plan holds nothing, owes nothing and says nothing, and a reload finishes letting it go.
+   */
+  retired?: { at: number }
   createdAt: number
   updatedAt: number
 }
@@ -323,6 +351,8 @@ export function isCartSplitRecord(v: unknown, buyer: string): v is CartSplitReco
     v.parts.every(isPlanPart) &&
     new Set((v.parts as CartSplitPart[]).map((p) => p.opId)).size === v.parts.length &&
     (closed === undefined || (isObject(closed) && isTime(closed.at) && (closed.reason === 'replaced' || closed.reason === 'notSent' || closed.reason === 'stopped') && (closed.by === undefined || (typeof closed.by === 'string' && UUID.test(closed.by))))) &&
+    (v.method === undefined || ((v.method === 'credits' || v.method === 'mana') && (v.parts as CartSplitPart[]).every((p) => p.kind === v.method))) &&
+    (v.retired === undefined || (isObject(v.retired) && isTime(v.retired.at))) &&
     isTime(v.createdAt) &&
     isTime(v.updatedAt)
   )
@@ -407,6 +437,20 @@ export interface Ledger {
   plan(buyer: string, planId: string): CartSplitRecord | null
   /** Writes a plan and reads it back; false unless storage holds exactly it. */
   savePlan(record: CartSplitRecord): boolean
+  /**
+   * The plans to retire, oldest first: ones retired already (to finish), then those over (or closed long since with nothing
+   * owed) past the newest KEEP. Null when the plans couldn't be read: none is retired then.
+   */
+  retirable(buyer: string, now: number): CartSplitRecord[] | null
+  /** Whether a plan, read whole now, may be retired (or is already); false when it can't be read. */
+  retireable(buyer: string, planId: string, now: number): boolean
+  /** A plan as storage holds it, if it is retired. */
+  retiredPlan(buyer: string, planId: string): CartSplitRecord | null
+  /**
+   * Lets go of a retired plan's evidence (call it holding the plan's run lock): its receipts, then the cart's words for them,
+   * then its parts' records, then the plan. True once the plan is gone.
+   */
+  purge(plan: CartSplitRecord): boolean
   /** Each part of a plan as it stands now: the plan, each part's operation, its receipt and the cart's word for it (partView). */
   view(plan: CartSplitRecord): CartSplitPartView[]
   /** The cart's word for one part, as storage holds it now: `applied` wherever it was written, else `manual`, else none. */
@@ -415,6 +459,11 @@ export interface Ledger {
   saveCartAck(buyer: string, opId: string, ack: 'applied' | 'manual'): boolean
   /** Keeps a bought part's receipt once (never rewritten: its first `boughtAt` stands) and reads it back. */
   saveReceipt(buyer: string, receipt: CartSplitReceipt): boolean
+  /**
+   * What a part's operation says to the cart, read in this order: the cart's word (unreadable: nothing is said), the plan
+   * (there and not retired), its receipt. Null when nothing is to be said.
+   */
+  deliverable(buyer: string, opId: string, planId: string): { receipt: CartSplitReceipt; acked: boolean } | null
   /** One part's receipt, or null. */
   receipt(buyer: string, opId: string): CartSplitReceipt | null
   /** Every receipt `buyer` has, oldest first. */
@@ -435,7 +484,16 @@ export function createLedger(storage: () => Storage | null): Ledger {
       if (!isRecord(v, buyer) || v.id !== id) return null
       // Under the prefix its payment belongs to only: MANA under MANA's, a split under the split's, a Credits purchase kept with
       // its call under the kept one, else the Credits one.
-      const prefix = v.mana !== undefined ? manaPrefix(buyer) : v.split !== undefined ? splitPrefix(buyer) : v.sale !== undefined ? keptPrefix(buyer) : recordPrefix(buyer)
+      // A cart checkout's operation under its own prefix alone, whatever it pays with.
+      const prefix = v.isolated
+        ? cartOpPrefix(buyer)
+        : v.mana !== undefined
+          ? manaPrefix(buyer)
+          : v.split !== undefined
+            ? splitPrefix(buyer)
+            : v.sale !== undefined
+              ? keptPrefix(buyer)
+              : recordPrefix(buyer)
       return key.startsWith(prefix) ? v : null
     } catch {
       return null
@@ -448,6 +506,9 @@ export function createLedger(storage: () => Storage | null): Ledger {
    * last is it, and on the same instant, the MANA one.
    */
   const pick = (s: Storage, buyer: string, id: string): OperationRecord | null => {
+    // A cart checkout's operation has one key.
+    const isolated = parse(s, cartOpKey(buyer, id), buyer, id)
+    if (isolated) return isolated
     const mana = parse(s, manaKey(buyer, id), buyer, id)
     // A split's record holds its sale's terms from before it was signed: it is the purchase, whatever a Credits copy says.
     const split = parse(s, splitKey(buyer, id), buyer, id)
@@ -468,7 +529,7 @@ export function createLedger(storage: () => Storage | null): Ledger {
       const ids = new Set<string>()
       for (let i = 0; i < s.length; i++) {
         const key = s.key(i)
-        for (const prefix of [recordPrefix(buyer), manaPrefix(buyer), splitPrefix(buyer), keptPrefix(buyer)]) if (key?.startsWith(prefix)) ids.add(key.slice(prefix.length))
+        for (const prefix of [recordPrefix(buyer), manaPrefix(buyer), splitPrefix(buyer), keptPrefix(buyer), cartOpPrefix(buyer)]) if (key?.startsWith(prefix)) ids.add(key.slice(prefix.length))
       }
       return [...ids]
         .map((id) => pick(s, buyer, id))
@@ -510,18 +571,22 @@ export function createLedger(storage: () => Storage | null): Ledger {
     if ((applied !== null && applied !== '1') || (manual !== null && manual !== '1')) throw new Unreadable(opId)
     return applied !== null ? 'applied' : manual !== null ? 'manual' : null
   }
-  /** An operation's record, or null where it has none; one present under any of its keys but unreadable throws. */
+  /**
+   * A plan's part's record, or null where it has none. It lives under its own key alone (OperationRecord.isolated): present
+   * there but unreadable, or anything at all under a key before plans (no copy this shell wrote), throws.
+   */
   const strictOp = (s: Storage, buyer: string, id: string): OperationRecord | null => {
-    const op = pick(s, buyer, id)
-    if (op) return op
-    for (const key of [recordKey(buyer, id), manaKey(buyer, id), splitKey(buyer, id), keptKey(buyer, id)]) if (s.getItem(key) !== null) throw new Unreadable(id)
-    return null
+    for (const key of legacyKeys(buyer, id)) if (s.getItem(key) !== null) throw new Unreadable(id)
+    if (s.getItem(cartOpKey(buyer, id)) === null) return null
+    const op = parse(s, cartOpKey(buyer, id), buyer, id)
+    if (!op?.isolated) throw new Unreadable(id)
+    return op
   }
   /** Each part of a plan as it stands now, read whole (strict reads throw). */
   const viewOf = (s: Storage, plan: CartSplitRecord): CartSplitPartView[] =>
     plan.parts.map((part) => partView(part, strictOp(s, plan.buyer, part.opId), strictAck(s, plan.buyer, part.opId), strictReceipt(s, plan.buyer, part.opId)))
-  /** `buyer`'s plans with their parts, oldest first, read whole; throws on anything unreadable. */
-  const readState = (s: Storage, buyer: string): { plan: CartSplitRecord; views: CartSplitPartView[] }[] => {
+  /** `buyer`'s plans, oldest first, each read whole; throws on anything unreadable. */
+  const allPlans = (s: Storage, buyer: string): CartSplitRecord[] => {
     const prefix = planPrefix(buyer)
     const ids: string[] = []
     for (let i = 0; i < s.length; i++) {
@@ -532,30 +597,20 @@ export function createLedger(storage: () => Storage | null): Ledger {
       .map((id) => strictPlan(s, buyer, id))
       .filter((p): p is CartSplitRecord => p !== null)
       .sort((a, b) => a.createdAt - b.createdAt)
-      .map((plan) => ({ plan, views: viewOf(s, plan) }))
   }
   /**
-   * The parts' operations a plan still needs (a plan not over, or one with a cart obligation open): never pruned, as the
-   * plan is followed and the cart answered through them. Null when the plans couldn't be read: then nothing is pruned.
+   * `buyer`'s plans not retired with their parts, oldest first, read whole; throws on anything unreadable. A retired plan
+   * holds nothing and says nothing: what is left of it is only for its retirement to let go of.
    */
-  const needed = (s: Storage, buyer: string): Set<string> | null => {
-    try {
-      const ids = new Set<string>()
-      for (const { plan, views } of readState(s, buyer)) if (!planOver(views)) for (const part of plan.parts) ids.add(part.opId)
-      return ids
-    } catch {
-      return null
-    }
-  }
-  const forget = (s: Storage, record: OperationRecord): void => {
+  const readState = (s: Storage, buyer: string): { plan: CartSplitRecord; views: CartSplitPartView[] }[] =>
+    allPlans(s, buyer)
+      .filter((plan) => plan.retired === undefined)
+      .map((plan) => ({ plan, views: viewOf(s, plan) }))
+  /** An operation's record and its own cart and checkout, under every key it may be found under. */
+  const forget = (s: Storage, record: Pick<OperationRecord, 'id' | 'buyer'>): void => {
     const p = opPrefix(record.id)
     for (const key of [CART_KEY_PREFIX + record.buyer, CHECKOUT_KEY_PREFIX + record.buyer]) s.removeItem(p + key)
-    if (record.buyer) {
-      s.removeItem(recordKey(record.buyer, record.id))
-      s.removeItem(manaKey(record.buyer, record.id))
-      s.removeItem(splitKey(record.buyer, record.id))
-      s.removeItem(keptKey(record.buyer, record.id))
-    }
+    if (record.buyer) for (const key of [...legacyKeys(record.buyer, record.id), cartOpKey(record.buyer, record.id)]) s.removeItem(key)
   }
   /** The operation's prefix over storage, remembering a write that throws (the cart store hides it). */
   const watched = (s: Storage, id: string): CartStorage => {
@@ -613,14 +668,11 @@ export function createLedger(storage: () => Storage | null): Ledger {
         console.warn('[shell/shop] could not keep the purchase record', e)
         return false
       }
-      // Settled operations beyond KEEP go, oldest first; an unsettled one, or this one, is never dropped.
+      // Settled operations beyond KEEP go, oldest first; an unsettled one, or this one, is never dropped. A part of a plan
+      // never goes this way: only with its plan, once that is retired.
       try {
         const list = read(record.buyer)
-        // A part of a plan still followed (or still owed the cart's word) stays, settled or not.
-        const kept = needed(s, record.buyer)
-        // The plans couldn't be read: nothing is pruned rather than a part a plan still needs.
-        if (!kept) return true
-        const settled = list.filter((r) => r.id !== record.id && TERMINAL_STATES.includes(r.state) && !kept.has(r.id)).sort((a, b) => a.updatedAt - b.updatedAt)
+        const settled = list.filter((r) => r.id !== record.id && TERMINAL_STATES.includes(r.state) && r.cartSplit === undefined).sort((a, b) => a.updatedAt - b.updatedAt)
         for (let count = list.length; count > KEEP && settled.length > 0; count--) forget(s, settled.shift()!)
       } catch {
         // A record left over is no harm.
@@ -697,6 +749,23 @@ export function createLedger(storage: () => Storage | null): Ledger {
         return false
       }
     },
+    deliverable(buyer, opId, planId) {
+      try {
+        const s = storage()
+        if (!s) return null
+        // The cart's word first (one that can't be read says nothing, never "not answered"), then the plan (there, and not
+        // retired), then the receipt: a retirement removes the receipt before the words, so no read sees a receipt whose word
+        // is gone.
+        const ack = strictAck(s, buyer, opId)
+        const plan = strictPlan(s, buyer, planId)
+        if (!plan || plan.retired !== undefined) return null
+        const receipt = strictReceipt(s, buyer, opId)
+        if (!receipt || receipt.planId !== planId) return null
+        return { receipt, acked: ack !== null }
+      } catch {
+        return null
+      }
+    },
     receipt(buyer, opId) {
       try {
         const s = storage()
@@ -716,7 +785,9 @@ export function createLedger(storage: () => Storage | null): Ledger {
           if (!key?.startsWith(prefix)) continue
           try {
             const r = strictReceipt(s, buyer, key.slice(prefix.length))
-            if (r) found.push(r)
+            // Only a receipt of a plan still there and not retired is said: a retired plan's says nothing.
+            const plan = r ? strictPlan(s, buyer, r.planId) : null
+            if (r && plan && plan.retired === undefined) found.push(r)
           } catch {
             // An unreadable receipt is said by no one; its plan reads as unreadable too, so nothing spends over it.
           }
@@ -762,23 +833,57 @@ export function createLedger(storage: () => Storage | null): Ledger {
         console.warn('[shell/shop] could not keep the purchase plan', e)
         return false
       }
-      // Plans that are over go once their parts may (KEEP), oldest first, with their receipts and the cart's words for them; a
-      // closed one with a part still unknown goes after CLOSED_KEEP_MS with nothing owed to the cart. One not over, and this
-      // one, are never dropped; nothing is, when the plans couldn't be read.
-      try {
-        const now = Date.now()
-        const old = readState(s, record.buyer).filter(
-          ({ plan, views }) => plan.planId !== record.planId && (planOver(views) || (plan.closed !== undefined && !views.some(cartOwed) && now - plan.updatedAt > CLOSED_KEEP_MS))
-        )
-        for (let count = old.length; count > KEEP; count--) {
-          const { plan } = old.shift()!
-          s.removeItem(planKey(record.buyer, plan.planId))
-          for (const part of plan.parts) for (const key of [receiptKey(record.buyer, part.opId), appliedKey(record.buyer, part.opId), manualKey(record.buyer, part.opId)]) s.removeItem(key)
-        }
-      } catch {
-        // A plan left over is no harm.
-      }
       return true
+    },
+    retirable(buyer, now) {
+      try {
+        const s = storage()
+        if (!s) return null
+        // Over (every bought part's word from the cart kept), or closed with a part still unknown, nothing owed to the cart,
+        // after CLOSED_KEEP_MS; past the newest KEEP of them, oldest first. Ones retired already are finished first.
+        const all = allPlans(s, buyer)
+        const retired = all.filter((p) => p.retired !== undefined)
+        const old = readState(s, buyer).filter(({ plan, views }) => planOver(views) || (plan.closed !== undefined && !views.some(cartOwed) && now - plan.updatedAt > CLOSED_KEEP_MS))
+        return [...retired, ...old.slice(0, Math.max(0, old.length - KEEP)).map((p) => p.plan)]
+      } catch {
+        return null
+      }
+    },
+    retiredPlan(buyer, planId) {
+      try {
+        const s = storage()
+        const plan = s ? strictPlan(s, buyer, planId) : null
+        return plan?.retired !== undefined ? plan : null
+      } catch {
+        return null
+      }
+    },
+    retireable(buyer, planId, now) {
+      try {
+        const s = storage()
+        if (!s) return false
+        const plan = strictPlan(s, buyer, planId)
+        if (!plan || plan.retired !== undefined) return plan !== null
+        const views = viewOf(s, plan)
+        return planOver(views) || (plan.closed !== undefined && !views.some(cartOwed) && now - plan.updatedAt > CLOSED_KEEP_MS)
+      } catch {
+        return false
+      }
+    },
+    purge(plan) {
+      const s = storage()
+      if (!s || plan.retired === undefined) return false
+      try {
+        // Receipts first, then the cart's words for them, then the parts' records, then the plan: whatever a stop leaves is
+        // still a retired plan's, which says nothing.
+        for (const part of plan.parts) s.removeItem(receiptKey(plan.buyer, part.opId))
+        for (const part of plan.parts) for (const key of [appliedKey(plan.buyer, part.opId), manualKey(plan.buyer, part.opId)]) s.removeItem(key)
+        for (const part of plan.parts) forget(s, { id: part.opId, buyer: plan.buyer })
+        s.removeItem(planKey(plan.buyer, plan.planId))
+        return s.getItem(planKey(plan.buyer, plan.planId)) === null
+      } catch {
+        return false
+      }
     }
   }
 }

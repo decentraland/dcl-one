@@ -27,6 +27,11 @@
 // the cart's record (which an older page rewrites with only the fields it knows), so no delivery of it, however late,
 // from whichever tab, takes it out twice. See `applyReceipt`.
 //
+// Every write of the record by this page carries a fresh `stamp` (a random id): the cart's revision. CHECKOUT sends the stamp of
+// the record as storage holds it (`checkoutSnapshot`, never with a change of this page's still waiting), and the shell buys only
+// while the cart is still at that stamp (`readCartStamp`), so a confirmation never outlives the cart it was read from. An older
+// page rewrites the record without one: the stamp is gone, and never comes back the same.
+//
 // Its host passes in storage, the storage events of other tabs, the lock and ids (`InWorldCartHost`).
 
 import { cardPrice } from "../discovery/cardPrice";
@@ -68,6 +73,8 @@ const RECORD_VERSION = 2;
 /** Operations remembered as taken out of the cart (newest kept). */
 const MAX_APPLIED = 100;
 const OPERATION_ID = /^[0-9a-f-]{8,64}$/;
+/** A record's stamp: a random id. */
+const STAMP = /^[0-9A-Za-z-]{8,64}$/;
 const GUEST = "guest";
 
 /** Where a buyer's receipts are kept: apart from the cart's record, which no older page writes over. */
@@ -190,6 +197,8 @@ interface CartRecord {
   transfer?: { id: string; to: string };
   /** On a signed-out cart: what an account's cap left over from taking it, already offered to that account. */
   held?: string;
+  /** The record's revision: fresh with every write of this page's (none: last written by an older page). */
+  stamp?: string;
 }
 const EMPTY: CartRecord = { lines: [], applied: [], adopted: [] };
 /** Transfers remembered as taken (newest kept). */
@@ -239,7 +248,8 @@ function parseRecord(raw: string): CartRecord | null {
       ? { id: t.id, to: t.to }
       : undefined;
   const held = typeof r.held === "string" && isAddress(r.held) ? r.held : undefined;
-  return { lines, applied, adopted, ...(transfer ? { transfer } : {}), ...(held ? { held } : {}) };
+  const stamp = typeof r.stamp === "string" && STAMP.test(r.stamp) ? r.stamp : undefined;
+  return { lines, applied, adopted, ...(transfer ? { transfer } : {}), ...(held ? { held } : {}), ...(stamp ? { stamp } : {}) };
 }
 
 /** The most of one line a cart may hold: what is left of it, within the purchase's cap. */
@@ -290,6 +300,18 @@ export interface InWorldCart {
   resolveReceipt(receipt: CartReceipt, confirmed: readonly ShopLine[], opts?: ReceiptOptions): Promise<ReceiptOutcome>;
   /** Whether this page's cart lock holds across the origin's tabs: receipts are taken only then. */
   crossTab(): boolean;
+  /**
+   * What CHECKOUT buys from `account`'s cart: its lines and stamp exactly as storage holds them, read under the lock. `unsaved`
+   * while a change of this page's isn't written yet, or when the cart can't be read or stamped: nothing is bought then. A record
+   * an older page wrote last (no stamp) is written again, whole, with one first.
+   */
+  checkoutSnapshot(account: string): Promise<CheckoutSnapshot | "unsaved">;
+}
+
+/** The cart CHECKOUT buys: its lines and the stamp of the record they were read from. */
+export interface CheckoutSnapshot {
+  lines: ShopLine[];
+  stamp: string;
 }
 
 /** Calls back with the storage key another tab wrote (null: it cleared storage); returns the unsubscribe. */
@@ -389,6 +411,8 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
         s.removeItem(key);
         stored.set(key, { raw: null, record: EMPTY });
       } else {
+        // A fresh stamp with every write: a confirmation read from the record before it no longer matches it.
+        const stamp = newId();
         const raw = JSON.stringify({
           v: RECORD_VERSION,
           lines: next.lines,
@@ -396,9 +420,10 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
           adopted: next.adopted,
           ...(next.transfer ? { transfer: next.transfer } : {}),
           ...(next.held ? { held: next.held } : {}),
+          stamp,
         });
         s.setItem(key, raw);
-        stored.set(key, { raw, record: next });
+        stored.set(key, { raw, record: { ...next, stamp } });
       }
       return true;
     } catch {
@@ -764,6 +789,9 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       const quantity = (lines: readonly { contract: string; itemId: string; quantity: number }[], item: ShopLine): number =>
         lines.find((l) => sameItem(l, { contract: item.contract.toLowerCase(), itemId: item.itemId }))?.quantity ?? 0;
       if (receipt.items.some((item) => quantity(held.lines, item) !== quantity(confirmed.map((c) => ({ ...c, contract: c.contract.toLowerCase() })), item))) return "changed";
+      // Settled by hand is a change of the cart's too: written again with a fresh stamp first, so a confirmation read before it
+      // no longer stands for it.
+      if (!commitRecord(buyer, held)) return "unkept";
       return writeReceipts(buyer, record, receipt.operation, markerOf(receipt, "resolved")) ? "resolved" : "unkept";
     });
 
@@ -802,7 +830,25 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
       return "edited";
     });
 
+  const checkoutSnapshot = (who: string): Promise<CheckoutSnapshot | "unsaved"> =>
+    lock((): CheckoutSnapshot | "unsaved" => {
+      const buyer = who.toLowerCase();
+      const key = keyOf(buyer);
+      // A change of this page's that storage didn't take yet: what CHECKOUT shows isn't what the cart holds.
+      if (pending.get(key)?.length) return "unsaved";
+      let record = storedRecord(buyer);
+      if (!record || record.lines.length === 0) return "unsaved";
+      // Last written by an older page: written again, whole (its taken-out and transfer history with it), with a stamp.
+      if (!record.stamp) {
+        if (!commitRecord(buyer, record)) return "unsaved";
+        record = storedRecord(buyer);
+        if (!record?.stamp || record.lines.length === 0) return "unsaved";
+      }
+      return { lines: cartRequestLines(record.lines), stamp: record.stamp };
+    });
+
   const cart: InWorldCart = {
+    checkoutSnapshot,
     applyReceipt,
     beginReconcile,
     resolveReceipt,
@@ -892,6 +938,29 @@ export function inWorldCartInputFor(item: CatalogItem): InWorldCartInput | null 
     credits: price.credits,
     available: item.available ?? null,
   };
+}
+
+/**
+ * `account`'s cart as storage holds it, for a reader outside the cart (the shell, checking a confirmation still stands for it):
+ * its stamp (null when an older page wrote it last) and lines; null when there is none; `unreadable` when what is stored can't
+ * be read as one.
+ */
+export function readCartStamp(storage: Pick<CartStorage, "getItem">, account: string): { stamp: string | null; lines: ShopLine[] } | "unreadable" | null {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(keyOf(account.toLowerCase()));
+  } catch {
+    return "unreadable";
+  }
+  if (raw === null) return null;
+  let record: CartRecord | null;
+  try {
+    record = parseRecord(raw);
+  } catch {
+    return "unreadable";
+  }
+  if (!record) return "unreadable";
+  return { stamp: record.stamp ?? null, lines: cartRequestLines(record.lines) };
 }
 
 /** The lines as the purchase request names them. */

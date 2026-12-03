@@ -1,7 +1,7 @@
 // The in-world cart model with a fake host: what the core does with no browser behind it. The browser host
 // (library/ui/apps/shop/cartStore.ts) is covered by apps/bevy-explorer/src/play/test/inWorldCart.test.ts.
 import { beforeEach, describe, expect, it } from "vitest";
-import { createInWorldCart, localCartLock, type CartStorage, type InWorldCartInput } from "./inWorld";
+import { createInWorldCart, localCartLock, readCartStamp, type CartStorage, type InWorldCartInput } from "./inWorld";
 import { MAX_PURCHASE_UNITS } from "./lines";
 
 const A = "0x" + "a".repeat(40);
@@ -168,5 +168,89 @@ describe("the in-world cart model", () => {
     it("should keep the account's cart under its own key", () => {
       expect([...storage.data.keys()].some((k) => k.endsWith(A))).toBe(true);
     });
+  });
+});
+
+describe("the cart's stamp, which CHECKOUT buys at", () => {
+  const key = `dcl-inworld-shop:cart:v2:${A}`;
+  const stampOf = (storage: CartStorage): string | null => {
+    const held = readCartStamp(storage, A);
+    return held && held !== "unreadable" ? held.stamp : null;
+  };
+
+  it("is fresh with every write, and CHECKOUT reads the lines and the stamp exactly as storage holds them", async () => {
+    const storage = memory();
+    const c = cart(storage);
+    c.scopeTo(A);
+    await c.add(item("1"));
+    const first = stampOf(storage);
+    await c.add(item("2"));
+    const second = stampOf(storage);
+    expect(first).toBeTruthy();
+    expect(second).toBeTruthy();
+    expect(second).not.toBe(first);
+    expect(await c.checkoutSnapshot(A)).toEqual({
+      lines: [
+        { contract: CONTRACT, itemId: "1", quantity: 1 },
+        { contract: CONTRACT, itemId: "2", quantity: 1 },
+      ],
+      stamp: second,
+    });
+  });
+
+  it("reads nothing to buy while a change of this page's isn't written yet", async () => {
+    const storage = memory();
+    let refuse = false;
+    const flaky: CartStorage = {
+      getItem: storage.getItem,
+      removeItem: storage.removeItem,
+      setItem: (k, v) => {
+        if (refuse) throw new Error("full");
+        storage.setItem(k, v);
+      },
+    };
+    const c = cart(flaky);
+    c.scopeTo(A);
+    await c.add(item("1"));
+    const kept = stampOf(storage);
+    refuse = true;
+    await c.add(item("2"));
+    // Shown here, kept to replay, but not what storage holds: its stamp is the old one, and CHECKOUT buys nothing.
+    expect(c.getSnapshot()).toHaveLength(2);
+    expect(stampOf(storage)).toBe(kept);
+    expect(await c.checkoutSnapshot(A)).toBe("unsaved");
+    refuse = false;
+    expect(await c.checkoutSnapshot(A)).toBe("unsaved");
+    // Written with the next change storage takes: then CHECKOUT reads it, at its new stamp.
+    await c.add(item("3"));
+    const snapshot = await c.checkoutSnapshot(A);
+    expect(snapshot).toMatchObject({ lines: [{ itemId: "1" }, { itemId: "2" }, { itemId: "3" }], stamp: stampOf(storage) });
+  });
+
+  it("stamps a cart an older page wrote last, keeping what it took out and the transfers it took", async () => {
+    const storage = memory();
+    const line = { contract: CONTRACT, itemId: "1", quantity: 2, name: "Item 1", rarity: "epic", creator: A, credits: 10, available: null, addedAt: 1 };
+    const adopted = [{ id: "0f3a9c2e-0002", taken: [{ contract: CONTRACT, itemId: "1", units: 1 }] }];
+    storage.setItem(key, JSON.stringify({ v: 2, lines: [line], applied: [OPERATION], adopted }));
+    expect(stampOf(storage)).toBeNull();
+    const c = cart(storage);
+    const snapshot = await c.checkoutSnapshot(A);
+    expect(snapshot).toEqual({ lines: [{ contract: CONTRACT, itemId: "1", quantity: 2 }], stamp: expect.any(String) });
+    expect(JSON.parse(storage.getItem(key)!)).toEqual({ v: 2, lines: [line], applied: [OPERATION], adopted, stamp: (snapshot as { stamp: string }).stamp });
+  });
+
+  it("tells another reader the stamp and lines, nothing where there is no cart, and that one it can't read can't be read", () => {
+    const storage = memory();
+    expect(readCartStamp(storage, A)).toBeNull();
+    storage.setItem(key, "{not json");
+    expect(readCartStamp(storage, A)).toBe("unreadable");
+    storage.setItem(key, JSON.stringify({ v: 1, lines: [] }));
+    expect(readCartStamp(storage, A)).toBe("unreadable");
+    expect(readCartStamp({ getItem: () => { throw new Error("blocked"); } }, A)).toBe("unreadable");
+  });
+
+  it("refuses an empty cart: there is nothing to buy", async () => {
+    const c = cart(memory());
+    expect(await c.checkoutSnapshot(A)).toBe("unsaved");
   });
 });

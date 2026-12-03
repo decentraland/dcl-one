@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Eip1193Provider } from '@ui/data/auth/wallet'
 import type { CartGroup } from '@shop/cart/partition'
-import { createFakeShop, createFakeWallet, creatorTrade, type FakeWallet } from '@ui/shop/checkout/fakes'
+import { createFakeLocks, createFakeShop, createFakeWallet, creatorTrade, type FakeWallet } from '@ui/shop/checkout/fakes'
 import type { CheckoutDeps, GroupResult } from '@ui/shop/checkout/purchase/executor'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import type { UsdCents } from '@shop/model/money'
@@ -20,6 +20,7 @@ import type { PurchaseIntent } from '../shell/shop/walletGuard'
 import { encodeUseCredits, idToSalt, type UseCreditsArgs } from '@ui/shop/checkout/purchase/encoding'
 import type { BuiltUseCredits } from '@ui/shop/checkout/purchase/credits'
 import { keccak256, type Hex } from 'viem'
+import { cartStampFor } from './cartRecordFixture'
 
 const BUYER = BOOK.buyer.toLowerCase()
 const OTHER = '0x' + '9'.repeat(40)
@@ -160,6 +161,7 @@ function setup(
   let clock = 1_000_000
   let closed = false
   pages.push(() => (closed = true))
+  const cartLocks = createFakeLocks()
   const services: Partial<ShellShopServices> = {
     client: (signer) => {
       signers.push(signer)
@@ -191,6 +193,8 @@ function setup(
     manager: () => (opts.manager === undefined ? TRUSTED : opts.manager),
     guard,
     storage: () => storage,
+    // A cart is bought only where Web Locks keep it to one window: this page's own, every lock free.
+    locks: () => cartLocks,
     // The clock moves with each wait, and the wait yields, so a test can change what the watcher sees.
     sleep: async (ms) => {
       if (closed) throw new Error('the page is gone')
@@ -225,17 +229,24 @@ function setup(
     return last()
   }
   const buy = (itemId = String(ITEM)) => shop.request('shop.buy', { v: SHOP_PROTOCOL, items: [{ contract: CONTRACT, itemId, quantity: 1 }], method: 'credits' }) as Promise<ShopOperation>
-  /** CHECKOUT: the cart's lines, as `itemId` or `itemId×quantity`. */
-  const checkout = (...lines: string[]) =>
-    shop.request('shop.buy', {
+  /** CHECKOUT: the cart's lines, as `itemId` or `itemId×quantity`, at the stamp of the cart holding them, from a HUD that takes receipts. */
+  const checkout = (...lines: string[]) => {
+    const items = lines.map((l) => ({ contract: CONTRACT, itemId: l.split('x')[0], quantity: Number(l.split('x')[1] ?? 1) }))
+    return shop.request('shop.buy', {
       v: SHOP_PROTOCOL,
-      items: lines.map((l) => ({ contract: CONTRACT, itemId: l.split('x')[0], quantity: Number(l.split('x')[1] ?? 1) })),
+      items,
       method: 'credits',
-      cart: true
+      cart: true,
+      receipts: true,
+      ...(storage ? { cartStamp: cartStampFor(storage, BUYER, items) } : {})
     }) as Promise<ShopOperation>
+  }
+  /** Several items bought together, not from the cart (an outfit's BUY), as `itemId` or `itemId×quantity`. */
+  const buyTogether = (...lines: string[]) =>
+    shop.request('shop.buy', { v: SHOP_PROTOCOL, items: lines.map((l) => ({ contract: CONTRACT, itemId: l.split('x')[0], quantity: Number(l.split('x')[1] ?? 1) })), method: 'credits' }) as Promise<ShopOperation>
   const buyName = (name = 'Mojito', mode: string = 'simulation') => shop.request('shop.buyName', { v: SHOP_PROTOCOL, name, method: 'credits', mode }) as Promise<ShopOperation>
   const states = (): string[] => events.map((e) => e.state)
-  return { shop, deps, shown, events, run, watch, guard, provider, wallet, last, until, buy, buyName, checkout, states, signers, creditRecord, cancels, sleeps, storage }
+  return { shop, deps, shown, events, run, watch, guard, provider, wallet, last, until, buy, buyName, checkout, buyTogether, states, signers, creditRecord, cancels, sleeps, storage }
 }
 
 /**
@@ -1065,7 +1076,7 @@ describe('the shell purchase', () => {
 
   // Every answer says its refusals carry a code, signed in or not: the HUD reads busy by SHOP_BUSY alone from it.
   it('tells the HUD what the session can pay with', async () => {
-    expect(await setup().shop.request('shop.capabilities', undefined)).toEqual({ v: 1, buyer: BUYER, wallet: 'managed', credits: true, marketplace: false, codedErrors: true, cartReceipts: true })
+    expect(await setup().shop.request('shop.capabilities', undefined)).toEqual({ v: 1, buyer: BUYER, wallet: 'managed', credits: true, marketplace: false, codedErrors: true, cartReceipts: true, cartStamp: true })
     // The Marketplace: only a web3 wallet the page vouches for (its recorded sign-in, here to sign).
     const signer = { request: vi.fn() }
     const web3 = (marketplace: boolean) => setup({ wallet: { kind: () => 'web3', provider: () => signer, marketplace: () => marketplace } })
@@ -1265,7 +1276,9 @@ describe('a purchase of several items (the cart)', () => {
       { contract: CONTRACT, itemId: '8' },
       { contract: CONTRACT, itemId: '8' }
     ])
-    expect(t.events.at(-1)).toMatchObject({ operation: op.operation, state: 'succeeded', cart: true, items: [{ itemId: '7' }, { itemId: '8', quantity: 2 }] })
+    // It leaves the cart by its receipt, exactly what it bought.
+    expect(t.events.at(-1)).toMatchObject({ operation: op.operation, state: 'succeeded', items: [{ itemId: '7' }, { itemId: '8', quantity: 2 }], cartReceipt: { operation: op.operation, items: [{ itemId: '7' }, { itemId: '8', quantity: 2 }] } })
+    expect(t.events.at(-1)).not.toHaveProperty('cart')
   })
 
   it('counts the units in the dialog’s title and asks for what is missing across them all', async () => {
@@ -1304,7 +1317,9 @@ describe('a purchase of several items (the cart)', () => {
       [true, ['7']],
       [false, ['8']]
     ])
-    expect(settled.every((e) => e.cart)).toBe(true)
+    // Each leaves the cart by its own receipt (exactly its lines), never as the whole cart's.
+    expect(settled.every((e) => e.cart === undefined && 'cartReceipt' in e)).toBe(true)
+    expect(settled.map((e) => ('cartReceipt' in e ? e.cartReceipt?.items.map((i) => i.itemId) : null))).toEqual([['7'], ['8']])
   })
 
   it('stops at a group that fails after another went out: what went stands, and the rest stays in the cart', async () => {
@@ -1639,7 +1654,8 @@ describe('a purchase of several items (the cart)', () => {
           return { status: 'confirmed', txHash: hashOf(call) }
         }
       })
-      const { operation } = await t.checkout('7', '8')
+      // Bought together, not from the cart: a cart's parts live under their own prefix whatever they pay with.
+      const { operation } = await t.buyTogether('7', '8')
       ;(await t.until('confirm')).handlers.onConfirm?.()
       await t.until('success')
       expect(t.run).toHaveBeenCalledTimes(2)
@@ -1668,7 +1684,7 @@ describe('a purchase of several items (the cart)', () => {
           return { status: 'confirmed', txHash: FOREIGN }
         }
       })
-      const { operation } = await t.checkout('7', '8')
+      const { operation } = await t.buyTogether('7', '8')
       ;(await t.until('confirm')).handlers.onConfirm?.()
       await vi.waitFor(() => expect(t.sleeps.length).toBeGreaterThan(1))
       // Before its call was kept, a plain Credits record; right after, only the kept one.

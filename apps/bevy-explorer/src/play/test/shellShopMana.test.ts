@@ -19,6 +19,7 @@ import { itemAsset } from '@shop/model/asset'
 import { exactGrantLock, getManaSpendingAuthorization } from '@ui/shop/checkout/lib/authorizations'
 import { CHAIN } from '@shop/model/chain'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
+import { cartStampFor } from './cartRecordFixture'
 import { SHOP_PROTOCOL, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { createShellShop, RETRY_AFTER_MS, splitQuoteFor, splitRefusedNotice, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
 import type { ManaEvidence, ManaExecution } from '../shell/shop/manaEvidence'
@@ -264,7 +265,10 @@ function page(
     await vi.waitFor(() => expect(shown.at(-1)?.view.step).toBe(step), { timeout: 3000 })
     return shown.at(-1)!
   }
-  const open = (cart = false) => shell.request('shop.buy', { v: SHOP_PROTOCOL, items: [{ contract: CONTRACT, itemId: String(ITEM), quantity: 1 }], method: 'credits', ...(cart ? { cart: true } : {}) })
+  const open = (cart = false) => {
+    const lines = [{ contract: CONTRACT, itemId: String(ITEM), quantity: 1 }]
+    return shell.request('shop.buy', { v: SHOP_PROTOCOL, items: lines, method: 'credits', ...(cart ? { cart: true, receipts: true, cartStamp: cartStampFor(opts.storage ?? w.storage, BUYER, lines) } : {}) })
+  }
   /** BUY with MANA picked on Choose your payment method. */
   const payMana = async () => {
     await open()
@@ -3299,7 +3303,11 @@ describe('the in-world purchase with MANA', () => {
           ...opts.services
         }
       })
-      const openCart = () => p.shell.request('shop.buy', { v: SHOP_PROTOCOL, items: items.map((itemId) => ({ contract: CONTRACT, itemId, quantity: 1 })), method: 'credits', cart: true })
+      // CHECKOUT from a HUD that takes the cart's parts by their receipts, at the stamp of the cart holding these lines.
+      const openCart = () => {
+        const lines = items.map((itemId) => ({ contract: CONTRACT, itemId, quantity: 1 }))
+        return p.shell.request('shop.buy', { v: SHOP_PROTOCOL, items: lines, method: 'credits', cart: true, receipts: true, cartStamp: cartStampFor(opts.storage ?? w.storage, BUYER, lines) })
+      }
       const payMana = async () => {
         await openCart()
         ;(await p.until('method')).handlers.onPay?.('mana')
@@ -3363,8 +3371,9 @@ describe('the in-world purchase with MANA', () => {
       // Processing stays up between the sales: nothing says it is in progress, closable, while the rest is still to run.
       const second = p.shown.findIndex((s) => s.view.step === 'processing' && s.view.progress?.at === 2)
       expect(p.shown.slice(0, second).some((s) => s.view.step === 'pending')).toBe(false)
-      // The listing read for the terms, then once when every sale was reviewed before any ran: never again to run it.
-      expect(reads).toBe(2)
+      // The listing read for the terms, once when every sale was reviewed before any ran, and once more right before its own
+      // sale goes (a later part's terms still as confirmed): never to run it from a read of its own.
+      expect(reads).toBe(3)
       expect(ends(p)).toEqual(['succeeded', 'succeeded'])
       expect(w.wallet.sent).toHaveLength(0)
     })

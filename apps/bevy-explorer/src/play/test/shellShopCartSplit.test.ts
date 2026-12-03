@@ -15,6 +15,7 @@ import { itemAsset, type AssetId } from '@shop/model/asset'
 import { CHAIN } from '@shop/model/chain'
 import type { StoredLogin } from '@explorer-core/features/auth/sso'
 import { SHOP_PROTOCOL, type ShopItemOperation, type ShopOperationEvent } from '@dcl/one-ui/apps/shop/shopProtocol'
+import { cartStampFor, touchCart } from './cartRecordFixture'
 import { createShellShop, RECEIPT_AUTO_MS, type ShellPurchaseHandlers, type ShellPurchaseView, type ShellShopServices } from '../shell/shop/purchase'
 import type { ManaEvidence } from '../shell/shop/manaEvidence'
 
@@ -190,15 +191,20 @@ function page(
     await vi.waitFor(() => expect(shown.at(-1)?.view.step).toBe(step), { timeout: 3000 })
     return shown.at(-1)!
   }
-  /** BUY on the cart, from a HUD that takes the cart's parts by their receipts (unless `receipts: false`). */
-  const open = (items: (bigint | [bigint, number])[], o: { cart?: boolean; receipts?: boolean } = {}) =>
-    shell.request('shop.buy', {
+  /**
+   * BUY on the cart, from a HUD that takes the cart's parts by their receipts (unless `receipts: false`) and sends the stamp of
+   * the cart it read (its record written to hold these lines where it doesn't; `stamp` to send another, `false` for none).
+   */
+  const open = (items: (bigint | [bigint, number])[], o: { cart?: boolean; receipts?: boolean; stamp?: string | false } = {}) => {
+    const lines = items.map((it) => (Array.isArray(it) ? { contract: CONTRACT, itemId: String(it[0]), quantity: it[1] } : { contract: CONTRACT, itemId: String(it), quantity: 1 }))
+    return shell.request('shop.buy', {
       v: SHOP_PROTOCOL,
-      items: items.map((it) => (Array.isArray(it) ? { contract: CONTRACT, itemId: String(it[0]), quantity: it[1] } : { contract: CONTRACT, itemId: String(it), quantity: 1 })),
+      items: lines,
       method: 'credits',
-      ...(o.cart === false ? {} : { cart: true }),
+      ...(o.cart === false ? {} : { cart: true, ...(o.stamp === false ? {} : { cartStamp: o.stamp ?? cartStampFor(opts.storage ?? w.storage, BUYER, lines) }) }),
       ...(o.receipts === false ? {} : { receipts: true })
     })
+  }
   return { shell, shown, events, until, open, locks }
 }
 
@@ -417,20 +423,43 @@ describe('a cart paid with Credits and MANA together', () => {
       await a.open([BOTH_A, MANA_ONLY])
       await b.open([BOTH_A, MANA_ONLY])
       const [ma, mb] = [await a.until('method'), await b.until('method')]
-      w.clock.now += 1000
+      // The clock set back changes nothing: the cart's stamp decides, not when the terms were read.
+      w.clock.now -= 60_000
       ma.handlers.onPay?.('split')
       await a.until('success')
+      // The HUD takes the parts out of the cart (a write of the cart's, a fresh stamp), then answers.
+      touchCart(w.storage, BUYER)
       for (const e of lastEvents(a.events).filter((x) => x.state === 'succeeded')) await a.shell.request('shop.cartApplied', { v: SHOP_PROTOCOL, operation: e.operation })
       mb.handlers.onPay?.('split')
       expect((await b.until('failed')).view).toMatchObject({ message: expect.stringContaining('Your cart changed') })
       expect(authorizations(w)).toHaveLength(1)
       // The buyer adds them again: a fresh look at the cart buys them.
-      w.clock.now += 1000
       const again = page(w, { creditsCents: 120, services: { locks: () => shared } })
       await again.open([BOTH_A, MANA_ONLY])
       ;(await again.until('method')).handlers.onPay?.('split')
       await again.until('success')
       expect(authorizations(w)).toHaveLength(2)
+    })
+
+    it('refuses a confirmation read just after another tab bought the cart, while its receipts were still unanswered', async () => {
+      const w = world()
+      const shared = createFakeLocks()
+      const a = page(w, { creditsCents: 120, services: { locks: () => shared } })
+      await a.open([BOTH_A, MANA_ONLY])
+      ;(await a.until('method')).handlers.onPay?.('split')
+      await a.until('success')
+      // A millisecond later, before the HUD took the parts out, another tab reads the same cart (its stamp unchanged).
+      w.clock.now += 1
+      const b = page(w, { creditsCents: 120, services: { locks: () => shared } })
+      await b.open([BOTH_A, MANA_ONLY])
+      const mb = await b.until('method')
+      touchCart(w.storage, BUYER)
+      for (const e of lastEvents(a.events).filter((x) => x.state === 'succeeded')) await a.shell.request('shop.cartApplied', { v: SHOP_PROTOCOL, operation: e.operation })
+      // Whole MANA and paying by both alike: the cart moved since it was read.
+      mb.handlers.onPay?.('mana')
+      expect((await b.until('failed')).view).toMatchObject({ message: expect.stringContaining('Your cart changed') })
+      expect(authorizations(w)).toHaveLength(1)
+      expect(relayedTo(w)).toEqual([MANAGER, STORE])
     })
 
     it('holds every way to pay for items the cart still owes an answer for, with the rollout off too, and says their receipts again', async () => {

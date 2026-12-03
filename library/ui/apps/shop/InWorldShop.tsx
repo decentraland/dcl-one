@@ -37,7 +37,7 @@ import filterIcon from '@hud/assets/backpack/icon-filter.webp'
 import emptySearchArt from '@hud/assets/backpack/empty-search.webp'
 import cartIcon from './assets/cart.svg'
 import namesIcon from './assets/names/names-tab.svg'
-import { cartRequestLines, cartUnits, inWorldCart, inWorldCartInputFor, useInWorldCart } from './cartStore'
+import { cartUnits, inWorldCart, inWorldCartInputFor, useInWorldCart } from './cartStore'
 import { CATALOGUE_SORTS, categoriesFor, defaultFilters, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
 import { useShopFlag } from './flagsQuery'
 import { homeQueries, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
@@ -266,7 +266,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }, [])
   const purchase = useShopPurchase(() => onNavigate('backpack'), { onPreviewName: previewName })
   // A guest login's cart is the signed-out one, which the account takes over once one signs in.
-  const cart = useInWorldCart(capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null))
+  const cartAccount = capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null)
+  const cart = useInWorldCart(cartAccount)
   // Escape or the cart's X closes it, the focus back on the cart button; a press anywhere else closes it
   // where the press went.
   const closeCart = useCallback((refocus: boolean) => {
@@ -464,11 +465,19 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       })
     }
   }
+  // CHECKOUT buys the cart as storage holds it, at its stamp, never the lines drawn here: a change of this page's not written
+  // yet, or another tab's since this rendered, is what the shell is asked about, or nothing is.
   const checkout = (input: PressedWith): void => {
     setCartOpen(false)
-    void purchase.checkout(cartRequestLines(cart), input).then((opening) => {
+    void (async () => {
+      const snapshot = cartAccount == null ? 'unsaved' : await inWorldCart.checkoutSnapshot(cartAccount)
+      if (snapshot === 'unsaved') {
+        showToast("Your cart couldn't be saved, so nothing was bought. Try again in a moment.", { tone: 'error' })
+        return
+      }
+      const opening = await purchase.checkout(snapshot, input)
       if (opening === 'unavailable') showToast("The purchase couldn't open. Try again in a moment.", { tone: 'error' })
-    })
+    })()
   }
   // An outfit's tile counts its items and prices them when every one of them has a credits price as a single
   // item's BUY reads it (cardPrice: sold out, a closed mint or no credits sale leave none), as the web Shop's
