@@ -1602,7 +1602,7 @@ async fn present(pool: &PgPool) -> bool {
 
 async fn set(pool: &PgPool, block: i64) {
     let mut conn = pool.acquire().await.unwrap();
-    set_cursor(&mut conn, &Settings::for_tests(), block, None)
+    set_cursor(&mut conn, &Settings::for_tests(), None, block, None)
         .await
         .unwrap();
 }
@@ -3353,7 +3353,7 @@ async fn a_fold_in_flight_holds_the_rebind_until_it_commits_and_its_links_are_dr
     // by a lost lease can run for many minutes).
     let advanced = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let mut conn = pool.acquire().await.unwrap();
-        set_cursor(&mut conn, &old, (START + 20) as i64, None).await
+        set_cursor(&mut conn, &old, None, (START + 20) as i64, None).await
     })
     .await;
     assert!(
@@ -3611,7 +3611,7 @@ async fn a_registry_switch_starts_the_new_log_at_its_start_and_a_partial_rewind_
     // Nor can a pass for other registries advance or publish this cursor.
     let mut conn = pool.acquire().await.unwrap();
     assert!(matches!(
-        set_cursor(&mut conn, &other, base + 900, None).await,
+        set_cursor(&mut conn, &other, None, base + 900, None).await,
         Err(sqlx::Error::RowNotFound)
     ));
     drop(conn);
@@ -4201,6 +4201,184 @@ async fn partial_and_rejected_header_batches_resume_with_the_minimum_budget() {
     db.drop().await;
 }
 
+/// A job context under a lease another process has since claimed: what a
+/// pass still running after its lease moved holds.
+async fn superseded_ctx(pool: &PgPool, name: &'static str) -> (Jobs, JobContext) {
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let jobs = Jobs::with_leases(
+        pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    jobs.spawn_leased(name, move |ctx: JobContext| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send(ctx.clone());
+            ctx.cancel.cancelled().await;
+            Ok(())
+        }
+    });
+    let ctx = rx.recv().await.expect("the leased body ran");
+    let claimed = sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1 AND name = $2",
+    )
+    .bind(&namespace)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
+    (jobs, ctx)
+}
+
+/// A pass still running after another process took its lease commits no
+/// range and no fold; the holder's pass then indexes and publishes.
+#[tokio::test]
+async fn a_pass_whose_lease_was_taken_commits_no_range_and_no_fold() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let token = format!("{}", 7);
+    let chain = FakeChain::new(
+        START + 5,
+        vec![transfer(START + 3, 0, LAND, ALICE, BOB, &token)],
+        1000,
+        u64::MAX,
+    );
+    let mut settings = Settings::for_tests();
+    settings.rpc_url = Some(serve(chain.clone()).await);
+    let state = state_over(db.pool.clone(), settings.clone());
+    let standing = indexer::ensure_cursor(&db.pool, &settings)
+        .await
+        .unwrap()
+        .last_block;
+    let events = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM land_authz.authz_event")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+
+    let (leased, stale) = superseded_ctx(&db.pool, "land-authz-index").await;
+    let refused = format!("{:#}", indexer::run_pass(&state, &stale).await.unwrap_err());
+    assert!(refused.contains("was taken again"), "{refused}");
+    let row = indexer::cursor(&db.pool, &settings.network)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (row.last_block, row.folded_block),
+        (standing, None),
+        "nothing was committed"
+    );
+    assert_eq!(events().await, 0);
+
+    // A fold of the stale pass alone is refused too: the cursor stands at
+    // the target, so the pass goes straight to its fold.
+    let mut conn = db.pool.acquire().await.unwrap();
+    set_cursor(&mut conn, &settings, None, START as i64 + 5, None)
+        .await
+        .unwrap();
+    drop(conn);
+    let refused = format!("{:#}", indexer::run_pass(&state, &stale).await.unwrap_err());
+    assert!(refused.contains("was taken again"), "{refused}");
+    let row = indexer::cursor(&db.pool, &settings.network)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.folded_block, None, "no fold was published");
+    let mut conn = db.pool.acquire().await.unwrap();
+    set_cursor(&mut conn, &settings, None, standing, None)
+        .await
+        .unwrap();
+    drop(conn);
+
+    let (jobs, ctx) = job_ctx().await;
+    let out = indexer::run_pass(&state, &ctx).await.unwrap();
+    assert!(out.published && out.events_written == 1, "{out:?}");
+    assert_eq!(out.indexed_to, START as i64 + 5);
+    leased.shutdown(std::time::Duration::from_secs(5)).await;
+    jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    db.drop().await;
+}
+
+/// A range is committed only on top of the block it was read after: a cursor
+/// a replay or a reorg rewound, or another pass advanced, refuses it.
+#[tokio::test]
+async fn a_range_read_before_the_cursor_moved_does_not_advance_it() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let settings = Settings::for_tests();
+    indexer::ensure_cursor(&db.pool, &settings).await.unwrap();
+    let at = async || -> i64 {
+        indexer::cursor(&db.pool, &settings.network)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_block
+    };
+    let base = START as i64;
+    let mut conn = db.pool.acquire().await.unwrap();
+    set_cursor(&mut conn, &settings, None, base + 100, None)
+        .await
+        .unwrap();
+    // The pass read 101..=120; meanwhile the cursor was rewound to 40.
+    set_cursor(&mut conn, &settings, None, base + 40, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        set_cursor(&mut conn, &settings, Some(base + 100), base + 120, None).await,
+        Err(sqlx::Error::RowNotFound)
+    ));
+    assert_eq!(at().await, base + 40);
+    set_cursor(&mut conn, &settings, Some(base + 40), base + 60, None)
+        .await
+        .unwrap();
+    assert_eq!(at().await, base + 60);
+    drop(conn);
+    db.drop().await;
+}
+
+/// One fold of a network at a time: a second waits for the first to end.
+#[tokio::test]
+async fn a_second_fold_waits_for_the_one_in_flight() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let settings = Settings::for_tests();
+    indexer::ensure_cursor(&db.pool, &settings).await.unwrap();
+    let mut first = db.pool.begin().await.unwrap();
+    indexer::fold_in_tx(&mut first, &settings, None)
+        .await
+        .unwrap();
+    let second = tokio::spawn({
+        let (pool, settings) = (db.pool.clone(), settings.clone());
+        async move { indexer::fold(&pool, &settings, None).await }
+    });
+    for attempt in 0.. {
+        let queued: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        if queued {
+            break;
+        }
+        assert!(attempt < 1000, "the second fold never asked for the lock");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!second.is_finished(), "the second fold waits");
+    first.commit().await.unwrap();
+    second.await.unwrap().unwrap();
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn repair_uses_spare_batches_scopes_registries_and_never_starves_live_headers() {
     let Some(db) = ScratchDb::create().await else {
@@ -4242,9 +4420,15 @@ async fn repair_uses_spare_batches_scopes_registries_and_never_starves_live_head
     settings.requests_per_pass = 1;
     indexer::ensure_cursor(&db.pool, &settings).await.unwrap();
     let mut conn = db.pool.acquire().await.unwrap();
-    set_cursor(&mut conn, &Settings::for_tests(), START as i64 + 204, None)
-        .await
-        .unwrap();
+    set_cursor(
+        &mut conn,
+        &Settings::for_tests(),
+        None,
+        START as i64 + 204,
+        None,
+    )
+    .await
+    .unwrap();
     drop(conn);
     let state = state_over(db.pool.clone(), settings.clone());
     let (jobs, ctx) = job_ctx().await;

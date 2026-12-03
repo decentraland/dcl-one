@@ -11,6 +11,7 @@ pub(crate) use dcl_http as http;
 
 pub mod as_of;
 pub mod audit;
+pub mod auth_relays;
 pub mod cache;
 pub mod casts;
 pub mod client_ip;
@@ -20,6 +21,7 @@ pub mod drain;
 pub mod eip1654_budget;
 pub mod errors;
 pub mod feature_flags;
+pub mod fleet_limit;
 pub mod health;
 pub mod http_util;
 pub mod identity;

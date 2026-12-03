@@ -23,7 +23,7 @@ vi.mock('@explorer-core/lib/shell', () => ({
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import { inWorldCart } from '@dcl/one-ui/apps/shop/cartStore'
 import { beginCartReconcile, confirmCartReconcile, editCartReconcile, useCartReconciliations } from '@dcl/one-ui/apps/shop/purchaseQuery'
-import { primeRemoteFlags } from '@ui/shop/discovery/lib/remoteFlags'
+import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
 import type { Wearable } from '@explorer-core/engine/protocol'
@@ -468,6 +468,124 @@ describe('the in-world Shop’s cart', () => {
       await userEvent.click(cartButton())
       await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
       await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.objectContaining({ cart: true, receipts: true })))
+    })
+
+    it('buys the cart as storage holds it on CHECKOUT, at its stamp, to a shell that buys a cart at it', async () => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      await userEvent.click(cartButton())
+      // Another tab writes the cart between this render and the click: two of it now, under its own stamp.
+      const key = `dcl-inworld-shop:cart:v2:${BUYER.toLowerCase()}`
+      const stored = JSON.parse(localStorage.getItem(key)!) as { lines: { quantity: number }[]; stamp: string }
+      expect(stored.stamp).toEqual(expect.any(String))
+      localStorage.setItem(key, JSON.stringify({ ...stored, lines: stored.lines.map((l) => ({ ...l, quantity: 2 })), stamp: 'other-tab-0001' }))
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() =>
+        expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.objectContaining({ cart: true, receipts: true, cartStamp: 'other-tab-0001', items: [{ contract: CONTRACT, itemId: '1', quantity: 2 }] }))
+      )
+    })
+
+    it('asks the shell to sign a guest in on CHECKOUT, with no stamp and their cart left as it is', async () => {
+      // A guest login, to a shell that buys a cart at its stamp: the guest's cart has none.
+      answerShell({ v: 1, buyer: '0x' + '55'.repeat(20), wallet: null, credits: false, reason: 'guest', cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      const kept = localStorage.getItem('dcl-inworld-shop:cart:v2:guest')
+      await userEvent.click(cartButton())
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.anything()))
+      const [, params] = shell.request.mock.calls.find(([m]) => m === 'shop.buy')!
+      expect(params).toMatchObject({ v: 1, items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }], method: 'credits', cart: true })
+      expect(params).not.toHaveProperty('cartStamp')
+      expect(screen.queryByText(/couldn't be saved/)).toBeNull()
+      expect(localStorage.getItem('dcl-inworld-shop:cart:v2:guest')).toBe(kept)
+    })
+
+    it.each([
+      ['its only line has no units', (stored: { lines: { quantity: number }[] }) => JSON.stringify({ ...stored, lines: [{ ...stored.lines[0], quantity: 0 }] })],
+      ['it isn’t JSON', () => '{not json']
+    ])('says to change a cart none of which it can read on CHECKOUT (%s), and asks the shell for nothing', async (_case, broken) => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      await userEvent.click(cartButton())
+      const key = `dcl-inworld-shop:cart:v2:${BUYER.toLowerCase()}`
+      const raw = broken(JSON.parse(localStorage.getItem(key)!) as { lines: { quantity: number }[] })
+      localStorage.setItem(key, raw)
+      // Toasts outlive their test (the module's store): a new one is what this CHECKOUT said.
+      const said = (): number => screen.queryAllByText(/couldn't read your cart, so nothing was bought. Change your cart/).length
+      const before = said()
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(said()).toBeGreaterThan(before))
+      expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
+      expect(localStorage.getItem(key)).toBe(raw)
+    })
+
+    it('says to change a cart it can’t read whole on CHECKOUT, and asks the shell for nothing', async () => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      // Another writer leaves a second line with no units: the cart shows the first, and can't be bought from as it stands.
+      const key = `dcl-inworld-shop:cart:v2:${BUYER.toLowerCase()}`
+      const stored = JSON.parse(localStorage.getItem(key)!) as { lines: { itemId: string; quantity: number }[] }
+      const raw = JSON.stringify({ ...stored, lines: [...stored.lines, { ...stored.lines[0], itemId: '2', quantity: 0 }] })
+      localStorage.setItem(key, raw)
+      await userEvent.click(cartButton())
+      // Toasts outlive their test (the module's store): a new one is what this CHECKOUT said.
+      const said = (): number => screen.queryAllByText(/couldn't read your cart, so nothing was bought. Change your cart/).length
+      const before = said()
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(said()).toBeGreaterThan(before))
+      expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
+      expect(localStorage.getItem(key)).toBe(raw)
+    })
+
+    it('stamps no older cart without a lock across tabs on CHECKOUT: it says why and asks the shell for nothing', async () => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      await userEvent.click(cartButton())
+      // Last written by an older page (no stamp), in a browser without Web Locks.
+      const key = `dcl-inworld-shop:cart:v2:${BUYER.toLowerCase()}`
+      const { stamp: _stamp, ...older } = JSON.parse(localStorage.getItem(key)!) as { stamp?: string }
+      const raw = JSON.stringify(older)
+      localStorage.setItem(key, raw)
+      delete (navigator as { locks?: unknown }).locks
+      const said = (): number => screen.queryAllByText(/can't keep a purchase from your cart to one window, so nothing was bought/).length
+      const before = said()
+      await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+      await waitFor(() => expect(said()).toBeGreaterThan(before))
+      expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
+      expect(localStorage.getItem(key)).toBe(raw)
+    })
+
+    it('asks the shell for nothing on CHECKOUT while a change of the cart isn’t saved', async () => {
+      answerShell({ v: 1, buyer: BUYER, wallet: 'web3', credits: true, cartReceipts: true, cartStamp: true })
+      renderShop()
+      await addFromPanel()
+      await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 1 item'))
+      // Storage refuses the next write of the cart: the second unit is this page's only, kept to replay.
+      const real = Storage.prototype.setItem
+      const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
+        if (k.startsWith('dcl-inworld-shop:cart:v2:')) throw new Error('full')
+        real.call(this, k, v)
+      })
+      try {
+        await addFromPanel()
+        await waitFor(() => expect(cartButton()).toHaveAccessibleName('Cart, 2 items'))
+        await userEvent.click(cartButton())
+        await userEvent.click(await screen.findByRole('button', { name: /checkout/i }))
+        expect(await screen.findByText(/couldn't be saved, so nothing was bought/)).toBeInTheDocument()
+        expect(shell.request.mock.calls.some(([method]) => method === 'shop.buy')).toBe(false)
+      } finally {
+        refuse.mockRestore()
+      }
     })
 
     it('says nothing of receipts, and takes none, from a page without a lock across tabs', async () => {
