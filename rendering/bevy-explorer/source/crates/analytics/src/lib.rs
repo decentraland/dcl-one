@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod badges;
-pub mod bug_report;
+mod bug_report;
 pub mod crash;
 pub mod data_definition;
 pub mod feature_flags;

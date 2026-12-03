@@ -1,3 +1,7 @@
+import type { BugReport, BugReportResult } from '../engine/generated/index'
+
+export type { BugReport, BugReportResult, BugReportSource } from '../engine/generated/index'
+
 /** Public support accepts bug reports without repository access. */
 export function bugReportUrl(): string {
   return 'https://decentraland.org/help/'
@@ -5,18 +9,8 @@ export function bugReportUrl(): string {
 
 /** Sentry's limit on a feedback message, which the engine's `/bug_report` enforces too. */
 export const BUG_REPORT_MESSAGE_MAX = 4096
-
-/** The HUD entry a report was opened from. */
-export type BugReportSource = 'system' | 'lobby' | 'loading' | 'debug'
-
-export interface BugReport {
-  message: string
-  /** An email the team may answer to; omitted when empty. */
-  contact?: string
-  /** Attach the newest lines of the session's log. */
-  includeLogs: boolean
-  source: BugReportSource
-}
+/** The longest email address there is; the engine refuses a longer contact. */
+export const BUG_REPORT_CONTACT_MAX = 254
 
 /** A plausible email: something, an at sign, a host with a dot. The team only reads it. */
 export function isContactEmail(value: string): boolean {
@@ -32,11 +26,27 @@ export function bugReportCommand(report: BugReport): string {
   return `/bug_report ${btoa(binary)}`
 }
 
-/** Sends `report` through the engine console. Resolves with Sentry's event id; rejects with the
- *  engine's reason when the report did not reach Sentry. */
-export async function sendBugReport(run: (line: string) => Promise<string>, report: BugReport): Promise<string> {
-  const reply = await run(bugReportCommand(report))
-  const eventId = (JSON.parse(reply) as { eventId?: unknown }).eventId
-  if (typeof eventId !== 'string') throw new Error(`unexpected reply: ${reply}`)
-  return eventId
+const isResult = (value: unknown): value is BugReportResult => {
+  const v = value as { status?: unknown; id?: unknown; reason?: unknown } | null
+  if (v == null || typeof v !== 'object') return false
+  if (v.status === 'sent') return typeof v.id === 'string'
+  return (v.status === 'refused' || v.status === 'failed') && typeof v.reason === 'string'
+}
+
+/** Sends `report` through the engine console and resolves with the engine's answer. An engine that
+ *  cannot be asked, or an answer that is not one, is a failure worth another try. */
+export async function sendBugReport(run: (line: string) => Promise<string>, report: BugReport): Promise<BugReportResult> {
+  let reply: string
+  try {
+    reply = await run(bugReportCommand(report))
+  } catch (error) {
+    return { status: 'failed', reason: String(error) }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(reply)
+  } catch {
+    parsed = null
+  }
+  return isResult(parsed) ? parsed : { status: 'failed', reason: `unexpected reply: ${reply}` }
 }

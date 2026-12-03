@@ -646,6 +646,50 @@ pub struct AnalyticsEvent {
     pub properties: serde_json::Value,
 }
 
+/// A player's bug report, as the HUD's form hands it to the engine (`/bug_report`, one base64
+/// token of this JSON) for Sentry User Feedback.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct BugReport {
+    /// What happened, in the player's words: at most 4096 characters, Sentry's limit.
+    pub message: String,
+    /// An email the team may answer to: at most 254 characters.
+    #[serde(default)]
+    #[ts(optional)]
+    pub contact: Option<String>,
+    /// Attach the newest lines of the session's log.
+    pub include_logs: bool,
+    /// The HUD entry the form was opened from.
+    pub source: BugReportSource,
+}
+
+/// The HUD entries that open the bug report form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum BugReportSource {
+    System,
+    Lobby,
+    Loading,
+    Debug,
+}
+
+/// The engine's answer to `/bug_report`: sent with Sentry's event id; refused, when sending it
+/// again cannot help (the build has no destination, the report is malformed); or failed, when
+/// Sentry could not be reached or answered with an error.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "status")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum BugReportResult {
+    Sent { id: String },
+    Refused { reason: String },
+    Failed { reason: String },
+}
+
 /// Where the preview server's background texture import is: encoding, finished with new
 /// optimized files in place (the scene shows them on its next reload), or failed.
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]

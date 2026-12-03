@@ -1,29 +1,35 @@
 // The bug report form the HUD's Report Bug entries open: a description, an optional email and the
-// choice to attach the session's log. The engine sends it to Sentry User Feedback (`/bug_report`);
-// when it cannot (no engine yet, a build without a destination, Sentry unreachable), the form says so
-// and offers the help page.
+// choice to attach the session's details and log. The engine sends it to Sentry User Feedback
+// (`/bug_report`). A refusal (a build without a destination, a report the engine cannot take) offers
+// the help page only; a failure (no engine yet, Sentry unreachable) offers another try as well.
 
-import { useId, useState } from 'react'
-import { Button, CheckboxLabel } from '@dcl/one-ui'
-import { ModalShell, TextArea, TextInput, openPopup } from '../../design'
+import { useEffect, useId, useState } from 'react'
+import { Button, CheckboxLabel, FieldError, FieldLabel } from '@dcl/one-ui'
+import { ModalShell, TextArea, TextInput, openPopup, showConfirm } from '../../design'
 import {
+  BUG_REPORT_CONTACT_MAX,
   BUG_REPORT_MESSAGE_MAX,
   bugReportUrl,
   isContactEmail,
   sendBugReport,
+  type BugReportResult,
   type BugReportSource
 } from '@explorer-core/lib/bugReport'
 import { isNativeHud } from '@hud-host'
 import { useSession } from '../session/SessionContext'
 import styles from './BugReportDialog.module.css'
 
-type Status = 'editing' | 'sending' | 'sent' | 'failed'
+type Status = 'editing' | 'sending' | BugReportResult['status']
 
-/** Opens the form; a backdrop click closes it only while nothing is typed. */
+/** Opens the form. While a typed report is open, Escape and Cancel ask before discarding it and a
+ *  backdrop click does nothing. */
 export function openBugReport(source: BugReportSource): void {
   const typed = { current: false }
   openPopup((close) => <BugReportDialog source={source} onTyped={(t) => { typed.current = t }} onClose={close} />, {
-    backdropClickCloses: () => !typed.current
+    backdropClickCloses: () => !typed.current,
+    confirmClose: () =>
+      !typed.current ||
+      showConfirm({ title: 'Discard this report?', body: 'What you typed will be lost.', confirmLabel: 'Discard', cancelLabel: 'Keep editing' })
   })
 }
 
@@ -33,6 +39,7 @@ export function BugReportDialog({
   onClose
 }: {
   source: BugReportSource
+  /** Whether the form holds typed text that closing would lose. */
   onTyped?: (typed: boolean) => void
   onClose: () => void
 }): React.JSX.Element {
@@ -40,16 +47,24 @@ export function BugReportDialog({
   const descriptionId = useId()
   const contactId = useId()
   const contactErrorId = useId()
-  const logsHintId = useId()
+  const detailsHintId = useId()
   const [message, setMessage] = useState('')
   const [contact, setContact] = useState('')
   const [contactTouched, setContactTouched] = useState(false)
-  const [includeLogs, setIncludeLogs] = useState(true)
+  const [includeDetails, setIncludeDetails] = useState(true)
   const [status, setStatus] = useState<Status>('editing')
 
   const trimmedContact = contact.trim()
   const contactInvalid = trimmedContact !== '' && !isContactEmail(trimmedContact)
-  const canSend = message.trim() !== '' && !contactInvalid && status === 'editing'
+  const showContactError = contactTouched && contactInvalid
+  const editing = status === 'editing'
+  const sending = status === 'sending'
+  const canSend = message.trim() !== '' && !contactInvalid && editing
+
+  // only the form holds text to lose; the result screens close freely
+  useEffect(() => {
+    onTyped?.(editing && (message.trim() !== '' || trimmedContact !== ''))
+  }, [onTyped, editing, message, trimmedContact])
 
   const openHelp = (): void => {
     onClose()
@@ -59,26 +74,38 @@ export function BugReportDialog({
 
   const send = async (): Promise<void> => {
     setStatus('sending')
-    try {
-      await sendBugReport(session.runDebugCommand, {
-        message: message.trim(),
-        ...(trimmedContact !== '' && { contact: trimmedContact }),
-        includeLogs,
-        source
-      })
-      setStatus('sent')
-    } catch (error) {
-      console.warn('[hud] bug report not sent:', error)
-      setStatus('failed')
-    }
+    const result = await sendBugReport(session.runDebugCommand, {
+      message: message.trim(),
+      ...(trimmedContact !== '' && { contact: trimmedContact }),
+      includeLogs: includeDetails,
+      source
+    })
+    if (result.status !== 'sent') console.warn(`[hud] bug report ${result.status}: ${result.reason}`)
+    setStatus(result.status)
   }
 
   if (status === 'sent')
     return (
       <ModalShell title="Report sent" ariaLabel="Report sent" onClose={onClose}
-        actions={<Button appearance="hud" variant="primary" onClick={onClose}>Close</Button>}
+        actions={<Button appearance="hud" variant="primary" autoFocus onClick={onClose}>Done</Button>}
       >
-        <p className={styles.body}>Thanks. The team reads every report{trimmedContact !== '' ? ' and may write to you about it' : ''}.</p>
+        <p className={styles.body} role="status">
+          Thanks. The team reads every report{trimmedContact !== '' ? ' and may write to you about it' : ''}.
+        </p>
+      </ModalShell>
+    )
+
+  if (status === 'refused')
+    return (
+      <ModalShell title="Report not sent" ariaLabel="Report not sent" onClose={onClose} actionsEqual
+        actions={
+          <>
+            <Button appearance="hud" variant="ghost" onClick={onClose}>Cancel</Button>
+            <Button appearance="hud" variant="primary" autoFocus onClick={openHelp}>Help page</Button>
+          </>
+        }
+      >
+        <p className={styles.body} role="status">This version can't send reports from here. Please describe the problem on the help page.</p>
       </ModalShell>
     )
 
@@ -88,21 +115,20 @@ export function BugReportDialog({
         actions={
           <>
             <Button appearance="hud" variant="ghost" onClick={openHelp}>Help page</Button>
-            <Button appearance="hud" variant="primary" onClick={() => setStatus('editing')}>Try again</Button>
+            <Button appearance="hud" variant="primary" autoFocus onClick={() => setStatus('editing')}>Try again</Button>
           </>
         }
       >
-        <p className={styles.body}>The report could not be sent. Try again, or describe the problem on the help page.</p>
+        <p className={styles.body} role="status">The report could not be sent. Try again in a moment, or describe the problem on the help page.</p>
       </ModalShell>
     )
 
-  const sending = status === 'sending'
   return (
     <ModalShell title="Report a bug" ariaLabel="Report a bug" onClose={onClose} size="md" actionsEqual
       actions={
         <>
           <Button appearance="hud" variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button appearance="hud" variant="primary" disabled={!canSend} onClick={() => void send()}>
+          <Button appearance="hud" variant="primary" disabled={!canSend} aria-busy={sending || undefined} onClick={() => void send()}>
             {sending ? 'Sending…' : 'Send'}
           </Button>
         </>
@@ -110,36 +136,34 @@ export function BugReportDialog({
     >
       <div className={styles.form}>
         <div className={styles.field}>
-          <label className={styles.label} htmlFor={descriptionId}>What happened? *</label>
+          <FieldLabel htmlFor={descriptionId}>What happened?</FieldLabel>
           <TextArea id={descriptionId} required autoFocus rows={6} counter maxLength={BUG_REPORT_MESSAGE_MAX} disabled={sending}
             placeholder="What you did, what you expected and what happened instead"
             value={message}
-            onChange={(v) => {
-              setMessage(v)
-              onTyped?.(v.trim() !== '' || contact.trim() !== '')
-            }}
+            onChange={setMessage}
           />
         </div>
         <div className={styles.field}>
-          <label className={styles.label} htmlFor={contactId}>Email (optional)</label>
-          <TextInput id={contactId} type="email" disabled={sending} invalid={contactTouched && contactInvalid}
+          <FieldLabel htmlFor={contactId} notice="Optional">Email</FieldLabel>
+          <TextInput id={contactId} type="email" maxLength={BUG_REPORT_CONTACT_MAX} disabled={sending} invalid={showContactError}
             placeholder="So the team can ask you about it"
-            aria-describedby={contactTouched && contactInvalid ? contactErrorId : undefined}
+            aria-describedby={showContactError ? contactErrorId : undefined}
             value={contact}
-            onChange={(v) => {
-              setContact(v)
-              onTyped?.(message.trim() !== '' || v.trim() !== '')
-            }}
+            onChange={setContact}
             onBlur={() => setContactTouched(true)}
           />
-          {contactTouched && contactInvalid && <span id={contactErrorId} className={styles.error} role="alert">Enter a valid email, or leave it empty.</span>}
+          <FieldError id={contactErrorId} surface="explorer">{showContactError ? 'Enter a valid email, or leave it empty.' : undefined}</FieldError>
         </div>
         <div className={styles.field}>
-          <CheckboxLabel label="Attach this session's logs" checked={includeLogs} disabled={sending} aria-describedby={logsHintId}
-            onChange={(e) => setIncludeLogs(e.target.checked)}
+          <CheckboxLabel appearance="hud" label="Attach session details and logs" checked={includeDetails} disabled={sending} aria-describedby={detailsHintId}
+            onChange={(e) => setIncludeDetails(e.target.checked)}
           />
-          <span id={logsHintId} className={styles.hint}>The newest lines of the Explorer's log help the team find the cause. They may include the places you visited and your wallet address.</span>
+          <span id={detailsHintId} className={styles.hint}>
+            Your wallet address, realm, position, settings and the newest lines of the Explorer's log help the team find the cause.
+            Without them, only your description, email and the Explorer's version are sent.
+          </span>
         </div>
+        {sending && <p className={styles.hint} role="status">Sending the report…</p>}
       </div>
     </ModalShell>
   )

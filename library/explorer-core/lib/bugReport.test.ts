@@ -16,13 +16,21 @@ describe('bug report', () => {
     expect(decode(bugReportCommand(report))).toEqual(report)
   })
 
-  it("resolves with Sentry's event id and rejects any other reply or a refusal", async () => {
-    const run = vi.fn(async () => '{"eventId":"abc"}')
-    await expect(sendBugReport(run, report)).resolves.toBe('abc')
-    expect(decode(run.mock.calls[0][0] as string)).toEqual(report)
-    await expect(sendBugReport(async () => 'queued', report)).rejects.toThrow()
-    await expect(sendBugReport(async () => '{}', report)).rejects.toThrow('unexpected reply')
-    await expect(sendBugReport(() => Promise.reject(new Error('{"refused":"no destination"}')), report)).rejects.toThrow('no destination')
+  it("resolves with the engine's answer, and any other reply or a dead console as a failure", async () => {
+    const run = vi.fn(async (_line: string) => '{"status":"sent","id":"abc"}')
+    await expect(sendBugReport(run, report)).resolves.toEqual({ status: 'sent', id: 'abc' })
+    expect(decode(run.mock.calls[0][0])).toEqual(report)
+    await expect(sendBugReport(async () => '{"status":"refused","reason":"no destination"}', report)).resolves.toEqual({
+      status: 'refused',
+      reason: 'no destination'
+    })
+    for (const reply of ['queued', '{}', '{"status":"sent"}']) {
+      await expect(sendBugReport(async () => reply, report)).resolves.toMatchObject({ status: 'failed' })
+    }
+    await expect(sendBugReport(() => Promise.reject(new Error('Engine console unavailable')), report)).resolves.toEqual({
+      status: 'failed',
+      reason: 'Error: Engine console unavailable'
+    })
   })
 
   it.each([
