@@ -280,6 +280,29 @@ v3 order enrichment of the 24 Ethereum tokens took 0.2–0.8 ms. The
 eight Ethereum runs in a mixed four-client probe had a median of 362 ms
 and a maximum of 399 ms. These are local SQL timings.
 
+### NFT fold custom plans (2026-12-03)
+
+The NFT fold counts the keys a pass touched before it picks its join
+strategy. Measured on the dev database: PostgreSQL 17, 8,530,159
+`shop.nft_event` rows, both networks' NFT cursors folded at their last
+block.
+
+| The pre-count | Calls | Time | Shared blocks |
+| --- | ---: | ---: | --- |
+| As run since 2026-10-19 (`pg_stat_statements` at 19:33Z) | 585,089 | 1,406 ms mean | 574.5 MiB read per call |
+| Generic plan (`force_generic_plan`), one run | 1 | 17.5 s | 290,267 read (2.27 GB): a sequential scan of every row |
+| Planned for its values, a 60-block Polygon pass, first and second run | 2 | 0.13 / 0.07 ms | 3 hit, none read |
+| Planned for its values, a 60-block Ethereum pass, first and second run | 2 | 0.10 / 0.07 ms | 6 / 3 hit, none read |
+
+Planned for its values, the count seeks `nft_event_pkey` on
+`(network, block_number > since)`. The generic plan cannot see `since`.
+It estimates 1.2 M rows and scans the table. Ethereum's plan for its
+values is estimated at 278,354 rows for those 60 blocks, because the
+`block_number` histogram spans both chains' block numbers.
+
+The fold now runs every statement in its transaction with
+`plan_cache_mode = force_custom_plan`.
+
 ## Ethereum collections-v1 first walk
 
 On 2026-11-26 the Ethereum `collections` walk (`shop::market::collections_v1`) ran its first history over `rpc.decentraland.org/mainnet`, which takes at most 10,000 blocks per `eth_getLogs`, with the default settings (10,000-block windows, a budget of 100 `eth_getLogs` per pass) and an empty scratch database. It walked from block 8,828,687 to the head, 17,671,095 blocks, in 18 passes run back to back, with 7,108 HTTP requests in all: `eth_getLogs` plus the headers of each window's bracket and of the blocks holding logs. That run recorded only the total. A two-pass rerun over the same start counted the requests by kind. Each pass spent its 100-request budget on `eth_getLogs`, about one per 10,000-block window: 989,704 and 1,000,000 blocks. Each pass also sent about 300 other requests, for the chain, the head, each window's bracket and the blocks holding logs: 299 and 302. So the full walk's `eth_getLogs` came to about 1,770, one per window, and the rest were headers. It took 2,198 s, plus the pause between passes a job adds (`MARKETPLACE_INDEX_INTERVAL_SECS`, 5 s, or 30 s under the mirror posture). It kept 438 `add_item`, 73,506 `issue` and 52 `ownership_transferred` rows. The 438 items and the 73,506 mints equal the collections subgraph's v1 items and their total supply at block 26,499,473. After the catch-up, each pass reads the same 42-address filter over the new blocks only. The command is in the `measure_the_first_walk` test, which prints each pass's `eth_getLogs` and other requests (`COLLECTIONS_V1_MEASURE_PASSES` stops it early).
