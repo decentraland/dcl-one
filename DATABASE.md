@@ -3711,6 +3711,64 @@ cursor visits at least 32 positions and overlapping selections are checked once.
 Repeated hints preserve progress through each world's clients. Production cost
 is not yet measured. The optional scene sweep retains reload and idle-unload work.
 
+### World player token reservations
+
+A wallet requests one place in a World lobby or scene room. Every issuing
+replica must account for outstanding player grants while LiveKit is still
+reporting the previous population. Lobby and scene budgets are independent.
+Within each budget the unit is a physical room and participant identity.
+Public occupancy reads continue to use observed membership.
+
+The gatekeeper writes `social.world_admission_reservations`. The primary key
+`(world_name, scenes, room, identity)` gives retries the same grant. A
+transaction-scoped advisory lock serializes grants for a canonical world and
+budget. The transaction reads unexpired rows after taking that lock and counts
+the union with a fresh LiveKit observation. The default scope admits 100
+places. Issuance locks the World row and the target reservation, if present.
+A new grant costs one upsert. A retry may return its existing grant, and
+successful issuance cleans up to four expired rows across inactive Worlds. The scope and expiry index serves the
+locked read, the global expiry index serves cleanup, and positive observations
+look up the grant ID in its unique index. Each observation batch contains at
+most 256 grants. A cold or invalidated sample can require a RoomService read
+outside the transaction. If the sample changes while waiting for the scope
+lock, the issuer releases the transaction and retries once with refreshed
+occupancy. The database deadline is one second, including this retry. Each
+lock wait is limited to 125 ms.
+
+PostgreSQL supplies the issue time for the JWT and its reservation. Expiry
+allows for the original token lifetime, the provider's 60-second verification
+leeway, the final whole second, and the five-second occupancy sample. The
+grant stays charged if the caller disconnects before receiving its response.
+When the relay claim size permits, the signed token carries `grant_id`.
+The provider must report a matching
+grant ID, room and wallet, and a session starting at or after `created_at`.
+Confirmation records `redeemed_at`. A replica whose observation started
+before redemption still charges the place. A later observation can account
+for a departed player immediately. The row survives through token expiry
+so that reissuance can recognize the same confirmed grant. A lost
+confirmation leaves the original expiry in effect.
+
+The transaction bounds pending grants per budget to one per wallet and four
+per source. `source_key` stores a keyed digest of the trusted source bucket.
+Every issuer uses the same LiveKit signing secret for that digest.
+An unidentified source uses the common empty key. A grant retry retains the
+original bucket. The reservation has no foreign key to `worlds.worlds`. Mirror
+retirement can delete a World and discovery or a new publication can recreate
+the same name while an issued token still addresses the same physical room.
+Retaining the pending row across deletion keeps that place charged on
+recreation. Expiry cleanup also visits names that never return.
+
+`catalyst schema migrate` runs step `0113_world_admission_redemption` and
+the schema object pass in one transaction. If the reservation table exists,
+the step adds the redemption columns and preserves outstanding grants. If it
+is absent, the object pass creates it with its primary key from
+`schemas/40_social.sql`. In both cases the object pass creates any missing
+reservation indexes.
+Run `catalyst schema migrate` before upgrading all player-token issuers. Allow
+outstanding grants from the last old issuer to age out as described in the
+[World capacity decision](docs/adr/2026-12-03-world-player-capacity.md). This
+table has no TS import source.
+
 ### World admission SQL and completed access checks
 
 `worlds.scene_host_access_revision` reads the retained revision with a

@@ -123,6 +123,7 @@ fn expected_pending_steps() -> Vec<&'static str> {
             "0110_shop_broker_recorded_at",
             "0111_shop_escrow_name_write_ahead",
             "0112_shop_escrow_reclaim_retry",
+            "0113_world_admission_redemption",
         ])
         .collect()
 }
