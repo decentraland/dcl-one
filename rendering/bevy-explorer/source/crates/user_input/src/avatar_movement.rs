@@ -1,5 +1,6 @@
 use std::f32::consts::TAU;
 
+use avatar::animate::{DropSceneEmoteOnInput, SceneEmoteDropped, SceneEmoteRequest};
 use bevy::{
     diagnostic::FrameCount,
     math::DVec3,
@@ -8,7 +9,7 @@ use bevy::{
 };
 use common::{
     dynamics::{landed, PLAYER_COLLIDER_OVERLAP, PLAYER_COLLIDER_RADIUS, PLAYER_GROUND_THRESHOLD},
-    inputs::MOVE_SET,
+    inputs::{CommonInputAction, MOVE_SET},
     sets::{PostUpdateSets, SceneSets},
     structs::{
         avatar_tilt_quat, AppConfig, AvatarDynamicState, EngineMovementControl, LocomotionSpeeds,
@@ -20,6 +21,7 @@ use dcl_component::{
     proto_components::{
         common::Vector3,
         sdk::components::{
+            pb_input_modifier::{self, StandardInput},
             AvatarAnimationState, ColliderLayer, MovementAnimation, PbAvatarLocomotionSettings,
             PbAvatarMovement, PbAvatarMovementInfo, PbPhysicsCombinedForce,
             PbPhysicsCombinedImpulse,
@@ -93,6 +95,12 @@ impl Plugin for AvatarMovementPlugin {
                     ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
                 ),
                 start_movement_periods,
+                drop_scene_emote_on_input
+                    .after(ActivePlayerComponent::<InputModifier>::pick_by_priority)
+                    .after(
+                        ActivePlayerComponent::<AvatarMovement>::pick_latest_frame_only_by_priority,
+                    )
+                    .in_set(DropSceneEmoteOnInput),
             )
                 .in_set(SceneSets::PostLoop),
         );
@@ -611,6 +619,86 @@ fn movement_suppressed(
 ) -> bool {
     !movement_control.suppress_avatar_physics.is_empty()
         || movement.initiated_at <= movement_control.accept_movement_after
+}
+
+/// Length of the movement axis above which input drops a scene's waiting emote, as the movement
+/// scene ends a playing one: a stick at rest can read a little drift, which moves nothing.
+const DROP_SCENE_EMOTE_INPUT: f32 = 0.1;
+
+/// The movement scene's coyote window: a jump pressed this long after walking off a ledge is a
+/// ground jump, neither an air jump nor a glide.
+const JUMP_COYOTE_TIME: f64 = 0.14;
+
+/// Drops the player's waiting scene emote (`SceneEmoteRequest`) on input that would move them, as
+/// the movement scene reads it: with the input modifier it is sent and while the engine applies
+/// its movement. The movement axis past `DROP_SCENE_EMOTE_INPUT` drops it while any gait (walk,
+/// jog, run) is free. The jump drops it while the jump it makes is free: held on the ground; in
+/// the air only a new press, a ground jump within `JUMP_COYOTE_TIME` of walking off a ledge and
+/// otherwise an air jump or a glide.
+fn drop_scene_emote_on_input(
+    mut commands: Commands,
+    player: Query<
+        (
+            Entity,
+            &AvatarDynamicState,
+            &ActivePlayerComponent<InputModifier>,
+            &ActivePlayerComponent<AvatarMovement>,
+            Has<SceneEmoteRequest>,
+            Has<SceneEmoteDropped>,
+        ),
+        With<PrimaryUser>,
+    >,
+    movement_control: Res<EngineMovementControl>,
+    input: InputManager,
+    time: Res<Time>,
+    mut left_ground: Local<Option<f64>>,
+) {
+    let Ok((entity, dynamics, modifier, movement, waiting, dropped)) = player.single() else {
+        return;
+    };
+    let now = time.elapsed_secs_f64();
+    let grounded = landed(dynamics.ground_height);
+    if grounded {
+        *left_ground = Some(now);
+    }
+    if !waiting || dropped || movement_suppressed(&movement_control, movement) {
+        return;
+    }
+
+    let standard = match modifier.component.0.as_ref().and_then(|m| m.mode.as_ref()) {
+        Some(pb_input_modifier::Mode::Standard(standard)) => Some(standard),
+        _ => None,
+    };
+    let disabled =
+        |flag: fn(&StandardInput) -> bool| standard.is_some_and(|s| s.disable_all() || flag(s));
+    let gait_free = !(disabled(StandardInput::disable_walk)
+        && disabled(StandardInput::disable_jog)
+        && disabled(StandardInput::disable_run));
+    let moves = gait_free
+        && input
+            .get_analog(MOVE_SET, InputPriority::Scene)
+            .length_squared()
+            > DROP_SCENE_EMOTE_INPUT.powi(2);
+
+    let jumps = if grounded {
+        input.is_down(CommonInputAction::IaJump, InputPriority::Scene)
+            && !disabled(StandardInput::disable_jump)
+    } else if input.just_down(CommonInputAction::IaJump, InputPriority::Scene) {
+        let coyote =
+            dynamics.jump_time <= 0.0 && left_ground.is_some_and(|at| now - at < JUMP_COYOTE_TIME);
+        if coyote {
+            !disabled(StandardInput::disable_jump)
+        } else {
+            !(disabled(StandardInput::disable_double_jump)
+                && disabled(StandardInput::disable_gliding))
+        }
+    } else {
+        false
+    };
+
+    if moves || jumps {
+        commands.entity(entity).try_insert(SceneEmoteDropped);
+    }
 }
 
 // Movement pipeline step 1 (see the PBAvatarMovement proto comment): set the avatar
@@ -1323,6 +1411,9 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod scene_emote_drop_tests;
 
 #[cfg(test)]
 mod scene_reach_tests;

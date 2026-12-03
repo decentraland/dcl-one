@@ -22,8 +22,6 @@ use collectibles::{
     Emote, EmoteExtraData, EmoteUrn,
 };
 #[cfg(feature = "explorer")]
-use common::inputs::{CommonInputAction, MOVE_SET};
-#[cfg(feature = "explorer")]
 use common::rpc::{RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin};
 use common::{
     dynamics::landed,
@@ -40,8 +38,6 @@ use common::{
 use comms::{broadcast, profile::CurrentUserProfile, BroadcastTarget, Transport};
 #[cfg(feature = "explorer")]
 use console::DoAddConsoleCommand;
-#[cfg(feature = "explorer")]
-use input_manager::{InputManager, InputPriority};
 use ipfs::partition::PartitionedEmoteDownloads;
 use ipfs::IpfsAssetServer;
 #[cfg(feature = "explorer")]
@@ -194,6 +190,13 @@ impl Plugin for AvatarAnimationPlugin {
                     .before(animate)
                     .in_set(SceneSets::PostLoop),
             );
+            app.configure_sets(
+                Update,
+                DropSceneEmoteOnInput
+                    .after(track_scene_emote_request)
+                    .before(animate)
+                    .in_set(SceneSets::PostLoop),
+            );
             app.add_console_command::<EmoteConsoleCommand, _>(emote_console_command);
         }
     }
@@ -271,20 +274,20 @@ pub struct LastEmoteCommand(EmoteCommand);
 /// On the player while a full-body emote a scene asked for (`triggerEmote`, `triggerSceneEmote`)
 /// has not started: while `animate` holds it for the avatar to stand still, and while its clip
 /// loads. The emotes of system scenes, the HUD's among them, are the player's own and get none.
-/// Movement or jump input meanwhile drops it (`track_scene_emote_request`): the player has moved
-/// on from the moment the scene chose, while their own emote waits for them to stand still.
+/// Input that would move the player meanwhile drops it (`DropSceneEmoteOnInput`): the player has
+/// moved on from the moment the scene chose, while their own emote waits for them to stand still.
 ///
 /// `command` is the `EmoteCommand` the request was made for. Other systems replace the player's
 /// command (the console's `/emote`), and a request applies only while its command is current.
 #[derive(Component, Clone, Debug, PartialEq)]
-pub(crate) struct SceneEmoteRequest {
-    pub(crate) command: EmoteCommand,
+pub struct SceneEmoteRequest {
+    pub command: EmoteCommand,
 }
 
 /// On the player beside a `SceneEmoteRequest` that input dropped: `animate` never plays it. Kept
 /// until the next emote command, so the debug panel shows the drop.
 #[derive(Component)]
-pub(crate) struct SceneEmoteDropped;
+pub struct SceneEmoteDropped;
 
 /// The body shape and equipped emote urns whose clips have all loaded, on the player. Present
 /// only while it matches what they have equipped; `preload_equipped_emotes` stops asking while it
@@ -452,54 +455,30 @@ fn handle_trigger_emotes(
     for _ in perms.drain_fail(common::structs::PermissionType::PlayEmote) {}
 }
 
-/// Length of the movement axis above which input drops a scene's waiting emote: a stick at rest
-/// can read a little drift, which moves nothing.
+/// Where the movement pipeline drops a scene's waiting emote on input (`SceneEmoteDropped`): after
+/// `track_scene_emote_request` ends the requests that no longer wait, before `animate` takes the
+/// command. The pipeline decides, as it knows what input would move the player.
 #[cfg(feature = "explorer")]
-const DROP_SCENE_EMOTE_INPUT: f32 = 0.1;
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DropSceneEmoteOnInput;
 
-/// Whether input would move the player, and so drops a scene's waiting emote: the movement axis
-/// past `DROP_SCENE_EMOTE_INPUT` while any gait (walk, jog, run) is free, or the jump held while
-/// the jump it makes is free. On the ground that is a jump; in the air an air jump or a glide, so
-/// blocking ground jumps alone leaves a press in the air free.
-#[cfg(feature = "explorer")]
-fn wants_to_move(user: &PrimaryUser, movement: Vec2, jump: bool, grounded: bool) -> bool {
-    let gait_free = !(user.block_all || user.block_walk && user.block_jog && user.block_run);
-    let moves = gait_free && movement.length_squared() > DROP_SCENE_EMOTE_INPUT.powi(2);
-    let jump_free = !user.block_all
-        && if grounded {
-            !user.block_jump
-        } else {
-            !(user.block_double_jump && user.block_gliding)
-        };
-    moves || jump && jump_free
-}
-
-/// Follows the player's `SceneEmoteRequest` until its emote starts. Movement or jump input, held
-/// or new, drops it while it waits, before `animate` takes it or while its clip loads; `animate`
-/// then ends it unplayed. The request ends once its clip starts, when `animate` ends the emote
-/// before it starts, or when another command replaces it. A started emote is not dropped here: the
-/// movement scene ends it on input, its animation no longer idle.
+/// Follows the player's `SceneEmoteRequest` until its emote starts: the request ends once its clip
+/// starts, when `animate` ends the emote before it starts, or when another command replaces it.
+/// A started emote is not dropped on input: the movement scene ends it, its animation no longer
+/// idle.
 #[cfg(feature = "explorer")]
 fn track_scene_emote_request(
     mut commands: Commands,
     player: Query<(
         Entity,
-        &PrimaryUser,
-        Option<&PlayerModifiers>,
-        &AvatarDynamicState,
-        (
-            &EmoteCommand,
-            Option<&LastEmoteCommand>,
-            Option<&ActiveEmote>,
-        ),
+        &EmoteCommand,
+        Option<&LastEmoteCommand>,
+        Option<&ActiveEmote>,
         &SceneEmoteRequest,
         Has<SceneEmoteDropped>,
     )>,
-    input: InputManager,
 ) {
-    let Ok((entity, user, modifiers, dynamics, (command, last, active), request, dropped)) =
-        player.single()
-    else {
+    let Ok((entity, command, last, active, request, dropped)) = player.single() else {
         return;
     };
     if request.command != *command {
@@ -521,14 +500,7 @@ fn track_scene_emote_request(
         });
         if !loading {
             commands.entity(entity).try_remove::<SceneEmoteRequest>();
-            return;
         }
-    }
-    let movement = input.get_analog(MOVE_SET, InputPriority::Scene);
-    let jump = input.is_down(CommonInputAction::IaJump, InputPriority::Scene);
-    let user = user.with_modifiers(modifiers);
-    if wants_to_move(&user, movement, jump, landed(dynamics.ground_height)) {
-        commands.entity(entity).try_insert(SceneEmoteDropped);
     }
 }
 
@@ -2730,21 +2702,18 @@ mod stop_tests {
     }
 }
 
-/// Movement and jump input against a scene's emote that waits to start, through the systems the
-/// plugin runs, in its order: the trigger, the input check and `animate`, then a stand-in for the
-/// play system that starts every clip at once unless a test holds it loading. The player stands
-/// on a scene's parcel; the HUD's emotes come from a system scene.
+/// A scene's emote that waits to start, and input dropping it, through the systems the plugin
+/// runs, in its order: the trigger, the request's tracking, a stand-in for the movement pipeline's
+/// input check (`DropSceneEmoteOnInput`, which the forward key drops on) and `animate`, then a
+/// stand-in for the play system that starts every clip at once unless a test holds it loading.
+/// The player stands on a scene's parcel; the HUD's emotes come from a system scene.
 #[cfg(all(test, feature = "explorer"))]
 mod scene_emote_input_tests {
-    use common::{
-        inputs::InputMap,
-        structs::{
-            AppConfig, CurrentRealm, PermissionUsed, PrimaryPlayerRes, SceneDrivenAnimationRequest,
-            StartupScene, StartupScenes,
-        },
+    use common::structs::{
+        AppConfig, CurrentRealm, PermissionUsed, PrimaryPlayerRes, SceneDrivenAnimationRequest,
+        StartupScene, StartupScenes,
     };
     use dcl_types::SceneId;
-    use input_manager::{CumulativeAxisData, InputPriorities};
     use scene_runner::{
         initialize_scene::{LiveScenes, PointerResult, PortableScenes, ScenePointers},
         permissions::PermissionManager,
@@ -2758,7 +2727,6 @@ mod scene_emote_input_tests {
     const WAVE: &str = "wave";
     const CLAP: &str = "clap";
     const FORWARD: KeyCode = KeyCode::KeyW;
-    const JUMP: KeyCode = KeyCode::Space;
 
     /// Urns whose clips are still loading: the play stand-in leaves them unstarted.
     #[derive(Resource, Default)]
@@ -2771,6 +2739,20 @@ mod scene_emote_input_tests {
     fn collect_used(mut events: EventReader<PlayerEmoteTriggered>, mut used: ResMut<Used>) {
         used.0
             .extend(events.read().map(|event| (event.urn.clone(), event.source)));
+    }
+
+    /// The movement pipeline's input check, for input that would move the player: the forward key
+    /// drops a waiting request.
+    fn drop_on_forward(
+        mut commands: Commands,
+        player: Query<Entity, (With<SceneEmoteRequest>, Without<SceneEmoteDropped>)>,
+        keys: Res<ButtonInput<KeyCode>>,
+    ) {
+        if keys.pressed(FORWARD) {
+            for entity in &player {
+                commands.entity(entity).insert(SceneEmoteDropped);
+            }
+        }
     }
 
     /// The play system's report on a full-body clip it starts: its duration.
@@ -2805,11 +2787,7 @@ mod scene_emote_input_tests {
                 .init_resource::<LiveScenes>()
                 .init_resource::<PortableScenes>()
                 .init_resource::<PermissionManager>()
-                .init_resource::<InputMap>()
                 .init_resource::<ButtonInput<KeyCode>>()
-                .init_resource::<ButtonInput<MouseButton>>()
-                .init_resource::<CumulativeAxisData>()
-                .init_resource::<InputPriorities>()
                 .init_resource::<LoadingClips>()
                 .init_resource::<Used>()
                 .add_event::<RpcCallEvent>()
@@ -2820,6 +2798,7 @@ mod scene_emote_input_tests {
                     Update,
                     (
                         (handle_trigger_emotes, track_scene_emote_request).chain(),
+                        drop_on_forward,
                         animate,
                         play_loaded_clips,
                         collect_used,
@@ -2918,19 +2897,22 @@ mod scene_emote_input_tests {
                 .insert(running(!moving));
         }
 
-        fn airborne(&mut self, airborne: bool) {
-            self.app
-                .world_mut()
-                .get_mut::<AvatarDynamicState>(self.player)
-                .unwrap()
-                .ground_height = if airborne { 2.0 } else { 0.0 };
-        }
-
-        fn modifiers(&mut self, modifiers: PlayerModifiers) {
+        /// The console's `/emote`, which replaces the player's command.
+        fn console_emote(&mut self, urn: &str) {
+            let timestamp = self
+                .app
+                .world()
+                .get::<EmoteCommand>(self.player)
+                .map_or(0, |command| command.timestamp + 1);
             self.app
                 .world_mut()
                 .entity_mut(self.player)
-                .insert(modifiers);
+                .insert(EmoteCommand {
+                    urn: urn.to_owned(),
+                    timestamp,
+                    r#loop: false,
+                    mask: EmoteMask::FullBody,
+                });
         }
 
         fn loading(&mut self, urns: &[&'static str]) {
@@ -2939,10 +2921,7 @@ mod scene_emote_input_tests {
 
         /// Stops moving and lets a waiting emote start.
         fn stand_still(&mut self) {
-            for key in [FORWARD, JUMP] {
-                self.release(key);
-            }
-            self.airborne(false);
+            self.release(FORWARD);
             self.moving(false);
             self.update();
             self.update();
@@ -3041,7 +3020,6 @@ mod scene_emote_input_tests {
         harness.own_emote(WAVE);
         harness.press(FORWARD);
         harness.update();
-        harness.press(JUMP);
         harness.update();
         harness.stand_still();
 
@@ -3061,29 +3039,34 @@ mod scene_emote_input_tests {
         assert_eq!(harness.used(), [(WAVE.to_owned(), "scene")]);
     }
 
+    /// The request follows the last of two in a frame, the command the player is left with.
     #[test]
-    fn a_key_held_through_the_landing_drops_a_scene_emote() {
+    fn input_drops_the_last_of_two_scene_emotes_in_a_frame() {
         let mut harness = Harness::new();
-        harness.airborne(true);
-        harness.press(FORWARD);
-        harness.update();
         harness.scene_emote(WAVE);
-        harness.update();
-        harness.airborne(false);
+        harness.scene_emote(CLAP);
+        harness.press(FORWARD);
         harness.update();
         harness.stand_still();
 
         assert_eq!(harness.playing(), None);
     }
 
+    /// The console's `/emote` replaces a waiting scene emote: the player's own, it waits through
+    /// input, and the report shows no scene emote.
     #[test]
-    fn of_two_scene_emotes_in_a_frame_the_last_plays() {
+    fn the_consoles_emote_replaces_a_waiting_scene_emote() {
         let mut harness = Harness::new();
         harness.scene_emote(WAVE);
-        harness.scene_emote(CLAP);
         harness.update();
-        harness.stand_still();
+        harness.console_emote(CLAP);
+        harness.press(FORWARD);
+        harness.update();
+        let player = harness.app.world().entity(harness.player);
+        assert!(!player.contains::<SceneEmoteRequest>());
+        assert!(!player.contains::<SceneEmoteDropped>());
 
+        harness.stand_still();
         assert_eq!(harness.playing(), urn(CLAP));
     }
 
@@ -3098,38 +3081,6 @@ mod scene_emote_input_tests {
         harness.scene_emote(CLAP);
         harness.press(FORWARD);
         harness.update();
-
-        assert_eq!(harness.playing(), None);
-    }
-
-    #[test]
-    fn movement_drops_a_scene_emote_while_jogging_is_free() {
-        let mut harness = Harness::new();
-        harness.modifiers(PlayerModifiers {
-            block_walk: true,
-            block_run: true,
-            ..Default::default()
-        });
-        harness.scene_emote(WAVE);
-        harness.press(FORWARD);
-        harness.update();
-        harness.stand_still();
-
-        assert_eq!(harness.playing(), None);
-    }
-
-    #[test]
-    fn a_jump_press_in_the_air_drops_a_scene_emote_though_ground_jumps_are_blocked() {
-        let mut harness = Harness::new();
-        harness.modifiers(PlayerModifiers {
-            block_jump: true,
-            ..Default::default()
-        });
-        harness.airborne(true);
-        harness.scene_emote(WAVE);
-        harness.press(JUMP);
-        harness.update();
-        harness.stand_still();
 
         assert_eq!(harness.playing(), None);
     }
@@ -3167,52 +3118,6 @@ mod scene_emote_input_tests {
     }
 
     #[test]
-    fn movement_keeps_a_scene_emote_while_every_gait_is_blocked() {
-        let mut harness = Harness::new();
-        harness.modifiers(PlayerModifiers {
-            block_walk: true,
-            block_jog: true,
-            block_run: true,
-            ..Default::default()
-        });
-        harness.scene_emote(WAVE);
-        harness.press(FORWARD);
-        harness.update();
-        harness.stand_still();
-
-        assert_eq!(harness.playing(), urn(WAVE));
-    }
-
-    #[test]
-    fn a_blocked_jump_keeps_a_scene_emote() {
-        // on the ground with jumps blocked
-        let mut harness = Harness::new();
-        harness.modifiers(PlayerModifiers {
-            block_jump: true,
-            ..Default::default()
-        });
-        harness.scene_emote(WAVE);
-        harness.press(JUMP);
-        harness.update();
-        harness.stand_still();
-        assert_eq!(harness.playing(), urn(WAVE));
-
-        // in the air with air jumps and the glide blocked
-        let mut harness = Harness::new();
-        harness.modifiers(PlayerModifiers {
-            block_double_jump: true,
-            block_gliding: true,
-            ..Default::default()
-        });
-        harness.airborne(true);
-        harness.scene_emote(WAVE);
-        harness.press(JUMP);
-        harness.update();
-        harness.stand_still();
-        assert_eq!(harness.playing(), urn(WAVE));
-    }
-
-    #[test]
     fn a_new_command_clears_a_dropped_scene_emote() {
         let mut harness = Harness::new();
         harness.scene_emote(WAVE);
@@ -3230,54 +3135,5 @@ mod scene_emote_input_tests {
         let player = harness.app.world().entity(player);
         assert!(!player.contains::<SceneEmoteRequest>());
         assert!(!player.contains::<SceneEmoteDropped>());
-    }
-
-    #[test]
-    fn input_that_moves_the_player_drops_unless_blocked() {
-        let free = PrimaryUser::default();
-        assert!(wants_to_move(&free, Vec2::Y, false, true));
-        assert!(wants_to_move(&free, Vec2::ZERO, true, true));
-        assert!(!wants_to_move(&free, Vec2::splat(0.05), false, true));
-        assert!(!wants_to_move(&free, Vec2::ZERO, false, true));
-
-        // any free gait moves the player
-        let jog_only = PrimaryUser {
-            block_walk: true,
-            block_run: true,
-            ..Default::default()
-        };
-        assert!(wants_to_move(&jog_only, Vec2::Y, false, true));
-        let no_gait = PrimaryUser {
-            block_jog: true,
-            ..jog_only
-        };
-        assert!(!wants_to_move(&no_gait, Vec2::Y, false, true));
-        assert!(wants_to_move(&no_gait, Vec2::ZERO, true, true));
-
-        // a ground jump block leaves the air jump and the glide
-        let no_jump = PrimaryUser {
-            block_jump: true,
-            ..Default::default()
-        };
-        assert!(!wants_to_move(&no_jump, Vec2::ZERO, true, true));
-        assert!(wants_to_move(&no_jump, Vec2::ZERO, true, false));
-        let glide_only = PrimaryUser {
-            block_double_jump: true,
-            ..Default::default()
-        };
-        assert!(wants_to_move(&glide_only, Vec2::ZERO, true, false));
-        let no_air_jump = PrimaryUser {
-            block_gliding: true,
-            ..glide_only
-        };
-        assert!(!wants_to_move(&no_air_jump, Vec2::ZERO, true, false));
-        assert!(wants_to_move(&no_air_jump, Vec2::ZERO, true, true));
-
-        let blocked = PrimaryUser {
-            block_all: true,
-            ..Default::default()
-        };
-        assert!(!wants_to_move(&blocked, Vec2::Y, true, true));
-        assert!(!wants_to_move(&blocked, Vec2::Y, true, false));
     }
 }
