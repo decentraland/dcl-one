@@ -379,7 +379,7 @@ describe('mainnet NAME registration', () => {
     try {
       await act(async () => { await rail.buy(request) })
       const dialog = screen.getByRole('dialog')
-      if (view === 'switch network') expect(within(dialog).getByRole('button', { name: 'Switch network' })).toBeVisible()
+      if (view === 'switch network') expect(within(dialog).getByRole('button', { name: 'Switch' })).toBeVisible()
       expect(within(dialog).getByText(/approval may remain active/)).toBeInTheDocument()
       expect(within(dialog).getByRole('button', { name: 'End checkout' })).toBeVisible()
       fireEvent.keyDown(dialog, { key: 'Escape' })

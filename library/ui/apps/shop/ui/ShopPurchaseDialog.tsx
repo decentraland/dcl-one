@@ -286,7 +286,7 @@ export function ShopPurchaseDialog({
         <ShopModal label="MANA approval confirmed" actions={<>
           <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>
           {endCheckout}
-          {onSwitchNetwork && <Button appearance="hud" size="dialog" onClick={onSwitchNetwork}>Switch network</Button>}
+          {onSwitchNetwork && <Button appearance="hud" size="dialog" onClick={onSwitchNetwork}>Switch</Button>}
         </>}>
           <ShopModalHeader><h2 className={styles.title}>MANA approval confirmed</h2></ShopModalHeader>
           <div className={styles.texts}>
