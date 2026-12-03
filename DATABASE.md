@@ -7360,7 +7360,7 @@ the page and its count first and aggregates legacy listings for those items.
 The default cheapest sort orders candidates by the same price the page
 displays. For two-network v1 pages and requests scoped to Polygon within
 the first 1,000 results, the reader can use a prefix of 2,049 live orders from
-`legacy_order_open_price_idx` when membership does not depend on listings
+`legacy_order_open_price_expiry_idx` when membership does not depend on listings
 and the request has no explicit contract or item filter. Polygon requests
 limit the prefix to Polygon orders before taking the cheapest rows. The reader
 ranks those orders after the usual ownership proof, together with the mint prices.
@@ -7936,7 +7936,108 @@ identities (100 per network). No production rate is measured.
   clears `outcome`, `params` and `challenge`, so a concurrent poller on any
   replica waits on the row, finds it fulfilled and answers 410. A request
   expires 5 minutes after its creation. Reads answer 404 after expiry, and
-  the periodic sweep deletes expired rows.
+  the periodic sweep deletes expired rows (a request whose call was relayed,
+  later: below).
+- `auth_request_relays`: the one relayed call of a request whose call goes
+  through the node's transactions relay, keyed by the request (a foreign key,
+  `ON DELETE CASCADE`: it goes with the request). A request with this row is
+  kept until an hour past the later of its expiry and the claim's ceiling
+  (`in_flight_until`; `auth_relays::kept_until`, `CLAIM_RETENTION`): the
+  sweep deletes it only then, and the capacity eviction of delivered
+  requests skips it. An operator's revoke deletes the request with its row
+  at once.
+  Only `catalyst_shared::auth_relays` writes it; the auth API also reads a
+  request's claim with the request, in one statement of its own, for
+  `GET /v2/requests/{id}` (`load_request_with_relay`), and its sweep and
+  eviction read whether a request has one. It is one state machine on
+  the request row: the claim, its settlement, a page's outcome and the end of
+  a stale claim each run in a READ COMMITTED transaction (set first, whatever
+  the database's default), lock the request row (`FOR UPDATE`), then read the
+  request and its claim, read the clock and check expiry. The relay (Shop)
+  claims and settles; the auth API stores outcomes, shows the claim and ends
+  stale ones in its 30-second sweep.
+  - **Claim.** A post names its request in `X-Auth-Request-Id`. The relay
+    first answers it from an existing claim, without reading the chain, when
+    it is signed by the request's sender for the reviewed call, its `from` is
+    that account, and its signature verifies against what the claim's call
+    was verified against (`verified_as`: the nonce and domain, so the same
+    signed call, or another signature over that nonce, is answered once the
+    first is mined). Any other post goes through every check, then claims
+    the request before any quota reservation or send, only on a node that
+    verified the signature itself (a node that leaves it to an upstream
+    refuses a named post before writing, answered like a refused check:
+    `not_sent` only for a request still there that no call holds), for the
+    request's sender, a
+    pending request and a transaction the page could relay, read by the
+    page's rules: `eth_sendTransaction` of one transaction object, its
+    calldata in `data` alone (no `input` or `extraCallData`), `to` an
+    address equal to the meta-transaction's contract (any case), `data` the
+    inner call (whole hex bytes, at most 96 KiB, byte for byte), `value`
+    absent or a zero quantity string (`0x` and 1 to 64 hex digits, or 1 to
+    78 decimal digits), and `chainId` absent or the relay's (a positive safe
+    integer, `0x` and 1 to 16 hex digits, or decimal without a leading
+    zero). The row keeps that reviewed call (`reviewed_call`), so a held
+    claim answers only the same call. Other posts send nothing: the first
+    call's hash once `sent` (`deduplicated`, `same_call`), or 409
+    `relay_in_flight` / `relay_unknown`; a request answered without a relay
+    gets 409 `request_answered` with `not_sent`.
+  - **No false `not_sent`.** A named post refused by a check of the chain's
+    current state (its nonce, gas or guards) may have lost the request to
+    another device meanwhile: before it is told `not_sent` it reads the
+    claim again once the request row's lock is held, so a claim being taken
+    has committed, and is answered from that claim when it authenticates as
+    above. A post that cannot read or write the claim (a database error) is
+    never told `not_sent`: another post's claim may stand. A claim answers
+    its posts whether or not its request has expired (a claim taken late
+    can outlive its request by up to the ceiling, and its call may land
+    after it), for as long as the request is kept (above). A request with
+    no record left (never there, deleted past its retention, or revoked) is
+    answered 409 `relay_unknown` without `not_sent`, at the claim and after
+    a refused check alike: a deleted record shows nothing about what was
+    relayed for it. A request still there, expired and never claimed, is
+    refused with `not_sent`.
+  - **Settlement.** The relay settles the row as it settles the call's quota
+    slot, fenced by its session's `token`: `sent` only with a 32-byte hash
+    from an answer that reports success (an upstream 2xx not `ok: false`),
+    stored lowercased; deleted when the error proves nothing went out (the
+    request can be relayed again); `unknown` otherwise, never released.
+    A `sent` commits in one transaction with the quota slot's confirmation
+    and the node's outcome, so a hash is never recorded on the slot alone. A
+    failed attempt is retried: three times inline, then in the background
+    after 2 seconds, doubling up to 30, until one commits or the claim's
+    record may be deleted (`kept_until`, past the request's expiry: a later
+    post is answered from the claim until then). Each retry is logged and
+    counted in `catalyst_auth_relay_settle_retries_total` by `result`
+    (`failed`, `settled`, or `expired` when it stops at `kept_until`). A
+    retry writes only its own settlement: its session's
+    quota slot and the claim its token holds, with the hash the relayer
+    answered it; a claim already settled, or another session's, is left as
+    it is. Until it commits, other posts get `relay_in_flight`.
+  - **Outcome.** A claimed request's outcome is the node's: settling `sent`
+    stores `{requestId, sender, result: <hash>}`, settling `unknown` stores
+    the page's indeterminate error (code 999). While no outcome is stored, a
+    page's outcome is refused with 409 `outcome_owned_by_relay`, which no
+    page reads as an answered request; once the node stored one, a page's
+    post meets an answered request (400 "already has a response" while
+    `signed`, 410 once fulfilled).
+  - **Ceiling.** A claim still `in_flight` past `in_flight_until` (the claim
+    time plus the relay's send ceiling, from its OZ and upstream settings)
+    ends as `unknown`, in the auth API's 30-second sweep or in the next claim
+    or outcome for the request, and the node stores the indeterminate
+    outcome for a pending request: the app gets an answer at most one sweep
+    (30 seconds) after the ceiling, unless the request expires first,
+    instead of waiting for the request to expire. A settlement applies the
+    ceiling first, under the same lock, so it ends the same whether or not
+    the sweep ran before it: past the ceiling a release leaves the claim
+    `unknown`, and only a hash changes it. The timer only ever writes
+    the indeterminate outcome, never a decline or a hash, so it never
+    contradicts what was relayed. A late `sent` from the session that took
+    the claim (it was still sending) replaces that outcome while the app has
+    not read it (`signed`, under the request's lock); once the app read it
+    (`fulfilled`), the hash goes on the row only, and the 410 of
+    `GET /v2/requests/{id}` shows it as `relay`.
+  - `GET /v2/requests/{id}` shows the row as `relay`, read with the request
+    in one statement. One row per relayed request, a few hundred bytes.
 - `auth_identities`: one row per parked identity, keyed by its UUID, holding
   the identity document with its ephemeral private key for at most an hour.
   The key is stored in clear, as the upstream auth server keeps it in Redis:
@@ -8019,15 +8120,28 @@ per call it makes.
 Expiry compares the stored instant with the handling replica's clock, so
 replicas need synchronized clocks (NTP). The periodic
 `auth-api-identity-sweep` job runs on every replica every 30 seconds. It
-deletes expired requests, expired identities, tombstones older than 14
+first ends stale relay claims, then deletes expired requests (a relayed one
+once past its `kept_until`), expired identities, tombstones older than 14
 days and, when Magic deletion is configured, Magic deletion attempts older
-than a day. Each row is deleted once across replicas. The expiry indexes
+than a day. Each row is deleted once across replicas. The request cleanup
+first locks the expired rows it would delete (`FOR UPDATE SKIP LOCKED`),
+then reads in a second statement whether each has a relay row (by primary
+key), so a claim being taken has committed before that read; a row another
+transaction holds waits for the next sweep. It runs READ COMMITTED
+whatever the database's default, so that second statement reads what
+committed before the lock: in the sweep's own transaction, and in a
+create's admission transaction (set READ COMMITTED first) when the cap
+check cleans up. The expiry indexes
 (`auth_requests_expiration_idx`, `auth_identities_expiration_idx`,
 `auth_identity_tombstones_created_idx`,
 `magic_deletion_attempts_requested_idx`) serve those deletes. The Magic
-admission's hourly count reads that last index too. Every other read and
-write is by primary key. Nothing references these rows and they
-reference nothing: no FK. The bootstrap defines the tables; an existing
+admission's hourly count reads that last index too. The sweep's end of stale
+relay claims (`state = 'in_flight' AND in_flight_until < now`) scans
+`auth_request_relays` without an index: it holds one row per relayed
+request, at most about 10,000 open ones (the request cap) plus the expired
+ones still kept (until their `kept_until`). Every other read and
+write is by primary key. Only `auth_request_relays` references another row
+(its request's, `ON DELETE CASCADE`); nothing else here has a foreign key. The bootstrap defines the tables; an existing
 database gains them from the object pass, so no step exists. A restart of
 every replica keeps the relay's state.
 
@@ -10040,8 +10154,13 @@ no network), `legacy_order_seller_idx` (an owner's orders newest first),
 `legacy_order_created_idx` and `legacy_order_updated_idx` (the newest-first
 and recently-updated windows with no filter), `legacy_order_open_idx` (a
 contract's open orders by price) and `legacy_order_open_price_idx` (every
-open order by price). `legacy_order_open_expiry_idx` reads the next open
-order expiry on each network for the v1 catalog memo.
+open order by price). `legacy_order_open_price_expiry_idx` is every open order
+by price with its expiry as the second key. The v1 catalogue's price prefix
+reads `expires_at > now` in price order and tests the expiry on the index
+entry, so an expired order that is still `open` costs no heap fetch
+([measurement](METRICS.md#open-price-and-expiry-index-2026-12-03)).
+`legacy_order_open_expiry_idx` reads the next open order expiry
+on each network for the v1 catalog memo.
 `legacy_order_issued_idx` supports unscoped token
 ID sorts in either direction, with an incremental sort for order ID ties.
 `legacy_order_price_idx` sorts unscoped orders by price and order ID
@@ -10060,6 +10179,8 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS legacy_order_price_idx
   ON shop.legacy_order (price, order_id);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS legacy_order_open_expiry_idx
   ON shop.legacy_order (network, expires_at) WHERE status = 'open';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS legacy_order_open_price_expiry_idx
+  ON shop.legacy_order (price, expires_at) WHERE status = 'open';
 ```
 
 Schema status checks index names. Before migrating, verify that these indexes
