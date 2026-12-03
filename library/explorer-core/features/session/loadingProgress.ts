@@ -2,9 +2,10 @@
 // realm, the scene's glTF models (the engine reports how many are still pending, and scenes spawn
 // them in batches, so the count can jump back up), the player spawn and the render settle. Each
 // stage has a floor, and the shown value only ever rises until the loader goes away or a new travel
-// starts. The stages after the models count only once this loading has seen its scene: the player
-// is already spawned in the lobby, and a value taken before the scene shows would hold the bar above
-// the whole model stage.
+// starts. Until this loading has seen its scene, the realm connect and the player spawn move the bar
+// only a little, below the models: the player is already spawned in the lobby, and a value taken
+// before the scene shows would hold the bar above the whole model stage. A loading whose scene
+// never shows (it is already loaded) still moves, so its no-progress limit restarts at each step.
 
 import type { SceneLoadingState } from '../../engine/protocol'
 
@@ -16,6 +17,8 @@ export interface LoadingInput {
 }
 
 const CONNECTING = 5
+const REALM_CONNECTED = 6
+const SPAWNED_BEFORE_SCENE = 8
 const MODELS_FROM = 10
 const MODELS_TO = 80
 const MODELS_SETTLED = 82
@@ -60,7 +63,7 @@ export function createLoadingProgress(): LoadingProgress {
       peak = Math.max(peak, pending)
       return peak === 0 ? MODELS_TO : MODELS_FROM + (MODELS_TO - MODELS_FROM) * (1 - pending / peak)
     }
-    if (!sawScene) return CONNECTING
+    if (!sawScene) return playerReady ? SPAWNED_BEFORE_SCENE : REALM_CONNECTED
     if (revealing) return RENDER_SETTLE
     return playerReady ? PLAYER_READY : SCENE_SHOWN
   }

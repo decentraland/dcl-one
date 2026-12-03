@@ -55,6 +55,24 @@ describe('loading progress', () => {
     expect(p.next(input({ scene: scene(null, false), playerReady: true }))).toBe(92)
   })
 
+  // A travel to a scene already loaded never shows it: the realm connect and the spawn still move
+  // the loading, so its no-progress limit restarts at each, and the bar stays below the models.
+  it('a loading whose scene never shows still moves', () => {
+    const p = createLoadingProgress()
+    const seen = [
+      input({ scene: scene(null, false), travelling: true }),
+      input({ scene: scene(null, false) }),
+      input({ scene: scene(null, false), playerReady: true })
+    ].map((s) => {
+      const before = p.advances()
+      const value = p.next(s)
+      return { value, moved: p.advances() > before }
+    })
+    expect(seen[1].moved && seen[2].moved).toBe(true)
+    for (let i = 1; i < seen.length; i++) expect(seen[i].value).toBeGreaterThan(seen[i - 1].value)
+    expect(seen.at(-1)!.value).toBeLessThan(10)
+  })
+
   it('starts over when a new travel starts', () => {
     const p = createLoadingProgress()
     p.next(input({ scene: scene(0) }))
