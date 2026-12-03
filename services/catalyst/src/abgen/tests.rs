@@ -157,6 +157,12 @@ async fn a_pass_queues_at_most_its_bound() {
 }
 
 fn worker(pool: &PgPool, origin: &str) -> Worker {
+    worker_holding(pool, origin, "", Denylist::default())
+}
+
+/// A worker whose name deny list blocks `blocked_names` (comma-separated full
+/// world names, as `BLOCKED_WORLD_NAMES`) and whose content denylist is `denylist`.
+fn worker_holding(pool: &PgPool, origin: &str, blocked_names: &str, denylist: Denylist) -> Worker {
     let function =
         lambda::FunctionArn::parse("arn:aws:lambda:us-east-1:000000000000:function:example")
             .unwrap();
@@ -172,6 +178,8 @@ fn worker(pool: &PgPool, origin: &str) -> Worker {
             .with_origin(origin.to_string()),
         content_url: "https://node.example.org/content".into(),
         worlds_url: "https://node.example.org/worlds-content-server".into(),
+        names: Arc::new(NameDenyList::new(blocked_names)),
+        denylist: Arc::new(denylist),
         wake: Notify::new(),
         send_gap: Duration::ZERO,
         pause: Mutex::new(Pause::default()),
@@ -460,6 +468,143 @@ async fn the_sweep_deletes_only_terminal_rows_of_inactive_entities() {
     // The active scene keeps its row and is not queued again.
     assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
     assert_eq!(sweep(&pool, 100).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_world_an_operator_blocked_is_not_queued_until_it_is_unblocked() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let blocked = id("blocked-") + ".dcl.eth";
+    let blocked_entity = id("bafyblockedworld");
+    world_scene(&pool, &blocked, &blocked_entity, None).await;
+    let open = id("open-") + ".dcl.eth";
+    let open_entity = id("bafyopenworld");
+    world_scene(&pool, &open, &open_entity, None).await;
+    sqlx::query("UPDATE worlds.worlds SET blocked_since = timezone('UTC', now()) WHERE name = $1")
+        .bind(&blocked)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        reconcile(&pool, 100).await.unwrap(),
+        Reconciled {
+            content: 0,
+            worlds: 1
+        }
+    );
+    assert_eq!(
+        queued(&pool).await,
+        vec![(open_entity, "world".to_string(), "queued".to_string())]
+    );
+
+    sqlx::query("UPDATE worlds.worlds SET blocked_since = NULL WHERE name = $1")
+        .bind(&blocked)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        reconcile(&pool, 100).await.unwrap(),
+        Reconciled {
+            content: 0,
+            worlds: 1
+        }
+    );
+    assert!(queued(&pool).await.iter().any(|(entity, _, _)| *entity == blocked_entity));
+}
+
+#[tokio::test]
+async fn a_held_entity_is_skipped_without_an_invocation_and_does_not_count_as_failed() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let fake = lambda::fake::Fake::start(202).await;
+    let listed = id("listed-") + ".dcl.eth";
+    let denylist = Denylist::default();
+    let denied = id("bafydenied");
+    denylist.set_operator([denied.clone()]);
+    let worker = worker_holding(&pool, &fake.origin, &listed, denylist);
+
+    let on_name_list = id("bafynamelisted");
+    world_scene(&pool, &listed, &on_name_list, None).await;
+    let operator_blocked = id("bafyoperatorblocked");
+    let blocked_world = id("blocked-") + ".dcl.eth";
+    world_scene(&pool, &blocked_world, &operator_blocked, None).await;
+    sqlx::query("UPDATE worlds.worlds SET blocked_since = timezone('UTC', now()) WHERE name = $1")
+        .bind(&blocked_world)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let fine = id("bafyfine");
+    world_scene(&pool, &(id("fine-") + ".dcl.eth"), &fine, None).await;
+    for (entity, kind) in [
+        (&on_name_list, "world"),
+        (&operator_blocked, "world"),
+        (&denied, "content"),
+        (&fine, "world"),
+    ] {
+        queue(&pool, entity, kind).await;
+    }
+
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 1, "only the entity that is not held is sent");
+    assert_eq!(row(&pool, &fine).await, ("sent".into(), 1, None));
+    for (entity, reason) in [
+        (&on_name_list, "the world name is on the name deny list"),
+        (&operator_blocked, "the world is blocked by an operator"),
+        (&denied, "the entity is on the content denylist"),
+    ] {
+        assert_eq!(
+            row(&pool, entity).await,
+            ("skipped".into(), 0, Some(reason.into())),
+            "{entity}"
+        );
+    }
+    let failed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ops.abgen_conversion WHERE status = 'failed'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(failed, 0);
+    // A skipped row is not claimed again.
+    worker.send_due(&CancellationToken::new()).await.unwrap();
+    assert_eq!(fake.hits(), 1);
+}
+
+#[tokio::test]
+async fn a_skipped_row_is_swept_after_its_window_and_queued_again() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let world = id("held-") + ".dcl.eth";
+    let entity = id("bafyheld");
+    world_scene(&pool, &world, &entity, None).await;
+    queue(&pool, &entity, "world").await;
+    set_status(&pool, &entity, "skipped").await;
+
+    // Inside the window the row stays, so the entity is not queued again.
+    assert_eq!(sweep(&pool, 100).await.unwrap(), 0);
+    assert_eq!(reconcile(&pool, 100).await.unwrap(), Reconciled::default());
+
+    sqlx::query(
+        "UPDATE ops.abgen_conversion SET updated_at = timezone('UTC', now()) - interval '2 hours' \
+         WHERE entity_id = $1",
+    )
+    .bind(&entity)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sweep(&pool, 100).await.unwrap(), 1);
+    assert!(queued(&pool).await.is_empty());
+    assert_eq!(
+        reconcile(&pool, 100).await.unwrap(),
+        Reconciled {
+            content: 0,
+            worlds: 1
+        }
+    );
+    assert_eq!(row(&pool, &entity).await.0, "queued");
 }
 
 #[test]

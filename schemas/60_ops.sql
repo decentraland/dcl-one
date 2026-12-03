@@ -790,7 +790,13 @@ CREATE TABLE credits.usage_index_cursor (
 -- predicates, negated), never a `queued` or `sending` row. The sweep reads
 -- the table by a scan, which stays small: the node's active local scenes
 -- plus the open rows. A `failed` row waits for an operator's UPDATE back to
--- 'queued' with attempts 0.
+-- 'queued' with attempts 0. A claimed row whose entity the node would not
+-- serve (its id on the content denylist, a world an operator blocked or one
+-- on the name deny list) is not sent: it ends 'skipped', its attempt
+-- uncounted and the reason in `last_error`, and the catch-up reconcile deletes
+-- it after an hour so the entity is queued and checked again. The reconcile
+-- does not queue a scene of an operator-blocked world
+-- (worlds.worlds.blocked_since).
 CREATE TABLE ops.abgen_conversion (
     entity_id text NOT NULL,
     kind text NOT NULL,
@@ -802,7 +808,7 @@ CREATE TABLE ops.abgen_conversion (
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT abgen_conversion_pkey PRIMARY KEY (entity_id),
     CONSTRAINT abgen_conversion_kind_check CHECK (kind IN ('content', 'world')),
-    CONSTRAINT abgen_conversion_status_check CHECK (status IN ('queued', 'sending', 'sent', 'failed')),
+    CONSTRAINT abgen_conversion_status_check CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'skipped')),
     CONSTRAINT abgen_conversion_attempts_check CHECK (attempts >= 0)
 );
 

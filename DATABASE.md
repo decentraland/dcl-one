@@ -5769,7 +5769,7 @@ its job reads the content and worlds tables) is the queue of the hand-off of
 this node's own scene publishes to the abgen function named by
 `ABGEN_LAMBDA_FUNCTION`. One row per entity (`entity_id` is the primary key),
 `kind` `content` or `world`, `status` `queued`, `sending` (leased), `sent` (the
-function answered 202) or `failed`, `attempts`, `next_attempt_at`, a capped
+function answered 202), `failed` or `skipped` (held back, see below), `attempts`, `next_attempt_at`, a capped
 `last_error` and the timestamps. The leased `abgen-conversion` job
 (`services/catalyst/src/abgen.rs`, one `serve` process) fills the queue, claims
 and sends; with the setting empty it does not run.
@@ -5784,7 +5784,10 @@ source that have no row yet, newest first:
   provenance for a scene only. A synced entity has no `local_entities` row and
   is never queued.
 - Worlds: `worlds.world_scenes` rows with `mirror_source IS NULL`: a replaced or
-  undeployed scene has no row and a mirrored one has a source.
+  undeployed scene has no row and a mirrored one has a source. A scene of a
+  world with `worlds.worlds.blocked_since` set (an operator's block) is left out
+  (`NOT EXISTS` over `worlds.worlds` by its primary key `name`), so the world's
+  scenes are queued by a later pass once it is unblocked.
 
 Workload (expected, not measured): local publishes are tens a day; the first
 pass on a node with a backlog queues 100 entities a pass, a pass each five
@@ -5808,9 +5811,28 @@ Invariants:
   `local_entities` scene without a `deleter_deployment`, a `world` row with no
   `worlds.world_scenes` row with that `entity_id` and `mirror_source IS NULL`.
   A swept entity cannot be queued again while it stays inactive. A `queued`
-  or `sending` row is never swept. The sweep scans the queue table, no index
-  serves it, and the table is the node's active local scenes plus the open
-  rows: tens of thousands at most, one scan a minute.
+  or `sending` row is never swept. The same sweep deletes `skipped` rows last
+  updated more than an hour ago, so the next reconcile queues those entities
+  again and the check below is made again. The sweep scans the queue table, no
+  index serves it, and the table is the node's active local scenes plus the
+  open rows: tens of thousands at most, one scan a minute.
+- Held entities are not sent. After a claim and before the invocation, the job
+  checks the entity: its id on the content denylist (`storage::Denylist`,
+  operator and remote lists, the instance the node's routes use); for a
+  `world` row, that a `worlds.world_scenes` row with `mirror_source IS NULL`
+  hosts it and that at least one such world is neither operator-blocked
+  (`worlds.worlds.blocked_since`, read by `name`) nor on the name deny list
+  (`worlds::core::names::NameDenyList`, the instance the worlds routes use:
+  the DAO `banned-names` list and `BLOCKED_WORLD_NAMES`, kept in process
+  memory). A held row ends `skipped` under the claim's fence, its attempt
+  uncounted and the reason in `last_error`; no invocation is made and it is
+  not `failed`, so the failed-rows gauge keeps meaning an alert. A `skipped`
+  row is in neither `abgen_conversion_due_idx` nor `abgen_conversion_failed_idx`
+  and is not counted as open. While it exists the reconcile does not queue
+  the entity (its anti-join sees any status). A world whose owner's storage
+  quota is blocked is not held: that block has a two-day grace, lifts with the
+  owner's quota and is resolved through the live name holder, which the job
+  does not read.
 - A claim sets `sending`, counts the attempt and moves `next_attempt_at` to the
   lease end (five minutes); a worker that died is retried then. `attempts`
   fences a late finish: a stale finish writes nothing. A send is
