@@ -5,7 +5,7 @@ import { renderToString } from "react-dom/server";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 
-import { PRIMARY_WEARABLE } from "@ui/shop/discovery/fixtures";
+import { PRIMARY_WEARABLE } from "@/features/shop/discovery/fixtures";
 import { SHOP_ROUTES } from "@shop/route-pages";
 
 import { defaultShopSeo, type ShopPageData } from "@/data/lib/shop/pages";
