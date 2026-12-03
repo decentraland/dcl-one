@@ -14,7 +14,7 @@ import type { ChainId } from "@shop/model/chain";
 import { CENTS_PER_CREDIT, formatUsd, usdCents } from "@shop/model/money";
 import { shopPath } from "@shop/route-pages";
 import { useShopProvider, useWalletBlock, useWrite, WriteStatus } from "../../market/components/kit";
-import { createPrimaryUsdPeggedListing, ensureMinter } from "@ui/shop/market/lib/trades";
+import { createPrimaryUsdPeggedListing, ensureMinter } from "../../market/lib/trades";
 import type { PublishableItem } from "@shop/market/collections";
 import { postListingWithRetry } from "../lib/import";
 import { settlementChainId } from "@/data/lib/shop/checkout/chain/config";
@@ -66,7 +66,7 @@ export function PrimaryListForm({ item, chainId = settlementChainId(), onClose, 
             expiresAtMs: now() + SIX_MONTHS_MS,
           });
           progress("Publishing your item…");
-          const created = await postListingWithRetry(trade);
+          const created = await postListingWithRetry(trade, { review });
           await qc.invalidateQueries({ queryKey: ["store-sale-state"] });
           await qc.invalidateQueries({ queryKey: ["collection-sale-state"] });
           return created.id;

@@ -197,6 +197,14 @@ a read. The `catalyst-jobs` crate is its only writer.
   does not need a second process to go wrong.
 - `shop.chain_cursor.owner_generation` stays the fence of the chain index
   projections, and `social.pulse_authority_generation` that of Pulse.
+- Jobs that make the check: `land-authz-index` in each range commit and in its
+  fold, and `credits-usage-index` in each window commit. Both also advance
+  their cursor (`land_authz.index_cursor`, `credits.usage_index_cursor`) only
+  from the block the range was read on top of, so a range read before a
+  replay or a reorg rewound the cursor is refused with or without a second
+  process. A LAND fold takes
+  `pg_advisory_xact_lock(hashtextextended('land-authz-fold:' || network, 0))`:
+  one fold of a network at a time.
 - Rows are never deleted: a generation that restarted at 1 would match a
   stale pass's. A point-in-time restore takes the table back with the data it
   fences, and every process claims again when it starts.
@@ -329,7 +337,14 @@ realm/scene/namespace and player scope. Keep the storage namespace distinct
 from a deployment's content hash. Each world scene has a stable identity
 (`explore.world_scene_place`) following Places' overlap rule: overlapping
 exactly one active scene retains it, including a moved base; overlapping none
-or several creates a new identity. Retired identities keep their storage rows.
+or several creates a new identity. A new identity is the UUIDv5 (URL namespace)
+of `<lowercase world name>:<entity id>` for the deployment that creates it, the
+value Places derives for the same deployment
+([decision](docs/adr/2026-12-02-place-ids-from-the-creating-deployment.md));
+when that id already names an identity of the world, active on other parcels
+or retired, the scene gets a random one. Identities created before this rule
+are random and unchanged. Retired identities keep their storage rows and are
+never bound to a deployment again.
 
 A DCL NAME world's publish is authorized during validation, before its write
 transaction, and re-checked inside that transaction. After the transaction
@@ -617,6 +632,20 @@ delay processing queued edits while it runs. The local projection and mirror
 upserts of worlds share an advisory transaction lock. The mirror checks for
 local authority after acquiring the lock, so it cannot reinsert a world
 displaced by the local projection. The lock also orders work during lease changes.
+
+The `poi` category of a derived place (`explore.place.categories`, rows with
+`raw.source = 'content'`) has one source, the served points-of-interest list
+(`explore_api.lists` united with the `explore_api.lists_local` overlay), and one
+writer, `places::poi::sync`: after each full derive pass and in the daily leased
+`places-poi-category` job, one transaction appends `poi` to the enabled, non-world
+derived rows whose `raw->'positions'` contain a listed parcel (one
+`@> ANY(jsonb[])` probe per value) and removes it from those that contain none.
+The addition reads `place_positions_path_gin` (a bitmap index scan on
+`@> ANY`); the removal asks for rows that match no probe, which no index
+answers, so it scans the table. Both statements match only rows that
+change, so a settled pass writes nothing. While `explore_api.lists` holds no
+`pois` rows the removal is skipped, so the overlay alone only adds. The
+derive upsert keeps a `poi` a row holds and never takes it from scene tags.
 
 The old `worlds.world_scene_identity` table is a frozen upgrade source only: creating
 the new Places relation copies its UUIDs and retained records during object
@@ -2946,6 +2975,40 @@ factory/SDK and native-fetch probes cover these boundaries, missing versus empty
 credentials and compliance metric outcomes. Delayed DNS, combined network phases
 and deployed providers remain unverified; the probes do not establish exhaustive
 provider equivalence.
+
+## Place creator filter workload
+
+`GET /api/places`, `/api/map/places` and `/api/destinations` filter by
+`creator_address` as an OR of three lowercased equalities over
+`explore.place` (`places/query.rs` `CREATOR_FILTER_EXPRS`): the served column,
+`raw->>'metadata_creator'` and `raw->>'creator_address'`. Each has its own
+index (`place_creator_idx`, `place_metadata_creator_idx`,
+`place_raw_creator_idx`), so the filter is a BitmapOr of three index scans.
+With `only_served_creator=true`, `GET /api/places` keeps the column leg alone:
+one equality probe of `place_creator_idx` per request, sent by the sites tip
+screen once per tip shown. The probe returns only the rows whose column is
+that wallet, however many scenes name it in their metadata. The parameter adds
+no index and no write.
+
+The object pass of `catalyst schema migrate` builds the three indexes in the
+migrate transaction, not concurrently, so every write to `explore.place` (the
+places mirror's and the scene derivation's among them) waits until that
+transaction commits. The build time is unmeasured. To build them outside that
+window, run beforehand, outside a transaction, with the same definitions as
+`schemas/10_explore.sql`:
+
+```sql
+CREATE INDEX CONCURRENTLY place_creator_idx ON explore.place (LOWER(creator_address));
+CREATE INDEX CONCURRENTLY place_metadata_creator_idx ON explore.place (LOWER(raw->>'metadata_creator'));
+CREATE INDEX CONCURRENTLY place_raw_creator_idx ON explore.place (LOWER(raw->>'creator_address'));
+```
+
+The object pass checks the schema-qualified index name only and creates only
+the objects the database lacks, so it then skips the three. Before migrating,
+verify `pg_index.indisvalid` for each and compare
+`pg_get_indexdef(indexrelid)` with the schema. A failed concurrent build
+leaves an invalid index of that name: drop it and rebuild it before running
+migrate.
 
 ## Community place ids
 
@@ -5748,6 +5811,149 @@ Invariants:
   `/v1/trades/{id}` serve the stored records, which carry no status, so
   they wait for the trades mirror only.
 
+## Shop open-trade listing legs
+
+Workload: every catalogue, nfts, orders and land-map read builds
+`unified_trades` (`catalog::unified_trades_cte_for_listing`). Verifying every
+open trade on each read probed `shop.nft` and `shop.nft_event` once per NFT
+order: 50 k to 200 k pages per read, and a cold cache passed the 10 s bound.
+The listing legs take those probes off the read.
+
+**`shop.trade_listing_legs`** has one row per (trade, sent leg, received leg)
+that the listing join produces and that passes its static clauses.
+- It carries the trade's and the legs' columns as the join projects them:
+  `network` in the trade's own spelling, and `network_key`, its lower case,
+  for every match.
+- For an NFT order off the LAND branch, it carries a copy of its token's
+  `shop.nft` facts: whether the row exists, the owner and the transferred block.
+- It stores no decision. Expired and future-effective legs stay.
+
+A read evaluates the same predicate fragments over these rows. Everything
+else is read live on the read's snapshot:
+- `trade_chain_state`, the trade-events cursor and the trade tail
+  (`listable_on_chain_sql`);
+- cancellations;
+- the NFT cursor;
+- the NFT tail, read once per network, with the per-token proof on a network
+  over the tail limit;
+- `nft_contract` refold and backfill debt;
+- the catalogue (items, collections, testnet flags);
+- LAND (`land_authz`).
+
+**`shop.trade_listing_dirty`** is the journal. Statement triggers on
+`shop.trades`, `shop.trade_assets` and its detail tables, and `shop.nft`
+write it in the writer's own transaction, whichever binary writes, under
+identities the writer knows itself:
+- a trade's own write journals its id and network, both sides of a move,
+  only for `ethereum` and `matic` (the networks a drain consumes);
+- a leg's write journals its old and new trade, and a detail row's its old
+  and new leg, on both networks;
+- raw `shop.nft` keys: an update compares OLD and NEW by key, so a moved row
+  journals both keys, and a change of owner or transferred block journals
+  its key; other columns journal nothing;
+- a `rebuild`: of both networks on an offline `TRUNCATE` (an online one is
+  refused), or of a statement's networks when it changes more than 10,000
+  rows. Each trigger counts its rows first, so a bulk write never builds its
+  keys.
+
+**`shop.trade_listing_state`** has one row per network: the predicate version
+and served chain its legs were built for, when (`built_at`), and the last
+pass of the drain that built them (`drained_at`), each at the clock of its
+statement.
+
+The drain is the fleet-wide leased job `trade-listing-legs`, every second
+(`trade_listing::drain_due`). A network whose drain fails waits a minute on
+its own while the other drains on time. A pass in which every network it
+ran failed is reported as failed; while every network is waiting, the next
+pass waits for the first to become eligible before it reads anything, so a
+shared outage completes no pass and polls nothing until a network may run
+(`trade_listing::job_pass`). A wait cut short by shutdown or a lost lease
+ends that pass as failed: it drained nothing. It runs where the index jobs run
+(`spawn_index_jobs`), and that process installs the same served chains as
+the readers (`catalog::install_served_chains`), so the legs record the
+chain the readers require; a deployment without that role has no consumer,
+which the journal-depth metric below shows. Per network, each on its own:
+1. In a READ COMMITTED transaction (set first, whatever the pool's
+   default), it takes the network's advisory lock and reads the state. While
+   a newer predicate version's drain has passed in the last ten minutes, it
+   stands down and consumes nothing; past that (a rollback), it takes the
+   network over.
+2. It consumes the journal with one `DELETE … RETURNING`, from which
+   PostgreSQL returns the count, whether a `rebuild` is owed, and the keys
+   only of an incremental batch within 10,000 entries.
+3. That batch alone decides the mode. A `rebuild` entry, more than 10,000
+   entries, or a state row of another version or chain rebuilds the network,
+   which is also the first build; a rebuild owed again within five minutes
+   of the last one by the same version is deferred instead: nothing is
+   consumed (the entries stay and the network reads live) and only the
+   pass's `drained_at` is recorded, so a bulk write never rebuilds it back
+   to back. Otherwise it recomputes the trades the batch names, restricted to
+   the network: delete, then insert from the source. The readers map
+   entries to trades with the same statement.
+4. Each later statement sees a snapshot no older than the batch's. An entry
+   committed after it stays visible for readers and for the next drain.
+5. A failure rolls the drain back, the consumed entries included. A
+   committed rebuild is followed by `ANALYZE shop.trade_listing_legs`; a
+   failed `ANALYZE` is logged and leaves the rebuild counted.
+
+Metrics: `catalyst_trade_listing_owed_entries` (gauge, per network, up to
+10,001), `catalyst_trade_listing_drain_seconds` (histogram),
+`catalyst_trade_listing_rebuilds_total`,
+`catalyst_trade_listing_rebuilds_deferred_total` and
+`catalyst_trade_listing_drain_failures_total` (counters, per network),
+declared in the index process's registry.
+
+A read is one statement with three disjoint parts:
+- **(A)** the legs of each network whose legs serve: built by this version
+  for the served chain, no `rebuild` visible, at most 10,000 entries owed. It
+  leaves out the (network, trade) pairs the journal names, mapping journaled
+  keys to trades on the read's snapshot.
+- **(B)** those pairs, read live.
+- **(C)** the networks whose legs don't serve, read live. A one-time filter
+  skips it when every network serves.
+
+Reads use the legs only with `TRADE_LISTING_LEGS_READS` on (`on`, `true`,
+`yes` or `1`, any case; read once at startup). It is off by default: the
+item-keyed feeds' plans over the three parts are not yet within their
+bounds. Off, every read takes today's live path; the drain keeps the legs
+either way.
+
+Upgrade and rollback:
+- The object pass creates the three tables, the functions and the triggers
+  on an existing database; no migration step. Creating the triggers locks
+  `shop.trades`, `shop.trade_assets*` and `shop.nft` briefly, so it belongs
+  in a release window. The first drain rebuilds both networks.
+- A rollback to a binary without the drain leaves the triggers journaling
+  with no consumer. That binary can't publish the drain's metrics, so check
+  the journal directly, bounded:
+  `SELECT count(*) FROM (SELECT 1 FROM shop.trade_listing_dirty WHERE network = 'matic' LIMIT 10001) d`
+  (and `'ethereum'`). A count that keeps growing between checks means no
+  drain runs. Reads stay correct, since past 10,000 entries a network reads
+  live. Recover by deploying a binary with the drain, or by dropping the
+  triggers in a reviewed release.
+- The metrics come from the drain itself. An absent
+  `catalyst_trade_listing_owed_entries` means no process runs the drain
+  (no index role, or a binary without it); a value that stops changing
+  while the journal grows means the drain is failing or stuck (its errors
+  are logged and counted in `catalyst_trade_listing_drain_failures_total`).
+  Either way the direct check above is the authority.
+- A rollback past a predicate-version bump: the older drain stands down while
+  the newer one passes, and takes the networks over ten minutes after its
+  last pass.
+
+Invariants:
+
+- For a trade on a serving network, if the journal visible to a read names
+  neither the trade nor its sent token's key, its legs equal the build from
+  the source on that read's snapshot. Every source change is journaled in its
+  own transaction; drains are serialized and recompute after consuming; keys
+  map to trades on the drain's and the read's own snapshots.
+- The copied transferred block and the live `trade_chain_state.folded_block`
+  are judged against the published cursor on the read's snapshot. A fold
+  committed and not yet published keeps its rows out, as the live read does.
+- Purchases and authorizations never read the legs: they verify the
+  requested trade live.
+
 ## Curation committee
 
 Every builder decision only the committee could grant (`builder::access`:
@@ -7367,6 +7573,10 @@ behind the explorer map routes (`/api/v{1,2}/tiles`, `/api/v2/tiles/info`,
 `map.png`, the minimaps and the parcel and estate metadata). The node
 builds it from its own indexes.
 
+- **Open trades:** the build reads them through `unified_trades`, which,
+  with the listing legs on, also reads `shop.trade_listing_legs`,
+  `shop.trade_listing_dirty` and `shop.trade_listing_state` ("Shop open-trade
+  listing legs").
 - **Job:** `explorer-map-grid` (`explore/src/api/map/mod.rs`, `watch`),
   leased, started once the land-authz index and Shop's reader are attached,
   whatever `EXPLORER_MIRRORS_ENABLED` says. It builds when its inputs
@@ -7576,6 +7786,70 @@ builds it from its own indexes.
 ## Place curation overlays
 
 Operators' place and world decisions are a few writes a day; the places mirror and the derive pass rewrite every catalogue row's `raw` on each pass. `explore.place_moderation` holds the column decisions (disabled, highlighted, content rating), and `explore.place_ranking.overlay` holds the decided `raw` keys: `ranking`, `exclude_from_ranking` and `highlighted_image`. The `place_ranking_known_keys` check admits only those keys. Each write merges its keys into the overlay and into `raw` of both catalogue legs in one transaction. Each pass reads both tables by primary key and applies `raw || overlay`, so no pass undoes a decision. A `highlighted_image` of JSON `null` is a decided clear: it also hides the image upstream still lists. The highlight image is written with the highlight decision in the same transaction (`places::moderation`). A world-scene place reads its own overlay and, for `highlighted_image` only, its world's overlay (keyed by the world name) when its own has no such key. The image shares the row's single `set_by` with the ranking keys, so a later ranking write replaces the image's `set_by` and an image write makes the row an operator decision that the places import no longer refreshes (`tooling/migration/sources/places/MAPPING.md`). Step `0106_explore_place_ranking_highlighted_image` widens the check on existing databases.
+
+## Place ingestion notices
+
+The `places-derive` job (`explore::places::derive`) rewrites every derived
+catalogue row on each full pass (every `PLACES_DERIVE_INTERVAL_SECS`, 300 s by
+default) and each queued local world within seconds, so an operator notice has
+to come from a state change, not from a write. Inputs: one page of up to 1000
+scene deployments per statement, the local worlds, and the pass's prune. Output:
+a handful of `explore.moderation_hooks` rows (channel `places_ingestion`) per
+pass in steady state; none on a pass that changes nothing.
+
+- Source and rule: each derived row records its source entity in
+  `raw.entity_id` (`explore.place` from `content.deployments.entity_id`,
+  `explore.place_world_local` from the newest local `worlds.world_scenes`
+  entity). The page upsert reads the previous value in the same statement (a
+  `prev` CTE over the page's ids, the statement's snapshot) and returns it with
+  `xmax = 0`; an insert is new, another previous entity is an update, no
+  previous entity is a silent first stamp. The key is written whether or not
+  `PLACES_INGESTION_WEBHOOK` is set, so enabling notices later does not report
+  the whole catalogue.
+- Overwrites: with notices on, the prune returns the removed derived places
+  (`DELETE ... RETURNING`), and those whose `raw.positions` meet a parcel of a
+  new or updated place of the same pass are listed in one notice, queued in the
+  prune's transaction. A place removed with no such neighbour is an
+  undeployment and has none.
+- Atomicity: new and updated notices commit with their page, world notices
+  with the world upsert, the overwrite notice with the prune; the pass summary
+  and the scene errors commit with the pass's last transaction. A pass that
+  fails after some pages committed loses its summary, its scene errors and its
+  overwrite notice (the parcels the pass covered are held in memory until its
+  prune). The next pass queues the errors again (their keys were never
+  written); it sees the committed places as unchanged, so it posts neither the
+  summary nor the overwrite.
+- Dedupe: `dedupe_key` (`new:<id>:<entity>`, `updated:<id>:<entity>`,
+  `error:<entity>`, `invalid:<entity>`, `rejected:<entity>`, `errors:<hour>`,
+  `overwritten:<pass start>`, `summary:<pass start>`, `failed:<instant>`) under
+  the partial unique index `moderation_hooks_dedupe_idx (channel, dedupe_key)
+  WHERE dedupe_key IS NOT NULL`, inserted with `ON CONFLICT DO NOTHING`. Two
+  scenes that derive the same place id from different pages therefore notify
+  once per entity, not every pass. New and updated notices also set
+  `edit_bucket` to the hour of their pass, so the table's `UNIQUE (channel,
+  subject, kind, edit_bucket)` keeps one of each kind per place or world per
+  hour: a world redeployed in a loop posts its first change of each hour. A
+  scene error sets the same bucket under its place, so a malformed scene
+  redeployed in a loop, a new entity each time, reports once per hour. A
+  key frees when the outbox's thirty-day retention deletes its row.
+- Bounds: at most 20 new and updated notices per pass (a full pass or a
+  targeted world refresh, a fresh node's first pass included), the rest
+  counted in one summary. Unreadable scene metadata above 20 in a pass is one
+  notice per hour; invalid metadata and scenes no place derives from notify
+  only for deployments signed in the last 24 hours, at most 20 per pass, the
+  rest on later passes. The places mirror's rows (`raw.source` other than
+  `content` or `worlds`) are never returned by the derive upserts and never
+  notify.
+- Delivery: the existing `moderation-hook` job, which runs when operator writes
+  are on or the ingestion webhook is set; the moderation channels are only
+  delivered with operator writes. A `places_ingestion` row is delivered only
+  within 24 hours of its capture (the claim's filter), and the retention
+  removes it after thirty days whether delivered or not; the activation
+  boundary never moves forward, so these are what keep a webhook set again
+  after a pause from posting stale notices. A 400 answer to a message with an
+  image is followed, in the same attempt, by the message without it. Step `0107_explore_place_ingestion_notices`
+  adds `dedupe_key` (nullable, no rewrite) and replaces the channel and kind
+  checks by name; the object pass creates the index.
 
 ## Place removal feed
 
