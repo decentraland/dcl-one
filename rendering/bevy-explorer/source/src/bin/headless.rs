@@ -43,6 +43,9 @@ use wallet::{
     sign_request, Wallet,
 };
 
+// On linux-gnu the server runs on glibc's malloc (see `configure_allocators`): with mimalloc it
+// held about twice its live heap and kept the load-time peak.
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
@@ -362,9 +365,39 @@ fn disable_transparent_huge_pages() {
     }
 }
 
+/// Two malloc arenas instead of one per core: the engine's threads mostly wait, and every extra
+/// arena keeps its own free memory. The JS sidecar keeps mimalloc (it is the desktop client's
+/// too) and is told to hand freed pages back at once instead of after a delay.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn configure_allocators() {
+    // SAFETY: called before any thread starts, as mallopt requires
+    if unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) } != 1 {
+        eprintln!("[headless] could not limit malloc arenas");
+    }
+    if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
+        std::env::set_var("MIMALLOC_PURGE_DELAY", "0");
+    }
+}
+
+/// glibc keeps freed memory inside its arenas; a scene that finished loading or was removed
+/// leaves its peak behind until it is trimmed back to the OS.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_freed_memory(time: Res<Time<Real>>, mut last: Local<Option<Duration>>) {
+    const INTERVAL: Duration = Duration::from_secs(10);
+    let now = time.elapsed();
+    if last.is_some_and(|last| now.saturating_sub(last) < INTERVAL) {
+        return;
+    }
+    *last = Some(now);
+    // SAFETY: malloc_trim only returns free pages of the allocator's own arenas
+    unsafe { libc::malloc_trim(0) };
+}
+
 fn main() -> AppExit {
     #[cfg(target_os = "linux")]
     disable_transparent_huge_pages();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    configure_allocators();
 
     let session_time: chrono::DateTime<chrono::Utc> = chrono::DateTime::from_timestamp_millis(
         web_time::SystemTime::now()
@@ -506,6 +539,8 @@ fn main() -> AppExit {
     }
 
     app.add_systems(PreUpdate, supervisor);
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    app.add_systems(Last, trim_freed_memory);
     #[cfg(unix)]
     {
         shutdown_signal::install();
