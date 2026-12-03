@@ -133,7 +133,7 @@ pub(crate) fn collect_frame_inputs_system(
     inputs.bevy_variant_load_counts = latest_bevy_variant_load_counts(&diagnostics);
     inputs.target_fps =
         effective_target_fps(&config, scene_loop.and_then(|timing| timing.refresh_hz));
-    inputs.session = SessionSignals {
+    let session = SessionSignals {
         signed_in: wallet
             .as_ref()
             .is_some_and(|wallet| wallet.address().is_some()),
