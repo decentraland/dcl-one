@@ -43,7 +43,7 @@ describe('shop request domain', () => {
     expect(refusals(h.driver)).toEqual([])
   })
 
-  it('clears the scene section on close and attributes only a start-menu open to the start menu', async () => {
+  it('clears the scene section on close and records only player opens with their entry surface', async () => {
     const h = await world()
     const from = pending().length
     const openings = () => pending().slice(from).filter((entry) => entry.event === 'shop_section_opened')
@@ -58,6 +58,11 @@ describe('shop request domain', () => {
     act(() => h.session().shop.toggle('start_menu'))
     expect(h.session().shop).toMatchObject({ open: true, request: null })
     expect(openings().map((entry) => entry.properties.source)).toEqual(['start_menu'])
+
+    act(() => h.session().shop.toggle('lobby')) // closing the panel
+    expect(openings()).toHaveLength(1)
+    act(() => h.session().shop.toggle('lobby'))
+    expect(openings().map((entry) => entry.properties.source)).toEqual(['start_menu', 'lobby'])
   })
 
   it('reports the Shop a player opened by hand as the open menu page too', async () => {

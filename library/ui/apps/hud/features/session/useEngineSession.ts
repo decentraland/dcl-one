@@ -33,6 +33,7 @@ import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
 import { toastFriendOnline, toastFriendResult } from '../friends/friendToasts'
 import { clearNotificationToasts, queueNotificationToasts } from '../notifications/NotificationToast'
 import { clearRewardPopups, queueRewardPopups } from '../rewards/RewardPopup'
+import { clearGiftPopups, queueGiftPopups } from '../gifting/GiftReceivedPopup'
 import { portableKey, toastPortableChanges } from '../portables/portableToasts'
 import { showTextureOptimization } from '../preview/textureOptimizationToast'
 import { bootMode, IN_WORLD_SHOP, unattendedRun } from '@hud-host'
@@ -592,9 +593,11 @@ export interface EventsState {
 }
 
 // The Shop browses the public marketplace catalog over HTTP, like Places and Events.
+type ShopOpenSource = 'start_menu' | 'lobby'
+
 export interface ShopState {
   open: boolean
-  toggle: (source?: 'start_menu') => void
+  toggle: (source?: ShopOpenSource) => void
   /** The section a scene asked to open the Shop on (`openExplorerUi`), while the Shop it opened
    *  is up; null once it closes. Absent where no scene request reaches the Shop. */
   request?: ShopRequestMessage | null
@@ -2398,11 +2401,15 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
               driverRef.current?.send({ kind: 'getCommunityDetail', id: open })
             }
           }
-          // Newest first in the list; toasts and reward popups play in arrival order.
+          // Newest first in the list; toasts, reward popups and gift popups play in arrival order.
           const arrived = [...fresh].reverse()
           queueNotificationToasts(arrived)
-          // A popup, unlike the toasts, would still render with the HUD hidden (?hud=0).
-          if (!bootMode().hideHud) queueRewardPopups(arrived)
+          // A popup, unlike the toasts, would still render with the HUD hidden (?hud=0). A backlog (the list never
+          // loaded) may hold rewards and gifts from before the session, which open no popup, as on a first load.
+          if (!bootMode().hideHud && !msg.backlog) {
+            queueRewardPopups(arrived)
+            queueGiftPopups(arrived)
+          }
           break
         }
         case 'emotes':
@@ -3708,10 +3715,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const eventCommunities = useMemo(() => communityConvos.map((c) => ({ id: c.id, name: c.name, thumbnail: c.thumbnail })), [communityConvos])
   // The in-world Shop's try-on dresses the current look, so opening it asks for the look the way the
   // Backpack does (where this host runs that Shop).
-  const shopOpenSource = useRef<'start_menu' | null>(null)
+  const shopOpenSource = useRef<ShopOpenSource | null>(null)
   const toggleShop = useCallback(
-    (source?: 'start_menu') => {
-      shopOpenSource.current = source === 'start_menu' ? source : null
+    (source?: ShopOpenSource) => {
+      shopOpenSource.current = source === 'start_menu' || source === 'lobby' ? source : null
       exclusive(setShopOpen, () => {
         if (IN_WORLD_SHOP && playerReadyRef.current) ensure('getWearables')
       })
@@ -4936,6 +4943,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     setNotifications([])
     clearNotificationToasts()
     clearRewardPopups()
+    clearGiftPopups()
     // the engine sends its state again after an account change
     setVoiceChatState(null)
     // the live streams are per account (`isMember`)
