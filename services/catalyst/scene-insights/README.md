@@ -60,6 +60,12 @@ doubling up to 30 s with jitter, and stays open. Five other failed polls in a ro
 stream for the client to resume. The 25 tails per tail query is a starting figure, not a
 measured one.
 
+The request rate, the 2 running requests per wallet and the open-tail caps (per process, per
+address, per client source) are each counted by one process: with several replicas a wallet's
+budget is that many times each figure. The limit every replica shares is the reader's
+concurrency in the store, which `SCENE_INSIGHTS_CLICKHOUSE_MAX_CONCURRENT_QUERIES` times the
+replica count must stay under.
+
 ## Tests
 
 `cargo test -p catalyst-scene-insights` runs the unit tests and `tests/contract.rs`. The contract
