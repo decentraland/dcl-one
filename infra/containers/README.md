@@ -342,12 +342,11 @@ Curation committee index upgrade: run `catalyst schema migrate` before deploying
 Third-party registry upgrade: run `catalyst schema migrate` before deploying the updated index worker.
 Use the mirror posture or set `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED=true` and supply an RPC for
 the Polygon chain the catalogue indexes (`MARKETPLACE_INDEX_CHAIN_ID_MATIC`) via `TRADE_RPC_URLS`, or
-`RPC_ENDPOINT_POLYGON` where that is the chain `ETH_NETWORK` pairs. During catch-up,
-API replicas can keep their existing `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` to serve provider lists.
-Testnet mirrors default to the Polygon registry subgraph. Once `catalyst index` publishes the full
-registry history, API replicas prefer the native index and can serve manager and slot details.
-On Polygon the builder reads the registry from this index alone, so its third-party routes answer 503
-until the index publishes.
+`RPC_ENDPOINT_POLYGON` where that is the chain `ETH_NETWORK` pairs. The shop's provider routes
+(`/lambdas/third-party-integrations` and its `providers` and `managers` legs) and the third-party
+wearables of a holder read this index alone, on every chain, so they answer 503 until it publishes
+the full registry history. On Polygon the builder reads it alone too, and its third-party routes
+answer 503 until then.
 The NFT worker supplies wallet holdings for open mappings.
 
 The marketplace historical holdings API serves the subgraph worker at

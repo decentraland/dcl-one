@@ -4,7 +4,6 @@
 //! ([`AMOY`]).
 
 use std::collections::{BTreeSet, HashMap};
-use std::future::Future;
 
 use alloy_primitives::{Address, B256, U256, hex};
 use alloy_sol_types::{SolEvent, sol};
@@ -13,7 +12,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 use sqlx::types::Json as SqlJson;
 use sqlx::{PgConnection, PgPool};
@@ -21,9 +20,7 @@ use sqlx::{PgConnection, PgPool};
 use super::chain_walk::{
     ChainIndex, ChainNet, INDEXER_THIRD_PARTY_REGISTRY, LogGroup, LogSource, Owner,
 };
-use super::graph::graph_query;
-use super::listings::{MATIC_AMOY, MATIC_MAINNET};
-use super::third_party::{FETCHER_ERROR, ThirdPartyProvider, TpContract};
+use super::third_party::{ThirdPartyProvider, TpContract};
 use super::{MarketplaceState, SharedState, Source, lambdas_error, unavailable};
 use crate::chain_index::rpc::{RpcLog, hex_to_i64};
 use crate::chain_index::third_party_index::{self, Metadata, Provider, Receipt};
@@ -147,7 +144,7 @@ fn details(provider: Provider) -> anyhow::Result<ProviderDetails> {
     .details(metadata)
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderFields {
     id: String,
@@ -158,7 +155,6 @@ struct ProviderFields {
     consumed_slots: String,
 }
 
-#[derive(Deserialize)]
 struct ProviderDescription {
     name: String,
     description: String,
@@ -520,7 +516,7 @@ impl ChainIndex for ThirdPartyRegistryIndex {
     }
 }
 
-pub(super) fn configured(state: &MarketplaceState) -> Result<(), ReadError> {
+fn configured(state: &MarketplaceState) -> Result<(), ReadError> {
     state
         .settings
         .market
@@ -534,8 +530,6 @@ pub(super) fn configured(state: &MarketplaceState) -> Result<(), ReadError> {
 pub(super) enum ReadError {
     #[error("The third-party registry index is disabled")]
     Disabled,
-    #[error("The third-party registry index serves Polygon mainnet")]
-    UnsupportedChain,
     #[error("The third-party registry index has no current publication")]
     Unpublished,
     #[error("third-party registry index: {0}")]
@@ -546,9 +540,6 @@ impl ReadError {
     pub(super) fn response(self) -> Response {
         let source = Source::ThirdPartyRegistryIndex;
         match self {
-            Self::UnsupportedChain => {
-                unavailable(Source::ThirdPartyRegistryChain, &self.to_string())
-            }
             Self::Query(error) => {
                 tracing::error!(%error, "third-party registry index query failed");
                 unavailable(source, "Cannot read the third-party registry index")
@@ -558,83 +549,19 @@ impl ReadError {
     }
 }
 
-pub(super) enum ProviderReadError {
-    Registry(ReadError),
-    Subgraph(String),
-}
-
-impl ProviderReadError {
-    pub(super) fn response(self) -> Response {
-        match self {
-            Self::Registry(error) => error.response(),
-            Self::Subgraph(error) => {
-                tracing::error!(%error, "third-party-integrations failed");
-                lambdas_error(
-                    StatusCode::BAD_GATEWAY,
-                    FETCHER_ERROR,
-                    "Cannot fetch third party providers",
-                )
-            }
-        }
-    }
-}
-
-pub(super) async fn read_with_fallback<T>(
-    state: &MarketplaceState,
-    native_registry: Result<(), ReadError>,
-    read_native: impl Future<Output = Result<T, ReadError>>,
-    read_graph: impl AsyncFnOnce(&str) -> Result<T, String>,
-) -> Result<T, ProviderReadError> {
-    let read_error = match native_registry {
-        Ok(()) => match read_native.await {
-            Ok(result) => return Ok(result),
-            Err(error) => error,
-        },
-        Err(error) => error,
-    };
-    let Some(url) = state.settings.third_party_registry_subgraph_url.as_deref() else {
-        return Err(ProviderReadError::Registry(read_error));
-    };
-    if matches!(read_error, ReadError::Unpublished | ReadError::Query(_)) {
-        tracing::debug!(error = %read_error, "reading third-party providers from the configured subgraph");
-    }
-    read_graph(url).await.map_err(ProviderReadError::Subgraph)
-}
-
-/// The public integrations routes select the registry by the served API chain.
-pub(super) async fn read_api<T: Default>(
-    state: &MarketplaceState,
-    read_native: impl Future<Output = Result<T, ReadError>>,
-    read_graph: impl AsyncFnOnce(&str) -> Result<T, String>,
-) -> Result<T, Response> {
-    let chain = state.settings.catalogue_chain(ChainNet::Matic);
-    let native = if chain == Some(MATIC_MAINNET) {
-        configured(state)
-    } else {
-        Err(ReadError::UnsupportedChain)
-    };
-    match read_with_fallback(state, native, read_native, read_graph).await {
-        Ok(result) => Ok(result),
-        Err(ProviderReadError::Registry(ReadError::UnsupportedChain))
-            if chain == Some(MATIC_AMOY) =>
-        {
-            Ok(T::default())
-        }
-        Err(error) => Err(error.response()),
-    }
-}
-
 /// The node's Polygon chain: the one its registry walk indexes.
 pub(super) fn polygon_chain(state: &MarketplaceState) -> i64 {
     state.settings.market.indexes.chain_id(ChainNet::Matic)
 }
 
+/// Every registry read answers from the index of the node's Polygon chain.
 async fn read(
     state: &MarketplaceState,
     id: Option<&str>,
     manager: Option<&str>,
     approved: bool,
 ) -> Result<Vec<Provider>, ReadError> {
+    configured(state)?;
     third_party_index::providers(&state.pool, polygon_chain(state), id, manager, approved)
         .await
         .map_err(ReadError::Query)?
@@ -666,75 +593,10 @@ pub(super) async fn approved_providers(
         .collect())
 }
 
-const PROVIDER_QUERY: &str = r#"
-query ThirdPartyProvider($id: ID!) {
-  thirdParty(id: $id) {
-    id
-    managers
-    isApproved
-    isProgrammatic
-    maxItems
-    consumedSlots
-    metadata { thirdParty { name description } }
-  }
-}
-"#;
-
-#[derive(Deserialize)]
-struct SubgraphProvider {
-    #[serde(flatten)]
-    fields: ProviderFields,
-    metadata: SubgraphMetadata,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SubgraphMetadata {
-    third_party: Option<ProviderDescription>,
-}
-
-fn is_decimal_counter(value: &str) -> bool {
-    match value.as_bytes() {
-        [b'0'] => true,
-        [b'1'..=b'9', digits @ ..] => digits.iter().all(u8::is_ascii_digit),
-        _ => false,
-    }
-}
-
-async fn subgraph_provider(
-    state: &MarketplaceState,
-    url: &str,
-    id: &str,
-) -> Result<Option<ProviderDetails>, String> {
-    let data = graph_query(&state.index, url, PROVIDER_QUERY, json!({"id": id})).await?;
-    let provider = data
-        .get("thirdParty")
-        .ok_or("Missing thirdParty in the registry subgraph response")?;
-    let provider: Option<SubgraphProvider> =
-        serde_json::from_value(provider.clone()).map_err(|error| error.to_string())?;
-    let Some(provider) = provider else {
-        return Ok(None);
-    };
-    if provider.fields.id != id {
-        return Err("Unexpected provider ID in the registry subgraph response".into());
-    }
-    if !is_decimal_counter(&provider.fields.max_items)
-        || !is_decimal_counter(&provider.fields.consumed_slots)
-    {
-        return Err("Invalid slot counters in the registry subgraph response".into());
-    }
-    provider
-        .fields
-        .details(provider.metadata.third_party)
-        .map(Some)
-        .map_err(|error| error.to_string())
-}
-
 async fn manager_details(
     state: &MarketplaceState,
     manager: &str,
 ) -> Result<Vec<ProviderDetails>, Response> {
-    configured(state).map_err(ReadError::response)?;
     let providers = read(state, None, Some(manager), false)
         .await
         .map_err(ReadError::response)?;
@@ -763,26 +625,23 @@ pub(super) async fn managed_providers(
 }
 
 pub(super) async fn provider(State(state): State<SharedState>, Path(id): Path<String>) -> Response {
-    let native = async {
+    let found = async {
         let mut providers = read(&state, Some(&id), None, false).await?;
         providers
             .pop()
             .map(details)
             .transpose()
             .map_err(ReadError::Query)
-    };
-    match read_api(&state, native, async |url| {
-        subgraph_provider(&state, url, &id).await
-    })
-    .await
-    {
+    }
+    .await;
+    match found {
         Ok(Some(provider)) => Json(provider).into_response(),
         Ok(None) => lambdas_error(
             StatusCode::NOT_FOUND,
             "Not Found",
             "No such third-party provider",
         ),
-        Err(response) => response,
+        Err(error) => error.response(),
     }
 }
 
@@ -802,6 +661,7 @@ mod tests {
         rpc::{BlockHeader, RpcError},
     };
     use crate::market::tests::support::OwnDb;
+    use crate::market::third_party::FETCHER_ERROR;
     use crate::market::{Settings, router};
     use alloy_primitives::address;
     use axum::body::{Body, to_bytes};
@@ -1335,23 +1195,114 @@ mod tests {
             get(&enabled, INTEGRATIONS).await,
             (StatusCode::OK, json!({"data": []}))
         );
+        db.drop().await;
+    }
 
-        let mut settings = enabled.settings.clone();
-        settings.eth_network = "unknown".into();
-        let unknown = Arc::new(MarketplaceState::new(
-            db.pool.clone(),
+    /// Every registry route reads the index of the node's Polygon chain, so
+    /// an Amoy publication answers them all, and a node indexing another
+    /// chain reads none of it.
+    #[tokio::test]
+    async fn an_amoy_publication_answers_every_registry_route() {
+        let Some(db) = OwnDb::create("third_party_registry_amoy").await else {
+            return;
+        };
+        let pool = &db.pool;
+        let start = AMOY.start_block as i64;
+        let amoy_id = "urn:decentraland:amoy:collections-linked-wearables:test";
+        let mut added = log(
+            Registry::ThirdPartyAdded {
+                id: amoy_id.into(),
+                metadata: "tp:1:Amoy provider:On Amoy:AMOY-0xAbC".into(),
+                resolver: "https://example.org/resolve".into(),
+                approved: true,
+                managers: vec![MANAGER],
+                slots: U256::from(5),
+                programmatic: false,
+                sender: MANAGER,
+            },
+            start,
+            0,
+        );
+        added.address = AMOY.contract.into();
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(
+            AMOY.write(&mut tx, &[added], &HashMap::from([(start, 1234)]))
+                .await
+                .unwrap(),
+            1
+        );
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor
+             (indexer, network, chain_id, start_block, last_block, full_history, folded_block, folded_at)
+             VALUES ($1, 'matic', $2, $3, $3, true, $3, timezone('UTC', now()))",
+        )
+        .bind(INDEXER_THIRD_PARTY_REGISTRY)
+        .bind(AMOY.chain)
+        .bind(start)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let mut settings = Settings::for_tests();
+        settings.eth_network = "ethereum-sepolia".into();
+        settings.market.indexes.third_party_registry_enabled = true;
+        settings.market.indexes.chain_id_matic = AMOY.chain;
+        let amoy = Arc::new(MarketplaceState::new(
+            pool.clone(),
+            crate::http::Outbound::for_tests(),
+            settings.clone(),
+        ));
+        assert_eq!(
+            get(&amoy, INTEGRATIONS).await,
+            (
+                StatusCode::OK,
+                json!({"data": [
+                    {"name": "Amoy provider", "description": "On Amoy", "urn": amoy_id}
+                ]})
+            )
+        );
+        let path = format!("/lambdas/third-party-integrations/providers/{amoy_id}");
+        assert_eq!(
+            get(&amoy, &path).await,
+            (
+                StatusCode::OK,
+                json!({
+                    "id": amoy_id, "name": "Amoy provider", "description": "On Amoy",
+                    "managers": [format!("{MANAGER:#x}")], "isApproved": true,
+                    "isProgrammatic": false, "maxItems": "5", "consumedSlots": "0",
+                    "availableSlots": "5",
+                })
+            )
+        );
+        let managers = format!("/lambdas/third-party-integrations/managers/{MANAGER:#x}");
+        let (status, managed) = get(&amoy, &managers).await;
+        assert_eq!(status, StatusCode::OK, "{managed}");
+        assert_eq!(managed.as_array().unwrap().len(), 1, "{managed}");
+        assert_eq!(managed[0]["id"], amoy_id);
+        assert_eq!(
+            third_party_index::receipts(pool, AMOY.chain, amoy_id, "0x00")
+                .await
+                .unwrap(),
+            Some(vec![])
+        );
+
+        settings.market.indexes.chain_id_matic = POLYGON.chain;
+        let on_mainnet = Arc::new(MarketplaceState::new(
+            pool.clone(),
             crate::http::Outbound::for_tests(),
             settings,
         ));
-        for path in [
-            INTEGRATIONS,
-            "/lambdas/third-party-integrations/providers/missing",
-        ] {
-            let (status, body) = get(&unknown, path).await;
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-            assert_eq!(body["source"], "third-party-registry-index");
-            assert_eq!(body["configure"], "ETH_NETWORK");
+        for route in [INTEGRATIONS, path.as_str(), managers.as_str()] {
+            assert_registry_unavailable(
+                &on_mainnet,
+                route,
+                "The third-party registry index has no current publication",
+            )
+            .await;
         }
+        drop(amoy);
+        drop(on_mainnet);
         db.drop().await;
     }
 
@@ -1376,10 +1327,22 @@ mod tests {
         for path in [
             INTEGRATIONS,
             "/lambdas/third-party-integrations/providers/missing",
+            &format!("/lambdas/third-party-integrations/managers/{MANAGER:#x}"),
         ] {
             assert_registry_unavailable(&state, path, "Cannot read the third-party registry index")
                 .await;
         }
+        let (status, body) = get(
+            &state,
+            &format!("/lambdas/users/{MANAGER:#x}/third-party-wearables"),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_GATEWAY,
+            "an unreadable registry is lamb2's fetcher error, never an empty list: {body}"
+        );
+        assert_eq!(body["error"], FETCHER_ERROR);
         db.drop().await;
     }
 
@@ -1396,55 +1359,6 @@ mod tests {
             crate::http::Outbound::for_tests(),
             settings,
         ));
-        let mut fallback_settings = Settings::for_tests();
-        fallback_settings
-            .market
-            .indexes
-            .third_party_registry_enabled = true;
-        let graph = axum::Router::new().route(
-            "/",
-            axum::routing::post(|Json(request): Json<Value>| async move {
-                if let Some(id) = request["variables"]["id"].as_str() {
-                    let provider = match id {
-                        ID | "configured-fallback" => json!({
-                            "id": id,
-                            "metadata": {"thirdParty": {"name": "Graph provider", "description": "Fallback"}},
-                            "managers": [format!("{MANAGER:#x}")],
-                            "isApproved": false,
-                            "isProgrammatic": true,
-                            "maxItems": "340282366920938463463374607431768211455",
-                            "consumedSlots": "340282366920938463463374607431768211448",
-                        }),
-                        "graph-invalid-counter" => json!({
-                            "id": id, "metadata": {"thirdParty": null}, "managers": [],
-                            "isApproved": false, "isProgrammatic": false,
-                            "maxItems": "20", "consumedSlots": "",
-                        }),
-                        _ => Value::Null,
-                    };
-                    if id == "graph-error" {
-                        return Json(json!({"errors": [{"message": "query failed"}]}));
-                    }
-                    return Json(json!({"data": {"thirdParty": provider}}));
-                }
-                Json(json!({"data": {"thirdParties": [{"id": "configured-fallback"}]}}))
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let graph_url = format!("http://{}/", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, graph).await.unwrap() });
-        fallback_settings.third_party_registry_subgraph_url = Some(graph_url.clone());
-        let fallback_state = Arc::new(MarketplaceState::new(
-            pool.clone(),
-            crate::http::Outbound::for_tests(),
-            fallback_settings,
-        ));
-        fallback_state
-            .test_allow_loopback
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(fallback_state.polygon_index_rpc_url().is_none());
         let path = format!("/lambdas/third-party-integrations/providers/{ID}");
         let manager = format!("{MANAGER:#x}");
         let managers_path = format!(
@@ -1459,50 +1373,6 @@ mod tests {
             )
             .await;
         }
-        assert_eq!(
-            get(&fallback_state, INTEGRATIONS).await,
-            (
-                StatusCode::OK,
-                json!({"data": [{"urn": "configured-fallback"}]})
-            )
-        );
-        let graph_details = json!({
-            "id": ID, "name": "Graph provider", "description": "Fallback",
-            "managers": [format!("{MANAGER:#x}")], "isApproved": false, "isProgrammatic": true,
-            "maxItems": "340282366920938463463374607431768211455",
-            "consumedSlots": "340282366920938463463374607431768211448", "availableSlots": "7",
-        });
-        assert_eq!(
-            get(&fallback_state, &path).await,
-            (StatusCode::OK, graph_details.clone())
-        );
-        assert_eq!(
-            get(
-                &fallback_state,
-                "/lambdas/third-party-integrations/providers/missing"
-            )
-            .await
-            .0,
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            get(
-                &fallback_state,
-                "/lambdas/third-party-integrations/providers/graph-error"
-            )
-            .await
-            .0,
-            StatusCode::BAD_GATEWAY
-        );
-        assert_eq!(
-            get(
-                &fallback_state,
-                "/lambdas/third-party-integrations/providers/graph-invalid-counter",
-            )
-            .await
-            .0,
-            StatusCode::BAD_GATEWAY
-        );
 
         let logs = [
             log(
@@ -1622,67 +1492,49 @@ mod tests {
                 })
             )
         );
+        let mut sepolia_settings = state.settings.clone();
+        sepolia_settings.eth_network = "ethereum-sepolia".into();
+        assert!(!sepolia_settings.writes_catalogue());
+        sepolia_settings.check_writer_pair().unwrap();
+        let serving_sepolia = |settings: &Settings| {
+            Arc::new(MarketplaceState::new(
+                pool.clone(),
+                crate::http::Outbound::for_tests(),
+                settings.clone(),
+            ))
+        };
+        sepolia_settings.market.indexes.chain_id_matic = ChainNet::Matic.chain_id();
+        let on_mainnet_chain = serving_sepolia(&sepolia_settings);
         assert_eq!(
-            get(&fallback_state, INTEGRATIONS).await,
-            get(&state, INTEGRATIONS).await
+            get(&on_mainnet_chain, INTEGRATIONS).await,
+            get(&state, INTEGRATIONS).await,
+            "the served API chain does not select the registry"
         );
-        assert_eq!(get(&fallback_state, &path).await, get(&state, &path).await);
         assert_eq!(
-            get(
-                &fallback_state,
-                "/lambdas/third-party-integrations/providers/configured-fallback"
+            get(&on_mainnet_chain, &path).await,
+            get(&state, &path).await,
+            "the served API chain does not select the registry"
+        );
+        sepolia_settings.market.indexes.chain_id_matic = AMOY.chain;
+        let on_amoy = serving_sepolia(&sepolia_settings);
+        for route in [INTEGRATIONS, path.as_str()] {
+            assert_registry_unavailable(
+                &on_amoy,
+                route,
+                "The third-party registry index has no current publication",
             )
-            .await
-            .0,
-            StatusCode::NOT_FOUND,
-            "a ready native miss must not select the fallback"
-        );
-        let mut amoy_settings = state.settings.clone();
-        amoy_settings.eth_network = "ethereum-sepolia".into();
-        let amoy_chain = super::super::listings::MATIC_AMOY;
-        assert!(!amoy_settings.writes_catalogue());
-        amoy_settings.check_writer_pair().unwrap();
-        for worker_chain in [ChainNet::Matic.chain_id(), amoy_chain] {
-            amoy_settings.market.indexes.chain_id_matic = worker_chain;
-            for registry_enabled in [false, true] {
-                amoy_settings.market.indexes.third_party_registry_enabled = registry_enabled;
-                let amoy = Arc::new(MarketplaceState::new(
-                    pool.clone(),
-                    crate::http::Outbound::for_tests(),
-                    amoy_settings.clone(),
-                ));
-                assert_eq!(
-                    get(&amoy, INTEGRATIONS).await,
-                    (StatusCode::OK, json!({"data": []})),
-                    "served Sepolia, Polygon worker chain {worker_chain}, registry enabled: {registry_enabled}"
-                );
-                assert_eq!(
-                    get(&amoy, &path).await.0,
-                    StatusCode::NOT_FOUND,
-                    "served Sepolia, Polygon worker chain {worker_chain}, registry enabled: {registry_enabled}"
-                );
-            }
+            .await;
         }
-
-        // An explicit Graph URL works on a reader even when the local database
-        // has a current registry for another chain.
-        amoy_settings.market.indexes.chain_id_matic = ChainNet::Matic.chain_id();
-        amoy_settings.third_party_registry_subgraph_url = Some(graph_url);
-        let amoy = Arc::new(MarketplaceState::new(
-            pool.clone(),
-            crate::http::Outbound::for_tests(),
-            amoy_settings,
-        ));
-        amoy.test_allow_loopback
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(
-            get(&amoy, INTEGRATIONS).await,
-            (
-                StatusCode::OK,
-                json!({"data": [{"urn": "configured-fallback"}]})
+        sepolia_settings.market.indexes.third_party_registry_enabled = false;
+        let switched_off = serving_sepolia(&sepolia_settings);
+        for route in [INTEGRATIONS, path.as_str()] {
+            assert_registry_unavailable(
+                &switched_off,
+                route,
+                "The third-party registry index is disabled",
             )
-        );
-        assert_eq!(get(&amoy, &path).await, (StatusCode::OK, graph_details));
+            .await;
+        }
         let approved = approved_providers(&state).await.unwrap();
         assert_eq!(approved.len(), 2);
         let mut indexing_amoy = state.settings.clone();
@@ -1847,7 +1699,6 @@ mod tests {
                 .unwrap(),
             None
         );
-        drop(fallback_state);
         drop(state);
         db.drop().await;
     }

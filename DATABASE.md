@@ -2798,7 +2798,7 @@ creator started before registering it, written rarely.
 On Polygon the registry is the shop's published index (see "Third-party
 registry"), read and never written through
 `services/catalyst/chain-index/src/third_party_index.rs`, the reader the
-shop's Lambda provider routes use. One statement returns the latest
+shop's Lambda provider routes use on every chain. One statement returns the latest
 version of every provider at the `third_party_registry` cursor's published
 block; another returns a provider's receipts with a given cheque digest at
 that block. Both take the Polygon chain they are asked for — the builder
@@ -7360,23 +7360,18 @@ submission state still belong to the service that processes the submission.
 `GET /lambdas/third-party-integrations` lists approved providers.
 `GET /lambdas/third-party-integrations/providers/{id}` reads one
 provider and includes its decimal slot counters, including for an unapproved
-provider. Both routes use the API reader's served chain from `ETH_NETWORK`
-to select the native Polygon registry on chain 137. Without a configured
-registry subgraph, a disabled index, unavailable publication or database
-query error returns `503 third-party-registry-index` with `Retry-After: 60`.
-A configured `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` can serve either read
-when native data is unavailable. The by-ID route asks the subgraph for the
-requested ID and calculates available slots from its two unsigned decimal
-counters. A failed read or invalid counter from the subgraph returns 502.
-The native response reports the registry's approval flag. The fallback
-reports the subgraph's `isApproved` field, which is false on provider
-creation while the root is empty.
-[Subgraph provider mapping](https://github.com/decentraland/tpr-graph/blob/53b3e068b02a9f26031c904c8b5821c80b8684e7/src/modules/ThirdParty/index.ts).
+provider. `GET /lambdas/third-party-integrations/managers/{address}` lists
+the providers that address manages. Every one of them, and the third-party
+wearables of a holder, reads this index on the Polygon chain the node
+indexes (`MARKETPLACE_INDEX_CHAIN_ID_MATIC`, Amoy on a Sepolia node), so the
+routes always agree. None of them reads a registry subgraph. A disabled
+index, an unavailable publication or a database query error returns `503
+third-party-registry-index` with `Retry-After: 60`; an unreadable registry
+answers the holder routes with lamb2's 502 fetcher error, never an empty
+list.
 
 A current registry with no approved providers returns `200 {"data":[]}` on
 the list. A registry with no matching ID returns 404 on the by-ID route.
-Sepolia/Amoy uses the same empty and missing responses when no registry
-subgraph is configured.
 
 ## Collections index
 
