@@ -136,6 +136,8 @@ impl LogFilter {
 
 #[cfg(test)]
 mod tests {
+    use bevy::log::tracing_subscriber::layer::SubscriberExt;
+
     use super::*;
 
     fn log_filter(startup: &str) -> LogFilter {
@@ -147,24 +149,44 @@ mod tests {
         }
     }
 
+    /// Runs `test` under a subscriber filtered by `filter`'s live level filter.
+    fn with_subscriber(filter: RuntimeFilter, test: impl FnOnce()) {
+        let subscriber = Registry::default().with(filter);
+        tracing::subscriber::with_default(subscriber, test);
+    }
+
+    fn comms_debug() -> bool {
+        tracing::enabled!(target: "comms", tracing::Level::DEBUG)
+    }
+
+    fn scene_runner_info() -> bool {
+        tracing::enabled!(target: "scene_runner", tracing::Level::INFO)
+    }
+
     #[test]
     fn directives_replace_the_filter_and_startup_restores_it() {
         let mut filter = log_filter("info");
-        filter.set("warn,comms=debug").unwrap();
-        assert_eq!(
-            filter.current(),
-            EnvFilter::new("warn,comms=debug").to_string()
-        );
-        filter.reset();
-        assert_eq!(filter.current(), filter.startup());
+        with_subscriber(filter.filter.clone(), || {
+            assert!(!comms_debug());
+            filter.set("warn,comms=debug").unwrap();
+            assert!(comms_debug());
+            assert!(!scene_runner_info());
+            filter.reset();
+            assert!(!comms_debug());
+            assert!(scene_runner_info());
+            assert_eq!(filter.current(), filter.startup());
+        });
     }
 
     #[test]
     fn an_invalid_directive_keeps_the_current_filter() {
         let mut filter = log_filter("info");
-        filter.set("comms=debug").unwrap();
-        let current = filter.current().to_owned();
-        assert!(filter.set("comms=loud").is_err());
-        assert_eq!(filter.current(), current);
+        with_subscriber(filter.filter.clone(), || {
+            filter.set("comms=debug").unwrap();
+            let current = filter.current().to_owned();
+            assert!(filter.set("comms=loud").is_err());
+            assert!(comms_debug());
+            assert_eq!(filter.current(), current);
+        });
     }
 }
