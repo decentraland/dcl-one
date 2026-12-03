@@ -13,7 +13,7 @@ use chrono::NaiveDateTime;
 use sqlx::Row;
 
 use super::calls::PurchaseMode;
-use super::claims::PENDING_TAKEOVER_SECS;
+use super::claims::RECORDED_PENDING_TAKEOVER_SECS;
 use super::recorded::{self, Ledger, Recheck};
 use crate::evm::signer::{DirectSigner, ReceiptOutcome};
 use crate::evm::{State, now};
@@ -195,7 +195,7 @@ pub async fn reconcile_escrow_actions_once(
     let chain = crate::types::chain_id_column(signer.chain_id())?;
     // A failure here only delays the sweep to the next pass; the receipt
     // reconciliation below still runs.
-    let failed = fail_stale_keyless_escrow_actions(&state.pool, chain, pass_clock)
+    let failed = fail_stale_keyless_escrow_actions(&state.pool, chain)
         .await
         .unwrap_or_else(|e| {
             tracing::warn!(error = %e, "reconcile: stale keyless escrow sweep failed; will retry next tick");
@@ -206,7 +206,8 @@ pub async fn reconcile_escrow_actions_once(
 
 /// Marks `error` the keyless escrow actions (`idempotency_key IS NULL`) left
 /// `pending` with no recorded transaction for longer than
-/// [`PENDING_TAKEOVER_SECS`] as of the pass clock: their caller stopped
+/// [`RECORDED_PENDING_TAKEOVER_SECS`] on the database clock, which stamped
+/// their insert: their caller stopped
 /// before recording, so nothing was sent, and with no key no claim can ever
 /// take them over. Only `write_ahead` rows: one kept from before that rule may
 /// have been sent before its record. Fenced like the record, so a caller
@@ -215,21 +216,19 @@ pub async fn reconcile_escrow_actions_once(
 async fn fail_stale_keyless_escrow_actions(
     pool: &sqlx::PgPool,
     chain: i64,
-    pass_clock: NaiveDateTime,
 ) -> Result<u64, sqlx::Error> {
     let failed = sqlx::query(
         "UPDATE shop.escrow_actions SET status = 'error', updated_at = timezone('UTC', now()) \
          WHERE id IN (\
            SELECT id FROM shop.escrow_actions \
            WHERE status = 'pending' AND idempotency_key IS NULL AND write_ahead AND tx_hash IS NULL \
-             AND chain_id = $1 AND updated_at < $2 - make_interval(secs => $3) \
-           ORDER BY id LIMIT $4) \
+             AND chain_id = $1 AND updated_at < timezone('UTC', now()) - make_interval(secs => $2) \
+           ORDER BY id LIMIT $3) \
            AND status = 'pending' AND idempotency_key IS NULL AND write_ahead AND tx_hash IS NULL \
-           AND updated_at < $2 - make_interval(secs => $3)",
+           AND updated_at < timezone('UTC', now()) - make_interval(secs => $2)",
     )
     .bind(chain)
-    .bind(pass_clock)
-    .bind(f64::from(PENDING_TAKEOVER_SECS))
+    .bind(f64::from(RECORDED_PENDING_TAKEOVER_SECS))
     .bind(DUE_BATCH)
     .execute(pool)
     .await?

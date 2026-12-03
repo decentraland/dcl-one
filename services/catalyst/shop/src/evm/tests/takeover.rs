@@ -5,6 +5,7 @@
 //! keyless escrow action left `pending` is marked `error` by the reconciler.
 
 use super::*;
+use crate::checkout::claims::{RECORDED_PENDING_TAKEOVER_SECS, StampedClaim};
 use crate::checkout::recorded::{self, Ledger};
 
 const RELEASE: &str = "/v1/escrow/release";
@@ -15,7 +16,7 @@ fn release_body() -> Value {
 }
 
 /// The claim the release handler makes for [`release_body`].
-async fn claim_release(pool: &PgPool, key: &str, at: chrono::NaiveDateTime) -> Claim {
+async fn claim_release(pool: &PgPool, key: &str) -> StampedClaim {
     claim_escrow_action(
         pool,
         &EscrowActionClaim {
@@ -27,23 +28,24 @@ async fn claim_release(pool: &PgPool, key: &str, at: chrono::NaiveDateTime) -> C
             escrow_address: ESCROW,
             chain_id: 137,
         },
-        at,
     )
     .await
     .expect("claim")
 }
 
 /// Moves a row's `updated_at` past the takeover delay, as a caller that
-/// stopped after its claim leaves it.
-async fn age_claim(pool: &PgPool, table: &str, key: &str) {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE shop.{table} SET updated_at = updated_at - interval '3 minutes' \
-         WHERE idempotency_key = $1"
+/// stopped after its claim leaves it, and returns the moved stamp (the
+/// abandoned caller's claim time).
+async fn age_claim(pool: &PgPool, table: &str, key: &str) -> chrono::NaiveDateTime {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "UPDATE shop.{table} SET updated_at = updated_at - make_interval(secs => $2) \
+         WHERE idempotency_key = $1 RETURNING updated_at"
     )))
     .bind(key)
-    .execute(pool)
+    .bind(f64::from(RECORDED_PENDING_TAKEOVER_SECS + 60))
+    .fetch_one(pool)
     .await
-    .unwrap();
+    .unwrap()
 }
 
 /// The NAME registrar of the state's names chain, as a claim stores it.
@@ -88,8 +90,7 @@ async fn an_abandoned_escrow_claim_is_taken_over_after_the_grace_and_sent_once()
     let state = scripted_escrow_state(&db.pool, chain.clone()).await;
     let app = router(state.clone());
     let key = format!("release:{}", Uuid::new_v4());
-    let abandoned_at = now();
-    assert!(claim_release(&db.pool, &key, abandoned_at).await.claimed);
+    assert!(claim_release(&db.pool, &key).await.claim.claimed);
 
     let (status, reply) = keyed_post(&app, RELEASE, &key, &release_body()).await;
     assert_eq!(status, 409, "a fresh claim is in flight: {reply}");
@@ -101,8 +102,7 @@ async fn an_abandoned_escrow_claim_is_taken_over_after_the_grace_and_sent_once()
         "pending"
     );
 
-    age_claim(&db.pool, "escrow_actions", &key).await;
-    let abandoned_at = abandoned_at - chrono::Duration::minutes(3);
+    let abandoned_at = age_claim(&db.pool, "escrow_actions", &key).await;
     let (status, reply) = keyed_post(&app, RELEASE, &key, &release_body()).await;
     assert_eq!(status, 200, "a stale claim is taken over: {reply}");
     let sent = chain.accepted_hashes();
@@ -168,11 +168,10 @@ async fn an_abandoned_name_transfer_claim_is_taken_over_after_the_grace_and_sent
             to_address: BUYER,
             chain_id: i64::try_from(state.settings.names_chain_id).unwrap(),
         },
-        now(),
     )
     .await
     .unwrap();
-    assert!(claim.claimed);
+    assert!(claim.claim.claimed);
     let body = json!({ "tokenId": "7", "toAddress": BUYER });
 
     let (status, reply) = keyed_post(&app, TRANSFER, &key, &body).await;
@@ -218,22 +217,21 @@ async fn concurrent_takeovers_of_a_stale_claim_send_once() {
     let app = router(state.clone());
 
     let key = format!("release:{}", Uuid::new_v4());
-    assert!(claim_release(&db.pool, &key, now()).await.claimed);
+    assert!(claim_release(&db.pool, &key).await.claim.claimed);
     age_claim(&db.pool, "escrow_actions", &key).await;
-    let at = now();
-    let (a, b) = tokio::join!(
-        claim_release(&db.pool, &key, at),
-        claim_release(&db.pool, &key, at + chrono::Duration::milliseconds(1)),
-    );
+    let (a, b) = tokio::join!(claim_release(&db.pool, &key), claim_release(&db.pool, &key),);
     assert_eq!(
-        [a.rearmed, b.rearmed].iter().filter(|r| **r).count(),
+        [a.claim.rearmed, b.claim.rearmed]
+            .iter()
+            .filter(|r| **r)
+            .count(),
         1,
         "{a:?} {b:?}"
     );
-    assert!(!a.claimed && !b.claimed);
+    assert!(!a.claim.claimed && !b.claim.claimed);
 
     let key = format!("release:{}", Uuid::new_v4());
-    assert!(claim_release(&db.pool, &key, now()).await.claimed);
+    assert!(claim_release(&db.pool, &key).await.claim.claimed);
     age_claim(&db.pool, "escrow_actions", &key).await;
     let body = release_body();
     let (first, second) = tokio::join!(
@@ -326,7 +324,7 @@ async fn an_escrow_rearm_for_another_action_is_refused() {
     let app = router(state.clone());
 
     let key = format!("release:{}", Uuid::new_v4());
-    assert!(claim_release(&db.pool, &key, now()).await.claimed);
+    assert!(claim_release(&db.pool, &key).await.claim.claimed);
     age_claim(&db.pool, "escrow_actions", &key).await;
     let other_token = json!({ "collection": CLAIM_COLLECTION, "tokenId": "8", "buyer": BUYER });
     let (status, reply) = keyed_post(&app, RELEASE, &key, &other_token).await;
@@ -372,7 +370,8 @@ async fn an_escrow_rearm_for_another_action_is_refused() {
 }
 
 /// The reconciler marks a keyless escrow action left `pending` with nothing
-/// recorded `error` once the grace passes, and leaves a fresh one, a keyed
+/// recorded `error` once the grace passes on the database clock, and leaves
+/// a fresh one (four minutes old, inside the grace), a keyed
 /// one and one kept from before write-ahead claims alone.
 #[tokio::test]
 async fn a_stale_keyless_escrow_action_is_marked_error_by_the_reconciler() {
@@ -381,23 +380,24 @@ async fn a_stale_keyless_escrow_action_is_marked_error_by_the_reconciler() {
     };
     let chain = Arc::new(ScriptedChain::default());
     let state = scripted_escrow_state(&db.pool, chain.clone()).await;
-    let insert = |key: Option<String>, write_ahead: bool, age_minutes: i64| {
+    let insert = |key: Option<String>, write_ahead: bool, age_minutes: i32| {
         let pool = db.pool.clone();
         async move {
             sqlx::query_scalar::<_, i64>(
                 "INSERT INTO shop.escrow_actions (idempotency_key, action, chain_id, status, \
-                 write_ahead, updated_at) VALUES ($1, 'reclaim', 137, 'pending', $2, $3) RETURNING id",
+                 write_ahead, updated_at) VALUES ($1, 'reclaim', 137, 'pending', $2, \
+                 timezone('UTC', now()) - make_interval(mins => $3)) RETURNING id",
             )
             .bind(key)
             .bind(write_ahead)
-            .bind(now() - chrono::Duration::minutes(age_minutes))
+            .bind(age_minutes)
             .fetch_one(&pool)
             .await
             .unwrap()
         }
     };
     let stale = insert(None, true, 10).await;
-    let fresh = insert(None, true, -10).await;
+    let fresh = insert(None, true, 4).await;
     let legacy = insert(None, false, 10).await;
     let keyed = insert(Some(format!("reclaim:{}", Uuid::new_v4())), true, 10).await;
 
@@ -440,10 +440,11 @@ async fn the_claim_time_alone_fences_the_abandoned_caller() {
     let polygon = state.transaction.direct_signer().unwrap();
 
     let key = format!("release:{}", Uuid::new_v4());
-    let abandoned_at = now() - chrono::Duration::minutes(5);
-    assert!(claim_release(&db.pool, &key, abandoned_at).await.claimed);
-    let t1 = now();
-    assert!(claim_release(&db.pool, &key, t1).await.rearmed);
+    assert!(claim_release(&db.pool, &key).await.claim.claimed);
+    let abandoned_at = age_claim(&db.pool, "escrow_actions", &key).await;
+    let takeover = claim_release(&db.pool, &key).await;
+    assert!(takeover.claim.rearmed);
+    let t1 = takeover.claimed_at.unwrap();
     let id = recorded::id_of(&db.pool, Ledger::EscrowActions, &key)
         .await
         .unwrap();
@@ -477,7 +478,7 @@ async fn the_claim_time_alone_fences_the_abandoned_caller() {
     let eth = state.eth_signer.as_ref().unwrap();
     let transfer = format!("transfer-{}", Uuid::new_v4());
     let registrar = registrar_of(&state);
-    let claim = |at| {
+    let claim = || {
         let pool = db.pool.clone();
         let transfer = transfer.clone();
         let registrar = registrar.clone();
@@ -492,15 +493,16 @@ async fn the_claim_time_alone_fences_the_abandoned_caller() {
                     to_address: BUYER,
                     chain_id: 1,
                 },
-                at,
             )
             .await
             .unwrap()
         }
     };
-    assert!(claim(abandoned_at).await.claimed);
-    let t1 = now();
-    assert!(claim(t1).await.rearmed);
+    assert!(claim().await.claim.claimed);
+    let abandoned_at = age_claim(&db.pool, "name_transfers", &transfer).await;
+    let takeover = claim().await;
+    assert!(takeover.claim.rearmed);
+    let t1 = takeover.claimed_at.unwrap();
     let id = recorded::id_of(&db.pool, Ledger::NameTransfers, &transfer)
         .await
         .unwrap();
@@ -525,11 +527,11 @@ async fn the_claim_time_alone_fences_the_abandoned_caller() {
         "T1's transfer went out once"
     );
 
-    let keyless: i64 = sqlx::query_scalar(
-        "INSERT INTO shop.escrow_actions (action, chain_id, status, write_ahead, created_at, \
-         updated_at) VALUES ('reclaim', 137, 'pending', true, $1, $1) RETURNING id",
+    let (keyless, abandoned_at): (i64, chrono::NaiveDateTime) = sqlx::query_as(
+        "INSERT INTO shop.escrow_actions (action, chain_id, status, write_ahead, updated_at) \
+         VALUES ('reclaim', 137, 'pending', true, timezone('UTC', now()) - interval '10 minutes') \
+         RETURNING id, updated_at",
     )
-    .bind(abandoned_at)
     .fetch_one(&db.pool)
     .await
     .unwrap();
@@ -574,7 +576,7 @@ async fn escrow_claims_compare_the_normalized_token_and_name_an_escrow_change() 
     let app = router(state.clone());
 
     let key = format!("release:{}", Uuid::new_v4());
-    assert!(claim_release(&db.pool, &key, now()).await.claimed);
+    assert!(claim_release(&db.pool, &key).await.claim.claimed);
     age_claim(&db.pool, "escrow_actions", &key).await;
     let padded = json!({ "collection": CLAIM_COLLECTION, "tokenId": "007", "buyer": BUYER });
     let (status, reply) = keyed_post(&app, RELEASE, &key, &padded).await;
@@ -582,7 +584,7 @@ async fn escrow_claims_compare_the_normalized_token_and_name_an_escrow_change() 
     assert_eq!(chain.accepted_hashes().len(), 1);
 
     let moved = format!("release:{}", Uuid::new_v4());
-    assert!(claim_release(&db.pool, &moved, now()).await.claimed);
+    assert!(claim_release(&db.pool, &moved).await.claim.claimed);
     sqlx::query(
         "UPDATE shop.escrow_actions SET status = 'error', escrow_address = $2 \
          WHERE idempotency_key = $1",
@@ -599,5 +601,75 @@ async fn escrow_claims_compare_the_normalized_token_and_name_an_escrow_change() 
         "{reply}"
     );
     assert_eq!(chain.accepted_hashes().len(), 1, "nothing more was sent");
+    db.drop().await;
+}
+
+/// A claim re-armed after a dead release first checks its released hashes,
+/// and restores one that mined after all. That restore is fenced on the
+/// claim time too: a caller whose claim was taken over while it was still
+/// `pending` restores nothing and sends nothing, and the row stays the new
+/// claimant's, which then restores the mined hash once.
+#[tokio::test]
+async fn a_taken_over_claim_restores_no_mined_released_hash() {
+    let Some(db) = crate::test_db::OwnDatabase::create("takeover_restore_fence").await else {
+        return;
+    };
+    let chain = Arc::new(ScriptedChain::default());
+    let state = scripted_escrow_state(&db.pool, chain.clone()).await;
+    let polygon = state.transaction.direct_signer().unwrap();
+    let mined = format!("{:#x}", B256::repeat_byte(0x5c));
+    chain.mined_elsewhere.lock().unwrap().push(mined.clone());
+
+    let key = format!("release:{}", Uuid::new_v4());
+    assert!(claim_release(&db.pool, &key).await.claim.claimed);
+    sqlx::query(
+        "UPDATE shop.escrow_actions SET released_tx_hashes = ARRAY[$2] WHERE idempotency_key = $1",
+    )
+    .bind(&key)
+    .bind(&mined)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let abandoned_at = age_claim(&db.pool, "escrow_actions", &key).await;
+    let takeover = claim_release(&db.pool, &key).await;
+    assert!(takeover.claim.rearmed);
+    let t1 = takeover.claimed_at.unwrap();
+    let id = recorded::id_of(&db.pool, Ledger::EscrowActions, &key)
+        .await
+        .unwrap();
+
+    let late = recorded::send_recorded(
+        &db.pool,
+        polygon,
+        Ledger::EscrowActions,
+        id,
+        abandoned_at,
+        noop_call(),
+    )
+    .await;
+    assert!(matches!(late, Err(ApiError::Conflict(_))), "{late:?}");
+    assert!(chain.accepted_hashes().is_empty(), "nothing was sent");
+    assert!(
+        pending_at(&db.pool, "escrow_actions", &key, t1).await,
+        "the new claimant's row is untouched"
+    );
+
+    let restored = recorded::send_recorded(
+        &db.pool,
+        polygon,
+        Ledger::EscrowActions,
+        id,
+        t1,
+        noop_call(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(restored, mined, "the mined hash is restored, not resent");
+    assert!(chain.accepted_hashes().is_empty(), "nothing new was signed");
+    let row = recorded_action(&db.pool, "escrow_actions", &key).await;
+    assert_eq!(
+        (row.status.as_str(), row.tx_hash.as_deref()),
+        ("sent", Some(mined.as_str()))
+    );
     db.drop().await;
 }

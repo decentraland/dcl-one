@@ -17006,7 +17006,8 @@ CREATE INDEX broker_purchases_unsettled_idx
 -- `released` by this release back to `active`. A row recorded before these
 -- columns has no `signed_tx` and is settled from its receipt alone.
 -- `write_ahead` marks a row claimed under the record-before-send rule: one
--- left `pending` with no `tx_hash` sent nothing, so after two minutes a
+-- left `pending` with no `tx_hash` sent nothing, so after five minutes (on
+-- the database clock, which stamps every claim) a
 -- claim with its key (and the same action, collection, token, buyer and
 -- escrow) takes it over, and the reconciler marks a keyless one `error`. A
 -- row kept from before that rule stays false and is never taken over.

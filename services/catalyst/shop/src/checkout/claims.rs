@@ -1,10 +1,12 @@
 //! One round trip that claims an idempotency key before a broadcast:
 //! `claimed` when this call inserted the row, `rearmed` when a prior 'error'
-//! row or a stale write-ahead 'pending' one (see [`PENDING_TAKEOVER_SECS`])
-//! was reset to 'pending', and the pre-existing row's `status`/`tx_hash` as
-//! they were before this call, so a re-armed claim reports its prior status.
-//! Both `None` with nothing claimed means another claim landed concurrently,
-//! read as in flight. `$now` is the request clock.
+//! row or a stale write-ahead 'pending' one (see [`BROKER_PENDING_TAKEOVER_SECS`]
+//! and [`RECORDED_PENDING_TAKEOVER_SECS`]) was reset to 'pending', and the
+//! pre-existing row's `status`/`tx_hash` as they were before this call, so a
+//! re-armed claim reports its prior status. Both `None` with nothing claimed
+//! means another claim landed concurrently, read as in flight. A broker claim
+//! is stamped with `$now`, the request clock; an escrow action or NAME
+//! transfer claim with the database clock, returned in [`StampedClaim`].
 //!
 //! Credits shares two SQL edges with the broker claim: the claim reads
 //! `credits.checkouts` (`FOR SHARE`, by the id in a `checkout:{id}:{line}`
@@ -28,6 +30,28 @@ impl Claim {
     }
 }
 
+/// An escrow action or NAME transfer claim with the database-clock stamp
+/// (`updated_at`) this call wrote, present when it claimed or re-armed the
+/// row. The claimant passes it as `claimed_at` to its record and failure
+/// mark, which are fenced on `updated_at` still holding it.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct StampedClaim {
+    #[sqlx(flatten)]
+    pub claim: Claim,
+    pub claimed_at: Option<NaiveDateTime>,
+}
+
+/// How long an escrow action or NAME transfer claim may stay `pending` with
+/// no recorded transaction before a new caller may take it over, on the
+/// database clock: the nonce lock's idle-in-transaction bound (5 min, in
+/// `crate::evm::signer`), above the longest wait a caller can spend between
+/// its claim and its record (queued behind the send lock and the nonce lock,
+/// then one signing and the record). Taking over is safe at any age, because
+/// a transaction is sent only after its record, which is fenced on the
+/// claim's `status = 'pending'`, no `tx_hash` and `updated_at`; the delay only
+/// spares an in-flight caller.
+pub const RECORDED_PENDING_TAKEOVER_SECS: u32 = 300;
+
 pub struct EscrowActionClaim<'a> {
     pub key: &'a str,
     pub action: &'a str,
@@ -43,33 +67,35 @@ pub struct EscrowActionClaim<'a> {
 /// re-armed only for the same action, collection, token, buyer and escrow,
 /// so a key reused for another action never sends it under the old row:
 /// one marked `error`, or a `write_ahead` one left `pending` with no recorded
-/// `tx_hash` for [`PENDING_TAKEOVER_SECS`] (its caller stopped before
-/// recording, so nothing was sent). A row kept from before `write_ahead` may
-/// have been sent before its record, so a `pending` one is never taken over.
+/// `tx_hash` for [`RECORDED_PENDING_TAKEOVER_SECS`] on the database clock (its
+/// caller stopped before recording, so nothing was sent). A row kept from
+/// before `write_ahead` may have been sent before its record, so a `pending`
+/// one is never taken over. The claim and the takeover age both read the
+/// database clock, so replicas' clock skew cannot shorten the grace.
 pub async fn claim_escrow_action(
     pool: &PgPool,
     claim: &EscrowActionClaim<'_>,
-    now: NaiveDateTime,
-) -> Result<Claim, sqlx::Error> {
+) -> Result<StampedClaim, sqlx::Error> {
     sqlx::query_as(
         "WITH claim AS (\
            INSERT INTO shop.escrow_actions \
            (idempotency_key, action, collection, token_id, buyer, escrow_address, chain_id, status, write_ahead, created_at, updated_at) \
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', true, $8, $8) \
+           VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', true, timezone('UTC', now()), timezone('UTC', now())) \
            ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING \
-           RETURNING id\
+           RETURNING updated_at\
          ), rearm AS (\
-           UPDATE shop.escrow_actions SET status = 'pending', write_ahead = true, updated_at = $8 \
+           UPDATE shop.escrow_actions SET status = 'pending', write_ahead = true, updated_at = timezone('UTC', now()) \
            WHERE idempotency_key = $1 AND NOT EXISTS (SELECT 1 FROM claim) \
              AND (status = 'error' \
                   OR (status = 'pending' AND write_ahead AND tx_hash IS NULL \
-                      AND updated_at < $8 - make_interval(secs => $9))) \
+                      AND updated_at < timezone('UTC', now()) - make_interval(secs => $8))) \
              AND action = $2 AND collection IS NOT DISTINCT FROM $3 AND token_id IS NOT DISTINCT FROM $4 \
              AND buyer IS NOT DISTINCT FROM $5 AND escrow_address IS NOT DISTINCT FROM $6 \
-           RETURNING id\
+           RETURNING updated_at\
          ) \
          SELECT EXISTS (SELECT 1 FROM claim) AS claimed, EXISTS (SELECT 1 FROM rearm) AS rearmed, \
-                prior.status, prior.tx_hash \
+                prior.status, prior.tx_hash, \
+                COALESCE((SELECT updated_at FROM claim), (SELECT updated_at FROM rearm)) AS claimed_at \
          FROM (SELECT 1) AS one \
          LEFT JOIN shop.escrow_actions AS prior ON prior.idempotency_key = $1",
     )
@@ -80,8 +106,7 @@ pub async fn claim_escrow_action(
     .bind(claim.buyer)
     .bind(claim.escrow_address)
     .bind(claim.chain_id)
-    .bind(now)
-    .bind(f64::from(PENDING_TAKEOVER_SECS))
+    .bind(f64::from(RECORDED_PENDING_TAKEOVER_SECS))
     .fetch_one(pool)
     .await
 }
@@ -103,17 +128,12 @@ pub struct BrokerPurchaseClaim<'a> {
     pub mana_usd_rate_wei: Option<&'a str>,
 }
 
-/// How long a write-ahead claim (a broker purchase, an escrow action or a
-/// NAME transfer) may stay `pending` with no recorded transaction before a
-/// new caller may take it over: longer than one signing (estimate, nonce,
-/// fees) under the send lock. Taking over is safe at any age, because a
-/// transaction is sent only after its record, which is fenced on the claim's
-/// `status = 'pending'`, no `tx_hash` and `updated_at`; the delay only spares
-/// an in-flight caller.
-pub const PENDING_TAKEOVER_SECS: u32 = 120;
-
-/// [`PENDING_TAKEOVER_SECS`], under the name the broker uses.
-pub const BROKER_PENDING_TAKEOVER_SECS: u32 = PENDING_TAKEOVER_SECS;
+/// How long a broker claim may stay `pending` before a new caller may take
+/// it over: longer than one signing (estimate, nonce, fees) under the send
+/// lock. Taking over is safe at any age, because a transaction is sent only
+/// after its record, which is fenced on the claim's `status = 'pending'` and
+/// `updated_at`; the delay only spares an in-flight caller.
+pub const BROKER_PENDING_TAKEOVER_SECS: u32 = 120;
 
 /// Claims a broker purchase. Every claim this binary makes is `write_ahead`:
 /// its transaction is recorded before it is broadcast, so a `write_ahead`
@@ -226,30 +246,30 @@ pub struct NameTransferClaim<'a> {
 /// transfer is built from the request, so a key reused for another transfer
 /// must not send it under the old row. It is re-armed when `error`, or when
 /// `write_ahead` and left `pending` with no recorded `tx_hash` for
-/// [`PENDING_TAKEOVER_SECS`].
+/// [`RECORDED_PENDING_TAKEOVER_SECS`], on the database clock as there.
 pub async fn claim_name_transfer(
     pool: &PgPool,
     claim: &NameTransferClaim<'_>,
-    now: NaiveDateTime,
-) -> Result<Claim, sqlx::Error> {
+) -> Result<StampedClaim, sqlx::Error> {
     sqlx::query_as(
         "WITH claim AS (\
            INSERT INTO shop.name_transfers \
            (idempotency_key, registrar, token_id, from_address, to_address, chain_id, status, write_ahead, created_at, updated_at) \
-           VALUES ($1, $2, $3, $4, $5, $6, 'pending', true, $7, $7) \
+           VALUES ($1, $2, $3, $4, $5, $6, 'pending', true, timezone('UTC', now()), timezone('UTC', now())) \
            ON CONFLICT (idempotency_key) DO NOTHING \
-           RETURNING id\
+           RETURNING updated_at\
          ), rearm AS (\
-           UPDATE shop.name_transfers SET status = 'pending', write_ahead = true, updated_at = $7 \
+           UPDATE shop.name_transfers SET status = 'pending', write_ahead = true, updated_at = timezone('UTC', now()) \
            WHERE idempotency_key = $1 AND NOT EXISTS (SELECT 1 FROM claim) \
              AND (status = 'error' \
                   OR (status = 'pending' AND write_ahead AND tx_hash IS NULL \
-                      AND updated_at < $7 - make_interval(secs => $8))) \
+                      AND updated_at < timezone('UTC', now()) - make_interval(secs => $7))) \
              AND registrar = $2 AND token_id = $3 AND to_address = $5 \
-           RETURNING id\
+           RETURNING updated_at\
          ) \
          SELECT EXISTS (SELECT 1 FROM claim) AS claimed, EXISTS (SELECT 1 FROM rearm) AS rearmed, \
-                prior.status, prior.tx_hash \
+                prior.status, prior.tx_hash, \
+                COALESCE((SELECT updated_at FROM claim), (SELECT updated_at FROM rearm)) AS claimed_at \
          FROM (SELECT 1) AS one \
          LEFT JOIN shop.name_transfers AS prior ON prior.idempotency_key = $1",
     )
@@ -259,8 +279,7 @@ pub async fn claim_name_transfer(
     .bind(claim.from_address)
     .bind(claim.to_address)
     .bind(claim.chain_id)
-    .bind(now)
-    .bind(f64::from(PENDING_TAKEOVER_SECS))
+    .bind(f64::from(RECORDED_PENDING_TAKEOVER_SECS))
     .fetch_one(pool)
     .await
 }

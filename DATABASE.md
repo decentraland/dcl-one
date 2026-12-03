@@ -8610,11 +8610,16 @@ Invariants:
   of sending another.
 - Every claim and keyless insert sets `write_ahead`: its transaction is
   recorded before it is sent, so a `write_ahead` row still `pending` with no
-  `tx_hash` sent nothing. A claim with its key takes such a row over once its
-  `updated_at` is two minutes older than the claim's clock (the broker
-  purchase delay), setting `updated_at` to that clock in the same fenced
-  `UPDATE`: the earlier caller's record, failure mark and restore then match
-  no row, and of two concurrent takeovers only one matches. A row kept from
+  `tx_hash` sent nothing. Each claim and re-arm stamps `updated_at` with the
+  database clock and returns it as the caller's claim time. A claim with the
+  key takes such a row over once its `updated_at` is more than five minutes
+  older than the database clock, the nonce lock's idle-in-transaction bound
+  and so longer than any wait between a claim and its record (queued behind
+  the send lock and the nonce lock, one signing, the record). The same fenced
+  `UPDATE` stamps the new claim time: the earlier caller's record, failure
+  mark and restore then match no row, and of two concurrent takeovers only
+  one matches. Both sides read the database clock, so replicas' clock skew
+  cannot shorten the grace. A row kept from
   before the column (`write_ahead` false) may have been sent before its
   record, so its `pending` is never taken over: a request with its key is
   answered 409 naming manual reconciliation (procedure below).
@@ -8627,8 +8632,9 @@ Invariants:
   `escrow_address` differs (the configured escrow changed), the 409 says so.
 - A keyless escrow action can never be claimed again. Each escrow reconcile
   pass marks `error` up to 100 keyless `write_ahead` rows left `pending`
-  with no `tx_hash` for more than two minutes as of the pass clock
-  (`updated_at` before the pass clock minus 120 s), fenced on those
+  with no `tx_hash` for more than five minutes on the database clock, which
+  also stamped their insert (`updated_at` before `now()` minus 300 s),
+  fenced on those
   same conditions, through `escrow_actions_keyless_pending_idx` (`id` where
   `status = 'pending'` and `idempotency_key IS NULL`). That index holds only
   in-flight keyless rows, so it stays nearly empty and costs one small

@@ -393,14 +393,14 @@ pub async fn transfer(
         ));
     };
 
-    // The claim time fences this caller's record and failure mark.
-    let claimed_at = crate::evm::now();
     let target = TransferTarget {
         registrar: format!("{registrar:#x}"),
         token_id: token_id.to_string(),
         to_address: format!("{to:#x}"),
     };
-    let claim = claim_name_transfer(
+    // The claim's database-clock stamp fences this caller's record and
+    // failure mark.
+    let stamped = claim_name_transfer(
         &state.pool,
         &NameTransferClaim {
             key: &key,
@@ -410,9 +410,9 @@ pub async fn transfer(
             to_address: &target.to_address,
             chain_id: chain_id_column(chain_id)?,
         },
-        claimed_at,
     )
     .await?;
+    let claim = stamped.claim;
 
     // A re-armed claim reports the status it had before (`error`, or
     // `pending` for a stale claim taken over) and is this caller's to send.
@@ -423,6 +423,11 @@ pub async fn transfer(
         return Ok(Json(json!({ "ok": true, "txHash": tx })));
     }
 
+    let claimed_at = stamped.claimed_at.ok_or_else(|| {
+        ApiError::Internal(format!(
+            "name transfer {key:?} was claimed without a claim stamp"
+        ))
+    })?;
     let call = build_name_transfer(registrar, relayer, to, token_id);
     let id = recorded::id_of(&state.pool, Ledger::NameTransfers, &key).await?;
     let tx = recorded::send_recorded(

@@ -181,10 +181,10 @@ async fn broadcast_action(
     let escrow_hex = format!("{escrow:#x}");
     let chain_id = chain_id_column(state.settings.collections_chain_id)?;
 
-    // The claim time fences this caller's record and failure mark: a row
-    // re-armed by another caller since then is not this caller's to send.
-    let claimed_at = crate::evm::now();
-    let id = match idem {
+    // The claim's database-clock stamp fences this caller's record and
+    // failure mark: a row re-armed by another caller since then is not this
+    // caller's to send.
+    let (id, claimed_at) = match idem {
         Some(key) => {
             let request = EscrowActionClaim {
                 key,
@@ -195,7 +195,8 @@ async fn broadcast_action(
                 escrow_address: &escrow_hex,
                 chain_id,
             };
-            let claim = claim_escrow_action(&state.pool, &request, claimed_at).await?;
+            let stamped = claim_escrow_action(&state.pool, &request).await?;
+            let claim = stamped.claim;
 
             // A re-armed claim reports the status it had before (`error`, or
             // `pending` for a stale claim taken over) and is this caller's
@@ -226,17 +227,26 @@ async fn broadcast_action(
                     }
                 }
             }
-            recorded::id_of(&state.pool, Ledger::EscrowActions, key).await?
+            let claimed_at = stamped.claimed_at.ok_or_else(|| {
+                ApiError::Internal(format!(
+                    "escrow action {key:?} was claimed without a claim stamp"
+                ))
+            })?;
+            (
+                recorded::id_of(&state.pool, Ledger::EscrowActions, key).await?,
+                claimed_at,
+            )
         }
         // Without a key the row is inserted `pending` first, so the
         // transaction is still recorded before it is sent. Such a row can
         // never be claimed again; the reconciler marks it `error` once it is
         // left `pending` with nothing recorded past the takeover delay.
         None => {
-            sqlx::query_scalar(
+            sqlx::query_as(
                 "INSERT INTO shop.escrow_actions \
                  (action, collection, token_id, buyer, escrow_address, chain_id, status, write_ahead, created_at, updated_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, 'pending', true, $7, $7) RETURNING id",
+                 VALUES ($1, $2, $3, $4, $5, $6, 'pending', true, timezone('UTC', now()), timezone('UTC', now())) \
+                 RETURNING id, updated_at",
             )
             .bind(action.as_str())
             .bind(collection_hex)
@@ -244,7 +254,6 @@ async fn broadcast_action(
             .bind(buyer_hex)
             .bind(&escrow_hex)
             .bind(chain_id)
-            .bind(claimed_at)
             .fetch_one(&state.pool)
             .await?
         }
