@@ -587,6 +587,9 @@ async fn settle(
         // A failure before the attempt saw anything (its own first reads):
         // it backs off all the same, without counting toward a new pin, and
         // only the scan it began on (`scan_before`), never a successor's.
+        // It read no walk token to check ([`scheduling`]), so a superseded
+        // process can write this too: at most it holds that scan's repair
+        // back 30 seconds, and never shortens a longer backoff.
         if failed {
             let mut tx = db.begin().await?;
             sqlx::query(

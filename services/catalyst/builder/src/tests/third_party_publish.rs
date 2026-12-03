@@ -1664,7 +1664,6 @@ async fn save_hat(w: &World, collection: Uuid, item: Option<Uuid>, urn: &str) ->
 #[tokio::test]
 async fn a_renamed_linked_collection_takes_its_items_urns_with_it() {
     let Some(w) = world().await else { return };
-    w.state.content_sync.set_own_content_authority(true);
     let manager = address(MANAGER_KEY);
     let provider = listed(&w, &[&manager], "10");
     let (a, _) = collection(&w, &provider, 0).await;
@@ -1722,12 +1721,12 @@ async fn a_renamed_linked_collection_takes_its_items_urns_with_it() {
     assert_eq!(holders, 0);
 }
 
-/// A rename that would move an item onto a URN the node's content already
-/// holds is refused, and the items keep their URNs.
+/// A rename moves its items whatever this node's content holds at the URNs
+/// they take: they stay inside the provider's namespace, where the unique
+/// collection URN keeps them apart.
 #[tokio::test]
-async fn a_rename_never_moves_an_item_onto_a_urn_the_content_holds() {
+async fn a_rename_moves_its_items_without_asking_the_content() {
     let Some(w) = world().await else { return };
-    w.state.content_sync.set_own_content_authority(true);
     let manager = address(MANAGER_KEY);
     let provider = listed(&w, &[&manager], "10");
     let (a, _) = collection(&w, &provider, 0).await;
@@ -1774,27 +1773,7 @@ async fn a_rename_never_moves_an_item_onto_a_urn_the_content_holds() {
         .fetch_one(&w.pool)
         .await
         .unwrap();
-    assert_eq!((status, urn), (409, format!("{old}:hat")), "{answer}");
-    w.state.content_sync.set_own_content_authority(false);
-    let free = format!("{provider}:free{}", Uuid::new_v4().simple());
-    let (status, answer) = send(
-        &w.app,
-        MANAGER_KEY,
-        "PUT",
-        &format!("/v1/collections/{a}"),
-        json!({ "collection": { "id": a, "name": "Free", "urn": free, "eth_address": manager, "salt": null, "contract_address": null } }),
-    )
-    .await;
-    let urn: String = sqlx::query_scalar("SELECT urn_suffix FROM builder.items WHERE id = $1")
-        .bind(hat)
-        .fetch_one(&w.pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        (status, urn),
-        (503, format!("{old}:hat")),
-        "a rename the content can't vouch for moves nothing: {answer}"
-    );
+    assert_eq!((status, urn), (200, format!("{renamed}:hat")), "{answer}");
 }
 
 /// While one write holds a third-party collection, an item save, an item

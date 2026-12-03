@@ -230,6 +230,15 @@ divergence worth keeping goes in [decisions](decisions.md) in the same PR.
 provenance. Docs and decision records state the rule and its reason, not the history of the
 change.
 
+### Settings
+
+**R24. Launch options and console commands never reach the config file · P1.** A launch option,
+page param, console command or host value that sets a player setting is an
+`AppConfig::override_for_run`, with the setting disabled while it holds, never a write to the
+field: `AppConfig::save` writes the player's values. A change the player makes (a setting, a
+preset) goes through `AppConfig::change_players`; so does `/debug_settings`, the debug panel's
+copy of the settings panel. [Recipes](recipes.md#a-new-engine-parameter)
+
 ## Not findings
 
 - **Documented choices.** A behaviour recorded in [decisions](decisions.md) or

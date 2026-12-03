@@ -182,6 +182,28 @@ run completed in up to 2.97 s. These are synthetic measurements without
 HTTP transport time. The current request path uses the indexes and batching
 without a book-result cache.
 
+### Open price and expiry index (2026-12-03)
+
+**The fault.** On the dev database, the v1 catalogue's default page (`first=24`, cheapest) took 8.6 s for its rank statement. Of that, 7.45 s went to the price prefix: the 2,049 cheapest unexpired open orders, read from `legacy_order_open_price_idx` (`(price) WHERE status = 'open'`).
+- Expiry was a heap filter. The scan fetched and rejected 14,700 expired orders that were still `open`.
+- It read 13,688 shared blocks (107 MiB) to keep 2,049.
+
+**The fix.** `legacy_order_open_price_expiry_idx`, on `(price, expires_at) WHERE status = 'open'`, moves `expires_at > now` into the index condition. An expired order then costs no heap fetch.
+
+**Method.** I measured on a restore of the dev database's December 2 copy: PostgreSQL 17.6, 128 MiB shared buffers, 1,165,458 legacy orders (221,056 open, 150,408 of those expired), a 322 MB heap. The rank statement was the captured one, with a fixed clock. Its files were evicted from the OS cache before each cold run.
+
+| Rank statement | Before | After |
+| --- | ---: | ---: |
+| Price prefix scan, cold (reads / hits) | 2,037 / 6,554, 130 ms | 1,419 / 661, 79 ms |
+| Price prefix scan, warm (hits) | 8,591, 3.2 ms | 2,080, 1.3 ms |
+| Expired rows fetched and removed | 6,524 | 0 |
+| Whole statement, cold (reads / hits) | 5,818 / 20,293, 298 ms | 5,200 / 14,400, 223 ms |
+| Whole statement, warm (hits) | 26,111, 26.5 ms | 19,600, 22.8 ms |
+
+**Results didn't change.** The three pages (24 from 0, 1,000 from 0, 24 from 500) were identical. So were the frontier price, the number of orders at it (six), and the 2,043 prefix orders strictly below it. Which six orders fill the frontier can differ, since the index orders equal prices by expiry. The page never depends on them: only prices strictly below the frontier prove it.
+
+**Size.** The index is 6.8 MiB (the price-only one is 4.9 MiB). It built in 0.34 s with the heap cached.
+
 ## Catalog legacy listing aggregation
 
 A PostgreSQL 17.6 fixture held 1,000,000 legacy orders, including 18,867
@@ -257,6 +279,29 @@ LAND legs. The paired pages and totals returned identical rows. Separate
 v3 order enrichment of the 24 Ethereum tokens took 0.2–0.8 ms. The
 eight Ethereum runs in a mixed four-client probe had a median of 362 ms
 and a maximum of 399 ms. These are local SQL timings.
+
+### NFT fold custom plans (2026-12-03)
+
+The NFT fold counts the keys a pass touched before it picks its join
+strategy. Measured on the dev database: PostgreSQL 17, 8,530,159
+`shop.nft_event` rows, both networks' NFT cursors folded at their last
+block.
+
+| The pre-count | Calls | Time | Shared blocks |
+| --- | ---: | ---: | --- |
+| As run since 2026-10-19 (`pg_stat_statements` at 19:33Z) | 585,089 | 1,406 ms mean | 574.5 MiB read per call |
+| Generic plan (`force_generic_plan`), one run | 1 | 17.5 s | 290,267 read (2.27 GB): a sequential scan of every row |
+| Planned for its values, a 60-block Polygon pass, first and second run | 2 | 0.13 / 0.07 ms | 3 hit, none read |
+| Planned for its values, a 60-block Ethereum pass, first and second run | 2 | 0.10 / 0.07 ms | 6 / 3 hit, none read |
+
+Planned for its values, the count seeks `nft_event_pkey` on
+`(network, block_number > since)`. The generic plan cannot see `since`.
+It estimates 1.2 M rows and scans the table. Ethereum's plan for its
+values is estimated at 278,354 rows for those 60 blocks, because the
+`block_number` histogram spans both chains' block numbers.
+
+The fold now runs every statement in its transaction with
+`plan_cache_mode = force_custom_plan`.
 
 ## Ethereum collections-v1 first walk
 
@@ -1297,3 +1342,40 @@ reads took 7.80 and 7.43 seconds. The Polygon count and page each performed
 Polygon count after a rebuild reached the 300-second statement timeout. Under
 the revised layout it used the reader key of network, contract, and token for
 each lookup.
+
+## Durable webhook receipts
+
+Every serve samples the shared PostgreSQL budget after its independent webhook
+cleanup pass, scheduled every five seconds after the preceding pass.
+`comms_webhook_receipts` counts retained receipts and
+`comms_webhook_reserved_bytes` reports accounted serialized reservations in bytes.
+Both describe one database and are duplicated by replicas: do not sum replica
+samples to estimate fleet use. Neither measures PostgreSQL table/index/WAL size
+or process memory. `comms_webhook_budget_sample_ok` is one after a successful
+sample and zero after a failed sample; failure retains the previous gauge values,
+which must not be treated as a fresh observation.
+
+`comms_webhook_compacted_receipts_total` and
+`comms_webhook_compacted_bytes_total` count receipts and their accounted bytes
+released by that process after committed cleanup. These process counters can be
+summed across replicas. Cleanup cannot release pending obligations or durable
+room, identity and ingress watermarks. Budget saturation rejects new receipts;
+backoff does not free the space held by an unavailable required receiver.
+
+## Category-filtered sales pages
+
+PostgreSQL 17.6 held 307,988 synthetic sales (280,425 Polygon, 27,563 Ethereum) with 9,560 Ethereum v1 resales across 42 contracts. The 307,982 classified assets included 68,156 emotes, all on Polygon. The original shallow wearable query sorted 221,823 rows for 24. With 389 intervening transfers per v1 Issue, the original cold first-sale query took 15.415 s and read 227,577 PostgreSQL blocks. The fixture models the distribution and transfer history. Live data supplied the network totals.
+
+The chronological early-stop alternative took 28.9 ms and 2,441 shared block reads for 24 wearables on the shallow fixture, and 381.9 ms and 5,586 reads for an empty Ethereum emote page on the deep fixture. With published keys, a real HTTP GET to the Shop router returned the following results. Each sample started a new server and HTTP client after stopping the isolated database, evicting its database files from the OS cache, checking zero resident pages, and restarting PostgreSQL with 128 MiB of shared buffers. Times include the connection, readiness checks, page, total, JSON encoding and reading the complete response over TCP loopback.
+
+| `GET /shop-api/v1/sales?first=24` | HTTP | Rows | Total | Cold elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| `category=wearable`, both networks | 200 | 24 | 5,000 | 65.9 ms |
+| `category=emote&network=ETHEREUM` | 200 | 0 | 0 | 45.4 ms |
+| `category=wearable`, both networks, independent restart | 200 | 24 | 5,000 | 52.4 ms |
+
+On the same fixture, starting an absent buyer or contract filter from category keys hit the 10 s statement deadline. Starting from the ledger indexes returned zero rows and a zero total in 0.8–1.1 ms of SQL execution for the Polygon buyer, the buyer across both networks, and the Polygon contract. With one matching sale requested after skipping one, the buyer queries took 6.3–9.1 ms (seven matches) and the contract query took 19.5 ms (35 matches). Seller filters retain the wallet-evidence query for unresolved mediated bids. The absent Polygon seller took 2.83 s and the seller with eight matches took 1.72 s.
+
+On the 307,988-execution fixture, PostgreSQL 17.6 reported 11.6–20.0 ms inside the category trigger for a 2,000-row `sale_asset.item_id` reassignment across three rolled-back updates. For 2,000 inserts the trigger took 8.5, 190.6 and 9.2 ms. Total statement times varied with cache and host load. Building the partial `sale_asset_category_contract` and `nft_event_sale_issue` indexes without `CONCURRENTLY` took 0.55 s and 1.54 s respectively on the local fixture. The DATABASE.md prebuild procedure keeps these builds outside the migration transaction on larger installations.
+
+Separate cold `EXPLAIN (ANALYZE, BUFFERS)` runs of the standing query took 5.8 ms and 182 shared block reads for newest wearables, 0.7 ms and seven reads for Ethereum emotes, and 14.4 ms and 274 reads for price-ordered wearables. The wearable page read 24 keys per network before merging. The count consumed exactly 5,000 entries. After a historical rewrite the count needed 5,000 heap visibility checks. On an all-visible prefix the narrower count index used 31 buffer accesses and zero heap fetches, compared with 168 accesses using the time index for the same cap. On this fixture the height-count index used 12 MiB. The incrementally populated time and price indexes used 79 and 77 MiB respectively.

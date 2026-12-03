@@ -70,6 +70,7 @@ pub(crate) mod removal;
 pub mod removed_places;
 pub mod reports;
 pub mod revocation;
+pub(crate) mod room_metadata;
 pub mod streaming;
 pub mod voice;
 pub mod webhook;
@@ -108,6 +109,9 @@ pub struct RawSettings {
     pub livekit_host: String,
     /// `LIVEKIT_API_HOST`: the API base this process calls when it differs.
     pub livekit_api_host: Option<String>,
+    /// `LIVEKIT_LIVE_PARTICIPANTS_API_URL`: operator declaration of a live
+    /// participant reader. Default unknown; changing endpoint requires new evidence.
+    pub livekit_live_participants_api_url: Option<String>,
     /// `LIVEKIT_WS_URL`: the client-facing signaling URL when it differs.
     pub livekit_ws_url: Option<String>,
     pub livekit_api_key: String,
@@ -185,6 +189,8 @@ pub use crate::shared::livekit::LiveKit;
 #[derive(Clone)]
 pub struct Settings {
     pub livekit: LiveKit,
+    /// Resolved endpoint-specific live-reader capability; never inferred from a hostname.
+    pub livekit_live_participants_api_url: Option<String>,
     pub private_messages_room_id: String,
     pub authoritative_server_address: Option<Address>,
     pub moderator_token: Option<String>,
@@ -269,6 +275,30 @@ fn upstream_url(var: &str, raw: Option<&str>) -> anyhow::Result<Option<String>> 
 }
 
 impl Settings {
+    fn declares_live_participant_reads(&self, livekit: &LiveKit) -> bool {
+        livekit.configured
+            && self
+                .livekit_live_participants_api_url
+                .as_deref()
+                .is_some_and(|endpoint| {
+                    endpoint.trim_end_matches('/') == livekit.api_url.trim_end_matches('/')
+                })
+    }
+
+    /// Require the operator's endpoint-bound declaration before durable webhook
+    /// admission is enabled. This does not inspect the remote server's mode.
+    pub fn validate_webhook_startup(&self, social_writes_enabled: bool) -> anyhow::Result<()> {
+        if social_writes_enabled
+            && self.livekit.configured
+            && !self.declares_live_participant_reads(&self.livekit)
+        {
+            return Err(anyhow!(
+                "durable LiveKit webhook admission requires LIVEKIT_LIVE_PARTICIPANTS_API_URL to match the resolved RoomService API URL (LIVEKIT_API_HOST or LIVEKIT_HOST); verify api.enable_psrpc_for_get_list_participants=true on the self-hosted LiveKit deployment before declaring that endpoint (URL equality does not verify its mode)"
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the credentials the way the old binary did at startup: unset or
     /// placeholder LiveKit credentials refuse to start unless the dev opt-in
     /// is set; a non-wallet authoritative address is refused.
@@ -342,7 +372,12 @@ impl Settings {
             "LEASE_AUTHORIZATIONS_URL",
             raw.lease_authorizations_url.as_deref(),
         )?;
+        let livekit_live_participants_api_url = upstream_url(
+            "LIVEKIT_LIVE_PARTICIPANTS_API_URL",
+            raw.livekit_live_participants_api_url.as_deref(),
+        )?;
         Ok(Self {
+            livekit_live_participants_api_url,
             livekit: LiveKit {
                 api_key,
                 api_secret,
@@ -385,6 +420,7 @@ impl Settings {
     /// against a stub, every gate unset unless a test sets it.
     pub fn for_tests() -> Self {
         Self {
+            livekit_live_participants_api_url: None,
             livekit: LiveKit {
                 api_key: livekit::DEV_API_KEY.to_string(),
                 api_secret: livekit::DEV_API_SECRET.to_string(),
@@ -429,6 +465,7 @@ crate::shared::send_sync_once! {
         pub bans: Arc<dyn moderation::BanStatus>,
         pub social: Arc<dyn crate::interfaces::SocialDirectory>,
         metadata_cursor: Mutex<Option<String>>,
+        authority_hints: streaming::AuthorityHints,
         pub voice_db: VoiceDb,
         /// The marketplace readers (ENS names, world-name ownership); `None`
         /// answers empty names and refuses non-admin world moderation.
@@ -509,6 +546,7 @@ impl CommsState {
             bans: Arc::new(Moderation::new(pool.clone())),
             social,
             metadata_cursor: Mutex::new(None),
+            authority_hints: streaming::AuthorityHints::default(),
             voice_db: VoiceDb::new(pool.clone(), settings.voice),
             livekit: settings.livekit.clone(),
             policy,
@@ -537,6 +575,12 @@ impl CommsState {
             island_feed: Mutex::new(Weak::new()),
             platform_moderator_flags: std::sync::OnceLock::new(),
         }
+    }
+
+    /// A committed authority hint from serve's subscription. No external or SQL
+    /// work happens here; the existing fleet lease admits key rechecks.
+    pub fn authority_changed(&self, payload: &str) {
+        self.authority_hints.changed(payload);
     }
 
     /// Attaches the refreshed dapps flags document the moderator gate reads (once).
@@ -844,6 +888,21 @@ impl CommsState {
             }),
         );
         self.presence.spawn_recovery(self.clone(), events, jobs);
+        webhook::spawn_recovery(self, jobs);
+        room_metadata::spawn_recovery(self, jobs);
+    }
+
+    /// Admission evidence requires the live room reader, not the provider's
+    /// persisted inventory. The operator declaration is bound to the API URL;
+    /// matching it does not remotely verify the server configuration.
+    pub(crate) fn require_live_participant_reads(&self) -> Result<(), errors::ApiError> {
+        if !self.settings.declares_live_participant_reads(&self.livekit) {
+            return Err(errors::ApiError::http(
+                503,
+                "Live participant observation capability is unknown",
+            ));
+        }
+        Ok(())
     }
 
     pub fn room_service(&self) -> livekit::RoomServiceClient<'_> {
@@ -878,9 +937,9 @@ impl CommsState {
             "comms-place-maintenance",
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
-            move |_ctx| {
+            move |ctx| {
                 let state = state.clone();
-                async move { moderation::maintenance::run_once(&state).await }
+                async move { moderation::maintenance::run_until(&state, &ctx.cancel).await }
             },
         );
         let pool = self.pool.clone();
