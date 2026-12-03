@@ -692,9 +692,13 @@ dependencies = [
  "common",
  "console 0.1.0",
  "js-sys",
+ "platform",
+ "reqwest",
+ "segment",
  "serde",
  "serde_json",
  "system_bridge",
+ "tokio",
  "uuid",
  "wallet",
 ]
@@ -11225,6 +11229,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "segment"
+version = "0.3.0"
+source = "git+https://github.com/decentraland/segment?rev=60994d9b46c1c75dfb675ac82bbcddab50fb46ca#60994d9b46c1c75dfb675ac82bbcddab50fb46ca"
+dependencies = [
+ "async-trait",
+ "futures-lite",
+ "gloo-timers 0.3.0",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+ "wasm-bindgen-futures",
+ "web-fs",
+]
+
+[[package]]
 name = "self_cell"
 version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12459,6 +12482,7 @@ checksum = "743bd48c283afc0388f9b8827b976905fb217ad9e647fae3a379a9283c4def2c"
 dependencies = [
  "deranged",
  "itoa",
+ "js-sys",
  "num-conv",
  "powerfmt",
  "serde_core",
