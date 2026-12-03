@@ -842,7 +842,8 @@ fn animate(
 
         // A non-overridable movement animation holds a full-body request: it is retried each
         // frame until the animation is idle, the local player's for at most
-        // `EMOTE_HOLD_LIMIT_SECS`, after which it ends unplayed as taken ("check expired").
+        // `EMOTE_HOLD_LIMIT_SECS`, after which it is recorded in `LastEmoteCommand` so it is
+        // never taken.
         if active_emote.source == ActiveEmoteSource::SceneMovementAnim && !active_emote.overridable
         {
             let now = time.elapsed_secs_f64();
@@ -2813,7 +2814,8 @@ mod emote_hold_tests {
         assert_eq!(harness.stand_still(), clap());
     }
 
-    /// A stop (`stopEmote`, an empty urn) while a request is held ends it.
+    /// A stop (`stopEmote`, an empty urn) while a request is held ends it, and the next request
+    /// is held for its own 1.5 s.
     #[test]
     fn a_stop_ends_a_held_request() {
         let mut harness = Harness::new(true);
@@ -2822,6 +2824,23 @@ mod emote_hold_tests {
         harness.request("");
         harness.run_for(0.2);
         assert_eq!(harness.stand_still(), None);
+
+        harness.idle(false);
+        harness.run_for(2.0 * FRAME);
+        harness.request(CLAP);
+        harness.run_for(1.4);
+        assert_eq!(harness.stand_still(), clap());
+    }
+
+    /// The same emote requested again (a new timestamp) is a new request, held for its own limit.
+    #[test]
+    fn the_same_emote_requested_again_is_held_for_its_own_limit() {
+        let mut harness = Harness::new(true);
+        harness.request(WAVE);
+        harness.run_for(1.0);
+        harness.request(WAVE);
+        harness.run_for(1.0);
+        assert_eq!(harness.stand_still(), wave());
     }
 
     #[test]
