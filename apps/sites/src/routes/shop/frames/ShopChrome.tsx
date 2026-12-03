@@ -43,11 +43,12 @@ export function isLandPath(pathname: string): boolean {
   return /^\/shop\/lands(\/|$)/.test(pathname) || isLandTokenPath(pathname);
 }
 
-/** LAND is one of the Shop's own sections (its tab in the Shop's row): only rankings, accounts and token actions keep
- *  the Marketplace's row. */
+/** LAND is one of the Shop's own sections (its tab in the Shop's row), its browse and its token pages alike; a token
+ *  action (a LAND's included), rankings and accounts keep the Marketplace's row. */
 export function navSetFor(pathname: string): ShopNavSet {
+  if (TOKEN_ACTION.test(pathname)) return "marketplace";
   if (isLandPath(pathname)) return "shop";
-  return MARKETPLACE_ONLY.test(pathname) || TOKEN_ACTION.test(pathname) ? "marketplace" : "shop";
+  return MARKETPLACE_ONLY.test(pathname) ? "marketplace" : "shop";
 }
 
 export function sectionFor(pathname: string, signedIn = true): ShopSection | undefined {
@@ -98,7 +99,8 @@ function ShopSubnav({ tabs, active, iap, signedIn, set }: { tabs: ShopNavTab[]; 
   const market = set === "marketplace";
   const FavoriteIcon = favActive ? GeneralFavoritesFilled : GeneralFavorites;
   const CartIcon = count > 0 ? ShopCartFilled : ShopCart;
-  const creditsCta = !iap && !market && !isLandPath(pathname);
+  // The Shop row's Buy Credits link, LAND's included: a way to the Credits page, while LAND itself is paid in MANA.
+  const creditsCta = !iap && !market;
   return (
     <ShopNavigation
       tabs={tabs}

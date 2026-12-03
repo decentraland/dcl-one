@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { ShopLandCard } from './ShopPropertyCards'
@@ -29,6 +31,17 @@ describe('ShopLandCard', () => {
       render(<ShopLandCard {...base} location="12 LAND" kind="estate" />)
       const size = within(screen.getByTestId('land-card')).getByText('12 LAND')
       expect(size.querySelector('svg')).toBeNull()
+    })
+  })
+
+  describe('when the LAND is listed for rent, for sale or not', () => {
+    it('should keep the rental label over the map, clear of the pin flap in the top left corner', () => {
+      render(<ShopLandCard {...base} location="10,20" kind="parcel" sale="500" rent="5" />)
+      expect(within(screen.getByTestId('land-card')).getByText('Listed for rent')).toBeTruthy()
+      const css = readFileSync(join(__dirname, 'ShopPropertyCards.module.css'), 'utf8')
+      const rental = /\.rental \{([^}]*)\}/.exec(css)?.[1] ?? ''
+      expect(rental).toContain('bottom:')
+      expect(rental).not.toMatch(/\btop:/)
     })
   })
 })

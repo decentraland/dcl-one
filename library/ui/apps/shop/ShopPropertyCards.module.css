@@ -5,10 +5,12 @@
   height: 100%;
   object-fit: cover;
 }
+/* Over the map's bottom left, clear of the pin flap in the top left corner. */
 .rental {
   position: absolute;
-  top: 0.5rem;
-  left: 0.5rem;
+  z-index: 3;
+  bottom: var(--dcl-space-8);
+  left: var(--dcl-space-8);
   padding: 0.25rem 0.5rem;
   border-radius: 1rem;
   color: var(--dcl-neutrals-white);
