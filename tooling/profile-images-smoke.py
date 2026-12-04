@@ -210,10 +210,16 @@ def main():
         strays = docker('run', '--rm', '-v', f'{volumes[1]}:/data:ro', '--entrypoint', 'sh', POSTGRES, '-c',
                         'find /data -maxdepth 3 -iname "*mesa*"').stdout.split()
         assert not strays, f'A Mesa cache on the shared volume: {strays}'
-        # Evidence, not a check: the worker's /tmp is its own, read through its process's root.
-        listing = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'sh', POSTGRES, '-c',
-                         'ls -A /proc/1/root/tmp', check=False)
-        worker_tmp = ', '.join(listing.stdout.split()) if listing.returncode == 0 else 'not readable'
+        # Evidence, not a check: the worker's /tmp is its own, read through its process's root. The
+        # worker runs as another user, so the helper needs SYS_PTRACE to enter that root.
+        listing = docker('run', '--rm', '--pid', f'container:{worker}', '--cap-add', 'SYS_PTRACE',
+                         '--entrypoint', 'sh', POSTGRES, '-c',
+                         'ls -A /proc/1/root/tmp && '
+                         'find /proc/1/root/tmp/mesa-shader-cache -type f 2>/dev/null | wc -l',
+                         check=False)
+        *names, cached = listing.stdout.split() or ['']
+        worker_tmp = (f"{', '.join(names) or 'nothing'}; Mesa's cache folder holds {cached} files"
+                      if listing.returncode == 0 else f'not readable ({listing.stderr.strip()[:200]})')
         # From each job's row: queued (by the trigger or by the route) to its pictures stored.
         seconds = dict(line.split('|') for line in sql(
             "SELECT entity_id, round(EXTRACT(EPOCH FROM updated_at - created_at)) "
