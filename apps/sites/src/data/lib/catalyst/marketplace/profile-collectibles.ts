@@ -1,6 +1,9 @@
 import { z } from "zod";
 
+import { ENDPOINTS } from "@shop/api/endpoints";
 import { formatManaPrice, parseManaWei } from "@shop/model/money";
+
+import { shopEndpointPath } from "../../account/credits";
 
 import { CatalystError, getJSON, type GetOptions } from "../client";
 import { withDeadline } from "../../request-deadline";
@@ -96,6 +99,9 @@ const CreationRowSchema = CatalogItemSchema.pick({
   available: z.number().nullish().transform((v) => v ?? null),
   // Only the worn items' order reads it.
   urn: z.string().nullish(),
+  // The Shop's item catalogue keeps no resale listings: a row never carries the cheapest one, so an item off its
+  // primary sale shows no price.
+  minListingPrice: z.string().nullish().transform((v) => v ?? null),
 });
 
 const AssetRowSchema = z.object({
@@ -273,14 +279,19 @@ function urnKey(urn: string): string {
   return urn.toLowerCase().replace(":mainnet:", ":ethereum:");
 }
 
+/** The Shop's item catalogue (`/v3/catalog/items`), where the node serves it. */
+function itemsPath(): string {
+  return shopEndpointPath(ENDPOINTS.catalogItems, {});
+}
+
 /**
- * The catalogue's cards for the collectibles an avatar wears, in the order worn. One read per
+ * The item catalogue's cards for the collectibles an avatar wears, in the order worn. One read per
  * network, each naming its item URNs; an item the catalogue does not know is left out. When one
  * network's read fails, the other network's cards are still returned; the read fails only when no
  * network it asked answered.
  */
 export async function fetchWornCollectibles(urns: readonly string[], opts: GetOptions = {}): Promise<ProfileCreation[]> {
-  const path = "/marketplace-api/v2/catalog";
+  const path = itemsPath();
   const byNetwork = (network: "matic" | "ethereum") => urns.filter((urn) => urnKey(urn).split(":")[2] === network);
   const read = async (network: "MATIC" | "ETHEREUM", wanted: string[]): Promise<ParsedCreation[]> => {
     const query = new URLSearchParams({ network, first: String(wanted.length) });
@@ -305,13 +316,13 @@ export async function fetchWornCollectibles(urns: readonly string[], opts: GetOp
   return pricedCreations(rows, opts.signal);
 }
 
-/** A creator's published items of one category, newest first, from the catalogue. */
+/** A creator's published items of one category, newest first, from the item catalogue. */
 export async function fetchProfileCreations(
   creator: string,
   params: { category: CreationsCategory; first: number; skip?: number },
   opts: GetOptions = {},
 ): Promise<CollectiblePage<ProfileCreation>> {
-  const path = "/marketplace-api/v2/catalog";
+  const path = itemsPath();
   const page = requirePage(
     await getJSON<unknown>(path, {
       ...opts,
