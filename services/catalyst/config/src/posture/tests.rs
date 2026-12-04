@@ -258,6 +258,14 @@ fn the_mirror_sources_follow_the_catalogue_chain_pair() {
         cfg["MATIC_COLLECTIONS_SUBGRAPH_URL"],
         "https://subgraph.decentraland.org/collections-matic-amoy"
     );
+    let unknown = expanded(Posture::Mirror, &[("ETH_NETWORK", "goerli")]);
+    assert_eq!(
+        unknown["MARKETPLACE_COLLECTIONS_INDEX_OWNS"], "matic,ethereum",
+        "only sepolia takes the testnet pair: an unknown ETH_NETWORK walks the mainnet chains \
+         index_chain_ids resolves it to"
+    );
+    assert_eq!(unknown["ETH_COLLECTIONS_SUBGRAPH_URL"], ETH_MAIN);
+    assert_eq!(unknown["MATIC_COLLECTIONS_SUBGRAPH_URL"], MATIC_MAIN);
 }
 
 /// The startup line names each mainnet subgraph fallback still on and why:
@@ -1076,7 +1084,10 @@ fn the_asset_bundle_function_is_off_under_every_posture() {
             "{}",
             posture.name()
         );
-        let c = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, posture.name())]);
+        let c = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+        ]);
         assert!(
             Config::non_empty(&c.admin.abgen_lambda_function).is_none(),
             "{}",

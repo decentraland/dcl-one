@@ -184,12 +184,14 @@ fn owns_collections(raw: &str, names: [&str; 2]) -> bool {
 /// Whether the collections walk of `network` runs here: its switch is on and
 /// the chain it indexes is the one the pair `ETH_NETWORK` names and the walk
 /// has contracts for. Polygon walks mainnet and Amoy; Ethereum's
-/// collections-v1 set is mainnet's alone.
+/// collections-v1 set is mainnet's alone. Only `sepolia` takes the testnet
+/// chain, so an unset or unknown `ETH_NETWORK` reads the mainnet one, as
+/// `index_chain_ids` resolves it.
 fn walks_collections(lookup: &Lookup, network: CollectionsNetwork) -> bool {
-    let chain = if mainnet(lookup) {
-        Some(network.chains.0)
-    } else {
+    let chain = if sepolia(lookup) {
         network.chains.1
+    } else {
+        Some(network.chains.0)
     };
     chain.is_some_and(|chain| {
         lookup("MARKETPLACE_COLLECTIONS_INDEX_ENABLED").is_none_or(|value| value.trim() == "true")
