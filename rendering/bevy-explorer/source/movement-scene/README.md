@@ -98,7 +98,7 @@ events of its own movement model:
   avatar at the glider's wing, 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to
   5 m over half its life by a `Tween` and thins out over the rest, living 1.2 to 1.6 s. The streaks
   fan out: each turns 25 to 35 degrees out to the side of the line it starts on, and up or down by
-  up to 2.5 degrees. When the glider closes, each streak thins out from where it is in 0.12 s; a
+  up to 7 degrees. When the glider closes, each streak thins out from where it is in 0.12 s; a
   glide too slow for the wind starts none but lets those started live on.
 
 A puff of dust is two lumps and three more at even odds each, half opaque across 0.12 to 0.26 m,
@@ -121,7 +121,7 @@ finds every emitter of its pool busy is dropped. The particles are a lump,
 `assets/textures/lump.png` (a solid core half its size and a soft edge, still half opaque across
 three quarters of it, drawn by `tools/textures.ts`), and stay where they were thrown (world space).
 
-The wind's streaks are boxes 0.045 m across with an unlit material whose alpha texture,
+The wind's streaks are boxes 0.03 m across with an unlit material whose alpha texture,
 `assets/textures/ribbon.png`, fades them from 0 at their ends and edges to 0.5 in the middle. The
 engine loads an alpha texture as sRGB and reads the length of its linear colour, so the middle's
 texels are a grey of 146, not 74. The streaks hang under an entity attached to the avatar's

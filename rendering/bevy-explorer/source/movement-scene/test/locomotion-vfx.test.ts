@@ -670,7 +670,7 @@ test("a streak's start writes its Tween and visibility, not its Transform: the T
 })
 
 test("a ribbon streak starts behind the wing's line, grows back over half its life, thins out over the rest, then waits", () => {
-  // the draws: across, height, behind, length, life, then its tilt and turn out (1 and 0: up 2.5 and out 25 degrees)
+  // the draws: across, height, behind, length, life, then its tilt and turn out (1 and 0: up 7 and out 25 degrees)
   const ribbons = new GliderRibbons(cycle([1, 0, 1, 1, 1]))
   ribbons.init()
   ribbons.update(5, true, 6)
@@ -705,14 +705,14 @@ test("a ribbon streak starts behind the wing's line, grows back over half its li
   assert.equal(ribbons.streaks[0].phase, 'waiting')
 })
 
-test('ribbon streaks start within their ranges: 3.5 m across, 0.5 to 1 m behind, 3 to 5 m long, 0.04 to 0.05 m wide, living 1.2 to 1.6 s', () => {
+test('ribbon streaks start within their ranges: 3.5 m across, 0.5 to 1 m behind, 3 to 5 m long, 0.03 m wide, living 1.2 to 1.6 s', () => {
   const ribbons = new GliderRibbons(cycle([0, 0.13, 0.37, 0.61, 0.88, 1, 0.5]))
   ribbons.init()
   ribbons.update(1, true, 6)
   for (let t = 1.1; t < 2.6; t += 0.1) ribbons.update(t, true, 6)
   const { width, span, height, behind, length, life } = GLIDER_RIBBONS
   assert.deepEqual([span, behind, length, life], [3.5, [0.5, 1], [3, 5], [1.2, 1.6]])
-  assert.ok(width >= 0.04 && width <= 0.05, `${width} m wide`)
+  assert.ok(width >= 0.025 && width <= 0.035, `${width} m wide: a thin line near the camera too`)
   const within = (v: number, [low, high]: readonly [number, number]) => v >= low - 1e-9 && v <= high + 1e-9
   const streaks = ribbons.streaks.map((s) => streakOf(s.entity)).filter((s) => s.tween !== undefined)
   assert.ok(streaks.length >= 4)
@@ -785,7 +785,7 @@ function fanOf(tween: MoveRotateScale): { out: number; tilt: number } {
   return { out: degrees(Math.atan2(axis.x, axis.z)), tilt: degrees(Math.asin(Math.abs(axis.y))) }
 }
 
-test('ribbon streaks fan out: each turns 25 to 35 degrees out to the side it starts on, and up or down by up to 2.5 degrees', () => {
+test('ribbon streaks fan out: each turns 25 to 35 degrees out to the side it starts on, and up or down by up to 7 degrees', () => {
   // the draws of two streaks: across, height, behind, length, life, tilt, turn out
   const ribbons = new GliderRibbons(cycle([0.1, 0.5, 0.5, 0.5, 0.5, 0, 0, 0.9, 0.5, 0.5, 0.5, 0.5, 1, 1]))
   ribbons.init()
@@ -794,8 +794,8 @@ test('ribbon streaks fan out: each turns 25 to 35 degrees out to the side it sta
   const [left, right] = ribbons.streaks.map((s) => streakOf(s.entity).tween!)
   assert.ok(left.positionStart!.x < 0 && right.positionStart!.x > 0)
   const near = (a: number, b: number) => Math.abs(a - b) < 1e-6
-  assert.ok(near(fanOf(left).out, -25) && near(fanOf(left).tilt, 2.5), JSON.stringify(fanOf(left)))
-  assert.ok(near(fanOf(right).out, 35) && near(fanOf(right).tilt, 2.5), JSON.stringify(fanOf(right)))
+  assert.ok(near(fanOf(left).out, -25) && near(fanOf(left).tilt, 7), JSON.stringify(fanOf(left)))
+  assert.ok(near(fanOf(right).out, 35) && near(fanOf(right).tilt, 7), JSON.stringify(fanOf(right)))
 
   // a steady glide's streaks, each as it starts
   const glide = new GliderRibbons(seeded(11))
@@ -815,7 +815,7 @@ test('ribbon streaks fan out: each turns 25 to 35 degrees out to the side it sta
   for (const { out, tilt, x } of fans) {
     assert.ok(Math.abs(out) >= 25 - 1e-6 && Math.abs(out) <= 35 + 1e-6, `out ${out}`)
     assert.equal(Math.sign(out), Math.sign(x), 'out to the side it starts on')
-    assert.ok(tilt <= 2.5 + 1e-6, `tilt ${tilt}`)
+    assert.ok(tilt <= 7 + 1e-6, `tilt ${tilt}`)
   }
   const outs = fans.map(({ out }) => Math.abs(out))
   assert.ok(Math.max(...outs) - Math.min(...outs) > 8, 'each its own direction')
