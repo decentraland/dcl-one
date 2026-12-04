@@ -820,7 +820,15 @@ of the contract.
   first, tick "preserve log" on Console and Network and "show timestamps", then type the URL.
   Attached late, the console holds only the last ~1500 lines. The Chrome extension sees only
   the top frame, never the engine.
-- **The log level is compiled in on wasm.** `RUST_LOG="ipfs=debug,scene_runner=info"
+- **Change the log filter while the client runs.** `/log_filter <directives>` replaces the
+  whole filter, in `RUST_LOG` syntax (`/log_filter info,comms=debug,scene_runner=trace`): start
+  with a bare level, or targets no directive names log nothing. `/log_filter` alone replies with
+  the startup and current filter, and `/log_filter startup` restores the startup filter. An
+  invalid directive rejects the whole string. The debug panel's Log levels section shows both
+  filters, applies directives and resets. The filter applies to every layer, so a filter that
+  drops `bevy` or `webgpu_build` during a profiling session also drops Tracy's frame marks and
+  the profiler's spans, and one that drops `webgpu_build` drops benchmark log lines.
+- **The startup filter is compiled in on wasm.** `RUST_LOG="ipfs=debug,scene_runner=info"
   wasm-pack build ...`. Natively `RUST_LOG` replaces the whole filter, so prefix `info,` or
   the scene runner's info lines vanish.
 - **Regression hunts start with the dependency bumps.** Diff `package.json`, both lockfiles
