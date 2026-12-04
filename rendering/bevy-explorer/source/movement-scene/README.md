@@ -36,7 +36,8 @@ scene's logic through its exported functions: the vertical model's state and ste
 reply's horizontal velocity and the move speed the animation reads (`src/horizontal.ts`), the
 animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), the animator's
 parameters as the scene derives them from the movement model, with the jump, glide and emote rules
-(`src/animation-parameters.ts`), and the movement sounds each tick lists (`src/sounds.ts`).
+and the gait of a move the engine makes itself (`src/animation-parameters.ts`), that move's emote
+rule (`src/emote.ts`), and the movement sounds each tick lists (`src/sounds.ts`).
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.

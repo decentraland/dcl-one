@@ -20,7 +20,7 @@ import { BASE_FEMALE, BASE_MALE, type BodyShapeUrn } from '@shop/detail/lib/body
 import { hostOr } from '@shop-host'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
 import { NAME_MAX_LENGTH, NAME_MIN_LENGTH, sanitizeNameInput } from '@shop/names/name'
-import { Chip, ChevronDown, ChevronLeft, OptionMenu, Pager, SearchField, showConfirm, showToast, Tabs, type TabItem } from '@hud/design'
+import { Chip, ChevronDown, ChevronLeft, OptionMenu, Pager, SearchField, showConfirm, showDialog, showToast, Tabs, type TabItem } from '@hud/design'
 import { addressSuffix } from '@explorer-core/engine/profileEdit'
 import type { EngineViewportRegion, PreviewFocus, PreviewNametag, PreviewStageFraming, Wearable } from '@explorer-core/engine/protocol'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
@@ -44,12 +44,13 @@ import { useShopFlag } from './flagsQuery'
 import { homeQueries, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
 import { tryOnUrn, webNameOfferUrl, webNameTokenUrl, webNameUrl, webOutfitUrl, webShopUrl } from './itemLinks'
 import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
-import { purchaseQueries, useBuyCredits, useCreditsBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
+import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
 import { categoryGlyph, CreatorName, SelectedItemPanel, ShopCard } from './ShopItems'
 import { Button, EmptyState, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopNameCard, ShopNames, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import styles from './InWorldShop.module.css'
 import { inShell } from '@explorer-core/lib/shell'
+import { trackCreditsFallback, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
 
 type Section = 'all' | 'wearables' | 'emotes' | 'names'
 const SECTIONS: TabItem<Section>[] = [
@@ -119,7 +120,7 @@ async function openOnWeb(item: CatalogItem): Promise<void> {
 }
 
 /** Opens a page of the web Shop in the browser, once the player agrees to leave (a resale is the Marketplace's). */
-async function openWebShop(url: string | null, where: 'Shop' | 'Marketplace' = 'Shop'): Promise<void> {
+async function openWebShop(url: string | null, where: 'Shop' | 'Marketplace' = 'Shop', beforeLeaving?: () => boolean | Promise<boolean>): Promise<void> {
   if (url == null) return
   const go = await showConfirm({
     title: `You will be redirected to the web ${where}`,
@@ -133,7 +134,7 @@ async function openWebShop(url: string | null, where: 'Shop' | 'Marketplace' = '
     confirmLabel: 'CONTINUE',
     cancelLabel: 'CANCEL'
   })
-  if (go) window.open(url, '_blank', 'noopener')
+  if (go && (!beforeLeaving || await beforeLeaving())) window.open(url, '_blank', 'noopener')
 }
 
 export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false }: InWorldShopProps): React.JSX.Element | null {
@@ -214,6 +215,21 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // The answer is the login's: another login (a logout, then another account) asks again, so neither its buyer nor
   // its Marketplace answer outlives the account it was for.
   const loginAddress = profile.data?.address?.toLowerCase() ?? null
+  const journalBuyer = profile.data?.isGuest === true ? null : loginAddress ?? undefined
+  const [observedNames] = useState(() => new ObservedNamePurchases())
+  const nameClaimSession = useRef({ buyer: journalBuyer })
+  if (nameClaimSession.current.buyer !== journalBuyer) nameClaimSession.current = { buyer: journalBuyer }
+  useEffect(() => () => { nameClaimSession.current = { ...nameClaimSession.current } }, [shop.open])
+  // Each CLAIM NAME that asked the shell for a mainnet review, by the ID it sent: a Credits pick there, however late (its
+  // answer timed out, or not yet in), continues once for that claim, its buyer, while its claim session is on screen.
+  const nameClaims = useRef(new Map<string, { name: string; session: typeof nameClaimSession.current }>())
+  /** The recorded CLAIM NAME `claim` for `name` and `buyer`, taken (so only once), while its session is on screen; or null. */
+  const takeNameClaim = (claim: string | undefined, name: string, buyer: string | null | undefined): { session: typeof nameClaimSession.current } | null => {
+    const asked = claim === undefined ? undefined : nameClaims.current.get(claim)
+    if (claim === undefined || !asked || asked.name !== name.toLowerCase() || asked.session !== nameClaimSession.current || asked.session.buyer !== buyer) return null
+    nameClaims.current.delete(claim)
+    return asked
+  }
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: ['shop', 'purchase'] })
   }, [loginAddress, queryClient])
@@ -225,6 +241,42 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const flagsKnown = creatorSalesFlag !== undefined && accessKnown
   const creatorSales = creatorSalesFlag ?? false
   const grid = useShopCatalogue(filters, page, { creatorSales, marketplace: marketplaceFlag, enabled: shop.open && flagsKnown && isCatalogue(section) })
+  const viewedPage = useRef<Section | null>(null)
+  useEffect(() => {
+    if (shop.open && viewedPage.current !== section) trackShop('Shop Viewed Page', { page: section === 'all' ? 'overview' : section })
+    viewedPage.current = shop.open ? section : null
+  }, [shop.open, section])
+  const reportedSearch = useRef('')
+  const reportedFilters = useRef<{ kind: CatalogueKind; criteria: string } | null>(null)
+  useEffect(() => {
+    if (!shop.open || !isCatalogue(section) || page !== 0 || !flagsKnown || grid.isPlaceholderData || grid.data == null) return
+    const previousSearch = reportedSearch.current
+    reportedSearch.current = filters.search
+    if (filters.search) {
+      if (previousSearch !== filters.search) trackShop('Shop Searched', { result_count: grid.data.total })
+      return
+    }
+
+    const fields = {
+      category: filters.kind,
+      sub_category: filters.category,
+      rarities: filters.rarities,
+      min_price_credits: filters.minCredits,
+      max_price_credits: filters.maxCredits,
+      status: statusOf(filters),
+      smart: filters.smart,
+      deals: filters.deals,
+      sort: filters.sort
+    }
+    const criteria = JSON.stringify(fields)
+    const previous = reportedFilters.current
+    reportedFilters.current = { kind: filters.kind, criteria }
+    const changed = filters.category !== 'all' || fields.rarities.length > 0 || fields.min_price_credits != null ||
+      fields.max_price_credits != null || filters.status != null || fields.smart || fields.deals || fields.sort !== 'newest'
+    if (previous?.criteria !== criteria && (changed || previous?.kind === filters.kind)) {
+      trackShop('Shop Applied Filter', { filters: fields, result_count: grid.data.total })
+    }
+  }, [shop.open, section, page, flagsKnown, grid.isPlaceholderData, grid.data, filters])
   // RESALE NAME is the Marketplace's: without it the section stays on UNIQUE NAME and the resale feed is never read.
   const namesTab: ShopNamesTab = marketplaceFlag ? nameTab : 'unique'
   const nameCheck = useNameCheck(nameDraft, shop.open && section === 'names' && namesTab === 'unique')
@@ -272,7 +324,16 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setNameDraft(name)
     showToast('Preview only: your profile’s name hasn’t changed.')
   }, [])
-  const purchase = useShopPurchase(() => onNavigate('backpack'), { onPreviewName: previewName })
+  const purchase = useShopPurchase(() => onNavigate('backpack'), {
+    onPreviewName: previewName,
+    observed: observedNames,
+    // The buyer picked Credits in a mainnet NAME's Choose your payment method: only for the claim that opened it, for its
+    // buyer, while that claim is still the one on screen (no account change, the Shop not reopened).
+    onCreditsName: (name, buyer, claim) => {
+      const asked = takeNameClaim(claim, name, buyer)
+      if (asked) void buyNameWithCredits(name, undefined, asked.session)
+    }
+  })
   // A guest login's cart is the signed-out one, which the account takes over once one signs in.
   const cartAccount = capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null)
   const cart = useInWorldCart(cartAccount)
@@ -460,8 +521,12 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // busy with another purchase for (open, or still opening) goes nowhere: that purchase's dialog is what the
   // buyer sees, as for every BUY, CHECKOUT and CLAIM NAME below.
   const buy = (item: CatalogItem, input: PressedWith): void => {
-    if (purchase.available) void purchase.buy(item, input).then((opening) => (opening === 'unavailable' ? openOnWeb(item) : undefined))
-    else void openOnWeb(item)
+    const fallback = () => openWebShop(webShopUrl(item), 'Shop', () => {
+      if (inShell) trackCreditsFallback()
+      return true
+    })
+    if (purchase.available) void purchase.buy(item, input).then((opening) => (opening === 'unavailable' ? fallback() : undefined))
+    else void fallback()
   }
   // The cart is bought where purchases run (the web shell); elsewhere ADD TO CART stays off.
   const addToCart = (item: CatalogItem): (() => void) | undefined => {
@@ -469,7 +534,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     if (input == null || !inWorldCart.canAdd(input)) return undefined
     return () => {
       void inWorldCart.add(input).then((added) => {
-        if (added) setToast((n) => n + 1)
+        if (!added) return
+        setToast((n) => n + 1)
+        trackShop('Shop Added To Cart', { source: 'item_detail', cart_size: cartUnits(inWorldCart.getSnapshot()) })
       })
     }
   }
@@ -544,6 +611,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     stopEmote()
   }
   const enterSection = (next: Section): void => {
+    reportedFilters.current = null
     setSection(next)
     setSelected(null)
     takeOff()
@@ -580,18 +648,99 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // the limit at most.
   const cleanName = (raw: string): string => sanitizeNameInput(raw, Number.POSITIVE_INFINITY)
   const typeName = (value: string): void => setNameDraft(sanitizeNameInput(value, NAME_TYPED_MAX))
-  // A NAME is registered on the web Shop, its NAMEs page opening on it; a taken one's owner takes an offer
-  // on its bid page on the Marketplace, listed or not; RESALE NAME browses the NAMEs on sale there. Only the
-  // shell's simulation runs here: this page has no way yet to wear a NAME registered for real once it is
-  // indexed, so a shell that says `live` still sends the buyer to the web Shop, as one that can't, or that
-  // refuses, does. A shell busy with another purchase sends nowhere: a second press while this one's dialog is
-  // up, or one while an item's BUY is still opening, before its dialog shows.
+  /**
+   * Whether `name` may be bought now (no Ethereum NAME purchase of this buyer's holding it, in a journal read fresh), and
+   * else the reason, shown; a held one reopens in the shell.
+   */
+  const nameClear = async (name: string, session: typeof nameClaimSession.current, input?: PressedWith): Promise<boolean> => {
+    if (nameClaimSession.current !== session) return false
+    const status = session.buyer === undefined ? 'unreadable' : await nameFallbackStatus(session.buyer, name, observedNames)
+    if (nameClaimSession.current !== session) return false
+    if (status === 'clear' || status === 'retry') return true
+    if (status === 'held') {
+      // Reopens the existing operation in the shell even when new sends are off.
+      void purchase.buyName(name, 'live', input)
+    }
+    const message = status === 'held' ? 'Your Ethereum NAME purchase is still open. Check its status in the Shop.'
+      : status === 'damaged' ? 'An Ethereum NAME checkout record is damaged. Keep this browser’s data and contact support before starting another checkout.'
+      : status === 'registered' ? 'This NAME was registered to your address.'
+      : 'Refresh the Explorer to check your Ethereum NAME purchases before continuing.'
+    showToast(message)
+    return false
+  }
+  /** `name` bought with Credits: their simulation where this build has one, else the web Shop. */
+  const buyNameWithCredits = async (name: string, input: PressedWith | undefined, session: typeof nameClaimSession.current): Promise<void> => {
+    if (nameClaimSession.current !== session) return
+    const clear = (): Promise<boolean> => nameClear(name, session, input)
+    if (capabilities?.namesMode === 'simulation') {
+      const opening = await purchase.buyName(name, 'simulation', input)
+      if (opening !== 'unavailable' || !await clear()) return
+    }
+    if (nameClaimSession.current !== session) return
+    // An ended Ethereum checkout of this NAME the buyer allowed on the web: still checkable here, by its ID.
+    const earlier = session.buyer === undefined ? undefined : observedNames.retryFor(session.buyer, name)
+    if (!earlier) {
+      await openWebShop(webNameUrl(name), 'Shop', clear)
+      return
+    }
+    const url = webNameUrl(name)
+    const choice = await showDialog({
+      title: 'You will be redirected to the web Shop',
+      body: (
+        <>
+          Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.
+          <br />
+          <span className={styles.link}>{url.split('?')[0]}</span>
+        </>
+      ),
+      actions: [
+        { id: 'cancel', label: 'CANCEL', variant: 'ghost' },
+        { id: 'check', label: 'CHECK EARLIER REQUEST', variant: 'ghost' },
+        { id: 'confirm', label: 'CONTINUE', variant: 'primary' }
+      ]
+    })
+    if (choice === 'check') void purchase.buyName(name, 'live', input, { operation: earlier })
+    else if (choice === 'confirm' && await clear()) window.open(url, '_blank', 'noopener')
+  }
   const claimName = (input: PressedWith): void => {
     const name = nameDraft
-    const rehearse = capabilities?.namesMode === 'simulation' ? purchase.buyName(name, 'simulation', input) : Promise.resolve('unavailable' as const)
-    void rehearse.then((opening) => {
-      if (opening === 'unavailable') void openWebShop(webNameUrl(name))
-    })
+    if (!inShell) { void openWebShop(webNameUrl(name)); return }
+    const session = nameClaimSession.current
+    void (async () => {
+      if (!await nameClear(name, session, input)) return
+      // A wallet that can pay a NAME with Ethereum MANA: the shell offers Choose your payment method where that MANA pays
+      // it, and answers `credits` where it doesn't. Not for a NAME whose web retry the buyer already allowed: that one
+      // goes to its own choice (the web, or checking the earlier request).
+      const retrying = session.buyer != null && observedNames.retryFor(session.buyer, name) !== undefined
+      if (capabilities?.nameEthereumMana && !retrying) {
+        // Claims of an earlier sign-in or Shop opening can no longer continue.
+        for (const [id, asked] of nameClaims.current) if (asked.session !== nameClaimSession.current) nameClaims.current.delete(id)
+        const claim = crypto.randomUUID()
+        nameClaims.current.set(claim, { name: name.toLowerCase(), session })
+        let answered: { buyer: string | null; claim?: string } | undefined
+        const opening = await purchase.buyName(name, 'live', input, {
+          claim, onAnswer: (answer) => { answered = { buyer: answer.buyer, claim: answer.name !== undefined ? answer.claim : undefined } }
+        })
+        // Opened: its Credits pick, if any, arrives with the claim. No answer (a timeout, or no definite one): the review
+        // may still be open in the shell, so nothing else starts; a hand-off from it still finds this claim.
+        if (opening === 'opened') return
+        if (opening === 'unavailable') {
+          // Said only while the claim still waits: a hand-off that already arrived took it.
+          if (nameClaims.current.has(claim) && nameClaimSession.current === session) showToast('We couldn’t open this NAME’s checkout. Try again in a moment.')
+          return
+        }
+        if (opening === 'busy') {
+          nameClaims.current.delete(claim)
+          return
+        }
+        // Credits: this claim, through the same check as its event (for the buyer who asked, while on screen), so the
+        // answer and the event continue once between them; an answer for another claim continues nothing.
+        const asked = answered?.claim === claim ? takeNameClaim(claim, name, answered.buyer) : null
+        if (asked) await buyNameWithCredits(name, input, asked.session)
+        return
+      }
+      await buyNameWithCredits(name, input, session)
+    })()
   }
   const makeNameOffer = (): void => void openWebShop(webNameOfferUrl(nameDraft), 'Marketplace')
   // A NAME on resale is bought on its page on the web Marketplace.
@@ -671,6 +820,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 onClick={() => {
                   // The cart says what was added: the toast goes as it opens.
                   setToast(0)
+                  if (!cartOpen) trackShop('shop_cart_opened', { source: 'shop', cart_size: cartUnits(cart) })
                   setCartOpen((o) => !o)
                 }}
               >
@@ -699,7 +849,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                   }}
                   onRemove={(key) => {
                     const [contract, itemId] = key.split(':')
-                    void inWorldCart.remove({ contract, itemId })
+                    void inWorldCart.remove({ contract, itemId }).then((removed) => {
+                      if (removed) trackShop('Shop Removed From Cart', { cart_size: cartUnits(inWorldCart.getSnapshot()) })
+                    })
                   }}
                   onCheckout={checkout}
                 />

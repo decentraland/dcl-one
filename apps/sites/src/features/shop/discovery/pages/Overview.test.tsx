@@ -119,12 +119,13 @@ describe("the Shop overview", () => {
     expect(screen.queryByTestId("overview-empty")).toBeNull();
   });
 
-  it("web3: a MANA-priced mint shows credits first and its exact MANA second; web2 sees credits only", async () => {
+  it("web3: a MANA-priced mint shows its credits only, as a web2 session's card does", async () => {
     overview("ok", "web3");
     const rail = await screen.findByTestId("trending-rail");
     const sax = (await within(rail).findAllByTestId("card")).find((c) => within(c).queryByText("Hot Sax"))!;
     expect(within(sax).getByTestId("card-price")).toHaveTextContent("21");
-    expect(within(sax).getByTestId("card-price-mana")).toHaveTextContent("or 4.02 MANA");
+    expect(within(sax).getByTestId("card-price")).not.toHaveTextContent("MANA");
+    expect(within(sax).queryByTestId("card-price-mana")).toBeNull();
   });
 
   it("web2: no MANA on an eligible card", async () => {

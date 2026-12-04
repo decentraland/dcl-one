@@ -11,7 +11,7 @@ import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
-import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
+import { AnimationParameters, emoteWaits, engineMoveGait, LocomotionClip } from './animation-parameters';
 import { AvatarSounds } from './sounds';
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
@@ -52,7 +52,13 @@ export var velocity = Vector3.Zero();
 // grounded state is held, so the lerp neither asserts a fall velocity
 // (which would cancel the engine move) nor arms a landing on arrival.
 export var engineDriven = false;
+// The velocity of a move the engine makes itself (a timed movePlayerTo), while it makes it: the engine then reports an
+// applied velocity with no requested one beside it. Undefined otherwise: a platform's carry and a teleport report none.
+// The animation reads it for the gait and the emotes; the models never do, so the scene publishes none of it (a
+// velocity published during the move would cancel it).
+export var engineMoveVelocity: Vector3 | undefined = undefined;
 export var prevRequestedVelocity = Vector3.Zero();
+// The velocity the engine applied of the one we published; zero while the engine moves the player itself.
 export var prevActualVelocity = Vector3.Zero();
 export var prevExternalVelocity = Vector3.Zero();
 // True when the engine applied a velocity other than the one we published last tick.
@@ -71,9 +77,10 @@ function initFrame() {
 
   const movementInfo = AvatarMovementInfo.getOrNull(engine.PlayerEntity);
   activeAnimationState = movementInfo?.activeAnimationState;
+  engineMoveVelocity = movementInfo?.requestedVelocity === undefined ? movementInfo?.actualVelocity : undefined;
   if (movementInfo !== null) {
     Vector3.copyFrom(movementInfo.requestedVelocity ?? VEC3_ZERO, prevRequestedVelocity);
-    Vector3.copyFrom(movementInfo.actualVelocity ?? VEC3_ZERO, prevActualVelocity);
+    Vector3.copyFrom(engineMoveVelocity === undefined ? movementInfo.actualVelocity ?? VEC3_ZERO : VEC3_ZERO, prevActualVelocity);
     Vector3.copyFrom(movementInfo.externalVelocity ?? VEC3_ZERO, prevExternalVelocity);
     stepTime = movementInfo.stepTime;
     prevStepTime = movementInfo.previousStepTime;
@@ -86,7 +93,7 @@ function initFrame() {
   updateEngineWalk(movementInfo?.walkTarget, movementInfo?.walkThreshold);
 
   // If we are not in control (engine consumed a different velocity than we
-  // published), resync velocity to prevActual.
+  // published), resync velocity to prevActual: zero during a move the engine makes itself.
   // A missing requestedVelocity also means the engine applied zero. If the scene published zero, that is not a
   // takeover, so the horizontal model resyncs only on a real mismatch.
   horizontalResync = Vector3.distance(lastPublished, prevRequestedVelocity) > 0.1;
@@ -148,8 +155,12 @@ function glidePoseAnimation(horizontalSpeed: number, entered: boolean): Movement
 
 function selectAnimation(): MovementAnimation {
   const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
+  // No key drives a move the engine makes itself: its own speed picks the gait.
+  const engineSpeed = engineMoveVelocity === undefined ? undefined : Math.hypot(engineMoveVelocity.x, engineMoveVelocity.z);
   const { params, jumpingOrFalling, newJump, locomotion } = animationParameters.update({
-    gait, horizontalSpeed: moveSpeed, verticalSpeed: velocity.y, grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
+    gait: engineSpeed === undefined ? gait : engineMoveGait(engineSpeed),
+    horizontalSpeed: engineSpeed ?? moveSpeed,
+    verticalSpeed: velocity.y, grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
     glideProp,
     // the model may count the touchdown a frame after this one: landingStuns() tells it before
     stunned: stunned() || landingStuns(),
@@ -188,7 +199,7 @@ function locomotionAnimation({ src, speed, playbackTime, transitionSeconds }: Lo
 
 function writeMovement() {
   const animation = selectAnimation();
-  endEmoteOnInput(animation);
+  endEmoteOnInput(animation, engineMoveVelocity !== undefined);
   AvatarMovement.createOrReplace(engine.PlayerEntity, {
     velocity,
     orientation: -orientation,
@@ -203,6 +214,17 @@ function writeMovement() {
   Vector3.copyFrom(velocity, lastPublished);
 }
 
+
+// Caps the horizontal speed and the vertical speed apart at MAX_SPEED, so the vertical model's limited fall (vertical.ts)
+// goes out in full whatever the sideways speed.
+export function capSpeed(v: Vector3.MutableVector3) {
+  const across = Math.hypot(v.x, v.z);
+  if (across > MAX_SPEED) {
+    v.x *= MAX_SPEED / across;
+    v.z *= MAX_SPEED / across;
+  }
+  v.y = Math.max(-MAX_SPEED, Math.min(MAX_SPEED, v.y));
+}
 
 function applyMovement() {
   updateVerticalVelocity();
@@ -231,12 +253,10 @@ function applyMovement() {
 
   // Scene pushes are already in the velocity of the horizontal and vertical models.
 
-  // The speed cap applies to movement, not to the ground snap's speed down.
-  const speed = Vector3.length(velocity);
-  if (speed > MAX_SPEED) {
-    Vector3.scaleToRef(velocity, MAX_SPEED / speed, velocity);
-  }
+  // The ground snap's speed down is capped with the rest, so the engine applies what the scene sends; a snap longer than
+  // a frame at MAX_SPEED takes the rest on the next ticks, which measure the ground again.
   velocity.y -= ground.snap;
+  capSpeed(velocity);
 
   if (Vector3.length(velocity) < 0.01 || Number.isNaN(Vector3.length(velocity))) {
     Vector3.copyFrom(VEC3_ZERO, velocity);

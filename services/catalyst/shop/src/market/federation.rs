@@ -48,7 +48,7 @@ use sqlx::{PgPool, Row};
 use super::{MarketplaceState, SharedState};
 use crate::fed::{FedError, Signed, TypedMessage};
 use crate::jobs::{Jobs, PeriodicCfg};
-use crate::shared::limits::{RateLimitDecision, RateLimiter};
+use crate::shared::fleet_limit::FleetLimiter;
 use crate::shared::signed_fetch::{self, PayloadPolicy};
 
 pub const NONCES: &str = "shop.fed_seen_nonces";
@@ -57,9 +57,9 @@ const LIST_LIMIT: i64 = 500;
 const DEFAULT_CHANGES: i64 = 500;
 const MAX_CHANGES: i64 = 5000;
 
-/// The old `RateLimiter::new(120, 60 s)`, per signer, process-wide.
-static LIMITER: LazyLock<RateLimiter> =
-    LazyLock::new(|| RateLimiter::new(120, Duration::from_secs(60)));
+/// Federation calls per signer: 120 a minute, one budget for the node.
+static LIMITER: LazyLock<FleetLimiter> =
+    LazyLock::new(|| FleetLimiter::new("shop.fed_calls", 120, Duration::from_secs(60)));
 
 fn ec(buf: &mut Vec<u8>, s: &str) {
     buf.extend_from_slice(s.as_bytes());
@@ -374,7 +374,7 @@ async fn preflight<T: TypedMessage + DeserializeOwned>(
             other => err_json(StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
         });
     }
-    if LIMITER.check(&outer) == RateLimitDecision::Deny {
+    if !LIMITER.allow(&state.pool, &outer).await {
         return Err(err_json(
             StatusCode::TOO_MANY_REQUESTS,
             "rate limit exceeded",
