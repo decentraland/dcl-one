@@ -214,13 +214,22 @@ test('metrics refuse while an update is being applied, and are asked of the engi
 // catalyst answers for the address under test
 const STOCK_AVATAR = { bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseMale', wearables: ['urn:decentraland:off-chain:base-avatars:eyebrows_00'], skin: { color: { r: 0.5, g: 0.4, b: 0.3 } } };
 const MISSING_ADDRESS = '0x0000000000000000000000000000000000000001';
-const profileFetch = (missing) => async (url) => {
+const profileFetch = (missing, address = MISSING_ADDRESS) => async (url) => {
   const text = String(url);
-  if (text.includes(`/lambdas/profiles/${MISSING_ADDRESS}`)) return missing(text);
+  if (text.includes(`/lambdas/profiles/${address}`)) return missing(text);
   if (/\/lambdas\/profiles\/default\d+$/.test(text)) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
   return null;
 };
 const outfitOf = (commands) => commands.filter((command) => command.op === 'outfit');
+// the stock profiles a page asked the catalyst for
+const stockRequests = (page) => page.fetches.map(([url]) => String(url)).filter((url) => /\/lambdas\/profiles\/default\d+$/.test(url));
+const notFound = () => ({ ok: false, status: 404 });
+// the stock profiles a page drew for an id the catalyst does not know
+const stockFor = async (address) => {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${address}`, profileFetch(notFound, address));
+  await page.boot();
+  return stockRequests(page);
+};
 
 test('a profile that does not exist draws the default avatar', async () => {
   const reference = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&profile=default', profileFetch(() => ({ ok: false, status: 404 })));
@@ -240,25 +249,13 @@ test('a profile that does not exist draws the default avatar', async () => {
   }
 });
 
-// the stock profiles a page asked the catalyst for
-const stockRequests = (page) => page.fetches.map(([url]) => String(url)).filter((url) => /\/lambdas\/profiles\/default\d+$/.test(url));
-const notFound = () => ({ ok: false, status: 404 });
-const stockFor = async (address) => {
-  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${address}`, async (url) => {
-    const text = String(url);
-    if (text.includes(`/lambdas/profiles/${address}`)) return notFound();
-    if (/\/lambdas\/profiles\/default\d+$/.test(text)) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
-    return null;
-  });
-  await page.boot();
-  return stockRequests(page);
-};
-
 test('the same missing address always draws the same stock profile', async () => {
   const first = await stockFor(MISSING_ADDRESS);
   assert.equal(first.length, 1);
   assert.deepEqual(await stockFor(MISSING_ADDRESS), first);
-  assert.deepEqual(await stockFor(MISSING_ADDRESS.toUpperCase().replace('0X', '0x')), first);
+  // an address with hex letters: the pick ignores their case
+  const lower = '0x00000000000000000000000000000000000000ab';
+  assert.deepEqual(await stockFor(lower.replace('ab', 'AB')), await stockFor(lower));
   const others = new Set();
   for (let n = 2; n < 8; n += 1) others.add((await stockFor(`0x${String(n).padStart(40, '0')}`))[0]);
   assert.ok(others.size > 1, 'different addresses can draw different stock profiles');
@@ -271,6 +268,33 @@ test('a profile entity that does not exist draws a stock profile too', async () 
     if (/\/lambdas\/profiles\/default\d+$/.test(text)) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
     return null;
   });
+  await page.boot();
+  assert.equal(stockRequests(page).length, 1);
+  assert.equal(outfitOf(page.commands).length, 1);
+  assert.equal(page.messages.some((message) => message.type === 'error'), false);
+});
+
+test('an id past the stock range falls back like any unknown id', async () => {
+  for (const id of ['default0', 'default160', 'default999', 'typo']) {
+    // the id itself looks like a stock profile's url: count only the profile drawn in its place
+    assert.equal((await stockFor(id)).filter((url) => !url.endsWith(`/${id}`)).length, 1, id);
+  }
+});
+
+test('a stock profile that is itself missing is an error, not another fallback', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, async (url) => {
+    const text = String(url);
+    if (text.includes(`/lambdas/profiles/${MISSING_ADDRESS}`) || /\/lambdas\/profiles\/default\d+$/.test(text)) return notFound();
+    return null;
+  });
+  await page.boot();
+  assert.equal(stockRequests(page).length, 1);
+  assert.equal(page.messages.filter((message) => message.type === 'error').length, 1);
+  assert.equal(outfitOf(page.commands).length, 0);
+});
+
+test('profile mode draws a stock profile for a profile that does not exist', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&mode=profile&profile=${MISSING_ADDRESS}`, profileFetch(notFound));
   await page.boot();
   assert.equal(stockRequests(page).length, 1);
   assert.equal(outfitOf(page.commands).length, 1);

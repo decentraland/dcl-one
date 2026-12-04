@@ -128,8 +128,10 @@ A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or h
 address; a profile entity hash whose content answers 404 likewise) draws a stock profile and posts
 `load`, so a host that shows a person's avatar always has one to show. The stock profile is picked
 from the lower-cased id, so the same id always draws the same avatar (`profile=default` stays
-random). Builder mode, which takes only a body shape from a profile, keeps its male body. Any other
-failed lookup (network error, a 5xx answer) posts `error`.
+random). This holds for any id the catalyst does not know, a malformed one included, except
+`default1`..`default159`, the stock profiles themselves: one of those missing posts `error`. Builder
+mode, which takes only a body shape from a profile, keeps its male body. Any other failed lookup
+(network error, a 5xx answer) posts `error`.
 
 Emote names map to the catalyst's base emotes (`clap`, `dab`, `dance`, `money`, `wave`,
 `fist-pump`, `head-explode`) or to the poses in `web/emotes/` (`fashion`, `fashion-2..4`,
