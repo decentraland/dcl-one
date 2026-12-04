@@ -944,6 +944,9 @@ pub enum FetchFailure {
     Fetch(String),
     /// The provider name a route asked for is not an approved provider.
     ThirdPartyNotFound(String),
+    /// The third-party registry index is switched off, so no provider is
+    /// known: the index's own answer, as its provider routes give it.
+    RegistryDisabled,
 }
 
 impl FetchFailure {
@@ -957,6 +960,7 @@ impl FetchFailure {
                 FETCHER_ERROR,
                 &format!("Third Party not found: {name}"),
             ),
+            Self::RegistryDisabled => ReadError::Disabled.response(),
         }
     }
 }
@@ -986,12 +990,12 @@ pub(super) fn collection_provider(id: &str) -> Option<&str> {
 }
 
 /// Every third-party wearable `owner` holds through a mapped NFT, optionally
-/// only the provider identified by `only_provider`. With a
-/// registry configured, a name no approved provider has is
-/// `ThirdPartyNotFound`, as the old lambdas threw. A contract that could not
-/// be read fails the fetch or is left out, per `on_failure`. An `owner` that
-/// is not an Ethereum address holds nothing (lamb2 takes any `:address`)
-/// and no holdings reader is asked.
+/// only the provider identified by `only_provider`. A name no approved
+/// provider has is `ThirdPartyNotFound`, as the old lambdas threw; a registry
+/// index that cannot answer is the index's own failure, never an empty list.
+/// A contract that could not be read fails the fetch or is left out, per
+/// `on_failure`. An `owner` that is not an Ethereum address holds nothing
+/// (lamb2 takes any `:address`) and no holdings reader is asked.
 pub async fn fetch_all_third_party_wearables(
     state: &MarketplaceState,
     owner: &str,
@@ -999,15 +1003,14 @@ pub async fn fetch_all_third_party_wearables(
     on_failure: OnFailure,
 ) -> Result<Vec<TpwElement>, FetchFailure> {
     let owner = owner.to_lowercase();
-    let (mut providers, has_registry) = match third_party_registry::approved_providers(state).await
-    {
-        Ok(providers) => (providers, true),
-        Err(ReadError::Disabled) => (Vec::new(), false),
+    let mut providers = match third_party_registry::approved_providers(state).await {
+        Ok(providers) => providers,
+        Err(ReadError::Disabled) => return Err(FetchFailure::RegistryDisabled),
         Err(error) => return Err(FetchFailure::Fetch(error.to_string())),
     };
     if let Some(name) = only_provider {
         providers.retain(|p| collection_provider(&p.id) == Some(name));
-        if providers.is_empty() && has_registry {
+        if providers.is_empty() {
             return Err(FetchFailure::ThirdPartyNotFound(name.to_string()));
         }
     }
@@ -1896,6 +1899,34 @@ mod tests {
             .test_allow_loopback
             .store(true, std::sync::atomic::Ordering::Relaxed);
         state
+    }
+
+    /// With the registry index off the holder's third-party wearables answer
+    /// the index's own 503, as the provider routes do, named or not: never an
+    /// empty list, and never `Third Party not found`.
+    #[tokio::test]
+    async fn a_disabled_registry_refuses_the_holder_wearables() {
+        let state = state_with(crate::market::Settings::for_tests());
+        assert!(!state.settings.market.indexes.third_party_registry_enabled);
+        let owner = "0x0000000000000000000000000000000000000001";
+        for only in [None, Some("anyprovider")] {
+            let Err(failure) =
+                fetch_all_third_party_wearables(&state, owner, only, OnFailure::Fail).await
+            else {
+                panic!("a disabled registry index answers no list: {only:?}");
+            };
+            let response = failure.response(owner);
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "{only:?}"
+            );
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["source"], "third-party-registry-index", "{only:?}");
+        }
     }
 
     fn with_rpcs(rpcs: &str) -> crate::market::Settings {

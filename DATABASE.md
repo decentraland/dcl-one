@@ -6763,11 +6763,14 @@ provider. `GET /lambdas/third-party-integrations/managers/{address}` lists
 the providers that address manages. Every one of them, and the third-party
 wearables of a holder, reads this index on the Polygon chain the node
 indexes (`MARKETPLACE_INDEX_CHAIN_ID_MATIC`, Amoy on a Sepolia node), so the
-routes always agree. None of them reads a registry subgraph. A disabled
-index, an unavailable publication or a database query error returns `503
-third-party-registry-index` with `Retry-After: 60`; an unreadable registry
-answers the holder routes with lamb2's 502 fetcher error, never an empty
-list.
+routes always agree. None of them reads a registry subgraph. On the provider
+routes a disabled index, an unavailable publication or a database query error
+returns `503 third-party-registry-index` with `Retry-After: 60`. The holder
+routes answer that same 503 while the index is switched off, and lamb2's 502
+fetcher error while its publication is missing, stale or unreadable. Neither
+answers an empty list for a registry that cannot be read, and
+`thirdPartyCollectionId=<provider>` reports `Third Party not found` only
+against a publication that answers.
 
 A current registry with no approved providers returns `200 {"data":[]}` on
 the list. A registry with no matching ID returns 404 on the by-ID route.
