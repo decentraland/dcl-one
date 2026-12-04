@@ -21,6 +21,15 @@ use dcl_types::{
 
 use super::State;
 
+/// `DCL_SCENE_SKIP_FILTERED_STORE=1` (opt-in): components the engine does not read are not kept.
+/// It lowers the component counts a server reports.
+const SKIP_FILTERED_STORE_ENV: &str = "DCL_SCENE_SKIP_FILTERED_STORE";
+
+fn skip_filtered_store() -> bool {
+    static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SKIP.get_or_init(|| std::env::var(SKIP_FILTERED_STORE_ENV).is_ok_and(|v| v == "1"))
+}
+
 // Upper bound on a single CRDT batch a scene submits per tick. A well-behaved scene's
 // per-tick delta is orders of magnitude smaller; this only rejects pathological batches
 // that would build an IPC frame large enough to threaten the sidecar<->engine socket —
@@ -161,7 +170,7 @@ pub fn crdt_send_to_renderer(op_state: Rc<RefCell<impl State>>, messages: &[u8])
         &writers,
         &mut stream,
         true,
-        Some(&mut filtered_store.0),
+        (!skip_filtered_store()).then_some(&mut filtered_store.0),
         Some(&mut allocator.0),
     );
     // flush the allocator's nascent births into its live table so new_in_range sees them (we don't

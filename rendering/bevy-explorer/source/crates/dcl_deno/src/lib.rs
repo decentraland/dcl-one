@@ -119,6 +119,12 @@ fn configure_native_allocator() {
     }
 }
 
+/// `1`: a scene's source is dropped once loaded; the headless server sets it for its sidecar.
+pub const SCENE_DROP_SOURCE_ENV: &str = "DCL_SCENE_DROP_SOURCE";
+
+/// Per-scene V8 heap cap in MiB; the headless server's `--scene-heap-mb` sets it.
+pub const SCENE_HEAP_MB_ENV: &str = "DCL_SCENE_HEAP_MB";
+
 /// Background threads for the V8 platform; the headless server sets it for its JS sidecar.
 pub const SCENE_V8_PLATFORM_THREADS_ENV: &str = "DCL_SCENE_V8_PLATFORM_THREADS";
 
