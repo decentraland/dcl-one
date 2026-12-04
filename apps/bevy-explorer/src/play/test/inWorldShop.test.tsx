@@ -529,7 +529,7 @@ describe('in-world shop', () => {
     expect(within(await cardOf()).getByText('12.5')).toBeInTheDocument()
   })
 
-  it('tags a discounted credits price while creator sales are on', async () => {
+  it('tags a discounted credits price and strikes the price before it, on the card and in its panel, while creator sales are on', async () => {
     serve({ listings: [[listingRow({ priceCredits: 400, compareAtCredits: 500 })]], flags: { 'dapps-shop-creator-sales': true } })
     renderShop()
     await openTab('Wearables')
@@ -538,6 +538,29 @@ describe('in-world shop', () => {
     const card = await cardOf()
     expect(within(card).getByText('-20%')).toBeInTheDocument()
     expect(within(card).getByText('400')).toBeInTheDocument()
+    // The price before the sale, struck through and read as such.
+    expect(within(card).getByText('500').tagName).toBe('S')
+    expect(within(card).getByText('500')).toHaveTextContent('Was 500')
+    await userEvent.click(screen.getByRole('button', { name: 'Golden Armor' }))
+    const panel = screen.getByRole('complementary', { name: 'Golden Armor' })
+    expect(within(panel).getByText('-20%')).toBeInTheDocument()
+    expect(within(panel).getByText('400')).toBeInTheDocument()
+    expect(within(panel).getByText('500').tagName).toBe('S')
+  })
+
+  it('shows neither a sale tag nor a struck price off sale', async () => {
+    serve({ listings: [[listingRow({ priceCredits: 400, compareAtCredits: 500 })]] })
+    renderShop()
+    await openTab('Wearables')
+    const card = await cardOf()
+    // Creator sales off: the listing's price before the sale is its price.
+    expect(within(card).getByText('500')).toBeInTheDocument()
+    expect(within(card).queryByText(/^-\d+%$/)).toBeNull()
+    expect(card.querySelector('s')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Golden Armor' }))
+    const panel = screen.getByRole('complementary', { name: 'Golden Armor' })
+    expect(within(panel).queryByText(/^-\d+%$/)).toBeNull()
+    expect(panel.querySelector('s')).toBeNull()
   })
 
   it('narrows by category, rarity and price', async () => {

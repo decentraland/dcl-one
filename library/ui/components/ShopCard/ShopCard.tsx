@@ -243,12 +243,7 @@ export function ShopCard({
             <span className={styles.flapIcon}>{categoryIcon}</span>
           </span>
         )}
-        {discount != null && (
-          <span className={styles.discount}>
-            <span aria-hidden="true">🔥</span>
-            <span>{discount}</span>
-          </span>
-        )}
+        {discount != null && <ShopDiscountBadge label={discount} className={styles.discount} />}
       </span>
       <div className={styles.info}>
         {headingLevel ? (
@@ -334,6 +329,29 @@ function FlapGlyph() {
         d="M0 36.3979V44.4899C0.0196031 41.6005 1.17997 38.8328 3.23252 36.7844L29.7931 10.2773C29.8292 10.2412 29.8655 10.2055 29.9021 10.17L0 36.3979Z"
       />
     </svg>
+  )
+}
+
+/**
+ * The design system's discount-badge: a flame and a sale's cut, e.g. "-20%". `ShopCard` lays it over its
+ * thumbnail; `className` places it elsewhere, and `size="lg"` draws it 32px high, beside an item panel's rarity.
+ */
+export function ShopDiscountBadge({
+  label,
+  size = 'sm',
+  className
+}: {
+  label: string
+  size?: 'sm' | 'lg'
+  className?: string
+}) {
+  return (
+    <span className={className ? `${styles.discountBadge} ${className}` : styles.discountBadge} data-size={size}>
+      <span className={styles.discountFlame} aria-hidden="true">
+        🔥
+      </span>
+      <span>{label}</span>
+    </span>
   )
 }
 

@@ -1,7 +1,7 @@
 // The page's cards and item panel: the public ShopCard and the Shop UI (./ui) fed from the HUD — the creator's profile, the item's
 // entity (description, hides), its price as the web Shop's card rule sets it and its category glyph.
 
-import { cardPrice } from '@shop/discovery/cardPrice'
+import { cardPrice, type CardPrice } from '@shop/discovery/cardPrice'
 import { catalogNetwork, type CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { MAX_SUPPLY } from '@shop/discovery/lib/rarity'
 import { saleDiscountPct } from '@shop/discovery/lib/sale'
@@ -22,6 +22,11 @@ const categoryName = (c: string): string => CATEGORY_NAMES[c] ?? c.replace(/[_-]
 /** The network an item's MANA price is in, for its MANA mark: Ethereum for an Ethereum item, Polygon otherwise. */
 function manaNetwork(item: CatalogItem): 'ethereum' | 'polygon' {
   return catalogNetwork(item) === 'ETHEREUM' ? 'ethereum' : 'polygon'
+}
+
+/** A sale's tag for a credits price below its price before the sale, e.g. "-20%"; none off sale. */
+function saleTag(price: CardPrice): string | undefined {
+  return price.kind === 'credits' && price.compareAt != null ? `-${saleDiscountPct(price.compareAt, price.credits)}%` : undefined
 }
 
 /** An item's category glyph: the emote mark, or its wearable category's. */
@@ -60,7 +65,6 @@ export function ShopCard({
   // buyer signed in (features/auth/sso.ts forwards it whatever the method), so a web3 buyer's extra MANA
   // price waits for the Buy flow's wallet bridge, which knows.
   const price = cardPrice(item, SIGNED_OUT)
-  const discount = price.kind === 'credits' && price.compareAt != null ? `-${saleDiscountPct(price.compareAt, price.credits)}%` : undefined
   const emote = item.category === 'emote'
   return (
     <CatalogueCard
@@ -69,7 +73,7 @@ export function ShopCard({
       rarity={item.rarity ?? 'base'}
       creator={{ name: creatorName, picture: creator?.picture }}
       price={<PriceTag price={price} size={16} network={manaNetwork(item)} />}
-      discount={discount}
+      discount={saleTag(price)}
       categoryIcon={item.category === 'emote' || item.wearableCategory != null ? itemIcon(item, 16) : undefined}
       selected={selected || triedOn}
       onSelect={onSelect}
@@ -130,13 +134,15 @@ export function SelectedItemPanel({
   const rarity = item.rarity || 'base'
   const max = MAX_SUPPLY[rarity]
   const creatorName = creator?.name || shortAddr(item.creator)
+  const price = cardPrice(item, SIGNED_OUT)
   return (
     <ShopItemPanel
       name={item.name}
       thumbnail={item.thumbnail}
       rarity={rarity}
       icon={itemIcon(item, 28)}
-      price={cardPrice(item, SIGNED_OUT)}
+      price={price}
+      discount={saleTag(price)}
       network={manaNetwork(item)}
       manaPrice={showMana ? parseManaWei(item.manaWei ?? null) : null}
       stock={item.available != null && max != null ? `${item.available}/${max}` : undefined}

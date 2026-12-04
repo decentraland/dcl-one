@@ -7145,6 +7145,10 @@
           "kind": "regular"
         },
         {
+          "name": "PriceTag.module.css",
+          "kind": "regular"
+        },
+        {
           "name": "PriceTag.tsx",
           "kind": "regular"
         },
@@ -19590,11 +19594,11 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "a43e76f350e0c0e110e690c715050dadcbe19322a698f612bf377d812f1453f5"
+      "sha256": "30e870155f1c7fca1ea50ee718ac619a3e904d430cc1a18acd6a4486b463f34c"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
-      "sha256": "c4feca12b51a46acf0f7807e4afc98320d68aae8692e75df2e0bfb62ec5cdecf"
+      "sha256": "7e85238eec984e4e70067b73648c164ca226c4dad08d3674ff115feba0cf6cf0"
     },
     {
       "path": "library/ui/components/Skeleton/Skeleton.module.css",
