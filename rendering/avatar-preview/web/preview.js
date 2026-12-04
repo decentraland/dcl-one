@@ -132,6 +132,10 @@ const state = {
   options: parseOptions(location.search),
   overrides: {},
   engineReady: false,
+  // the engine has reported `started` (its render device exists and its frames run), and the
+  // content errors that came before it, posted right after `started`
+  started: false,
+  heldErrors: [],
   applying: null,
   // `apply` runs not yet settled: until they have sent their commands the engine still shows the
   // earlier options, so a metrics read would count the earlier item
@@ -191,6 +195,13 @@ function onEngineEvent(json) {
   const event = JSON.parse(json);
   state.log(`<- ${json.length > 200 ? json.slice(0, 200) + '…' : json}`);
   switch (event.type) {
+    case 'started':
+      // once per page; never after a start failure was posted
+      if (state.started || reportedFatal) break;
+      state.started = true;
+      send('started', null);
+      for (const message of state.heldErrors.splice(0)) send('error', { message });
+      break;
     case 'load':
       ui.loading(false);
       send('load', { renderer: RENDERER });
@@ -198,7 +209,7 @@ function onEngineEvent(json) {
       for (const held of state.heldEvents.splice(0)) send('emote_event', held);
       break;
     case 'error':
-      send('error', { message: event.message });
+      contentError(event.message);
       break;
     case 'emote': {
       const e = state.emote;
@@ -451,6 +462,15 @@ const BUILDER_FACE = {
 };
 const BUILDER_SKIN = '#cc9b76';
 
+// the urns among `worn` that are the page's own items, whose model failing is an `error` in place of
+// `load`: every item the host sends as a definition (a draft), else the one item of a page that
+// names exactly one. Two or more named items are an outfit, which draws without one that fails, as
+// a profile's or the defaults' wearables do
+function ownItems(drafts, named, worn) {
+  const own = new Set((drafts.length ? drafts : named.length === 1 ? named : []).map((i) => i.urn));
+  return worn.filter((i) => own.has(i.urn)).map((i) => i.urn);
+}
+
 // builder mode, as the Unity renderer loads it: the page's own items, then the requested urns (the
 // page's win a category), dressed with base wearables where nothing covers it (and the face's
 // unless `disableFace`), a male body unless one is asked for, the builder's skin and black hair
@@ -478,6 +498,7 @@ async function resolveBuilder(o, peer) {
     outfit: {
       op: 'outfit', bodyShape,
       wearables: [...wearables.map((i) => i.urn), ...defaults],
+      requested: ownItems(local, requested, wearables),
       skin: hexOf(o.skin, BUILDER_SKIN), hair: hexOf(o.hair, '#000000'), eyes: hexOf(o.eyes, '#000000'),
       hideFace: !!o.disableFace,
     },
@@ -497,6 +518,7 @@ async function resolveProfile(o, peer) {
       op: 'outfit',
       bodyShape: avatar.bodyShape || BODY.female,
       wearables: [...(avatar.wearables || [])],
+      requested: [],
       skin: color(avatar.skin), hair: color(avatar.hair), eyes: color(avatar.eyes),
       hideFace: !!o.disableFace,
     },
@@ -517,7 +539,10 @@ async function resolveOutfit(o) {
   if (o.profile) {
     const avatar = await fetchProfile(peer, o.profile);
     outfit.bodyShape = o.bodyShape || avatar.bodyShape || null;
-    outfit.wearables = [...(avatar.wearables || [])];
+    // `disableDefaultWearables` leaves the profile's wearables off: only the requested items are
+    // worn, on its body and in its colours unless the page names its own (the creators' emote
+    // mannequin: a black, bare, faceless body)
+    outfit.wearables = o.disableDefaultWearables ? [] : [...(avatar.wearables || [])];
     outfit.skin = o.skin || (avatar.skin?.color ? hex(avatar.skin.color) : null);
     outfit.hair = o.hair || (avatar.hair?.color ? hex(avatar.hair.color) : null);
     outfit.eyes = o.eyes || (avatar.eyes?.color ? hex(avatar.eyes.color) : null);
@@ -528,7 +553,9 @@ async function resolveOutfit(o) {
   const described = await describe(peer, urns);
   const items = urns.map((urn) => ({ urn, isEmote: false, category: null, bodyShapes: [],
     ...described.get(urn.toLowerCase()), ...(urn === item?.urn && item.category === 'emote' ? { isEmote: true } : {}) }));
-  items.push(...await inlineDefinitions(o));
+  const drafts = await inlineDefinitions(o);
+  const named = [...items];
+  items.push(...drafts);
   itemEmote = items.find((i) => i.isEmote)?.urn ?? null;
   const wearables = items.filter((i) => !i.isEmote);
   // the page's body shape, else the profile's, else male
@@ -540,6 +567,7 @@ async function resolveOutfit(o) {
   const locked = !!solo && !fits(solo);
   const worn = wearables.filter(fits);
   outfit.wearables = [...worn.map((i) => i.urn), ...outfit.wearables];
+  outfit.requested = ownItems(drafts, named, worn);
   // shown even where another wearable would hide it: the item is what the page is about
   outfit.forceRender = [...new Set(worn.map((i) => i.category).filter(Boolean))];
   outfit.hideFace = !!o.disableFace;
@@ -761,7 +789,8 @@ async function apply() {
       || (o.disableDefaultEmotes ? null : await emoteUrn(o.emote, modeOf(o) === 'builder', peer));
     if (urn) {
       state.emote.urn = urn;
-      command({ op: 'emote', urn, loop: false });
+      // `item`: the emote is the previewed item, whose model failing is an `error` in place of `load`
+      command({ op: 'emote', urn, loop: false, item: !!itemEmote && urn === itemEmote });
     } else if (state.emote.urn) {
       // an update that no longer names an emote: the engine keeps playing the last one until told
       state.emote.urn = null;
@@ -770,7 +799,7 @@ async function apply() {
   })();
   state.applying = run;
   state.runs.add(run);
-  try { await run; } catch (e) { console.error(e); send('error', { message: String(e?.message ?? e) }); } finally { state.applyRuns -= 1; state.runs.delete(run); }
+  try { await run; } catch (e) { console.error(e); contentError(String(e?.message ?? e)); } finally { state.applyRuns -= 1; state.runs.delete(run); }
 }
 
 // --- controller ---
@@ -1047,12 +1076,22 @@ function baseDomainFor(o) {
 }
 
 // a page-level failure (a panic unwinding out of the module, a script error) reaches the host as
-// `error`, once, so an embedding page can show its error state instead of waiting for `load`
+// `error`, once, so an embedding page can show its error state instead of waiting for `load`.
+// Before `started` it is a start failure (the module did not load, `start()` threw, the render
+// device could not be created): the content errors held until then are dropped with it
 let reportedFatal = false;
 function reportFatal(message) {
   if (reportedFatal) return;
   reportedFatal = true;
+  state.heldErrors.length = 0;
   send('error', { message });
+}
+
+// a content error (a model that fails, a failed profile lookup, a failed apply) reaches the host
+// after `started`: until then it waits, so an `error` before `started` is always a start failure
+function contentError(message) {
+  if (state.started) send('error', { message });
+  else if (!reportedFatal) state.heldErrors.push(message);
 }
 window.addEventListener('error', (e) => reportFatal(`${e.message} (${e.filename}:${e.lineno})`));
 window.addEventListener('unhandledrejection', (e) => reportFatal(String(e.reason?.message ?? e.reason)));
@@ -1067,6 +1106,8 @@ export async function boot({ canvas, baseDomain = null, log = () => {} } = {}) {
     reportFatal(`renderer failed to start: ${e?.message ?? e}`);
     throw e;
   }
+  // the content is resolved and its commands queued while the engine creates its render device:
+  // the engine runs them from its first frame, after it has reported `started`
   state.engineReady = true;
   await apply();
 }

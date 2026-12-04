@@ -31,6 +31,10 @@ thread_local! {
     static ON_EVENT: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
 }
 
+/// The events emitted in native tests, from whichever thread ran the system.
+#[cfg(test)]
+static EMITTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// Queues a command from the page; the next frame applies it.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -68,6 +72,8 @@ pub fn emit(event: &Event) {
     });
     #[cfg(not(target_arch = "wasm32"))]
     info!("event {json}");
+    #[cfg(test)]
+    EMITTED.lock().unwrap().push(json);
 }
 
 /// What the page can ask for.
@@ -89,6 +95,10 @@ pub enum Command {
         /// no eyes, eyebrows or mouth on the face (`disableFace`)
         #[serde(default)]
         hide_face: bool,
+        /// the page's own items among `wearables` (not a profile's or the builder's defaults): a
+        /// model of one of them that fails to load is an `error` in place of `load`
+        #[serde(default)]
+        requested: Vec<String>,
     },
     /// The wearable shown on its own in the item view, or none: a second avatar that wears only
     /// it, its body hidden (but the head, with `keepHead`, for a facial feature).
@@ -200,6 +210,9 @@ pub enum Command {
         urn: String,
         #[serde(default)]
         r#loop: bool,
+        /// the emote is the previewed item: a model of it that fails to load is an `error`
+        #[serde(default)]
+        item: bool,
     },
     StopEmote,
     /// Hold the emote where it is, or let it run on.
@@ -274,6 +287,9 @@ pub enum Command {
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
+    /// The engine is up: its render device exists and its frames run. Sent once, from the first
+    /// frame, before any other event.
+    Started,
     /// The avatar is dressed and visible.
     Load,
     Error {
@@ -566,18 +582,26 @@ impl OrbitCamera {
         }
     }
 
-    /// The host's offset, in place of the last one and of the drag pan.
+    /// The host's offset, in place of the last one and of the drag pan, the one an instant switch
+    /// kept included.
     pub fn set_offset(&mut self, offset: Vec3) {
         self.offset = offset;
         self.pan = Vec2::ZERO;
+        if let Some(kept) = self.stash.as_mut() {
+            kept.3 = Vec2::ZERO;
+        }
     }
 
     /// Where the camera stands from its place in front of the subject, in its own axes: the drag
     /// pan and the host's offset across and up the screen, and the offset back. The offset is in
     /// the Unity renderer's metres: its cameras stand 7 m off and it scales the item of the item
     /// view to a set size, so the offset is scaled to move the view as far on screen as it does
-    /// there, and to shrink the subject as much.
+    /// there, and to shrink the subject as much. A fixed view (the profile modes) is never panned:
+    /// it stands without either, and the offset applies again once the view is not fixed.
     pub fn slide(&self) -> Vec3 {
+        if self.fixed {
+            return Vec3::ZERO;
+        }
         let across = if self.item_view { self.item_scale } else { 1.0 };
         let back = self.distance() / UNITY_CAMERA_DISTANCE;
         (self.pan + self.offset.truncate() * across).extend(self.offset.z * back)
@@ -619,6 +643,16 @@ pub struct LoadGate {
     avatar_failed: bool,
     item_wanted: bool,
     item_framed: bool,
+    /// the previewed item's urn when its model failed to load: `error` in place of `load`
+    item_failed: Option<String>,
+    /// the emote that is the previewed item, and its urn once its model failed to load
+    item_emote: Option<String>,
+    emote_failed: Option<String>,
+    /// the outfit's own items (`Outfit::requested`)
+    requested: Vec<String>,
+    /// a worn item was registered again with other files: the avatar is rebuilt and reports, even
+    /// when its outfit is as it was
+    rebuild_expected: bool,
 }
 
 /// The avatar's face without its features (`disableFace`).
@@ -673,12 +707,14 @@ impl Plugin for HostPlugin {
         app.init_resource::<crate::spring_bones::SpringBonesHost>();
         app.init_resource::<crate::spring_bones::SpringBonePoseRequests>();
         app.init_resource::<crate::spring_bones::SpringBonesSettling>();
+        app.add_systems(Startup, report_started);
         app.add_systems(
             Update,
             (
                 apply_commands,
                 crate::spring_bones::apply_spring_bone_params,
                 orbit_input,
+                watch_item_emote,
                 fit_to_bounds,
                 fit_item,
                 track_item_scale,
@@ -696,6 +732,14 @@ impl Plugin for HostPlugin {
                 .chain(),
         );
     }
+}
+
+/// `Startup` runs in the app's first frame, and the runner starts frames only once every plugin is
+/// ready: on wasm the render plugin is ready when its render device has been created (the
+/// adapter and device requested asynchronously after `start` returns). A device that cannot be
+/// created panics there instead, and this never runs.
+fn report_started() {
+    emit(&Event::Started);
 }
 
 fn parse_hex(color: &str) -> Option<Color3> {
@@ -767,12 +811,17 @@ fn apply_commands(
                 eyes,
                 force_render,
                 hide_face,
+                requested,
             } => {
                 face.0 = hide_face;
+                gate.requested = requested;
                 // `load` follows once this outfit (and the item, if one comes) is framed
                 gate.armed = true;
                 gate.avatar_framed = false;
                 gate.avatar_failed = false;
+                gate.item_emote = None;
+                gate.emote_failed = None;
+                gate.item_failed = None;
                 let next = |current: Option<&PbAvatarShape>| PbAvatarShape {
                     id: "preview".to_owned(),
                     body_shape: body_shape
@@ -808,6 +857,7 @@ fn apply_commands(
                 item_replaced = true;
                 gate.item_wanted = urn.is_some();
                 gate.item_framed = false;
+                gate.item_failed = None;
                 orbit.item_ready = false;
                 if let Some(urn) = urn {
                     let shape = PbAvatarShape {
@@ -1012,7 +1062,9 @@ fn apply_commands(
                     camera.clear_color = ClearColorConfig::Custom(clear);
                 }
             }
-            Command::Emote { urn, r#loop } => {
+            Command::Emote { urn, r#loop, item } => {
+                gate.item_emote = item.then(|| urn.clone());
+                gate.emote_failed = None;
                 for mut control in controls.iter_mut() {
                     control.paused = false;
                 }
@@ -1034,6 +1086,25 @@ fn apply_commands(
             } => {
                 if let Err(message) = inline.register(&kind, &urn, definition, files) {
                     emit(&Event::Error { message });
+                } else if kind == "wearable" {
+                    // the page sends a registration only when the item's files changed: an avatar
+                    // wearing it builds again with them, also when its model failed before (the
+                    // avatar code leaves a failed urn out until told otherwise)
+                    for (entity, selection, _) in avatars.iter() {
+                        if selection
+                            .shape
+                            .0
+                            .wearables
+                            .iter()
+                            .any(|worn| worn.eq_ignore_ascii_case(&urn))
+                        {
+                            gate.rebuild_expected = true;
+                            commands
+                                .entity(entity)
+                                .remove::<avatar::AvatarLoadFailures>()
+                                .insert(avatar::RetryRenderAvatar);
+                        }
+                    }
                 }
             }
             Command::Light {
@@ -1483,7 +1554,12 @@ fn fit_to_bounds(
         EventReader<EmoteLifecycleEvent>,
     ),
     (mut sound, mut gate): (ResMut<crate::audio::PreviewSound>, ResMut<LoadGate>),
-    mut state: Local<FitState>,
+    (mut state, mut built, failures, retries): (
+        Local<FitState>,
+        Local<AvatarBuilt>,
+        Query<&avatar::AvatarLoadFailures>,
+        Query<(), With<avatar::RetryRenderAvatar>>,
+    ),
 ) {
     let Ok((root, selection, emote, mut control)) = avatars.single_mut() else {
         return;
@@ -1494,18 +1570,50 @@ fn fit_to_bounds(
             changed_at: now,
             ..default()
         };
+        // an outfit as the avatar already shows it brings no build, so no report: it is loaded
+        // now (a registration of a worn item with other files does bring one)
+        if outfit_already_built(&built, &gate, &selection.shape.0) {
+            state.loaded = Some(now - 1.0);
+        }
     }
     for report in reports.read() {
         if report.owner == root {
             match report.state {
-                LoadingState::Finished => state.loaded = Some(now),
-                // the error is the host's answer; the fit still frames what did load
-                LoadingState::FinishedWithError => {
+                LoadingState::Finished | LoadingState::FinishedWithError => {
                     state.loaded = Some(now);
-                    state.failed = true;
+                    // the error is the host's answer; the fit still frames what did load
+                    state.failed |= report.state == LoadingState::FinishedWithError;
+                    built.building = false;
+                    built.shape = Some(selection.shape.0.clone());
+                    gate.rebuild_expected = false;
+                    // a requested item whose model failed was left out of the build, which then
+                    // finished without it
+                    if gate.item_failed.is_none() {
+                        if let Ok(failures) = failures.get(root) {
+                            let failed = failures.sorted();
+                            gate.item_failed = gate
+                                .requested
+                                .iter()
+                                .find(|urn| model_failed(&failed, urn))
+                                .cloned();
+                        }
+                    }
+                }
+                LoadingState::Loading => {
+                    // a build is under way after all: wait for its report
+                    built.building = true;
+                    state.loaded = None;
                 }
                 _ => {}
             }
+        }
+    }
+    // a worn item registered again whose retry built nothing: the avatar code found the outfit
+    // as it is built and sends no report, so the avatar shows it now
+    if retry_ended_without_build(&mut built, &gate, retries.contains(root)) {
+        gate.rebuild_expected = false;
+        if state.loaded.is_none() && outfit_already_built(&built, &gate, &selection.shape.0) {
+            state.loaded = Some(now - 1.0);
         }
     }
     if state.done {
@@ -1532,9 +1640,14 @@ fn fit_to_bounds(
         // measure the finished outfit once it plays what the host asked for; the page shows the
         // canvas only on `load`, so the wait is behind the loading spinner (a lost report or an
         // emote that never starts gives up after 10 s)
-        let settled = state.loaded.is_some_and(|at| now - at > 0.3)
-            && (!state.emote_wanted || state.emote_started)
-            && control.duration > 0.0;
+        // an update that leaves the outfit as it was brings no new build, so no report: once the
+        // previewed emote has failed, the avatar shown is framed unless a build is under way
+        let emote_failed = gate.emote_failed.is_some();
+        let settled = (state.loaded.is_some_and(|at| now - at > 0.3)
+            || (emote_failed && !built.building))
+            && (!state.emote_wanted || state.emote_started || emote_failed)
+            // a failed emote leaves the avatar waiting on its clip, with none playing
+            && (control.duration > 0.0 || emote_failed);
         if !settled && now - state.changed_at < 10.0 {
             return;
         }
@@ -1806,6 +1919,7 @@ fn fit_item(
     mut reports: EventReader<AvatarLoadReport>,
     mut gate: ResMut<LoadGate>,
     mut state: Local<ItemFitState>,
+    failures: Query<&avatar::AvatarLoadFailures>,
 ) {
     let Ok((item, selection)) = items.single() else {
         return;
@@ -1826,6 +1940,13 @@ fn fit_item(
             )
         {
             state.loaded = Some(now);
+            // the item avatar wears only the item: a model of it that failed was left out of the
+            // build, which then finished without it
+            if let (Some(urn), Ok(failures)) = (selection.shape.0.wearables.first(), failures.get(item)) {
+                if model_failed(&failures.sorted(), urn) {
+                    gate.item_failed = Some(urn.clone());
+                }
+            }
         }
     }
     // the body is hidden and the pose held a moment after loading; a lost report gives up later
@@ -1962,14 +2083,69 @@ fn show_subjects(
     }
 }
 
-/// Sends `load` once every subject the page asked for is framed.
+/// Sends `load` once every subject the page asked for is framed, or `error` in its place when the
+/// previewed item's own model (a wearable's or an emote's) failed to load.
 fn send_load(mut gate: ResMut<LoadGate>) {
     if !gate.armed || !gate.avatar_framed || (gate.item_wanted && !gate.item_framed) {
         return;
     }
     gate.armed = false;
-    if !gate.avatar_failed {
+    let failed = gate
+        .item_failed
+        .take()
+        .map(|urn| format!("the requested item's model could not be loaded: {urn}"))
+        .or_else(|| {
+            gate.emote_failed
+                .take()
+                .map(|urn| format!("the requested emote's model could not be loaded: {urn}"))
+        });
+    if let Some(message) = failed {
+        emit(&Event::Error { message });
+    } else if !gate.avatar_failed {
         emit(&Event::Load);
+    }
+}
+
+/// Whether `urn` is among an avatar's failed files (`AvatarLoadFailures::sorted`: bodies, models
+/// that failed, fetches that failed), which hold urns in their normal form.
+fn model_failed(failures: &[Vec<String>; 3], urn: &str) -> bool {
+    let normal = CollectibleUrn::<Wearable>::new(urn)
+        .map(|urn| urn.to_string())
+        .unwrap_or_else(|_| urn.to_lowercase());
+    failures[1..]
+        .iter()
+        .flatten()
+        .any(|failed| failed.eq_ignore_ascii_case(&normal) || failed.eq_ignore_ascii_case(urn))
+}
+
+/// Watches the emote that is the previewed item while the avatar waits for it: once its model has
+/// failed to load it never starts, and the avatar is framed without it and `error` sent.
+fn watch_item_emote(
+    mut gate: ResMut<LoadGate>,
+    mut emotes: collectibles::CollectibleManager<Emote>,
+    asset_server: Res<AssetServer>,
+    avatars: Query<&AvatarShape, With<PreviewAvatar>>,
+) {
+    if !gate.armed || gate.emote_failed.is_some() {
+        return;
+    }
+    let Some(urn) = gate.item_emote.clone() else {
+        return;
+    };
+    let Ok(shape) = avatars.single() else {
+        return;
+    };
+    let Ok(emote_urn) = CollectibleUrn::<Emote>::new(&urn) else {
+        return;
+    };
+    let body = shape.0.body_shape.clone().unwrap_or_default();
+    let failed = match emotes.get_representation(&emote_urn, &body) {
+        Ok(emote) => emote.load_failed(&asset_server),
+        Err(collectibles::CollectibleError::Failed) => true,
+        Err(_) => false,
+    };
+    if failed {
+        gate.emote_failed = Some(urn);
     }
 }
 
@@ -2046,6 +2222,39 @@ struct FitState {
     /// the farthest anything reaches from the turn axis
     reach: f32,
     done: bool,
+}
+
+/// What the avatar last finished building, across outfit changes.
+#[derive(Default)]
+struct AvatarBuilt {
+    /// the shape of the last build that reported
+    shape: Option<PbAvatarShape>,
+    /// a build has started and not reported
+    building: bool,
+    /// the retry a registration of a worn item asks for has been seen on the avatar
+    retry_seen: bool,
+}
+
+/// Whether `shape` is what the avatar already shows: its last build reported, none is under way
+/// and no worn item was registered again since.
+fn outfit_already_built(built: &AvatarBuilt, gate: &LoadGate, shape: &PbAvatarShape) -> bool {
+    !built.building && !gate.rebuild_expected && built.shape.as_ref() == Some(shape)
+}
+
+/// Follows the retry that a registration of a worn item asks for (`retrying`: the avatar still has
+/// `RetryRenderAvatar`). True once that retry is over with no build started: the avatar code found
+/// the definition equal to the one built (an item registered again with only its name changed,
+/// say) and reports nothing. A retry that starts a build is followed by that build's report.
+fn retry_ended_without_build(built: &mut AvatarBuilt, gate: &LoadGate, retrying: bool) -> bool {
+    if !gate.rebuild_expected || built.building {
+        built.retry_seen = false;
+        return false;
+    }
+    if retrying {
+        built.retry_seen = true;
+        return false;
+    }
+    std::mem::take(&mut built.retry_seen)
 }
 
 #[allow(clippy::type_complexity)]
@@ -2370,6 +2579,31 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_view_stands_without_the_offset_and_keeps_it_for_later() {
+        let mut orbit = OrbitCamera::default();
+        orbit.set_offset(Vec3::new(0.0, -0.5, 1.0));
+        // the profile modes: never panned
+        orbit.fixed = true;
+        assert_eq!(orbit.slide(), Vec3::ZERO);
+        // back in an ordinary view, the offset applies again
+        orbit.fixed = false;
+        orbit.radius = UNITY_CAMERA_DISTANCE;
+        assert_eq!(orbit.slide(), Vec3::new(0.0, -0.5, 1.0));
+    }
+
+    #[test]
+    fn the_hosts_offset_drops_the_pan_an_instant_switch_kept() {
+        let mut orbit = OrbitCamera {
+            pan: Vec2::new(0.1, -0.2),
+            ..default()
+        };
+        orbit.switch_view(true, true);
+        orbit.set_offset(Vec3::new(0.3, 0.0, 0.0));
+        orbit.switch_view(false, true);
+        assert_eq!(orbit.pan, Vec2::ZERO);
+    }
+
+    #[test]
     fn the_item_view_takes_the_offset_across_in_the_renderers_scaled_metres() {
         let mut orbit = OrbitCamera {
             item_view: true,
@@ -2475,5 +2709,86 @@ mod tests {
                 entities: 1,
             })
         );
+    }
+
+    #[test]
+    fn started_is_reported_once_from_the_first_frame_before_any_other_event() {
+        EMITTED.lock().unwrap().clear();
+        let mut app = App::new();
+        app.add_systems(Startup, report_started);
+        app.add_systems(Update, || emit(&Event::Load));
+        app.update();
+        app.update();
+        let events = EMITTED.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            [
+                r#"{"type":"started"}"#,
+                r#"{"type":"load"}"#,
+                r#"{"type":"load"}"#
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_model_or_fetch_of_the_item_counts_but_a_failed_body_does_not() {
+        let urn = "urn:decentraland:off-chain:base-avatars:test_hat";
+        let none: [Vec<String>; 3] = [vec![], vec![], vec![]];
+        assert!(!model_failed(&none, urn));
+        assert!(model_failed(&[vec![], vec![urn.to_owned()], vec![]], urn));
+        assert!(model_failed(&[vec![], vec![], vec![urn.to_owned()]], urn));
+        assert!(model_failed(&[vec![], vec![urn.to_uppercase()], vec![]], urn));
+        assert!(!model_failed(&[vec![urn.to_owned()], vec![], vec![]], urn));
+        let other = "urn:decentraland:off-chain:base-avatars:other_hat".to_owned();
+        assert!(!model_failed(&[vec![], vec![other], vec![]], urn));
+    }
+
+    #[test]
+    fn an_outfit_already_built_is_loaded_unless_a_build_is_due() {
+        let shape = PbAvatarShape {
+            id: "preview".to_owned(),
+            wearables: vec!["urn:decentraland:off-chain:base-avatars:test_hat".to_owned()],
+            ..Default::default()
+        };
+        let mut built = AvatarBuilt::default();
+        let mut gate = LoadGate::default();
+        // nothing built yet
+        assert!(!outfit_already_built(&built, &gate, &shape));
+        built.shape = Some(shape.clone());
+        assert!(outfit_already_built(&built, &gate, &shape));
+        // another outfit
+        let other = PbAvatarShape {
+            wearables: vec![],
+            ..shape.clone()
+        };
+        assert!(!outfit_already_built(&built, &gate, &other));
+        // a build under way, or a worn item registered again
+        built.building = true;
+        assert!(!outfit_already_built(&built, &gate, &shape));
+        built.building = false;
+        gate.rebuild_expected = true;
+        assert!(!outfit_already_built(&built, &gate, &shape));
+    }
+
+    #[test]
+    fn a_registration_retry_that_builds_nothing_ends_the_wait() {
+        let mut built = AvatarBuilt::default();
+        let mut gate = LoadGate::default();
+        // no registration: nothing to follow
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        gate.rebuild_expected = true;
+        // the retry not yet on the avatar, then on it
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        assert!(!retry_ended_without_build(&mut built, &gate, true));
+        // over with no build started: the definition compared equal
+        assert!(retry_ended_without_build(&mut built, &gate, false));
+        // once only
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        // a retry that starts a build is followed by the build's report instead
+        assert!(!retry_ended_without_build(&mut built, &gate, true));
+        built.building = true;
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        built.building = false;
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
     }
 }

@@ -10,7 +10,10 @@ const cacheSource = await readFile(new URL('../../bevy-explorer/source/deploy/we
 // tools/package.py writes the published build's content-hashed names into FILES.
 const PACKAGED = { 'pkg/': './pkg.0123456789abcdef/', 'pkg-gl/': './pkg-gl.fedcba9876543210/' };
 
-async function preview(backend, missingCache = false, files = null, initialise = async () => {}, query = '&disableDefaultEmotes=true', fetchFor = null, stored = {}) {
+// `engine.starts` false: the engine never reports that it is up (its render device was not
+// created); `engine.throws`: `start()` itself throws
+async function preview(backend, missingCache = false, files = null, initialise = async () => {}, query = '&disableDefaultEmotes=true', fetchFor = null, stored = {}, engine = {}) {
+  const { starts = true, throws = null } = engine;
   const messages = [];
   const imports = [];
   const trims = [];
@@ -60,7 +63,10 @@ async function preview(backend, missingCache = false, files = null, initialise =
         dependency = new SyntheticModule(['default', 'start', 'preview_command'], function () {
           this.setExport('default', initialise);
           this.setExport('start', (canvas, baseDomain, onEvent) => {
+            if (throws) throw throws;
             onEngineEvent = onEvent;
+            // the engine reports `started` from its first frame, after `start()` has returned
+            if (starts) queueMicrotask(() => onEvent(JSON.stringify({ type: 'started' })));
             assert.equal(typeof window.__contentCacheTrim, 'function');
             assert.equal(typeof window.__contentCacheTouch, 'function');
             trims.push(window.__contentCacheTrim(1024, false, []));
@@ -92,9 +98,11 @@ async function preview(backend, missingCache = false, files = null, initialise =
     const reply = messages.find((message) => message.type === 'controller_response' && message.payload.id === id);
     return reply && JSON.parse(JSON.stringify(reply.payload));
   };
-  const engine = (event) => onEngineEvent(JSON.stringify(event));
+  const send = (event) => onEngineEvent(JSON.stringify(event));
   const click = (id) => elements[id].clicks.forEach((listener) => listener());
-  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine, click, stored, imports, trims, fetches, started: () => started };
+  // a panic unwinding out of the module reaches the page as a window error
+  const fatal = (message) => listeners.error({ message, filename: 'dcl_avatar_preview.js', lineno: 1 });
+  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine: send, fatal, click, stored, imports, trims, fetches, started: () => started };
 }
 
 for (const backend of ['webgpu', 'webgl2']) {
@@ -934,4 +942,219 @@ test('a camera call during a sized capture of a page already on the item waits f
   assert.equal(page.response(id).ok, true);
   assert.deepEqual(page.commands.slice(from).filter(isCall).map((command) => command.op === 'zoomBy' ? command.radius : command.offset),
     [-0.75, [0, -0.4, 0]]);
+});
+
+test("disableDefaultWearables leaves a profile's wearables off, keeping its body and the page's colours", async () => {
+  const fetchFor = async (url) => (/\/lambdas\/profiles\//.test(String(url)) ? { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) } : hatFetch(url));
+  const outfitFor = async (query) => {
+    const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}&type=avatar&profile=default1${query}`, fetchFor, {});
+    await page.boot();
+    return outfitOf(page.commands).at(-1);
+  };
+  // the profile dresses the avatar
+  assert.deepEqual((await outfitFor('')).wearables, [HAT, ...STOCK_AVATAR.wearables]);
+  // without the defaults, only the requested items are worn, on the profile's body
+  const bare = await outfitFor('&disableDefaultWearables=true&skin=000000&disableFace=true');
+  assert.deepEqual(bare.wearables, [HAT]);
+  assert.equal(bare.bodyShape, STOCK_AVATAR.bodyShape);
+  assert.equal(bare.skin, '#000000');
+  assert.equal(bare.hideFace, true);
+});
+
+// --- `started`: the engine is up ---
+
+// the host messages that tell a start from a failure, in order
+const lifecycle = (page) => page.messages.map((message) => message.type).filter((type) => ['ready', 'started', 'load', 'error'].includes(type));
+
+test('started comes once, after ready and before the first load, and never on an update', async () => {
+  const page = await hatPage('&type=wearable');
+  page.engine({ type: 'load' });
+  assert.deepEqual(lifecycle(page), ['ready', 'started', 'load']);
+  await page.update({ zoom: 50 });
+  page.engine({ type: 'load' });
+  // an engine that reported twice still makes one `started`
+  page.engine({ type: 'started' });
+  assert.deepEqual(lifecycle(page), ['ready', 'started', 'load', 'load']);
+  assert.equal(page.messages.find((message) => message.type === 'started').payload, null);
+});
+
+test('a module that fails to load posts error and no started', async () => {
+  const page = await preview('webgpu', false, null, async () => { throw new TypeError('WebAssembly compilation aborted'); });
+  await assert.rejects(page.boot(), /WebAssembly compilation aborted/);
+  assert.deepEqual(lifecycle(page), ['ready', 'error']);
+});
+
+test('a start() that throws posts error and no started', async () => {
+  const page = await preview('webgl2', false, null, async () => {}, '&disableDefaultEmotes=true', null, {}, { throws: new Error('canvas not found') });
+  await assert.rejects(page.boot(), /canvas not found/);
+  assert.deepEqual(lifecycle(page), ['ready', 'error']);
+  assert.match(page.messages.find((message) => message.type === 'error').payload.message, /^renderer failed to start: canvas not found/);
+});
+
+for (const backend of ['webgpu', 'webgl2']) {
+  test(`${backend}: an engine whose device is never created posts its panic as the only error, and no started`, async () => {
+    // the profile lookup fails meanwhile: a content error before the engine is up is not posted
+    const page = await preview(backend, false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, profileFetch(() => ({ ok: false, status: 500 })), {}, { starts: false });
+    await page.boot();
+    assert.deepEqual(lifecycle(page), ['ready']);
+    page.fatal('panicked at bevy_render: Unable to find a GPU!');
+    assert.deepEqual(lifecycle(page), ['ready', 'error']);
+    assert.match(page.messages.find((message) => message.type === 'error').payload.message, /Unable to find a GPU/);
+    // nothing after the start failure turns it into a start
+    page.engine({ type: 'started' });
+    assert.deepEqual(lifecycle(page), ['ready', 'error']);
+  });
+}
+
+test('a failed profile lookup is posted after started, even when the engine comes up later', async () => {
+  const late = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, profileFetch(() => ({ ok: false, status: 500 })), {}, { starts: false });
+  await late.boot();
+  assert.deepEqual(lifecycle(late), ['ready']);
+  late.engine({ type: 'started' });
+  assert.deepEqual(lifecycle(late), ['ready', 'started', 'error']);
+  const early = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, profileFetch(() => ({ ok: false, status: 500 })));
+  await early.boot();
+  assert.deepEqual(lifecycle(early), ['ready', 'started', 'error']);
+});
+
+test('a model that fails is posted after started', async () => {
+  const page = await hatPage('&type=wearable');
+  page.engine({ type: 'error', message: 'model failed to load' });
+  assert.deepEqual(lifecycle(page), ['ready', 'started', 'error']);
+});
+
+// --- panCamera after a sized capture, in the item view ---
+
+for (const [name, open] of [
+  ['a draft with no type', async () => {
+    const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true', null, { PreviewAvatarShown: '1' });
+    await page.boot();
+    await page.update({ blob: { id: 'draft-hat', name: '', description: '', image: '', thumbnail: '', i18n: [],
+      data: { category: 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+        representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'hat.glb',
+          contents: [{ key: 'hat.glb', url: 'https://files.invalid/hat.glb' }], overrideHides: [], overrideReplaces: [] }] } } });
+    return page;
+  }],
+  ['a urn with type=wearable', () => hatPage('&type=wearable')],
+]) {
+  test(`panCamera after a sized capture of ${name} moves the item view at once`, async () => {
+    const page = await open();
+    assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+    const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+    await tick();
+    const asked = page.commands.find((command) => command.op === 'screenshot');
+    page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+    await tick();
+    assert.equal(page.response(id).ok, true);
+    const from = page.commands.length;
+    page.request('scene', 'panCamera', [{ y: -1 }]);
+    await tick();
+    const after = page.commands.slice(from);
+    assert.deepEqual(after.filter((command) => command.op === 'camera' && 'offset' in command).map((command) => command.offset), [[0, -1, 0]]);
+    // the item view stays: no switch away from it
+    assert.equal(after.some((command) => command.op === 'view'), false);
+  });
+}
+
+// --- a previewed item whose model fails ---
+
+test("the item's emote reaches the engine as the item, so a model of it that fails is an error", async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true');
+  await page.boot();
+  await page.update({ blob: { id: 'draft-emote', name: '', description: '', image: '', thumbnail: '', i18n: [],
+    emoteDataADR74: { category: 'dance', tags: [], loop: false,
+      representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'emote.glb',
+        contents: [{ key: 'emote.glb', url: 'https://files.invalid/emote.glb' }] }] } } });
+  const played = page.commands.filter((command) => command.op === 'emote');
+  assert.equal(played.at(-1).item, true);
+  // the engine's error for it comes in place of `load`, and the next good model loads on the same page
+  page.engine({ type: 'error', message: "the requested emote's model could not be loaded: urn:example" });
+  await page.update({});
+  page.engine({ type: 'load' });
+  assert.deepEqual(lifecycle(page), ['ready', 'started', 'error', 'load']);
+});
+
+test('an emote the page names is not the item', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&emote=dance');
+  await page.boot();
+  const played = page.commands.filter((command) => command.op === 'emote');
+  assert.equal(played.length, 1);
+  assert.equal(played[0].item, false);
+});
+
+// the outfit's `requested`: the page's own items, whose model failing is an `error` in place of
+// `load`. Drafts sent as definitions always are; a named item only when it is the one item named
+const OWN_DRAFT = { id: 'draft-hat', name: '', description: '', image: '', thumbnail: '', i18n: [],
+  data: { category: 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+    representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'hat.glb',
+      contents: [{ key: 'hat.glb', url: 'https://files.invalid/hat.glb' }], overrideHides: [], overrideReplaces: [] }] } };
+const SHIRT = 'urn:decentraland:off-chain:base-avatars:test_shirt';
+const ITEM = 'urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000002:0';
+const ownFetch = async (url) => {
+  if (/\/lambdas\/profiles\//.test(String(url))) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
+  if (/\/v1\/items\?/.test(String(url))) return { ok: true, json: async () => ({ data: [{ urn: ITEM, category: 'hat' }] }) };
+  return hatFetch(url);
+};
+async function requestedFor(query, blob = null) {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true${query}`, ownFetch, {});
+  await page.boot();
+  if (blob) await page.update({ blob });
+  const outfit = outfitOf(page.commands).at(-1);
+  return { requested: outfit.requested, wearables: outfit.wearables };
+}
+
+test('a builder draft is requested, the defaults it is worn among are not', async () => {
+  const { requested, wearables } = await requestedFor('&mode=builder', OWN_DRAFT);
+  assert.equal(requested.length, 1);
+  assert.ok(wearables.length > 1);
+  assert.equal(wearables[0], requested[0]);
+});
+
+test('a builder draft worn among urns is requested, the urns are not', async () => {
+  const { requested, wearables } = await requestedFor(`&mode=builder&urn=${HAT}&urn=${SHIRT}`, OWN_DRAFT);
+  assert.equal(requested.length, 1);
+  assert.ok(wearables.includes(SHIRT));
+  assert.ok(!requested.includes(SHIRT) && !requested.includes(HAT));
+});
+
+test('a builder page of several urns is an outfit: nothing requested', async () => {
+  const { requested, wearables } = await requestedFor(`&mode=builder&urn=${HAT}&urn=${SHIRT}`);
+  assert.ok(wearables.includes(HAT) && wearables.includes(SHIRT));
+  assert.deepEqual(requested, []);
+});
+
+test('a builder page of one urn requests it', async () => {
+  assert.deepEqual((await requestedFor(`&mode=builder&urn=${HAT}`)).requested, [HAT]);
+});
+
+test("the shop's avatar page requests its one urn, not the profile's wearables", async () => {
+  const { requested, wearables } = await requestedFor(`&urn=${HAT}&type=avatar&profile=default1`);
+  assert.deepEqual(requested, [HAT]);
+  assert.ok(wearables.length > 1);
+});
+
+test('a marketplace page of several urns is an outfit: nothing requested', async () => {
+  const { requested, wearables } = await requestedFor(`&urn=${HAT}&urn=${SHIRT}&profile=default1`);
+  assert.ok(wearables.includes(HAT) && wearables.includes(SHIRT));
+  assert.deepEqual(requested, []);
+});
+
+test('a marketplace page of one contract item requests it', async () => {
+  const { requested } = await requestedFor('&contract=0x0000000000000000000000000000000000000002&item=0&type=avatar&profile=default1');
+  assert.deepEqual(requested, [ITEM]);
+});
+
+test('a contract item named with a urn is an outfit: nothing requested', async () => {
+  const { requested } = await requestedFor(`&contract=0x0000000000000000000000000000000000000002&item=0&urn=${SHIRT}&profile=default1`);
+  assert.deepEqual(requested, []);
+});
+
+test('a marketplace draft worn among urns is requested, the urns are not', async () => {
+  const { requested } = await requestedFor(`&urn=${HAT}&urn=${SHIRT}&profile=default1`, OWN_DRAFT);
+  assert.equal(requested.length, 1);
+  assert.ok(!requested.includes(SHIRT) && !requested.includes(HAT));
+});
+
+test('a profile mode shows the profile as it is: nothing requested', async () => {
+  assert.deepEqual((await requestedFor('&mode=profile&profile=default1')).requested, []);
 });

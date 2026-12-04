@@ -93,7 +93,7 @@ Commands, as JSON objects with an `op`:
 | `item` | `urn` (or null), `bodyShape`, `skin`, `hair`, `eyes`, `keepHead` | the wearable shown on its own: a second avatar wearing only it, its body hidden (but the head, for a facial feature), framed once before `load` |
 | `boundaries` | `shown` | the scene boundaries: a cylinder 1 m round and 3 m tall on a grid floor, framed with the avatar |
 | `view` | `item`, `instant` | the item on its own, or the avatar wearing it; a switch glides the camera across and starts the view over. `instant` switches at once, keeping the turn, zoom and pan it leaves, and an instant switch back to that view puts them back |
-| `camera` | `alpha`, `beta` (radians), `radius` (m), `fov` (degrees), `orthographic`, `target[3]`, `autoRotate`, `autoRotateSpeed`, `interactive`, `lockAlpha`, `lockBeta` (the item view's vertical drag), `lockRadius`, `zoomMin`, `zoomMax`, `zoomStart` (factors over the framed view, closer is larger; a reset starts at `zoomStart`), `zoomScale` (extra zoom over the zoom and its range, fitted views included; steps keep their size), `autoCenter` (bring a fitted subject's middle onto the view axis), `fitSubject` (fit the avatar whatever its size, the builder view), `offset[3]` (metres across and up the screen and back from the subject, in every view, in place of the last offset and the drag pan; a reset or a view switch keeps it) | the orbit camera; unset fields keep their value |
+| `camera` | `alpha`, `beta` (radians), `radius` (m), `fov` (degrees), `orthographic`, `target[3]`, `autoRotate`, `autoRotateSpeed`, `interactive`, `lockAlpha`, `lockBeta` (the item view's vertical drag), `lockRadius`, `zoomMin`, `zoomMax`, `zoomStart` (factors over the framed view, closer is larger; a reset starts at `zoomStart`), `zoomScale` (extra zoom over the zoom and its range, fitted views included; steps keep their size), `autoCenter` (bring a fitted subject's middle onto the view axis), `fitSubject` (fit the avatar whatever its size, the builder view), `offset[3]` (metres across and up the screen and back from the subject, in every view, in place of the last offset and the drag pan; a reset or a view switch keeps it; the profile modes' fixed view stands without it) | the orbit camera; unset fields keep their value |
 | `zoomBy` | `radius` (m) | a step in the Babylon preview's metres (its orbit stands 3.5 m off), positive pulls back, within the zoom range |
 | `background` | `color` (`#rrggbb` or null for transparent) | the clear colour |
 | `emote` | `urn` (a urn or a base emote name), `loop` | plays on the avatar |
@@ -122,8 +122,25 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `background`, `disableBackground`, `disableDefaultEmotes`, `peerUrl`, `marketplaceServerUrl`,
 `env`, `type`, `mode`, `lockAlpha`, `lockBeta`, `lockRadius`, `disableSwitcher`, `disableFace`,
 `disableDefaultWearables`, `showSceneBoundaries`, `showAnimationReference`) and from
-`update` messages; `ready` at boot, `load {renderer: "bevy"}`, `error`, `emote_event`
-(`animation_play`, `animation_end`); `controller_request` dispatched to `scene`
+`update` messages; `ready` at boot, `started` once per page when the engine is up (its render
+device exists and its frames run), `load {renderer: "bevy"}`, `error`, `emote_event`
+(`animation_play`, `animation_end`). A host sees `ready`, then `started`, then the first `load`;
+the content is resolved while the engine starts, and its errors wait for `started`. An `error`
+before `started` is a start failure: the module did not load, `start()` threw, or the render device
+could not be created, and `started` never follows. An `error` after `started` is a content or
+runtime error (a model that fails, a failed profile lookup). When the previewed item's own model
+(a wearable shown on its own, a draft the host sends as a definition (`blob`, `url`, `base64`), the
+one item of a page that names exactly one item and no definitions, or the emote being previewed)
+fails to load, `error` ("the requested
+item's model could not be loaded: <urn>", or "the requested emote's ...") comes in place of that
+update's `load`; `getMetrics` then rejects as with no item, `getScreenshot` still answers, and a
+later `update` with a good model loads as usual. A model that is still loading is waited for. A worn
+wearable whose model fails (one of a profile's or the defaults', or one of two or more items the
+page names, which make an outfit) is left out and its
+category falls back to the body's default, and `load` follows. `load` comes once what the update
+asked for is ready: an update that leaves the outfit as the avatar already shows it (an emote draft
+on the same avatar, the same options again) needs no build and loads once its emote plays, and a
+good model sent under the urn of one that failed is built again. `controller_request` dispatched to `scene`
 (`getScreenshot`, `getMetrics`, `changeZoom`, `panCamera`, `changeCameraPosition`,
 `setUsername`, `cleanup`), `emote` (`play`, `stop`, `isPlaying`, sound getters) and
 `physics`, with `controller_response` back. Profiles resolve on the page through
@@ -131,7 +148,11 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `bodyShape`, else the profile's, else the male body. So an item shown on its own with neither
 (the Shop's item view, the creators' wearable drafts) is drawn from its male representation, and
 its screenshots and `getMetrics` counts come from that one; an item made only for the female body
-then locks the view to it.
+then locks the view to it. With a profile, `disableDefaultWearables` leaves the profile's wearables
+off: only the requested items are worn, on the profile's body and in its colours unless the page
+names its own (`skin`, `hair`, `eyes`), and `disableFace` hides the face. So the creators' emote
+draft options (`profile=default`, `disableDefaultWearables`, `disableFace`, `skin=000000`) give a
+black, bare, faceless mannequin.
 
 A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or has no avatar for the
 address; a profile entity hash whose content answers 404 likewise) draws a stock profile and posts
@@ -188,7 +209,8 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   switches. It moves the view as far on screen as the renderer's does: its cameras stand 7 m off,
   so the pull-back is scaled by the camera's distance over 7 m, and it scales the item of the item
   view to a set size (its largest side to 70% of the narrower side of a 20 degree view at 7 m), so
-  the offset across the item view is scaled by the item's size over that one;
+  the offset across the item view is scaled by the item's size over that one. The profile modes'
+  camera is never panned: it stands without the offset, which applies again in the other modes;
   `disableAutoCenter` aims at the subject's own origin (an avatar's feet) instead of its middle,
   the offsets acting from there;
 - its floor: the shadow catcher and, under it, the glow around the feet at the renderer's strength
@@ -299,7 +321,8 @@ get today, with the same options. These stay as they are:
   page's body shape (else male); here it wears only the requested items and the base body.
 - `cameraX`, `cameraY`, `cameraZ`: there a change of turn, tilt and distance from the Babylon
   preview's default camera (`cameraY=1` alone leaves the view as it is); here an absolute camera
-  position (`cameraY=1` alone puts the camera inside the avatar).
+  position (`cameraY=1` alone puts the camera inside the avatar), whose distance from the target
+  `zoomScale` divides, as it divides every view's.
 - `showThumbnailBoundaries` turns the floor's shadow and glow off there, and `shadow=off`, `glow=off`
   turn either off; here the floor stays and those two options are not read.
 - `nftServerUrl` in an `update`: read there as the marketplace server, ignored here (it is read from
