@@ -793,6 +793,10 @@ CREATE TABLE shop.nft_order (
 -- The open legacy orders of a contract set (the prices histogram, isOnSale,
 -- the estate stats): WHERE status = 'open' AND expires_at > $now.
 CREATE INDEX nft_order_open_idx ON shop.nft_order (network, contract_address, expires_at) WHERE status = 'open';
+-- A seller's open legacy orders with their keys: an owner's on-sale /v1/nfts
+-- read builds its listed tokens from that owner's orders alone (`on_sale`,
+-- WHERE status = 'open' AND expires_at > $now AND seller = $owner), index-only.
+CREATE INDEX nft_order_open_seller_idx ON shop.nft_order (seller, expires_at) INCLUDE (network, contract_address, token_id) WHERE status = 'open';
 
 -- How far each network's legacy order book (`shop.legacy_order`) is folded,
 -- and from which branch: the nft walk's last block and its hash when the
@@ -1080,6 +1084,11 @@ CREATE INDEX legacy_order_updated_idx ON shop.legacy_order (updated_at DESC);
 -- (/v1/orders?status=open&sortBy=cheapest).
 CREATE INDEX legacy_order_open_idx ON shop.legacy_order (contract_address, price) WHERE status = 'open';
 CREATE INDEX legacy_order_open_price_idx ON shop.legacy_order (price) WHERE status = 'open';
+-- Every contract's open orders cheapest first with their expiry beside the
+-- price: the v1 catalogue's price prefix reads `status = 'open' AND
+-- expires_at > now ORDER BY price` and tests the expiry on the index entry, so
+-- an expired order costs no heap fetch.
+CREATE INDEX legacy_order_open_price_expiry_idx ON shop.legacy_order (price, expires_at) WHERE status = 'open';
 -- The next expiry in the catalogue's memo key, read on its publication snapshot.
 CREATE INDEX legacy_order_open_expiry_idx ON shop.legacy_order (network, expires_at) WHERE status = 'open';
 -- Unscoped token ID sorts walk this index in either direction.
@@ -16924,6 +16933,38 @@ CREATE TABLE shop.coupon_favorites_announcement (
     next_attempt_at timestamp(3) without time zone
 );
 
+-- The coupon import (shop::coupons::sync, `COUPONS_SYNC_UPSTREAM_URL`): the
+-- pass over the upstream's discounted listings and its cursor, the absolute
+-- row of the next unprocessed listing. `last_page_*` is the last page read
+-- (its offset and the hash of its ordered listing identities), to catch an
+-- upstream that answers the same page at another offset; `attempted` the
+-- candidate keys (hashed signatures) the coupon manager was asked about this
+-- pass. Workload: one row, written by the one leased job after each manager
+-- read and at the end of each page and tick (tens of writes a tick, every 15
+-- minutes), each write fenced on the job's lease.
+CREATE TABLE shop.coupon_sync_state (
+    id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    upstream_url text NOT NULL,
+    pass bigint NOT NULL DEFAULT 0,
+    next_row bigint NOT NULL DEFAULT 0 CHECK (next_row >= 0),
+    started_at timestamp(3) without time zone,
+    completed_at timestamp(3) without time zone,
+    failed boolean NOT NULL DEFAULT false,
+    partial boolean NOT NULL DEFAULT false,
+    last_page_skip bigint,
+    last_page_fingerprint text,
+    attempted text[] NOT NULL DEFAULT '{}',
+    rows bigint NOT NULL DEFAULT 0,
+    candidates bigint NOT NULL DEFAULT 0,
+    imported bigint NOT NULL DEFAULT 0,
+    held bigint NOT NULL DEFAULT 0,
+    refused bigint NOT NULL DEFAULT 0,
+    retry bigint NOT NULL DEFAULT 0,
+    no_rpc bigint NOT NULL DEFAULT 0,
+    last_error text,
+    updated_at timestamp(3) without time zone NOT NULL DEFAULT timezone('UTC', now())::timestamp(3)
+);
+
 -- The market federation's signed-action log (src/marketplace/federation.rs,
 -- the old market_{bids,orders,trades}_local, market_cancellations and
 -- market_bid_acceptances folded into `kind`): each wallet-signed envelope of
@@ -17053,7 +17094,14 @@ CREATE INDEX broker_purchases_unsettled_idx
 -- the database clock, which stamps every claim) a
 -- claim with its key (and the same action, collection, token, buyer and
 -- escrow) takes it over, and the reconciler marks a keyless one `error`. A
--- row kept from before that rule stays false and is never taken over.
+-- row kept from before that rule stays false and is never taken over. The
+-- reconciler re-arms a released reclaim and sends it again while it holds
+-- fewer than three released hashes, was claimed at most seven days ago and,
+-- for an admin grant reclaim, its grant is `revoked`; it also takes over its
+-- own re-arm left `pending` that way. `retry_released_count` keeps how many
+-- it held when a retry's gas estimate reverted with the item no longer in
+-- escrow, and a row with that many is not retried again (other failures stay
+-- retryable).
 CREATE TABLE shop.escrow_actions (
     id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
     action text NOT NULL,
@@ -17072,6 +17120,7 @@ CREATE TABLE shop.escrow_actions (
     released_tx_hashes text[],
     recorded_at timestamp without time zone,
     write_ahead boolean NOT NULL DEFAULT false,
+    retry_released_count integer,
     CONSTRAINT escrow_actions_action_known CHECK (action IN ('reclaim', 'release')),
     CONSTRAINT escrow_actions_status_known CHECK (status IN ('pending', 'sent', 'confirmed', 'reverted', 'error'))
 );
@@ -17084,6 +17133,11 @@ CREATE INDEX escrow_actions_unsettled_idx ON shop.escrow_actions (id) WHERE stat
 -- nearly empty.
 CREATE INDEX escrow_actions_keyless_pending_idx ON shop.escrow_actions (id)
     WHERE status = 'pending' AND idempotency_key IS NULL;
+-- The reconciler's reclaims released as dead, to send again or report, and
+-- their re-arms in flight (to take over one left `pending`).
+CREATE INDEX escrow_actions_dead_reclaim_idx ON shop.escrow_actions (id)
+    WHERE action = 'reclaim' AND status IN ('error', 'pending')
+      AND cardinality(released_tx_hashes) > 0;
 
 -- Relayer-custodied NAME transfers (the manage/release leg of the NAME lease).
 -- `signed_tx`, `dead_seen_at`, `released_tx_hashes`, `recorded_at` and
@@ -18899,3 +18953,201 @@ CREATE TRIGGER picks_picks_revision_changed_delete
     AFTER DELETE ON shop.picks
     REFERENCING OLD TABLE AS changed_old
     FOR EACH STATEMENT EXECUTE FUNCTION shop.advance_picks_revision('changed');
+
+-- Ordered public sale keys. Classification is independent of the current
+-- publication height. Readers apply the height and v1 proof on their snapshot.
+CREATE TABLE shop.sale_category (
+    network text NOT NULL, block_number bigint NOT NULL, log_index integer NOT NULL,
+    ordinal integer NOT NULL, public_id text NOT NULL, category text NOT NULL,
+    block_time bigint NOT NULL, price numeric(78,0) NOT NULL,
+    PRIMARY KEY (network,block_number,log_index,ordinal)
+);
+CREATE INDEX sale_category_time ON shop.sale_category
+    (category,network,block_time DESC,public_id) INCLUDE (block_number,log_index);
+CREATE INDEX sale_category_price ON shop.sale_category
+    (category,network,price DESC,public_id) INCLUDE (block_number,log_index);
+CREATE INDEX sale_category_count ON shop.sale_category(network,category,block_number);
+CREATE TABLE shop.sale_category_dirty (
+    network text NOT NULL, block_number bigint NOT NULL, log_index integer NOT NULL,
+    source_tx xid8 NOT NULL DEFAULT pg_current_xact_id(),
+    PRIMARY KEY (network,block_number,log_index,source_tx)
+) WITH (vacuum_truncate = false);
+-- Empty contract means the initial walk or an explicit source truncate.
+-- A completed initial walk leaves its standing row with complete=true.
+CREATE TABLE shop.sale_category_scan (
+    network text NOT NULL, contract_address text NOT NULL,
+    scope text NOT NULL DEFAULT 'contract', asset_id numeric(78,0) NOT NULL DEFAULT -1,
+    after_block bigint NOT NULL DEFAULT -1, after_log integer NOT NULL DEFAULT -1,
+    complete boolean NOT NULL DEFAULT false,
+    item_origin_tx xid8, item_origin_category text,
+    -- Unsold item receipts carry the classification stamp for their bucket.
+    item_bucket smallint, empty_at_generation bigint,
+    PRIMARY KEY (network,contract_address,scope,asset_id)
+) WITH (vacuum_truncate = false);
+CREATE INDEX sale_asset_category_contract ON shop.sale_asset(network,contract_address,block_number,log_index) WHERE price>0;
+CREATE INDEX nft_event_sale_issue ON shop.nft_event(network,contract_address,token_id,block_number DESC,log_index DESC)
+    WHERE kind='issue_v1';
+
+-- Unproven scopes and stale absence proofs are separate index ranges. A
+-- reader can skip a whole import whose receipts still match their buckets.
+CREATE INDEX sale_category_unproven ON shop.sale_category_scan(network,after_block)
+    WHERE NOT complete AND empty_at_generation IS NULL;
+CREATE INDEX sale_category_proof_bucket ON shop.sale_category_scan(network,item_bucket,empty_at_generation,after_block)
+    WHERE NOT complete AND empty_at_generation IS NOT NULL;
+
+-- Bound the amount of proof invalidated by an unrelated sale. A collision
+-- only causes an extra comparison with the ledger. An absent bucket has generation 0.
+CREATE TABLE shop.sale_category_item_epoch (
+    network text NOT NULL, bucket smallint NOT NULL, generation bigint NOT NULL,
+    PRIMARY KEY (network,bucket)
+) WITH (vacuum_truncate = false);
+CREATE FUNCTION shop.sale_category_item_bucket(contract text,id numeric) RETURNS smallint
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+    SELECT (('x' || left(md5(contract || ':' || trim_scale(id)::text),3))::bit(12)::integer)::smallint
+$$;
+
+CREATE FUNCTION shop.sale_item_category(item_type text) RETURNS text
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+    SELECT CASE WHEN item_type='emote_v1' THEN 'emote' ELSE 'wearable' END
+$$;
+
+-- A numeric-ID-free Ethereum resale uses the last Issue at or before its sale.
+-- Both the category worker and the published reads resolve the same proof.
+CREATE FUNCTION shop.sale_v1_item_at(p_contract text,p_token numeric,p_block bigint,p_log integer)
+RETURNS TABLE (creator text) LANGUAGE sql STABLE PARALLEL SAFE ROWS 1 AS $$
+    SELECT i.creator FROM shop.v1_royalty_collection c
+    CROSS JOIN LATERAL (
+        SELECT e.detail FROM shop.nft_event e
+        WHERE e.network='ethereum' AND e.kind='issue_v1'
+          AND (e.contract_address,e.token_id)=(p_contract,p_token)
+          AND (e.block_number,e.log_index)<=(p_block,p_log)
+        ORDER BY e.block_number DESC,e.log_index DESC LIMIT 1
+    ) issue
+    JOIN shop.v1_royalty_item i ON (i.contract_address,i.urn)=(c.contract_address,c.urn || ':' || issue.detail)
+    WHERE c.contract_address=p_contract
+$$;
+
+-- Changes are recorded by old and new ledger writers alike, in the source
+-- transaction. Every sibling is reclassified if a trade gains or loses a leg.
+CREATE FUNCTION shop.dirty_sale_category() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        INSERT INTO shop.sale_category_dirty VALUES (OLD.network,OLD.block_number,OLD.log_index) ON CONFLICT DO NOTHING;
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        INSERT INTO shop.sale_category_dirty VALUES (NEW.network,NEW.block_number,NEW.log_index) ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER sale_asset_category_change AFTER INSERT OR DELETE OR UPDATE OF
+    network,block_number,log_index,ordinal,public_id,kind,contract_address,token_id,item_id,price,currency ON shop.sale_asset
+    FOR EACH ROW EXECUTE FUNCTION shop.dirty_sale_category();
+CREATE TRIGGER sale_execution_category_change AFTER UPDATE OF
+    network,block_number,log_index,kind,block_time ON shop.sale_execution FOR EACH ROW EXECUTE FUNCTION shop.dirty_sale_category();
+
+CREATE FUNCTION shop.rescan_sale_categories(p_network text,p_contract text,p_scope text,p_id numeric,
+    p_after_block bigint DEFAULT -1,p_after_log integer DEFAULT -1) RETURNS void LANGUAGE sql AS $$
+    INSERT INTO shop.sale_category_scan AS s(network,contract_address,scope,asset_id,after_block,after_log)
+    VALUES (p_network,p_contract,p_scope,p_id,p_after_block,p_after_log)
+    ON CONFLICT (network,contract_address,scope,asset_id) DO UPDATE
+    SET after_block=excluded.after_block,after_log=excluded.after_log,complete=false
+    WHERE s.complete OR (s.after_block,s.after_log)>(excluded.after_block,excluded.after_log)
+$$;
+-- Only a scan first created by this transaction can be cancelled by it.
+-- A worker or reader could have observed a change from any earlier transaction.
+CREATE FUNCTION shop.rescan_category_item(net text,contract text,id numeric,before_type text,after_type text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+    bucket_id smallint := shop.sale_category_item_bucket(contract,id);
+BEGIN
+    INSERT INTO shop.sale_category_scan AS s(network,contract_address,scope,asset_id,item_origin_tx,item_origin_category,item_bucket,empty_at_generation)
+    VALUES (net,contract,'item',id,pg_current_xact_id(),shop.sale_item_category(before_type),bucket_id,
+        (SELECT coalesce(epoch.generation,0) FROM shop.sale_category_scan cursor
+         LEFT JOIN shop.sale_category_item_epoch epoch ON epoch.network=cursor.network AND epoch.bucket=bucket_id
+         WHERE cursor.network=net AND cursor.contract_address='' AND cursor.complete
+           AND NOT EXISTS (SELECT FROM shop.sale_asset a
+               WHERE (a.network,a.contract_address,a.item_id)=(net,contract,id) AND a.price>0)))
+    ON CONFLICT (network,contract_address,scope,asset_id) DO UPDATE
+    SET after_block=-1,after_log=-1,complete=false
+    WHERE s.complete OR (s.after_block,s.after_log)>(-1,-1);
+
+    IF NOT FOUND THEN
+        DELETE FROM shop.sale_category_scan
+        WHERE (network,contract_address,scope,asset_id)=(net,contract,'item',id)
+          AND item_origin_tx=pg_current_xact_id()
+          AND item_origin_category IS NOT DISTINCT FROM shop.sale_item_category(after_type);
+    END IF;
+END $$;
+CREATE FUNCTION shop.sale_category_metadata_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP<>'INSERT' THEN
+        IF TG_TABLE_NAME='items' THEN
+            IF OLD.chain_id=(CASE OLD.network WHEN 'ethereum' THEN 1 ELSE 137 END) THEN
+                PERFORM shop.rescan_category_item(OLD.network,OLD.contract_address,OLD.item_id,OLD.item_type,NULL);
+            END IF;
+        ELSIF TG_TABLE_NAME='nft_event' THEN
+            IF OLD.network='ethereum' AND OLD.kind='issue_v1' THEN
+                PERFORM shop.rescan_sale_categories('ethereum',OLD.contract_address,'token',OLD.token_id,OLD.block_number,OLD.log_index-1);
+            END IF;
+        ELSE
+            PERFORM shop.rescan_sale_categories('ethereum',OLD.contract_address,'contract',-1);
+        END IF;
+    END IF;
+    IF TG_OP<>'DELETE' THEN
+        IF TG_TABLE_NAME='items' THEN
+            IF NEW.chain_id=(CASE NEW.network WHEN 'ethereum' THEN 1 ELSE 137 END) THEN
+                PERFORM shop.rescan_category_item(NEW.network,NEW.contract_address,NEW.item_id,NULL,NEW.item_type);
+            END IF;
+        ELSIF TG_TABLE_NAME='nft_event' THEN
+            IF NEW.network='ethereum' AND NEW.kind='issue_v1' THEN
+                PERFORM shop.rescan_sale_categories('ethereum',NEW.contract_address,'token',NEW.token_id,NEW.block_number,NEW.log_index-1);
+            END IF;
+        ELSE
+            PERFORM shop.rescan_sale_categories('ethereum',NEW.contract_address,'contract',-1);
+        END IF;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER item_sale_category_insert AFTER INSERT ON shop.items FOR EACH ROW EXECUTE FUNCTION shop.sale_category_metadata_change();
+CREATE TRIGGER item_sale_category_delete AFTER DELETE ON shop.items FOR EACH ROW EXECUTE FUNCTION shop.sale_category_metadata_change();
+CREATE TRIGGER item_sale_category_update AFTER UPDATE ON shop.items FOR EACH ROW
+    WHEN ((OLD.network,OLD.chain_id,OLD.contract_address,OLD.item_id,OLD.item_type) IS DISTINCT FROM
+          (NEW.network,NEW.chain_id,NEW.contract_address,NEW.item_id,NEW.item_type))
+    EXECUTE FUNCTION shop.sale_category_metadata_change();
+CREATE TRIGGER royalty_collection_sale_category AFTER INSERT OR DELETE ON shop.v1_royalty_collection
+    FOR EACH ROW EXECUTE FUNCTION shop.sale_category_metadata_change();
+CREATE TRIGGER royalty_collection_sale_category_update AFTER UPDATE ON shop.v1_royalty_collection FOR EACH ROW
+    WHEN ((OLD.urn,OLD.contract_address) IS DISTINCT FROM (NEW.urn,NEW.contract_address))
+    EXECUTE FUNCTION shop.sale_category_metadata_change();
+CREATE TRIGGER royalty_item_sale_category AFTER INSERT OR DELETE ON shop.v1_royalty_item
+    FOR EACH ROW EXECUTE FUNCTION shop.sale_category_metadata_change();
+CREATE TRIGGER royalty_item_sale_category_update AFTER UPDATE ON shop.v1_royalty_item FOR EACH ROW
+    WHEN ((OLD.urn,OLD.contract_address) IS DISTINCT FROM (NEW.urn,NEW.contract_address))
+    EXECUTE FUNCTION shop.sale_category_metadata_change();
+CREATE TRIGGER issue_sale_category_insert AFTER INSERT ON shop.nft_event FOR EACH ROW
+    WHEN (NEW.network='ethereum' AND NEW.kind='issue_v1') EXECUTE FUNCTION shop.sale_category_metadata_change();
+CREATE TRIGGER issue_sale_category_delete AFTER DELETE ON shop.nft_event FOR EACH ROW
+    WHEN (OLD.network='ethereum' AND OLD.kind='issue_v1') EXECUTE FUNCTION shop.sale_category_metadata_change();
+CREATE TRIGGER issue_sale_category_update AFTER UPDATE ON shop.nft_event FOR EACH ROW
+    WHEN (((OLD.network='ethereum' AND OLD.kind='issue_v1') OR (NEW.network='ethereum' AND NEW.kind='issue_v1'))
+      AND (OLD.network,OLD.kind,OLD.contract_address,OLD.token_id,OLD.block_number,OLD.log_index,OLD.detail) IS DISTINCT FROM
+          (NEW.network,NEW.kind,NEW.contract_address,NEW.token_id,NEW.block_number,NEW.log_index,NEW.detail))
+    EXECUTE FUNCTION shop.sale_category_metadata_change();
+
+CREATE FUNCTION shop.reset_sale_categories() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- Do not rebuild or lock projection rows while the source is exclusively
+    -- locked. The worker's full scan also visits keys whose source vanished.
+    INSERT INTO shop.sale_category_dirty(network,block_number,log_index)
+        VALUES ('ethereum',-1,-1) ON CONFLICT DO NOTHING;
+    IF TG_TABLE_NAME IN ('sale_asset','items') THEN
+        INSERT INTO shop.sale_category_dirty(network,block_number,log_index)
+            VALUES ('matic',-1,-1) ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER sale_asset_category_truncate AFTER TRUNCATE ON shop.sale_asset FOR EACH STATEMENT EXECUTE FUNCTION shop.reset_sale_categories();
+CREATE TRIGGER items_category_truncate AFTER TRUNCATE ON shop.items FOR EACH STATEMENT EXECUTE FUNCTION shop.reset_sale_categories();
+CREATE TRIGGER nft_event_category_truncate AFTER TRUNCATE ON shop.nft_event FOR EACH STATEMENT EXECUTE FUNCTION shop.reset_sale_categories();
+CREATE TRIGGER v1_royalty_collection_category_truncate AFTER TRUNCATE ON shop.v1_royalty_collection FOR EACH STATEMENT EXECUTE FUNCTION shop.reset_sale_categories();
+CREATE TRIGGER v1_royalty_item_category_truncate AFTER TRUNCATE ON shop.v1_royalty_item FOR EACH STATEMENT EXECUTE FUNCTION shop.reset_sale_categories();

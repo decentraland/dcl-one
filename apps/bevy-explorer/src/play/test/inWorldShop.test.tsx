@@ -9,6 +9,7 @@ import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { defaultFilters, pageCount, readsListings, serverSort, SHOP_PAGE_SIZE, shopQueries, statusOf, type CatalogueFilters } from '@dcl/one-ui/apps/shop/catalogueQuery'
 import { PopupHost, resetPopups } from '@hud/design'
 import type { Wearable } from '@explorer-core/engine/protocol'
+import * as commerce from '@explorer-core/features/shop/commerceAnalytics'
 import { fakeProfileState, fakeSession } from '@hud/test/harness'
 import { SessionProvider } from '@hud/features/session/SessionContext'
 
@@ -439,6 +440,72 @@ describe('in-world shop', () => {
     await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ARMOR_URN]))
   })
 
+  // The Ethereum item at the Golden Armor's address and ID, which the catalogue lists first.
+  const ETHEREUM_URN = 'urn:decentraland:ethereum:collections-v1:twin_collection:twin_armor'
+  const ethereumTwin = (): Record<string, unknown> => catalogueRow({ name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1, urn: ETHEREUM_URN })
+  const namedOutfit = (network?: string) => ({
+    id: 'o1',
+    name: 'Neon Night',
+    thumbnailHash: '',
+    items: [{ contractAddress: CONTRACT, itemId: '1', ...(network ? { network } : {}) }],
+    gradientFrom: '#ff0000',
+    gradientTo: '#0000ff'
+  })
+
+  it('dresses the avatar in the item an outfit names on its network, not the other network’s at its address', async () => {
+    // The Polygon twin listed first: a lookup by contract and ID alone would take it.
+    serve({ outfits: [namedOutfit('ETHEREUM')], byIds: [catalogueRow(), ethereumTwin()] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ETHEREUM_URN]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+  })
+
+  for (const [order, first, second, worn] of [
+    ['the Ethereum one first', 'ETHEREUM', 'MATIC', ETHEREUM_URN],
+    ['the Polygon one first', 'MATIC', 'ETHEREUM', ARMOR_URN]
+  ] as const) {
+    it(`dresses the avatar in one of two named twins in one slot (${order})`, async () => {
+      const twins = { ...namedOutfit(), items: [{ contractAddress: CONTRACT, itemId: '1', network: first }, { contractAddress: CONTRACT, itemId: '1', network: second }] }
+      serve({ outfits: [twins], byIds: [catalogueRow(), ethereumTwin()] })
+      const { props } = renderShop()
+      await openTab('All')
+      await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+      await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, worn]))
+    })
+  }
+
+  it('dresses the avatar in both named twins when they sit in two slots', async () => {
+    const twins = { ...namedOutfit(), items: [{ contractAddress: CONTRACT, itemId: '1', network: 'ETHEREUM' }, { contractAddress: CONTRACT, itemId: '1', network: 'MATIC' }] }
+    const hat = { ...ethereumTwin(), data: { wearable: { category: 'hat', bodyShapes: [], isSmart: false } } }
+    serve({ outfits: [twins], byIds: [catalogueRow(), hat] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY, ETHEREUM_URN, ARMOR_URN]))
+  })
+
+  it('dresses the avatar in none of an Ethereum item the catalogue sends without a URN, never in its Polygon twin', async () => {
+    const { urn: _, ...bare } = ethereumTwin()
+    serve({ outfits: [namedOutfit('ETHEREUM')], byIds: [catalogueRow(), bare] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+  })
+
+  it('dresses the avatar in none of an outfit item saved without a network when both networks have one', async () => {
+    serve({ outfits: [namedOutfit()], byIds: [catalogueRow(), ethereumTwin()] })
+    const { props } = renderShop()
+    await openTab('All')
+    await userEvent.click(await screen.findByRole('button', { name: 'Try on Neon Night' }, { timeout: 5000 }))
+    await waitFor(() => expect(props.preview).toHaveBeenLastCalledWith([BODY]))
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ARMOR_URN])
+    expect(props.preview).not.toHaveBeenCalledWith([BODY, ETHEREUM_URN])
+  })
+
   it('lists the wearables on sale a page at a time, with their credits price and creator', async () => {
     const f = serve({ listings: [[listingRow()]], total: 120 })
     renderShop()
@@ -510,6 +577,47 @@ describe('in-world shop', () => {
     expect(await screen.findByText('Results for ‘armor’ (1)')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Exit search' }))
     await waitFor(() => expect(screen.queryByText(/Results for/)).toBeNull())
+  })
+
+  it('tracks one filter and search for the same criteria across reopen and tab changes', async () => {
+    const track = vi.spyOn(commerce, 'trackShop')
+    const f = serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]] })
+    const { props, rerender } = renderShop()
+    await findCard()
+    const setOpen = (open: boolean): void => rerender({ shop: { ...props.shop, open } })
+    await userEvent.click(screen.getByRole('button', { name: 'Sort by: Newest' }))
+    await userEvent.click(screen.getByText('Cheapest'))
+    await waitFor(() => expect(track).toHaveBeenCalledWith('Shop Applied Filter', expect.objectContaining({ result_count: 1 })))
+    setOpen(false)
+    setOpen(true)
+    await findCard()
+
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await screen.findByText('Results for ‘armor’ (1)')
+    setOpen(false)
+    setOpen(true)
+    await screen.findByText('Results for ‘armor’ (1)')
+    await openTab('Emotes')
+    await waitFor(() => expect(calls(f, '/v3/catalog/items').at(-1)?.searchParams.get('category')).toBe('emote'))
+    await screen.findByText('Results for ‘armor’ (1)')
+    expect(track.mock.calls.filter(([name]) => name === 'Shop Searched' || name === 'Shop Applied Filter').map(([name]) => name))
+      .toEqual(['Shop Applied Filter', 'Shop Searched'])
+  })
+
+  it('does not track the default filter reset when leaving and returning to Wearables', async () => {
+    const track = vi.spyOn(commerce, 'trackShop')
+    const f = serve({ listings: [[listingRow()]] })
+    renderShop()
+    await findCard()
+    await userEvent.click(screen.getByRole('button', { name: 'Sort by: Newest' }))
+    await userEvent.click(screen.getByText('Cheapest'))
+    await waitFor(() => expect(track).toHaveBeenCalledWith('Shop Applied Filter', expect.objectContaining({ result_count: 1 })))
+
+    await openTab('All')
+    await openTab('Wearables')
+    await findCard()
+    await waitFor(() => expect(calls(f, '/v3/catalog/unified').at(-1)?.searchParams.get('sortBy')).toBe('newest'))
+    expect(track.mock.calls.filter(([name]) => name === 'Shop Applied Filter')).toHaveLength(1)
   })
 
   it('offers to explore every wearable when a narrowed list is empty', async () => {

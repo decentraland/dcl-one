@@ -29,7 +29,7 @@
     "../creator-hub/renderer/src/atoms/DclLogomark.tsx",
     "../creator-hub/renderer/src/atoms/dclLogomarkPaths.ts",
     "../../../../library/ui/components/Tooltip/Tooltip.tsx",
-    "../../../../library/ui/foundations/icons/*.ts",
-    "../../../../library/ui/foundations/icons/*.tsx"
+    "../../../../library/ui/foundations/**/*.ts",
+    "../../../../library/ui/foundations/**/*.tsx"
   ]
 }

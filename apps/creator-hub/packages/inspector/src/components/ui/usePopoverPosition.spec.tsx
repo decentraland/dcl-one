@@ -11,6 +11,7 @@ interface HarnessProps {
   };
   width?: number;
   align?: 'left' | 'right';
+  side?: 'bottom' | 'left';
   gap?: number;
 }
 
@@ -208,5 +209,48 @@ describe('usePopoverPosition', () => {
       );
       expect(observers).toHaveLength(0);
     });
+  });
+
+  it('opens on the left of the anchor, centred on it, when side is left', () => {
+    render(
+      <Harness
+        rects={{
+          anchor: anchorAt(300, { left: 500, right: 660 }),
+          popover: { width: 193, height: 296 },
+        }}
+        side="left"
+        gap={12}
+      />,
+    );
+    expect(placed.left).toBe(500 - 12 - 193);
+    expect(placed.top).toBe(300 + 12 - 148);
+  });
+
+  it('opens on the right when the left side has no room', () => {
+    render(
+      <Harness
+        rects={{
+          anchor: anchorAt(300, { left: 40, right: 200 }),
+          popover: { width: 193, height: 296 },
+        }}
+        side="left"
+        gap={12}
+      />,
+    );
+    expect(placed.left).toBe(212);
+  });
+
+  it('keeps a side popover inside the window vertically', () => {
+    render(
+      <Harness
+        rects={{
+          anchor: anchorAt(560, { left: 500, right: 660 }),
+          popover: { width: 193, height: 296 },
+        }}
+        side="left"
+        gap={12}
+      />,
+    );
+    expect(placed.top).toBe(600 - 296 - 12);
   });
 });

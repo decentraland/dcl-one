@@ -1,7 +1,5 @@
-//! Credentials never reach the benchmark log. The log is a run's artifact: the harness keeps it
-//! and the web page posts it to the serving origin, so whatever an event's text holds is read by
-//! whoever reads the artifact. [`credentials`] replaces the value of every credential the engine's
-//! strings are known to carry, in a message or a category, before the layer writes it:
+//! [`credentials`] replaces the value of every credential the engine's strings are known to
+//! carry, keeping the rest of the text:
 //!
 //! - an `access_token` query parameter, the room credential of a comms adapter string
 //!   (`livekit:wss://host/room?access_token=<token>`);
@@ -13,7 +11,7 @@
 //!   travels in the `/login_identity` command's arguments.
 //!
 //! What stays is the shape of the text, so a line still says what happened. A value is replaced
-//! by [`REDACTED`]; an empty one has nothing to hide and stays.
+//! by `REDACTED`; an empty one has nothing to hide and stays.
 
 use std::borrow::Cow;
 
@@ -24,7 +22,7 @@ use base64::{
 };
 
 /// What replaces a credential's value.
-pub const REDACTED: &str = "REDACTED";
+const REDACTED: &str = "REDACTED";
 
 /// The names whose string value is a credential, in lower case: names are matched in any case.
 const FIELDS: [&str; 5] = [
@@ -102,14 +100,12 @@ fn next_name(lowered: &str, from: usize) -> Option<(usize, &'static str)> {
 
 /// The byte range of the value that follows the name found at `at..name_end`, if one does: an
 /// optional closing quote of the name, `:` or `=`, then a quoted string, or for the query names
-/// after `=` a bare value.
+/// after `=` a bare value. A quote before the name with no closing quote after it opens the
+/// string the name starts, as in `Some("access_token=…")`, so the name is then read as bare.
 fn value_span(text: &str, name: &str, at: usize, name_end: usize) -> Option<(usize, usize)> {
     let quote = quote_before(&text[..at]);
-    let mut rest = &text[name_end..];
-    if !quote.is_empty() {
-        rest = rest.strip_prefix(quote)?;
-    }
-    let rest = rest.trim_start();
+    let rest = &text[name_end..];
+    let rest = rest.strip_prefix(quote).unwrap_or(rest).trim_start();
     let (separator, rest) = match rest.chars().next()? {
         c @ (':' | '=') => (c, rest[1..].trim_start()),
         _ => return None,
@@ -301,6 +297,22 @@ mod tests {
             "access_token=REDACTED access_token=REDACTED"
         );
         assert_eq!(scrubbed("x?access_token=tail"), "x?access_token=REDACTED");
+        // a Debug-printed enum and option around two adapters
+        assert_eq!(
+            scrubbed(
+                r#"SpawnRoom("livekit:wss://x?access_token=a.b-c") and Some("y?access_token=d")"#
+            ),
+            r#"SpawnRoom("livekit:wss://x?access_token=REDACTED") and Some("y?access_token=REDACTED")"#
+        );
+        // a quote that opens the string right before the name, plain and Debug-escaped
+        assert_eq!(
+            scrubbed(r#"Some("access_token=secret&room=r")"#),
+            r#"Some("access_token=REDACTED&room=r")"#
+        );
+        assert_eq!(
+            scrubbed(r#""Some(\"access_token=secret\")""#),
+            r#""Some(\"access_token=REDACTED\")""#
+        );
     }
 
     #[test]
@@ -445,6 +457,7 @@ mod tests {
             r#"{"privateKey":"SECRETSECRET","signature":"SECRETSECRET"}"#,
             r#"{"a":{"b":{"signature":"SECRETSECRET"}},"privateKey":"SECRETSECRET"}"#,
             r#"[{\"signature\":\"SECRETSECRET\"}]"#,
+            r#"Some("access_token=SECRETSECRET")"#,
         ] {
             assert!(!scrubbed(text).contains("SECRETSECRET"), "{text}");
         }
