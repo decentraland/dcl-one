@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  animationGrounded, AnimationParameters, Gait, LocomotionClip, ModelState, nextSlideBlend, PlayedClip, SLIDE_FADE,
+  animationGrounded, AnimationParameters, emoteWaits, Gait, LocomotionClip, ModelState, nextSlideBlend, PlayedClip, SLIDE_FADE,
   slopeContact,
 } from '../src/animation-parameters'
 import { Animator, AnimatorController, Pose, Tree, treeLength } from '../src/animator'
@@ -38,17 +38,19 @@ class SlopeAnimation {
   readonly animator = new Animator(CHARACTER_ANIMATOR)
   readonly slope = noSlope()
   isGrounded = true
+  jumpingOrFalling = false
   fall: LocomotionClip | undefined = undefined
 
   constructor(private readonly gait: Gait = 'jog', private readonly horizontalSpeed = 8) {}
 
   update(t: Tick, played?: PlayedClip): Pose {
     nextSlope(this.slope, t.angle, t.speed ?? 5)
-    const { params } = this.parameters.update({
+    const { params, jumpingOrFalling } = this.parameters.update({
       gait: this.gait, horizontalSpeed: this.horizontalSpeed, verticalSpeed: t.vy, grounded: t.grounded, jumpCount: t.rising ? 1 : 0,
       isDoubleJump: false, jumpStartHeight: t.rising ? 0 : undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: this.slope,
     }, DT)
     this.isGrounded = params.IsGrounded === true
+    this.jumpingOrFalling = jumpingOrFalling
     const pose = this.animator.update(params, DT)
     this.fall = pose.scene === 'fall' ? this.parameters.fallClip(pose.state, pose.entered, params, played, DT) : undefined
     return pose
@@ -111,6 +113,23 @@ test('IsGrounded is false on a steep slope unless the avatar is stuck there', ()
     a.update({ angle, speed: 0, grounded: false, vy: 5, rising: true })
     assert.equal(a.isGrounded, false, `a jump off the face at ${angle} degrees`)
     assert.equal(a.animator.state, 'Jump')
+  }
+})
+
+test('stuck on a steep face the scene lands as the animation does: the landing sound may play, an emote need not wait', () => {
+  for (const angle of [85, 60]) {
+    const a = new SlopeAnimation('idle', 0)
+    for (let i = 1; i <= 30; i++) a.update({ angle, grounded: false, vy: -10 * i * DT })
+    assert.equal(a.jumpingOrFalling, true, `sliding at ${angle} degrees`)
+    // stuck, the model finds no ground under the avatar, yet it has landed: the tick the landing sound may fire on
+    a.update({ angle, speed: 0, grounded: false, vy: 0 })
+    assert.equal(a.jumpingOrFalling, false, `stuck at ${angle} degrees`)
+    // once the landing has blended into locomotion, an emote starts
+    for (let i = 0; i < 60; i++) a.update({ angle, speed: 0, grounded: false, vy: 0 })
+    assert.equal(emoteWaits(a.animator, a.jumpingOrFalling, a.parameters.moveBlend), false, `an emote stuck at ${angle} degrees`)
+    // a jump off the face leaves the ground
+    a.update({ angle, speed: 0, grounded: false, vy: 5, rising: true })
+    assert.equal(a.jumpingOrFalling, true, `a jump off the face at ${angle} degrees`)
   }
 })
 

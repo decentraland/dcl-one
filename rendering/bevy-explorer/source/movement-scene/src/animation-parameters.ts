@@ -49,7 +49,9 @@ export type ModelState = {
 
 export type AnimationTick = {
   params: Params;
-  jumpingOrFalling: boolean; // a jump rises or the avatar is off the ground
+  // not IsGrounded: a jump rises, or the avatar is off the ground other than stuck on a steep face. It gates the landing
+  // sound and holds an emote back.
+  jumpingOrFalling: boolean;
   newJump: boolean; // a jump launched on this tick
   locomotion: LocomotionClip; // the clip the Movement state plays on this tick
 };
@@ -85,7 +87,7 @@ export class AnimationParameters {
   // The parameters of this tick of `dt` s. `played`: the engine's last report, which this frame advances by
   // `stepTime` s.
   update(m: ModelState, dt: number, played?: PlayedClip, stepTime = dt): AnimationTick {
-    const jumpingOrFalling = m.jumpStartHeight !== undefined || !m.grounded;
+    const inAir = m.jumpStartHeight !== undefined || !m.grounded;
     const newJump = m.jumpStartHeight !== undefined && this.prevJumpStartHeight === undefined;
     this.prevJumpStartHeight = m.jumpStartHeight;
 
@@ -98,7 +100,7 @@ export class AnimationParameters {
     this.prevGlideProp = m.glideProp;
     const slope = slopeContact(m.slope, m.jumpStartHeight !== undefined);
     this.slideBlend = nextSlideBlend(this.slideBlend, slope.sliding, dt);
-    const isGrounded = animationGrounded(!jumpingOrFalling, slope.onSteepSlope, slope.stuck);
+    const isGrounded = animationGrounded(!inAir, slope.onSteepSlope, slope.stuck);
 
     const params: Params = {
       MovementBlend: this.moveBlend,
@@ -119,7 +121,7 @@ export class AnimationParameters {
       src, speed, playbackTime: gaitClipSeek(src, this.prevLocomotion, played, stepTime), transitionSeconds: settings.transLocomotion,
     };
     this.prevLocomotion = src;
-    return { params, jumpingOrFalling, newJump, locomotion };
+    return { params, jumpingOrFalling: !isGrounded, newJump, locomotion };
   }
 
   // The clip a fall state (Down, Long Fall) plays on this tick, after the animator's update with these parameters;
