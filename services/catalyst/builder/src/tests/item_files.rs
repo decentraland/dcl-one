@@ -20,7 +20,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, address, rarities_index, fresh_pass, request, signed, temp_storage, unique,
+    FakeCommittee, address, fresh_pass, rarities_index, request, signed, temp_storage, unique,
 };
 use crate::storage::Storage;
 

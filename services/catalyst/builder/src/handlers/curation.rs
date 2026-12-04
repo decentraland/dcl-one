@@ -496,7 +496,7 @@ mod tests {
     /// Creator Hub curator seat.
     #[tokio::test]
     async fn a_queue_it_cannot_list_answers_the_committee_with_collections_null() {
-        use crate::tests::support::{FakeCommittee, rarities_index, own_pool, state_over_with};
+        use crate::tests::support::{FakeCommittee, own_pool, rarities_index, state_over_with};
 
         const MEMBER: &str = "0x00000000000000000000000000000000000000bb";
         let Some(pool) = own_pool(2).await else {

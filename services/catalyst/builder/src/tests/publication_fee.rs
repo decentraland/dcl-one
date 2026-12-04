@@ -9,7 +9,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, FakeOracle, OWNER_KEY, address, rarities_index, contents_of, save_collection,
+    FakeCommittee, FakeOracle, OWNER_KEY, address, contents_of, rarities_index, save_collection,
     saved_item, scratch_pool, unique, upload,
 };
 use crate::collections::contract::{self, InitializeItem, initializeCall};

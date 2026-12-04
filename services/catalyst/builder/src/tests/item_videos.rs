@@ -24,7 +24,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, OWNER_KEY, address, rarities_index, on_chain, request, save_collection,
+    FakeCommittee, OWNER_KEY, address, on_chain, rarities_index, request, save_collection,
     saved_item, temp_storage, unique,
 };
 use crate::items::video::{self, VIDEO_FILE};

@@ -14,8 +14,8 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, FakeOracle, OWNER_KEY, address, blocked_by, call, rarities_index, contents_of,
-    own_pool, request, save_collection, saved_item, unique, upload,
+    FakeCommittee, FakeOracle, OWNER_KEY, address, blocked_by, call, contents_of, own_pool,
+    rarities_index, request, save_collection, saved_item, unique, upload,
 };
 
 const STRANGER_KEY: &str = "0x2222222222222222222222222222222222222222222222222222222222222222";
