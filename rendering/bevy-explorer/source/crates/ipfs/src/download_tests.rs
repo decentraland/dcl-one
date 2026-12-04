@@ -498,6 +498,20 @@ async fn shared_downloads_keep_arrival_order_when_workers_poll_in_reverse() {
     .expect("shared downloads did not finish in FIFO order");
 }
 
+#[test]
+fn only_a_content_hash_is_asked_of_the_browser_cache() {
+    let face = "https://profile-images.example/entities/bafy/face.png";
+    let url_key = IpfsPath::new_from_url(face, "png")
+        .cache_key(&IpfsContext::default())
+        .expect("a url read has a key");
+    assert!(matches!(url_key, CacheKey::Url(_)));
+    assert!(skips_browser_cache(Some(&url_key)));
+    assert!(skips_browser_cache(None));
+    assert!(!skips_browser_cache(Some(&CacheKey::Content(
+        "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi".to_owned()
+    ))));
+}
+
 fn status_only(status: &str) -> Vec<u8> {
     format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
 }

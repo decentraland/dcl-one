@@ -67,6 +67,13 @@ sees a `cfg`. Backend functionality that only one caller needs lives next to tha
   outgrow its cap unnoticed, and the entry ranks as unused until it is read. Reads go through
   `web_cache::find`, which records the use. How the cap and the least-recently-used eviction
   work is in `web_cache.rs` and `deploy/web/service_worker.js`.
+- **A url download leaves the browser's cache out.** A download that is not named by a content
+  hash (a profile's face, a url a scene gives) is sent with the `reload` cache mode
+  (`skips_browser_cache` in `crates/ipfs/src/download.rs`). The page shows some of those urls in
+  an `<img>`, a request without an `Origin`, and a server that sends its CORS headers only to a
+  request with one, and no `Vary`, leaves the browser a copy that fails the engine's request.
+  The engine's own cache is read first, so a url it holds is not downloaded again. Content
+  hashes keep the browser's cache: catalysts send the header to every request.
 - **Two GPUs: Chrome takes the low-power one.** On a laptop with integrated and discrete GPUs,
   Chrome's WebGPU renders on the integrated one while native wgpu takes the discrete one: on one
   laptop the same web build ran much slower (measurements (evidence supplied for the task)).

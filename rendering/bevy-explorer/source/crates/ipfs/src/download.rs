@@ -345,6 +345,12 @@ impl IpfsIo {
         let mut no_cache = false;
         let client = &self.client;
         let request = client.get(&remote);
+        #[cfg(target_arch = "wasm32")]
+        let request = if skips_browser_cache(cache_key.as_ref()) {
+            request.fetch_cache_reload()
+        } else {
+            request
+        };
 
         let request = ipfs_io_read_state.send_failure(request.build().map_err(|e| {
             AssetReaderError::Io(Arc::new(std::io::Error::other(format!("[{token:?}]: {e}"))))
@@ -651,6 +657,17 @@ impl RequestMetrics {
         measurement.completed = true;
         result
     }
+}
+
+/// Whether the browser's own cache is left out of a download (the request is sent with the
+/// `reload` cache mode). The page shows some of the urls the engine downloads, a profile's face
+/// for one, in an `<img>`: a request without an `Origin`. A server that sends its CORS headers
+/// only to a request with one, and no `Vary`, leaves the browser a copy without them, and that
+/// copy fails the engine's request. A content hash is served by a catalyst, which sends the
+/// header to every request, and there are many of them: those keep the browser's cache.
+#[cfg(any(target_arch = "wasm32", test))]
+fn skips_browser_cache(cache_key: Option<&CacheKey>) -> bool {
+    !matches!(cache_key, Some(CacheKey::Content(_)))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
