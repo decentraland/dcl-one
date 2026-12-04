@@ -1660,10 +1660,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   because the movement scene adds a push to its velocity and a 0.3 m push-out in one frame would
   launch the player. Every other collider stays solid meanwhile. A collider that moves onto the
   player does not join: it pushes, and the push is reported. That includes one whose scene puts
-  its `MeshCollider` again as it moves: a collider that replaces one that was in place and on
-  has moved, not appeared. The colliders the player overlaps at `movePlayerTo` are taken after
-  the tick's collider moves, so a piece the scene brings to the destination in the same tick
-  joins.
+  its `MeshCollider` again as it moves: a collider that replaces one that was in place, on and
+  in the player's collision has moved, not appeared. One that was pointer-only and becomes
+  physical (a seat as the player sits) has appeared. The colliders the player overlaps at
+  `movePlayerTo` are taken after the tick's collider moves, so a piece the scene brings to the
+  destination in the same tick joins.
 - **Colliders are bounded by the scene's rectangle, meshes by its parcels.** A scene collider is
   off as a whole while its box reaches outside the rectangle around the scene's parcels or above
   the scene's height limit; the shaders clip meshes to the parcels themselves. One large collider

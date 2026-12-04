@@ -276,7 +276,7 @@ struct ColliderState {
     /// it lies within the scene's bounds
     in_bounds: bool,
     /// [`SceneColliderData::update_collider_transform`] has put it where its entity is, or it
-    /// replaced a collider that was in place and on
+    /// replaced a collider that was in place, on and in the player's collision
     placed: bool,
 }
 
@@ -479,14 +479,20 @@ impl SceneColliderData {
         new_collider: Collider,
         entity: Option<Entity>,
     ) {
-        // a collider that replaces one that was in place and on has not appeared: it is the
-        // same collider, moved if its entity moved (a scene that puts `MeshCollider` again every
-        // tick on a moving platform). The player stays inside one it was deliberately inside.
+        // a collider that replaces one that was in place, on and in the player's collision has
+        // not appeared: it is the same collider, moved if its entity moved (a scene that puts
+        // `MeshCollider` again every tick on a moving platform). One that was pointer-only and
+        // becomes physical (a seat as the player sits) has appeared. The player stays inside one
+        // it was deliberately inside.
+        let avatar_layers =
+            Group::from_bits_truncate(ColliderLayer::ClPhysics as u32 | GROUND_COLLISION_MASK);
         let replaces_live = self
             .collider_state
             .get(id)
             .is_some_and(|state| state.placed)
-            && self.get_collider(id).is_some_and(Collider::is_enabled);
+            && self.get_collider(id).is_some_and(|old| {
+                old.is_enabled() && old.collision_groups().memberships.intersects(avatar_layers)
+            });
         let was_inside = self.avatar_inside.contains(id);
         self.remove_collider(id);
         if was_inside {

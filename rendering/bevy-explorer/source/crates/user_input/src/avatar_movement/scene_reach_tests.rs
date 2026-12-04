@@ -56,8 +56,27 @@ fn place_box(
     centre: Vec3,
     size: Vec3,
 ) {
+    place_box_on(
+        colliders,
+        index,
+        entity,
+        centre,
+        size,
+        ColliderLayer::ClPhysics,
+    );
+}
+
+/// [`place_box`] on `layer`.
+fn place_box_on(
+    colliders: &mut SceneColliderData,
+    index: u16,
+    entity: Entity,
+    centre: Vec3,
+    size: Vec3,
+    layer: ColliderLayer,
+) {
     let id = collider_id(index);
-    let layers = Group::from_bits_truncate(ColliderLayer::ClPhysics as u32);
+    let layers = Group::from_bits_truncate(layer as u32);
     let collider = ColliderBuilder::cuboid(0.5, 0.5, 0.5)
         .collision_groups(InteractionGroups::new(
             layers,
@@ -746,6 +765,37 @@ fn a_collider_put_again_under_its_id_as_it_moves_onto_the_player_pushes_it() {
     let moved = position(&world, player) - IN_THE_SCENE;
     assert!(moved.y > 0.0, "{moved}");
     assert_near(world.resource::<CollisionPush>().0, moved);
+}
+
+#[test]
+fn a_collider_that_becomes_physical_under_its_id_around_the_player_does_not_push_it() {
+    // a seat that is pointer-only until the scene has moved the player into it
+    let (mut world, player) = world_with_player(IN_THE_SCENE, Vec3::ZERO);
+    let mut colliders = scene(&AROUND_A_NOTCH);
+    place_box_on(
+        &mut colliders,
+        0,
+        Entity::PLACEHOLDER,
+        IN_THE_SCENE + Vec3::new(0.0, 0.0, -0.6),
+        Vec3::new(4.0, 0.56, 1.0),
+        ColliderLayer::ClPointer,
+    );
+    let scene = world.spawn(colliders).id();
+    world
+        .run_system_once(|mut placement: PlayerPlacement| placement.placed())
+        .unwrap();
+    world.run_system_once(resolve_collisions).unwrap();
+    assert!(deliberate(&world, scene).is_empty());
+
+    place_step_beside(
+        &mut world.get_mut::<SceneColliderData>(scene).unwrap(),
+        IN_THE_SCENE,
+    );
+    world.run_system_once(resolve_collisions).unwrap();
+
+    assert_eq!(deliberate(&world, scene), vec![collider_id(0)]);
+    assert_near(position(&world, player), IN_THE_SCENE);
+    assert_eq!(world.resource::<CollisionPush>().0, Vec3::ZERO);
 }
 
 #[test]
