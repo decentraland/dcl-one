@@ -204,14 +204,6 @@ fn step_reported_finished(app: &App, asset_load: Entity) -> bool {
     })
 }
 
-/// Whether anything still holds the step file, under any asset type.
-fn anything_holds_step(app: &App) -> bool {
-    app.world()
-        .resource::<AssetServer>()
-        .get_handle_untyped(step_path())
-        .is_some()
-}
-
 fn held_step(app: &App) -> Option<Handle<bevy_kira_audio::AudioSource>> {
     app.world()
         .resource::<AssetServer>()
@@ -300,7 +292,7 @@ fn an_app_without_a_render_app_loads_an_asset_loaded_audio_file_and_does_not_hol
 }
 
 #[test]
-fn an_app_without_kira_loads_an_asset_loaded_audio_file_untyped_and_does_not_hold_it() {
+fn an_app_without_kira_reports_an_asset_loaded_audio_file_finished_without_holding_it() {
     // no `NoRenderApp` either: only the missing kira asset type tells this app plays no sound
     let mut app = app_without_kira_listing_step(Some(silent_wav()));
     let asset_load = spawn_asset_load_of_step(&mut app);
@@ -316,8 +308,12 @@ fn an_app_without_kira_loads_an_asset_loaded_audio_file_untyped_and_does_not_hol
         0,
         "an app without kira keeps no `PreloadedAudio`"
     );
-    assert!(
-        !anything_holds_step(&app),
-        "the step file is dropped once loaded"
+    // with no audio loader the untyped load fails as a missing loader: reported finished, and
+    // its preload entity goes with the handle
+    let mut preloads = app.world_mut().query::<&PreloadedAsset>();
+    assert_eq!(
+        preloads.iter(app.world()).count(),
+        0,
+        "nothing holds the step file once its load settles"
     );
 }

@@ -136,8 +136,9 @@ fn asset_load_on_insert(
         // the file shares the held clip, and avatar movement sounds find it through
         // `PreloadedAudio`. Audio is held only where the app plays sound (it has a render app)
         // and kira's `AudioSource` is registered: loading that type unregistered panics. Any
-        // other app (the headless server, a test app without kira) loads the file untyped and
-        // drops it once loaded.
+        // other app (the headless server, an app without kira's audio assets) loads the file
+        // untyped and holds nothing once its load settles; with no audio loader that load fails
+        // as a missing loader, which is reported finished.
         let lower_file_path = file_path.to_lowercase();
         let is_gltf = lower_file_path.ends_with(".glb") || lower_file_path.ends_with(".gltf");
         let is_audio = no_render_app.is_none()
