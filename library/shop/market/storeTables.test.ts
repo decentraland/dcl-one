@@ -138,3 +138,36 @@ describe("fetchPublicCatalogue when the collection names fail first", () => {
     expect(pages).toEqual([0]);
   });
 });
+
+describe("fetchPublicCatalogue names", () => {
+  const twin = "0xbb";
+  const clientWith = (names: object[], items: object[]) =>
+    ({
+      market: { collections: async () => ({ data: names }) },
+      catalog: { items: async () => ({ data: items }) },
+    }) as unknown as ShopClient;
+  const item = (chainId: number) => ({ id: `i${chainId}`, name: `item ${chainId}`, contractAddress: twin, itemId: "1", chainId, category: "upper_body" });
+
+  describe("when the name feed only has the other network's collection", () => {
+    it("should fall back to the item's own name rather than borrow it", async () => {
+      const read = await fetchPublicCatalogue("0xa", clientWith([{ contractAddress: twin, name: "Polygon capsule", chainId: 137 }], [item(1), item(137)]));
+      expect(read.map((i) => [i.name, i.collectionName])).toEqual([["item 1", "item 1"]]);
+    });
+  });
+
+  describe("when the name feed carries both networks", () => {
+    it("should use the name of the network the items show", async () => {
+      const read = await fetchPublicCatalogue(
+        "0xa",
+        clientWith(
+          [
+            { contractAddress: twin, name: "Ethereum capsule", chainId: 1 },
+            { contractAddress: twin, name: "Polygon capsule", chainId: 137 },
+          ],
+          [item(137)],
+        ),
+      );
+      expect(read.map((i) => i.collectionName)).toEqual(["Polygon capsule"]);
+    });
+  });
+});

@@ -307,6 +307,38 @@ describe("My store", () => {
     expect(rows.some((text) => text.includes("Polygon wearable"))).toBe(false);
   });
 
+  describe("when the two public feeds disagree on a contract's network", () => {
+    const twin = "0x" + "b".repeat(40);
+    const item = (chainId: number) => ({ id: `${twin}-1-${chainId}`, name: chainId === 1 ? "Ethereum wearable" : "Polygon wearable", contractAddress: twin, itemId: "1", chainId, network: chainId === 1 ? "ETHEREUM" : "MATIC", category: "upper_body", rarity: "rare", available: 2 });
+    const named = (chainId: number) => ({ contractAddress: twin, name: chainId === 1 ? "Ethereum capsule" : "Polygon capsule", chainId, network: chainId === 1 ? "ETHEREUM" : "MATIC" });
+    const store = (names: object[], items: object[]) =>
+      mountShop({
+        path: "/shop/my-store?tab=collections",
+        who: "web3",
+        routes: storeRoutes([
+          { method: "GET", path: /^\/v1\/collections$/, reply: () => ({ body: { data: names, total: names.length } }) },
+          { method: "GET", path: /^\/v3\/catalog\/items$/, reply: ({ url }) => ({ body: { data: url.searchParams.has("creator") ? items : [{ itemId: "7", contractAddress: BOOK.collection, isOnSale: true, price: "1" }], total: items.length } }) },
+        ]),
+      });
+
+    it("does not name the Ethereum items after the Polygon collection when only Polygon's name came back", async () => {
+      store([named(137)], [item(1), item(137)]);
+      await screen.findByRole("button", { name: "Show the items in Neon Nights" });
+      expect(screen.queryByRole("button", { name: "Show the items in Polygon capsule" })).toBeNull();
+      fireEvent.click(await screen.findByRole("button", { name: "Show the items in Ethereum wearable" }));
+      const rows = (await screen.findAllByTestId("store-item")).map((row) => row.textContent ?? "");
+      expect(rows.some((text) => text.includes("Ethereum wearable"))).toBe(true);
+    });
+
+    it("does not name the Polygon item after the Ethereum collection when Ethereum has no item", async () => {
+      store([named(1), named(137)], [item(137)]);
+      fireEvent.click(await screen.findByRole("button", { name: "Show the items in Polygon capsule" }));
+      expect(screen.queryByRole("button", { name: "Show the items in Ethereum capsule" })).toBeNull();
+      const rows = (await screen.findAllByTestId("store-item")).map((row) => row.textContent ?? "");
+      expect(rows.some((text) => text.includes("Polygon wearable"))).toBe(true);
+    });
+  });
+
   it("keeps the Builder's catalogue when the public feeds fail", async () => {
     mountShop({
       path: "/shop/my-store?tab=collections",

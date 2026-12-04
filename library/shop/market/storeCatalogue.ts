@@ -67,10 +67,20 @@ export async function fetchPublicCatalogue(creator: string, c: ShopClient, signa
     settle(c.market.collections<{ data?: RawCollection[] }>({ creator: account, first: PAGE, skip: 0, sortBy: "newest" }, { signal })),
     settle(fetchCreatorRows(account, c, signal, stopped)),
   ]);
-  const named = oneNetworkPerContract(collections.data ?? []);
-  const names = new Map(named.map((collection) => [collection.contractAddress.toLowerCase(), collection.name ?? ""]));
+  // The item rows decide which network each address shows; its name is then looked up for that same network. The name
+  // feed reads only the newest collections while the items are read in full, so the two can disagree, and a name from
+  // the other network's collection would label these items wrongly. A name the feed gives without a network is used
+  // when no network-specific one matches; with neither, the item's own name stands in, as before.
+  const names = new Map<string, string>();
+  for (const collection of collections.data ?? []) {
+    const address = collection.contractAddress.toLowerCase();
+    const known = typeof collection.chainId === "number" || !!collection.network;
+    names.set(known ? `${address}:${chainOf(collection)}` : `${address}:?`, collection.name ?? "");
+  }
   return oneNetworkPerContract(rows).map((row) => {
     const contractAddress = row.contractAddress.toLowerCase();
+    const known = typeof row.chainId === "number" || !!row.network;
+    const collectionName = (known ? names.get(`${contractAddress}:${chainOf(row)}`) : undefined) || names.get(`${contractAddress}:?`) || (known ? "" : [...names.entries()].find(([key]) => key.startsWith(`${contractAddress}:`))?.[1]) || row.name;
     const rarity = (row.rarity ?? "common").toLowerCase();
     const max = RARITY_MAX_SUPPLY[rarity] ?? 0;
     const remaining = Number(row.available ?? 0) || 0;
@@ -78,7 +88,7 @@ export async function fetchPublicCatalogue(creator: string, c: ShopClient, signa
       id: row.id,
       // Empty: the Builder's id is what its URLs take, and the Builder is exactly what did not return these.
       collectionId: "",
-      collectionName: names.get(contractAddress) || row.name,
+      collectionName,
       contractAddress,
       blockchainItemId: String(row.itemId ?? ""),
       name: row.name,
