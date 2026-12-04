@@ -15,7 +15,8 @@
 //! connection while it waits for the kept read; a write that decides again
 //! inside its own transaction reads there instead ([`is_member_on`]).
 //!
-//! An index with no current publication, a read that fails, or more than
+//! An index with no current publication, a read that fails or does not
+//! answer within [`FETCH_TIMEOUT`], or more than
 //! [`MAX_MEMBERS`] members can't tell: [`Committee::members`] and
 //! [`Committee::is_member`] answer 503, never an empty committee, and
 //! [`Committee::known_member`] answers false.
@@ -105,13 +106,10 @@ pub async fn is_member_on(
     chain_id: i64,
     address: &str,
 ) -> Result<bool, ApiError> {
-    match read(conn, chain_id).await {
-        Ok(members) => Ok(contains(&members, address)),
-        Err(error) => {
-            tracing::warn!(error = %error, "builder committee read failed; committee decisions answer 503");
-            Err(unavailable())
-        }
-    }
+    read_within(conn, chain_id)
+        .await
+        .map(|members| contains(&members, address))
+        .ok_or_else(unavailable)
 }
 
 fn contains(members: &[Member], address: &str) -> bool {
@@ -125,8 +123,15 @@ fn unavailable() -> ApiError {
 }
 
 async fn fetch(pool: PgPool, chain_id: i64) -> Option<Members> {
-    let error = match tokio::time::timeout(FETCH_TIMEOUT, read(&pool, chain_id)).await {
-        Ok(Ok(members)) => return Some(Arc::new(members)),
+    read_within(&pool, chain_id).await.map(Arc::new)
+}
+
+/// The members the index holds, within [`FETCH_TIMEOUT`]; `None` when the
+/// read fails or does not answer in time, so neither the pooled read nor
+/// the one a write makes inside its transaction waits without end.
+async fn read_within(db: impl PgExecutor<'_>, chain_id: i64) -> Option<Vec<Member>> {
+    let error = match tokio::time::timeout(FETCH_TIMEOUT, read(db, chain_id)).await {
+        Ok(Ok(members)) => return Some(members),
         Ok(Err(error)) => error,
         Err(_) => "timed out".to_string(),
     };
@@ -325,5 +330,31 @@ mod tests {
             ((503, unavailable.clone()), 503),
             "a committee past the bound can't tell"
         );
+    }
+
+    /// The read a write makes inside its own transaction is bound like the
+    /// pooled one: a committee index that does not answer, here because
+    /// another transaction holds its table, answers 503 at
+    /// [`FETCH_TIMEOUT`] instead of holding the write's row locks until the
+    /// lock goes (the pool's `idle_in_transaction_session_timeout`, 30 s,
+    /// which is what an unbounded read waited for).
+    #[tokio::test]
+    async fn a_committee_read_that_never_answers_gives_up_at_the_bound() {
+        let Some(pool) = own_pool(4).await else {
+            return;
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        publish_committee_index(&mut conn, Some(&[MEMBER.into()])).await;
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE shop.committee_event IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let refused = is_member_on(&mut conn, crate::network::POLYGON.chain_id, MEMBER)
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(refused.status(), 503);
+        holder.rollback().await.unwrap();
     }
 }
