@@ -11,12 +11,12 @@ export type SectionSubnavProps = ComponentPropsWithoutRef<'div'> & {
   washed?: boolean
 }
 
-/** A section's sub nav under Sites' top bar, as the Shop and Create draw it. */
+/** A section's sub nav under Sites' top bar, as the Shop and Create draw it; `data-section-subnav` lets the top bar match it. */
 export default function SectionSubnav({ pageField = true, washed = true, className, ...props }: SectionSubnavProps) {
   const ref = useRef<HTMLDivElement>(null)
   useScrolledMark(ref)
   const classes = [pageField && styles.page, washed && styles.wash, className].filter(Boolean).join(' ')
-  return <div ref={ref} className={classes || undefined} {...props} />
+  return <div ref={ref} className={classes || undefined} data-section-subnav="" {...props} />
 }
 
 const SCROLL_ENTER = 24

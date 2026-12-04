@@ -1,8 +1,14 @@
-/* The Shop's and Create's violet field, painted under Sites' top bar too while a section sub nav is on the page. */
+/* The Shop's and Create's violet field. The page field hands it to the site layout's root, whose own background reads
+   --site-layout-background, so the field wins whatever order the stylesheets load in. */
 :global([data-site-layout]):has(.page),
 .field {
-  background: radial-gradient(61.64% 109.58% at 50% 54.49%, #952dc6 0%, #7c27a8 25%, #642089 50%, #4b1a6b 75%, #32134c 100%) fixed;
-  background-color: #32134c;
+  --section-field: radial-gradient(61.64% 109.58% at 50% 54.49%, #952dc6 0%, #7c27a8 25%, #642089 50%, #4b1a6b 75%, #32134c 100%) fixed #32134c;
+}
+:global([data-site-layout]):has(.page) {
+  --site-layout-background: var(--section-field);
+}
+.field {
+  background: var(--section-field);
 }
 
 .wash {

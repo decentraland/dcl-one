@@ -19086,11 +19086,11 @@
     },
     {
       "path": "library/ui/components/AppChrome/SectionSubnav.module.css",
-      "sha256": "d28090e0f4ec9b6ae784938b475e50f3ded5ce6ca9c52b7e607c29faf606b4e1"
+      "sha256": "39e8165dd49fea2755d5e2cd462755da12a8d525589a75556f3ac1aea4fa749a"
     },
     {
       "path": "library/ui/components/AppChrome/SectionSubnav.tsx",
-      "sha256": "f5ad4d2a443871246509142d69457eb97147b183f59c5e26f82c1425ed4a18a4"
+      "sha256": "3e0ad3e7f8a2e80f543e7e14ed1d64b99598c883bb7becc4ed59cfa2004d054a"
     },
     {
       "path": "library/ui/components/AppChrome/SiteLayout.module.css",

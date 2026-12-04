@@ -47,6 +47,13 @@ describe('SectionSubnav', () => {
     expect(screen.getByTestId('subnav')).not.toHaveAttribute('class')
   })
 
+  it('marks itself for the top bar above it, whatever it paints', () => {
+    const { rerender } = render(<SectionSubnav data-testid="subnav" />)
+    expect(screen.getByTestId('subnav')).toHaveAttribute('data-section-subnav')
+    rerender(<SectionSubnav data-testid="subnav" pageField={false} washed={false} />)
+    expect(screen.getByTestId('subnav')).toHaveAttribute('data-section-subnav')
+  })
+
   it('names the field class for an element that paints it itself', () => {
     expect(sectionField).toBe(styles.field)
   })

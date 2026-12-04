@@ -21,11 +21,11 @@
   },
   "apps/sites/src/features/components/chrome/SitesLayout.module.css": {
     "primitives": 0,
-    "tokens": 12
+    "tokens": 11
   },
   "apps/sites/src/features/components/chrome/SitesTopBar.module.css": {
     "primitives": 0,
-    "tokens": 13
+    "tokens": 14
   },
   "apps/sites/src/features/components/chrome/routepending.css": {
     "primitives": 0,
