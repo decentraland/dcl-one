@@ -76,6 +76,8 @@ jobs:
       - name: Restore the path dependencies' cached file times
         run: python "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target
       - name: Build the local headless app
+        # below the job limit on the optional row: a step limit fails the job, the job limit cancels it
+        timeout-minutes: ${{ matrix.platform == 'linux-arm64' && 130 || 100 }}
         run: python ../../../apps/bevy-explorer/build-headless.py --target ${{ matrix.target }}
       - name: Record the path dependencies' file times for the cache
         run: python "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target

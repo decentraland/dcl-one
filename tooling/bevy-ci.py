@@ -237,7 +237,9 @@ def produced_artifacts(jobs):
 def headless_arm64(jobs):
     """The headless image gets its ARM64 variant only from a passed ARM64 package job."""
     arm64 = [job for job in jobs if job['name'] == HEADLESS_ARM64_JOB]
-    return len(arm64) == 1 and arm64[0]['status'] == 'completed' and arm64[0]['conclusion'] == 'success'
+    if len(arm64) > 1:
+        raise ValueError('Duplicate Linux ARM64 headless package job')
+    return bool(arm64) and arm64[0]['status'] == 'completed' and arm64[0]['conclusion'] == 'success'
 
 
 def run_jobs(repo, run_id):
@@ -556,11 +558,12 @@ def scene_summary(suite, outcome, log):
     return text + '. Only the full suite establishes graphical acceptance; see the scene-test log artifact.\n'
 
 
-def image_matrix(products, arm64_headless=False):
+def image_matrix(products, headless_arm64=False):
     return {'include': [
         {'product': product, 'arch': arch, 'runner': 'ubuntu-26.04' + ('-arm' if arch == 'arm64' else '')}
         for product in products
-        for arch in (('amd64', 'arm64') if product == 'web' or arm64_headless else ('amd64',))]}
+        for arch in (('amd64', 'arm64') if product == 'web' or (product == 'headless' and headless_arm64)
+                     else ('amd64',))]}
 
 
 def consumer_ready(jobs, consumer):
@@ -571,7 +574,7 @@ def consumer_ready(jobs, consumer):
     if not selected or all(job['conclusion'] == 'skipped' for job in selected):
         return False
     names = [job['name'] for job in selected]
-    if set(names) - optional != expected or len(set(names)) != len(names) or not set(names) <= expected | optional:
+    if len(set(names)) != len(names) or not expected <= set(names) <= expected | optional:
         raise ValueError(f'Incomplete or duplicate {consumer} build matrix')
     # an optional platform's result never decides publication
     selected = [job for job in selected if job['name'] in expected]
@@ -700,10 +703,9 @@ def main():
             return
         jobs = run_jobs(repo, run_id)
         products = produced_artifacts(jobs)
-        arm64 = 'headless' in products and headless_arm64(jobs)
-        write_outputs({'sha': run['head_sha'], 'run_id': run_id, 'build': bool(products),
-                       'products': products, 'build-matrix': image_matrix(products, arm64),
-                       'headless-arm64': arm64,
+        values = {'sha': run['head_sha'], 'run_id': run_id, 'build': bool(products), 'products': products,
+                  'headless-arm64': 'headless' in products and headless_arm64(jobs)}
+        write_outputs({**values, 'build-matrix': image_matrix(products, values['headless-arm64']),
                        'reason': 'Build images from successful producers: ' + ', '.join(products) if products else
                        'Both producers explicitly skipped; image tags stay unchanged'})
 

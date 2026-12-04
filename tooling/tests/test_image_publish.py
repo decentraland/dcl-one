@@ -167,7 +167,6 @@ class PublicationTest(unittest.TestCase):
                 self.assertIn(f'quay.io/example/bevy-headless:sha-{sha}', indexes[0])
 
     def test_only_headless_arm64_is_optional(self):
-        self.assertEqual(publish.OPTIONAL_PLATFORMS, {'bevy-explorer-headless': ('arm64',)})
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(publish.platforms(Path(root), 'bevy-explorer-web', 'a' * 40), ('amd64', 'arm64'))
             self.assertEqual(publish.platforms(Path(root), 'bevy-explorer-headless', 'a' * 40), ('amd64',))

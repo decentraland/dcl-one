@@ -75,6 +75,8 @@ jobs:
           tar -xzf "$archive" -C apps/bevy-explorer/dist/headless
           rm "$archive"
       - name: Build and test the image from the tested application artifact
+        # below the job limit on the optional row: a step limit fails the job, the job limit cancels it
+        timeout-minutes: ${{ matrix.product == 'headless' && matrix.arch == 'arm64' && 25 || 30 }}
         env:
           REVISION: ${{ needs.source.outputs.sha }}
           PRODUCT: ${{ matrix.product }}
@@ -142,8 +144,8 @@ jobs:
         env:
           PRODUCT: ${{ matrix.product }}
         run: |
-          echo "::warning::The $PRODUCT ARM64 image was built but could not be downloaded: this run publishes AMD64 only."
-          echo "The $PRODUCT ARM64 image was built but could not be downloaded: published AMD64 only." >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::The $PRODUCT ARM64 image is unavailable (its image build or its download failed): this run publishes AMD64 only."
+          echo "The $PRODUCT ARM64 image is unavailable (its image build or its download failed): published AMD64 only." >> "$GITHUB_STEP_SUMMARY"
       - name: Install the image transfer tool
         if: env.DESTINATION != ''
         run: sudo apt-get update && sudo apt-get install -y skopeo
