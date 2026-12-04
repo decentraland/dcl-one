@@ -587,7 +587,7 @@
   position: relative;
   width: 100%;
   padding: 0;
-  background: url('./section_connection_grid.webp') center / cover no-repeat;
+  background: url('../assets/create-connection-grid.webp') center / cover no-repeat;
   overflow: hidden;
 }
 .connect::before,

@@ -7452,6 +7452,14 @@
           "kind": "regular"
         },
         {
+          "name": "create-connection-grid.webp",
+          "kind": "regular"
+        },
+        {
+          "name": "create-discord.svg",
+          "kind": "regular"
+        },
+        {
           "name": "creator-hub-banner.png",
           "kind": "regular"
         },
@@ -8326,18 +8334,6 @@
         },
         {
           "name": "content.ts",
-          "kind": "regular"
-        },
-        {
-          "name": "dcl-logo.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "discord.svg",
-          "kind": "regular"
-        },
-        {
-          "name": "section_connection_grid.webp",
           "kind": "regular"
         }
       ]
@@ -17778,6 +17774,18 @@
       }
     },
     {
+      "path": "library/ui/apps/sites/assets/create-connection-grid.webp",
+      "sha256": "6d807ed44d737e05bd2af2653d7667e1f32f249eceeec81dff7afec562aca36f",
+      "lfs": {
+        "oid": "6d807ed44d737e05bd2af2653d7667e1f32f249eceeec81dff7afec562aca36f",
+        "size": 11348
+      }
+    },
+    {
+      "path": "library/ui/apps/sites/assets/create-discord.svg",
+      "sha256": "ff2b6b4a551a989dbea1acbbce0a1b1e6d67c66ceb85e059ab3acfe0491a406f"
+    },
+    {
       "path": "library/ui/apps/sites/assets/creator-hub-banner.png",
       "sha256": "e219b5e467feaa84d164bae63493d949e4b40f3525498e191b55a8abde98c729"
     },
@@ -18611,11 +18619,11 @@
     },
     {
       "path": "library/ui/apps/sites/create/CreateLanding.module.css",
-      "sha256": "20e181219963967e6915aff1a9756b871c18b38c520965bcc8ec705fc30d2132"
+      "sha256": "c267f2cc7dffa7f7fbd0505f04c6023084030987c691e097ab989f3980699aaf"
     },
     {
       "path": "library/ui/apps/sites/create/CreateLanding.tsx",
-      "sha256": "bc1b5d1726f114a3e53bbbd0b8561fca81b95e4a2764d2caafbd0806ffc093cf"
+      "sha256": "f452dcbc86ea9bf056e33aeabd8e0775be5dbe59e68b025ab4cc56dd3cd97820"
     },
     {
       "path": "library/ui/apps/sites/create/CreatorSubNavView.module.css",
@@ -18660,18 +18668,6 @@
     {
       "path": "library/ui/apps/sites/create/content.ts",
       "sha256": "4fcf2d9a00732123882482e6ebdbf4f7fd98395963d027d32e488dc6c65a0cae"
-    },
-    {
-      "path": "library/ui/apps/sites/create/dcl-logo.svg",
-      "sha256": "ed4e743d85491639d589e85100e8d8cc8d582e2e0cc16a9a776fabbfc43f32e4"
-    },
-    {
-      "path": "library/ui/apps/sites/create/discord.svg",
-      "sha256": "ff2b6b4a551a989dbea1acbbce0a1b1e6d67c66ceb85e059ab3acfe0491a406f"
-    },
-    {
-      "path": "library/ui/apps/sites/create/section_connection_grid.webp",
-      "sha256": "6d807ed44d737e05bd2af2653d7667e1f32f249eceeec81dff7afec562aca36f"
     },
     {
       "path": "library/ui/apps/sites/creator-hub/multiplayer-test/MpLaunchForm.tsx",
@@ -65063,6 +65059,36 @@
     },
     {
       "from": "library/ui/apps/sites/create/CreateLanding.tsx",
+      "to": "library/ui/apps/sites/assets/create-discord.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
+      "to": "library/ui/apps/sites/assets/create-discord.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
+      "to": "library/ui/apps/sites/assets/create-discord.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
+      "to": "library/ui/apps/sites/assets/dcl-logo.svg",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
+      "to": "library/ui/apps/sites/assets/dcl-logo.svg",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
+      "to": "library/ui/apps/sites/assets/dcl-logo.svg",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
       "to": "library/ui/apps/sites/create/CreateLanding.module.css",
       "kind": "native:runtime"
     },
@@ -65089,36 +65115,6 @@
     {
       "from": "library/ui/apps/sites/create/CreateLanding.tsx",
       "to": "library/ui/apps/sites/create/content.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
-      "to": "library/ui/apps/sites/create/dcl-logo.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
-      "to": "library/ui/apps/sites/create/dcl-logo.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
-      "to": "library/ui/apps/sites/create/dcl-logo.svg",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
-      "to": "library/ui/apps/sites/create/discord.svg",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
-      "to": "library/ui/apps/sites/create/discord.svg",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/sites/create/CreateLanding.tsx",
-      "to": "library/ui/apps/sites/create/discord.svg",
       "kind": "test:runtime"
     },
     {
@@ -89788,6 +89784,16 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/sites/assets/create-connection-grid.webp",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
+      "to": "library/ui/apps/sites/assets/create-discord.svg",
+      "kind": "test:asset"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/creator-hub-banner.png",
       "kind": "test:asset"
     },
@@ -90299,21 +90305,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
       "to": "library/ui/apps/sites/assets/weekly-rituals/wednesday.webp",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/create/dcl-logo.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/create/discord.svg",
-      "kind": "test:asset"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/vite.config.ts",
-      "to": "library/ui/apps/sites/create/section_connection_grid.webp",
       "kind": "test:asset"
     },
     {

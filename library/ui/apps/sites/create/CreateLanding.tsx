@@ -29,8 +29,8 @@ import {
   type CreateCardData
 } from './content'
 import { useMediaQuery } from '../../../hooks/useMediaQuery'
-import discordIcon from './discord.svg?url'
-import dclLogo from './dcl-logo.svg?url'
+import discordIcon from '../assets/create-discord.svg?url'
+import dclLogo from '../assets/dcl-logo.svg?url'
 import styles from './CreateLanding.module.css'
 
 export type CreateLandingScene = {
