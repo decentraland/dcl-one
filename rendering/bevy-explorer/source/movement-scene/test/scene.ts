@@ -1,5 +1,5 @@
-// The scene's animation, its sounds and its effects driven tick by tick as index.ts drives them, with the engine playing
-// the clip the scene publishes: the steps the sounds hear and the footstep each hands the effects.
+// The scene's animation, its sounds and its effects driven tick by tick as index.ts drives them, with the engine
+// playing the clip the scene publishes: the steps the sounds hear and the footstep each hands the effects.
 import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'

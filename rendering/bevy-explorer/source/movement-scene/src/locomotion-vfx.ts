@@ -236,8 +236,8 @@ export const RING: BurstEffect = { particles: RING_PARTICLES, rotation: UP, pool
 // A walking or jogging step's puff, the jump's, from two emitters on each foot; a running step's, from two more. A step
 // puffs as its sound plays (sounds.ts), so the steps' marks come at least a gait's interval apart (0.25 s running) and
 // are heard up to a tick closer, and the feet take turns, but a step the interval holds back may leave the same foot on
-// two steps in a row (a clip a scene speeds up): two emitters on each foot hold every puff of a gait while a puff holds its
-// slot less than two intervals less two ticks (0.43 s running at 30 fps), for ticks up to 1/15 s. A puff that finds
+// two steps in a row (a clip a scene speeds up): two emitters on each foot hold every puff of a gait while a puff holds
+// its slot less than two intervals less two ticks (0.43 s running at 30 fps), for ticks up to 1/15 s. A puff that finds
 // both of its foot's emitters busy is dropped.
 export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 2 };
 // A running step's puff: the walk's with a lump more always, three lumps and three more at even odds each, and no
@@ -255,10 +255,10 @@ export const RUN_DUST: BurstEffect = {
 export const ANKLE_HEIGHT = 0.1;
 
 // The footstep dust: emitters on each foot, the walk's and the jog's and the run's, under an entity the engine attaches
-// to the foot's bone. A step puffs at the foot its mark names (sounds.ts). The engine writes each attached entity's pose back from the player's last frame: its
-// position from the player's, not turned into the player's facing, and its rotation from the player's. An emitter on a
-// bone moves and turns with it, so each burst sets its emitter down to the sole and turns it from the foot's rotation
-// to UP_AND_BACK from the player's.
+// to the foot's bone. A step puffs at the foot its mark names (sounds.ts). The engine writes each attached entity's
+// pose back from the player's last frame: its position from the player's, not turned into the player's facing, and its
+// rotation from the player's. An emitter on a bone moves and turns with it, so each burst sets its emitter down to the
+// sole and turns it from the foot's rotation to UP_AND_BACK from the player's.
 export class FootDust implements FeetEmitter {
   // the attached entities, left and right
   readonly feet: Entity[] = [];
