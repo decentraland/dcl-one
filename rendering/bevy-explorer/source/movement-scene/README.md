@@ -86,9 +86,9 @@ events of its own movement model:
   puffs. The run plays the same times on its 0.533 s clip, so its feet come down 0.21 and 0.323 s
   apart, and the 0.2 s least time drops some of the steps 0.21 s after the last: about 14% of the
   run's steps (8 to 17% over seeded 20 s runs), until the run has footstep times of its own.
-  A running step's puff has a lump more always: three to six. Each foot has two emitters for
-  walking and jogging and two for running
-  under an entity attached to its bone (`AvatarAttach`), so the dust follows the foot. The step's
+  A running step's puff has a lump more always, three to six, and no small lumps: 0.22 to 0.34 m
+  where the walk's are 0.16 to 0.34 m. Each foot has two emitters for walking and jogging and two
+  for running under an entity attached to its bone (`AvatarAttach`), so the dust follows the foot. The step's
   event does not name its foot, so the scene takes the foot further forward along the avatar's
   facing, in the pose the engine writes back to those entities, for the one that comes down; at a
   heel strike the foot behind, on its toes, has the lower ankle. Each burst sets its emitter down

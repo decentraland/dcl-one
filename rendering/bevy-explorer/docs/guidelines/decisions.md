@@ -1592,8 +1592,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     emitters, and a step that finds both playing is dropped.
   - The puff is the jump's: one lifetime of 0.2 s and flat lumps, not dust meshes. A running
     step's has a lump more always, three to six, where unity-explorer's run shows 2 to 4 lumps
-    larger than its walk's; the walk's stays the jump's, as large as unity-explorer's walk dust.
-    Each foot has two more emitters for the run's puffs.
+    larger than its walk's: single lumps of 0.16 to 0.26 m, where its walk's are 0.06 to 0.22 m.
+    So the run's lumps are 0.22 to 0.34 m, half opaque across 0.165 to 0.255 m, and the walk's
+    0.16 to 0.34 m, half opaque from 0.12 m; the walk's stays the jump's. Both keep the same top
+    size: unity-explorer's larger run piles, up to 0.44 m, are lumps together, which the lump more
+    gives. Each foot has two more emitters for the run's puffs.
   - The puff starts under the foot's bone, at most 0.1 m below it and not below the player's
     feet, where unity-explorer's starts at the ground a cast finds under the animated foot.
 - **The glider's wind is tweened streaks, not particle trails.** The movement scene draws the

@@ -537,8 +537,14 @@ test("a foot's two emitters play two puffs at a time: a third step on the same f
 })
 
 test("a running step's puff has a lump more always, 3 to 6, from the run's own two emitters on the foot", () => {
-  const strip = (p: PBParticleSystem) => ({ ...p, bursts: undefined, maxParticles: undefined })
+  const strip = (p: PBParticleSystem) => ({ ...p, bursts: undefined, maxParticles: undefined, initialSize: undefined })
   assert.deepEqual(strip(RUN_DUST.particles), strip(FOOT_DUST.particles), "otherwise the walk's puff")
+  // a lump is half opaque across three quarters of its size: the run's 0.165 to 0.255 m, as large as the 0.16 to
+  // 0.26 m lumps of the run it matches; the walk's start smaller, at 0.12 m
+  const halfOpaque = ({ initialSize }: PBParticleSystem) => [initialSize!.start * 0.75, initialSize!.end * 0.75]
+  const [runLeast, runMost] = halfOpaque(RUN_DUST.particles)
+  assert.ok(runLeast >= 0.16 && runMost <= 0.26, `the run's lumps, ${runLeast} to ${runMost} m`)
+  assert.deepEqual(halfOpaque(FOOT_DUST.particles).map((size) => Math.round(size * 1000) / 1000), [0.12, 0.255])
   assert.deepEqual([RUN_DUST.rotation, RUN_DUST.poolSize], [FOOT_DUST.rotation, FOOT_DUST.poolSize])
   assert.deepEqual(counts(FOOT_DUST.particles), [2, 5])
   assert.deepEqual(counts(RUN_DUST.particles), [3, 6])

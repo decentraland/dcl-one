@@ -248,12 +248,14 @@ export const RING: BurstEffect = { particles: RING_PARTICLES, rotation: UP, pool
 // while a puff holds its slot less than two STEP_INTERVALs (0.4 s), for ticks up to 1/15 s. A puff that finds both of
 // its foot's emitters busy is dropped.
 export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 2 };
-// A running step's puff: the walk's with a lump more always, three lumps and three more at even odds each.
+// A running step's puff: the walk's with a lump more always, three lumps and three more at even odds each, and no
+// small lumps: 0.22 to 0.34 m, half opaque across 0.165 to 0.255 m, where the walk's start at 0.12 m.
 export const RUN_DUST: BurstEffect = {
   ...FOOT_DUST,
   particles: {
     ...DUST_PARTICLES,
     maxParticles: 6,
+    initialSize: { start: 0.22, end: 0.34 },
     bursts: { values: [{ time: 0, count: 3 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
   },
 };
