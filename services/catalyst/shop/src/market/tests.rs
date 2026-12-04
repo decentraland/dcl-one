@@ -560,11 +560,10 @@ async fn by_owner_with_a_third_party_collection_validates_the_urn() {
         "/lambdas/collections/wearables-by-owner/0xabc?collectionId=urn:decentraland:matic:collections-thirdparty:cryptomotors",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(
-        body,
-        json!([]),
-        "no registry subgraph configured: no provider, nothing owned (the old empty answer)"
+        body["source"], "third-party-registry-index",
+        "the registry index is the only provider source: off, it never answers an empty list"
     );
     let (status, body) = get_json(
         router(state),
