@@ -3,7 +3,7 @@
 // field lasts one frame, so a clip is listed only on the tick its event happens.
 import { Gait, LocomotionClip, PlayedClip } from './animation-parameters';
 import { Pose } from './animator';
-import { GLIDER_CLOSE_CLIPS, LOCOMOTION } from './character-animator';
+import { GLIDER_CLOSE_SOUND_CLIPS, LOCOMOTION } from './character-animator';
 import { GlideProp } from './glide-prop';
 
 const SOUNDS = 'assets/sounds/avatar/';
@@ -95,15 +95,16 @@ export class AvatarSounds {
   }
 
   // The glider's sounds: one as it starts opening and one as it starts closing, once per opening. The closing sound
-  // plays with the first of a clip with the glider closing starting and the glider's state starting to close: a landing
-  // starts its clip a tick before the state closes.
+  // plays with the first of a clip of GLIDER_CLOSE_SOUND_CLIPS starting and the glider's state starting to close: a
+  // landing starts its clip a tick before the state closes, and the hard landing's clip, with no glider in it, sounds a
+  // glider that was still opening before its state starts to close.
   private glider(t: SoundTick): string[] {
     const sounds: string[] = [];
     if (t.glideProp === GlideProp.OPENING && this.glideProp !== GlideProp.OPENING) {
       sounds.push(GLIDER_OPEN_SOUND);
       this.gliderClosed = false;
     }
-    const closeClipStarts = t.pose.entered && t.pose.clip !== undefined && GLIDER_CLOSE_CLIPS.has(t.pose.clip);
+    const closeClipStarts = t.pose.entered && t.pose.clip !== undefined && GLIDER_CLOSE_SOUND_CLIPS.has(t.pose.clip);
     if (!this.gliderClosed && (closeClipStarts || (t.glideProp === GlideProp.CLOSING && this.glideProp !== GlideProp.CLOSING))) {
       sounds.push(GLIDER_CLOSE_SOUND);
       this.gliderClosed = true;
