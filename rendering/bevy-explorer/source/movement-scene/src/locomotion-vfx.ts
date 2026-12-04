@@ -10,6 +10,7 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import type { AnimationTick } from './animation-parameters'
 import { LOCOMOTION } from './character-animator'
+import type { Footstep } from './sounds'
 
 // m: a landing makes its sound and its dust only when its fall started more than this above it, so a step off a curb
 // stays quiet.
@@ -319,10 +320,6 @@ export type Wind = {
   update(now: number, gliding: boolean, horizontalSpeed: number): void;
 };
 
-// The animation the scene publishes on a tick, before the jump and landing sounds join it: a walk, jog or run clip that
-// plays a sound on the tick plays its footstep.
-export type PublishedAnimation = { src: string; sounds?: string[] };
-
 // The glide on a tick: whether the avatar glides, and its speed across the ground in m/s.
 export type Glide = { gliding: boolean; horizontalSpeed: number };
 
@@ -336,14 +333,13 @@ export class LocomotionVfx {
     private readonly wind: Wind,
   ) {}
 
-  // A tick at `now` s: its events, the animation it publishes and the glide.
-  update(now: number, events: MovementEvents, animation: PublishedAnimation, glide: Glide) {
+  // A tick at `now` s: its events, the step its sounds play (sounds.ts) and the glide.
+  update(now: number, events: MovementEvents, step: Footstep | undefined, glide: Glide) {
     this.dust.tick(now);
     this.ring.tick(now);
     this.feet.tick(now);
     this.wind.update(now, glide.gliding, glide.horizontalSpeed);
-    const stepInterval = (animation.sounds?.length ?? 0) > 0 ? STEP_INTERVAL[animation.src] : undefined;
-    if (stepInterval !== undefined && now - this.lastStepDust >= stepInterval && this.feet.burst(now, animation.src === LOCOMOTION.run)) {
+    if (step !== undefined && now - this.lastStepDust >= STEP_INTERVAL[step.src] && this.feet.burst(now, step.src === LOCOMOTION.run)) {
       this.lastStepDust = now;
     }
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now)) {

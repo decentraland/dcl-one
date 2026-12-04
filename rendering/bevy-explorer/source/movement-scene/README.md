@@ -37,12 +37,12 @@ reply's horizontal velocity and the move speed the animation reads (`src/horizon
 animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), the
 animator's parameters as the scene derives them from the movement model, with the jump, glide and
 emote rules and the gait of a move the engine makes itself (`src/animation-parameters.ts`),
-that move's emote rule (`src/emote.ts`), the locomotion effects' events, intervals and emitter
-pool (`src/locomotion-vfx.ts`), and the texels of the textures the scene draws itself
-(`tools/textures.ts`), as the engine reads them. A test also checks that the files in
-`assets/textures` are the tool's. CI fetches them from Git LFS for this check, so there it fails
-on a Git LFS pointer; elsewhere it skips one. It fails on any other file.
-`node tools/write-textures.ts` writes them again.
+that move's emote rule (`src/emote.ts`), the movement sounds each tick lists (`src/sounds.ts`),
+the locomotion effects' events, intervals and emitter pool (`src/locomotion-vfx.ts`), and the
+texels of the textures the scene draws itself (`tools/textures.ts`), as the engine reads them. A
+test also checks that the files in `assets/textures` are the tool's. CI fetches them from Git LFS
+for this check, so there it fails on a Git LFS pointer; elsewhere it skips one. It fails on any
+other file. `node tools/write-textures.ts` writes them again.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.

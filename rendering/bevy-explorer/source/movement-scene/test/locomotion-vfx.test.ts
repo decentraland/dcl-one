@@ -9,19 +9,17 @@ import { AnimationParameters } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
   GliderRibbons, LocomotionVfx, MovementEventDetector, MovementEvents, MovementTick, movementTick, playerInWorld,
-  PublishedAnimation, RING, RUN_DUST, STEP_INTERVAL, UNSEEN_SIZE, WARM_UP_TIME, warmUpEffects, Wind,
+  RING, RUN_DUST, STEP_INTERVAL, UNSEEN_SIZE, WARM_UP_TIME, warmUpEffects, Wind,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { FOOTSTEPS, stepTriggered } from '../src/index'
+import { Footstep, sinceMarkCrossed, STEP_MARKS } from '../src/sounds'
 import { linearToSrgb, lumpAlpha, srgbToLinear } from '../tools/textures'
 import { DT, Player } from './player'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
-// a tick that publishes the idle clip, without a sound, and does not glide
-const IDLE: PublishedAnimation = { src: LOCOMOTION.idle, sounds: [] }
 const GROUND: Glide = { gliding: false, horizontalSpeed: 0 }
-// a tick whose `src` clip plays a footstep sound
-const step = (src: string): PublishedAnimation => ({ src, sounds: ['step.wav'] })
+// a tick on which the `src` clip plays a footstep sound
+const step = (src: string): Footstep => ({ src })
 
 // The player with the events as the scene finds them each tick: the model steps, the animation parameters update from
 // its state, and the detector reads both through movementTick, as index.ts does. Records the events of every tick.
@@ -109,13 +107,13 @@ test('dust puffs at most once a DUST_INTERVAL for jumps and for landings apart; 
   const ring = new Recorder()
   const feet = new Recorder()
   const vfx = new LocomotionVfx(dust, ring, feet, new WindRecorder())
-  vfx.update(1, { ...NONE, jump: true }, IDLE, GROUND)
-  vfx.update(1.1, { ...NONE, landing: true }, IDLE, GROUND) // a landing does not wait for the jump's puff
-  vfx.update(1.2, { ...NONE, jump: true }, IDLE, GROUND) // too soon after the last jump puff
-  vfx.update(1.25, { ...NONE, jump: true }, IDLE, GROUND)
-  vfx.update(1.3, { ...NONE, landing: true }, IDLE, GROUND) // too soon after the last landing puff
-  vfx.update(1.3, { ...NONE, airJump: true }, IDLE, GROUND)
-  vfx.update(1.31, { ...NONE, airJump: true }, IDLE, GROUND)
+  vfx.update(1, { ...NONE, jump: true }, undefined, GROUND)
+  vfx.update(1.1, { ...NONE, landing: true }, undefined, GROUND) // a landing does not wait for the jump's puff
+  vfx.update(1.2, { ...NONE, jump: true }, undefined, GROUND) // too soon after the last jump puff
+  vfx.update(1.25, { ...NONE, jump: true }, undefined, GROUND)
+  vfx.update(1.3, { ...NONE, landing: true }, undefined, GROUND) // too soon after the last landing puff
+  vfx.update(1.3, { ...NONE, airJump: true }, undefined, GROUND)
+  vfx.update(1.31, { ...NONE, airJump: true }, undefined, GROUND)
   assert.deepEqual(dust.bursts, [1, 1.1, 1 + DUST_INTERVAL])
   assert.deepEqual(ring.bursts, [1.3, 1.31])
   assert.equal(dust.ticks, 7, 'the pools advance on every tick, with or without an event')
@@ -128,9 +126,9 @@ test('a puff the pool drops does not hold the next one back', () => {
   const dust = new Recorder()
   const vfx = new LocomotionVfx(dust, new Recorder(), new Recorder(), new WindRecorder())
   dust.accepting = false
-  vfx.update(1, { ...NONE, jump: true }, IDLE, GROUND)
+  vfx.update(1, { ...NONE, jump: true }, undefined, GROUND)
   dust.accepting = true
-  vfx.update(1.1, { ...NONE, jump: true }, IDLE, GROUND)
+  vfx.update(1.1, { ...NONE, jump: true }, undefined, GROUND)
   assert.deepEqual(dust.bursts, [1.1])
 })
 
@@ -290,7 +288,7 @@ test('the emitters ride on the player: children of its entity at its feet, and a
 test("footstep dust puffs on the footstep's event, at most once a gait's interval: walk 0.37 s, jog 0.26 s, run 0.2 s", () => {
   const feet = new Recorder()
   const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
-  vfx.update(1, NONE, { src: LOCOMOTION.walk, sounds: [] }, GROUND) // no footstep this tick
+  vfx.update(1, NONE, undefined, GROUND) // no footstep this tick
   vfx.update(2, NONE, step(LOCOMOTION.walk), GROUND)
   vfx.update(2.36, NONE, step(LOCOMOTION.walk), GROUND) // too soon for a walk
   vfx.update(2.38, NONE, step(LOCOMOTION.walk), GROUND)
@@ -309,13 +307,13 @@ test("footstep dust puffs on the footstep's event, at most once a gait's interva
 // up to 33 ms either way.
 const TICK = 1 / 30, JITTER = 0.033
 function stepTicks(src: string, seconds: number, dt: (now: number) => number): [number, boolean][] {
-  const [times] = FOOTSTEPS[src]
+  const times = STEP_MARKS[src]
   const duration = CHARACTER_ANIMATOR.clips[src].length
   const ticks: [number, boolean][] = []
   let now = 0
   while (now < seconds) {
     const length = Math.min(Math.max(dt(now), TICK - JITTER), TICK + JITTER)
-    const heard = stepTriggered(now % duration, (now + length) % duration, duration, times)
+    const heard = sinceMarkCrossed(now % duration, (now + length) % duration, duration, times) !== undefined
     now += length
     ticks.push([now, heard])
   }
@@ -325,7 +323,7 @@ function stepTicks(src: string, seconds: number, dt: (now: number) => number): [
 // s: when a foot comes down in the `src` clip, from its start, over `seconds`: at each footstep time of each loop, and
 // at the loop's end for a time past it.
 function footDowns(src: string, seconds: number): number[] {
-  const [times] = FOOTSTEPS[src]
+  const times = STEP_MARKS[src]
   const duration = CHARACTER_ANIMATOR.clips[src].length
   const downs: number[] = []
   for (let loop = 0; loop * duration < seconds; loop++) {
@@ -376,7 +374,7 @@ function steadySteps(src: string): SteadyRun[] {
   ].map(({ name, latest, ticks }) => {
     const feet = new Recorder()
     const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
-    for (const [now, heard] of ticks) vfx.update(now, NONE, heard ? step(src) : { src, sounds: [] }, GROUND)
+    for (const [now, heard] of ticks) vfx.update(now, NONE, heard ? step(src) : undefined, GROUND)
     const heard = ticks.filter(([, h]) => h).map(([now]) => now)
     const closest = Math.min(...heard.slice(1).map((now, i) => now - heard[i]))
     return { name, latest, steps: heard.length, puffs: feet.bursts.length, closest }
@@ -391,7 +389,7 @@ function closestHeard(src: string, latest: number): number {
 
 test("steady jogging puffs at every step of the scene's footstep times, on ticks that vary by up to 33 ms", () => {
   // Jog (0.667 s) steps at 0.21 and 0.54 s of its clip: 0.33 and 0.337 s apart
-  assert.deepEqual(footDowns(LOCOMOTION.jog, 1).slice(0, 3).map((d) => Math.round(d * 1000)), [210, 540, 877])
+  assert.deepEqual(footDowns(LOCOMOTION.jog, 1).slice(0, 3).map((d) => Math.round(d * 1000)), [50, 383, 717])
   for (const { name, latest, steps, puffs, closest } of steadySteps(LOCOMOTION.jog)) {
     assert.ok(steps > 0.95 * 20 / 0.3335, `${name}: ${steps} steps heard`)
     if (latest !== undefined) {
@@ -407,7 +405,7 @@ test("steady jogging puffs at every step of the scene's footstep times, on ticks
 // the steps that come 0.21 s after the last, up to all of them when each is heard as early as it can be after one
 // heard as late; it holds back none of the others.
 test("steady running on the scene's footstep times puffs at 80% of the steps or more, at every other step at the least", () => {
-  assert.deepEqual(footDowns(LOCOMOTION.run, 1).slice(0, 3).map((d) => Math.round(d * 1000)), [210, 533, 743])
+  assert.deepEqual(footDowns(LOCOMOTION.run, 1).slice(0, 3).map((d) => Math.round(d * 1000)), [17, 283, 550])
   let steps = 0, puffs = 0
   for (const run of steadySteps(LOCOMOTION.run)) {
     assert.ok(run.steps > 0.95 * 20 / (0.533 / 2), `${run.name}: ${run.steps} steps heard`)
@@ -440,8 +438,8 @@ test("a footstep puff the foot's emitter drops does not hold the next step's bac
 test("the effects hand each tick's glide to the glider wind", () => {
   const wind = new WindRecorder()
   const vfx = new LocomotionVfx(new Recorder(), new Recorder(), new Recorder(), wind)
-  vfx.update(1, NONE, IDLE, GROUND)
-  vfx.update(1.1, NONE, { src: 'glide.glb', sounds: [] }, { gliding: true, horizontalSpeed: 6 })
+  vfx.update(1, NONE, undefined, GROUND)
+  vfx.update(1.1, NONE, undefined, { gliding: true, horizontalSpeed: 6 })
   assert.deepEqual(wind.updates, [[1, false, 0], [1.1, true, 6]])
 })
 
