@@ -11,6 +11,7 @@ import SitesLayout from "../components/chrome/SitesLayout";
 
 import { successHref, type Installer } from "@/data/lib/download/installers";
 
+import { AVATAR_BOX, AVATAR_ZOOM } from "../avatar-box/avatarBox";
 import { trackDownloadClick, type DownloadClick } from "./download-click";
 import { useLegacyTrackScope } from "@/core/lib/telemetry/legacy-click";
 import { googlePlayHref } from "./google-play";
@@ -25,11 +26,6 @@ import styles from "./DownloadPage.module.css";
 
 const AvatarStage = lazy(() => import("../shop/detail/components/AvatarStage"));
 
-// The Bevy preview's default view frames the avatar about a fifth larger than the box has always shown it; zoom 24 pulls
-// the camera back to the size and place the box held.
-const AVATAR_ZOOM = 24;
-// The preview fills its box and takes no input: the page shows the avatar and does not let it be turned or zoomed.
-const AVATAR_BOX = { position: "relative", width: "100%", height: "100%", pointerEvents: "none" } as const;
 
 // The Explorer's download page. Signed out it shows only the
 // logo and Sign In; signed in, the site nav, the account's ready line and its avatar. The reference renders the

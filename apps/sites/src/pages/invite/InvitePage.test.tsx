@@ -76,7 +76,6 @@ describe("when the invite page renders", () => {
       expect(url.searchParams.get("profile")).toBe(ADDRESS.toLowerCase());
       expect(url.searchParams.get("disableBackground")).toBe("true");
       expect(url.searchParams.get("hideControls")).toBe("true");
-    expect(url.searchParams.get("zoom")).toBe("24");
       expect(url.searchParams.get("zoom")).toBe("24");
       expect(url.searchParams.get("mode")).toBe("marketplace");
       expect(url.searchParams.has("disableAutoRotate")).toBe(false);
@@ -86,6 +85,13 @@ describe("when the invite page renders", () => {
       render(<InvitePage referrerName="Jane" referrerAddress={ADDRESS} />);
       await waitFor(() => expect(frames()).toHaveLength(1));
       expect(frames()[0]!.closest<HTMLElement>("[style*='pointer-events']")?.style.pointerEvents).toBe("none");
+    });
+
+    it("should fade the box's sides and bottom so the preview's shadow has no hard edge", async () => {
+      render(<InvitePage referrerName="Jane" referrerAddress={ADDRESS} />);
+      await waitFor(() => expect(frames()).toHaveLength(1));
+      const mask = frames()[0]!.closest<HTMLElement>("[style*='pointer-events']")!.style;
+      expect(`${mask.maskImage}${mask.getPropertyValue("-webkit-mask-image")}`).toMatch(/to right.*to bottom/);
     });
 
     it("should not load the in-page three.js renderer", async () => {

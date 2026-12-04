@@ -26,7 +26,7 @@ export type PreviewFrameOptions = {
   disableBackground?: boolean;
   disableDefaultEmotes?: boolean;
   disableFadeEffect?: boolean;
-  /** No camera controls: the Bevy preview ignores drag and wheel, so a page that only shows the avatar leaves it still. */
+  /** The preview draws no camera controls. */
   hideControls?: boolean;
   /** The avatar stays facing the camera instead of turning slowly. */
   disableAutoRotate?: boolean;

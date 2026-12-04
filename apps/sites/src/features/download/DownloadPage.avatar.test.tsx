@@ -94,6 +94,14 @@ describe("when a signed-in visitor opens the download page", () => {
     expect(frames()[0]!.closest<HTMLElement>("[style*='pointer-events']")?.style.pointerEvents).toBe("none");
   });
 
+  it("should fade the box's sides and bottom so the preview's shadow has no hard edge", async () => {
+    page();
+    moveTo(true);
+    await waitFor(() => expect(frames()).toHaveLength(1));
+    const mask = frames()[0]!.closest<HTMLElement>("[style*='pointer-events']")!.style;
+    expect(`${mask.maskImage}${mask.getPropertyValue("-webkit-mask-image")}`).toMatch(/to right.*to bottom/);
+  });
+
   it("should unmount the preview when the box leaves the viewport and mount it again on return", async () => {
     page();
     moveTo(true);

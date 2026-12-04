@@ -4,17 +4,12 @@ import { docsUrl } from "@web-core/docs";
 
 import SitesLayout from "@/features/components/chrome/SitesLayout";
 
+import { AVATAR_BOX, AVATAR_ZOOM } from "@/features/avatar-box/avatarBox";
 import { referralUrl } from "./referral-url";
 
 // @dcl/one-ui has no avatar renderer for the web: the page draws the inviter's avatar into the landing's slot, in the
 // Bevy avatar preview iframe the Shop draws with, and loads that stage only in the browser.
 const AvatarStage = lazy(() => import("@/features/shop/detail/components/AvatarStage"));
-
-// The Bevy preview's default view frames the avatar about a fifth larger than the slot has always shown it; zoom 24 pulls
-// the camera back to the size and place the slot held.
-const AVATAR_ZOOM = 24;
-// The preview fills the slot and takes no input: the landing shows the avatar and does not let it be turned or zoomed.
-const AVATAR_BOX = { position: "relative", width: "100%", height: "100%", pointerEvents: "none" } as const;
 
 type InvitePageProps = {
   referrerName: string | null;
