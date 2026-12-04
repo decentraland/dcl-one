@@ -4,16 +4,17 @@ mod coast;
 mod day_night;
 mod debug_panel;
 mod environment;
+mod grass;
+mod landscape_textures;
+mod landscape_trees;
 mod lens_flare;
-mod props;
-pub mod shell_texturing;
+mod mips;
 mod sky_envmap;
 pub use common::sky_preset;
 mod solids;
 mod stars;
 mod stylized_sky;
 pub mod terrain;
-mod trees;
 pub mod upscale;
 
 use bevy::{
@@ -41,9 +42,9 @@ use bevy_console::ConsoleCommand;
 use common::{
     sets::SetupSets,
     structs::{
-        sun_cascades, AppConfig, DofConfig, FogSetting, PrimaryCamera, PrimaryCameraRes,
-        PrimaryUser, SceneGlobalLight, StageLight, TimeOfDay, AMBIENT_BRIGHTNESS_DEFAULT,
-        PRIMARY_AVATAR_LIGHT_LAYER,
+        sun_cascades, AppConfig, ConfigValue, DofConfig, FogSetting, PrimaryCamera,
+        PrimaryCameraRes, PrimaryUser, SceneGlobalLight, StageLight, TimeOfDay,
+        AMBIENT_BRIGHTNESS_DEFAULT, PRIMARY_AVATAR_LIGHT_LAYER,
     },
 };
 use console::DoAddConsoleCommand;
@@ -51,20 +52,18 @@ use console::DoAddConsoleCommand;
 use crate::{
     coast::CoastPlugin,
     day_night::{day_fraction, DayNightPlugin},
-    props::PropsPlugin,
-    shell_texturing::ShellTexturingPlugin,
+    grass::GrassPlugin,
+    landscape_textures::LandscapeTexturesPlugin,
+    landscape_trees::LandscapeTreesPlugin,
     sky_envmap::{SkyAmbient, SkyEnvmapPlugin, SkyEnvmapSettings},
     sky_preset::{
         ambient_trilight, fog_color, fog_falloff_density, time_to_phase, FOG_DENSITY_PER_METRE,
     },
     solids::SolidsPlugin,
     terrain::TerrainPlugin,
-    trees::TreesPlugin,
 };
 
-pub struct VisualsPlugin {
-    pub no_fog: bool,
-}
+pub struct VisualsPlugin;
 
 impl Plugin for VisualsPlugin {
     fn build(&self, app: &mut App) {
@@ -77,10 +76,11 @@ impl Plugin for VisualsPlugin {
             .init_resource::<CloudCover>()
             .add_plugins(WireframePlugin::default())
             .add_plugins(DayNightPlugin)
-            .add_plugins(ShellTexturingPlugin)
+            .add_plugins(LandscapeTexturesPlugin)
             .add_plugins(TerrainPlugin)
+            .add_plugins(GrassPlugin)
             .add_plugins(CoastPlugin)
-            .add_plugins((TreesPlugin, PropsPlugin, SolidsPlugin))
+            .add_plugins((LandscapeTreesPlugin, SolidsPlugin))
             .add_systems(
                 Update,
                 apply_global_light
@@ -541,8 +541,8 @@ impl Default for FogDensity {
     }
 }
 
-/// switch the fog on or off, and optionally set its density per metre (default 0.0005):
-/// `/fog [true|false] [density]`
+/// switch the fog on or off for this run, and optionally set its density per metre (default
+/// 0.0005): `/fog [true|false] [density]`
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/fog")]
 struct FogConsoleCommand {
@@ -561,11 +561,11 @@ fn fog_console_command(
             fog_density.0 = density.max(0.0);
         }
 
-        config.graphics.fog = if activate {
+        config.override_for_run(ConfigValue::Fog(if activate {
             FogSetting::On
         } else {
             FogSetting::Off
-        };
+        }));
 
         input.reply_ok(format!(
             "fog {}, density {}",
