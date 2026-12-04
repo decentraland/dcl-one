@@ -197,13 +197,14 @@ export const DUST: BurstEffect = { particles: burst(5, 0.2, 2, 75, 0.15), rotati
 // AIR_JUMP_COOLDOWN (0.32 s) apart, so three slots hold every ring while a ring holds its slot less than 0.96 s: 0.75 s
 // plus two ticks is about 0.82 s at 30 fps, and stays under 0.96 s for ticks up to 1/15 s. Longer ticks may drop a ring.
 export const RING: BurstEffect = { particles: burst(20, 0.75, 0.5, 90, 0.2), rotation: UP, poolSize: 3 };
-// A footstep's puff, the jump's. One emitter on each foot: steps alternate feet, so a foot's puffs come at least two
-// STEP_INTERVALs (0.5 s) apart, longer than a puff holds its slot for ticks up to 0.1 s; a puff that finds its foot's
-// emitter busy is dropped.
+// A footstep's puff, the jump's. One emitter on each foot. While the scene picks the feet in turn, a foot's puffs come
+// at least two STEP_INTERVALs (0.5 s) apart, longer than a puff holds its slot for ticks up to 0.1 s. It may pick the
+// same foot twice (on stairs the lower foot is the back one; at a run either may be the lower on the step's frame): a
+// puff that finds its foot's emitter busy is dropped.
 export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 1 };
 
 // The footstep dust: an emitter on each foot, on an entity the engine attaches to the foot's bone. A step puffs at the
-// foot that takes it: the lower one, by the pose the engine writes back to the attached entities (the foot's position
+// foot the scene takes for the stepping one: the lower one, by the pose the engine writes back to the attached entities (the foot's position
 // and rotation from the player's, from its last frame). An emitter on a bone turns with it, so each burst turns its
 // emitter back up from the foot's rotation.
 export class FootDust implements Emitter {
@@ -239,19 +240,34 @@ function upFrom(bone: Quaternion.ReadonlyQuaternion): Quaternion.MutableQuaterni
   return Quaternion.multiply(Quaternion.create(-bone.x, -bone.y, -bone.z, bone.w), FOOT_DUST.rotation);
 }
 
+export type Wind = {
+  update(now: number, gliding: boolean, horizontalSpeed: number): void;
+};
+
+// The animation the scene publishes on a tick, before the jump and landing sounds join it: a walk, jog or run clip that
+// plays a sound on the tick plays its footstep.
+export type PublishedAnimation = { src: string; sounds?: string[] };
+
+// The glide on a tick: whether the avatar glides, and its speed across the ground in m/s.
+export type Glide = { gliding: boolean; horizontalSpeed: number };
+
 export class LocomotionVfx {
   private lastJumpDust = -Infinity;
   private lastLandingDust = -Infinity;
   private lastStepDust = -Infinity;
 
-  constructor(private readonly dust: Emitter, private readonly ring: Emitter, private readonly feet: Emitter) {}
+  constructor(
+    private readonly dust: Emitter, private readonly ring: Emitter, private readonly feet: Emitter,
+    private readonly wind: Wind,
+  ) {}
 
-  // A tick at `now` s with its events. `footstep`: the clip whose footstep this tick plays, the event its sound plays on.
-  update(now: number, events: MovementEvents, footstep?: string) {
+  // A tick at `now` s: its events, the animation it publishes and the glide.
+  update(now: number, events: MovementEvents, animation: PublishedAnimation, glide: Glide) {
     this.dust.tick(now);
     this.ring.tick(now);
     this.feet.tick(now);
-    const stepInterval = footstep === undefined ? undefined : STEP_INTERVAL[footstep];
+    this.wind.update(now, glide.gliding, glide.horizontalSpeed);
+    const stepInterval = (animation.sounds?.length ?? 0) > 0 ? STEP_INTERVAL[animation.src] : undefined;
     if (stepInterval !== undefined && now - this.lastStepDust >= stepInterval && this.feet.burst(now)) {
       this.lastStepDust = now;
     }
@@ -269,7 +285,7 @@ export class LocomotionVfx {
 
 // m/s: the glider throws wind while it glides faster than this across the ground.
 export const GLIDER_WIND_SPEED = 1;
-// m: the emitter's height above the feet, at the glider's wing.
+// m: the emitter's height above the feet.
 export const GLIDER_WING_HEIGHT = 2;
 
 // Points of 0.09 m thrown back at 5 m/s, 10 a second, from a line 2 m long across the avatar, living 1.6 s.
@@ -290,11 +306,11 @@ export const GLIDER_WIND: PBParticleSystem = {
 // The emitter faces back: it throws the wind behind the glider.
 const BACK = Quaternion.fromEulerDegrees(0, 180, 0);
 
-// The glider's wind: one looping emitter at the wing, on an entity the engine attaches to the avatar's position, so it
+// The glider's wind: one looping emitter 2 m above the feet, on an entity the engine attaches to the avatar's position, so it
 // follows the avatar and hides with it. It emits while the avatar glides faster than GLIDER_WIND_SPEED across the
 // ground. Once it stops emitting, it stops playing when its last particles are gone: a playing emitter costs the engine
 // a simulation step every frame, even with no particles.
-export class GliderWind {
+export class GliderWind implements Wind {
   emitter: Entity | undefined;
   // s: when the last particles are gone, while the emitter plays without emitting
   private fadedAt: number | undefined = undefined;

@@ -74,14 +74,16 @@ movement model:
 - dust where a jump leaves the ground, and where the avatar lands from more than 0.5 m (the landing
   sound's event), each at most once every 0.25 s;
 - a ring where an air jump starts, on its press, as its clip starts;
-- dust at the foot that takes each step of the walk, jog and run clips, on the footstep sound's
-  event, at most once every 0.37 s walking, 0.31 s jogging and 0.25 s running. Each foot has an
-  emitter on an entity attached to its bone (`AvatarAttach`), so the dust follows the foot and hides
-  with the avatar. The step's foot is the lower one in the pose the engine writes back to those
-  entities, and each burst turns its emitter up from the foot's rotation in that pose.
-- wind along the glider's wing while the avatar glides faster than 1 m/s across the ground: one
-  looping emitter 2 m above the feet, on an entity attached to the avatar's position, throws points
-  back from a 2 m line across the avatar. Once the wind stops, the emitter plays on until its last
+- dust at a foot on each step of the walk, jog and run clips, on the footstep sound's event, at
+  most once every 0.37 s walking, 0.31 s jogging and 0.25 s running. Each foot has an emitter on an
+  entity attached to its bone (`AvatarAttach`), so the dust follows the foot. The scene takes the
+  lower foot in the pose the engine writes back to those entities for the stepping one, and each
+  burst turns its emitter up from the foot's rotation in that pose. That is usually the foot that
+  steps; on stairs the lower foot is the back one, and a step that picks the foot that puffed last
+  while its emitter still plays is dropped.
+- wind 2 m above the feet while the avatar glides faster than 1 m/s across the ground: one looping
+  emitter on an entity attached to the avatar's position throws points back from a 2 m line across
+  the avatar. Once the wind stops, the emitter plays on until its last
   particles are gone (1.6 s), then stops.
 
 Each burst effect has a fixed pool of emitters (dust 4, ring 3, one on each foot). The jump,
@@ -91,6 +93,9 @@ which costs the engine nothing; an event plays its one burst. Once the particles
 and it stays stopped for two ticks so the engine sees the stop before the next play. An event that
 finds every emitter of its pool busy is dropped. The particles are a soft dot,
 `assets/textures/dust.png`, and stay where they were thrown (world space).
+
+Every emitter hangs under the player's entity or under an entity attached to the avatar, so the
+effects hide with the avatar, as where an avatar modifier area hides it.
 
 Other players get no effects: the scene does not see when they jump, land, step or glide.
 

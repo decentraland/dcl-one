@@ -1532,13 +1532,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     circle, and fade out without fading in. The dust is a soft dot, not a dust mesh.
   - A landing puffs when the fall started more than 0.5 m above it, the landing sound's rule, so a
     jump onto a ledge near its top puffs nothing.
-  - The dust and the ring show where an avatar modifier area hides the local avatar.
 - **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step of the
   walk, jog and run clips, from the clip times its footstep sounds play at, with unity-explorer's
   least time between puffs for each gait (0.37, 0.31 and 0.25 s). Only the local player has it;
   unity-explorer puffs at every visible avatar's steps. Other differences:
   - The step does not name its foot: the scene puffs at the lower foot, by the pose the engine
-    wrote back on its last frame, where unity-explorer's step events name the foot.
+    wrote back on its last frame, where unity-explorer's step events name the foot. On stairs the
+    lower foot is the back one, and at a run the same foot may be the lower on two steps in a row;
+    a step on the foot whose puff still plays is dropped.
   - The puff is the jump's: one lifetime of 0.2 s and a soft dot, not a dust mesh.
 - **The glider's wind is points without trails.** The movement scene throws the local player's
   glider wind with the SDK `ParticleSystem` (`movement-scene/src/locomotion-vfx.ts`), unity-explorer's

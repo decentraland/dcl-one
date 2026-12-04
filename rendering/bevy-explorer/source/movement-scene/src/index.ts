@@ -158,10 +158,8 @@ const movementEvents = new MovementEventDetector();
 const dust = new BurstEmitters(DUST);
 const ring = new BurstEmitters(RING);
 const footDust = new FootDust();
-const vfx = new LocomotionVfx(dust, ring, footDust);
 const gliderWind = new GliderWind();
-// The clip whose footstep sound this tick plays, set by locomotionAnimation: the footstep's dust plays on it too.
-var footstep: string | undefined = undefined;
+const vfx = new LocomotionVfx(dust, ring, footDust, gliderWind);
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.
 var activeAnimationState: AvatarAnimationState | undefined = undefined;
@@ -244,7 +242,6 @@ function selectAnimation(): MovementAnimation {
 
   const events = movementEvents.update(movementTick(animationTick, isDoubleJump, playerPosition.y));
 
-  footstep = undefined;
   const pose = animator.update(params, tickTime);
   const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(locomotion)
     : pose.scene === 'glidePose' ? glidePoseAnimation(horizontalSpeed, pose.entered)
@@ -255,8 +252,8 @@ function selectAnimation(): MovementAnimation {
   }
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
-  vfx.update(time, events, footstep);
-  gliderWind.update(time, isGliding, horizontalSpeed);
+  // the footstep's dust plays on its sound, before the jump and landing sounds join the animation's
+  vfx.update(time, events, animation, { gliding: isGliding, horizontalSpeed });
   const sounds = [
     ...(newJump ? [pickRandom(JUMP_SOUNDS)] : []),
     ...(events.landing ? [pickRandom(LAND_SOUNDS)] : []),
@@ -270,7 +267,6 @@ function selectAnimation(): MovementAnimation {
 function locomotionAnimation({ src, speed, playbackTime, transitionSeconds }: LocomotionClip): MovementAnimation {
   const steps = FOOTSTEPS[src];
   const sounds = steps !== undefined ? footstepsFor(src, steps[0], steps[1], playbackTime) : [];
-  if (sounds.length > 0) footstep = src;
   return {
     src,
     speed,

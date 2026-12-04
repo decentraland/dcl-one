@@ -7,13 +7,18 @@ import {
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
-  BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, FootDust, GLIDER_WING_HEIGHT, GliderWind, LocomotionVfx,
-  MovementEventDetector, MovementEvents, MovementTick, movementTick, RING,
+  BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, FootDust, Glide, GLIDER_WING_HEIGHT, GliderWind, LocomotionVfx,
+  MovementEventDetector, MovementEvents, MovementTick, movementTick, PublishedAnimation, RING, Wind,
 } from '../src/locomotion-vfx'
 import { LOCOMOTION } from '../src/character-animator'
 import { DT, Player } from './player'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
+// a tick that publishes the idle clip, without a sound, and does not glide
+const IDLE: PublishedAnimation = { src: LOCOMOTION.idle, sounds: [] }
+const GROUND: Glide = { gliding: false, horizontalSpeed: 0 }
+// a tick whose `src` clip plays a footstep sound
+const step = (src: string): PublishedAnimation => ({ src, sounds: ['step.wav'] })
 
 // The player with the events as the scene finds them each tick: the model steps, the animation parameters update from
 // its state, and the detector reads both through movementTick, as index.ts does. Records the events of every tick.
@@ -86,18 +91,24 @@ class Recorder implements Emitter {
   }
 }
 
+// A wind that records the glide of each tick.
+class WindRecorder implements Wind {
+  updates: [number, boolean, number][] = []
+  update(now: number, gliding: boolean, horizontalSpeed: number) { this.updates.push([now, gliding, horizontalSpeed]) }
+}
+
 test('dust puffs at most once a DUST_INTERVAL for jumps and for landings apart; the ring every air jump', () => {
   const dust = new Recorder()
   const ring = new Recorder()
   const feet = new Recorder()
-  const vfx = new LocomotionVfx(dust, ring, feet)
-  vfx.update(1, { ...NONE, jump: true })
-  vfx.update(1.1, { ...NONE, landing: true }) // a landing does not wait for the jump's puff
-  vfx.update(1.2, { ...NONE, jump: true }) // too soon after the last jump puff
-  vfx.update(1.25, { ...NONE, jump: true })
-  vfx.update(1.3, { ...NONE, landing: true }) // too soon after the last landing puff
-  vfx.update(1.3, { ...NONE, airJump: true })
-  vfx.update(1.31, { ...NONE, airJump: true })
+  const vfx = new LocomotionVfx(dust, ring, feet, new WindRecorder())
+  vfx.update(1, { ...NONE, jump: true }, IDLE, GROUND)
+  vfx.update(1.1, { ...NONE, landing: true }, IDLE, GROUND) // a landing does not wait for the jump's puff
+  vfx.update(1.2, { ...NONE, jump: true }, IDLE, GROUND) // too soon after the last jump puff
+  vfx.update(1.25, { ...NONE, jump: true }, IDLE, GROUND)
+  vfx.update(1.3, { ...NONE, landing: true }, IDLE, GROUND) // too soon after the last landing puff
+  vfx.update(1.3, { ...NONE, airJump: true }, IDLE, GROUND)
+  vfx.update(1.31, { ...NONE, airJump: true }, IDLE, GROUND)
   assert.deepEqual(dust.bursts, [1, 1.1, 1 + DUST_INTERVAL])
   assert.deepEqual(ring.bursts, [1.3, 1.31])
   assert.equal(dust.ticks, 7, 'the pools advance on every tick, with or without an event')
@@ -108,11 +119,11 @@ test('dust puffs at most once a DUST_INTERVAL for jumps and for landings apart; 
 
 test('a puff the pool drops does not hold the next one back', () => {
   const dust = new Recorder()
-  const vfx = new LocomotionVfx(dust, new Recorder(), new Recorder())
+  const vfx = new LocomotionVfx(dust, new Recorder(), new Recorder(), new WindRecorder())
   dust.accepting = false
-  vfx.update(1, { ...NONE, jump: true })
+  vfx.update(1, { ...NONE, jump: true }, IDLE, GROUND)
   dust.accepting = true
-  vfx.update(1.1, { ...NONE, jump: true })
+  vfx.update(1.1, { ...NONE, jump: true }, IDLE, GROUND)
   assert.deepEqual(dust.bursts, [1.1])
 })
 
@@ -172,17 +183,35 @@ test('the emitters ride on the player: children of its entity at its feet, and a
 
 test("footstep dust puffs on the footstep's event, at most once a gait's interval: walk 0.37 s, jog 0.31 s, run 0.25 s", () => {
   const feet = new Recorder()
-  const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet)
-  vfx.update(1, NONE) // no footstep this tick
-  vfx.update(2, NONE, LOCOMOTION.walk)
-  vfx.update(2.36, NONE, LOCOMOTION.walk) // too soon for a walk
-  vfx.update(2.38, NONE, LOCOMOTION.walk)
-  vfx.update(2.68, NONE, LOCOMOTION.jog) // too soon for a jog
-  vfx.update(2.7, NONE, LOCOMOTION.jog)
-  vfx.update(2.94, NONE, LOCOMOTION.run) // too soon for a run
-  vfx.update(2.96, NONE, LOCOMOTION.run)
-  vfx.update(3.5, NONE, LOCOMOTION.idle) // a clip without footsteps
+  const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
+  vfx.update(1, NONE, { src: LOCOMOTION.walk, sounds: [] }, GROUND) // no footstep this tick
+  vfx.update(2, NONE, step(LOCOMOTION.walk), GROUND)
+  vfx.update(2.36, NONE, step(LOCOMOTION.walk), GROUND) // too soon for a walk
+  vfx.update(2.38, NONE, step(LOCOMOTION.walk), GROUND)
+  vfx.update(2.68, NONE, step(LOCOMOTION.jog), GROUND) // too soon for a jog
+  vfx.update(2.7, NONE, step(LOCOMOTION.jog), GROUND)
+  vfx.update(2.94, NONE, step(LOCOMOTION.run), GROUND) // too soon for a run
+  vfx.update(2.96, NONE, step(LOCOMOTION.run), GROUND)
+  vfx.update(3.5, NONE, step(LOCOMOTION.idle), GROUND) // a clip without footsteps
   assert.deepEqual(feet.bursts, [2, 2.38, 2.7, 2.96])
+})
+
+test("a footstep puff the foot's emitter drops does not hold the next step's back", () => {
+  const feet = new Recorder()
+  const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
+  feet.accepting = false
+  vfx.update(1, NONE, step(LOCOMOTION.run), GROUND)
+  feet.accepting = true
+  vfx.update(1.1, NONE, step(LOCOMOTION.run), GROUND)
+  assert.deepEqual(feet.bursts, [1.1])
+})
+
+test("the effects hand each tick's glide to the glider wind", () => {
+  const wind = new WindRecorder()
+  const vfx = new LocomotionVfx(new Recorder(), new Recorder(), new Recorder(), wind)
+  vfx.update(1, NONE, IDLE, GROUND)
+  vfx.update(1.1, NONE, { src: 'glide.glb', sounds: [] }, { gliding: true, horizontalSpeed: 6 })
+  assert.deepEqual(wind.updates, [[1, false, 0], [1.1, true, 6]])
 })
 
 // The pose the engine writes back to a foot's attached entity: from the player's position and rotation.
