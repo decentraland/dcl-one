@@ -370,7 +370,9 @@ export default function MyStore() {
   return (
     <EnsureQueryClient>
       <OrderFromLink address={account} />
-      <StoreDashboard address={account} />
+      {/* Keyed by the account: another wallet's store starts over (pages, open panels, forms), never on the page
+          the previous one was left on. */}
+      <StoreDashboard key={account.toLowerCase()} address={account} />
     </EnsureQueryClient>
   );
 }

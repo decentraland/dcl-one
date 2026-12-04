@@ -2,7 +2,7 @@
 import "@/features/shop/test-setup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { CHAIN } from "@shop/model/chain";
@@ -10,7 +10,8 @@ import { BOOK } from "@shop/payment/fixtures";
 import { MANA, sale } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, COUPON_MANAGER_ABI, COUPON_MANAGERS } from "@shop/market/lib/contracts";
 import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
-import { mountShop, StoryShell } from "./market-test-harness";
+import { mountShop, StoryShell, testIdentity } from "./market-test-harness";
+import { ShopWalletProvider } from "@dcl/one-ui/apps/shop/wallet-account";
 import { CreatorSaleForm, salePrice } from "@/features/shop/seller/components/CreatorSales";
 import { IssueForm } from "@/features/shop/seller/components/IssueModal";
 import { ImportListingsView } from "@/features/shop/seller/components/ImportListings";
@@ -115,6 +116,47 @@ const storeRoutes = (over: FakeRoute[] = []): FakeRoute[] => [
 describe("My store", () => {
   // As upstream, the dashboard opens only while decentraland.org's `dapps-shop-my-store` rollout is on.
   beforeEach(() => primeRemoteFlags({ [MY_STORE_FLAG]: true }));
+
+  it("starts another wallet's store on its first page of Recent sales, not on the page the previous one was left on", async () => {
+    const first = fakeWallet();
+    const second = fakeWallet({ key: `0x${"33".repeat(32)}` as `0x${string}` });
+    const reads: number[] = [];
+    const mounted = mountShop({
+      path: "/shop/my-store",
+      who: "web2",
+      wallet: first,
+      routes: storeRoutes([
+        {
+          method: "GET",
+          path: /^\/v1\/sales$/,
+          // Six sales for the first seller, one for the second; each read pages on first/skip as the server does.
+          reply: ({ url }) => {
+            const isSecond = url.searchParams.get("seller") === second.address.toLowerCase();
+            const count = isSecond ? 1 : 6;
+            const take = Number(url.searchParams.get("first") ?? 1000);
+            const skip = Number(url.searchParams.get("skip") ?? 0);
+            if (isSecond && take === 5) reads.push(skip);
+            return { body: { data: Array.from({ length: count }, (_, i) => sale({ id: `s${i}`, itemId: "7" })).slice(skip, skip + take), total: count } };
+          },
+        },
+      ]),
+    });
+    await waitFor(() => expect(screen.getAllByTestId("store-sale")).toHaveLength(5));
+    fireEvent.click(within(document.querySelector<HTMLElement>(".store-pager-sales")!).getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(screen.getAllByTestId("store-sale")).toHaveLength(1));
+    mounted.rerender(
+      <QueryClientProvider client={mounted.client}>
+        <ShopWalletProvider host={{ ...mounted.host, identity: testIdentity(second.address) }}>
+          <RouterProvider router={mounted.router} />
+        </ShopWalletProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(reads.length).toBeGreaterThan(0));
+    await waitFor(() => expect(mounted.client.isFetching()).toBe(0));
+    expect(reads.at(-1)).toBe(0);
+    expect(screen.getAllByTestId("store-sale")).toHaveLength(1);
+    expect(screen.queryByText("No sales in this period yet.")).toBeNull();
+  });
 
   it("says Recent sales failed to load, and reads it again on Try again, rather than claiming nothing sold", async () => {
     let failing = true;
