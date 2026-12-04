@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  animationGrounded, AnimationParameters, LocomotionClip, nextSlideBlend, PlayedClip, SLIDE_FADE, slopeContact,
+  animationGrounded, AnimationParameters, Gait, LocomotionClip, ModelState, nextSlideBlend, PlayedClip, SLIDE_FADE,
+  slopeContact,
 } from '../src/animation-parameters'
-import { Animator, Pose } from '../src/animator'
-import { CHARACTER_ANIMATOR } from '../src/character-animator'
+import { Animator, AnimatorController, Pose, Tree, treeLength } from '../src/animator'
+import { CHARACTER_ANIMATOR, SLIDE } from '../src/character-animator'
 import { beginTick } from '../src/clock'
 import { GRAVITY, SLIDE_ANGLE, STUCK_PRESS_SPEED } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
@@ -29,8 +30,9 @@ function on(angle: number, stuck = false): Slope {
   return s
 }
 
-// The animation parameters and the base layer fed the slope as the scene feeds them each tick, jogging. `fall`: the
-// clip a fall state plays on the tick, as the scene picks it; `played`, the engine's last report.
+// The animation parameters and the base layer fed the slope as the scene feeds them each tick, at `gait` and
+// `horizontalSpeed` (m/s). `fall`: the clip a fall state plays on the tick, as the scene picks it; `played`, the
+// engine's last report.
 class SlopeAnimation {
   readonly parameters = new AnimationParameters()
   readonly animator = new Animator(CHARACTER_ANIMATOR)
@@ -38,10 +40,12 @@ class SlopeAnimation {
   isGrounded = true
   fall: LocomotionClip | undefined = undefined
 
+  constructor(private readonly gait: Gait = 'jog', private readonly horizontalSpeed = 8) {}
+
   update(t: Tick, played?: PlayedClip): Pose {
     nextSlope(this.slope, t.angle, t.speed ?? 5)
     const { params } = this.parameters.update({
-      gait: 'jog', horizontalSpeed: 8, verticalSpeed: t.vy, grounded: t.grounded, jumpCount: t.rising ? 1 : 0,
+      gait: this.gait, horizontalSpeed: this.horizontalSpeed, verticalSpeed: t.vy, grounded: t.grounded, jumpCount: t.rising ? 1 : 0,
       isDoubleJump: false, jumpStartHeight: t.rising ? 0 : undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: this.slope,
     }, DT)
     this.isGrounded = params.IsGrounded === true
@@ -248,4 +252,130 @@ test('a fall state starts on the clip the slide blend leads', () => {
     assert.equal(pose.entered && pose.state, 'Down')
     assert.equal(a.fall!.src, ANIM + clip + '.glb', `slide blend ${a.parameters.slideBlend}`)
   }
+})
+
+test('the slide is as long as each fall loop, so the fall loops\' tree times Down whichever clip plays', () => {
+  const clips = CHARACTER_ANIMATOR.clips
+  const { tree } = CHARACTER_ANIMATOR.states.Down.motion as { tree: Tree }
+  for (const { clip } of tree.children) assert.equal(clips[SLIDE].length, clips[clip].length, clip)
+  for (const MovementBlend of [0, 1, 1.85, 2.5, 3]) {
+    assert.equal(treeLength(tree, { MovementBlend }, CHARACTER_ANIMATOR), clips[SLIDE].length, `${MovementBlend}`)
+  }
+})
+
+test('a fall state picks its fall loop at the walk and the run as at the jog, and gets it back after the slide', () => {
+  for (const [gait, speed, loop] of [['walk', 1.5, 'Jump_Fall_Loop'], ['run', 10, 'Run_Jump_Fall_Loop']] as const) {
+    const a = new SlopeAnimation(gait, speed)
+    for (let i = 0; i < 30; i++) a.update({ angle: 0, grounded: true, vy: 0 })
+    for (let i = 0; i < 30; i++) a.update({ angle: 0, grounded: false, vy: -4 })
+    assert.equal(a.animator.state, 'Down')
+    assert.equal(a.fall!.src, ANIM + loop + '.glb', gait)
+    for (let i = 0; i < 10; i++) a.update({ angle: 85, grounded: false, vy: -4 })
+    assert.equal(a.fall!.src, SLIDE)
+    for (let i = 0; i < 10; i++) a.update({ angle: 0, grounded: false, vy: -4 })
+    assert.equal(a.animator.state, 'Down')
+    assert.equal(a.fall!.src, ANIM + loop + '.glb', `${gait}, after the slide`)
+  }
+})
+
+test('the slide and the long fall loop, of other lengths, take over from each other at the normalized time', () => {
+  const longFall = ANIM + 'Long_Fall_Loop.glb'
+  const length = (clip: string) => CHARACTER_ANIMATOR.clips[clip].length
+  assert.notEqual(length(longFall), length(SLIDE))
+  const a = new SlopeAnimation()
+  for (let i = 0; i < 30; i++) a.update({ angle: 0, grounded: true, vy: 0 })
+  for (let i = 0; i < 60; i++) a.update({ angle: 0, grounded: false, vy: -10 })
+  assert.equal(a.animator.state, 'Long Fall')
+  // the engine plays the long fall loop 0.4 s in, at 1.5 times its speed
+  const playedLoop: PlayedClip = { src: longFall, speed: 1.5, playbackTime: 0.4, duration: length(longFall) }
+  for (let i = 0; i < 5; i++) a.update({ angle: 85, grounded: false, vy: -10 }, playedLoop)
+  assert.equal(a.fall!.src, longFall)
+  a.update({ angle: 85, grounded: false, vy: -10 }, playedLoop)
+  assert.equal(a.fall!.src, SLIDE)
+  const toSlide = ((0.4 + DT * 1.5) / length(longFall)) * length(SLIDE)
+  assert.ok(Math.abs(a.fall!.playbackTime! - toSlide) < 1e-9, `${a.fall!.playbackTime} s into the slide`)
+  // back: the engine plays the slide near its end, and the frame's step wraps it past the end
+  const playedSlide: PlayedClip = { src: SLIDE, speed: 1, playbackTime: length(SLIDE) - DT / 2, duration: length(SLIDE) }
+  for (let i = 0; i < 2; i++) a.update({ angle: 0, grounded: false, vy: -10 }, playedSlide)
+  assert.equal(a.animator.state, 'Long Fall')
+  assert.equal(a.fall!.src, SLIDE)
+  a.update({ angle: 0, grounded: false, vy: -10 }, playedSlide)
+  assert.equal(a.fall!.src, longFall)
+  const toLoop = (DT / 2 / length(SLIDE)) * length(longFall)
+  assert.ok(Math.abs(a.fall!.playbackTime! - toLoop) < 1e-9, `${a.fall!.playbackTime} s into the long fall loop`)
+})
+
+// The fall states as they were before the slide: Down plays the fall loops' tree and Long Fall its loop, picked by the
+// animator, and Down goes on to Long Fall whatever the slide blend.
+const NO_SLIDE: AnimatorController = (() => {
+  const { Down, 'Long Fall': longFall } = CHARACTER_ANIMATOR.states
+  return {
+    ...CHARACTER_ANIMATOR,
+    states: {
+      ...CHARACTER_ANIMATOR.states,
+      Down: {
+        ...Down,
+        motion: (Down.motion as { tree: Tree }).tree,
+        transitions: Down.transitions.map((tr) => ({ ...tr, when: (tr.when ?? []).filter(([param]) => param !== 'SlideBlend') })),
+      },
+      'Long Fall': { ...longFall, motion: { clip: ANIM + 'Long_Fall_Loop.glb' } },
+    },
+  }
+})()
+
+test('with no steep face the fall states play, time and leave as they did before the slide', () => {
+  const model = (o: Partial<ModelState>): ModelState => ({
+    gait: 'jog', horizontalSpeed: 8, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
+    jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: noSlope(), ...o,
+  })
+  // a gait on the ground, a jump or a walk off a ledge, a fall that turns into a long fall or not while the keys change
+  // the gait, and a landing that stuns or not
+  const runs: ModelState[][] = []
+  for (const [gait, horizontalSpeed] of [['walk', 1.5], ['jog', 8], ['run', 10]] as const) {
+    for (const jump of [false, true]) {
+      for (const [fallTicks, stuns] of [[25, false], [90, false], [90, true]] as const) {
+        const run: ModelState[] = []
+        for (let i = 0; i < 30; i++) run.push(model({ gait, horizontalSpeed }))
+        if (jump) {
+          for (let i = 0; i < 30; i++) {
+            run.push(model({ gait, horizontalSpeed, grounded: false, verticalSpeed: 5 - 10 * i * DT, jumpCount: 1, jumpStartHeight: 0 }))
+          }
+        }
+        for (let i = 0; i < fallTicks; i++) {
+          const idle = i > fallTicks / 2
+          run.push(model({
+            gait: idle ? 'idle' : gait, horizontalSpeed: idle ? 0 : horizontalSpeed, grounded: false,
+            verticalSpeed: -10 * i * DT, jumpCount: jump ? 1 : 0,
+          }))
+        }
+        for (let i = 0; i < 90; i++) run.push(model({ gait: 'idle', horizontalSpeed: 0, stunned: stuns && i < 60 }))
+        runs.push(run)
+      }
+    }
+  }
+  const states = new Set<string>()
+  for (const run of runs) {
+    const parameters = new AnimationParameters(() => 0)
+    const animator = new Animator(CHARACTER_ANIMATOR)
+    const before = new Animator(NO_SLIDE)
+    run.forEach((m, i) => {
+      const { params } = parameters.update(m, DT)
+      assert.equal(params.SlideBlend, 0)
+      const pose = animator.update(params, DT)
+      const was = before.update(params, DT)
+      const fall = pose.scene === 'fall' ? parameters.fallClip(pose.state, pose.entered, params, undefined, DT) : undefined
+      const at = `tick ${i} in ${pose.state}`
+      assert.deepEqual(
+        { state: pose.state, entered: pose.entered, blend: pose.blend, speed: pose.speed, seek: pose.seek },
+        { state: was.state, entered: was.entered, blend: was.blend, speed: was.speed, seek: was.seek }, at,
+      )
+      if (fall !== undefined) {
+        assert.equal(fall.src, was.clip, at)
+        assert.equal(fall.speed, 1, at)
+        assert.equal(fall.playbackTime, undefined, at)
+      }
+      states.add(pose.state)
+    })
+  }
+  for (const state of ['Jump', 'Down', 'Long Fall', 'Hard Landing', 'Grounded']) assert.ok(states.has(state), state)
 })
