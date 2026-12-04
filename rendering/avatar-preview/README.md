@@ -37,6 +37,10 @@ for avatars, wearables and emotes, replacing the Unity renderer slot of
   evaluates an expression in the page at the end, or from the start with `PROBE_EARLY=1`;
   `INIT_JS` runs before the page's own scripts (hiding `navigator.gpu` tests the WebGL2
   fallback); `TIMELINE` captures the page at set seconds after it opens.
+  `--scenario <file>` drives the page through a scenario file instead (`tools/scenarios/`: `update`,
+  `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals` and `rejects` expectations on their
+  results) and exits 0 only when every expectation holds.
+  The `update-replaces` scenario reads the page's debug log, so it runs with `debug=1` (its `query` sets it).
 - `tools/package.py`: lays a build out for publication (below): the page, and every file it loads
   under a content-hashed name; `--max-wasm-gzip` fails it over a size limit.
 - `tools/serve.py`: serves `web/` with `Cache-Control: no-cache` for iteration, or with `--dist <dir>`

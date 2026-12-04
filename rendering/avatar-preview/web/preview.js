@@ -670,6 +670,10 @@ async function apply() {
     if (urn) {
       state.emote.urn = urn;
       command({ op: 'emote', urn, loop: false });
+    } else if (state.emote.urn) {
+      // an update that no longer names an emote: the engine keeps playing the last one until told
+      state.emote.urn = null;
+      command({ op: 'stopEmote' });
     }
   })();
   state.applying = run;
@@ -827,7 +831,9 @@ window.addEventListener('message', async (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
   if (data.type === 'update' && data.payload && typeof data.payload.options === 'object') {
-    state.overrides = { ...state.overrides, ...data.payload.options };
+    // each update is the host's whole set: a key it leaves out falls back to the URL's value, and a
+    // key sent as undefined clears it
+    state.overrides = data.payload.options;
     apply();
   } else if (data.type === 'bevy_effect' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the jesus particles with it
