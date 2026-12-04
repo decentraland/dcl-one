@@ -220,6 +220,16 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const nameClaimSession = useRef({ buyer: journalBuyer })
   if (nameClaimSession.current.buyer !== journalBuyer) nameClaimSession.current = { buyer: journalBuyer }
   useEffect(() => () => { nameClaimSession.current = { ...nameClaimSession.current } }, [shop.open])
+  // Each CLAIM NAME that asked the shell for a mainnet review, by the ID it sent: a Credits pick there, however late (its
+  // answer timed out, or not yet in), continues once for that claim, its buyer, while its claim session is on screen.
+  const nameClaims = useRef(new Map<string, { name: string; session: typeof nameClaimSession.current }>())
+  /** The recorded CLAIM NAME `claim` for `name` and `buyer`, taken (so only once), while its session is on screen; or null. */
+  const takeNameClaim = (claim: string | undefined, name: string, buyer: string | null | undefined): { session: typeof nameClaimSession.current } | null => {
+    const asked = claim === undefined ? undefined : nameClaims.current.get(claim)
+    if (claim === undefined || !asked || asked.name !== name.toLowerCase() || asked.session !== nameClaimSession.current || asked.session.buyer !== buyer) return null
+    nameClaims.current.delete(claim)
+    return asked
+  }
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: ['shop', 'purchase'] })
   }, [loginAddress, queryClient])
@@ -314,7 +324,16 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setNameDraft(name)
     showToast('Preview only: your profile’s name hasn’t changed.')
   }, [])
-  const purchase = useShopPurchase(() => onNavigate('backpack'), { onPreviewName: previewName, observed: observedNames })
+  const purchase = useShopPurchase(() => onNavigate('backpack'), {
+    onPreviewName: previewName,
+    observed: observedNames,
+    // The buyer picked Credits in a mainnet NAME's Choose your payment method: only for the claim that opened it, for its
+    // buyer, while that claim is still the one on screen (no account change, the Shop not reopened).
+    onCreditsName: (name, buyer, claim) => {
+      const asked = takeNameClaim(claim, name, buyer)
+      if (asked) void buyNameWithCredits(name, undefined, asked.session)
+    }
+  })
   // A guest login's cart is the signed-out one, which the account takes over once one signs in.
   const cartAccount = capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null)
   const cart = useInWorldCart(cartAccount)
@@ -514,7 +533,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const input = purchase.available ? inWorldCartInputFor(item) : null
     if (input == null || !inWorldCart.canAdd(input)) return undefined
     return () => {
-      void inWorldCart.add(input).then((added) => {
+      // Priced at the press, not at the render: a sale that ended with the panel open adds at the price before it.
+      void inWorldCart.add(inWorldCartInputFor(item) ?? input).then((added) => {
         if (!added) return
         setToast((n) => n + 1)
         trackShop('Shop Added To Cart', { source: 'item_detail', cart_size: cartUnits(inWorldCart.getSnapshot()) })
@@ -629,57 +649,98 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // the limit at most.
   const cleanName = (raw: string): string => sanitizeNameInput(raw, Number.POSITIVE_INFINITY)
   const typeName = (value: string): void => setNameDraft(sanitizeNameInput(value, NAME_TYPED_MAX))
+  /**
+   * Whether `name` may be bought now (no Ethereum NAME purchase of this buyer's holding it, in a journal read fresh), and
+   * else the reason, shown; a held one reopens in the shell.
+   */
+  const nameClear = async (name: string, session: typeof nameClaimSession.current, input?: PressedWith): Promise<boolean> => {
+    if (nameClaimSession.current !== session) return false
+    const status = session.buyer === undefined ? 'unreadable' : await nameFallbackStatus(session.buyer, name, observedNames)
+    if (nameClaimSession.current !== session) return false
+    if (status === 'clear' || status === 'retry') return true
+    if (status === 'held') {
+      // Reopens the existing operation in the shell even when new sends are off.
+      void purchase.buyName(name, 'live', input)
+    }
+    const message = status === 'held' ? 'Your Ethereum NAME purchase is still open. Check its status in the Shop.'
+      : status === 'damaged' ? 'An Ethereum NAME checkout record is damaged. Keep this browser’s data and contact support before starting another checkout.'
+      : status === 'registered' ? 'This NAME was registered to your address.'
+      : 'Refresh the Explorer to check your Ethereum NAME purchases before continuing.'
+    showToast(message)
+    return false
+  }
+  /** `name` bought with Credits: their simulation where this build has one, else the web Shop. */
+  const buyNameWithCredits = async (name: string, input: PressedWith | undefined, session: typeof nameClaimSession.current): Promise<void> => {
+    if (nameClaimSession.current !== session) return
+    const clear = (): Promise<boolean> => nameClear(name, session, input)
+    if (capabilities?.namesMode === 'simulation') {
+      const opening = await purchase.buyName(name, 'simulation', input)
+      if (opening !== 'unavailable' || !await clear()) return
+    }
+    if (nameClaimSession.current !== session) return
+    // An ended Ethereum checkout of this NAME the buyer allowed on the web: still checkable here, by its ID.
+    const earlier = session.buyer === undefined ? undefined : observedNames.retryFor(session.buyer, name)
+    if (!earlier) {
+      await openWebShop(webNameUrl(name), 'Shop', clear)
+      return
+    }
+    const url = webNameUrl(name)
+    const choice = await showDialog({
+      title: 'You will be redirected to the web Shop',
+      body: (
+        <>
+          Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.
+          <br />
+          <span className={styles.link}>{url.split('?')[0]}</span>
+        </>
+      ),
+      actions: [
+        { id: 'cancel', label: 'CANCEL', variant: 'ghost' },
+        { id: 'check', label: 'CHECK EARLIER REQUEST', variant: 'ghost' },
+        { id: 'confirm', label: 'CONTINUE', variant: 'primary' }
+      ]
+    })
+    if (choice === 'check') void purchase.buyName(name, 'live', input, { operation: earlier })
+    else if (choice === 'confirm' && await clear()) window.open(url, '_blank', 'noopener')
+  }
   const claimName = (input: PressedWith): void => {
     const name = nameDraft
     if (!inShell) { void openWebShop(webNameUrl(name)); return }
     const session = nameClaimSession.current
-    const clear = async (): Promise<boolean> => {
-      if (nameClaimSession.current !== session) return false
-      const status = session.buyer === undefined ? 'unreadable' : await nameFallbackStatus(session.buyer, name, observedNames)
-      if (nameClaimSession.current !== session) return false
-      if (status === 'clear' || status === 'retry') return true
-      if (status === 'held') {
-        // Reopens the existing operation in the shell even when new sends are off.
-        void purchase.buyName(name, 'live', input)
-      }
-      const message = status === 'held' ? 'Your Ethereum NAME purchase is still open. Check its status in the Shop.'
-        : status === 'damaged' ? 'An Ethereum NAME checkout record is damaged. Keep this browser’s data and contact support before starting another checkout.'
-        : status === 'registered' ? 'This NAME was registered to your address.'
-        : 'Refresh the Explorer to check your Ethereum NAME purchases before continuing.'
-      showToast(message)
-      return false
-    }
     void (async () => {
-      if (!await clear()) return
-      if (capabilities?.namesMode === 'simulation') {
-        const opening = await purchase.buyName(name, 'simulation', input)
-        if (opening !== 'unavailable' || !await clear()) return
-      }
-      if (nameClaimSession.current !== session) return
-      // An ended Ethereum checkout of this NAME the buyer allowed on the web: still checkable here, by its ID.
-      const earlier = session.buyer === undefined ? undefined : observedNames.retryFor(session.buyer, name)
-      if (!earlier) {
-        await openWebShop(webNameUrl(name), 'Shop', clear)
+      if (!await nameClear(name, session, input)) return
+      // A wallet that can pay a NAME with Ethereum MANA: the shell offers Choose your payment method where that MANA pays
+      // it, and answers `credits` where it doesn't. Not for a NAME whose web retry the buyer already allowed: that one
+      // goes to its own choice (the web, or checking the earlier request).
+      const retrying = session.buyer != null && observedNames.retryFor(session.buyer, name) !== undefined
+      if (capabilities?.nameEthereumMana && !retrying) {
+        // Claims of an earlier sign-in or Shop opening can no longer continue.
+        for (const [id, asked] of nameClaims.current) if (asked.session !== nameClaimSession.current) nameClaims.current.delete(id)
+        const claim = crypto.randomUUID()
+        nameClaims.current.set(claim, { name: name.toLowerCase(), session })
+        let answered: { buyer: string | null; claim?: string } | undefined
+        const opening = await purchase.buyName(name, 'live', input, {
+          claim, onAnswer: (answer) => { answered = { buyer: answer.buyer, claim: answer.name !== undefined ? answer.claim : undefined } }
+        })
+        // Opened: its Credits pick, if any, arrives with the claim. No answer (a timeout, or no definite one): the review
+        // may still be open in the shell, so nothing else starts; a hand-off from it still finds this claim.
+        if (opening === 'opened') return
+        if (opening === 'unavailable') {
+          // Said only while the claim still waits: a hand-off that already arrived took it.
+          if (nameClaims.current.has(claim) && nameClaimSession.current === session) showToast('We couldn’t open this NAME’s checkout. Try again in a moment.')
+          return
+        }
+        if (opening === 'busy') {
+          nameClaims.current.delete(claim)
+          return
+        }
+        // Credits: this claim, through the same check as its event (for the buyer who asked, while on screen), so the
+        // answer and the event continue once between them; an answer for another claim continues nothing.
+        const asked = answered?.claim === claim ? takeNameClaim(claim, name, answered.buyer) : null
+        if (asked) await buyNameWithCredits(name, input, asked.session)
         return
       }
-      const url = webNameUrl(name)
-      const choice = await showDialog({
-        title: 'You will be redirected to the web Shop',
-        body: (
-          <>
-            Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.
-            <br />
-            <span className={styles.link}>{url.split('?')[0]}</span>
-          </>
-        ),
-        actions: [
-          { id: 'cancel', label: 'CANCEL', variant: 'ghost' },
-          { id: 'check', label: 'CHECK EARLIER REQUEST', variant: 'ghost' },
-          { id: 'confirm', label: 'CONTINUE', variant: 'primary' }
-        ]
-      })
-      if (choice === 'check') void purchase.buyName(name, 'live', input, earlier)
-      else if (choice === 'confirm' && await clear()) window.open(url, '_blank', 'noopener')
+      await buyNameWithCredits(name, input, session)
     })()
   }
   const makeNameOffer = (): void => void openWebShop(webNameOfferUrl(nameDraft), 'Marketplace')

@@ -186,14 +186,14 @@ fn play_system_audio(
     mut playing: Local<HashSet<Handle<AudioInstance>>>,
 ) {
     for event in events.read() {
-        let h_clip = ipfas.asset_server().load(&event.0);
-        let volume = settings.system();
+        let h_clip = ipfas.asset_server().load(&event.path);
+        let volume = settings.system() * event.volume;
         let h_instance = audio
             .play(h_clip)
             .with_volume(bevy_kira_audio::prelude::Volume::Amplitude(volume as f64))
             .handle();
         playing.insert(h_instance);
-        debug!("play system audio {}", event.0);
+        debug!("play system audio {}", event.path);
     }
 
     playing.retain(|h_instance| {

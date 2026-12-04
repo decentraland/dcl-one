@@ -1223,11 +1223,11 @@ fn on_sale_only(f: &NftFilters) -> bool {
 }
 
 /// The `on_sale` CTE, one row per token with an open legacy order or a v3
-/// nft listing, whoever signed it: a superset of the rows whose
-/// `order_price` is set (that also needs the seller or signer to be the
-/// owner), which the filters still apply. `now_ms_p` is the bound clock. A
-/// v3 token id that is not a decimal is left out: the order leg compares it
-/// as text with the decimal token id, so it never matches a token.
+/// nft listing within the read's [`OnSaleScope`]: a superset of the rows
+/// whose `order_price` is set (that also needs the seller or signer to be
+/// the owner), which the filters still apply. `now_ms_p` is the bound clock.
+/// A v3 token id that is not a decimal is left out: the order leg compares
+/// it as text with the decimal token id, so it never matches a token.
 ///
 /// Each row also carries the token's v3 listings (`v3_listed`), one per
 /// (token id as written, signer): the one the per-row lookup takes, by
@@ -1235,13 +1235,14 @@ fn on_sale_only(f: &NftFilters) -> bool {
 /// token has only a legacy order. A canonical decimal token id passes the
 /// filter (uint256 has 78 digits at most), so every listing that lookup
 /// could match for a token is in its row.
-fn on_sale_ctes_sql(now_ms_p: &str, latest: &str) -> String {
+fn on_sale_ctes_sql(now_ms_p: &str, latest: &str, scope: &OnSaleScope) -> String {
+    let OnSaleScope { legacy, v3 } = scope;
     format!(
         "v3_listed AS MATERIALIZED ( \
          SELECT DISTINCT ON (lower(u.network), u.contract_address_sent, u.token_id, u.signer) \
                 lower(u.network) AS network, u.contract_address_sent AS contract_address, u.token_id, u.signer, \
                 u.amount_received, u.created_at \
-         FROM unified_trades u WHERE u.type = 'public_nft_order' AND u.token_id ~ '^[0-9]{{1,78}}$' \
+         FROM unified_trades u WHERE u.type = 'public_nft_order' AND u.token_id ~ '^[0-9]{{1,78}}$'{v3} \
          ORDER BY lower(u.network), u.contract_address_sent, u.token_id, u.signer, {latest}), \
          on_sale AS MATERIALIZED ( \
          SELECT x.network, x.contract_address, x.token_id, \
@@ -1251,12 +1252,75 @@ fn on_sale_ctes_sql(now_ms_p: &str, latest: &str) -> String {
                 array_agg(x.v3_created_at ORDER BY x.v3_token, x.v3_signer) FILTER (WHERE x.v3_token IS NOT NULL) AS v3_created_ats \
          FROM (SELECT o.network, o.contract_address, o.token_id, NULL::text AS v3_token, NULL::text AS v3_signer, \
                       NULL::numeric AS v3_price, NULL::timestamp AS v3_created_at \
-               FROM shop.nft_order o WHERE o.status = 'open' AND o.expires_at > {now_ms_p} \
+               FROM shop.nft_order o WHERE o.status = 'open' AND o.expires_at > {now_ms_p}{legacy} \
                UNION ALL \
                SELECT v.network, v.contract_address, v.token_id::numeric, v.token_id, v.signer, v.amount_received, v.created_at \
                FROM v3_listed v) x \
          GROUP BY x.network, x.contract_address, x.token_id), "
     )
+}
+
+/// Predicates on `on_sale`'s legacy orders (`o`) and v3 listings (`u`)
+/// that narrow its candidates by seller, signer or registry, leaving out
+/// only listings that cannot price one of the read's rows. Every read that
+/// builds `on_sale` keeps only rows with an `order_price` (an on-sale or
+/// price filter, or the listed half of a split sort), and a row's price is
+/// its owner's own order: the legacy lookup needs `o.seller = b.owner` and
+/// the v3 lookups `signer = b.owner`. A kept listing may still price none
+/// (the owner's order on a token someone else now holds): the final join
+/// rules it out. So:
+/// - an owner's read keeps the legacy orders whose seller is that owner and
+///   the v3 listings that owner signed. A lessor's page also holds the LAND
+///   the venue holds for it, listed by the venue, so it is not scoped;
+/// - a read of the LAND registries or the NAME registrar alone keeps those
+///   contracts' listings, all on `ethereum`: its legs read no other token.
+///
+/// Unscoped, `on_sale` holds every listed token, and an owner's read probed
+/// each one's row to find the owner's: 74,170 probes and 23 s cold for
+/// one seller on the deployed host (`METRICS.md` "On-sale NFT reads").
+#[derive(Default)]
+struct OnSaleScope {
+    legacy: String,
+    v3: String,
+}
+
+fn on_sale_scope(
+    b: &mut Builder,
+    f: &NftFilters,
+    sources: Sources,
+    land: Option<LandNetwork>,
+    catalogue: Catalogue,
+) -> OnSaleScope {
+    let mut scope = OnSaleScope::default();
+    if let Some(owner) = f.owner.as_ref().filter(|_| f.unclaimed_land.is_empty()) {
+        let p = b.bind_string(owner.to_ascii_lowercase());
+        scope.legacy.push_str(&format!(" AND o.seller = {p}"));
+        scope.v3.push_str(&format!(" AND u.signer = {p}"));
+    }
+    let registries = match (sources.collections, sources.names, sources.land, land) {
+        (false, names, true, Some(net)) => {
+            let mut contracts = vec![
+                net.land_registry.to_string(),
+                net.estate_registry.to_string(),
+            ];
+            if names {
+                contracts.push(catalogue.registrar().to_string());
+            }
+            Some(contracts)
+        }
+        (false, true, false, _) => Some(vec![catalogue.registrar().to_string()]),
+        _ => None,
+    };
+    if let Some(contracts) = registries {
+        let p = b.bind_strings(&contracts);
+        scope.legacy.push_str(&format!(
+            " AND o.network = 'ethereum' AND o.contract_address = ANY({p})"
+        ));
+        scope.v3.push_str(&format!(
+            " AND lower(u.network) = 'ethereum' AND u.contract_address_sent = ANY({p})"
+        ));
+    }
+    scope
 }
 
 /// A restricted leg's join to its token's `on_sale` row: one row at most,
@@ -1428,7 +1492,8 @@ fn candidate_legs(
             "u.beneficiary",
         );
         if restricted {
-            prefix.push_str(&on_sale_ctes_sql(&now_ms_p, &latest));
+            let scope = on_sale_scope(b, f, sources, land, catalogue);
+            prefix.push_str(&on_sale_ctes_sql(&now_ms_p, &latest, &scope));
         }
         (
             prefix,
@@ -1908,7 +1973,6 @@ pub fn build_nfts_on_sale(
     let mut b = Builder::new();
     let mut wheres = Vec::new();
     push_filters(&mut b, f, &mut wheres);
-    let window = b.bind_i64(first + skip);
     let from = if own_tokens {
         Candidates::Every
     } else {
@@ -1927,6 +1991,39 @@ pub fn build_nfts_on_sale(
         last_sale,
         whole,
     );
+    let sort = sort_sql(f.sort_by);
+    let cap = b.bind_i64(MAX_WINDOW + 1);
+    let lim = b.bind_i64(first);
+    let off = b.bind_i64(skip);
+    // The broad Polygon recently-listed feed has one collection leg. Both
+    // consumers need its eligible keys and order, but only the requested
+    // page needs item descriptions, images and latest sale details.
+    if f.network == Some(Network::Matic)
+        && f.sort_by == Some(NftSortBy::RecentlyListed)
+        && f.is_on_sale == Some(true)
+        && wheres.len() == 1
+        && sources.collections
+        && let [leg] = legs.as_slice()
+    {
+        const ORDER_FIELDS: &str = "order_id, order_marketplace, legacy_price, legacy_expires_at, legacy_created_at, legacy_updated_at, v3_price, v3_created_at, order_price, order_created_at";
+        let catalogue = land.map(Catalogue::from_land).unwrap_or(Catalogue::Mainnet);
+        let details = collection_source(ChainNet::Matic, catalogue, last_sale, whole);
+        b.push(&format!(
+            "WITH {prefix}qualified AS MATERIALIZED (
+               SELECT network, contract_address, token_id, {ORDER_FIELDS}
+               FROM ({leg}) c WHERE {predicate}),
+             capped AS (SELECT count(*) AS n FROM (SELECT FROM qualified LIMIT {cap}) x)
+             SELECT capped.n AS on_sale_capped_total, c.* FROM capped LEFT JOIN LATERAL (
+               SELECT b.*, {ORDER_FIELDS}, b.token_id::text AS token_text, b.issued_id::text AS issued_text,
+                      b.item_blockchain_id::text AS item_text, p.legacy_price::text AS legacy_price_text
+               FROM (SELECT * FROM qualified c {sort} LIMIT {lim} OFFSET {off}) p
+               JOIN ({details}) b USING (network, contract_address, token_id)
+             ) c ON true {sort}",
+            predicate = wheres[0],
+        ));
+        return (b.sql, b.args);
+    }
+    let window = b.bind_i64(first + skip);
     // The total's legs read the same prefix: an on-sale read needs the
     // order legs in both.
     let (_, counted, _) = candidate_legs(
@@ -1941,15 +2038,11 @@ pub fn build_nfts_on_sale(
         LastSale::default(),
         whole,
     );
-    let cap = b.bind_i64(MAX_WINDOW + 1);
-    let lim = b.bind_i64(first);
-    let off = b.bind_i64(skip);
     let where_sql = if wheres.is_empty() {
         String::new()
     } else {
         format!("WHERE {}", wheres.join(" AND "))
     };
-    let sort = sort_sql(f.sort_by);
     let tops: Vec<String> = legs
         .iter()
         .map(|leg| format!("(SELECT c.* FROM ({leg}) c {where_sql} {sort} LIMIT {window})"))
@@ -3297,19 +3390,21 @@ mod tests {
                     ('matic', '{c}', 3, 'o2', '0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539', 'open', '{a}', 10, 4000000000000, 11, 11, 1, 0), \
                     ('matic', '{c}', 4, 'o3', '0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539', 'open', '{a}', 20, 4000000000000, 12, 12, 1, 0), \
                     ('ethereum', '{DCL_REGISTRAR}', 1002, 'o4', '0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539', 'open', '{a}', 20, 4000000000000, 13, 13, 1, 0), \
-                    ('ethereum', '{LAND_REGISTRY_MAINNET}', 2, 'o5', '0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539', 'open', '{a}', 25, 4000000000000, 13, 13, 1, 0); \
+                    ('ethereum', '{LAND_REGISTRY_MAINNET}', 2, 'o5', '0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539', 'open', '{a}', 25, 4000000000000, 13, 13, 1, 0), \
+                    ('ethereum', '{LAND_REGISTRY_MAINNET}', 5, 'o6', '0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539', 'open', '{venue}', 15, 4000000000000, 14, 14, 1, 0), \
+                    ('ethereum', '{ESTATE_REGISTRY_MAINNET}', 3, 'o7', '0x8e5660b4ab70168b5a6feea0e0315cb49c8cd539', 'open', '{b}', 40, 4000000000000, 15, 15, 1, 0); \
              INSERT INTO shop.trades (id, network, chain_id, signature, hashed_signature, checks, signer, type, expires_at, effective_since, contract, created_at) \
              SELECT md5('t' || v.n)::uuid, 'MATIC', 137, 's' || v.n, 'h' || v.n, '{{}}', v.signer, 'public_nft_order', '2100-01-01', '2000-01-01', '{marketplace}', \
                     timestamp '2023-01-01' + make_interval(days => v.n) \
-             FROM (VALUES (1, '{b}'), (2, '{b}'), (3, '{b}'), (4, '{a}'), (5, '{a}'), (6, '{a}')) v(n, signer); \
+             FROM (VALUES (1, '{b}'), (2, '{b}'), (3, '{b}'), (4, '{a}'), (5, '{a}'), (6, '{a}'), (7, '{a}')) v(n, signer); \
              INSERT INTO shop.trade_assets (id, trade_id, direction, asset_type, contract_address, extra) \
              SELECT md5(d || n)::uuid, md5('t' || n)::uuid, d::shop.asset_direction_type, CASE d WHEN 'sent' THEN 3 ELSE 1 END, \
                     CASE d WHEN 'sent' THEN '{c}' ELSE '0xmana' END, '0x' \
-             FROM generate_series(1, 6) n, (VALUES ('sent'), ('received')) x(d); \
+             FROM generate_series(1, 7) n, (VALUES ('sent'), ('received')) x(d); \
              INSERT INTO shop.trade_assets_erc721 (asset_id, token_id) \
-             SELECT md5('sent' || v.n)::uuid, v.token FROM (VALUES (1, '5'), (2, '5'), (3, '6'), (4, '4'), (5, '010'), (6, '5')) v(n, token); \
+             SELECT md5('sent' || v.n)::uuid, v.token FROM (VALUES (1, '5'), (2, '5'), (3, '6'), (4, '4'), (5, '010'), (6, '5'), (7, '8')) v(n, token); \
              INSERT INTO shop.trade_assets_erc20 (asset_id, amount) \
-             SELECT md5('received' || v.n)::uuid, v.price FROM (VALUES (1, 7), (2, 9), (3, 3), (4, 5), (5, 4), (6, 8)) v(n, price); \
+             SELECT md5('received' || v.n)::uuid, v.price FROM (VALUES (1, 7), (2, 9), (3, 3), (4, 5), (5, 4), (6, 8), (7, 6)) v(n, price); \
              INSERT INTO land_authz.token_right (token_address, token_id, x, y, owner, updated_block, updated_log) \
              SELECT '{LAND_REGISTRY_MAINNET}', g, g, 0, CASE WHEN g=5 THEN '{venue}' ELSE '{a}' END, g, 0 FROM generate_series(1, 5) g; \
              INSERT INTO land_authz.token_right (token_address, token_id, owner, updated_block, updated_log) \
@@ -3383,17 +3478,25 @@ mod tests {
         };
         let mut compared = 0;
         let mut on_sale_cases = 0;
-        for filters in [
-            vec![],
-            vec![("category", "wearable")],
-            vec![("isOnSale", "true")],
+        // An owner's read, and the lessor's page over the same owner, which
+        // also holds the LAND the venue holds for it.
+        for (filters, lessor) in [
+            (vec![], false),
+            (vec![("category", "wearable")], false),
+            (vec![("isOnSale", "true")], false),
             // 12 wei, in MANA as the route reads it.
-            vec![("minPrice", "0.000000000000000012")],
-            vec![("owner", a)],
-            vec![("owner", a), ("isOnSale", "true")],
-            vec![("emoteOutcomeType", "so")],
-            vec![("isOnSale", "false")],
-            vec![("isLand", "true")],
+            (vec![("minPrice", "0.000000000000000012")], false),
+            (vec![("owner", a)], false),
+            (vec![("owner", a)], true),
+            (vec![("owner", a), ("isOnSale", "true")], false),
+            (vec![("owner", a), ("isOnSale", "true")], true),
+            (vec![("owner", b), ("isOnSale", "true")], false),
+            (vec![("emoteOutcomeType", "so")], false),
+            (vec![("isOnSale", "false")], false),
+            (vec![("isLand", "true")], false),
+            (vec![("isLand", "true"), ("isOnSale", "true")], false),
+            (vec![("category", "ens")], false),
+            (vec![("category", "ens"), ("isOnSale", "true")], false),
         ] {
             for sort in [
                 "newest",
@@ -3405,7 +3508,7 @@ mod tests {
                 let mut q = filters.clone();
                 q.push(("sortBy", sort));
                 let mut f = parse_filters(&pairs(&q)).unwrap();
-                if f.owner.is_some() {
+                if lessor {
                     f.unclaimed_land = vec![format!("{LAND_REGISTRY_MAINNET}-5")];
                 }
                 let mut s = sources_for(&f);
@@ -3578,12 +3681,13 @@ mod tests {
         }
         assert!(compared > 200, "the cases read rows: {compared}");
         assert!(on_sale_cases >= 150, "on-sale cases: {on_sale_cases}");
-        // The listed rows, cheapest first: a v3 listing by the token's owner
-        // (its latest one, 9), the legacy orders (one over a v3 listing of
-        // the same token) and the parcel's. Token 6 is listed, and token 3
-        // has an order, by an address that does not hold it; token 5 is
-        // also listed later, at 8, by such an address. Token 10's owner
-        // lists token "010", which is not token 10.
+        // The listed rows, cheapest first: v3 listings by the tokens' owners
+        // (token 8's alone, at 6, and token 5's latest, 9), the legacy
+        // orders (one over a v3 listing of the same token), the parcels'
+        // (one the venue holds and lists) and the estate's. Token 6 is listed, and token 3 has an order, by an
+        // address that does not hold it; token 5 is also listed later, at 8,
+        // by such an address. Token 10's owner lists token "010", which is
+        // not token 10.
         let f = parse_filters(&pairs(&[("isOnSale", "true"), ("sortBy", "cheapest")])).unwrap();
         let s = Sources {
             names: true,
@@ -3596,11 +3700,14 @@ mod tests {
             .await
             .unwrap();
         let on_sale: Vec<(String, String)> = [
+            (c, "8"),
             (c, "5"),
+            (LAND_REGISTRY_MAINNET, "5"),
             (c, "4"),
             (DCL_REGISTRAR, "1002"),
             (LAND_REGISTRY_MAINNET, "2"),
             (c, "2"),
+            (ESTATE_REGISTRY_MAINNET, "3"),
         ]
         .iter()
         .map(|(contract, token)| (contract.to_string(), token.to_string()))
@@ -3610,7 +3717,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(total, 5);
+        assert_eq!(total, 8);
         // A sort on the order legs leaves them out of the capped total and
         // counts the same rows.
         let totals = |q: &'static [(&'static str, &'static str)]| {
@@ -3636,7 +3743,7 @@ mod tests {
         assert_eq!(totals(&[("sortBy", "recently_listed")]).await, (25, false));
         assert_eq!(
             totals(&[("isOnSale", "false"), ("sortBy", "cheapest")]).await,
-            (20, true)
+            (17, true)
         );
         // `emoteOutcomeType` narrows the collections to the emotes with an
         // outcome and leaves the names and LAND of the same read alone.
@@ -3671,6 +3778,65 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(total, 19);
+        // What `on_sale` holds for each read, in listed tokens: every listed
+        // token, the owner's own legacy orders and v3 listings, or the LAND
+        // registries' or the registrar's. The listings it reads: the
+        // collection's tokens 2, 3 and 4, NAME 1002 and parcel 2 by `a`
+        // (legacy), tokens 4 and 8 by `a` and 5 by `b` (v3, by their
+        // holders), parcel 5 by the venue and estate 3 by `b` (legacy).
+        // `b` holds token 3, which `a` listed.
+        let on_sale_rows = |q: Vec<(&'static str, &'static str)>, lessor: bool| {
+            let mut f = parse_filters(&pairs(&q)).unwrap();
+            if lessor {
+                f.unclaimed_land = vec![format!("{LAND_REGISTRY_MAINNET}-5")];
+            }
+            let mut s = sources_for(&f);
+            if crate::market::nfts::merges_land(&f) {
+                s.names = true;
+                s.land = true;
+            }
+            let (sql, args) =
+                build_nfts_on_sale(&f, s, land, 24, 0, now, None, LastSale::default(), false);
+            let pool = pool.clone();
+            async move {
+                let plan: serde_json::Value = sqlx::query_scalar_with(
+                    sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}")),
+                    args,
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                fn cte(n: &serde_json::Value) -> Option<f64> {
+                    if n["Subplan Name"] == "CTE on_sale" {
+                        return n["Actual Rows"].as_f64();
+                    }
+                    n["Plans"].as_array()?.iter().find_map(cte)
+                }
+                cte(&plan[0]["Plan"]).expect("the read builds on_sale")
+            }
+        };
+        assert_eq!(on_sale_rows(vec![("isOnSale", "true")], false).await, 9.0);
+        assert_eq!(
+            on_sale_rows(vec![("owner", a), ("isOnSale", "true")], false).await,
+            6.0
+        );
+        assert_eq!(
+            on_sale_rows(vec![("owner", a), ("isOnSale", "true")], true).await,
+            9.0,
+            "a lessor's page also prices the venue's listing"
+        );
+        assert_eq!(
+            on_sale_rows(vec![("owner", b), ("isOnSale", "true")], false).await,
+            2.0
+        );
+        assert_eq!(
+            on_sale_rows(vec![("isLand", "true"), ("isOnSale", "true")], false).await,
+            3.0
+        );
+        assert_eq!(
+            on_sale_rows(vec![("category", "ens"), ("isOnSale", "true")], false).await,
+            1.0
+        );
         own.drop().await;
     }
 
@@ -4207,6 +4373,48 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(total, 5);
+        // The Polygon feed pages before loading metadata. Check every projected
+        // value with both sale publications, including the empty-page sentinel.
+        let polygon = parse_filters(&pairs(&[
+            ("network", "MATIC"),
+            ("isOnSale", "true"),
+            ("sortBy", "recently_listed"),
+        ]))
+        .unwrap();
+        let sources = sources_for(&polygon);
+        for last_sale in [LastSale::default(), LastSale::of(&[ChainNet::Matic])] {
+            for (first, skip) in [(24, 0), (1, 1), (24, 2)] {
+                let (reference, args) = build_nfts_page(
+                    &polygon, sources, None, first, skip, now, None, false, last_sale, None,
+                );
+                let expected: Vec<serde_json::Value> = sqlx::query_scalar_with(
+                    sqlx::AssertSqlSafe(format!("SELECT to_jsonb(p) FROM ({reference}) p")),
+                    args,
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                let (combined, args) = build_nfts_on_sale(
+                    &polygon, sources, None, first, skip, now, None, last_sale, false,
+                );
+                let got = sqlx::query_with(
+                    sqlx::AssertSqlSafe(format!(
+                        "SELECT p.on_sale_capped_total, CASE WHEN p.contract_address IS NOT NULL
+                         THEN to_jsonb(p) - 'on_sale_capped_total' END AS page_row FROM ({combined}) p"
+                    )),
+                    args,
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                assert_eq!(got[0].get::<i64, _>("on_sale_capped_total"), 2);
+                let page: Vec<_> = got
+                    .iter()
+                    .filter_map(|r| r.get::<Option<serde_json::Value>, _>("page_row"))
+                    .collect();
+                assert_eq!(page, expected);
+            }
+        }
         // Through the route: the page and its total, a window past the last
         // row (no rows, the same total) and a filter nothing matches.
         let state = MarketplaceState::new(
@@ -4509,7 +4717,7 @@ mod tests {
         let f = parse_filters(&pairs(&[
             ("network", "MATIC"),
             ("isOnSale", "true"),
-            ("sortBy", "cheapest"),
+            ("sortBy", "recently_listed"),
         ]))
         .unwrap();
         let s = sources_for(&f);

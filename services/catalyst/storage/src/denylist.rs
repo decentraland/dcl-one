@@ -31,7 +31,7 @@ pub struct Denylist {
     authority: std::sync::OnceLock<sqlx::PgPool>,
     #[cfg(any(test, feature = "test-support"))]
     authority_statements: std::sync::atomic::AtomicUsize,
-    pub operator_reload: tokio::sync::Mutex<()>,
+    pub operator_reload: tokio::sync::Mutex<Option<(i64, usize)>>,
     pub camera_reload: tokio::sync::Mutex<()>,
     ids: RwLock<HashSet<String>>,
     operator: RwLock<OperatorIds>,
