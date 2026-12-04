@@ -251,6 +251,7 @@ pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Resul
         match reroll(pool, &id, now).await {
             Ok(true) => changed += 1,
             Ok(false) => {}
+            Err(error) if connection_unavailable(&error) => return Err(error.into()),
             Err(error) => {
                 failed += 1;
                 tracing::warn!(%id, %error, "could not expand recurring event");
@@ -263,6 +264,9 @@ pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Resul
                 .execute(pool)
                 .await
                 {
+                    if connection_unavailable(&stamp_error) {
+                        return Err(stamp_error.into());
+                    }
                     tracing::warn!(%id, %stamp_error, "could not record recurrence attempt");
                 }
             }
@@ -273,6 +277,21 @@ pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Resul
         "{failed} recurrence expansion(s) failed, {changed} updated"
     );
     Ok(changed)
+}
+
+fn connection_unavailable(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_)
+        | sqlx::Error::Tls(_)
+        | sqlx::Error::Protocol(_)
+        | sqlx::Error::PoolTimedOut
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::WorkerCrashed => true,
+        sqlx::Error::Database(db) => db.code().is_some_and(|code| {
+            code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03" | "53300")
+        }),
+        _ => false,
+    }
 }
 
 /// Due series with an untouched or oldest check first. The finish time and ID
@@ -306,7 +325,7 @@ async fn due_series(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Vec<Str
 /// delete: `raw` changes, the series does not) lands before or after this
 /// one, never under it, and a row rejected or deleted since the batch was
 /// read is left alone. Answers whether the row changed.
-async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> anyhow::Result<bool> {
+async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     let raw: Option<Value> = sqlx::query_scalar(
         "SELECT raw FROM explore.event \
@@ -666,6 +685,33 @@ mod tests {
         .await
         .unwrap();
         assert!(checked);
+    }
+
+    #[tokio::test]
+    async fn a_connection_failure_leaves_the_batch_for_the_next_pass() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let mut raw = hourly_year();
+        recompute(&mut raw, parse_rfc3339("2099-01-01T00:00:00Z").unwrap()).unwrap();
+        for id in ["a-first", "b-later"] {
+            insert(&pool, id, "local", &raw).await;
+        }
+        sqlx::raw_sql("CREATE FUNCTION explore.fail_connection() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.id='a-first' THEN RAISE EXCEPTION 'connection lost' USING ERRCODE='08006'; END IF; RETURN NEW; END $$;
+            CREATE TRIGGER fail_connection BEFORE UPDATE OF raw ON explore.event
+            FOR EACH ROW EXECUTE FUNCTION explore.fail_connection()")
+            .execute(&pool).await.unwrap();
+        let now = parse_rfc3339("2099-07-10T12:30:00Z").unwrap();
+        let error = run_once(&pool, now).await.unwrap_err();
+        assert!(connection_unavailable(error.downcast_ref().unwrap()));
+        let checked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM explore.event WHERE recurrence_checked_at IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(checked, 0);
     }
 
     /// A moderation write that lands between the batch read and the row's
