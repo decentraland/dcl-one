@@ -229,9 +229,11 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   as it falls. A view change during that capture, and an update during any sized capture (the
   latest one), reach the engine when the last capture ends, its wait included; a sized capture
   asked while an update is being applied starts once that update's commands are sent. The camera
-  calls (`changeZoom`, `panCamera`, `changeCameraPosition`) made while a capture holds the item
-  view reach the engine after the view is back, as the switch back puts the visitor's framing
-  back. Without a size,
+  calls (`changeZoom`, `panCamera`, `changeCameraPosition`) made during any sized capture reach the
+  engine when the last capture ends, after the view is back, so the captured camera stays put and
+  the switch back from a held item view does not undo them; an update held by the same capture
+  comes after them, and its camera reset drops their zoom (an offset stays), as an update right
+  after them would without a capture. Without a size,
   the canvas as it is; an invalid size, one over 4096, or a request while loading fails as the
   renderer's does.
 - its metrics: `getMetrics()` counts the previewed wearable's own model, not the avatar, the

@@ -144,8 +144,9 @@ const state = {
   // asked while an update is being applied starts once that update's commands are sent
   captures: 0,
   heldUpdate: false,
-  // camera calls that came while a sized capture held the item view: the switch back puts the
-  // visitor's framing back, so they go to the engine after it
+  // camera calls that came during a sized capture: the capture's camera is not moved, and the
+  // switch back from a held item view puts the visitor's framing back, so they go to the engine
+  // after the last capture
   heldCamera: [],
   heldOverrides: undefined,
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
@@ -704,9 +705,9 @@ const switcherAvailable = (o) => !o.disableSwitcher && !hidesControls(o);
 // item)
 const namesAvatar = (o) => !!(o.urns?.length || o.urls?.length || o.base64s?.length || o.profile);
 
-// a host's camera call, or, while a sized capture holds the item view, held until the view is back
+// a host's camera call, or, while a sized capture is in flight, held until the last one ends
 function cameraCall(cmd) {
-  if (state.itemShots > 0) state.heldCamera.push(cmd);
+  if (state.captures > 0) state.heldCamera.push(cmd);
   else command(cmd);
 }
 
@@ -813,20 +814,25 @@ const controller = {
         // the capture ends here whatever the view's restore does, or later updates stay held
         const last = counted && --state.captures === 0;
         try {
-          // back to the page's view, as an update or a click meanwhile may have set it, then the
-          // camera calls that came meanwhile
+          // back to the page's view, as an update or a click meanwhile may have set it
           if (held && --state.itemShots === 0) {
             command({ op: 'view', item: state.view === 'item', instant: true });
             command({ op: 'camera', autoRotate: autoRotateFor(options()) });
-            for (const cmd of state.heldCamera.splice(0)) command(cmd);
           }
         } finally {
-          // then an update that came during the capture
-          if (last && state.heldUpdate) {
-            state.heldUpdate = false;
-            state.overrides = state.heldOverrides;
-            state.heldOverrides = undefined;
-            apply();
+          // then the camera calls that came meanwhile, taken whatever the restore did, so none
+          // waits for a later capture
+          const calls = last ? state.heldCamera.splice(0) : [];
+          try {
+            for (const cmd of calls) command(cmd);
+          } finally {
+            // then an update that came during the capture
+            if (last && state.heldUpdate) {
+              state.heldUpdate = false;
+              state.overrides = state.heldOverrides;
+              state.heldOverrides = undefined;
+              apply();
+            }
           }
         }
       }

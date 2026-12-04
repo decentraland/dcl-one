@@ -859,3 +859,54 @@ test('spring bone params reach a definition sent after the call, whatever the ca
   const replayed = page.commands.slice(from).filter((command) => command.op === 'springBones');
   assert.equal(replayed.at(-1).params.Hair_springBone_1.stiffness, 3);
 });
+
+test('camera calls held by a capture whose view restore threw do not wait for the next capture', async () => {
+  const page = await hatPage('');
+  const zooms = (from) => page.commands.slice(from).filter((command) => command.op === 'zoomBy').map((command) => command.radius);
+  const shoot = async () => {
+    const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+    await tick();
+    return { id, asked: page.commands.filter((command) => command.op === 'screenshot').at(-1) };
+  };
+  const first = await shoot();
+  page.request('scene', 'changeZoom', [0.15]);
+  await tick();
+  // the restore of the view throws once
+  const push = page.commands.push;
+  page.commands.push = function (command) {
+    if (command.op === 'view') { page.commands.push = push; throw new Error('engine gone'); }
+    return push.call(this, command);
+  };
+  const from = page.commands.length;
+  page.engine({ type: 'screenshot', id: first.asked.id, png: 'AAAA' });
+  await tick();
+  page.commands.push = push;
+  assert.deepEqual(zooms(from), [-1.5]);
+  // the next capture ends without sending it again
+  const second = await shoot();
+  const later = page.commands.length;
+  page.engine({ type: 'screenshot', id: second.asked.id, png: 'AAAA' });
+  await tick();
+  assert.equal(page.response(second.id).ok, true);
+  assert.deepEqual(zooms(later), []);
+});
+
+test('a camera call during a sized capture of a page already on the item waits for the capture to end', async () => {
+  // the creators' thumbnail editor: no mode, no type, no switcher, so the item view is already shown
+  const page = await hatPage('&zoom=50&wheelZoom=2');
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+  const from = page.commands.length;
+  const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  page.request('scene', 'changeZoom', [0.075]);
+  page.request('scene', 'panCamera', [{ y: -0.4 }]);
+  await tick();
+  const isCall = (command) => command.op === 'zoomBy' || (command.op === 'camera' && 'offset' in command);
+  assert.equal(page.commands.slice(from).some(isCall), false);
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  assert.equal(page.response(id).ok, true);
+  assert.deepEqual(page.commands.slice(from).filter(isCall).map((command) => command.op === 'zoomBy' ? command.radius : command.offset),
+    [-0.75, [0, -0.4, 0]]);
+});
