@@ -1737,14 +1737,17 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let additions = crate::SCHEMA_SQL
-            .split("-- A sparse removal outbox.")
-            .nth(1)
-            .unwrap()
-            .split("-- ════ schemas/")
-            .next()
+        let schema_statements = statements(crate::SCHEMA_SQL);
+        let first = schema_statements
+            .iter()
+            .position(|sql| sql.starts_with("CREATE TABLE explore.place_removal_pending ("))
             .unwrap();
-        let newer = format!("{older}\n-- A sparse removal outbox.{additions}")
+        let last = schema_statements
+            .iter()
+            .position(|sql| sql.starts_with("CREATE TRIGGER local_world_removal_capture "))
+            .unwrap();
+        let additions = schema_statements[first..=last].join(";\n");
+        let newer = format!("{older}\n{additions};")
             .replace("explore.", &format!("{schema}."))
             .replace("social.", &format!("{schema}."));
         let done = migrate(&pool, &newer, "").await.unwrap();

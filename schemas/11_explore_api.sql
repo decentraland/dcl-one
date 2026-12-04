@@ -229,3 +229,55 @@ CREATE TABLE explore_api.pair_sessions (
     completed_signature text,
     CHECK ((completed_signer IS NULL) = (completed_signature IS NULL))
 );
+
+CREATE TRIGGER feature_flags_projection_insert
+    AFTER INSERT ON explore_api.feature_flags REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,document');
+CREATE TRIGGER feature_flags_projection_update
+    AFTER UPDATE ON explore_api.feature_flags REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,document');
+CREATE TRIGGER feature_flags_projection_delete
+    AFTER DELETE ON explore_api.feature_flags REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,document');
+CREATE TRIGGER feature_flags_projection_truncate
+    AFTER TRUNCATE ON explore_api.feature_flags
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,document');
+
+CREATE TRIGGER feature_flags_local_projection_insert
+    AFTER INSERT ON explore_api.feature_flags_local REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,name,value');
+CREATE TRIGGER feature_flags_local_projection_update
+    AFTER UPDATE ON explore_api.feature_flags_local REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,name,value');
+CREATE TRIGGER feature_flags_local_projection_delete
+    AFTER DELETE ON explore_api.feature_flags_local REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,name,value');
+CREATE TRIGGER feature_flags_local_projection_truncate
+    AFTER TRUNCATE ON explore_api.feature_flags_local
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('flags', 'app,name,value');
+
+CREATE TRIGGER denylist_users_projection_insert
+    AFTER INSERT ON explore_api.denylist_users REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,wallet_raw');
+CREATE TRIGGER denylist_users_projection_update
+    AFTER UPDATE ON explore_api.denylist_users REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,wallet_raw');
+CREATE TRIGGER denylist_users_projection_delete
+    AFTER DELETE ON explore_api.denylist_users REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,wallet_raw');
+CREATE TRIGGER denylist_users_projection_truncate
+    AFTER TRUNCATE ON explore_api.denylist_users
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,wallet_raw');
+
+CREATE TRIGGER denylist_users_local_projection_insert
+    AFTER INSERT ON explore_api.denylist_users_local REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,present');
+CREATE TRIGGER denylist_users_local_projection_update
+    AFTER UPDATE ON explore_api.denylist_users_local REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,present');
+CREATE TRIGGER denylist_users_local_projection_delete
+    AFTER DELETE ON explore_api.denylist_users_local REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,present');
+CREATE TRIGGER denylist_users_local_projection_truncate
+    AFTER TRUNCATE ON explore_api.denylist_users_local
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('explorer-denylist', 'wallet,present');

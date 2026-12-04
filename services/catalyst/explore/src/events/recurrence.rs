@@ -246,16 +246,37 @@ const REROLL_BATCH: i64 = 500;
 /// left as stored (`cron.ts:27-38`). Answers the number of rows changed.
 pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<usize> {
     let mut changed = 0;
+    let mut failed = 0;
     for id in due_series(pool, now).await? {
-        if reroll(pool, &id, now).await? {
-            changed += 1;
+        match reroll(pool, &id, now).await {
+            Ok(true) => changed += 1,
+            Ok(false) => {}
+            Err(error) => {
+                failed += 1;
+                tracing::warn!(%id, %error, "could not expand recurring event");
+                // The failing write rolled back its check time. Rotate this series
+                // independently so later pages can advance across restarts.
+                if let Err(stamp_error) = sqlx::query(
+                    "UPDATE explore.event SET recurrence_checked_at=timezone('UTC',clock_timestamp()) WHERE id=$1 AND origin='local'",
+                )
+                .bind(&id)
+                .execute(pool)
+                .await
+                {
+                    tracing::warn!(%id, %stamp_error, "could not record recurrence attempt");
+                }
+            }
         }
     }
+    anyhow::ensure!(
+        failed == 0,
+        "{failed} recurrence expansion(s) failed, {changed} updated"
+    );
     Ok(changed)
 }
 
-/// The ids of the series [`run_once`] expands, the oldest window first; the
-/// next pass takes the rest. Only a window holding [`MAX_OCCURRENCES`] dates
+/// Due series with an untouched or oldest check first. The finish time and ID
+/// order ties so a full page rotates through currently eligible series. Only a window holding [`MAX_OCCURRENCES`] dates
 /// is truncated: a shorter one already reaches the rule's end, so it is not
 /// read again and cannot fill the batch.
 async fn due_series(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Vec<String>> {
@@ -270,7 +291,7 @@ async fn due_series(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<Vec<Str
            AND finish_at < $1::timestamptz AT TIME ZONE 'UTC' AND {until} > finish_at \
            AND {until} > $3::timestamptz AT TIME ZONE 'UTC' \
            AND jsonb_typeof(raw->'recurrent_dates') = 'array' AND jsonb_array_length(raw->'recurrent_dates') >= $4 \
-         ORDER BY finish_at LIMIT $2"
+         ORDER BY recurrence_checked_at NULLS FIRST, finish_at, id LIMIT $2"
     )))
     .bind(now + Duration::days(REROLL_HORIZON_DAYS))
     .bind(REROLL_BATCH)
@@ -297,16 +318,21 @@ async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> anyhow::Result<b
     let Some(Value::Object(mut raw)) = raw else {
         return Ok(false);
     };
-    if estimate_past_iterations(&raw, now) > MAX_RECURRENT_PAST_ITERATIONS {
-        tracing::warn!(event = %id, "recurrence rule walks too many past steps; series kept as stored");
-        return Ok(false);
-    }
     let before = raw.get("recurrent_dates").cloned().unwrap_or(Value::Null);
-    if recompute(&mut raw, now).is_err() {
+    let changed = if estimate_past_iterations(&raw, now) > MAX_RECURRENT_PAST_ITERATIONS {
+        tracing::warn!(event = %id, "recurrence rule walks too many past steps; series kept as stored");
+        false
+    } else if recompute(&mut raw, now).is_err() {
         tracing::warn!(event = %id, "stored recurrence rule does not expand; series kept as stored");
-        return Ok(false);
-    }
-    if raw.get("recurrent_dates") == Some(&before) {
+        false
+    } else {
+        raw.get("recurrent_dates") != Some(&before)
+    };
+    if !changed {
+        // Rotate the skipped row behind untouched series, including after a restart.
+        sqlx::query("UPDATE explore.event SET recurrence_checked_at=timezone('UTC',clock_timestamp()) WHERE id=$1")
+            .bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
         return Ok(false);
     }
     let text = |key: &str| raw.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -316,7 +342,7 @@ async fn reroll(pool: &PgPool, id: &str, now: DateTime<Utc>) -> anyhow::Result<b
         text("next_finish_at"),
     );
     sqlx::query(
-        "UPDATE explore.event SET raw = $2, finish_at = $3::timestamptz AT TIME ZONE 'UTC', \
+        "UPDATE explore.event SET recurrence_checked_at=timezone('UTC',clock_timestamp()), raw = $2, finish_at = $3::timestamptz AT TIME ZONE 'UTC', \
              next_start_at = $4::timestamptz AT TIME ZONE 'UTC', next_finish_at = $5::timestamptz AT TIME ZONE 'UTC' \
          WHERE id = $1",
     )
@@ -585,6 +611,61 @@ mod tests {
                 "{name} kept as stored"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_skipped_series_rotates_behind_an_untouched_due_series() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let written = parse_rfc3339("2099-01-01T00:00:00Z").unwrap();
+        let now = parse_rfc3339("2099-07-10T12:30:00Z").unwrap();
+        let mut raw = hourly_year();
+        recompute(&mut raw, written).unwrap();
+        insert(&pool, "b-valid", "local", &raw).await;
+        raw.insert("start_at".into(), json!("2000-01-01T00:00:00Z"));
+        insert(&pool, "a-too-old", "local", &raw).await;
+        assert_eq!(
+            due_series(&pool, now).await.unwrap(),
+            ["a-too-old", "b-valid"]
+        );
+        assert!(!reroll(&pool, "a-too-old", now).await.unwrap());
+        assert_eq!(
+            due_series(&pool, now).await.unwrap(),
+            ["b-valid", "a-too-old"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_series_advances_and_later_series_are_updated() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let written = parse_rfc3339("2099-01-01T00:00:00Z").unwrap();
+        let now = parse_rfc3339("2099-07-10T12:30:00Z").unwrap();
+        let mut raw = hourly_year();
+        recompute(&mut raw, written).unwrap();
+        for id in ["a-broken", "b-valid"] {
+            insert(&pool, id, "local", &raw).await;
+        }
+        sqlx::raw_sql("CREATE FUNCTION explore.fail_one_expansion() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.id='a-broken' THEN RAISE EXCEPTION 'failed expansion'; END IF; RETURN NEW; END $$;
+            CREATE TRIGGER fail_one_expansion BEFORE UPDATE OF raw ON explore.event
+            FOR EACH ROW EXECUTE FUNCTION explore.fail_one_expansion()")
+            .execute(&pool).await.unwrap();
+        let error = run_once(&pool, now).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("1 recurrence expansion(s) failed, 1 updated")
+        );
+        let checked: bool = sqlx::query_scalar(
+            "SELECT recurrence_checked_at IS NOT NULL FROM explore.event WHERE id='a-broken'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(checked);
     }
 
     /// A moderation write that lands between the batch read and the row's
