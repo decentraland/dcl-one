@@ -82,7 +82,13 @@ fn source_number(raw: &str) -> Result<f64, String> {
 fn source_idle_timeout(raw: &str) -> Result<u64, String> {
     let number = source_number(raw)?;
     let seconds = if number.is_finite() {
-        number.trunc().rem_euclid(65536.0) as u64
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "rem_euclid keeps it in [0, 65536)"
+        )]
+        let seconds = number.trunc().rem_euclid(65536.0) as u64;
+        seconds
     } else {
         0
     };
@@ -120,7 +126,7 @@ fn source_body_limit(raw: &str) -> Result<usize, String> {
             "Invalid HTTP_MAX_REQUEST_BODY_BYTES: expected an integer number of bytes between 1 and 16777216, got {display}"
         ));
     }
-    Ok(value as usize)
+    Ok(catalyst_shared::casts::f64_to_usize(value))
 }
 
 /// Upstream's presence badge defaults (the badges processor's environment),
@@ -371,11 +377,12 @@ pub struct SocialConfig {
     #[arg(long, env = "WS_IDLE_TIMEOUT_IN_SECONDS", default_value_t = 300, value_parser = source_idle_timeout, allow_hyphen_values = true)]
     pub ws_idle_timeout_in_seconds: u64,
 
-    /// A private call not accepted within this many ms expires.
+    /// Lifetime of an unanswered private call in milliseconds. Zero expires it immediately.
     #[arg(
         long,
         env = "PRIVATE_VOICE_CHAT_EXPIRATION_TIME",
-        default_value_t = 60_000
+        default_value_t = 60_000,
+        value_parser = clap::value_parser!(i64).range(0..)
     )]
     pub private_voice_chat_expiration_ms: i64,
 
@@ -475,6 +482,10 @@ pub struct SocialConfig {
     /// LiveKit API base when it differs from the host.
     #[arg(long, env = "LIVEKIT_API_HOST")]
     pub livekit_api_host: Option<String>,
+    /// Required for serve with Social writes enabled and configured LiveKit credentials.
+    /// Verify the server uses the live PSRPC participant reader, then set its HTTP API URL.
+    #[arg(long, env = "LIVEKIT_LIVE_PARTICIPANTS_API_URL")]
+    pub livekit_live_participants_api_url: Option<String>,
 
     /// Client-facing LiveKit signaling URL when it differs from the host.
     #[arg(long, env = "LIVEKIT_WS_URL")]
@@ -1141,6 +1152,10 @@ impl std::fmt::Debug for SocialConfig {
     }
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use crate::config::Config;
@@ -1211,6 +1226,17 @@ mod tests {
 
     fn social(pairs: &[(&str, &str)]) -> Result<super::SocialConfig, clap::Error> {
         Config::parse_env_for_tests(BASE.iter().chain(pairs).copied()).map(|c| c.social)
+    }
+
+    #[test]
+    fn private_call_lifetime_accepts_only_nonnegative_milliseconds() {
+        let parse = |value| {
+            social(&[("PRIVATE_VOICE_CHAT_EXPIRATION_TIME", value)])
+                .map(|config| config.private_voice_chat_expiration_ms)
+        };
+        assert_eq!(parse("0").unwrap(), 0);
+        assert_eq!(parse("120000").unwrap(), 120_000);
+        assert!(parse("-1").is_err());
     }
 
     #[test]

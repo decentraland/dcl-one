@@ -299,7 +299,7 @@ pub fn serve_unsynced(config: &Config, status: &SyncStatus) {
 }
 
 /// What `start` hands back for the operator plane: the orchestrator's
-/// pause/resume/force handle (`ops::admin`). Process state only.
+/// local observation of the durable pause/resume/force authority.
 pub struct SyncHandles {
     pub control: SyncControl,
 }
@@ -317,7 +317,7 @@ pub async fn start(
     validation: SyncValidation,
     jobs: &Arc<Jobs>,
 ) -> anyhow::Result<SyncHandles> {
-    let control = SyncControl::default();
+    let control = SyncControl::durable(pool.clone());
     let leader = Arc::new(Leader {
         settings: settings.clone(),
         pool,
@@ -473,7 +473,7 @@ impl Leader {
             .context("loading deployed entity ids into the bloom filter")?;
         tracing::info!(
             count,
-            elapsed_ms = seeding.elapsed().as_millis() as u64,
+            elapsed_ms = crate::shared::casts::millis(seeding.elapsed()),
             pool_size = self.pool.size(),
             pool_idle = self.pool.num_idle(),
             "Bloom filter populated"

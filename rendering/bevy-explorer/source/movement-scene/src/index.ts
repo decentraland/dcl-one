@@ -1,8 +1,8 @@
 import { AssetLoad, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, MovementAnimation, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick, steepContactAngle } from './ground';
-import { gait, movementAxis, orientation, relativeDegrees, updateHorizontalVelocity } from './horizontal';
-import { GlideProp, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, stunned, updateVerticalVelocity } from './vertical';
+import { gait, moveSpeed, orientation, relativeDegrees, updateHorizontalVelocity } from './horizontal';
+import { glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, stunned, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
 import { initWalkSystem, updateEngineWalk, consumeWalkResult } from './walk';
 import { MAX_SPEED, MAX_TICK_TIME, GLIDE_TILT_DAMP_TIME, GLIDE_TILT_FULL_ANGLE, VEC3_DOWN, VEC3_ZERO } from './constants';
@@ -11,6 +11,7 @@ import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
+import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 
 // Avatar-bus audio clip pools published via MovementAnimation.sounds. Engine
 // plays each listed clip once per frame on the avatar's local audio bus — the
@@ -56,24 +57,11 @@ function pickRandom(pool: string[]): string {
 // a footstep. Native config: walk.(0.41, 0.91), run.(0.21, 0.54).
 const WALK_STEP_TIMES = [0.41, 0.91];
 const RUN_STEP_TIMES = [0.21, 0.54];
-
-// Ground speed (m/s) at which each locomotion loop plays at 1.0x: the default gait speeds. Fixed per clip, so a scene
-// that changes its gait speeds keeps the clips' stride.
-const WALK_CLIP_SPEED = 1.5;
-const JOG_CLIP_SPEED = 8;
-const RUN_CLIP_SPEED = 10;
-
-// Animation parameters, from the movement model (see updateAnimationParameters).
-// The movement blend eases toward its target at MOVE_BLEND_RATE per second, faster when far from it.
-const MOVE_BLEND_RATE = 5;
-const FALLING_SPEED = -3; // m/s: below it an ungrounded avatar falls
-const LONG_FALLING_SPEED = -8; // m/s: below it the fall is a long fall
-export const EMOTE_MOVE_BLEND = 0.1; // movement blend above which a requested emote waits
-// The slide blend eases toward 1 while the avatar slides, and back to 0, at SLIDE_BLEND_RATE per second. The avatar
-// slides on a face at least SLIDE_ANGLE degrees steep; it is stuck there while it moves at most STUCK_MOVE in a tick.
-const SLIDE_BLEND_RATE = 7;
-export const SLIDE_ANGLE = 80;
-const STUCK_MOVE = Math.sqrt(1e-5); // m
+const FOOTSTEPS: Record<string, [number[], string[]]> = {
+  [LOCOMOTION.walk]: [WALK_STEP_TIMES, WALK_STEP_SOUNDS],
+  [LOCOMOTION.jog]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
+  [LOCOMOTION.run]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
+};
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
 // clip hitches while its GLB streams in (most visible on the first jump/glide of a session).
@@ -160,9 +148,6 @@ function initFrame() {
     && Vector3.distanceSquared(prevPlayerPosition, playerPosition) > 1e-8;
 }
 
-// Tracks the last jumpStartHeight we observed so we can detect a new jump
-// (undefined -> defined): the launch the jump sound plays on.
-var prevJumpStartHeight: number | undefined = undefined;
 // Max Y reached while airborne; reset on landing. Used to gate the landing
 // sound to drops of >0.5m so stepping off a small curb stays silent.
 var maxUngroundedY = -Infinity;
@@ -176,20 +161,10 @@ var activeAnimationState: AvatarAnimationState | undefined = undefined;
 var prevSoundTrackedSrc: string | undefined = undefined;
 var prevSoundTrackedTime: number = 0;
 
-// --- Animation parameters (updateAnimationParameters) ---
-// Movement blend: 0 idle, 1 walk, 2 jog, 3 run, each gait scaled by the horizontal speed over its clip's speed.
-var moveBlend = 0;
-// Jumps since the ground the animation has seen; a rise starts a jump state.
-var animJumps = 0;
-// Clip variation of the air jump, drawn when one starts: 0 the plain clip, 1 the Right one.
-var jumpVariation = 0;
-// The glider prop last tick: the glide starts when the prop starts opening.
-var prevGlideProp = GlideProp.CLOSED;
-// Slide blend: 0 the fall, 1 the slide.
-var slideBlend = 0;
-
 // --- Animation state ---
-// The avatar animator's base layer (character-animator.ts), advanced once per tick from the parameters above.
+// The avatar animator's parameters from the movement model (animation-parameters.ts), and its base layer
+// (character-animator.ts), advanced once per tick from them.
+const animationParameters = new AnimationParameters();
 const animator = new Animator(CHARACTER_ANIMATOR);
 
 // --- Glide turn rate ---
@@ -204,20 +179,6 @@ var glideTilt = 0;
 
 // Glide pose clip published last frame (forward/idle), to detect a swap mid-glide.
 var prevGlideSrc: string | undefined = undefined;
-
-function moveTowards(from: number, to: number, maxDelta: number): number {
-  return Math.abs(to - from) <= maxDelta ? to : from + Math.sign(to - from) * maxDelta;
-}
-
-// The movement blend over this tick, on the ground and in the air alike. With no movement input its target is 0
-// whatever the speed.
-function updateAnimationParameters(horizontalSpeed: number) {
-  const kind = gait === 'walk' ? 1 : gait === 'jog' ? 2 : gait === 'run' ? 3 : 0;
-  const clipSpeed = [WALK_CLIP_SPEED, JOG_CLIP_SPEED, RUN_CLIP_SPEED][kind - 1];
-  const target = kind === 0 ? 0 : Math.min(1, horizontalSpeed / clipSpeed) * kind;
-  moveBlend = moveTowards(moveBlend, target, tickTime * MOVE_BLEND_RATE * Math.max(Math.abs(moveBlend - target), 1));
-  if (moveBlend < 0.01) moveBlend = 0;
-}
 
 // The glide loop's pose. Left/right banking is procedural via tiltRoll (see applyMovement / writeMovement): the engine
 // rolls the whole avatar, so the clip only distinguishes forward-lean (moving fast, pitched) from idle (slow /
@@ -261,57 +222,15 @@ function stepTriggered(prev: number, cur: number, duration: number, triggers: nu
   return false;
 }
 
-// A jump starts when the model counts one more jump since the ground, or launches one it has not counted yet. An air
-// jump counts from its press. A walk off a ledge counts once the coyote window has passed, because from then on the
-// model allows no ground jump, so the fall starts the jump states as a jump does.
-// `seen`: the jumps the animation counted last tick. Returns this tick's count and whether a jump state starts.
-export function countJumps(
-  seen: number, modelJumps: number, isDoubleJump: boolean, jumpStartHeight: number | undefined, newJump: boolean,
-): { jumps: number; trigger: boolean } {
-  const jumps = Math.max(modelJumps, isDoubleJump ? 2 : jumpStartHeight !== undefined ? 1 : 0);
-  return { jumps, trigger: jumps > seen || (newJump && !isDoubleJump) };
-}
-
-// The avatar on a face too steep to stand on, from what the model already knows: the capsule rests on such a face
-// (`steepAngle`, degrees, 0 for none) while the model finds no ground to stand on and no jump rises. Where the capsule
-// grazes a steep corner but the model stands on the ground under its centre, it is not on a steep slope.
-// `moved`: the distance (m) the avatar moved over the tick.
-export function slopeContact(
-  steepAngle: number, grounded: boolean, rising: boolean, moved: number,
-): { onSteepSlope: boolean; sliding: boolean; stuck: boolean } {
-  const onSteepSlope = steepAngle > 0 && !grounded && !rising;
-  return { onSteepSlope, sliding: onSteepSlope && steepAngle >= SLIDE_ANGLE, stuck: onSteepSlope && moved <= STUCK_MOVE };
-}
-
-// The slide blend after `dt` s: toward 1 while sliding, else toward 0, at SLIDE_BLEND_RATE per second; 0.01 or less is 0.
-export function nextSlideBlend(blend: number, sliding: boolean, dt: number): number {
-  const next = moveTowards(blend, sliding ? 1 : 0, SLIDE_BLEND_RATE * dt);
-  return next > 0.01 ? next : 0;
-}
-
-// The animation's IsGrounded: on the ground and not on a steep slope, or stuck on one.
-export function animationGrounded(grounded: boolean, onSteepSlope: boolean, stuck: boolean): boolean {
-  return (grounded && !onSteepSlope) || stuck;
-}
-
-// The animation's IsGliding: the glider is open from the start of its opening until it starts closing.
-export function gliderOpen(prop: GlideProp): boolean {
-  return prop === GlideProp.OPENING || prop === GlideProp.GLIDING;
-}
-
-// A requested emote waits until the avatar stands: grounded, out of the jump states (the landing until its blend into
-// locomotion is over, the hard landing's start until its loop has blended in), and with the movement blend at most
-// EMOTE_MOVE_BLEND. A jump state being blended into holds it too, so an emote never cuts into a landing that has
-// started.
-export function emoteWaits(animator: Animator, jumpingOrFalling: boolean, moveBlend: number): boolean {
-  const jumpState = animator.tag === 'Jumping' || CHARACTER_ANIMATOR.states[animator.state].tag === 'Jumping';
-  return jumpState || jumpingOrFalling || moveBlend > EMOTE_MOVE_BLEND;
-}
-
 function selectAnimation(): MovementAnimation {
-  const jumpingOrFalling = jumpStartHeight !== undefined || !grounded;
-  const newJump = jumpStartHeight !== undefined && prevJumpStartHeight === undefined;
-  prevJumpStartHeight = jumpStartHeight;
+  const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
+  const { params, jumpingOrFalling, newJump, locomotion } = animationParameters.update({
+    gait, horizontalSpeed: moveSpeed, verticalSpeed: velocity.y, grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
+    glideProp,
+    // the model may count the touchdown a frame after this one: landingStuns() tells it before
+    stunned: stunned() || landingStuns(),
+    steepAngle: steepContactAngle, moved: Vector3.distance(playerPosition, prevPlayerPosition),
+  }, tickTime, activeAnimationState, stepTime);
 
   if (jumpingOrFalling) {
     maxUngroundedY = Math.max(maxUngroundedY, playerPosition.y);
@@ -322,34 +241,8 @@ function selectAnimation(): MovementAnimation {
   const drop = maxUngroundedY - playerPosition.y;
   if (justLanded) maxUngroundedY = -Infinity;
 
-  const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
-
-  updateAnimationParameters(horizontalSpeed);
-  const { jumps, trigger: jumpTrigger } = countJumps(animJumps, jumpCount(), isDoubleJump, jumpStartHeight, newJump);
-  animJumps = jumps;
-  // drawn only for the air jump, the one state that reads it
-  if (jumpTrigger && jumps > 1) jumpVariation = Math.random() < 0.5 ? 0 : 1;
-  const startGliding = glideProp === GlideProp.OPENING && prevGlideProp !== GlideProp.OPENING;
-  prevGlideProp = glideProp;
-  const slope = slopeContact(steepContactAngle, grounded, jumpStartHeight !== undefined, Vector3.distance(playerPosition, prevPlayerPosition));
-  slideBlend = nextSlideBlend(slideBlend, slope.sliding, tickTime);
-  const isGrounded = animationGrounded(!jumpingOrFalling, slope.onSteepSlope, slope.stuck);
-
-  const pose = animator.update({
-    MovementBlend: moveBlend,
-    Jump: jumpTrigger,
-    JumpCount: jumps,
-    JumpVariation: jumpVariation,
-    IsGrounded: isGrounded,
-    IsFalling: !isGrounded && velocity.y < FALLING_SPEED,
-    IsLongFall: !isGrounded && velocity.y < LONG_FALLING_SPEED,
-    SlideBlend: slideBlend,
-    // the model may count the touchdown a frame after this one: landingStuns() tells it before
-    IsStunned: stunned() || landingStuns(),
-    StartGliding: startGliding,
-    IsGliding: gliderOpen(glideProp),
-  }, tickTime);
-  const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(horizontalSpeed)
+  const pose = animator.update(params, tickTime);
+  const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(locomotion)
     : pose.scene === 'glidePose' ? glidePoseAnimation(horizontalSpeed, pose.entered)
     : { src: pose.clip!, speed: pose.speed, loop: pose.loop, idle: true, transitionSeconds: pose.blend, sounds: [] };
   if (pose.entered) {
@@ -357,7 +250,7 @@ function selectAnimation(): MovementAnimation {
     if (pose.seek !== undefined) animation.playbackTime = pose.seek * CHARACTER_ANIMATOR.clips[animation.src].length;
   }
   // A published animation that is not idle holds a requested emote back.
-  if (emoteWaits(animator, jumpingOrFalling, moveBlend)) animation.idle = false;
+  if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
   const sounds = [
     ...(newJump ? [pickRandom(JUMP_SOUNDS)] : []),
     ...(justLanded && drop > 0.5 ? [pickRandom(LAND_SOUNDS)] : []),
@@ -366,68 +259,29 @@ function selectAnimation(): MovementAnimation {
   return animation;
 }
 
-function locomotionAnimation(horizontalSpeed: number): MovementAnimation {
-  // Locomotion clips play at the speed's magnitude, not its projection on the facing, so a clip never plays backwards
-  // while the avatar turns. No floor: below moveGate the avatar idles, and above it a slower clip keeps the feet planted.
-
-  // Locomotion tiers only while there's actual movement input. With no keys
-  // held, the residual decelerating velocity (jog -> 0 passes through walk
-  // speeds for a few frames) would otherwise flash the walk clip — the
-  // "residual walking" shuffle — instead of going straight to idle.
-  const hasMoveInput = Vector3.lengthSquared(movementAxis) > 0;
-  if (horizontalSpeed > settings.moveGate && hasMoveInput) {
-    // Tier 1: walk
-    if (horizontalSpeed <= settings.walkRunThreshold) {
-      return {
-        src: LOCOMOTION.walk,
-        speed: horizontalSpeed / WALK_CLIP_SPEED,
-        loop: true,
-        idle: false,
-        transitionSeconds: settings.transWalk,
-        sounds: footstepsFor(LOCOMOTION.walk, WALK_STEP_TIMES, WALK_STEP_SOUNDS),
-      };
-    }
-    // Tier 2: jog (the default movement speed)
-    if (horizontalSpeed <= settings.sprintThreshold) {
-      return {
-        src: LOCOMOTION.jog,
-        speed: horizontalSpeed / JOG_CLIP_SPEED,
-        loop: true,
-        idle: false,
-        transitionSeconds: settings.transRun,
-        sounds: footstepsFor(LOCOMOTION.jog, RUN_STEP_TIMES, RUN_STEP_SOUNDS),
-      };
-    }
-    // Tier 3: run (sprint)
-    return {
-      src: LOCOMOTION.run,
-      speed: horizontalSpeed / RUN_CLIP_SPEED,
-      loop: true,
-      idle: false,
-      transitionSeconds: settings.transRun,
-      sounds: footstepsFor(LOCOMOTION.run, RUN_STEP_TIMES, RUN_STEP_SOUNDS),
-    };
-  }
-
-  // A stop settles straight into idle: there is no stop clip.
+// The clip, its speed, its start and its cross-fade come from the animation parameters, so the ground and the jump
+// states classify the gait alike.
+function locomotionAnimation({ src, speed, playbackTime, transitionSeconds }: LocomotionClip): MovementAnimation {
+  const steps = FOOTSTEPS[src];
   return {
-    src: LOCOMOTION.idle,
-    speed: 1.0,
+    src,
+    speed,
     loop: true,
-    idle: true,
-    transitionSeconds: settings.transIdle,
-    sounds: [],
+    idle: src === LOCOMOTION.idle,
+    transitionSeconds,
+    playbackTime,
+    sounds: steps !== undefined ? footstepsFor(src, steps[0], steps[1], playbackTime) : [],
   };
 }
 
 // Detects a footstep trigger crossing for the currently-playing clip. Returns a
 // single-frame sounds list (or empty) so remote clients see each step as an
-// independent transition.
-function footstepsFor(src: string, triggers: number[], pool: string[]): string[] {
+// independent transition. A clip that starts part way, at `start` s, counts its steps from there.
+function footstepsFor(src: string, triggers: number[], pool: string[], start = 0): string[] {
   const s = activeAnimationState;
   if (s === undefined || s.src !== src) {
     prevSoundTrackedSrc = src;
-    prevSoundTrackedTime = 0;
+    prevSoundTrackedTime = start;
     return [];
   }
   const cur = s.playbackTime;
@@ -454,6 +308,17 @@ function writeMovement() {
   Vector3.copyFrom(velocity, lastPublished);
 }
 
+
+// Caps the horizontal speed and the vertical speed apart at MAX_SPEED, so the vertical model's limited fall (vertical.ts)
+// goes out in full whatever the sideways speed.
+export function capSpeed(v: Vector3.MutableVector3) {
+  const across = Math.hypot(v.x, v.z);
+  if (across > MAX_SPEED) {
+    v.x *= MAX_SPEED / across;
+    v.z *= MAX_SPEED / across;
+  }
+  v.y = Math.max(-MAX_SPEED, Math.min(MAX_SPEED, v.y));
+}
 
 function applyMovement() {
   updateVerticalVelocity();
@@ -482,12 +347,10 @@ function applyMovement() {
 
   // Scene pushes are already in the velocity of the horizontal and vertical models.
 
-  // The speed cap applies to movement, not to the ground snap's speed down.
-  const speed = Vector3.length(velocity);
-  if (speed > MAX_SPEED) {
-    Vector3.scaleToRef(velocity, MAX_SPEED / speed, velocity);
-  }
+  // The ground snap's speed down is capped with the rest, so the engine applies what the scene sends; a snap longer than
+  // a frame at MAX_SPEED takes the rest on the next ticks, which measure the ground again.
   velocity.y -= ground.snap;
+  capSpeed(velocity);
 
   if (Vector3.length(velocity) < 0.01 || Number.isNaN(Vector3.length(velocity))) {
     Vector3.copyFrom(VEC3_ZERO, velocity);

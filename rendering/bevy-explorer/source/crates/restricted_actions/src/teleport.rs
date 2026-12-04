@@ -7,6 +7,7 @@ use bevy::{
 };
 use common::{
     rpc::{RpcCall, RpcCallEvent, RpcResultSender},
+    runtime_analytics::{LoadingEvent, LoadingOrigin},
     structs::{AvatarDynamicState, PermissionType, PrimaryUser, ReturnedToWorld, SpawnPoint},
 };
 use comms::global_crdt::ForeignPlayer;
@@ -14,12 +15,13 @@ use ipfs::{ChangeRealmEvent, RealmInitialLocation};
 use rand::{seq::SliceRandom, Rng};
 use scene_runner::{
     initialize_scene::{
-        LiveScenes, PointerResult, SceneHash, SceneLoading, ScenePointers, SuperUserScene,
+        LiveScenes, NoParcelScene, SceneHash, SceneLoading, ScenePointers, SuperUserScene,
         PARCEL_SIZE,
     },
+    load_timing::scene_has_loaded,
     permissions::Permission,
-    renderer_context::{RendererSceneContext, FROZEN_BLOCK},
-    update_world::{gltf_container::GLTF_LOADING, mesh_collider::SceneColliderData},
+    renderer_context::RendererSceneContext,
+    update_world::mesh_collider::SceneColliderData,
     OutOfWorld,
 };
 use wallet::Wallet;
@@ -67,6 +69,7 @@ pub fn teleport_player(
     mut perms: Permission<TeleportAction>,
     mut realm_target: ResMut<RealmInitialLocation>,
     super_user: Query<(), With<SuperUserScene>>,
+    mut loading: EventWriter<LoadingEvent>,
 ) {
     let mut actions: Vec<TeleportAction> = Vec::new();
 
@@ -161,6 +164,10 @@ pub fn teleport_player(
             continue;
         };
 
+        loading.write(LoadingEvent::ParcelRequested(LoadingOrigin::now(
+            ent,
+            transform.translation,
+        )));
         transform.translation.x = to.x as f32 * 16.0 + 8.0;
         transform.translation.z = -to.y as f32 * 16.0 - 8.0;
         dynamic_state.velocity = Vec3::ZERO;
@@ -235,7 +242,7 @@ pub(crate) fn handle_out_of_world(
     foreign_players: Query<&GlobalTransform, With<ForeignPlayer>>,
     wallet: Res<Wallet>,
     bans: comms::SceneBanGate,
-    mut returned: EventWriter<ReturnedToWorld>,
+    mut returned: EventWriter<LoadingEvent>,
 ) {
     let Ok((player, mut t, out_of_world)) = player.single_mut() else {
         return;
@@ -252,22 +259,33 @@ pub(crate) fn handle_out_of_world(
         .floor()
         .as_ivec2();
 
-    let hash = match pointers.get(parcel) {
-        Some(PointerResult::Exists { hash, .. }) if !bans.is_banned(hash) => hash,
-        Some(PointerResult::Exists { .. }) => {
+    // the lookup a settling command (`/teleport --wait`) reads too, so both stop on the same parcels
+    let hash = match pointers.admitted_hash(parcel, &bans) {
+        Ok(hash) => hash,
+        Err(NoParcelScene::Refused) => {
             // A refused scene deliberately has no live root. Arrival must not wait for it.
             end_landing(&mut commands, player, out_of_world, false);
-            returned.write(ReturnedToWorld::SceneReady);
+            returned.write(LoadingEvent::returned(
+                player,
+                t.translation,
+                ReturnedToWorld::SceneReady,
+                false,
+            ));
             return;
         }
-        Some(PointerResult::Nothing) => {
+        Err(NoParcelScene::Empty) => {
             debug!("scene {parcel} doesn't exist, returning to world");
             debug!("everything: {:?}", pointers);
             end_landing(&mut commands, player, out_of_world, false);
-            returned.write(ReturnedToWorld::SceneReady);
+            returned.write(LoadingEvent::returned(
+                player,
+                t.translation,
+                ReturnedToWorld::SceneReady,
+                false,
+            ));
             return;
         }
-        None => {
+        Err(NoParcelScene::Unresolved | NoParcelScene::NotSpawned) => {
             // we don't know yet, the scene isn't loaded
             debug!("waiting for scene to resolve");
             return;
@@ -286,7 +304,12 @@ pub(crate) fn handle_out_of_world(
     if matches!(maybe_loadstate, Some(SceneLoading::Failed)) {
         debug!("failed, returning to world");
         end_landing(&mut commands, player, out_of_world, false);
-        returned.write(ReturnedToWorld::SceneLoadFailed);
+        returned.write(LoadingEvent::returned(
+            player,
+            t.translation,
+            ReturnedToWorld::SceneLoadFailed,
+            false,
+        ));
         return;
     }
 
@@ -296,17 +319,12 @@ pub(crate) fn handle_out_of_world(
         // "ready" on its own, so don't keep the player out-of-world behind the loading screen. Do
         // still wait for gltfs though: they keep processing renderer-side while the scene is frozen,
         // and releasing early would drop the player in before the ground colliders exist.
-        let frozen =
-            context.blocked.contains(FROZEN_BLOCK) && !context.blocked.contains(GLTF_LOADING);
         // A broken scene (hung past the not-responding timeout, errored, or unreachable) will
         // never become ready; stop holding the player behind the loading screen and let them
-        // into the world. An inspected scene never gates the player at all: it's a debugging
+        // into the world. `scene_has_loaded` is that rule, the one the settling commands stop
+        // waiting on. An inspected scene never gates the player at all: it's a debugging
         // session, and it may sit at a breakpoint (or paused before its first tick) forever.
-        if !context.broken()
-            && !frozen
-            && !context.inspected
-            && (context.tick_number <= 5 || !context.blocked.is_empty())
-        {
+        if !scene_has_loaded(context) && !context.inspected {
             debug!("scene not ready");
         } else {
             if context.broken() {
@@ -380,11 +398,17 @@ pub(crate) fn handle_out_of_world(
             debug!("chose {best_position}");
             t.translation = best_position;
             end_landing(&mut commands, player, out_of_world, named.is_some());
-            returned.write(if context.broken() {
+            let outcome = if context.broken() {
                 ReturnedToWorld::SceneBroken
             } else {
                 ReturnedToWorld::SceneReady
-            });
+            };
+            returned.write(LoadingEvent::returned(
+                player,
+                t.translation,
+                outcome,
+                context.inspected,
+            ));
         }
         return;
     }
@@ -409,7 +433,10 @@ mod tests {
         },
     };
     use dcl_types::SceneId;
-    use scene_runner::{initialize_scene::PortableScenes, permissions::PermissionManager};
+    use scene_runner::{
+        initialize_scene::{PointerResult, PortableScenes},
+        permissions::PermissionManager,
+    };
 
     use super::*;
 
@@ -473,7 +500,7 @@ mod tests {
             );
             world.insert_resource(pointers);
             world.init_resource::<LiveScenes>();
-            world.init_resource::<Events<ReturnedToWorld>>();
+            world.init_resource::<Events<LoadingEvent>>();
             let player = world
                 .spawn((
                     PrimaryUser::default(),
@@ -494,10 +521,8 @@ mod tests {
                 world.get::<Transform>(player).unwrap().translation,
                 Vec3::new(8.0, 0.0, -8.0)
             );
-            let events = world.resource::<Events<ReturnedToWorld>>();
-            let returned: Vec<_> = events.iter_current_update_events().copied().collect();
             assert_eq!(
-                returned,
+                returned(&world),
                 if released {
                     vec![ReturnedToWorld::SceneReady]
                 } else {
@@ -570,7 +595,7 @@ mod tests {
         world.init_resource::<comms::SceneAdmission>();
         world.init_resource::<common::structs::CurrentRealm>();
         world.init_resource::<common::structs::PreviewMode>();
-        world.init_resource::<Events<ReturnedToWorld>>();
+        world.init_resource::<Events<LoadingEvent>>();
         let player = world
             .spawn((
                 PrimaryUser::default(),
@@ -585,9 +610,12 @@ mod tests {
 
     fn returned(world: &World) -> Vec<ReturnedToWorld> {
         world
-            .resource::<Events<ReturnedToWorld>>()
+            .resource::<Events<LoadingEvent>>()
             .iter_current_update_events()
-            .copied()
+            .filter_map(|event| match event {
+                LoadingEvent::Returned { outcome, .. } => Some(*outcome),
+                _ => None,
+            })
             .collect()
     }
 
@@ -652,6 +680,24 @@ mod tests {
         );
         assert_eq!(returned(&world), vec![ReturnedToWorld::SceneReady]);
         assert_eq!(last_named(&world, player), Some(("roof", true)));
+    }
+
+    #[test]
+    fn a_release_records_the_final_parcel_once() {
+        let (mut world, _) = landing(None, None);
+
+        world.run_system_once(handle_out_of_world).unwrap();
+        world.run_system_once(handle_out_of_world).unwrap();
+
+        let events: Vec<_> = world
+            .resource_mut::<Events<LoadingEvent>>()
+            .drain()
+            .collect();
+        assert!(matches!(
+            &events[..],
+            [LoadingEvent::Returned { destination, outcome: ReturnedToWorld::SceneReady, .. }]
+                if *destination == IVec2::ZERO
+        ));
     }
 
     #[test]
@@ -749,6 +795,7 @@ mod tests {
         app.add_event::<RpcCallEvent>()
             .add_event::<PermissionUsed>()
             .add_event::<ChangeRealmEvent>()
+            .add_event::<LoadingEvent>()
             .init_resource::<PermissionManager>()
             .init_resource::<AppConfig>()
             .init_resource::<CurrentRealm>()
@@ -808,6 +855,26 @@ mod tests {
         assert_eq!(landing_spawn_point(&app, player), Some(None));
         let position = app.world().entity(player).get::<Transform>().unwrap();
         assert_eq!(position.translation.xz(), Vec2::new(40.0, -40.0));
+    }
+
+    #[test]
+    fn accepted_teleports_report_where_the_player_was_before_placement() {
+        let (mut app, _) = teleports();
+        teleport(&mut app, (1, 1), None, Some("roof"));
+        let mut events = app.world_mut().resource_mut::<Events<LoadingEvent>>();
+        let before = events.drain().collect::<Vec<_>>();
+        teleport(&mut app, (2, 2), None, None);
+        let after = app
+            .world_mut()
+            .resource_mut::<Events<LoadingEvent>>()
+            .drain()
+            .collect::<Vec<_>>();
+        assert!(
+            matches!(&before[..], [LoadingEvent::ParcelRequested(origin)] if origin.source == IVec2::ZERO)
+        );
+        assert!(
+            matches!(&after[..], [LoadingEvent::ParcelRequested(origin)] if origin.source == IVec2::ONE)
+        );
     }
 
     #[test]
@@ -935,6 +1002,7 @@ mod tests {
                 hot_reload: None,
                 hash: Some("scene".to_owned()),
                 failed: false,
+                flagged: false,
             }],
         });
         let (response, answer) = RpcResultSender::channel();
@@ -1014,7 +1082,7 @@ mod tests {
         app.add_event::<RpcCallEvent>()
             .add_event::<PermissionUsed>()
             .add_event::<ChangeRealmEvent>()
-            .add_event::<ReturnedToWorld>()
+            .add_event::<LoadingEvent>()
             .init_resource::<PermissionManager>()
             .init_resource::<AppConfig>()
             .init_resource::<CurrentRealm>()

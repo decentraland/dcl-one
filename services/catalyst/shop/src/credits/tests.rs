@@ -7337,7 +7337,7 @@ async fn a_cart_line_is_never_priced_from_a_resale_listing() {
 }
 
 #[tokio::test]
-async fn packs_are_served_from_a_memo_until_an_admin_write() {
+async fn pack_display_is_cached_but_purchase_admission_reads_current_terms() {
     let Some(pool) = pool().await else { return };
     let credits = Credits::new(pool.clone());
     let sku = unique("qc");
@@ -7372,8 +7372,21 @@ async fn packs_are_served_from_a_memo_until_an_admin_write() {
         .unwrap();
     assert_eq!(
         credits.get_pack(&sku).await.unwrap().unwrap().credits,
+        "11",
+        "purchase admission reads a direct SQL edit without waiting for display expiry"
+    );
+
+    assert_eq!(
+        credits
+            .list_active_packs()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.sku == sku)
+            .unwrap()
+            .credits,
         "10",
-        "a direct SQL edit is invisible for the memo's lifetime"
+        "the display memo remains independent of admission"
     );
 
     spec.active = false;
@@ -8506,6 +8519,125 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
         .unwrap();
 }
 
+/// A listener whose lease another process took is still subscribed. The flag
+/// it receives after the takeover is refused and unaudited, so it
+/// cannot put a flag back after the unflag the new holder applied.
+#[tokio::test]
+async fn a_wallet_flags_listener_that_lost_its_lease_applies_nothing() {
+    let Some(pool) = pool().await else { return };
+    let credits = Credits::new(pool.clone());
+    let addr = scratch_wallet().address;
+    let fence =
+        crate::market::mirrors::tests::superseded_fence(&pool, "credits-wallet-flags").await;
+    let flag = json!({
+        "action": "flag",
+        "addresses": [addr],
+        "source": "explorer_anon_multi_accounting",
+    })
+    .to_string();
+
+    let refused = super::wallet_flags::apply_fenced(&credits, &flag, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, ApiError::Conflict(_)), "{refused:?}");
+    let unflag = json!({ "action": "unflag", "address": addr }).to_string();
+    let refused = super::wallet_flags::apply_fenced(&credits, &unflag, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, ApiError::Conflict(_)), "{refused:?}");
+
+    assert_eq!(flag_count(&pool, &addr).await, 0);
+    let audited: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ops.admin_audit WHERE actor = $1 AND target = $2")
+            .bind(super::wallet_flags::ACTOR)
+            .bind(&addr)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(audited, 0);
+}
+
+#[tokio::test]
+async fn a_wallet_flags_listener_returns_to_standby_and_resumes_after_a_refused_write() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    use crate::jobs::{JobState, Jobs, LeaseSettings, Leases};
+    use std::time::Duration;
+
+    const JOB: &str = "credits-wallet-flags";
+    let Some(db) = OwnedDatabase::new("wallet_flags_lease", Schema::Full, 8).await else {
+        return;
+    };
+    let settings = LeaseSettings {
+        poll: Duration::from_millis(100),
+        // The notification must reach the listener before the keeper detects the lost session.
+        keepalive: Duration::from_secs(300),
+        ..Default::default()
+    };
+    let jobs = Jobs::with_leases(db.pool.clone(), settings.clone());
+    super::wallet_flags::spawn(&jobs, Credits::new(db.pool.clone()), true);
+
+    let addr = scratch_wallet().address;
+    let flag = json!({"action": "flag", "addresses": [addr], "source": "test"}).to_string();
+    let unflag = json!({"action": "unflag", "address": addr}).to_string();
+    let notify = |payload| {
+        sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(super::wallet_flags::CHANNEL)
+            .bind(payload)
+            .execute(&db.pool)
+    };
+    wait_until(
+        "the first listener has subscribed and applied a flag",
+        || async {
+            notify(flag.as_str()).await.unwrap();
+            flag_count(&db.pool, &addr).await == 1
+        },
+    )
+    .await;
+
+    let pid = jobs.leases().unwrap().backend_pid().await.unwrap();
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+        .bind(pid)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(terminated);
+    let successor = Arc::new(Leases::new(db.pool.clone(), settings));
+    let held = successor
+        .try_acquire(JOB)
+        .await
+        .unwrap()
+        .expect("lease is free");
+    notify(unflag.as_str()).await.unwrap();
+    wait_until("the refused listener returns to standby", || async {
+        let job = jobs
+            .report()
+            .into_iter()
+            .find(|job| job.name == JOB)
+            .unwrap();
+        assert_ne!(
+            job.state,
+            JobState::Finished,
+            "the listener must compete again"
+        );
+        job.state == JobState::Standby
+    })
+    .await;
+    assert_eq!(flag_count(&db.pool, &addr).await, 1);
+
+    held.release().await;
+    wait_until(
+        "the same process reacquires the lease and applies an unflag",
+        || async {
+            notify(unflag.as_str()).await.unwrap();
+            flag_count(&db.pool, &addr).await == 0
+        },
+    )
+    .await;
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    drop(successor);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn a_blocked_wallet_refuses_a_spend_but_its_settlement_debit_lands() {
     let Some(pool) = pool().await else { return };
@@ -9481,8 +9613,8 @@ async fn a_reservation_under_one_operation_key_takes_one_set_of_lines() {
     }
     let (ga, gb) = (group(&id_a, &addr), group(&id_b, &addr));
     let (a, b) = tokio::join!(
-        credits.reserve_credit_group(&ga, &key, Some(&digest_a)),
-        credits.reserve_credit_group(&gb, &key, Some(&digest_b))
+        credits.reserve_credit_group(&ga, &key, Some(&digest_a), None),
+        credits.reserve_credit_group(&gb, &key, Some(&digest_b), None)
     );
     let outcomes = [a.unwrap(), b.unwrap()];
     assert_eq!(
@@ -9510,14 +9642,14 @@ async fn a_reservation_under_one_operation_key_takes_one_set_of_lines() {
         (&gb, &digest_b, &ga, &digest_a)
     };
     let replay = credits
-        .reserve_credit_group(won, &key, Some(won_digest))
+        .reserve_credit_group(won, &key, Some(won_digest), None)
         .await
         .unwrap()
         .unwrap();
     assert!(replay.replayed);
     assert_eq!(replay.id, won.id);
     let refused = credits
-        .reserve_credit_group(lost, &key, Some(lost_digest))
+        .reserve_credit_group(lost, &key, Some(lost_digest), None)
         .await
         .unwrap();
     assert!(
@@ -13650,7 +13782,10 @@ fn stalling_state(pool: &PgPool, proxy: &StallProxy) -> SharedState {
         .balance_changes =
         super::stream::BalanceChanges::with_limits(std::time::Duration::from_secs(3600), 8, 100)
             .listening_at(
-                options.host("127.0.0.1").port(proxy.port),
+                options
+                    .host("127.0.0.1")
+                    .port(proxy.port)
+                    .ssl_mode(sqlx::postgres::PgSslMode::Disable),
                 std::time::Duration::from_millis(300),
                 std::time::Duration::from_secs(2),
             );
@@ -13867,6 +14002,7 @@ async fn a_grouped_purchase_is_reported_per_line() {
                 lines: &lines,
             },
             &unique("authz-group"),
+            None,
             None,
         )
         .await
@@ -14186,5 +14322,284 @@ async fn a_purchase_the_ledger_already_holds_is_not_reported_again() {
         None,
         "already reported with the purchase"
     );
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn replica_pack_purchases_use_fresh_offers_and_settle_original_terms() {
+    let Some(db) =
+        crate::db::scratch::OwnedDatabase::new("fresh_pack", crate::db::scratch::Schema::Full, 5)
+            .await
+    else {
+        return;
+    };
+    let replica_pool = PgPool::connect(&db.url).await.unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<HashMap<String, String>>::new()));
+    let intent_seen = seen.clone();
+    let checkout_seen = seen.clone();
+    let stripe = Router::new()
+        .route(
+            "/v1/payment_intents",
+            axum::routing::post(move |body: String| {
+                let seen = intent_seen.clone();
+                async move {
+                    let fields = url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect();
+                    seen.lock().unwrap().push(fields);
+                    axum::Json(json!({"id":"pi_fresh_offer", "client_secret":"secret_stub"}))
+                }
+            }),
+        )
+        .route(
+            "/v1/checkout/sessions",
+            axum::routing::post(move |body: String| {
+                let seen = checkout_seen.clone();
+                async move {
+                    let fields = url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect();
+                    seen.lock().unwrap().push(fields);
+                    axum::Json(json!({"id":"cs_fresh_offer", "url":"https://example.com/checkout"}))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stripe_url = format!("http://{}", listener.local_addr().unwrap());
+    let stripe_task = tokio::spawn(async move { axum::serve(listener, stripe).await.unwrap() });
+    let mut settings = Settings::parse(RawSettings {
+        writes_enabled: true,
+        mock_card: true,
+        usage_chain_id: super::usage::CHAIN_AMOY,
+        stripe_webhook_secret: Some(WEBHOOK_SECRET.into()),
+        checkout_success_url: "https://example.com/success".into(),
+        checkout_cancel_url: "https://example.com/cancel".into(),
+        ..RawSettings::default()
+    })
+    .unwrap();
+    settings.stripe_secret_key = Some("sk_test_stub".into());
+    settings.stripe_api_base = stripe_url;
+    let replica: SharedState = Arc::new(State::with_sources(
+        replica_pool.clone(),
+        Outbound::for_tests(),
+        settings,
+        Arc::new(FakeMarket::default()),
+        Arc::new(MockBroker::configured()),
+        None,
+    ));
+    let operator = Credits::new(db.pool.clone());
+    let spec = |credits, price_cents, currency, active| PackSpec {
+        sku: "fresh-offer",
+        title: "Fresh",
+        credits,
+        price_cents,
+        currency,
+        active,
+        sort_order: 0,
+    };
+    operator
+        .admin_create_pack(spec("10", 100, "usd", true), "operator", &json!({}))
+        .await
+        .unwrap();
+    replica.credits.list_active_packs().await.unwrap();
+    operator
+        .admin_update_pack(spec("25", 250, "eur", true), "operator", &json!({}))
+        .await
+        .unwrap();
+    let app = app(replica.clone());
+    let wallet = scratch_wallet();
+    let (status, intent) = call(
+        &app,
+        &wallet,
+        "post",
+        "/credits/packs/fresh-offer/intent",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{intent}");
+    assert_eq!(intent["priceCents"], 250);
+    assert_eq!(intent["currency"], "eur");
+    assert_eq!(intent["credits"], "25");
+    let (status, checkout) = call(
+        &app,
+        &wallet,
+        "post",
+        "/credits/credits/checkout",
+        &[],
+        Some(json!({"packId":"fresh-offer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{checkout}");
+    let (status, mock) = call(
+        &app,
+        &wallet,
+        "post",
+        "/credits/packs/fresh-offer/mock-purchase",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{mock}");
+    assert_eq!(mock["creditsGranted"], "25");
+    {
+        let sent = seen.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["amount"], "250");
+        assert_eq!(sent[0]["currency"], "eur");
+        assert_eq!(sent[0]["metadata[credits]"], "25");
+        assert_eq!(sent[1]["line_items[0][price_data][unit_amount]"], "250");
+        assert_eq!(sent[1]["line_items[0][price_data][currency]"], "eur");
+    }
+    let terms: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT credits::text, amount_cents, currency FROM credits.purchases WHERE address = $1",
+    )
+    .bind(&wallet.address)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        terms,
+        vec![
+            ("25".into(), 250, "eur".into()),
+            ("25".into(), 250, "eur".into()),
+        ]
+    );
+    operator
+        .admin_update_pack(spec("40", 400, "usd", false), "operator", &json!({}))
+        .await
+        .unwrap();
+    let fresh_wallet = scratch_wallet();
+    for (path, body, expected) in [
+        (
+            "/credits/packs/fresh-offer/intent",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/credits/credits/checkout",
+            Some(json!({"packId":"fresh-offer"})),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/credits/packs/fresh-offer/mock-purchase",
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, response) = call(&app, &fresh_wallet, "post", path, &[], body).await;
+        assert_eq!(status, expected, "{path}: {response}");
+    }
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        2,
+        "deactivation reaches no provider"
+    );
+    assert_eq!(
+        replica
+            .credits
+            .list_active_packs()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.sku == "fresh-offer")
+            .unwrap()
+            .price_cents,
+        100,
+        "display cache still holds old offer; admission did not use it"
+    );
+    let mut paid: Value = serde_json::from_str(&payment_intent_succeeded(
+        "evt_fresh_offer",
+        "pi_fresh_offer",
+        250,
+    ))
+    .unwrap();
+    paid["data"]["object"]["currency"] = json!("eur");
+    let (status, result) = deliver(&app, &paid.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let paid = session_event(
+        "evt_fresh_checkout",
+        "checkout.session.completed",
+        "cs_fresh_offer",
+        Some("paid"),
+        250,
+        "eur",
+    );
+    let (status, result) = deliver(&app, &paid).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert!(
+        balance_is(&db.pool, &wallet.address, "75").await,
+        "25 mock + two admitted 25-credit offers"
+    );
+    stripe_task.abort();
+    replica_pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn pack_authority_lock_timeout_releases_backend_and_restores_pool_limits() {
+    let Some(db) =
+        crate::db::scratch::OwnedDatabase::new("pack_timeout", crate::db::scratch::Schema::Full, 2)
+            .await
+    else {
+        return;
+    };
+    let reader = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&db.url)
+        .await
+        .unwrap();
+    sqlx::query("SET statement_timeout = '60s'")
+        .execute(&reader)
+        .await
+        .unwrap();
+    sqlx::query("SET lock_timeout = '7s'")
+        .execute(&reader)
+        .await
+        .unwrap();
+    let settings_sql = "SELECT pg_backend_pid(), current_setting('statement_timeout'), \
+                        current_setting('lock_timeout')";
+    let before: (i32, String, String) = sqlx::query_as(settings_sql)
+        .fetch_one(&reader)
+        .await
+        .unwrap();
+    let mut blocker = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE credits.packs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let credits = Credits::new(reader.clone());
+    let started = std::time::Instant::now();
+    let error = credits.get_pack("locked-offer").await.unwrap_err();
+    assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    // The table remains locked. Reusing this exact backend proves the cancelled
+    // SELECT ended server-side and its transaction was rolled back.
+    let after: (i32, String, String) = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        sqlx::query_as(settings_sql).fetch_one(&reader),
+    )
+    .await
+    .expect("pack read must free its backend before the table lock is released")
+    .unwrap();
+    assert_eq!(after, before);
+    let transaction_open: bool =
+        sqlx::query_scalar("SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid = $1")
+            .bind(before.0)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(
+        !transaction_open,
+        "pack authority transaction must be closed"
+    );
+    blocker.rollback().await.unwrap();
+    assert!(credits.get_pack("missing-offer").await.unwrap().is_none());
+    let after_success: (i32, String, String) = sqlx::query_as(settings_sql)
+        .fetch_one(&reader)
+        .await
+        .unwrap();
+    assert_eq!(after_success, before);
+    reader.close().await;
     db.drop().await;
 }

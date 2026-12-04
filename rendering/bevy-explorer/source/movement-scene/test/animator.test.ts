@@ -86,3 +86,63 @@ test('a trigger lasts the one update it is set in', () => {
   assert.equal(a.update({ ready: true }, 0.1).state, 'A', 'the trigger of the update before no longer counts')
   assert.equal(a.update({ go: true, ready: true }, 0.1).state, 'B')
 })
+
+test('a state that starts on a clip variant is as long as the variant', () => {
+  // B plays B2, twice as long as B, when it starts with `alt`; B leaves at the exit time 0.5
+  const c = machine({ A: [go('B', { when: on('toB') })], B: [go('C', { exitTime: 0.5 })], C: [] })
+  c.states.B.variant = { when: on('alt'), clips: { B: 'B2' } }
+  c.clips.B2 = { length: 2, loop: true }
+  const exit = (alt: boolean) => {
+    const a = new Animator(c)
+    assert.equal(a.update({ toB: true, alt }, 0.25).clip, alt ? 'B2' : 'B')
+    for (let n = 1; n <= 12; n++) if (a.update({}, 0.25).state === 'C') return n * 0.25
+    return NaN
+  }
+  assert.equal(exit(false), 0.5)
+  assert.equal(exit(true), 1)
+})
+
+test('a state whose clip the caller picks times its exit by its tree', () => {
+  // B's tree has one child, B2, twice as long as A; B leaves at the exit time 0.5, 1 s after it starts
+  const c = machine({ A: [go('B', { when: on('toB') })], B: [go('C', { exitTime: 0.5 })], C: [] })
+  c.states.B.motion = { scene: 'pose', tree: { param: 'x', children: [{ clip: 'B2', at: 0 }] } }
+  c.clips.B2 = { length: 2, loop: true }
+  const a = new Animator(c)
+  assert.equal(a.update({ toB: true }, 0.25).scene, 'pose')
+  let n = 1
+  while (n <= 12 && a.update({}, 0.25).state !== 'C') n++
+  assert.equal(n * 0.25, 1)
+})
+
+test('a table with a clip or a state that cannot be timed is refused', () => {
+  const table = (edit: (c: AnimatorController) => void) => () => {
+    const c = machine({ A: [go('B', { when: on('toB') })], B: [go('A', { exitTime: 1 })] })
+    edit(c)
+    return new Animator(c)
+  }
+  assert.doesNotThrow(table(() => {}))
+  assert.throws(table((c) => { c.clips.B.length = 0 }), /B: B is 0 s long/)
+  assert.throws(table((c) => { delete c.clips.B }), /B: B is not in the table's clips/)
+  assert.throws(table((c) => { c.states.B.speed = 0 }), /B: speed 0/)
+  assert.throws(table((c) => { c.states.B.motion = { param: 'x', children: [{ clip: 'B', at: 0, timeScale: -1 }] } }),
+    /B: B at a time scale of -1/)
+  assert.throws(table((c) => { c.states.B.motion = { scene: 'pose' } }), /B -> A needs a length B does not have/)
+  assert.throws(table((c) => { c.states.A.transitions[0].to = 'D' }), /A -> D: no such state/)
+  assert.throws(table((c) => { c.states.A.transitions[0].duration = -1 }), /A -> B: duration -1/)
+})
+
+test('a state that keeps the previous clip is left only by a fixed duration', () => {
+  // B keeps A's clip, so its length is A's, not one of its own
+  const table = (edit: (c: AnimatorController) => void) => () => {
+    const c = machine({ A: [go('B', { when: on('toB') })], B: [go('A', { when: on('toA') })] })
+    c.states.B.motion = 'previous'
+    edit(c)
+    return new Animator(c)
+  }
+  assert.doesNotThrow(table(() => {}))
+  assert.throws(table((c) => { c.states.B.transitions[0].exitTime = 0.5 }), /B -> A needs a length B does not have/)
+  assert.throws(table((c) => { c.states.B.transitions[0].fixed = false }), /B -> A needs a length B does not have/)
+  // an Any State transition leaves every state, B included
+  assert.throws(table((c) => { c.any.push(go('A', { when: on('any'), fixed: false, duration: 0.1 })) }),
+    /Any State -> A needs a length B does not have/)
+})

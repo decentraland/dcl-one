@@ -137,7 +137,7 @@ async fn serve_upstream(
                 if offset == 0 && fail_first_page {
                     return Err(StatusCode::INTERNAL_SERVER_ERROR);
                 }
-                let index = (offset / page) as usize;
+                let index = usize::try_from(offset / page).unwrap();
                 let data = pages.get(index).cloned().unwrap_or_default();
                 Ok(Json(json!({"ok": true, "total": total, "data": data})))
             }
@@ -207,7 +207,10 @@ async fn mirrored_worlds_serve_the_upstream_shape() {
     let (status, body) = get_json(&pool, "/api/worlds?limit=100&offset=0").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ok"], Value::Bool(true));
-    assert_eq!(body["total"].as_i64(), Some(rows.len() as i64));
+    assert_eq!(
+        body["total"].as_i64(),
+        Some(i64::try_from(rows.len()).unwrap())
+    );
     let served = body["data"].as_array().expect("data array");
     assert_eq!(served.len(), rows.len());
     for upstream in &rows {
@@ -2627,7 +2630,10 @@ async fn live_worlds_pass_against_places_decentraland_org() {
     assert!(out.complete, "{out:?}");
     assert!(out.upserted > 1000, "{out:?}");
     let mirrored = count(&pool, "SELECT count(*) FROM explore.place WHERE world").await;
-    assert_eq!(mirrored, out.upserted as i64 - out.skipped_rows as i64);
+    assert_eq!(
+        mirrored,
+        i64::try_from(out.upserted).unwrap() - i64::try_from(out.skipped_rows).unwrap()
+    );
     let (status, body) = get_json(&pool, "/api/worlds?limit=3&order_by=most_active").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["total"].as_i64(), Some(mirrored));
@@ -2985,5 +2991,208 @@ async fn starting_with_the_opt_in_adopts_the_mirrored_rows_for_their_owners_once
         .await,
         1
     );
+    db.teardown().await;
+}
+
+/// A fence of `name` that another acquisition of the lease has replaced, as a
+/// pass holds it once a second process took its lease; the jobs keep the
+/// session.
+async fn superseded_fence(pool: &PgPool, name: &str) -> (Jobs, catalyst::jobs::Fence) {
+    let namespace = format!("explore-mirrors-{}-{name}", std::process::id());
+    let jobs = Jobs::with_leases(
+        pool.clone(),
+        catalyst::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let guard = jobs
+        .leases()
+        .unwrap()
+        .try_acquire(name)
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = guard.fence().clone();
+    let claimed = sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 \
+         WHERE namespace = $1 AND name = $2",
+    )
+    .bind(&namespace)
+    .bind(name)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
+    (jobs, fence)
+}
+
+/// A worlds page read before another process took the lease lands after that
+/// process's newer one: its `disabled = true` would start a removal of a world
+/// the upstream lists. The fenced pass writes no row, cursor or pass marker.
+#[tokio::test]
+async fn a_worlds_pass_whose_lease_was_taken_writes_nothing_and_starts_no_removal() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let world = synthetic_world(1);
+    let id = world["id"].as_str().unwrap().to_string();
+    assert!(places_mirror::upsert_world(&pool, &world).await.unwrap());
+    let before: (bool, chrono::NaiveDateTime) =
+        sqlx::query_as("SELECT disabled, fetched_at FROM explore.place WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!before.0);
+
+    let mut stale = world.clone();
+    stale["disabled"] = json!(true);
+    let up = serve_upstream(
+        "/api/worlds",
+        vec![vec![stale, synthetic_world(2)]],
+        100,
+        false,
+        vec![],
+        None,
+    )
+    .await;
+    let (jobs, fence) = superseded_fence(&pool, "worlds-mirror").await;
+    let refused = places_mirror::run_worlds_pass_fenced(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+        Some(&fence),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("was taken again"),
+        "{refused:#}"
+    );
+    let after: (bool, chrono::NaiveDateTime) =
+        sqlx::query_as("SELECT disabled, fetched_at FROM explore.place WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(after, before, "the listed world keeps the newer read");
+    assert_eq!(count(&pool, "SELECT count(*) FROM explore.place").await, 1);
+    assert_eq!(
+        count(&pool, "SELECT count(*) FROM explore.place_removal_pending").await,
+        0
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.mirror_state \
+             WHERE mirror = 'worlds' AND (next_offset <> 0 OR last_pass_at IS NOT NULL)"
+        )
+        .await,
+        0,
+        "the cursor stays where the pass found it"
+    );
+
+    // The places leg makes the same check.
+    let up = serve_upstream(
+        "/api/places",
+        vec![vec![json!({"id": "stale-place", "base_position": "1,1"})]],
+        100,
+        false,
+        vec![],
+        None,
+    )
+    .await;
+    let refused = places_mirror::run_places_pass_fenced(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &RETRY,
+        &CancellationToken::new(),
+        Some(&fence),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("was taken again"),
+        "{refused:#}"
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM explore.place").await, 1);
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.mirror_state \
+             WHERE mirror = 'places' AND (last_error IS NOT NULL OR last_pass_at IS NOT NULL)"
+        )
+        .await,
+        0,
+        "a fenced pass records nothing over the pass that replaced it"
+    );
+    jobs.shutdown(Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+/// An events pass another process replaced writes no row, and a page read
+/// before the adoption inserts no `origin = 'upstream'` row after it: nothing
+/// would adopt that row again.
+#[tokio::test]
+async fn an_events_page_after_the_lease_was_taken_or_the_adoption_inserts_nothing() {
+    let Some(db) = db::scratch_database().await else {
+        return;
+    };
+    let pool = db.pool.clone();
+    let events = fixture_events();
+    let up = serve_upstream(
+        "/api/events",
+        vec![events[..3].to_vec()],
+        500,
+        false,
+        vec![],
+        None,
+    )
+    .await;
+    let (jobs, fence) = superseded_fence(&pool, "events-mirror").await;
+    let refused = events_mirror::run_pass_fenced(
+        &client(),
+        &pool,
+        &up.source(),
+        HOUR,
+        &CancellationToken::new(),
+        Some(&fence),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("was taken again"),
+        "{refused:#}"
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM explore.event").await, 0);
+
+    // The same page, current this time, then the adoption.
+    assert!(
+        events_mirror::upsert_event(&pool, &events[0])
+            .await
+            .unwrap()
+    );
+    assert_eq!(events_mirror::adopt_upstream(&pool).await.unwrap(), Some(1));
+    let late = events_mirror::upsert_event(&pool, &events[1])
+        .await
+        .unwrap_err();
+    assert!(format!("{late:#}").contains("adopted"), "{late:#}");
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM explore.event WHERE origin = 'local'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM explore.event").await, 1);
+    jobs.shutdown(Duration::from_secs(2)).await;
     db.teardown().await;
 }

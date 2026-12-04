@@ -528,9 +528,21 @@ pub struct WorldsConfig {
     #[arg(long, env = "BLOCKED_WORLD_NAMES", default_value = "")]
     pub blocked_world_names: String,
 
-    /// The NATS broker `serve` (comms' one link) and `catalyst pulse` meet on; unset, no island is ever delivered.
+    /// The NATS broker shared by Serve and Pulse. Required by Serve unless standalone mode is enabled.
     #[arg(long, env = "NATS_URL")]
     pub nats_url: Option<String>,
+
+    /// Permit one Serve process to run without a broker. A configured broker still carries fanout.
+    #[arg(
+        long,
+        env = "SERVE_STANDALONE",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false
+    )]
+    pub serve_standalone: bool,
 
     #[arg(
         long,
@@ -619,7 +631,7 @@ pub fn parse_island_changed_dedup_ms(input: &str) -> Result<f64, String> {
 pub fn parse_ban_sweep_interval_ms(input: &str) -> Result<u64, String> {
     let ms = parse_numeric_prefix(input, "BAN_SWEEP_INTERVAL_MS")?;
     Ok(if (1.0..=2_147_483_647.0).contains(&ms) {
-        ms as u64
+        catalyst_shared::casts::f64_to_u64(ms)
     } else {
         1
     })

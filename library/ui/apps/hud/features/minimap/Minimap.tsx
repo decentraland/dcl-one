@@ -48,6 +48,7 @@ import {
 import { MinimapSettings } from './MinimapSettings'
 import { SceneRestrictions } from './SceneRestrictions'
 import type { MapState, MinimapState } from '../session/useEngineSession'
+import { useOptionalSession } from '../session/SessionContext'
 import type { EngineViewportRegion, MinimapStyle } from '@explorer-core/engine/protocol'
 import { hudInsetRef } from '../../lib/hudInset'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
@@ -353,11 +354,12 @@ export const Minimap = memo(function Minimap({
     teleportToPlace(start.x, start.y)
   }, [home, teleportToPlace])
 
+  const fetchSatelliteTile = useOptionalSession()?.fetchSatelliteTile
   const tiles = useMemo(() => {
-    if (effectiveStyle === 'satellite') return <SatelliteTiles chunks={chunks} />
+    if (effectiveStyle === 'satellite') return <SatelliteTiles chunks={chunks} fetchTile={fetchSatelliteTile} />
     if (effectiveStyle === 'parcel') return <ParcelTiles tile={parcelTile} />
     return null
-  }, [effectiveStyle, chunks, parcelTile])
+  }, [effectiveStyle, chunks, parcelTile, fetchSatelliteTile])
 
   const cameraStyle = effectiveStyle === 'imposters'
   const cutout = open && cameraStyle && cameraReady
@@ -378,7 +380,7 @@ export const Minimap = memo(function Minimap({
             (bevy-ui-scene's widget said "empty scene" for the same case). */}
         <span className={styles.title}>{sceneTitle || 'Empty parcel'}</span>
         <div className={styles.actions}>
-          {minimap.restrictions.length > 0 && <SceneRestrictions restrictions={minimap.restrictions} />}
+          {(minimap.restrictions.length > 0 || minimap.sceneBan != null) && <SceneRestrictions restrictions={minimap.restrictions} ban={minimap.sceneBan} />}
           {linkRealm != null && (
             <button
               type="button"

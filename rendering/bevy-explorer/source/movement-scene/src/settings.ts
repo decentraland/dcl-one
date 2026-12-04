@@ -13,15 +13,10 @@ export const settings = {
   dampTimeGround: HORIZONTAL_DAMP_TIME_GROUND,
 
   // --- Animation phasing ---
-  // Horizontal speed (m/s) above which the run clip is used instead of walk.
-  walkRunThreshold: 2.6,
-  // Horizontal speed (m/s) above which we leave idle and play walk/run.
-  moveGate: 0.1,
-  sprintThreshold: 9.5,          // h-speed boundary: jog clip below, run clip above
-  // Cross-fade time (s) into each locomotion clip (smooth gait changes).
-  transWalk: 0.2,
-  transRun: 0.2,
-  transIdle: 0.2,
+  // Cross-fade time (s) between the locomotion clips, Idle, Walk, Jog and Run, either way. The clip switches at the
+  // movement blend's midpoint between two gaits, half a gait after the tree starts moving weight to the next one, so a
+  // short fade keeps the shown gait close to the ground speed.
+  transLocomotion: 0.1,
   // --- Glide pose selection ---
   // Turn rate (deg/s) at which the glide bank reaches its full angle (GLIDE_TILT_FULL_ANGLE).
   glideLeanRate: 300,

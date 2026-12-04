@@ -9,7 +9,10 @@ use crate::{
 };
 use alloy_core::primitives::Address;
 use bevy::{platform::collections::HashMap, prelude::*};
-use dcl_component::proto_components::kernel::apis::VideoTracksActiveStreamsResponse;
+use dcl_component::{
+    proto_components::kernel::apis::VideoTracksActiveStreamsResponse,
+    transform_and_parent::DclTranslation,
+};
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, sync::Arc};
 pub use tokio_util::sync::CancellationToken;
@@ -187,7 +190,9 @@ pub enum OpenExplorerUiResult {
 pub enum RpcOrigin {
     /// the calling scene: its root entity and its scene hash
     Scene { entity: Entity, hash: Arc<str> },
-    /// the engine itself: console and agent commands, system ui, automatic testing
+    /// the engine itself: console and agent commands, system ui, automatic testing. Only engine
+    /// code sends it; a scene's calls are always wrapped as `Scene`, so the checks that apply to
+    /// a scene's calls alone (such as `move_camera`'s containing scene) can skip it
     Engine,
 }
 
@@ -390,6 +395,108 @@ pub enum RpcCall {
     ActiveVideoStreams {
         response: RpcResultSender<VideoTracksActiveStreamsResponse>,
     },
+    GrantCredits(GrantCreditsRequest),
+}
+
+/// A scene asks its authoritative server to pay `recipient` Credits from the Credits program
+/// `program_id` for `outcome_id` (`~system/SceneCredits.grantCredits`). Only an orchestrated headless
+/// server holding the scene's Credits delegation can; anywhere else the answer is `NotAvailable`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrantCreditsRequest {
+    pub program_id: String,
+    pub recipient: String,
+    pub outcome_id: String,
+    pub response: RpcResultSender<GrantCreditsAnswer>,
+}
+
+/// `grantCredits`'s answer, shaped like the protocol's `GrantCreditsResponse`
+/// (`library/protocol`'s `kernel/apis/scene_credits.proto`). A paid answer carries the whole
+/// receipt: `replayed`, `receipt_id` and `credits` (whole Credits as a decimal string), and no
+/// `error`. A refusal carries only `error`, a `GrantCreditsError` number.
+///
+/// Every field is always serialized: the native scene<->renderer IPC encodes this struct by
+/// position (`rmp_encode`), so a skipped field would shift the rest. The value handed to scene code
+/// leaves out the fields an answer does not carry, and is built at the op (`dcl_js::scene_credits`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantCreditsAnswer {
+    pub ok: bool,
+    pub error: Option<i32>,
+    pub replayed: Option<bool>,
+    pub receipt_id: Option<String>,
+    pub credits: Option<String>,
+}
+
+/// The protocol's `GrantCreditsError`, numbered as in `library/protocol`'s
+/// `kernel/apis/scene_credits.proto`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum GrantCreditsError {
+    Unspecified = 0,
+    NotAvailable = 1,
+    InvalidRequest = 2,
+    RateLimited = 3,
+    Unavailable = 4,
+    NotAuthorized = 5,
+    RecipientNotConnected = 6,
+    ProgramPaused = 7,
+    OutsideSchedule = 8,
+    BudgetExhausted = 9,
+    ProgramCapReached = 10,
+    PlayerCapReached = 11,
+    RequirementNotMet = 12,
+    RecipientNotEligible = 13,
+}
+
+impl GrantCreditsAnswer {
+    pub fn paid(replayed: bool, receipt_id: String, credits: u64) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            replayed: Some(replayed),
+            receipt_id: Some(receipt_id),
+            credits: Some(credits.to_string()),
+        }
+    }
+
+    pub fn refused(error: GrantCreditsError) -> Self {
+        Self {
+            ok: false,
+            error: Some(error as i32),
+            replayed: None,
+            receipt_id: None,
+            credits: None,
+        }
+    }
+}
+
+impl RpcCall {
+    /// The move `movePlayerTo` asks for, from a scene's op and the console's `/move_player_to`
+    /// alike: the player to `position`, turned to face `avatar_target` (`camera_target` when there
+    /// is none), and the camera turned to the direction from `position` to `camera_target`. Points
+    /// are Decentraland coordinates: relative to the scene's base parcel from a scene, in the world
+    /// from the engine.
+    pub fn move_player(
+        position: [f32; 3],
+        camera_target: Option<[f32; 3]>,
+        avatar_target: Option<[f32; 3]>,
+        duration: Option<f32>,
+        response: Option<RpcResultSender<bool>>,
+    ) -> Self {
+        let bevy = |point| DclTranslation(point).to_bevy_translation();
+        let to = bevy(position);
+        RpcCall::MovePlayer {
+            to,
+            looking_at: avatar_target.or(camera_target).map(bevy),
+            duration,
+            camera_rotation: camera_target.map(|target| {
+                Transform::IDENTITY
+                    .looking_at(bevy(target) - to, Vec3::Y)
+                    .rotation
+            }),
+            response,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

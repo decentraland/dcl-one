@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { EMOTE_MOVE_BLEND, emoteWaits } from '../src/animation-parameters'
 import { Animator, Params } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
-import { EMOTE_MOVE_BLEND, emoteWaits } from '../src/index'
 
 const DT = 1 / 60
 

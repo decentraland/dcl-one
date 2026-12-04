@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Animator, Params, Pose } from '../src/animator'
+import { animationGrounded, AnimationParameters, nextSlideBlend, SLIDE_ANGLE, slopeContact } from '../src/animation-parameters'
+import { Animator, Pose } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
-import { animationGrounded, nextSlideBlend, SLIDE_ANGLE, slopeContact } from '../src/index'
+import { GlideProp } from '../src/glide-prop'
 
 const ANIM = 'assets/animations/'
 const DT = 1 / 60
@@ -11,24 +12,19 @@ const DT = 1 / 60
 // the model stands on the ground, the distance moved over the tick (m) and the vertical speed (m/s).
 type Tick = { steepAngle: number; grounded: boolean; moved: number; vy: number }
 
-// The base layer fed the slope as the scene feeds it each tick, at a jog's movement blend.
+// The animation parameters and the base layer fed the slope as the scene feeds them each tick, jogging.
 class SlopeAnimation {
+  readonly parameters = new AnimationParameters()
   readonly animator = new Animator(CHARACTER_ANIMATOR)
-  slideBlend = 0
   isGrounded = true
 
-  update(t: Tick, extra: Params = {}): Pose {
-    const slope = slopeContact(t.steepAngle, t.grounded, false, t.moved)
-    this.slideBlend = nextSlideBlend(this.slideBlend, slope.sliding, DT)
-    this.isGrounded = animationGrounded(t.grounded, slope.onSteepSlope, slope.stuck)
-    return this.animator.update({
-      MovementBlend: 2,
-      IsGrounded: this.isGrounded,
-      IsFalling: !this.isGrounded && t.vy < -3,
-      IsLongFall: !this.isGrounded && t.vy < -8,
-      SlideBlend: this.slideBlend,
-      ...extra,
+  update(t: Tick): Pose {
+    const { params } = this.parameters.update({
+      gait: 'jog', horizontalSpeed: 8, verticalSpeed: t.vy, grounded: t.grounded, jumpCount: 0, isDoubleJump: false,
+      jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, steepAngle: t.steepAngle, moved: t.moved,
     }, DT)
+    this.isGrounded = params.IsGrounded === true
+    return this.animator.update(params, DT)
   }
 }
 

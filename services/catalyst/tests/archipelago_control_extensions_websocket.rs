@@ -381,7 +381,7 @@ async fn current_owner(
     catalyst::comms::archipelago::control_v4::V4Owner {
         address,
         session,
-        epoch: epoch as u64,
+        epoch: u64::try_from(epoch).unwrap(),
     }
 }
 
@@ -614,9 +614,14 @@ async fn configured_legacy_heartbeat_reaches_real_pulse_clustering_over_nats() {
             .with_bus(bus),
     );
     let jobs = catalyst::jobs::Jobs::new();
-    let state = catalyst::comms::archipelago::build_state(Settings::for_tests(), gatekeeper, &jobs)
-        .await
-        .unwrap();
+    let state = catalyst::comms::archipelago::build_state(
+        Settings::for_tests(),
+        gatekeeper,
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
+        &jobs,
+    )
+    .await
+    .unwrap();
     archipelago::start_island_feed(&state, &jobs);
     assert!(state.control_v4.is_available());
     let port = archipelago::serve(state.clone()).await;
@@ -1160,7 +1165,11 @@ async fn configured_heartbeats_coalesce_legacy_intents_without_per_heartbeat_own
         tracing_subscriber::registry().with(OwnerReads(reads.clone())),
     );
     for sample in 0..20 {
-        send(&mut socket, &heartbeat(sample as f32)).await;
+        send(
+            &mut socket,
+            &heartbeat(f32::from(i16::try_from(sample).unwrap())),
+        )
+        .await;
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     legacy_barrier(&mut socket, 20).await;

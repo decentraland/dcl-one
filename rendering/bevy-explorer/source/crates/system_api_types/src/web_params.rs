@@ -64,7 +64,8 @@ pub struct WebParam {
     pub doc: String,
 }
 
-/// The portable scene set that runs when `--portables` / `?portables=` is absent.
+/// The portable scene set that runs when `--portables` / `?portables=` is absent and the host
+/// ships no movement scene (`bundled_portables`): the movement scene's world.
 pub const DEFAULT_PORTABLES: &str = "movecontroller.dcl.eth";
 
 /// The web-only half of a parameter's declaration, keyed by the [`LaunchOptions`] field.
@@ -85,9 +86,13 @@ fn delivery(field: &str) -> Delivery {
         | "gpu_bytes_per_frame"
         | "compute_threads"
         | "autopilot"
+        | "autopilot_walk_to"
+        | "autopilot_avatars"
         | "ff" => Launch,
-        "editor" | "hold_world" | "session_id" | "campaign_anon_user_id" => Host,
-        "base_domain" => Resolved,
+        "editor" | "hold_world" | "session_id" | "campaign_anon_user_id" | "bundled_portables" => {
+            Host
+        }
+        "base_domain" | "gateway" => Resolved,
         other => {
             panic!("launch option `{other}` has no web delivery — add it to web_params::delivery")
         }
