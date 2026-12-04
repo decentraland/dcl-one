@@ -417,11 +417,8 @@ pub(crate) fn load_scene_javascript(
                 }
             }
         } else {
-            // deliberately not base_domain-derived: renderer-artifacts is only deployed
-            // on decentraland.org (no zone or custom-domain equivalents)
-            ipfas.load_url_uncached(
-                "https://renderer-artifacts.decentraland.org/sdk6-adaption-layer/main/index.min.js",
-            )
+            // the adapter is part of the build; it loads the scene's own SDK6 code itself
+            ipfas.asset_server().add(crate::sdk6_adapter::scene_js())
         };
 
         let crdt_component_interfaces = CrdtComponentInterfaces(HashMap::from_iter(

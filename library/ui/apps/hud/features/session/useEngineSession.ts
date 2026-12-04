@@ -9,7 +9,7 @@ import type { LaunchHostOptions } from '@explorer-core/engine/engineRpc'
 import { fetchCrowd, recordVisit } from '@explorer-core/features/lobby/lobbyApi'
 import { type GotoTarget, randomParcel, worldOfRealm } from '@explorer-core/features/lobby/goto'
 import { answerItemPurchase, type PurchaseSceneItem } from '../itemPurchase/answer'
-import type { PlatformBanNotice, PortableInfo, PortableState, SatelliteView, ShopRefusal, WorldAccessVerdict } from '@explorer-core/engine/generated'
+import type { PlatformBanNotice, PortableInfo, PortableState, SatelliteView, SceneBanScope, ShopRefusal, WorldAccessVerdict } from '@explorer-core/engine/generated'
 import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type GiftingPageMessage, type GiftingQueryRequest, type PassportPreviewMessage, type PhotoModeSnapshot, type PhotoModeSource, type PreviewFocus, type PreviewNametag, type PreviewStageFraming, type SituationalReaction } from '@explorer-core/engine/protocol'
 import { clickButton, screenViewed, sessionId, track } from '@explorer-core/lib/analytics'
@@ -26,7 +26,8 @@ import { provideHudLogin, provideHudLogout, type HudLoginReply, type HudLoginReq
 import { checkRealm, realmCheckMessage } from '@explorer-core/lib/realmCheck'
 import { entryRealm } from '@hud-host'
 import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
-import { closeTopPopup, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
+import { closeTopPopup, dismissToast, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
+import { SCENE_BAN_NOTICE, SCENE_BAN_NOTICE_MS, SCENE_BAN_TOAST } from '../minimap/sceneBan'
 import { closeDebugPanel, isDebugPanelOpen, requestDebugPanel } from '../debug/useDebugPanel'
 import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
 import { toastFriendOnline, toastFriendResult } from '../friends/friendToasts'
@@ -105,6 +106,7 @@ import type {
   GalleryWriteMessage,
   GalleryWearablesMessage,
   ExternalUrlOpenedMessage,
+  PlatformBanCheckedMessage,
   SatelliteTileMessage,
   PlaceMessage,
   WorldAccessMessage,
@@ -543,6 +545,9 @@ export interface MinimapState {
   sceneTitle: string
   /** What the scene the player is standing in turns off, for the header's restrictions list. */
   restrictions: string[]
+  /** The ban that refuses the player the scene they stand in (the engine's scene admission), for the
+   *  header's mark; null while admitted, and for a platform ban, which has its own notice. */
+  sceneBan: SceneBanScope | null
   /** The place the player stands in, as Donate names it (a Genesis City parcel or a World); null in a preview,
    *  a local realm or between scenes. */
   donatePlace: DonatePlace | null
@@ -1083,7 +1088,7 @@ export const SIGNING_IN_PICK = 'Still signing in. Try again in a moment.'
 // camera-reel-service deletes the photo and its thumbnail from S3 in turn, up to 15 s each.
 export const GALLERY_DELETE_TIMEOUT_MS = 60_000
 
-type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage
+type BridgeReply = GalleryMessage | GalleryWriteMessage | GalleryWearablesMessage | ExternalUrlOpenedMessage | SatelliteTileMessage | PlaceMessage | WorldAccessMessage | GiftingPageMessage | PlatformBanCheckedMessage
 
 export type LoginStatus =
   | 'loading'
@@ -1255,8 +1260,16 @@ export interface EngineSession {
   travelError: string | null
   dismissTravelError: () => void
   /** The signed-in wallet's known platform ban (null when not banned, unknown or failed), and
-   *  whether the last travel was refused for it. */
-  platformBan: { notice: PlatformBanNotice | null; travelRefused: boolean; dismissTravelRefused: () => void }
+   *  whether the last travel was refused for it. `recheck` (a click on a ban notification) has the
+   *  engine check now; `confirmed` once that check, or the last notice when it gave no answer,
+   *  says banned. */
+  platformBan: {
+    notice: PlatformBanNotice | null
+    travelRefused: boolean
+    dismissTravelRefused: () => void
+    confirmed: boolean
+    recheck: () => Promise<void>
+  }
   /** The realm a HUD-requested travel is heading to, until the engine reports the outcome. The
    *  loader shows meanwhile. */
   travellingTo: string | null
@@ -1550,7 +1563,13 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
   const pushSystemMessageRef = useRef<(message: string) => void>(() => undefined)
   const [travelError, setTravelError] = useState<string | null>(null)
   const [platformBan, setPlatformBan] = useState<PlatformBanNotice | null>(null)
+  const [sceneBan, setSceneBan] = useState<SceneBanScope | null>(null)
   const [banRefusedTravel, setBanRefusedTravel] = useState(false)
+  const [banConfirmed, setBanConfirmed] = useState(false)
+  const platformBanRef = useRef(platformBan)
+  platformBanRef.current = platformBan
+  // the `signOuts` value of the re-check in flight
+  const banRecheckPending = useRef<number | null>(null)
   const [editorMode, setEditorModeState] = useState<EditorHudMode>('off')
   const [playerReady, setPlayerReady] = useState(false)
   // Ref twin of playerReady: the destination pick runs in a callback that would close over a
@@ -2886,6 +2905,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
         case 'galleryWrite':
         case 'galleryWearables':
         case 'externalUrlOpened':
+        case 'platformBanChecked':
         case 'satelliteTile':
         case 'place':
         case 'worldAccess':
@@ -2956,6 +2976,10 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'platformBan':
           setPlatformBan(msg.ban.banned ? msg.ban : null)
+          if (!msg.ban.banned) setBanConfirmed(false)
+          break
+        case 'sceneBan':
+          setSceneBan(msg.ban.scope)
           break
         case 'portables': {
           const before = portableStates.current
@@ -3717,6 +3741,25 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     async (url: string): Promise<boolean> => (await bridgeCall('externalUrlOpened', (requestId) => ({ kind: 'openExternalUrl', requestId, url })))?.ok === true,
     [bridgeCall]
   )
+  const recheckPlatformBan = useCallback(async (): Promise<void> => {
+    const signOut = signOuts.current
+    if (banRecheckPending.current === signOut) return
+    banRecheckPending.current = signOut
+    try {
+      const ban = (await bridgeCall('platformBanChecked', (requestId) => ({ kind: 'checkPlatformBan', requestId })))?.ban
+      // an answer for the account that signed out says nothing about this one
+      if (signOuts.current !== signOut) return
+      if (ban == null) {
+        // no answer: what the engine last said stands
+        setBanConfirmed(platformBanRef.current != null)
+        return
+      }
+      setPlatformBan(ban.banned ? ban : null)
+      setBanConfirmed(ban.banned)
+    } finally {
+      if (banRecheckPending.current === signOut) banRecheckPending.current = null
+    }
+  }, [bridgeCall])
   const fetchSatelliteTile = useCallback(
     async (path: string): Promise<string | null> => {
       const msg = await bridgeCall('satelliteTile', (requestId) => ({ kind: 'getSatelliteTile', requestId, path }))
@@ -4816,7 +4859,9 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     portableToasts.current = false
     // clears the ban and the refused travel, and retires the travel id and loader in flight
     setPlatformBan(null)
+    setSceneBan(null)
     setBanRefusedTravel(false)
+    setBanConfirmed(false)
     travelSeq.current++
     setTravellingTo(null)
   }, [closeAllPanels, resetEvents, setUiHidden])
@@ -5233,6 +5278,20 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     return () => clearTimeout(t)
   }, [loadingNow])
 
+  // A scene or world ban says why once the world shows, once for as long as it stands: the minimap
+  // that marks it can be hidden, and scenes loading nearby raise the loader again and again.
+  const sceneBanAnnounced = useRef(false)
+  useEffect(() => {
+    if (sceneBan == null) {
+      sceneBanAnnounced.current = false
+      dismissToast(SCENE_BAN_TOAST)
+      return
+    }
+    if (loaderActive || sceneBanAnnounced.current) return
+    sceneBanAnnounced.current = true
+    showToast(SCENE_BAN_NOTICE[sceneBan], { key: SCENE_BAN_TOAST, duration: SCENE_BAN_NOTICE_MS })
+  }, [sceneBan, loaderActive])
+
   const loadingTracker = useRef(createLoadingProgress())
   if (!loaderActive) loadingTracker.current.reset()
   const loadingProgress = loaderActive
@@ -5647,13 +5706,14 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       satelliteView,
       sceneTitle,
       restrictions: mic.sceneBlocked ? [NEARBY_VOICE_RESTRICTION] : [],
+      sceneBan,
       donatePlace: donatePlaceKey ? (JSON.parse(donatePlaceKey) as DonatePlace) : null,
       linkRealm,
       setConfig: setMinimapConfig,
       cameraReady: minimapCameraReady,
       reloadScene
     }),
-    [satelliteView, sceneTitle, mic.sceneBlocked, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
+    [satelliteView, sceneTitle, mic.sceneBlocked, sceneBan, donatePlaceKey, linkRealm, setMinimapConfig, minimapCameraReady, reloadScene]
   )
 
   return {
@@ -5687,7 +5747,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     loadingAdvances,
     travelError,
     dismissTravelError,
-    platformBan: { notice: platformBan, travelRefused: banRefusedTravel, dismissTravelRefused: dismissBanRefusedTravel },
+    platformBan: { notice: platformBan, travelRefused: banRefusedTravel, dismissTravelRefused: dismissBanRefusedTravel, confirmed: banConfirmed, recheck: recheckPlatformBan },
     travellingTo,
     fatalError,
     reload: () => location.reload(),

@@ -1,4 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
+
+let isNative = false
+vi.mock('@hud-host', async (importOriginal) => ({ ...(await importOriginal<object>()), isNativeHud: () => isNative }))
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { setBackpackOpener } from '../../features/backpack/backpackOpener'
@@ -24,6 +27,41 @@ describe('notifications panel clicks', () => {
     await userEvent.keyboard('{Enter}')
     expect(opener.mock.calls).toEqual([['wearables'], ['wearables']])
     expect(screen.queryByRole('button', { name: /Reward b/ })).toBeNull()
+  })
+
+  it('a ban warning opens Support, a ban checks the ban again, and a lifted ban opens nothing', async () => {
+    const ban = (type: string) => ({ id: type, type, timestamp: '2026', read: false, metadata: {} })
+    const recheck = vi.fn(async () => undefined)
+    const openExternalUrl = vi.fn(async (_url: string) => true)
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      render(
+        <NotificationsPanel
+          notifications={panel({ list: [ban('ban_warning'), ban('banned'), ban('ban_lifted')] })}
+          platformBan={{ recheck }}
+          openExternalUrl={openExternalUrl}
+        />
+      )
+      await userEvent.click(screen.getByRole('button', { name: /Policy Violation Detected/ }))
+      expect(open).toHaveBeenCalledOnce()
+      expect(open.mock.calls[0][0]).toMatch(/\/help\/$/)
+      expect(openExternalUrl).not.toHaveBeenCalled()
+      expect(recheck).not.toHaveBeenCalled()
+
+      // the native HUD has no tabs: the engine opens the page
+      isNative = true
+      await userEvent.click(screen.getByRole('button', { name: /Policy Violation Detected/ }))
+      expect(openExternalUrl).toHaveBeenCalledOnce()
+      expect(openExternalUrl.mock.calls[0][0]).toMatch(/\/help\/$/)
+      expect(open).toHaveBeenCalledOnce()
+
+      await userEvent.click(screen.getByRole('button', { name: /You Have Been Banned/ }))
+      expect(recheck).toHaveBeenCalledOnce()
+      expect(screen.queryByRole('button', { name: /Your Access Has Been Restored/ })).toBeNull()
+    } finally {
+      open.mockRestore()
+      isNative = false
+    }
   })
 
   it('Mark all read fires markAllRead (only when unread)', async () => {

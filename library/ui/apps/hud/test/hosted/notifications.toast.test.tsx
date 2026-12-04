@@ -57,6 +57,16 @@ describe('new-notification toasts', () => {
     expect(screen.getByText('Title b')).toBeTruthy()
   })
 
+  it('clicking a ban checks the ban again, not the panel', () => {
+    const recheck = vi.fn(async () => undefined)
+    const n = { ...fakeSession().notifications, toggle: vi.fn() }
+    render(<NotificationToastHost notifications={n} platformBan={{ recheck }} />)
+    act(() => queueNotificationToasts([notif('b', { type: 'banned', metadata: {} })]))
+    act(() => screen.getByRole('button', { name: /You Have Been Banned/ }).click())
+    expect(recheck).toHaveBeenCalledOnce()
+    expect(n.toggle).not.toHaveBeenCalled()
+  })
+
   it('clicking a reward that reached the account opens the Backpack on Wearables, not the panel', () => {
     const opener = vi.fn()
     setBackpackOpener(opener)

@@ -20,6 +20,7 @@ import type {
   PortableInfo,
   ReactionData,
   SatelliteView,
+  SceneBanNotice,
   SceneLoadingUi,
   TextureOptimizationStatus,
   VoiceChatAction,
@@ -302,6 +303,7 @@ export type PageToScene =
   | AcceptWelcomeRequest
   | OpenLegalRequest
   | OpenExternalUrlRequest
+  | CheckPlatformBanRequest
   | GetSatelliteTileRequest
   | TeleportRequest
   | ChangeRealmRequest
@@ -906,6 +908,10 @@ export interface Emote {
   description?: string
   thumbnail?: string
   rarity?: string
+  /** When the oldest and the newest owned copy were transferred to the player, in seconds. Base
+   *  emotes have neither. */
+  firstAcquiredAt?: number
+  lastAcquiredAt?: number
   /** Marketplace deep link (…/shop/item/<contract>/<itemId>) — set only for on-chain collectibles;
    *  base emotes have no listing. Resolved scene-side (see resolveShopUrls). */
   shopUrl?: string
@@ -1254,6 +1260,28 @@ export const PLATFORM_BANNED_REFUSAL = 'You are banned from Decentraland'
 export interface PlatformBanMessage {
   kind: 'platformBan'
   ban: PlatformBanNotice
+}
+
+/** Check the platform ban now (a click on a ban notification). Answered by a
+ *  PlatformBanCheckedMessage once the engine's check ends. */
+export interface CheckPlatformBanRequest {
+  kind: 'checkPlatformBan'
+  requestId: number
+}
+
+/** What the engine knows after the check a `checkPlatformBan` asked for: a failed check keeps a
+ *  ban it already knew. `ban` is null when the engine gave no answer. */
+export interface PlatformBanCheckedMessage {
+  kind: 'platformBanChecked'
+  requestId: number
+  ban: PlatformBanNotice | null
+}
+
+/** The local user's scene or world ban for the scene they stand in, whole on subscribe and on every
+ *  change (scene → page). `scope` is null while the scene's room has not refused them as banned. */
+export interface SceneBanMessage {
+  kind: 'sceneBan'
+  ban: SceneBanNotice
 }
 
 /** The engine no longer needs the password prompt answered (its realm change is over). */
@@ -2921,6 +2949,8 @@ export type SceneToPage =
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
   | PlatformBanMessage
+  | PlatformBanCheckedMessage
+  | SceneBanMessage
   | EditorSceneResultMessage
   | PortablesMessage
   | MapPinsMessage

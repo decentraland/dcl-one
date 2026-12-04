@@ -699,6 +699,27 @@ module.exports.getPlatformBanStream = async function() {
   return streamGenerator();
 }
 
+// checks the platform ban now; resolves with what is known once that check ends
+module.exports.checkPlatformBan = async function() {
+  return await Deno.core.ops.op_check_platform_ban();
+}
+
+// the local user's scene or world ban for the current scene: now, then again on every change
+// type SceneBanNotice = { scope: "scene" | "world" | null }
+module.exports.getSceneBanStream = async function() {
+  const rid = await Deno.core.ops.op_get_scene_ban_stream();
+
+  async function* streamGenerator() {
+    while (true) {
+      const next = await Deno.core.ops.op_read_scene_ban_stream(rid);
+      if (next === null) break;
+      yield next;
+    }
+  }
+
+  return streamGenerator();
+}
+
 // answer the password prompt; password null = the player gave up
 module.exports.setWorldPassword = function(body) {
     Deno.core.ops.op_set_world_password(body.password ?? null);
