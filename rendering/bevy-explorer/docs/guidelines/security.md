@@ -32,8 +32,9 @@ The native sidecar is one trust domain: the engine trusts it as a whole and reli
 isolation between the guests inside it, which is wasmtime's of one store from another. A build
 that runs scenes in V8 relies on V8's isolation between isolates instead.
 
-A scene's fault is to end that scene and no other. Natively a guest's memory stops at 512 MiB
-and its wasm stack at 4 MiB; a trap, or a panic on the scene's thread, ends the scene; and a
+A scene's fault is to end that scene and no other. Natively a guest's memory stops at 512 MiB,
+where a script is refused more as an error it can catch, and its wasm stack at 4 MiB; a trap,
+or a panic on the scene's thread, ends the scene; and a
 scene that does not answer within the engine's limit is killed at the next check of its kill
 flag, which a running guest meets every 100 ms (`crates/dcl_wasmtime/src/wasm_guest.rs`,
 `crates/dcl_wasmtime/src/lib.rs`). On web the worker is terminated. Nothing bounds what the
@@ -58,7 +59,9 @@ checked ranges.** A scene chooses every pointer, length and message its guest ha
 (`imports` and `engine_imports` in `crates/dcl_wasmtime/src/wasm_guest.rs`,
 `deploy/web/engine/scene_guest.js`). A panic there ends the scene; an abort ends the sidecar
 and every scene in it. A module the guest hands the host to compile (`jit_compile`) is given
-the guest's own memory, table and exports and nothing else.
+the guest's own memory, table and exports and nothing else. Neither host takes one over 4 MiB
+or one that brings a memory of its own, or more than 1,024 from one guest; a module refused
+leaves its functions interpreted.
 
 **The signing key stays in a process that runs no scene code, and signing stays in the
 engine.** On native the wallet lives in the engine process and never goes to the sidecar. On web

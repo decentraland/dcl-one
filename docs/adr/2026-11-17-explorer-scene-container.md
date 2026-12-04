@@ -15,9 +15,11 @@ sandbox worker's own engine on web. That had four costs:
 - **The same scene could run differently from host to host.** Each host ran it in a different
   engine, at whatever version the build or the user's browser carried, with that engine's own
   set of globals.
-- **A scene's confinement rested on the JavaScript engine.** Natively that is on V8 having no
-  weakness a hostile scene can use to leave its isolate, in a process the engine trusts. On
-  web it is on an allow-list written in JavaScript, in the realm the scene's own code runs in.
+- **A scene's confinement rested on the JavaScript engine.** An engine that runs hostile
+  JavaScript directly is open to every fault of its own that JavaScript can trigger, a class
+  of vulnerability that V8 and the browsers' engines patch regularly. Natively one such fault
+  in V8 lets a scene leave its isolate, in a process the engine trusts. On web the confinement
+  was an allow-list written in JavaScript, in the realm the scene's own code runs in.
 - **Web could not hold a scene to the network rules.** Scene code could reach the worker's raw
   `fetch` and `WebSocket`, so the network permission, a scene's allowance of requests and
   sockets and the address rules could not be enforced there, and the two platforms had two
@@ -92,6 +94,12 @@ for a set of inputs (`apps/bevy-explorer/build-scene-runtime.py`).
 ## Consequences
 
 - The default native build links no V8.
+- A scene has no JavaScript engine to attack. Its JavaScript is data to an interpreter inside
+  the guest's own memory, so a fault in that interpreter corrupts that scene's guest and
+  nothing else. To leave, a scene needs a fault in the wasm engine that wasm can trigger, or
+  in a function its guest imports from the host: a much smaller surface than V8's or a
+  browser's JavaScript engine. On web the guest's compiled modules are the part of that
+  surface a scene has a hand in, and the host bounds them.
 - A web scene is held to the same network permission, allowance and address rules as a native
   one, except on a page opened with `sceneJs`.
 - A scene's JavaScript is interpreted until a function is hot, and compiled by the guest

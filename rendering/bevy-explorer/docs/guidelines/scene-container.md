@@ -125,7 +125,9 @@ function back to the interpreter at the instruction it had reached.
   function is in the guest's function table, or with a negative number, after which those
   functions stay interpreted. The module is given the guest's memory, the guest's function
   table and the guest's own exports named `jit_*`, and nothing else: compiled code reaches
-  what the guest reaches. Native: `jit_compile` in `crates/dcl_wasmtime/src/wasm_guest.rs`.
+  what the guest reaches. A host answers with a negative number for a module over 4 MiB, for
+  one that brings a memory of its own, and once it has taken 1,024 from the guest. Native:
+  `jit_compile` in `crates/dcl_wasmtime/src/wasm_guest.rs`.
   Web: `jit_compile` in `deploy/web/engine/scene_guest.js`.
 - **When.** Functions that become hot wait to be compiled together: one, four or fifteen
   updates after the first of them (the more are compiled already, the longer), or at once

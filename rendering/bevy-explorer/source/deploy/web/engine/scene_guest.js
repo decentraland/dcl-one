@@ -25,6 +25,27 @@ const EVENT_ITEM = 2;
 // the same bound a javascript scene's heap has on native
 const MAX_GUEST_MEMORY_BYTES = 512 * 1024 * 1024;
 
+// what a guest may hand the host to compile, as the native host has it
+const MAX_JIT_MODULE_BYTES = 4 * 1024 * 1024;
+const MAX_JIT_MODULES = 1024;
+
+// Whether a module brings a memory of its own. One the guest has had compiled is given the
+// guest's, so a memory section (id 5) is not what the guest's compiler writes.
+function definesMemory(bytes) {
+  for (let at = 8; at < bytes.length; ) {
+    const id = bytes[at++];
+    let size = 0;
+    for (let shift = 0; ; shift += 7) {
+      const byte = bytes[at++];
+      size |= (byte & 0x7f) << shift;
+      if (!(byte & 0x80)) break;
+    }
+    if (id === 5) return true;
+    at += size >>> 0;
+  }
+  return false;
+}
+
 // kept from before a scene's scope is made: the host's turns come over one (`nextTurn`)
 const HostChannel = MessageChannel;
 
@@ -287,6 +308,7 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
   // from `dcl_engine` fails to instantiate, like any import outside `dcl`.
   let guest;
   let jitEnv;
+  let jitModules = 0;
   if (source !== undefined) {
     const text = encoder.encode(source);
     imports.dcl_engine = {
@@ -299,6 +321,7 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
       },
       jit_compile: (ptr, len) => {
         try {
+          if (len >>> 0 > MAX_JIT_MODULE_BYTES || jitModules >= MAX_JIT_MODULES) return -1;
           if (!jitEnv) {
             const table = guest.__indirect_function_table;
             if (!(table instanceof WebAssembly.Table)) return -1;
@@ -308,8 +331,10 @@ export async function createWasmGuest(code, ops, source, PageChannel) {
             }
           }
           const bytes = view(ptr, len).slice();
+          if (definesMemory(bytes)) return -1;
           const mod = new WebAssembly.Module(bytes);
           const inst = new WebAssembly.Instance(mod, { e: jitEnv });
+          jitModules += 1;
           const f = inst.exports.f;
           const g = inst.exports.g;
           const table = guest.__indirect_function_table;

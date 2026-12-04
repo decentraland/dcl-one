@@ -65,6 +65,12 @@ const MAX_GUEST_MEMORY_BYTES: usize = 512 * 1024 * 1024;
 
 const MAX_GUEST_STACK_BYTES: usize = 4 * 1024 * 1024;
 
+// What a guest may hand the host to compile: the interpreter guest's own compiler stops a
+// module at 2 MiB of code and makes tens of them in a scene's life. A guest that asks for more
+// is refused, and what it would have compiled stays interpreted.
+const MAX_JIT_MODULE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_JIT_MODULES: usize = 1024;
+
 // How often a running guest is interrupted to check its kill flag.
 const EPOCH_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -698,6 +704,9 @@ fn engine_imports(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
         "dcl_engine",
         "jit_compile",
         |mut caller: Caller<'_, Host>, ptr: i32, len: i32| -> wasmtime::Result<i32> {
+            if len as u32 as usize > MAX_JIT_MODULE_BYTES {
+                return Ok(-1);
+            }
             let bytes = {
                 let (data, _) = memory(&mut caller)?;
                 read(data, ptr, len)?.to_vec()
@@ -825,6 +834,10 @@ impl Guest {
                 limits: StoreLimitsBuilder::new()
                     .memory_size(MAX_GUEST_MEMORY_BYTES)
                     .table_elements(65_536)
+                    // the guest's own memory is the only one: a module it has had compiled
+                    // is given that, and one that brings another is not instantiated
+                    .memories(1)
+                    .instances(1 + MAX_JIT_MODULES)
                     .build(),
                 started: Instant::now(),
                 sampler,
@@ -2401,6 +2414,40 @@ mod tests {
         assert!(logged("caught: RangeError"), "{logs:#?}");
     }
 
+    // A script that fills the guest's memory is refused more, as an error it can catch, and
+    // the scene goes on: it does not take the process, or another scene, with it.
+    #[test]
+    #[ignore = "needs the guest built: see scene-runtime/README.md"]
+    fn a_script_that_fills_the_guests_memory_is_told_so_and_goes_on() {
+        let source = r#"
+            const { crdtSendToRenderer } = require('~system/EngineApi');
+            let ticks = 0;
+            module.exports.onStart = async function () {
+                const kept = [];
+                try {
+                    for (;;) {
+                        kept.push(new Uint8Array(8 * 1024 * 1024));
+                    }
+                } catch (error) {
+                    const blocks = kept.length;
+                    kept.length = 0;
+                    console.log('caught: ' + error.name + ', holding ' + blocks + ' blocks of 8 MiB');
+                }
+            };
+            module.exports.onUpdate = async function () {
+                ticks += 1;
+                if (ticks === 3) {
+                    console.log('ticked on, and made ' + new Uint8Array(1024 * 1024).length + ' bytes');
+                }
+                await crdtSendToRenderer({ data: new Uint8Array(0) });
+            };
+        "#;
+        let logs = interpret(source.to_owned(), &[], 8);
+        let logged = |needle: &str| logs.iter().any(|line| line.contains(needle));
+        assert!(logged("caught: InternalError"), "{logs:#?}");
+        assert!(logged("ticked on, and made 1048576 bytes"), "{logs:#?}");
+    }
+
     fn run_guest(wat: &str) -> String {
         run_guest_as(SceneId(bevy::prelude::Entity::from_raw(8)), wat, false)
     }
@@ -2408,6 +2455,12 @@ mod tests {
     /// `run_guest`, as the scene `scene_id`; with `kill`, the scene is killed once it has a
     /// thread, as one unloaded is.
     fn run_guest_as(scene_id: SceneId, wat: &str, kill: bool) -> String {
+        run_code_as(scene_id, Code::Scene(wat.as_bytes().to_vec()), kill)
+    }
+
+    /// `run_guest_as` for either kind of code: a scene's own module, or one in the
+    /// interpreter guest's place, which is given the engine's imports too.
+    fn run_code_as(scene_id: SceneId, code: Code, kill: bool) -> String {
         let (response_sx, mut response_rx) = scene_response_channel();
         let (renderer_sx, renderer_rx) = tokio::sync::mpsc::unbounded_channel();
         let (_global_sx, global_rx) = tokio::sync::broadcast::channel(8);
@@ -2419,11 +2472,10 @@ mod tests {
             false,
             false,
         );
-        let wasm = wat.as_bytes().to_vec();
         let thread = std::thread::spawn(move || {
             scene_thread(
                 SceneStart {
-                    code: Code::Scene(wasm),
+                    code,
                     initial_crdt_store: CrdtStore::default(),
                     scene_context: context,
                     storage_root: "test-wasm-scene".to_owned(),
@@ -2541,6 +2593,82 @@ mod tests {
                 (func (export "dcl_on_update") (param f64) (result i32) (i32.const 0)))"#
         ));
         assert!(error.contains("on_start"), "{error}");
+    }
+
+    // A guest's memory stops at its limit: growing past it is refused, and the guest goes on.
+    #[test]
+    fn a_guest_is_refused_memory_past_its_limit() {
+        // 16 pages are within the limit; 8192 more would pass 512 MiB
+        let error = run_guest(&format!(
+            r#"(module
+                {EXPORTS}
+                (func (export "dcl_on_start") (result i32)
+                    (if (i32.eq (memory.grow (i32.const 16)) (i32.const -1)) (then unreachable))
+                    (if (i32.ne (memory.grow (i32.const 8192)) (i32.const -1)) (then unreachable))
+                    (i32.const 0))
+                (func (export "dcl_on_update") (param f64) (result i32) (i32.const 0)))"#
+        ));
+        // not the trap: the scene ran on, and ended as one that does nothing is
+        assert!(error.contains("no renderer interaction"), "{error}");
+    }
+
+    // What a guest hands the host to compile is bounded: a module over the size limit is not
+    // read, one that brings a memory of its own is not instantiated, and no more than
+    // `MAX_JIT_MODULES` are. Each is answered with -1, which leaves the guest interpreting.
+    #[test]
+    fn what_a_guest_has_compiled_is_bounded() {
+        // (module (func (export "f"))), and the same with (memory 1)
+        const PLAIN: &str = r"\00asm\01\00\00\00\01\04\01\60\00\00\03\02\01\00\07\05\01\01f\00\00\0a\04\01\02\00\0b";
+        const WITH_MEMORY: &str = r"\00asm\01\00\00\00\01\04\01\60\00\00\03\02\01\00\05\03\01\00\01\07\05\01\01f\00\00\0a\04\01\02\00\0b";
+        // a guest in the interpreter's place, whose start is `checks`
+        let ended = |id: u32, checks: &str| {
+            let wat = format!(
+                r#"(module
+                    (import "dcl_engine" "jit_compile" (func $compile (param i32 i32) (result i32)))
+                    {EXPORTS}
+                    (table (export "__indirect_function_table") 1 funcref)
+                    (data (i32.const 1024) "{PLAIN}")
+                    (data (i32.const 2048) "{WITH_MEMORY}")
+                    (func (export "dcl_on_start") (result i32)
+                        (local $made i32) (local $tries i32)
+                        {checks}
+                        (i32.const 0))
+                    (func (export "dcl_on_update") (param f64) (result i32) (i32.const 0)))"#
+            );
+            run_code_as(
+                SceneId(bevy::prelude::Entity::from_raw(id)),
+                Code::Interpreter(Module::new(&ENGINE, wat).unwrap()),
+                false,
+            )
+        };
+        // not a trap: each check held, and the scene ended as one that does nothing is
+        let held = |error: String| assert!(error.contains("no renderer interaction"), "{error}");
+
+        let too_big = MAX_JIT_MODULE_BYTES + 1;
+        held(ended(
+            11,
+            &format!(
+                r#";; longer than the memory it would be read from: refused before it is read
+                (if (i32.ne (call $compile (i32.const 0) (i32.const {too_big})) (i32.const -1))
+                    (then unreachable))
+                (if (i32.ne (call $compile (i32.const 2048) (i32.const 36)) (i32.const -1))
+                    (then unreachable))
+                (if (i32.eq (call $compile (i32.const 1024) (i32.const 31)) (i32.const -1))
+                    (then unreachable))"#
+            ),
+        ));
+        held(ended(
+            12,
+            &format!(
+                r#"(loop $again
+                    (if (i32.ne (call $compile (i32.const 1024) (i32.const 31)) (i32.const -1))
+                        (then (local.set $made (i32.add (local.get $made) (i32.const 1)))))
+                    (local.set $tries (i32.add (local.get $tries) (i32.const 1)))
+                    (br_if $again (i32.lt_u (local.get $tries) (i32.const {tries}))))
+                (if (i32.ne (local.get $made) (i32.const {MAX_JIT_MODULES})) (then unreachable))"#,
+                tries = MAX_JIT_MODULES + 8,
+            ),
+        ));
     }
 
     // A scene killed while it starts, as one unloaded is, ends without reporting a failure.
