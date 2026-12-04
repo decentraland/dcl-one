@@ -31,6 +31,10 @@ thread_local! {
     static ON_EVENT: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
 }
 
+/// The events emitted in native tests, from whichever thread ran the system.
+#[cfg(test)]
+static EMITTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// Queues a command from the page; the next frame applies it.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -68,6 +72,8 @@ pub fn emit(event: &Event) {
     });
     #[cfg(not(target_arch = "wasm32"))]
     info!("event {json}");
+    #[cfg(test)]
+    EMITTED.lock().unwrap().push(json);
 }
 
 /// What the page can ask for.
@@ -89,6 +95,10 @@ pub enum Command {
         /// no eyes, eyebrows or mouth on the face (`disableFace`)
         #[serde(default)]
         hide_face: bool,
+        /// the page's own items among `wearables` (not a profile's or the builder's defaults): a
+        /// model of one of them that fails to load is an `error` in place of `load`
+        #[serde(default)]
+        requested: Vec<String>,
     },
     /// The wearable shown on its own in the item view, or none: a second avatar that wears only
     /// it, its body hidden (but the head, with `keepHead`, for a facial feature).
@@ -166,6 +176,9 @@ pub enum Command {
         zoom_max: Option<f32>,
         /// the zoom a reset starts at, within the range
         zoom_start: Option<f32>,
+        /// extra zoom over the zoom and its range (`zoomScale`): 2 shows the subject twice as large,
+        /// fitted or not, and the zoom steps keep their size
+        zoom_scale: Option<f32>,
         /// bring the measured middle of a fitted subject onto the view axis (the default); off, the
         /// avatar view keeps aiming at `target` and the item view at the item's origin, as the
         /// Unity renderer aims at the subject's own origin
@@ -178,6 +191,9 @@ pub enum Command {
         /// stand where the command puts it and never fit the avatar, as the Unity renderer's
         /// profile, authentication and jesus cameras do
         fixed: Option<bool>,
+        /// the host's offset (`panCamera`): metres across and up the screen and back from the
+        /// subject, in every view; replaces the last one and the drag pan
+        offset: Option<[f32; 3]>,
     },
     /// A Babylon radius step, as `changeZoom` and `changeCameraPosition` send it: metres from the
     /// Babylon preview's 3.5 m orbit, positive pulls back, within the zoom range.
@@ -194,6 +210,9 @@ pub enum Command {
         urn: String,
         #[serde(default)]
         r#loop: bool,
+        /// the emote is the previewed item: a model of it that fails to load is an `error`
+        #[serde(default)]
+        item: bool,
     },
     StopEmote,
     /// Hold the emote where it is, or let it run on.
@@ -268,6 +287,9 @@ pub enum Command {
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
+    /// The engine is up: its render device exists and its frames run. Sent once, from the first
+    /// frame, before any other event.
+    Started,
     /// The avatar is dressed and visible.
     Load,
     Error {
@@ -408,9 +430,21 @@ pub struct OrbitCamera {
     pub zoom_max: f32,
     /// where a reset puts `zoom`
     pub zoom_start: f32,
+    /// extra zoom over `zoom`, outside its range and steps
+    pub zoom_scale: f32,
     /// a fitted avatar's middle is brought onto the view axis
     pub auto_center: bool,
+    /// the drag pan, across and up the screen
     pub pan: Vec2,
+    /// the host's offset: across and up the screen and back from the subject, in every view; a
+    /// reset or a view switch keeps it
+    pub offset: Vec3,
+    /// the item's size over the size the Unity renderer scales an item to (`fit_item`): the host's
+    /// offset across the item view, in the renderer's metres, is this many of the item's. Kept up
+    /// to date with the panel's shape and the projection (`track_item_scale`)
+    pub item_scale: f32,
+    /// the measured item's size (`fit_item`)
+    pub item_size: Vec3,
     /// how much farther than `radius` the avatar's bounds need the camera, and where they move
     /// the target: set by `fit_to_bounds`, 1 and zero for an avatar of ordinary size
     pub fit: f32,
@@ -467,8 +501,12 @@ impl Default for OrbitCamera {
             zoom_min: 1.0 / 1.5,
             zoom_max: 2.0,
             zoom_start: 1.0,
+            zoom_scale: 1.0,
             auto_center: true,
             pan: Vec2::ZERO,
+            offset: Vec3::ZERO,
+            item_scale: 1.0,
+            item_size: Vec3::ONE,
             fit: 1.0,
             fit_target: Vec3::ZERO,
             item_view: false,
@@ -495,10 +533,11 @@ impl Default for OrbitCamera {
 impl OrbitCamera {
     /// Where the camera stands from the target, at the current zoom.
     pub fn distance(&self) -> f32 {
+        let zoom = self.zoom * self.zoom_scale;
         if self.item_view {
-            self.item_distance / self.zoom
+            self.item_distance / zoom
         } else {
-            self.radius * self.fit / self.zoom
+            self.radius * self.fit / zoom
         }
     }
 
@@ -543,6 +582,31 @@ impl OrbitCamera {
         }
     }
 
+    /// The host's offset, in place of the last one and of the drag pan, the one an instant switch
+    /// kept included.
+    pub fn set_offset(&mut self, offset: Vec3) {
+        self.offset = offset;
+        self.pan = Vec2::ZERO;
+        if let Some(kept) = self.stash.as_mut() {
+            kept.3 = Vec2::ZERO;
+        }
+    }
+
+    /// Where the camera stands from its place in front of the subject, in its own axes: the drag
+    /// pan and the host's offset across and up the screen, and the offset back. The offset is in
+    /// the Unity renderer's metres: its cameras stand 7 m off and it scales the item of the item
+    /// view to a set size, so the offset is scaled to move the view as far on screen as it does
+    /// there, and to shrink the subject as much. A fixed view (the profile modes) is never panned:
+    /// it stands without either, and the offset applies again once the view is not fixed.
+    pub fn slide(&self) -> Vec3 {
+        if self.fixed {
+            return Vec3::ZERO;
+        }
+        let across = if self.item_view { self.item_scale } else { 1.0 };
+        let back = self.distance() / UNITY_CAMERA_DISTANCE;
+        (self.pan + self.offset.truncate() * across).extend(self.offset.z * back)
+    }
+
     /// The view as the camera command last set it, and the controls' drift dropped.
     pub fn reset_view(&mut self) {
         self.zoom = self.zoom_start;
@@ -560,6 +624,9 @@ pub struct PreviewCamera;
 /// Where the item view's subject stands, from the avatar: the Unity renderer's wearable offset.
 const ITEM_OFFSET: Vec3 = Vec3::new(-5.0, 0.0, 0.0);
 
+/// How far in front of its subject the Unity renderer's marketplace cameras stand, metres.
+const UNITY_CAMERA_DISTANCE: f32 = 7.0;
+
 /// The item view's subject: a second avatar wearing only the previewed wearable, its body hidden
 /// (but the head when `keep_head`), casting no shadow, held in its first pose.
 #[derive(Component)]
@@ -576,6 +643,18 @@ pub struct LoadGate {
     avatar_failed: bool,
     item_wanted: bool,
     item_framed: bool,
+    /// the previewed item's urn when its model failed to load: `error` in place of `load`
+    item_failed: Option<String>,
+    /// the emote the host asked for, whether it is the previewed item, and its urn once its model
+    /// failed to load (an `error` only for the previewed item; another is skipped)
+    watched_emote: Option<String>,
+    emote_is_item: bool,
+    emote_failed: Option<String>,
+    /// the outfit's own items (`Outfit::requested`)
+    requested: Vec<String>,
+    /// a worn item was registered again with other files: the avatar is rebuilt and reports, even
+    /// when its outfit is as it was
+    rebuild_expected: bool,
 }
 
 /// The avatar's face without its features (`disableFace`).
@@ -630,14 +709,17 @@ impl Plugin for HostPlugin {
         app.init_resource::<crate::spring_bones::SpringBonesHost>();
         app.init_resource::<crate::spring_bones::SpringBonePoseRequests>();
         app.init_resource::<crate::spring_bones::SpringBonesSettling>();
+        app.add_systems(Startup, report_started);
         app.add_systems(
             Update,
             (
                 apply_commands,
                 crate::spring_bones::apply_spring_bone_params,
                 orbit_input,
+                watch_emote,
                 fit_to_bounds,
                 fit_item,
+                track_item_scale,
                 prepare_item,
                 hide_face,
                 place_camera,
@@ -652,6 +734,14 @@ impl Plugin for HostPlugin {
                 .chain(),
         );
     }
+}
+
+/// `Startup` runs in the app's first frame, and the runner starts frames only once every plugin is
+/// ready: on wasm the render plugin is ready when its render device has been created (the
+/// adapter and device requested asynchronously after `start` returns). A device that cannot be
+/// created panics there instead, and this never runs.
+fn report_started() {
+    emit(&Event::Started);
 }
 
 fn parse_hex(color: &str) -> Option<Color3> {
@@ -723,12 +813,18 @@ fn apply_commands(
                 eyes,
                 force_render,
                 hide_face,
+                requested,
             } => {
                 face.0 = hide_face;
+                gate.requested = requested;
                 // `load` follows once this outfit (and the item, if one comes) is framed
                 gate.armed = true;
                 gate.avatar_framed = false;
                 gate.avatar_failed = false;
+                gate.watched_emote = None;
+                gate.emote_is_item = false;
+                gate.emote_failed = None;
+                gate.item_failed = None;
                 let next = |current: Option<&PbAvatarShape>| PbAvatarShape {
                     id: "preview".to_owned(),
                     body_shape: body_shape
@@ -764,6 +860,7 @@ fn apply_commands(
                 item_replaced = true;
                 gate.item_wanted = urn.is_some();
                 gate.item_framed = false;
+                gate.item_failed = None;
                 orbit.item_ready = false;
                 if let Some(urn) = urn {
                     let shape = PbAvatarShape {
@@ -869,11 +966,16 @@ fn apply_commands(
                 zoom_min,
                 zoom_max,
                 zoom_start,
+                zoom_scale,
                 auto_center,
                 reset,
                 fit_subject,
                 fixed,
+                offset,
             } => {
+                if let Some(v) = zoom_scale {
+                    orbit.zoom_scale = if v > 0.0 { v } else { 1.0 };
+                }
                 if let Some(v) = zoom_min {
                     orbit.zoom_min = v.max(0.05);
                 }
@@ -941,6 +1043,9 @@ fn apply_commands(
                 if let Some(v) = interactive {
                     orbit.interactive = v;
                 }
+                if let Some(v) = offset {
+                    orbit.set_offset(Vec3::from(v));
+                }
                 for (_, _, mut projection) in cameras.iter_mut() {
                     *projection = projection_for(&orbit);
                 }
@@ -960,7 +1065,10 @@ fn apply_commands(
                     camera.clear_color = ClearColorConfig::Custom(clear);
                 }
             }
-            Command::Emote { urn, r#loop } => {
+            Command::Emote { urn, r#loop, item } => {
+                gate.watched_emote = Some(urn.clone());
+                gate.emote_is_item = item;
+                gate.emote_failed = None;
                 for mut control in controls.iter_mut() {
                     control.paused = false;
                 }
@@ -982,6 +1090,25 @@ fn apply_commands(
             } => {
                 if let Err(message) = inline.register(&kind, &urn, definition, files) {
                     emit(&Event::Error { message });
+                } else if kind == "wearable" {
+                    // the page sends a registration only when the item's files changed: an avatar
+                    // wearing it builds again with them, also when its model failed before (the
+                    // avatar code leaves a failed urn out until told otherwise)
+                    for (entity, selection, _) in avatars.iter() {
+                        if selection
+                            .shape
+                            .0
+                            .wearables
+                            .iter()
+                            .any(|worn| worn.eq_ignore_ascii_case(&urn))
+                        {
+                            gate.rebuild_expected = true;
+                            commands
+                                .entity(entity)
+                                .remove::<avatar::AvatarLoadFailures>()
+                                .insert(avatar::RetryRenderAvatar);
+                        }
+                    }
                 }
             }
             Command::Light {
@@ -1431,7 +1558,12 @@ fn fit_to_bounds(
         EventReader<EmoteLifecycleEvent>,
     ),
     (mut sound, mut gate): (ResMut<crate::audio::PreviewSound>, ResMut<LoadGate>),
-    mut state: Local<FitState>,
+    (mut state, mut built, failures, retries): (
+        Local<FitState>,
+        Local<AvatarBuilt>,
+        Query<&avatar::AvatarLoadFailures>,
+        Query<(), With<avatar::RetryRenderAvatar>>,
+    ),
 ) {
     let Ok((root, selection, emote, mut control)) = avatars.single_mut() else {
         return;
@@ -1442,18 +1574,44 @@ fn fit_to_bounds(
             changed_at: now,
             ..default()
         };
+        // an outfit as the avatar already shows it brings no build, so no report: it is loaded
+        // now (a registration of a worn item with other files does bring one)
+        if outfit_already_built(&built, &gate, &selection.shape.0) {
+            state.loaded = Some(now - 1.0);
+            // a requested item whose model failed before is still left out
+            note_item_failure(&mut gate, failures.get(root).ok());
+        }
     }
     for report in reports.read() {
         if report.owner == root {
             match report.state {
-                LoadingState::Finished => state.loaded = Some(now),
-                // the error is the host's answer; the fit still frames what did load
-                LoadingState::FinishedWithError => {
+                LoadingState::Finished | LoadingState::FinishedWithError => {
                     state.loaded = Some(now);
-                    state.failed = true;
+                    // the error is the host's answer; the fit still frames what did load
+                    state.failed |= report.state == LoadingState::FinishedWithError;
+                    built.building = false;
+                    built.shape = Some(selection.shape.0.clone());
+                    gate.rebuild_expected = false;
+                    // a requested item whose model failed was left out of the build, which then
+                    // finished without it
+                    note_item_failure(&mut gate, failures.get(root).ok());
+                }
+                LoadingState::Loading => {
+                    // a build is under way after all: wait for its report
+                    built.building = true;
+                    state.loaded = None;
                 }
                 _ => {}
             }
+        }
+    }
+    // a worn item registered again whose retry built nothing: the avatar code found the outfit
+    // as it is built and sends no report, so the avatar shows it now
+    if retry_ended_without_build(&mut built, &gate, retries.contains(root)) {
+        gate.rebuild_expected = false;
+        if state.loaded.is_none() && outfit_already_built(&built, &gate, &selection.shape.0) {
+            state.loaded = Some(now - 1.0);
+            note_item_failure(&mut gate, failures.get(root).ok());
         }
     }
     if state.done {
@@ -1480,9 +1638,14 @@ fn fit_to_bounds(
         // measure the finished outfit once it plays what the host asked for; the page shows the
         // canvas only on `load`, so the wait is behind the loading spinner (a lost report or an
         // emote that never starts gives up after 10 s)
-        let settled = state.loaded.is_some_and(|at| now - at > 0.3)
-            && (!state.emote_wanted || state.emote_started)
-            && control.duration > 0.0;
+        // an update that leaves the outfit as it was brings no new build, so no report: once the
+        // previewed emote has failed, the avatar shown is framed unless a build is under way
+        let emote_failed = gate.emote_failed.is_some();
+        let settled = (state.loaded.is_some_and(|at| now - at > 0.3)
+            || (emote_failed && !built.building))
+            && (!state.emote_wanted || state.emote_started || emote_failed)
+            // a failed emote leaves the avatar waiting on its clip, with none playing
+            && (control.duration > 0.0 || emote_failed);
         if !settled && now - state.changed_at < 10.0 {
             return;
         }
@@ -1754,6 +1917,7 @@ fn fit_item(
     mut reports: EventReader<AvatarLoadReport>,
     mut gate: ResMut<LoadGate>,
     mut state: Local<ItemFitState>,
+    failures: Query<&avatar::AvatarLoadFailures>,
 ) {
     let Ok((item, selection)) = items.single() else {
         return;
@@ -1774,6 +1938,15 @@ fn fit_item(
             )
         {
             state.loaded = Some(now);
+            // the item avatar wears only the item: a model of it that failed was left out of the
+            // build, which then finished without it
+            if let (Some(urn), Ok(failures)) =
+                (selection.shape.0.wearables.first(), failures.get(item))
+            {
+                if model_failed(&failures.sorted(), urn) {
+                    gate.item_failed = Some(urn.clone());
+                }
+            }
         }
     }
     // the body is hidden and the pose held a moment after loading; a lost report gives up later
@@ -1811,7 +1984,40 @@ fn fit_item(
     };
     orbit.item_floor = min.y;
     orbit.item_ready = true;
+    orbit.item_size = size;
+    orbit.item_scale = unity_item_scale(size, orbit.orthographic, aspect);
     orbit.item_distance = ((size.y / 2.0) / tan_v).max(radius / tan_h).max(0.1) * MARGIN;
+}
+
+/// The item's size over the size the Unity renderer scales an item to before framing it: its
+/// largest side to 70% of the narrower side of its 20 degree view at 7 m in perspective, its
+/// bounding sphere to 1 m in orthographic.
+fn unity_item_scale(size: Vec3, orthographic: bool, aspect: f32) -> f32 {
+    if orthographic {
+        0.5 * size.length()
+    } else {
+        let frustum = 2.0 * UNITY_CAMERA_DISTANCE * 10f32.to_radians().tan();
+        // a panel with no width yet: as a square one, so the scale stays finite
+        let aspect = if aspect > 0.0 { aspect.min(1.0) } else { 1.0 };
+        size.max_element() / (0.7 * frustum * aspect)
+    }
+    .max(0.01)
+}
+
+/// Keeps `item_scale` in step with the panel's shape and the projection after the item's fit, so
+/// the host's offset moves the item view as far after a resize or a projection change.
+fn track_item_scale(mut orbit: ResMut<OrbitCamera>, windows: Query<&Window, With<PrimaryWindow>>) {
+    if !orbit.item_ready {
+        return;
+    }
+    let aspect = windows
+        .single()
+        .map(|w| w.width() / w.height().max(1.0))
+        .unwrap_or(1.0);
+    let scale = unity_item_scale(orbit.item_size, orbit.orthographic, aspect);
+    if scale != orbit.item_scale {
+        orbit.item_scale = scale;
+    }
 }
 
 /// What `fit_item` knows about the item it frames.
@@ -1879,14 +2085,92 @@ fn show_subjects(
     }
 }
 
-/// Sends `load` once every subject the page asked for is framed.
+/// Sends `load` once every subject the page asked for is framed, or `error` in its place when the
+/// previewed item's own model (a wearable's or an emote's) failed to load.
 fn send_load(mut gate: ResMut<LoadGate>) {
     if !gate.armed || !gate.avatar_framed || (gate.item_wanted && !gate.item_framed) {
         return;
     }
     gate.armed = false;
-    if !gate.avatar_failed {
+    if let Some(message) = failure_message(&mut gate) {
+        emit(&Event::Error { message });
+    } else if !gate.avatar_failed {
         emit(&Event::Load);
+    }
+}
+
+/// The `error` that replaces `load`: the previewed item's model failed, a wearable's or its
+/// emote's. A failed emote that is not the previewed item is skipped.
+fn failure_message(gate: &mut LoadGate) -> Option<String> {
+    let emote = gate.emote_failed.take().filter(|_| gate.emote_is_item);
+    gate.item_failed
+        .take()
+        .map(|urn| format!("the requested item's model could not be loaded: {urn}"))
+        .or_else(|| {
+            emote.map(|urn| format!("the requested emote's model could not be loaded: {urn}"))
+        })
+}
+
+/// Notes the first requested item whose model the avatar left out, unless one is noted already:
+/// on every path that counts the outfit as loaded, a build's report or none, so an update that
+/// leaves a broken item's outfit as it was still answers `error`.
+fn note_item_failure(gate: &mut LoadGate, failures: Option<&avatar::AvatarLoadFailures>) {
+    if gate.item_failed.is_none() {
+        if let Some(failures) = failures {
+            gate.item_failed = first_failed(&gate.requested, &failures.sorted());
+        }
+    }
+}
+
+/// The first of `requested` among an avatar's failed models.
+fn first_failed(requested: &[String], failed: &[Vec<String>; 3]) -> Option<String> {
+    requested
+        .iter()
+        .find(|urn| model_failed(failed, urn))
+        .cloned()
+}
+
+/// Whether `urn` is among an avatar's failed files (`AvatarLoadFailures::sorted`: bodies, models
+/// that failed, fetches that failed), which hold urns in their normal form.
+fn model_failed(failures: &[Vec<String>; 3], urn: &str) -> bool {
+    let normal = CollectibleUrn::<Wearable>::new(urn)
+        .map(|urn| urn.to_string())
+        .unwrap_or_else(|_| urn.to_lowercase());
+    failures[1..]
+        .iter()
+        .flatten()
+        .any(|failed| failed.eq_ignore_ascii_case(&normal) || failed.eq_ignore_ascii_case(urn))
+}
+
+/// Watches the emote the host asked for while the avatar waits for it: once its model has failed
+/// to load it never starts, and the avatar is framed without it, with `error` when it is the
+/// previewed item and `load` otherwise.
+fn watch_emote(
+    mut gate: ResMut<LoadGate>,
+    mut emotes: collectibles::CollectibleManager<Emote>,
+    asset_server: Res<AssetServer>,
+    avatars: Query<&AvatarShape, With<PreviewAvatar>>,
+) {
+    if !gate.armed || gate.emote_failed.is_some() {
+        return;
+    }
+    let Some(urn) = gate.watched_emote.clone() else {
+        return;
+    };
+    let Ok(shape) = avatars.single() else {
+        return;
+    };
+    let Ok(emote_urn) = CollectibleUrn::<Emote>::new(&urn) else {
+        return;
+    };
+    let body = shape.0.body_shape.clone().unwrap_or_default();
+    let failed = match emotes.get_representation(&emote_urn, &body) {
+        Ok(emote) => emote.load_failed(&asset_server),
+        Err(collectibles::CollectibleError::Failed) => true,
+        Err(_) => false,
+    };
+    if failed {
+        gate.emote_failed = Some(urn);
     }
 }
 
@@ -1965,6 +2249,39 @@ struct FitState {
     done: bool,
 }
 
+/// What the avatar last finished building, across outfit changes.
+#[derive(Default)]
+struct AvatarBuilt {
+    /// the shape of the last build that reported
+    shape: Option<PbAvatarShape>,
+    /// a build has started and not reported
+    building: bool,
+    /// the retry a registration of a worn item asks for has been seen on the avatar
+    retry_seen: bool,
+}
+
+/// Whether `shape` is what the avatar already shows: its last build reported, none is under way
+/// and no worn item was registered again since.
+fn outfit_already_built(built: &AvatarBuilt, gate: &LoadGate, shape: &PbAvatarShape) -> bool {
+    !built.building && !gate.rebuild_expected && built.shape.as_ref() == Some(shape)
+}
+
+/// Follows the retry that a registration of a worn item asks for (`retrying`: the avatar still has
+/// `RetryRenderAvatar`). True once that retry is over with no build started: the avatar code found
+/// the definition equal to the one built (an item registered again with only its name changed,
+/// say) and reports nothing. A retry that starts a build is followed by that build's report.
+fn retry_ended_without_build(built: &mut AvatarBuilt, gate: &LoadGate, retrying: bool) -> bool {
+    if !gate.rebuild_expected || built.building {
+        built.retry_seen = false;
+        return false;
+    }
+    if retrying {
+        built.retry_seen = true;
+        return false;
+    }
+    std::mem::take(&mut built.retry_seen)
+}
+
 #[allow(clippy::type_complexity)]
 fn place_camera(
     time: Res<Time>,
@@ -2014,7 +2331,7 @@ fn place_camera(
     }
 
     // the camera looks at its subject from straight in front, at its pitch and distance; the pan
-    // slides it across the screen
+    // and the host's offset slide it across the screen, and the offset back
     let (mut pivot, mut distance, mut pitch) = (orbit.pivot(), orbit.distance(), orbit.pitch());
     // a view switch eases from the old view to the new in 0.3 s, the Unity renderer's blend
     if let Some((from_pivot, from_distance, from_pitch, t)) = orbit.blend {
@@ -2028,7 +2345,7 @@ fn place_camera(
     let rotation = Quat::from_rotation_x(-pitch);
     let placed = Transform::from_translation(pivot + rotation * Vec3::new(0.0, 0.0, distance))
         .looking_at(pivot, Vec3::Y);
-    let slide = placed.rotation * orbit.pan.extend(0.0);
+    let slide = placed.rotation * orbit.slide();
     for (mut transform, mut projection) in cameras.iter_mut() {
         *transform = placed.with_translation(placed.translation + slide);
         if orbit.is_changed() {
@@ -2261,6 +2578,105 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_offset_replaces_the_last_and_the_drag_pan_and_outlasts_a_switch() {
+        let mut orbit = OrbitCamera {
+            pan: Vec2::new(0.1, -0.2),
+            ..default()
+        };
+        // the avatar view stands 7 m off, as the Unity renderer's cameras: its metres unscaled
+        orbit.radius = UNITY_CAMERA_DISTANCE;
+        orbit.set_offset(Vec3::new(0.0, 0.5, 0.0));
+        orbit.set_offset(Vec3::new(0.0, 0.5, 0.0));
+        assert_eq!(orbit.slide(), Vec3::new(0.0, 0.5, 0.0));
+        orbit.set_offset(Vec3::new(0.3, 0.0, 1.0));
+        assert_eq!(orbit.slide(), Vec3::new(0.3, 0.0, 1.0));
+        // the drag pans from the offset
+        orbit.pan = Vec2::new(0.0, 0.1);
+        assert_eq!(orbit.slide(), Vec3::new(0.3, 0.1, 1.0));
+        // a reset drops the drag, a switch starts the view over: the offset stays
+        orbit.reset_view();
+        orbit.switch_view(true, false);
+        orbit.switch_view(false, true);
+        assert_eq!(orbit.slide(), Vec3::new(0.3, 0.0, 1.0));
+        // half as far off, the pull-back is half as long, so the subject shrinks as much
+        orbit.radius = UNITY_CAMERA_DISTANCE / 2.0;
+        assert_eq!(orbit.slide(), Vec3::new(0.3, 0.0, 0.5));
+    }
+
+    #[test]
+    fn a_fixed_view_stands_without_the_offset_and_keeps_it_for_later() {
+        let mut orbit = OrbitCamera::default();
+        orbit.set_offset(Vec3::new(0.0, -0.5, 1.0));
+        // the profile modes: never panned
+        orbit.fixed = true;
+        assert_eq!(orbit.slide(), Vec3::ZERO);
+        // back in an ordinary view, the offset applies again
+        orbit.fixed = false;
+        orbit.radius = UNITY_CAMERA_DISTANCE;
+        assert_eq!(orbit.slide(), Vec3::new(0.0, -0.5, 1.0));
+    }
+
+    #[test]
+    fn the_hosts_offset_drops_the_pan_an_instant_switch_kept() {
+        let mut orbit = OrbitCamera {
+            pan: Vec2::new(0.1, -0.2),
+            ..default()
+        };
+        orbit.switch_view(true, true);
+        orbit.set_offset(Vec3::new(0.3, 0.0, 0.0));
+        orbit.switch_view(false, true);
+        assert_eq!(orbit.pan, Vec2::ZERO);
+    }
+
+    #[test]
+    fn the_item_view_takes_the_offset_across_in_the_renderers_scaled_metres() {
+        let mut orbit = OrbitCamera {
+            item_view: true,
+            item_scale: 0.25,
+            item_distance: UNITY_CAMERA_DISTANCE,
+            ..default()
+        };
+        orbit.set_offset(Vec3::new(0.4, -0.8, 1.0));
+        assert_eq!(orbit.slide(), Vec3::new(0.1, -0.2, 1.0));
+    }
+
+    #[test]
+    fn the_zoom_scale_brings_a_fitted_view_closer_and_leaves_the_zoom_steps_alone() {
+        let mut orbit = OrbitCamera {
+            fit_subject: true,
+            fit: 1.5,
+            ..default()
+        };
+        let plain = orbit.distance();
+        orbit.zoom_scale = 3.0;
+        assert!((orbit.distance() - plain / 3.0).abs() < 1e-5);
+        // a step moves the zoom as it would unscaled, and the view by the same share
+        let stepped = babylon_radius_step(orbit.zoom, -0.75, orbit.zoom_min, orbit.zoom_max);
+        assert!((stepped - babylon_radius_step(1.0, -0.75, 1.0 / 1.5, 2.0)).abs() < 1e-6);
+        orbit.zoom = stepped;
+        assert!((orbit.distance() - plain / 3.0 / stepped).abs() < 1e-5);
+        // the item view takes it too
+        orbit.item_view = true;
+        orbit.zoom = 1.0;
+        assert!((orbit.distance() - orbit.item_distance / 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_item_scale_follows_the_panels_shape_and_the_projection() {
+        let size = Vec3::new(0.4, 0.2, 0.3);
+        let square = unity_item_scale(size, false, 1.0);
+        // a panel wider than tall keeps the narrower side, its height: the scale holds
+        assert_eq!(unity_item_scale(size, false, 1.5), square);
+        // a panel half as wide as tall halves the side the item is scaled to
+        assert!((unity_item_scale(size, false, 0.5) - 2.0 * square).abs() < 1e-6);
+        // orthographic: the bounding sphere to 1 m
+        assert!((unity_item_scale(size, true, 0.5) - 0.5 * size.length()).abs() < 1e-6);
+        assert_eq!(unity_item_scale(Vec3::ZERO, false, 1.0), 0.01);
+        // a panel with no width: finite, as a square one
+        assert_eq!(unity_item_scale(size, false, 0.0), square);
+    }
+
+    #[test]
     fn a_gliding_switch_starts_the_view_over() {
         let mut orbit = OrbitCamera {
             alpha: 0.7,
@@ -2319,6 +2735,114 @@ mod tests {
                 bodies: 3,
                 entities: 1,
             })
+        );
+    }
+
+    #[test]
+    fn started_is_reported_once_from_the_first_frame_before_any_other_event() {
+        EMITTED.lock().unwrap().clear();
+        let mut app = App::new();
+        app.add_systems(Startup, report_started);
+        app.add_systems(Update, || emit(&Event::Load));
+        app.update();
+        app.update();
+        let events = EMITTED.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            [
+                r#"{"type":"started"}"#,
+                r#"{"type":"load"}"#,
+                r#"{"type":"load"}"#
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_model_or_fetch_of_the_item_counts_but_a_failed_body_does_not() {
+        let urn = "urn:decentraland:off-chain:base-avatars:test_hat";
+        let none: [Vec<String>; 3] = [vec![], vec![], vec![]];
+        assert!(!model_failed(&none, urn));
+        assert!(model_failed(&[vec![], vec![urn.to_owned()], vec![]], urn));
+        assert!(model_failed(&[vec![], vec![], vec![urn.to_owned()]], urn));
+        assert!(model_failed(
+            &[vec![], vec![urn.to_uppercase()], vec![]],
+            urn
+        ));
+        assert!(!model_failed(&[vec![urn.to_owned()], vec![], vec![]], urn));
+        let other = "urn:decentraland:off-chain:base-avatars:other_hat".to_owned();
+        assert!(!model_failed(&[vec![], vec![other], vec![]], urn));
+    }
+
+    #[test]
+    fn an_outfit_already_built_is_loaded_unless_a_build_is_due() {
+        let shape = PbAvatarShape {
+            id: "preview".to_owned(),
+            wearables: vec!["urn:decentraland:off-chain:base-avatars:test_hat".to_owned()],
+            ..Default::default()
+        };
+        let mut built = AvatarBuilt::default();
+        let mut gate = LoadGate::default();
+        // nothing built yet
+        assert!(!outfit_already_built(&built, &gate, &shape));
+        built.shape = Some(shape.clone());
+        assert!(outfit_already_built(&built, &gate, &shape));
+        // another outfit
+        let other = PbAvatarShape {
+            wearables: vec![],
+            ..shape.clone()
+        };
+        assert!(!outfit_already_built(&built, &gate, &other));
+        // a build under way, or a worn item registered again
+        built.building = true;
+        assert!(!outfit_already_built(&built, &gate, &shape));
+        built.building = false;
+        gate.rebuild_expected = true;
+        assert!(!outfit_already_built(&built, &gate, &shape));
+    }
+
+    #[test]
+    fn a_registration_retry_that_builds_nothing_ends_the_wait() {
+        let mut built = AvatarBuilt::default();
+        let mut gate = LoadGate::default();
+        // no registration: nothing to follow
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        gate.rebuild_expected = true;
+        // the retry not yet on the avatar, then on it
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        assert!(!retry_ended_without_build(&mut built, &gate, true));
+        // over with no build started: the definition compared equal
+        assert!(retry_ended_without_build(&mut built, &gate, false));
+        // once only
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        // a retry that starts a build is followed by the build's report instead
+        assert!(!retry_ended_without_build(&mut built, &gate, true));
+        built.building = true;
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        built.building = false;
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+    }
+
+    #[test]
+    fn a_failed_emote_is_an_error_only_when_it_is_the_previewed_item() {
+        let mut gate = LoadGate {
+            emote_failed: Some("urn:example".to_owned()),
+            ..default()
+        };
+        // a piece of an outfit: skipped, and `load` follows
+        assert_eq!(failure_message(&mut gate), None);
+        assert_eq!(gate.emote_failed, None);
+        gate.emote_failed = Some("urn:example".to_owned());
+        gate.emote_is_item = true;
+        assert_eq!(
+            failure_message(&mut gate).as_deref(),
+            Some("the requested emote's model could not be loaded: urn:example")
+        );
+        // a failed item wearable comes first
+        gate.item_failed = Some("urn:hat".to_owned());
+        gate.emote_failed = Some("urn:example".to_owned());
+        assert_eq!(
+            failure_message(&mut gate).as_deref(),
+            Some("the requested item's model could not be loaded: urn:hat")
         );
     }
 }

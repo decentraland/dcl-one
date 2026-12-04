@@ -132,6 +132,10 @@ const state = {
   options: parseOptions(location.search),
   overrides: {},
   engineReady: false,
+  // the engine has reported `started` (its render device exists and its frames run), and the
+  // content errors that came before it, posted right after `started`
+  started: false,
+  heldErrors: [],
   applying: null,
   // `apply` runs not yet settled: until they have sent their commands the engine still shows the
   // earlier options, so a metrics read would count the earlier item
@@ -146,6 +150,10 @@ const state = {
   // asked while an update is being applied starts once that update's commands are sent
   captures: 0,
   heldUpdate: false,
+  // camera calls that came during a sized capture: the capture's camera is not moved, and the
+  // switch back from a held item view puts the visitor's framing back, so they go to the engine
+  // after the last capture
+  heldCamera: [],
   heldOverrides: undefined,
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
   // emote events wait for `load`: a host expects the avatar before its animation
@@ -187,6 +195,13 @@ function onEngineEvent(json) {
   const event = JSON.parse(json);
   state.log(`<- ${json.length > 200 ? json.slice(0, 200) + '…' : json}`);
   switch (event.type) {
+    case 'started':
+      // once per page; never after a start failure was posted
+      if (state.started || reportedFatal) break;
+      state.started = true;
+      send('started', null);
+      for (const message of state.heldErrors.splice(0)) send('error', { message });
+      break;
     case 'load':
       ui.loading(false);
       send('load', { renderer: RENDERER });
@@ -194,7 +209,7 @@ function onEngineEvent(json) {
       for (const held of state.heldEvents.splice(0)) send('emote_event', held);
       break;
     case 'error':
-      send('error', { message: event.message });
+      contentError(event.message);
       break;
     case 'emote': {
       const e = state.emote;
@@ -447,6 +462,15 @@ const BUILDER_FACE = {
 };
 const BUILDER_SKIN = '#cc9b76';
 
+// the urns among `worn` that are the page's own items, whose model failing is an `error` in place of
+// `load`: every item the host sends as a definition (a draft), else the one item of a page that
+// names exactly one. Two or more named items are an outfit, which draws without one that fails, as
+// a profile's or the defaults' wearables do
+function ownItems(drafts, named, worn) {
+  const own = new Set((drafts.length ? drafts : named.length === 1 ? named : []).map((i) => i.urn));
+  return worn.filter((i) => own.has(i.urn)).map((i) => i.urn);
+}
+
 // builder mode, as the Unity renderer loads it: the page's own items, then the requested urns (the
 // page's win a category), dressed with base wearables where nothing covers it (and the face's
 // unless `disableFace`), a male body unless one is asked for, the builder's skin and black hair
@@ -474,10 +498,12 @@ async function resolveBuilder(o, peer) {
     outfit: {
       op: 'outfit', bodyShape,
       wearables: [...wearables.map((i) => i.urn), ...defaults],
+      requested: ownItems(local, requested, wearables),
       skin: hexOf(o.skin, BUILDER_SKIN), hair: hexOf(o.hair, '#000000'), eyes: hexOf(o.eyes, '#000000'),
       hideFace: !!o.disableFace,
     },
     itemEmote: local.find((i) => i.isEmote)?.urn ?? null,
+    emoteOwn: true,
     solo: null,
     locked: false,
   };
@@ -493,10 +519,12 @@ async function resolveProfile(o, peer) {
       op: 'outfit',
       bodyShape: avatar.bodyShape || BODY.female,
       wearables: [...(avatar.wearables || [])],
+      requested: [],
       skin: color(avatar.skin), hair: color(avatar.hair), eyes: color(avatar.eyes),
       hideFace: !!o.disableFace,
     },
     itemEmote: null,
+    emoteOwn: false,
     solo: null,
     locked: false,
   };
@@ -513,7 +541,10 @@ async function resolveOutfit(o) {
   if (o.profile) {
     const avatar = await fetchProfile(peer, o.profile);
     outfit.bodyShape = o.bodyShape || avatar.bodyShape || null;
-    outfit.wearables = [...(avatar.wearables || [])];
+    // `disableDefaultWearables` leaves the profile's wearables off: only the requested items are
+    // worn, on its body and in its colours unless the page names its own (the creators' emote
+    // mannequin: a black, bare, faceless body)
+    outfit.wearables = o.disableDefaultWearables ? [] : [...(avatar.wearables || [])];
     outfit.skin = o.skin || (avatar.skin?.color ? hex(avatar.skin.color) : null);
     outfit.hair = o.hair || (avatar.hair?.color ? hex(avatar.hair.color) : null);
     outfit.eyes = o.eyes || (avatar.eyes?.color ? hex(avatar.eyes.color) : null);
@@ -524,10 +555,13 @@ async function resolveOutfit(o) {
   const described = await describe(peer, urns);
   const items = urns.map((urn) => ({ urn, isEmote: false, category: null, bodyShapes: [],
     ...described.get(urn.toLowerCase()), ...(urn === item?.urn && item.category === 'emote' ? { isEmote: true } : {}) }));
-  items.push(...await inlineDefinitions(o));
+  const drafts = await inlineDefinitions(o);
+  const named = [...items];
+  items.push(...drafts);
   itemEmote = items.find((i) => i.isEmote)?.urn ?? null;
   const wearables = items.filter((i) => !i.isEmote);
-  outfit.bodyShape = outfit.bodyShape || BODY.female;
+  // the page's body shape, else the profile's, else male
+  outfit.bodyShape = outfit.bodyShape || BODY.male;
   const fits = (i) => !i.bodyShapes.length || i.bodyShapes.some((b) => b.toLowerCase() === outfit.bodyShape.toLowerCase());
   // the item view exists for one wearable on its own (an emote or several items only show worn),
   // locked to it when the item has no representation for the avatar's body shape
@@ -535,11 +569,15 @@ async function resolveOutfit(o) {
   const locked = !!solo && !fits(solo);
   const worn = wearables.filter(fits);
   outfit.wearables = [...worn.map((i) => i.urn), ...outfit.wearables];
+  outfit.requested = ownItems(drafts, named, worn);
   // shown even where another wearable would hide it: the item is what the page is about
   outfit.forceRender = [...new Set(worn.map((i) => i.category).filter(Boolean))];
   outfit.hideFace = !!o.disableFace;
   for (const k of ['skin', 'hair', 'eyes']) if (outfit[k] && !outfit[k].startsWith('#')) outfit[k] = '#' + outfit[k];
-  return { outfit, itemEmote, solo, locked };
+  // the emote is the previewed item, whose model failing is an `error`, only by the same rule as a
+  // wearable; among other named items it is a piece of an outfit
+  const emoteOwn = !!itemEmote && ownItems(drafts, named, items).includes(itemEmote);
+  return { outfit, itemEmote, emoteOwn, solo, locked };
 }
 
 // an emote option: an item's urn, a base emote name, or nothing playable (idle). A named default
@@ -600,9 +638,7 @@ function cameraFrom(o) {
     c.alpha = Math.atan2(dx, dz);
     c.beta = Math.asin(dy / c.radius);
   } else {
-    // `zoomScale` is extra zoom over the rest, as the Unity renderer takes it: 2 shows the subject
-    // twice as large
-    c.radius = DEFAULT_RADIUS / (o.zoomScale > 0 ? o.zoomScale : 1);
+    c.radius = DEFAULT_RADIUS;
   }
   const mode = modeOf(o);
   if (PROFILE_MODES.includes(mode)) {
@@ -623,6 +659,7 @@ function cameraFrom(o) {
       panning: false,
       fitSubject: false,
       fixed: true,
+      zoomScale: 1,
       reset: true,
     };
   }
@@ -647,6 +684,9 @@ function cameraFrom(o) {
     zoomMin: zoom.min,
     zoomMax: zoom.max,
     zoomStart: zoom.start,
+    // `zoomScale` is extra zoom over the zoom and its range, as the Unity renderer takes it: 2 shows
+    // the subject twice as large, fitted (the builder view) or not, and the zoom steps keep their size
+    zoomScale: o.zoomScale > 0 ? o.zoomScale : 1,
     autoCenter: !o.disableAutoCenter,
     // the builder view fits the avatar whatever its size, as the renderer's builder camera does
     fitSubject: mode === 'builder',
@@ -695,10 +735,15 @@ const hidesControls = (o) => !!o.hideControls || o.zoom != null || o.wheelZoom !
   || !!o.showThumbnailBoundaries || o.camera === 'static';
 // whether a visitor can pick the view: the switcher shows with the page's controls
 const switcherAvailable = (o) => !o.disableSwitcher && !hidesControls(o);
+// the view a page that names no `mode` opens on: the avatar when the page names a urn, an item by
+// `url` or `base64`, or a profile, else the item on its own (a draft sent as `blob`, a marketplace
+// item)
+const namesAvatar = (o) => !!(o.urns?.length || o.urls?.length || o.base64s?.length || o.profile);
 
-function sendCamera() {
-  const c = state.camera;
-  command({ op: 'camera', alpha: c.alpha, beta: c.beta, radius: c.radius, target: c.target });
+// a host's camera call, or, while a sized capture is in flight, held until the last one ends
+function cameraCall(cmd) {
+  if (state.captures > 0) state.heldCamera.push(cmd);
+  else command(cmd);
 }
 
 async function apply() {
@@ -709,16 +754,17 @@ async function apply() {
     state.loadSent = false;
     state.heldEvents = [];
     ui.loading(true, o);
-    const { outfit, itemEmote, solo, locked } = await resolveOutfit(o);
+    const { outfit, itemEmote, emoteOwn, solo, locked } = await resolveOutfit(o);
     state.itemEmote = itemEmote;
     state.solo = solo;
     state.locked = locked;
     state.lastBodyShape = outfit.bodyShape;
-    // the view the page asks for (`type`), else the one last picked, else the item, as Unity opens;
-    // a page with neither `mode` nor `type` that offers no switcher (the creators' thumbnail
-    // editor frames the item under its own controls) opens on the item whatever was picked
+    // the view the page asks for (`type`); on a page with neither `mode` nor `type`, the one its
+    // subject calls for (`namesAvatar`), except that such a page offering no switcher (the creators'
+    // thumbnail editor frames the item under its own controls) opens on the item; on a page that
+    // names its mode, the view last picked, else the item
     const itemView = !!solo && (locked || (o.type === 'wearable' ? true : o.type === 'avatar' ? false
-      : !o.mode && !switcherAvailable(o) ? true : !savedAvatarShown()));
+      : !o.mode ? !switcherAvailable(o) || !namesAvatar(o) : !savedAvatarShown()));
     state.view = itemView ? 'item' : 'avatar';
     ui.configure(o);
     command(cameraFrom(o));
@@ -748,7 +794,8 @@ async function apply() {
       || (o.disableDefaultEmotes ? null : await emoteUrn(o.emote, modeOf(o) === 'builder', peer));
     if (urn) {
       state.emote.urn = urn;
-      command({ op: 'emote', urn, loop: false });
+      // `item`: the emote is the previewed item, whose model failing is an `error` in place of `load`
+      command({ op: 'emote', urn, loop: false, item: emoteOwn && urn === itemEmote });
     } else if (state.emote.urn) {
       // an update that no longer names an emote: the engine keeps playing the last one until told
       state.emote.urn = null;
@@ -757,7 +804,7 @@ async function apply() {
   })();
   state.applying = run;
   state.runs.add(run);
-  try { await run; } catch (e) { console.error(e); send('error', { message: String(e?.message ?? e) }); } finally { state.applyRuns -= 1; state.runs.delete(run); }
+  try { await run; } catch (e) { console.error(e); contentError(String(e?.message ?? e)); } finally { state.applyRuns -= 1; state.runs.delete(run); }
 }
 
 // --- controller ---
@@ -810,12 +857,19 @@ const controller = {
             command({ op: 'camera', autoRotate: autoRotateFor(options()) });
           }
         } finally {
-          // then an update that came during the capture
-          if (last && state.heldUpdate) {
-            state.heldUpdate = false;
-            state.overrides = state.heldOverrides;
-            state.heldOverrides = undefined;
-            apply();
+          // then the camera calls that came meanwhile, taken whatever the restore did, so none
+          // waits for a later capture
+          const calls = last ? state.heldCamera.splice(0) : [];
+          try {
+            for (const cmd of calls) command(cmd);
+          } finally {
+            // then an update that came during the capture
+            if (last && state.heldUpdate) {
+              state.heldUpdate = false;
+              state.overrides = state.heldOverrides;
+              state.heldOverrides = undefined;
+              apply();
+            }
           }
         }
       }
@@ -823,15 +877,19 @@ const controller = {
     getMetrics: async () => { const m = await request('metrics'); return { triangles: m.triangles, materials: m.materials, textures: m.textures, meshes: m.meshes, bodies: m.bodies, entities: m.entities }; },
     // Babylon's zoom buttons: the delta feeds an inertial offset that decays by 0.9 a frame, so the
     // radius moves ten times it (positive pulls closer), as the Unity renderer steps it
-    changeZoom: async (delta) => { command({ op: 'zoomBy', radius: -10 * (Number(delta) || 0) }); },
-    panCamera: async ({ x = 0, y = 0, z = 0 } = {}) => { const t = state.camera.target; state.camera.target = [t[0] + x, t[1] + y, t[2] + z]; sendCamera(); },
+    changeZoom: async (delta) => { cameraCall({ op: 'zoomBy', radius: -10 * (Number(delta) || 0) }); },
+    // an absolute offset, in metres across and up the screen and back from the subject, in every
+    // view and on top of the page's own offsets; each call replaces the last and any right-drag pan
+    panCamera: async ({ x = 0, y = 0, z = 0 } = {}) => {
+      cameraCall({ op: 'camera', offset: [Number(x) || 0, Number(y) || 0, Number(z) || 0] });
+    },
     changeCameraPosition: async ({ alpha = 0, beta = 0, radius = 0 } = {}) => {
       const c = state.camera;
       c.alpha += Number(alpha) || 0;
       c.beta += Number(beta) || 0;
-      sendCamera();
+      cameraCall({ op: 'camera', alpha: c.alpha, beta: c.beta, radius: c.radius, target: c.target });
       // the radius in Babylon's metres, within the zoom range
-      if (radius) command({ op: 'zoomBy', radius: Number(radius) || 0 });
+      if (radius) cameraCall({ op: 'zoomBy', radius: Number(radius) || 0 });
     },
     setUsername: async () => {},
     cleanup: async () => { command({ op: 'stopEmote' }); },
@@ -1023,12 +1081,22 @@ function baseDomainFor(o) {
 }
 
 // a page-level failure (a panic unwinding out of the module, a script error) reaches the host as
-// `error`, once, so an embedding page can show its error state instead of waiting for `load`
+// `error`, once, so an embedding page can show its error state instead of waiting for `load`.
+// Before `started` it is a start failure (the module did not load, `start()` threw, the render
+// device could not be created): the content errors held until then are dropped with it
 let reportedFatal = false;
 function reportFatal(message) {
   if (reportedFatal) return;
   reportedFatal = true;
+  state.heldErrors.length = 0;
   send('error', { message });
+}
+
+// a content error (a model that fails, a failed profile lookup, a failed apply) reaches the host
+// after `started`: until then it waits, so an `error` before `started` is always a start failure
+function contentError(message) {
+  if (state.started) send('error', { message });
+  else if (!reportedFatal) state.heldErrors.push(message);
 }
 window.addEventListener('error', (e) => reportFatal(`${e.message} (${e.filename}:${e.lineno})`));
 window.addEventListener('unhandledrejection', (e) => reportFatal(String(e.reason?.message ?? e.reason)));
@@ -1043,6 +1111,8 @@ export async function boot({ canvas, baseDomain = null, log = () => {} } = {}) {
     reportFatal(`renderer failed to start: ${e?.message ?? e}`);
     throw e;
   }
+  // the content is resolved and its commands queued while the engine creates its render device:
+  // the engine runs them from its first frame, after it has reported `started`
   state.engineReady = true;
   await apply();
 }

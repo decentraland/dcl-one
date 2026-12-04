@@ -9,9 +9,11 @@ browser keep a rebuilt module for a while), plus the headers an embedding page n
                                                   files at /assets/avatar-preview/ (immutable)
 
 It listens on both loopback addresses: browsers resolve `localhost` to `::1` first, and a
-server on `127.0.0.1` alone makes a page load fail now and then.
+server on `127.0.0.1` alone makes a page load fail now and then. A port another server already
+listens on is refused: the server exits with an error instead of sharing it.
 """
 import argparse
+import errno
 import socket
 import sys
 import threading
@@ -70,6 +72,15 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     # a page and its module open several connections at once
     request_queue_size = 64
+    # Address reuse lets a restarted server take its port back while old connections linger. On
+    # Windows it also lets a second server bind a port another one is listening on, and requests
+    # then reach either: there the socket takes the port for itself instead.
+    allow_reuse_address = sys.platform != "win32"
+
+    def server_bind(self):
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 class Server6(Server):
@@ -83,10 +94,23 @@ if __name__ == "__main__":
     args = parser.parse_args()
     root = args.dist.resolve() if args.dist else WEB
     handler = partial(type("Served", (Handler,), {"dist": bool(args.dist)}), directory=str(root))
-    servers = [Server(("127.0.0.1", args.port), handler)]
+    # on Windows a port another socket holds exclusively answers "access denied"
+    in_use = {errno.EADDRINUSE} | ({errno.EACCES} if sys.platform == "win32" else set())
+
+    def refuse(e):
+        sys.exit(f"port {args.port} is already in use ({e}): stop the server listening on it or pick another port")
+
+    try:
+        servers = [Server(("127.0.0.1", args.port), handler)]
+    except OSError as e:
+        if e.errno in in_use:
+            refuse(e)
+        raise
     try:
         servers.append(Server6(("::1", args.port), handler))
     except OSError as e:
+        if e.errno in in_use:
+            refuse(e)
         print(f"no IPv6 loopback ({e}); serving 127.0.0.1 only", flush=True)
     where = f"http://localhost:{args.port}{PAGE if args.dist else '/'}"
     print(f"serving {root} on {where} ({'as Sites does' if args.dist else 'no-cache'})", flush=True)
