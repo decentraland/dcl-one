@@ -206,7 +206,9 @@ export function EventCard({
         <div className={styles.media} data-dimmed={dimmed || undefined}>
           {image ? (
             <CardImage className={styles.cover} src={image} alt="" priority={priority} />
-          ) : null}
+          ) : (
+            <span className={styles.cover} aria-hidden="true" />
+          )}
           {badges}
         </div>
       ) : null}

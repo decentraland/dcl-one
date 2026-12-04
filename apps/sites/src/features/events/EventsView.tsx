@@ -95,8 +95,9 @@ export type EventsViewProps = {
 /** Keep the day pager and its grid in sync when the calendar sits in a narrow host. */
 export function columnsFor(viewport: number, available = viewport): number {
   const maximum = viewport >= 1536 ? 5 : viewport >= 1024 ? 4 : viewport >= 768 ? 2 : 1;
-  // Three 48px controls, two 12px gaps, 32px of card padding and the 20px column inset.
-  const columnWidth = 220;
+  // Narrow EventCards shrink their side padding to 8px. Three 48px controls, two 12px gaps,
+  // 16px of card padding and a 20px column inset need 204px. Keep 4px of extra room.
+  const columnWidth = 208;
   const gap = 16;
   return Math.max(1, Math.min(maximum, Math.floor((available + gap) / (columnWidth + gap))));
 }

@@ -541,12 +541,12 @@ describe('EventCard motion', () => {
     })
 
     it("should yield a large card's lower 64px of cover to the actions row, keeping its height", () => {
-      expect(blockOf(css, '.day .body')).toContain('min-height: 96px')
+      expect(blockOf(css, '.day .body')).toContain('min-height: var(--dcl-space-96)')
       expect(blockOf(hover, '.day.hasActions:is(:hover, :focus-within) .media')).toContain(
-        'margin-bottom: -64px'
+        'margin-bottom: calc(-1 * var(--dcl-space-64))'
       )
       expect(blockOf(hover, '.day.hasActions:is(:hover, :focus-within) .cover')).toContain(
-        'height: calc(100% - 64px)'
+        'height: calc(100% - var(--dcl-space-64))'
       )
       expect(blockOf(hover, '.day.hasActions:is(:hover, :focus-within) .body')).toContain(
         'min-height: 160px'
@@ -659,7 +659,9 @@ describe('EventCard motion', () => {
         .replace(mediaOf('(hover: hover) and (min-width: 768px)'), '')
         .replace(mediaOf('(prefers-reduced-motion: reduce)'), '')
       expect(outsideHover).not.toMatch(/\n\s*\.(showOnHover|reveal) \{/)
-      expect(outsideHover).not.toMatch(/margin-bottom: -64px|clip-path: inset\(0 0 64px/)
+      expect(outsideHover).not.toMatch(
+        /margin-bottom: (?:-64px|calc\(-1 \* var\(--dcl-space-64\))|clip-path: inset\(0 0 64px/
+      )
     })
   })
 

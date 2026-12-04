@@ -665,6 +665,12 @@ describe("when calendar occupancy is available or unknown", () => {
 });
 
 describe("columnsFor", () => {
+  describe("when the desktop layout starts at a 1024px viewport", () => {
+    it.each([896, 881])("should fit four columns at %ipx after page padding", (available) => {
+      expect(columnsFor(1024, available)).toBe(4);
+    });
+  });
+
   describe.each([
     [1920, 5],
     [1536, 5],

@@ -37,7 +37,6 @@
     position: relative;
     flex: none;
     overflow: hidden;
-    background: var(--dcl-neutrals-onix);
   }
 
   /* A dimmed card fades its cover only, so the title, host and time keep their contrast. */
@@ -79,7 +78,7 @@
     padding: var(--dcl-space-4) var(--dcl-space-16) var(--dcl-space-4) 18px;
   }
 
-  /* The cover stays a 135px square: a taller card (every row shown on a touch screen) centres it. */
+  /* Desktop uses the 135px square in the small design. */
   .small .media {
     align-self: center;
     width: 135px;
@@ -225,6 +224,10 @@
     container-type: inline-size;
   }
 
+  .day .cover {
+    background: var(--dcl-neutrals-onix);
+  }
+
   .day .media {
     aspect-ratio: 16 / 9;
     border-radius: var(--dcl-radius-lg);
@@ -235,7 +238,7 @@
     box-sizing: border-box;
     justify-content: center;
     gap: 0;
-    min-height: 96px; /* the design's text block; no token */
+    min-height: var(--dcl-space-96);
     padding: 0 var(--dcl-space-16);
   }
 
@@ -292,7 +295,8 @@
       #680d4a;
   }
 
-  /* The Remind Me surface (#b02eeb) under its glows (#e355ff); no foundations token. */
+  /* Remind Me uses its Figma palette. See a11y exception eventcard-reminder-on-contrast
+     (docs/ui-standards.md), pending Design sign-off. */
   .day:not(.isLive):has(.action[aria-pressed='true']) {
     background:
       radial-gradient(33% 25% at 50% 115%, rgb(227 85 255 / 0.35), rgb(227 85 255 / 0.105) 60%, transparent),
@@ -652,6 +656,10 @@
   }
 
   @container (max-width: 283px) {
+    .day .body {
+      padding-inline: var(--dcl-space-8);
+    }
+
     .day .actionLabel {
       display: none;
     }
@@ -659,6 +667,28 @@
 
   /* Hover or focus reveals future event actions over the start time. Waiting actions stay in
      the accessibility tree so they can be reached by reverse Tab. */
+  @media (hover: none), (max-width: 767px) {
+    .small.hasActions .hideOnHover {
+      display: none;
+    }
+
+    .small .body {
+      padding-block: var(--dcl-space-12);
+    }
+
+    .small .media {
+      align-self: stretch;
+      /* Reserve a row for three tap targets, their gaps and the text insets. */
+      width: clamp(80px, calc(100% - 190px), 135px);
+      height: auto;
+    }
+
+    .small .actions :is(button, a) {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+
   @media (hover: hover) and (min-width: 768px) {
     /* A large card yields the lower 64px of its cover to the actions row: the cover's picture ends
        64px higher and the text block grows by as much, so the card keeps its height. */
@@ -668,9 +698,7 @@
     }
 
     .day.hasActions .media {
-      transition:
-        margin-bottom var(--event-card-motion),
-        background-color var(--event-card-motion);
+      transition: margin-bottom var(--event-card-motion);
     }
 
     .day.hasActions .cover {
@@ -691,12 +719,11 @@
     }
 
     .day.hasActions:is(:hover, :focus-within) .media {
-      margin-bottom: -64px;
-      background-color: transparent;
+      margin-bottom: calc(-1 * var(--dcl-space-64));
     }
 
     .day.hasActions:is(:hover, :focus-within) .cover {
-      height: calc(100% - 64px);
+      height: calc(100% - var(--dcl-space-64));
     }
 
     .day.hasActions:is(:hover, :focus-within) .cover img {

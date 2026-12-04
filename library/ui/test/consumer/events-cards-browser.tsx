@@ -46,6 +46,7 @@ const day = {
       ...base,
       id: `future-${index}`,
       title: `Future event ${index + 1}`,
+      remind: { ...base.remind, active: index === 1 },
       image: cover,
       live: false
     }))
