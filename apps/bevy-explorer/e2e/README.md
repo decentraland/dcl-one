@@ -478,7 +478,7 @@ cases as above.
 | High End: Chat | Connected users around, Nearby | `nearby-users` | Partial |
 | High End: Camera | Publish Photos | `gallery-photos` | Port |
 | High End: Camera | Camera Shortcuts, Photo Properties | `gallery-photos` | Partial |
-| SDK7/6/Minigames | 27 of the 30 scenes: each loads, runs and logs no system error (gameplay is not covered). Meta gamimall, Color Pop and Word Search are left out: they failed between CI runs, cause unknown | `sdk-scenes` | Partial |
+| SDK7/6/Minigames | 26 of the 30 scenes: each loads, runs and logs no system error (gameplay is not covered). Meta gamimall, Color Pop, Word Search and Wondermine are left out: they failed between CI runs, cause unknown | `sdk-scenes` | Partial |
 | Video Streaming | Looping NFTs, Static NFTs: not covered (their mainnet scenes failed between CI runs, cause unknown) | none | Gap |
 | General: Genesis Plaza | Theatre (the video is requested and scheduled) | `scene-media` | Partial |
 

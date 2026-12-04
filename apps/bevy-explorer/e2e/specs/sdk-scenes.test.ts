@@ -1,11 +1,11 @@
 // QA checklist `SDK76Minigames`: popular Genesis City scenes, SDK7 and SDK6, and the minigames,
-// each opened by its parcel. 27 of its 30: Meta gamimall (1,95), Color Pop (-121,-60) and Word
+// each opened by its parcel. 26 of its 30: Meta gamimall (1,95), Color Pop (-121,-60) and Word
 // Search (-75,-46) failed between runs on CI (Failed, Broken or no arrival), cause unknown, and are
-// left out.
+// left out. So is Wondermine (-29,55): in CI run 47115210420 it stopped answering for 10 s and the
+// engine marked it Broken, after passing in the two runs before.
 //
 // | Checklist case               | Parcel   | SDK | Class   |
 // | Genesis Plaza                | 0,0      | 7   | Partial |
-// | Wondermine                   | -29,55   | 7   | Partial |
 // | Dhingia Club / Unmonday      | 14,-135  | 7   | Partial |
 // | DAO HQ                       | 65,13    | 7   | Partial |
 // | Casa Roustan                 | 37,-114  | 7   | Partial |
@@ -87,7 +87,6 @@ interface ChecklistScene {
 
 const SCENES: ChecklistScene[] = [
   { name: 'Genesis Plaza', parcel: [0, 0] },
-  { name: 'Wondermine', parcel: [-29, 55] },
   { name: 'Dhingia Club | Unmonday', parcel: [14, -135] },
   { name: 'DAO HQ', parcel: [65, 13] },
   { name: 'Casa Roustan', parcel: [37, -114] },
