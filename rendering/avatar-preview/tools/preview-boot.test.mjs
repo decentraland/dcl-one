@@ -285,9 +285,15 @@ test('an id past the stock range falls back like any unknown id', async () => {
 });
 
 test('a stock profile that is itself missing is an error, not another fallback', async () => {
+  let stockAsked = 0;
   const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, async (url) => {
     const text = String(url);
-    if (text.includes(`/lambdas/profiles/${MISSING_ADDRESS}`) || /\/lambdas\/profiles\/default\d+$/.test(text)) return notFound();
+    if (text.includes(`/lambdas/profiles/${MISSING_ADDRESS}`)) return notFound();
+    if (/\/lambdas\/profiles\/default\d+$/.test(text)) {
+      // a fallback that did not end would keep asking: fail instead of hanging
+      if (stockAsked++ > 2) throw new Error('the fallback did not end');
+      return notFound();
+    }
     return null;
   });
   await page.boot();
