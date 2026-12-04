@@ -258,6 +258,39 @@ async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_
         .count();
     assert_eq!(standing_by, 1, "one process fetches, the other stands by");
 
+    // The holder stops; the other process takes the lease and fetches at once
+    // rather than a whole interval later.
+    let holder = processes
+        .iter()
+        .position(|(_, jobs)| {
+            jobs.report()
+                .iter()
+                .any(|job| job.name == "social-dapps-flags" && job.state != JobState::Standby)
+        })
+        .unwrap();
+    let (_, stopped) = processes.remove(holder);
+    stopped.shutdown(Duration::from_secs(5)).await;
+    drop(stopped);
+    let (communities, jobs) = processes.pop().unwrap();
+    jobs.shutdown(Duration::from_secs(5)).await;
+    let jobs = Jobs::with_leases(pool.clone(), leases.clone());
+    let before = fetches.load(Ordering::SeqCst);
+    communities.spawn_flags_jobs_every(
+        &jobs,
+        api.clone(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while fetches.load(Ordering::SeqCst) == before {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the process that takes the lease fetches without waiting an interval"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let processes = [(communities, jobs)];
+
     for (_, jobs) in &processes {
         jobs.shutdown(Duration::from_secs(5)).await;
     }

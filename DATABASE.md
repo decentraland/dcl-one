@@ -502,24 +502,31 @@ importer does not read or write it.
 
 Social's DAPPS flags are one row of `explore_api.feature_flags` (`app = 'dapps'`),
 the document as the flags service answered Social's audience. Workload: the
-leased `social-dapps-flags` job fetches it every
-`FEATURE_FLAG_REFRESH_INTERVAL_IN_MS` (240 s) and replaces the row in a transaction that checks the lease's fence
-("Fleet job leases"); a failed fetch or an invalid document writes nothing. Every
-process reads the row and the `dapps` rows of `explore_api.feature_flags_local`
-by primary key every 30 s (`social-dapps-flags-reload`, two statements and one
-more for `fetched_at`), and once at start, when it also makes one fetch of its
-own. So the flags service gets one request per interval from the node, plus one
-per process start.
+leased `social-dapps-flags` job fetches it when it takes the lease and then every
+`FEATURE_FLAG_REFRESH_INTERVAL_IN_MS` (240 s), and replaces the row in a
+transaction that checks the lease's fence ("Fleet job leases"); a failed fetch or
+an invalid document writes nothing. Every process reads the row and the `dapps`
+rows of `explore_api.feature_flags_local` by primary key every 30 s
+(`social-dapps-flags-reload`: one statement, and one more for `fetched_at`), and
+once at start. At start it also fetches the document itself, only when the row
+is absent or older than the interval, and stores it in one statement that
+writes only while the row still has the `fetched_at` it read. So the flags
+service gets one request per interval from the node, one more per lease
+takeover, and one per process start that finds no fresh document.
 
 Invariants:
 
 - A process that does not hold the lease serves the stored document within one
   reload interval of its store. A failed reload keeps the held snapshot.
+- A fetch that lost its lease, or a start fetch that another store overtook,
+  does not replace the row.
+- While a process holds the lease and the flags service answers, the stored
+  document is at most one interval old, plus the time a takeover takes.
 - The four booleans and the moderator variant a process answers with come from
   one stored document.
 - `social_dapps_flags_last_refresh_timestamp_seconds` is the row's `fetched_at`
-  as the process last read it, so it shows the document's age in every process;
-  it is absent while no document is stored.
+  as the process last read it, in the process that fetched it too, so it shows
+  the document's age in every process; it is absent while no document is stored.
 
 ## Worlds, persistent storage and scene hosting
 

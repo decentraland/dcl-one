@@ -95,7 +95,10 @@ and shared through the database, or kept per process with its cost stated.
   service gets one request per refresh interval from the node. A process that
   does not hold the lease follows a new document up to 30 seconds later than the
   one that fetched it, which also delays a moderator removed from the flag by
-  that much there.
+  that much there. A process that takes the lease fetches at once, so losing the
+  holder adds the takeover time to the document's age and not a second interval.
+  A starting process fetches only when no stored document is younger than the
+  interval, and does not replace one stored while it was fetching.
 - **The wallet deny list (`DENY_LIST_URL`).** The archipelago connector and the
   gatekeeper of one process share one cached list. Each process still fetches it
   at most once per five minutes while it has admissions to check.

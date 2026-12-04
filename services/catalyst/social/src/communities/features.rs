@@ -94,14 +94,21 @@ impl super::State {
     }
 
     /// This process's snapshot from the stored document and this node's
-    /// overrides. It also sets `social_dapps_flags_last_refresh_timestamp_seconds`
-    /// to the stored document's fetch time, so the gauge shows the document's
-    /// age in every process, whichever one fetched it. A failed read keeps the
-    /// held snapshot.
+    /// overrides, and the refresh gauge ([`Self::record_fetch_time`]). A
+    /// failed read keeps the held snapshot.
     pub async fn load_flags(&self) -> sqlx::Result<()> {
-        use crate::explore::api::feature_flags;
-        feature_flags::reload(&self.flags, &self.pool, "dapps").await?;
-        if let Some(at) = feature_flags::fetched_at(&self.pool, "dapps").await? {
+        crate::explore::api::feature_flags::reload(&self.flags, &self.pool, "dapps").await?;
+        self.record_fetch_time().await
+    }
+
+    /// Sets `social_dapps_flags_last_refresh_timestamp_seconds` to the stored
+    /// document's fetch time on the database's clock, in the process that
+    /// fetched it and in every other alike, so the gauge shows the document's
+    /// age. It exists only once a document is stored: a staleness alert must
+    /// also fire while it is absent.
+    async fn record_fetch_time(&self) -> sqlx::Result<()> {
+        let at = crate::explore::api::feature_flags::fetched_at(&self.pool, "dapps").await?;
+        if let Some(at) = at {
             dcl_metrics::gauge!("social_dapps_flags_last_refresh_timestamp_seconds")
                 .set(crate::casts::approx_f64(at.and_utc().timestamp()));
         }
@@ -114,11 +121,30 @@ impl super::State {
         !self.settings.features.base_url.is_empty()
     }
 
-    /// One fetch of the document, stored for every process and loaded into this one. On
-    /// success it sets `social_dapps_flags_last_refresh_timestamp_seconds`; a failure keeps
-    /// the stored and the held document, so that gauge shows how stale they are. The gauge
-    /// exists only once a document is stored: a staleness alert must also fire while it is
-    /// absent.
+    fn flags_url(&self) -> String {
+        format!(
+            "{}/dapps.json",
+            self.settings.features.base_url.trim_end_matches('/')
+        )
+    }
+
+    fn flags_timeout(&self) -> Duration {
+        match self.settings.features.timeout {
+            Duration::ZERO => Duration::from_secs(10),
+            timeout => timeout,
+        }
+    }
+
+    fn flags_interval(&self) -> Duration {
+        match self.settings.features.interval {
+            Duration::ZERO => Duration::from_secs(240),
+            interval => interval,
+        }
+    }
+
+    /// One fetch of the document, stored for every process and loaded into this one. A
+    /// failure keeps the stored and the held document, so the refresh gauge shows how
+    /// stale they are.
     pub async fn refresh_flags(&self, api: &crate::explore::api::Shared) -> anyhow::Result<()> {
         self.refresh_flags_fenced(api, None).await
     }
@@ -132,24 +158,42 @@ impl super::State {
         if !self.flags_configured() {
             return Ok(());
         }
-        let settings = &self.settings.features;
-        let timeout = if settings.timeout.is_zero() {
-            Duration::from_secs(10)
-        } else {
-            settings.timeout
-        };
         crate::explore::api::feature_flags::refresh_app_fenced(
             api,
             &self.flags,
             "dapps",
-            &format!("{}/dapps.json", settings.base_url.trim_end_matches('/')),
-            &settings.audience,
-            timeout,
+            &self.flags_url(),
+            &self.settings.features.audience,
+            self.flags_timeout(),
             fence,
         )
         .await?;
-        dcl_metrics::gauge!("social_dapps_flags_last_refresh_timestamp_seconds")
-            .set(crate::casts::approx_f64(chrono::Utc::now().timestamp()));
+        self.record_fetch_time().await?;
+        Ok(())
+    }
+
+    /// The fetch a process makes as it starts, before it knows who holds the lease: only
+    /// when no stored document is younger than the refresh interval, and stored only
+    /// while no other process stored one meanwhile. This process ends on the stored
+    /// document either way.
+    pub async fn refresh_flags_at_start(
+        &self,
+        api: &crate::explore::api::Shared,
+    ) -> anyhow::Result<()> {
+        if !self.flags_configured() {
+            return Ok(());
+        }
+        crate::explore::api::feature_flags::refresh_app_at_start(
+            api,
+            &self.flags,
+            "dapps",
+            &self.flags_url(),
+            &self.settings.features.audience,
+            self.flags_timeout(),
+            self.flags_interval(),
+        )
+        .await?;
+        self.record_fetch_time().await?;
         Ok(())
     }
 
@@ -158,17 +202,14 @@ impl super::State {
     /// (`social-dapps-flags-reload`), so the flags service gets one request per interval
     /// whatever the number of processes. The four booleans and the moderator variant always
     /// come from the same successfully stored document. A process that does not hold the
-    /// lease follows a new document within one reload interval.
+    /// lease follows a new document within one reload interval. The leased job fetches as
+    /// soon as it takes the lease, so a holder that died just before its next fetch does
+    /// not add a second interval to the document's age.
     pub fn spawn_flags_job(self: &Arc<Self>, jobs: &Jobs, api: crate::explore::api::Shared) {
         if !self.flags_configured() {
             return;
         }
-        let interval = if self.settings.features.interval.is_zero() {
-            Duration::from_secs(240)
-        } else {
-            self.settings.features.interval
-        };
-        self.spawn_flags_jobs_every(jobs, api, interval, FLAGS_RELOAD_INTERVAL);
+        self.spawn_flags_jobs_every(jobs, api, self.flags_interval(), FLAGS_RELOAD_INTERVAL);
     }
 
     /// [`Self::spawn_flags_job`] at the given cadences.
@@ -182,7 +223,7 @@ impl super::State {
         let state = self.clone();
         jobs.spawn_periodic_leased(
             "social-dapps-flags",
-            PeriodicCfg::every(fetch).after_first_interval(),
+            PeriodicCfg::every(fetch),
             move |ctx| {
                 let (state, api) = (state.clone(), api.clone());
                 async move { state.refresh_flags_fenced(&api, ctx.fence()).await }
