@@ -48,9 +48,10 @@ numbers.
   carries the windows of its sampled time summed (`snapshot.hudMainThreadCost`, `null` when none
   arrived).
 - **Hiccup threshold.** The larger of 50 ms and two target frame times: 50 ms at 60 FPS and
-  above, 66.7 ms at a 30 FPS cap, 50 ms uncapped. The target is the session override
-  (`/session_graphics fps`), else the configured one, capped at the monitor's refresh rate under
-  vsync.
+  above, 66.7 ms at a 30 FPS cap, 50 ms uncapped. The target is the configured one, or the run's
+  override (`--fps`, `/fps`, `/session_graphics fps`), capped at the monitor's refresh rate under
+  vsync. A field has one override: the debug panel's 30 FPS limit shows and ends whichever fps
+  override is in force, a launch flag's included, and ending it gives the player's target back.
 - **Frame time breakdown.** Where the previous frame's wall time went, smoothed: the main world's
   schedules (`First` through `Last`), the scene loop until its deadline, the frame limiter's sleep
   (native), the render world's CPU time from `ExtractCommands` on (extraction and the swapchain wait
@@ -172,8 +173,9 @@ Bevy's `trace_chrome` and set `TRACE_CHROME=<file>`; open it in `chrome://tracin
 The autopilot's CSV holds every frame's CPU and GPU time (`benchmark.md`, *Files*). When the
 measured phase ends the engine logs two `perf_summary` lines: the CPU and GPU p99 and hiccup
 counts over the whole phase with the threshold in effect, the peak engine memory, the JavaScript
-heap sum, the entity count and the sample count; then, in a `performance-profiler` build, the
+heap sum, the entity count, the sample count and each content type's Bevy variant load counts;
+then, in a `performance-profiler` build, the
 top 30 scopes by self time over every frame of the phase, focused or not (the profiler's table,
 reset when the phase starts; the line is empty without the feature). The report
-shows them as *Hiccups per run*, *Peak memory* and *Top scopes* (`benchmark.md`, *Reading the
-results*).
+shows them as *Hiccups per run*, *Peak memory*, *Top scopes* and *Scene / Wearable / Emote loads
+from variants* (`benchmark.md`, *Reading the results*).

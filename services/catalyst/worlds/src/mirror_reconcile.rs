@@ -288,6 +288,18 @@ async fn refresh_listed_scenes(
     Ok(())
 }
 
+/// Last before a commit of the mirror pass: a pass still running after
+/// another process took the job's lease read an older listing than its
+/// successor, and committing it would delete the scenes that one stored and
+/// retire their storage identities. `None` (a signed import, a process
+/// without leases) checks nothing.
+async fn check_fence(
+    fence: Option<&crate::jobs::Fence>,
+    tx: &mut sqlx::PgConnection,
+) -> Result<()> {
+    Ok(crate::jobs::check_fence(fence, tx).await?)
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the mirror pass takes its client, stores, policy and catalogue"
@@ -301,6 +313,7 @@ pub(super) async fn mirror_world(
     name: &str,
     catalogue_scene_ids: &[String],
     verify: Option<&Verify<'_>>,
+    fence: Option<&crate::jobs::Fence>,
 ) -> Result<Outcome> {
     let source = settings.source.as_str();
     let locally_published: bool = sqlx::query_scalar(
@@ -376,6 +389,7 @@ pub(super) async fn mirror_world(
                 apply_settings(&mut tx, &world, copy, holder.as_ref()).await?;
             }
             refresh_listed_scenes(&mut tx, name, &listed).await?;
+            check_fence(fence, &mut tx).await?;
             tx.commit().await.context("commit tx")?;
             return Ok(Outcome::Unchanged);
         }
@@ -745,10 +759,61 @@ pub(super) async fn mirror_world(
     scene_identity::retire_orphans(&mut tx, std::slice::from_ref(&world))
         .await
         .with_context(|| format!("retire the storage identities of {name}"))?;
+    check_fence(fence, &mut tx).await?;
     tx.commit().await.context("commit tx")?;
 
     Ok(Outcome::Synced {
         scenes: records.len(),
         new_blobs,
     })
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unchanged_mirror_reconcile_keeps_index_revision() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::raw_sql("INSERT INTO worlds.worlds(name, mirror_source) VALUES ('mirror.dcl.eth','https://worlds.example');
+            INSERT INTO worlds.world_scenes(world_name,entity_id,deployment_auth_chain,entity,deployer,parcels,size,mirror_source)
+            VALUES ('mirror.dcl.eth','scene','[]','{}','owner',ARRAY['0,0'],1,'https://worlds.example');")
+            .execute(&pool).await.unwrap();
+        let before: i64 = sqlx::query_scalar("SELECT revision FROM worlds.index_revision")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let world = WorldName::parse("mirror.dcl.eth").unwrap();
+        for _ in 0..2 {
+            let mut tx = pool.begin().await.unwrap();
+            refresh_listed_scenes(
+                &mut tx,
+                world.key(),
+                &[ListedScene {
+                    id: "scene".into(),
+                    created_at: None,
+                    updated_at: None,
+                    deployer: None,
+                    chain: Value::Null,
+                    chain_bytes: 0,
+                    size: Some(1),
+                }],
+            )
+            .await
+            .unwrap();
+            apply_settings(&mut tx, &world, &WorldSettingsCopy::default(), None)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(retire_beside_local(&pool, world.key()).await.unwrap(), 0);
+            let after: i64 = sqlx::query_scalar("SELECT revision FROM worlds.index_revision")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(after, before);
+        }
+        pool.close().await;
+    }
 }

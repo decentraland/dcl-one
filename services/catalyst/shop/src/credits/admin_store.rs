@@ -11,6 +11,7 @@ use sqlx::Row;
 use super::errors::ApiError;
 use super::store::{AuditEntry, Credits, now};
 use super::wallet::{GrantOutcome, LEDGER_SPLIT_INSERT_WITH_AUDIT};
+use crate::jobs::Fence;
 
 #[derive(Debug, Clone)]
 pub struct GrantReplayRow {
@@ -553,6 +554,21 @@ impl Credits {
         actor: &str,
         detail: &JsonValue,
     ) -> Result<(), ApiError> {
+        self.admin_flag_wallets_fenced(addresses, source, ip, actor, detail, None)
+            .await
+    }
+
+    /// [`Self::admin_flag_wallets`] for a leased job, committed only while
+    /// `fence` is the lease's latest claim; a refused flag is a conflict.
+    pub async fn admin_flag_wallets_fenced(
+        &self,
+        addresses: &[String],
+        source: &str,
+        ip: Option<&str>,
+        actor: &str,
+        detail: &JsonValue,
+        fence: Option<&Fence>,
+    ) -> Result<(), ApiError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO credits.wallet_flags (address, source, ip, linked_addresses) \
@@ -578,6 +594,7 @@ impl Credits {
             )
             .await?;
         }
+        check_fence(fence, &mut tx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -588,6 +605,19 @@ impl Credits {
         address: &str,
         actor: &str,
         detail: &JsonValue,
+    ) -> Result<bool, ApiError> {
+        self.admin_unflag_wallet_fenced(address, actor, detail, None)
+            .await
+    }
+
+    /// [`Self::admin_unflag_wallet`] for a leased job, as
+    /// [`Self::admin_flag_wallets_fenced`].
+    pub async fn admin_unflag_wallet_fenced(
+        &self,
+        address: &str,
+        actor: &str,
+        detail: &JsonValue,
+        fence: Option<&Fence>,
     ) -> Result<bool, ApiError> {
         let mut tx = self.pool.begin().await?;
         let deleted = sqlx::query("DELETE FROM credits.wallet_flags WHERE address = $1")
@@ -606,6 +636,7 @@ impl Credits {
             },
         )
         .await?;
+        check_fence(fence, &mut tx).await?;
         tx.commit().await?;
         Ok(deleted)
     }
@@ -699,7 +730,7 @@ impl Credits {
         )
         .await?;
         tx.commit().await?;
-        self.invalidate_packs();
+        self.invalidate_packs().await;
         Ok(pack)
     }
 
@@ -747,7 +778,7 @@ impl Credits {
         )
         .await?;
         tx.commit().await?;
-        self.invalidate_packs();
+        self.invalidate_packs().await;
         Ok(pack)
     }
 
@@ -777,7 +808,7 @@ impl Credits {
         )
         .await?;
         tx.commit().await?;
-        self.invalidate_packs();
+        self.invalidate_packs().await;
         Ok(())
     }
 
@@ -1007,7 +1038,13 @@ impl Credits {
     }
 
     pub async fn mark_usage_grant_released(&self, escrow_ref: &str) -> Result<u64, ApiError> {
-        let res = sqlx::query("UPDATE shop.usage_grants SET status = 'released' WHERE escrow_ref = $1 AND status = 'active'")
+        // Fenced on the admin release (`admin:release:{escrow_ref}`) still
+        // standing, as the release worker's mark is.
+        let res = sqlx::query(
+            "UPDATE shop.usage_grants SET status = 'released' WHERE escrow_ref = $1 AND status = 'active' \
+             AND EXISTS (SELECT 1 FROM shop.escrow_actions \
+                         WHERE idempotency_key = 'admin:release:' || $1 AND status IN ('sent', 'confirmed'))",
+        )
             .bind(escrow_ref)
             .execute(&self.pool)
             .await?;
@@ -1069,4 +1106,15 @@ fn map_pack_admin(r: sqlx::postgres::PgRow) -> PackAdminRow {
         active: r.get("active"),
         sort_order: r.get("sort_order"),
     }
+}
+
+/// The fence check of a leased job's write, as the last statement before its
+/// commit; a pass whose lease another process took gets a conflict.
+async fn check_fence(fence: Option<&Fence>, tx: &mut sqlx::PgConnection) -> Result<(), ApiError> {
+    crate::jobs::check_fence(fence, tx)
+        .await
+        .map_err(|refused| match refused {
+            crate::jobs::FenceError::Database(e) => ApiError::from(e),
+            fenced => ApiError::conflict(fenced.to_string()),
+        })
 }

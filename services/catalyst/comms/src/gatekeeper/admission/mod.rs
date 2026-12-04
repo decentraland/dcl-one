@@ -13,4 +13,5 @@ pub mod island_refresh;
 pub mod relay_authority;
 pub mod scene;
 pub mod scene_rooms;
+pub(crate) mod world_capacity;
 pub mod world_mint;
