@@ -38,7 +38,8 @@ for avatars, wearables and emotes, replacing the Unity renderer slot of
   `INIT_JS` runs before the page's own scripts (hiding `navigator.gpu` tests the WebGL2
   fallback); `TIMELINE` captures the page at set seconds after it opens.
   `--scenario <file>` drives the page through a scenario file instead (`tools/scenarios/`: `update`
-  (with `blob`, a repository file sent as a wearable the way Sites' creators pages send a draft),
+  (with `blob`, a repository file sent as a wearable the way Sites' creators pages send a draft, and
+  an optional `category`, `hat` by default),
   `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals`, `rejects`, `sameAs` and
   `differsFrom` (two results are, or are not, equal: two screenshots are the same bytes),
   `alphaZero` (a screenshot's corners, bottom row, edges or top fifth are fully transparent) and
@@ -131,7 +132,7 @@ A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or h
 address; a profile entity hash whose content answers 404 likewise) draws a stock profile and posts
 `load`, so a host that shows a person's avatar always has one to show. The stock profile is picked
 from the lower-cased id, so the same id always draws the same avatar (`profile=default` stays
-random). This holds for any id the catalyst does not know, a malformed one included, except
+random). This holds for any id the catalyst answers with a 404 or no avatar, except
 `default1`..`default159`, the stock profiles themselves: one of those missing posts `error`. Builder
 mode, which takes only a body shape from a profile, keeps its male body. Any other failed lookup
 (network error, a 5xx answer) posts `error`.
@@ -212,10 +213,11 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   item's hidden body or the stage, and rejects with `No requested item is loaded` when there is
   none, the text hosts read as "the model is not in yet". From an `update` until its `load` it
   rejects with `The preview is reloading`, the text hosts ask again on: the page while it applies
-  the update, the module from the outfit command on. Only the item view's wearable counts: an
-  emote item, several items, builder mode or a facial feature (eyes, eyebrows, mouth: drawn as
-  masks on the body's head, not as a model of its own) have none (`tools/scenarios/metrics.json`, and
-  `metrics-creators.json` with the creators pages' options).
+  the update, the module from the outfit command on (`tools/scenarios/metrics.json`, and
+  `metrics-creators.json` with the creators pages' options, check no item, a hat and a t-shirt
+  read after it). Only the item view's wearable counts: an emote item, several items, builder
+  mode or a facial feature (eyes, eyebrows, mouth: drawn as masks on the body's head, not as a
+  model of its own) have none.
 
 - its builder mode (the publishing tool, which takes its thumbnails from it): not the profile's outfit, but the
   page's own items and the requested urns (the page's win a category), dressed with the renderer's
