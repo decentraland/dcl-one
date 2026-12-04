@@ -678,6 +678,10 @@ const hidesControls = (o) => !!o.hideControls || o.zoom != null || o.wheelZoom !
   || !!o.showThumbnailBoundaries || o.camera === 'static';
 // whether a visitor can pick the view: the switcher shows with the page's controls
 const switcherAvailable = (o) => !o.disableSwitcher && !hidesControls(o);
+// the view a page that names no `mode` opens on: the avatar when the page names a urn, an item by
+// `url` or `base64`, or a profile, else the item on its own (a draft sent as `blob`, a marketplace
+// item)
+const namesAvatar = (o) => !!(o.urns?.length || o.urls?.length || o.base64s?.length || o.profile);
 
 function sendCamera() {
   const c = state.camera;
@@ -697,11 +701,12 @@ async function apply() {
     state.solo = solo;
     state.locked = locked;
     state.lastBodyShape = outfit.bodyShape;
-    // the view the page asks for (`type`), else the one last picked, else the item, as Unity opens;
-    // a page with neither `mode` nor `type` that offers no switcher (the creators' thumbnail
-    // editor frames the item under its own controls) opens on the item whatever was picked
+    // the view the page asks for (`type`); on a page with neither `mode` nor `type`, the one its
+    // subject calls for (`namesAvatar`), except that such a page offering no switcher (the creators'
+    // thumbnail editor frames the item under its own controls) opens on the item; on a page that
+    // names its mode, the view last picked, else the item
     const itemView = !!solo && (locked || (o.type === 'wearable' ? true : o.type === 'avatar' ? false
-      : !o.mode && !switcherAvailable(o) ? true : !savedAvatarShown()));
+      : !o.mode ? !switcherAvailable(o) || !namesAvatar(o) : !savedAvatarShown()));
     state.view = itemView ? 'item' : 'avatar';
     ui.configure(o);
     command(cameraFrom(o));

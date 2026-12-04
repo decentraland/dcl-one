@@ -192,11 +192,14 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   it (each view shows its own floor); centred and fitted to its height and its widest turn with a 5%
   margin, and turning on both axes (the tilt eases back upright). A switch glides the camera from
   one subject to the other in 0.3 s, eased, as the renderer blends its cameras. The view switcher
-  (`disableSwitcher` hides it) and the view it opens on: `type`, else the one last picked (kept in
-  the page's storage, as the renderer keeps it), else the item. A page with neither `mode` nor
-  `type` that offers no switcher (`disableSwitcher`, or controls hidden by `hideControls`, `zoom`,
-  `wheelZoom`, `showThumbnailBoundaries` or a static camera, as the creators' thumbnail editor
-  mounts it) opens on the item, since its visitor cannot pick a view. An item with no representation for
+  (`disableSwitcher` hides it) and the view it opens on: `type`; on a page with neither `mode` nor
+  `type`, the view its subject calls for: the avatar when the page names a urn, an item by `url`
+  or `base64`, or a profile, else the item (a draft sent as `blob`, a marketplace item);
+  on a page that names its `mode`, the one last picked (kept in the page's storage, as the renderer
+  keeps it), else the item. A page with neither `mode` nor `type` that offers no switcher
+  (`disableSwitcher`, or controls hidden by `hideControls`, `zoom`, `wheelZoom`,
+  `showThumbnailBoundaries` or a static camera, as the creators' thumbnail editor mounts it) opens
+  on the item, since its visitor cannot pick a view. An item with no representation for
   the avatar's body shape locks the view to it, shown in the body shape it was made for, with the
   renderer's tooltip. The previewed items' categories are force-rendered on the avatar.
 

@@ -374,7 +374,7 @@ async function screenshot(query, width, height, failure = null) {
 
 test('a page without mode or type screenshots the item view whatever view was last picked', async () => {
   const shot = await screenshot('', 1024, 1024);
-  // the stored choice still opens the avatar view on screen
+  // the urn opens the avatar view on screen
   assert.deepEqual(shot.opened, { op: 'view', item: false });
   assert.deepEqual(shot.sent, [
     { op: 'view', item: true, instant: true },
@@ -500,11 +500,13 @@ test("the creators' thumbnail editor, with no switcher, opens on the item and ca
 });
 
 test('a page with a switcher opens on the stored view and follows the visitor', async () => {
-  const page = await hatPage('');
+  // a page that names its mode: the stored view decides
+  const page = await hatPage('&mode=marketplace');
   assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: false, instant: undefined });
   page.click('show-item');
   assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
   assert.equal(page.stored.PreviewAvatarShown, '0');
+  // a page without mode or type that hides the switcher opens on the item
   const disabled = await hatPage('&disableSwitcher=true');
   assert.deepEqual(views(disabled.commands).at(-1), { op: 'view', item: true, instant: undefined });
 });
@@ -566,6 +568,41 @@ test('spring bone params reach an item sent with an unsaved model file, whose id
   page.engine({ type: 'springBones', id: asked[1].id });
   await tick();
   assert.deepEqual(page.response(id), { id, ok: true });
+});
+
+// a booted page showing the hat, the item view last picked
+async function hatPageStoredItem(query) {
+  const fetchFor = async (url) => (/\/lambdas\/profiles\//.test(String(url)) ? { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) } : hatFetch(url));
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}${query}`, fetchFor, { PreviewAvatarShown: '0' });
+  await page.boot();
+  return page;
+}
+const openedView = (page) => views(page.commands).find((command) => command.op === 'view');
+
+test('a page with neither mode nor type opens on the avatar when it names a urn, else on the item', async () => {
+  // a urn, a profile or an inline item by url or base64 opens the avatar, whatever view was last
+  // picked
+  for (const query of ['', '&profile=default1']) {
+    const page = await hatPageStoredItem(query);
+    assert.deepEqual(openedView(page), { op: 'view', item: false, instant: undefined }, query || 'urn');
+  }
+  // a page that names its mode keeps the view last picked
+  const marketplace = await hatPageStoredItem('&mode=marketplace');
+  assert.deepEqual(openedView(marketplace), { op: 'view', item: true, instant: undefined });
+  // and one that names its view gets it
+  const wearable = await hatPageStoredItem('&type=wearable');
+  assert.deepEqual(openedView(wearable), { op: 'view', item: true, instant: undefined });
+});
+
+test('a page with neither mode nor type opens on the item when it names only a draft', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true', null, { PreviewAvatarShown: '1' });
+  await page.boot();
+  await page.update({ blob: { id: 'draft-hat', name: '', description: '', image: '', thumbnail: '', i18n: [],
+    data: { category: 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+      representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'hat.glb',
+        contents: [{ key: 'hat.glb', url: 'https://files.invalid/hat.glb' }], overrideHides: [], overrideReplaces: [] }] } } });
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+  assert.equal(page.stored.PreviewAvatarShown, '1');
 });
 
 test('an item shown without a profile is worn by the male body', async () => {
