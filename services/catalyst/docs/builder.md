@@ -75,10 +75,9 @@ Every chain source the builder reads must serve that chain:
 - The third-party registry is the node's own registry index, read at the
   published block of the cursor bound to the builder's chain.
 
-The builder reads no subgraph. `MATIC_COLLECTIONS_SUBGRAPH_URL` and
-`THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` are the shop's, which fills the
-Polygon catalogue the builder reads by SQL and serves the Lambda provider
-routes: no builder read uses either.
+The builder reads no subgraph. `MATIC_COLLECTIONS_SUBGRAPH_URL` is the
+shop's, which fills the Polygon catalogue the builder reads by SQL; no
+builder read uses it or `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL`.
 
 Never change `ETH_NETWORK` on a database that holds builder rows. Saved
 collections keep the contract address computed for the old chain's factory,
