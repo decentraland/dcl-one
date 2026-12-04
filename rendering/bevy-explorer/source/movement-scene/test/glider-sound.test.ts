@@ -4,26 +4,36 @@ import { AnimationParameters } from '../src/animation-parameters'
 import { Animator, Pose } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { engine } from '@dcl/sdk/ecs'
-import { GLIDER_SOUNDS, GliderSound, GliderSoundFrame, gliderCloseClipStarts, gliderLoopSources } from '../src/glider-sound'
+import { GLIDER_LOOPS, GliderSound, GliderSoundFrame, gliderLoopSources } from '../src/glider-sound'
+import { AvatarSounds, GLIDER_CLOSE_SOUND, GLIDER_OPEN_SOUND } from '../src/sounds'
 import { GlideProp } from '../src/vertical'
 import { DT, Player } from './player'
 
 // The player with its animation and its glider sound: each tick the model steps, the base layer updates from its
-// state, and the sound updates from the glider's state, the clip that starts and the horizontal velocity, as the scene
-// updates them.
+// state, the avatar's sounds update from the glider's state and the clip that starts, and the loops from the glider's
+// state and the horizontal velocity, as the scene updates them.
 class SoundingPlayer extends Player {
   readonly sound = new GliderSound()
+  readonly avatarSounds = new AvatarSounds()
   readonly parameters = new AnimationParameters()
   readonly animator = new Animator(CHARACTER_ANIMATOR)
   pose: Pose | undefined
   frame: GliderSoundFrame | undefined
+  // the glider's sounds among those the avatar's sounds list on the last tick
+  oneShots: string[] = []
   vx = 0
   vz = 0
 
   override tick(onGround: boolean, frames = 1) {
     super.tick(onGround, frames)
-    this.pose = this.animator.update(this.parameters.update(this.model(onGround), frames * DT).params, frames * DT)
-    this.frame = this.sound.update(this.s.prop, this.vx, this.vz, frames * DT, gliderCloseClipStarts(this.pose))
+    const tick = this.parameters.update(this.model(onGround), frames * DT)
+    this.pose = this.animator.update(tick.params, frames * DT)
+    this.oneShots = this.avatarSounds.update({
+      time: this.s.t, pose: this.pose, locomotion: tick.locomotion, start: undefined, played: undefined, gait: tick.gait,
+      moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump,
+      height: this.s.y, glideProp: this.s.prop,
+    }).filter((sound) => sound === GLIDER_OPEN_SOUND || sound === GLIDER_CLOSE_SOUND)
+    this.frame = this.sound.update(this.s.prop, this.vx, this.vz, frames * DT)
   }
 
   // ticks until the glider's state is `prop`, with the one-shots they played
@@ -31,7 +41,7 @@ class SoundingPlayer extends Player {
     const oneShots: string[] = []
     for (let i = 0; i < max && this.s.prop !== prop; i++) {
       this.tick(onGround)
-      oneShots.push(...this.frame!.oneShots)
+      oneShots.push(...this.oneShots)
     }
     assert.equal(this.s.prop, prop)
     return oneShots
@@ -58,7 +68,7 @@ function pressedToGlide(): SoundingPlayer {
 test('the glider plays its opening sound once, on the tick it starts opening and its opening clip starts', () => {
   const player = pressedToGlide()
   const oneShots = player.ticksUntil(GlideProp.OPENING, false)
-  assert.deepEqual(oneShots, [GLIDER_SOUNDS.open])
+  assert.deepEqual(oneShots, [GLIDER_OPEN_SOUND])
   assert.equal(player.pose?.state, 'Gliding_Start')
   assert.equal(player.pose?.entered, true)
   assert.deepEqual(player.ticksUntil(GlideProp.GLIDING, false), [])
@@ -69,7 +79,7 @@ test('the glider plays its closing sound once, on the tick it starts closing and
   player.ticksUntil(GlideProp.GLIDING, false)
   player.ticks(30, false)
   player.release()
-  assert.deepEqual(player.ticksUntil(GlideProp.CLOSING, false), [GLIDER_SOUNDS.close])
+  assert.deepEqual(player.ticksUntil(GlideProp.CLOSING, false), [GLIDER_CLOSE_SOUND])
   assert.equal(player.pose?.state, 'Gliding_End')
   assert.equal(player.pose?.entered, true)
   assert.deepEqual(player.ticksUntil(GlideProp.CLOSED, false), [])
@@ -84,7 +94,7 @@ test('a landing with the glider open plays the closing sound once, on the tick i
   player.tick(true)
   assert.equal(player.pose?.clip, 'assets/animations/Gliding_Idle_Jump_EndRig.glb')
   assert.equal(player.s.prop, GlideProp.GLIDING)
-  assert.deepEqual(player.frame!.oneShots, [GLIDER_SOUNDS.close], 'the closing sound on the landing tick')
+  assert.deepEqual(player.oneShots, [GLIDER_CLOSE_SOUND], 'the closing sound on the landing tick')
   assert.deepEqual(player.ticksUntil(GlideProp.CLOSED, true), [], 'no second closing sound as the glider closes')
 })
 
@@ -101,15 +111,19 @@ for (const stunned of [false, true]) {
     player.tick(true)
     assert.equal(player.pose?.state, stunned ? 'Hard Landing' : 'Grounded')
     assert.equal(player.pose?.entered, true)
-    assert.deepEqual(player.frame!.oneShots, [GLIDER_SOUNDS.close], 'the closing sound on the landing tick')
+    assert.deepEqual(player.oneShots, [GLIDER_CLOSE_SOUND], 'the closing sound on the landing tick')
     assert.deepEqual(player.ticksUntil(GlideProp.CLOSED, true), [], 'no second closing sound as the glider closes')
   })
 }
 
-test('a clip with the glider closing plays no closing sound while the glider is closed and has not opened', () => {
-  // a hard landing from a long fall starts such a clip with no glider out
-  const sound = new GliderSound()
-  assert.deepEqual(sound.update(GlideProp.CLOSED, 0, 0, DT, true).oneShots, [])
+test('a hard landing from a long fall with the glider never opened plays no closing sound', () => {
+  const player = new SoundingPlayer()
+  player.ticks(30, true)
+  player.ticks(120, false)
+  player.tick(true)
+  assert.equal(player.pose?.state, 'Hard Landing')
+  assert.equal(player.pose?.entered, true)
+  assert.deepEqual(player.oneShots, [])
 })
 
 test('the loops play from the glider opening until it has closed, and not while it is closed', () => {
@@ -177,7 +191,7 @@ test('the loops fade out while the glider closes and keep their level for the ne
 
 test('the loops play at the player, around the glider over its head, not at constant volume across the scene', () => {
   const sources = gliderLoopSources(engine.PlayerEntity)
-  assert.deepEqual(sources.map((s) => s.audioSource.audioClipUrl), [GLIDER_SOUNDS.idle, GLIDER_SOUNDS.moving])
+  assert.deepEqual(sources.map((s) => s.audioSource.audioClipUrl), [GLIDER_LOOPS.idle, GLIDER_LOOPS.moving])
   for (const { audioSource, transform } of sources) {
     assert.deepEqual(audioSource, { audioClipUrl: audioSource.audioClipUrl, loop: true, playing: false, volume: 0, global: false })
     assert.equal(transform.parent, engine.PlayerEntity)

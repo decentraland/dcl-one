@@ -9,10 +9,10 @@ import { MAX_SPEED, MAX_TICK_TIME, GLIDE_TILT_DAMP_TIME, GLIDE_TILT_FULL_ANGLE, 
 import { settings } from './settings';
 import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
-import { Animator, Pose } from './animator';
+import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
-import { GliderLoop, GliderSound, gliderCloseClipStarts, gliderLoopSources } from './glider-sound';
+import { GliderLoop, GliderSound, gliderLoopSources } from './glider-sound';
 import { AvatarSounds } from './sounds';
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
@@ -176,17 +176,19 @@ function selectAnimation(): MovementAnimation {
   }
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
-  animation.sounds = [...avatarSounds.update({
+  animation.sounds = avatarSounds.update({
     time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
-    moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y,
-  }), ...updateGliderSound(pose)];
+    moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y, glideProp,
+  });
+  updateGliderLoops();
   return animation;
 }
 
-// --- Glider sound ---
-// The glider's one-shots go out with the avatar's animation, so they play on the avatar's audio with the glider's
-// clips. Its idle and moving loops are AudioSources of the scene: their volume changes every tick, which the
-// animation's one-shots cannot do. They play for the local player only, on purpose: other players hear the one-shots.
+// --- Glider loops ---
+// The glider's opening and closing sounds go out with the avatar's animation (sounds.ts), so they play on the avatar's
+// audio with the glider's clips. Its idle and moving loops are AudioSources of the scene: their volume changes every
+// tick, which the animation's sounds cannot do. They play for the local player only, on purpose: other players hear
+// the opening and closing sounds.
 const gliderSound = new GliderSound();
 const gliderLoops: { entity: Entity; written: GliderLoop }[] = [];
 
@@ -200,11 +202,10 @@ function initGliderLoops() {
   }
 }
 
-// Updates the glider's sound for this tick, whose base layer pose is `pose`: writes the loops that changed and returns
-// the one-shots to play.
+// Updates the glider's loops for this tick: writes the loops that changed.
 // `currentTime` stays unset, so a volume change keeps the loop playing where it is.
-function updateGliderSound(pose: Pose): string[] {
-  const frame = gliderSound.update(glideProp, velocity.x, velocity.z, tickTime, gliderCloseClipStarts(pose));
+function updateGliderLoops() {
+  const frame = gliderSound.update(glideProp, velocity.x, velocity.z, tickTime);
   [frame.idle, frame.moving].forEach((loop, i) => {
     const target = gliderLoops[i];
     if (target === undefined) return;
@@ -216,7 +217,6 @@ function updateGliderSound(pose: Pose): string[] {
     source.volume = volume;
     target.written = { playing: loop.playing, volume };
   });
-  return frame.oneShots;
 }
 
 // The clip, its speed, its start and its cross-fade come from the animation parameters, so the ground and the jump

@@ -1,9 +1,10 @@
-// The avatar's movement sounds: the clips index.ts lists in MovementAnimation.sounds on the tick each plays. The engine
-// plays each listed clip once on the avatar's audio bus; the field lasts one frame, so a clip is listed only on the tick
-// its event happens.
+// The avatar's movement sounds, the glider's opening and closing included: the clips index.ts lists in
+// MovementAnimation.sounds on the tick each plays. The engine plays each listed clip once on the avatar's audio bus; the
+// field lasts one frame, so a clip is listed only on the tick its event happens.
 import { Gait, LocomotionClip, PlayedClip } from './animation-parameters';
 import { Pose } from './animator';
-import { LOCOMOTION } from './character-animator';
+import { GLIDER_CLOSE_CLIPS, LOCOMOTION } from './character-animator';
+import { GlideProp } from './glide-prop';
 
 const SOUNDS = 'assets/sounds/avatar/';
 const pool = (name: string, count: number) =>
@@ -11,6 +12,8 @@ const pool = (name: string, count: number) =>
 export const JUMP_SOUNDS = pool('jump', 3);
 export const LAND_SOUNDS = pool('land', 2);
 export const AIR_JUMP_SOUND = `${SOUNDS}avatar_double_jump.mp3`;
+export const GLIDER_OPEN_SOUND = 'assets/sounds/glider/Glider_Open.mp3';
+export const GLIDER_CLOSE_SOUND = 'assets/sounds/glider/Glider_Close.mp3';
 
 // The times (s into each locomotion clip, 60 fps) at which a foot lands: the right foot, then the left. Each lies inside
 // its clip, so a looping clip steps evenly.
@@ -52,6 +55,7 @@ export type SoundTick = {
   jumpingOrFalling: boolean; // a jump rises or the avatar is off the ground
   newJump: boolean; // a jump launched on this tick
   height: number; // m, the player's
+  glideProp: GlideProp; // the glider's state after this tick
 };
 
 export class AvatarSounds {
@@ -63,6 +67,10 @@ export class AvatarSounds {
   // The highest point since the avatar left the ground, for the landing's drop.
   private topHeight = -Infinity;
   private wasJumpingOrFalling = false;
+  // The glider's state last tick, and whether this opening's closing sound has played: before the first opening there
+  // is nothing to close.
+  private glideProp = GlideProp.CLOSED;
+  private gliderClosed = true;
 
   constructor(private readonly random: () => number = () => Math.random()) {}
 
@@ -82,7 +90,26 @@ export class AvatarSounds {
       ...(t.newJump && !airJump ? [this.pick(JUMP_SOUNDS)] : []),
       ...(airJump && t.pose.entered ? [AIR_JUMP_SOUND] : []),
       ...(landed && drop > LAND_DROP ? [this.pick(LAND_SOUNDS)] : []),
+      ...this.glider(t),
     ];
+  }
+
+  // The glider's sounds: one as it starts opening and one as it starts closing, once per opening. The closing sound
+  // plays with the first of a clip with the glider closing starting and the glider's state starting to close: a landing
+  // starts its clip a tick before the state closes.
+  private glider(t: SoundTick): string[] {
+    const sounds: string[] = [];
+    if (t.glideProp === GlideProp.OPENING && this.glideProp !== GlideProp.OPENING) {
+      sounds.push(GLIDER_OPEN_SOUND);
+      this.gliderClosed = false;
+    }
+    const closeClipStarts = t.pose.entered && t.pose.clip !== undefined && GLIDER_CLOSE_CLIPS.has(t.pose.clip);
+    if (!this.gliderClosed && (closeClipStarts || (t.glideProp === GlideProp.CLOSING && this.glideProp !== GlideProp.CLOSING))) {
+      sounds.push(GLIDER_CLOSE_SOUND);
+      this.gliderClosed = true;
+    }
+    this.glideProp = t.glideProp;
+    return sounds;
   }
 
   // The step of a foot that landed since the last tick: the played clip crossed one of its marks. A clip that starts

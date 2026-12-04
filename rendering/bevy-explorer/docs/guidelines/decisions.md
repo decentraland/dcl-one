@@ -1662,7 +1662,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   and the scene can't share one. unity-explorer clamps the speed pushes give at 50 m/s
   (`MaxExternalVelocity`).
 - **The glider's opening and closing sounds go out with the avatar's animation.** The movement
-  scene (`movement-scene/src/glider-sound.ts`) lists them in `MovementAnimation.sounds`, the
+  scene (`movement-scene/src/sounds.ts`) lists them in `MovementAnimation.sounds`, the
   route the footsteps, jump and landing sounds take, so they play on the avatar's audio with the
   clips that open and close the glider, and other clients that play the animation hear them too.
   unity-explorer plays them for the local player only. The idle and moving loops are the scene's
