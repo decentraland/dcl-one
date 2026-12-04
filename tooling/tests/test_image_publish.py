@@ -21,6 +21,9 @@ class PublicationTest(unittest.TestCase):
     def test_multiplayer_uses_its_own_artifacts_and_publishes_both_architectures(self):
         self.check_own_component('multiplayer')
 
+    def test_scene_insights_uses_its_own_artifacts_and_publishes_both_architectures(self):
+        self.check_own_component('scene-insights')
+
     def check_own_component(self, component):
         sha = 'a' * 40
         variable = f'QUAY_{component.upper().replace("-", "_")}_REPOSITORY'

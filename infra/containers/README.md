@@ -11,6 +11,7 @@ are external. Explorer images: pipeline.
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
 | `image-multiplayer` (`foundation-multiplayer:nix`) | `catalyst-multiplayer`: the scene pod controller and its mint endpoint (5213, `/metrics` on 5009) | none |
 | `services/catalyst/scene-supervisor/Dockerfile` | `catalyst-scene-supervisor` (9090), the scene pod's sidecar | `/run/scene-control`, `/run/scene-supervisor` |
+| `image-scene-insights` (`foundation-scene-insights:nix`) | `catalyst-scene-insights`: the creator read API over the scene telemetry store (5000; `/health/live`, `/health/ready` on 5001) | none |
 
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
 - Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
@@ -61,6 +62,11 @@ are external. Explorer images: pipeline.
   `/etc/scene-pod/annotations` (downward API) and the projected tokens under
   `/var/run/secrets/tokens`. `scene-supervisor-images.yml` builds and smoke-tests both
   architectures and publishes to `QUAY_SCENE_SUPERVISOR_REPOSITORY`.
+- `image-scene-insights` is built and published by `scene-insights-images.yml` for linux/amd64 and linux/arm64
+  to `QUAY_SCENE_INSIGHTS_REPOSITORY`; its smoke test runs `--help`. Its configuration is the `SCENE_INSIGHTS_*`
+  environment ([crate README](../../services/catalyst/scene-insights/README.md)); it holds the telemetry store's
+  reader password and nothing else secret. Open 5000 to the gateway alone (it trusts the gateway's single
+  `X-Real-IP`, `SCENE_INSIGHTS_TRUSTED_PROXY_CIDRS`) and probe 5001.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
