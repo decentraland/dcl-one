@@ -9405,6 +9405,10 @@
           "kind": "directory"
         },
         {
+          "name": "RangeSlider",
+          "kind": "directory"
+        },
+        {
           "name": "ScrollThumb",
           "kind": "directory"
         },
@@ -10762,6 +10766,23 @@
         },
         {
           "name": "RailButton.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/RangeSlider",
+      "entries": [
+        {
+          "name": "RangeSlider.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "RangeSlider.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "RangeSlider.tsx",
           "kind": "regular"
         }
       ]
@@ -17181,11 +17202,11 @@
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
-      "sha256": "f07b504adfb5e3d2640be32be46d8136a10a36cf878607cce7713d0e4313670c"
+      "sha256": "033df7b5c007176547a25ed2cff46849a37906a1a9642b5787b88fb08aefbc67"
     },
     {
       "path": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
-      "sha256": "02e2b80f6500b1e18bbf8c4c55787462c840d9da07a61d442d697c4be6298679"
+      "sha256": "35ba6d3453eeb86fa2e291ef5cc64c83d83906088d764f918cbcc9cbd83e313a"
     },
     {
       "path": "library/ui/apps/shop/ShopCataloguePrice.module.css",
@@ -17249,7 +17270,7 @@
     },
     {
       "path": "library/ui/apps/shop/ShopFilterBar.tsx",
-      "sha256": "5d040c9ec25b7e6171f3affc7fb7e3230cf9f8ddfa9f6d1f831d67af54d9c660"
+      "sha256": "044edf61202e319456bc11891993d2be09173ecad45ab6dafd5a3afe4095f927"
     },
     {
       "path": "library/ui/apps/shop/ShopFittingRoom.module.css",
@@ -19249,11 +19270,11 @@
     },
     {
       "path": "library/ui/components/Chip/Chip.module.css",
-      "sha256": "b68229caff827968d5ef4bae99b13655a481f9f17ab684e7636b8ff44c4558a8"
+      "sha256": "761ec37d8b877a9fe7c58de77457b7c88ca574b08b3f9ca41799a27dadd854d4"
     },
     {
       "path": "library/ui/components/Chip/Chip.tsx",
-      "sha256": "7d40aa2d7ffda2a4639c5ea8155ddd9df1fef690012584858a2950915c77940b"
+      "sha256": "00b5cd81b091b0d4a4cf072c38ff50cbd7cec8b4d04feabab4690dadb4e5181d"
     },
     {
       "path": "library/ui/components/CloseButton/CloseButton.module.css",
@@ -19652,6 +19673,14 @@
       "sha256": "ee49ec87cb55224a021e24dbe164b3352113d8b42cf1387f45fc57d196c541e8"
     },
     {
+      "path": "library/ui/components/RangeSlider/RangeSlider.module.css",
+      "sha256": "b7a789b385809a656afc1137fb3420e24cddf2a3992d69bb4f59440c5a79d29c"
+    },
+    {
+      "path": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "sha256": "7951d20da2763a36924c9b04d46c3207fca13c0493c81d1929178f2f7ab4aa77"
+    },
+    {
       "path": "library/ui/components/ScrollThumb/ScrollThumb.module.css",
       "sha256": "bd6c32db27d674fa06e634973523740951c2fa04f5c22caeb59ba7a0e9ec0053"
     },
@@ -19669,7 +19698,7 @@
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.module.css",
-      "sha256": "459a8d0b90c18f1406c5468e03f4c219b54f876c8220c991626d6a68e45bfd7c"
+      "sha256": "c05d8e7d712ed1e59afe645ca4abbb10ba4dd6e759b85a95ed6ecda765875a7f"
     },
     {
       "path": "library/ui/components/ShopCard/ShopCard.tsx",
@@ -19941,7 +19970,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "8754d4a0fa6f8b7191e693be858cd074c3fff26ff4acf898488c6ede819f7a46"
+      "sha256": "da883bfe1d49b03ffcdce4464c7989314d1371114e84cd5617c6beefde6b75eb"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -59286,6 +59315,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
       "to": "library/shop/discovery/intl.ts",
       "kind": "native:runtime"
@@ -59403,6 +59447,36 @@
     {
       "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
       "to": "library/ui/components/CheckboxLabel/CheckboxLabel.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/components/InputWebCreatorTools/InputWebCreatorTools.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/shop/ShopCatalogueFilters.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
       "kind": "test:runtime"
     },
     {
@@ -72636,6 +72710,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/Chip/Chip.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/Chip/Chip.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/Chip/Chip.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
       "from": "library/ui/components/Chip/Chip.tsx",
       "to": "library/ui/components/Chip/Chip.module.css",
       "kind": "native:runtime"
@@ -74373,6 +74462,21 @@
     {
       "from": "library/ui/components/RailButton/RailButton.tsx",
       "to": "library/ui/components/Tooltip/Tooltip.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "to": "library/ui/components/RangeSlider/RangeSlider.module.css",
       "kind": "test:runtime"
     },
     {
@@ -76383,6 +76487,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/RailButton/RailButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
       "kind": "test:runtime"
     },
     {
@@ -82248,6 +82367,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/RailButton/RailButton.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/RangeSlider/RangeSlider.tsx",
       "kind": "type"
     },
     {
