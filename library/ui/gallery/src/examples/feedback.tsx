@@ -595,7 +595,7 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'large',
-        title: 'The design system\'s large empty state: a 96px icon wash and a 48px action',
+        title: "The design system's large empty state: a 96px icon wash and a 48px action",
         render: () => (
           <EmptyState
             size="lg"
