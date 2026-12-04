@@ -137,8 +137,8 @@ impl HostExitReason {
     }
 }
 
-/// A scene host lost while it still ran scenes. Each of them has been sent a
-/// `SceneResponse::Error`. Only [`Placement::PerScene`] reports these.
+/// A per-scene host lost with scenes assigned. An IPC thread creation failure reaches the
+/// loader directly. Other host losses reach each scene through `SceneResponse::Error`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostExit {
     pub scenes: Vec<SceneId>,
