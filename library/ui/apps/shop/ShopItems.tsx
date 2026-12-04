@@ -7,12 +7,13 @@ import { MAX_SUPPLY } from '@shop/discovery/lib/rarity'
 import { saleDiscountPct } from '@shop/discovery/lib/sale'
 import { parseManaWei } from '@shop/model/money'
 import { SIGNED_OUT } from '@shop/model/settlement'
-import { MaskIcon, ShopCard as CatalogueCard } from '@dcl/one-ui'
+import { GeneralMapPin, MaskIcon, ShopCard as CatalogueCard } from '@dcl/one-ui'
 import { shortAddr, userColor } from '@explorer-core/lib/identity'
 import emotesIcon from '@hud/assets/backpack/icon-emotes.webp'
 import { CategoryIcon } from '@hud/features/backpack/categoryIcons'
 import { useProfile } from '@hud/features/session/profileStore'
 import { useItemEntity } from './itemEntity'
+import type { ShopLand } from './landsQuery'
 import { tryOnUrn, webShopUrl } from './itemLinks'
 import { buyableInWorld, PriceTag, ShopCardActions, ShopItemPanel, type PressedWith } from './ui'
 
@@ -91,6 +92,24 @@ export function ShopCard({
           onView={webShopUrl(item) != null ? onOpenOnWeb : undefined}
         />
       }
+    />
+  )
+}
+
+/**
+ * A LAND on sale (Figma explorer-shop-card, type=land): its map, a pin in the corner, "Parcel x,y" or the estate's name,
+ * its owner and its MANA price, with no rarity tag. Selecting it offers its page on the web Shop, where LAND is bought.
+ */
+export function LandCard({ land, onSelect }: { land: ShopLand; onSelect: () => void }): React.JSX.Element {
+  const owner = useProfile(land.owner)
+  return (
+    <CatalogueCard
+      name={land.name}
+      image={land.image ?? undefined}
+      creator={{ name: owner?.name || shortAddr(land.owner), picture: owner?.picture }}
+      price={land.priceWei != null ? <PriceTag price={{ kind: 'mana', mana: land.priceWei, reasons: [] }} size={16} network={land.network} /> : undefined}
+      categoryIcon={<GeneralMapPin size={16} aria-hidden="true" />}
+      onSelect={onSelect}
     />
   )
 }
