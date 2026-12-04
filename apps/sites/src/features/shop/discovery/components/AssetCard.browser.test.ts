@@ -32,8 +32,7 @@ it.each([360, 390])("keeps the Credits price clear of the cart button at %i px, 
   expect(layout.gap).toBeGreaterThanOrEqual(layout.requiredGap - 0.5);
 }, 30_000);
 
-// At 320 px a card's row is 114 px, narrower than this five-digit pair alone: only there may the price it was go under
-// the price. From 360 px the pair keeps one line and the + button drops under it instead.
+// Every width keeps the pair on one line; on a phone the + button drops under it when the two do not fit side by side.
 it.each([320, 360, 390, 768, 1024, 1440])("keeps a discounted pair inside its card in the catalogue grid at %i px, on one line and clear of the + button", async (width) => {
   await page.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
   await page.load();
@@ -51,11 +50,9 @@ it.each([320, 360, 390, 768, 1024, 1440])("keeps a discounted pair inside its ca
       actionLeft: action?.left ?? -1, actionTop: action?.top ?? -1, actionBottom: action?.bottom ?? -1,
     };
   })()`);
-  if (width >= 360) {
-    // One line: the price it was sits right of the price, the two sharing a band of the row.
-    expect(r.wasLeft).toBeGreaterThanOrEqual(r.nowRight - 0.5);
-    expect(Math.min(r.wasBottom, r.nowBottom) - Math.max(r.wasTop, r.nowTop)).toBeGreaterThan(0);
-  }
+  // One line: the price it was sits right of the price, the two sharing a band of the row.
+  expect(r.wasLeft).toBeGreaterThanOrEqual(r.nowRight - 0.5);
+  expect(Math.min(r.wasBottom, r.nowBottom) - Math.max(r.wasTop, r.nowTop)).toBeGreaterThan(0);
   expect(r.nowLeft).toBeGreaterThanOrEqual(r.cardLeft);
   expect(r.wasRight).toBeLessThanOrEqual(r.cardRight);
   // The + button, where the compact card shows one, never shares the pair's band unless the pair ends before it.

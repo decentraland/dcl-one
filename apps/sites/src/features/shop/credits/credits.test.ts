@@ -142,6 +142,7 @@ describe("packs", () => {
     expect(recommendedPackId([{ ...plain[0]!, bestValue: true }, ...plain.slice(1)])).toBe("pack_5");
     expect(recommendedPackId(plain)).toBe("pack_10");
     expect(recommendedPackId(plain.slice(0, 1))).toBeNull();
+    expect(recommendedPackId([{ ...plain[0]!, bestValue: true }])).toBeNull();
     expect(recommendedPackId([])).toBeNull();
   });
 

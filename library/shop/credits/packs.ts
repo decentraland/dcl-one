@@ -24,12 +24,11 @@ export const CREDIT_PACKS: CreditPack[] = [
 /**
  * The pack the Buy Credits page marks Recommended: the one the catalogue flags; with none flagged, the second in
  * order, as the bundled catalogue above and decentraland.org's live catalogue (pack_10) both recommend. A single
- * pack is never marked.
+ * pack, flagged or not, is never marked: there is nothing to recommend it over.
  */
 export function recommendedPackId(packs: CreditPack[]): string | null {
-  const flagged = packs.find((p) => p.bestValue);
-  if (flagged) return flagged.id;
-  return packs.length > 1 ? packs[1].id : null;
+  if (packs.length < 2) return null;
+  return (packs.find((p) => p.bestValue) ?? packs[1])?.id ?? null;
 }
 
 /** How many packs a no-funds picker offers in one row. */

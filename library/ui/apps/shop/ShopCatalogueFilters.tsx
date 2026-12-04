@@ -282,12 +282,19 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
                 highLabel={t('assets.maxPriceSliderAria')}
                 lowValueText={sliderMin.toLocaleString('en-US')}
                 highValueText={sliderMax.toLocaleString('en-US')}
+                // A handle that reaches the other one takes its exact price: a typed bound can fall between two
+                // steps of the slider, and rounding it to a step would filter on a price nobody chose.
                 onChange={(handle, position) =>
-                  setDrag((d) =>
-                    handle === 'low'
-                      ? { ...d, min: Math.min(sliderPosToPrice(position), d.max ?? committedMax) }
-                      : { ...d, max: Math.max(sliderPosToPrice(position), d.min ?? committedMin) }
-                  )
+                  setDrag((d) => {
+                    if (handle === 'low') {
+                      const ceiling = d.max ?? committedMax
+                      const price = position >= priceToSliderPos(ceiling) ? ceiling : sliderPosToPrice(position)
+                      return { ...d, min: Math.min(price, ceiling) }
+                    }
+                    const floor = d.min ?? committedMin
+                    const price = position <= priceToSliderPos(floor) ? floor : sliderPosToPrice(position)
+                    return { ...d, max: Math.max(price, floor) }
+                  })
                 }
                 onCommit={commitSlide}
               />
