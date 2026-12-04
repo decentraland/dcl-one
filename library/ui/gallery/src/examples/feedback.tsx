@@ -3,6 +3,8 @@ import {
   Button,
   ConnectionStatus,
   CountBadge,
+  EventEntry,
+  eventEntryBadge,
   ItemLabel,
   Modal,
   ModalActions,
@@ -179,6 +181,42 @@ function ToastDemo({ variant }: { variant: ToastVariant }) {
 }
 
 export const feedbackEntries: GalleryEntry[] = [
+  {
+    name: 'EventEntry',
+    group: 'Feedback',
+    summary:
+      'An event notification with Web panel, Explorer panel and floating Explorer appearances.',
+    examples: [
+      {
+        id: 'web',
+        title: 'Unread Web notification',
+        render: () => (
+          <EventEntry
+            variant="web"
+            title="The Art Bazaar is live!"
+            description="The community event has started."
+            time="Now"
+            unread
+            badge={eventEntryBadge('events_started')}
+          />
+        )
+      },
+      {
+        id: 'explorer',
+        title: 'Read Explorer notification',
+        render: () => (
+          <EventEntry
+            variant="explorer"
+            title="The Art Bazaar is live!"
+            description="The community event has started."
+            time="Now"
+            unread={false}
+            badge={eventEntryBadge('events_started')}
+          />
+        )
+      }
+    ]
+  },
   {
     name: 'ModalCard',
     group: 'Feedback',
