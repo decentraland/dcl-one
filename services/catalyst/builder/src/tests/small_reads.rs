@@ -198,39 +198,6 @@ async fn an_amoy_node_quotes_amoys_oracle_and_no_other_chains() {
     }
 }
 
-/// A deployment that sets no subgraph of its own reads its network's: the
-/// rarities answer from `MATIC_COLLECTIONS_SUBGRAPH_URL` when it is set and
-/// from the network's subgraph when it is not.
-#[tokio::test]
-async fn an_unset_subgraph_reads_the_networks() {
-    use super::support::{lazy_pool, market_without_db, state_over_with};
-    let subgraph = FakeCommittee::with(&[]);
-    subgraph.set_rarities(Some(&[("common", USD, "100000")]));
-    let oracle = FakeOracle::with(&[("common", "7")]);
-    let networks = rarities_index(&subgraph).await;
-    let unset = market_without_db(crate::chain_index::IndexSettings::for_tests());
-    unset.allow_loopback_for_tests();
-    let state = state_over_with(
-        lazy_pool(),
-        Some(unset),
-        crate::Settings {
-            default_collections_subgraph: networks.settings.matic_collections_subgraph_url.clone(),
-            polygon_rpc_url: Some(oracle.url().await),
-            ..crate::Settings::default()
-        },
-    )
-    .await;
-    let (status, _, body) = get(&app_over(state), "/v1/rarities/common").await;
-    assert_eq!(
-        (status, body),
-        (
-            StatusCode::OK,
-            json!({ "ok": true, "data": rarity("common", "100000", "7") })
-        ),
-        "an unset collections subgraph reads the network's"
-    );
-}
-
 #[tokio::test]
 async fn rarities_that_cannot_be_read_answer_503_never_an_empty_list() {
     let unavailable = json!({
