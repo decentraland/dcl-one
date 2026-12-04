@@ -7,14 +7,5 @@
   "expect": [
     {"step": 0, "equals": true},
     {"step": 1, "equals": false}
-  ],
-  "results": {
-    "production": {
-      "renderer": "wearable-preview.decentraland.org, with and without unity=true: the profile answers 404, the page posts load and draws a default avatar (no error)"
-    },
-    "before": {
-      "renderer": "dcl.dev/avatar-preview",
-      "posted": "ready, then error (the profile lookup answered 404), no load"
-    }
-  }
+  ]
 }
