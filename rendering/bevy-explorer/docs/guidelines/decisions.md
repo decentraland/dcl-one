@@ -1583,8 +1583,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   local player's glider wind (`movement-scene/src/locomotion-vfx.ts`) as thin boxes under an entity
   attached to the avatar, so they move with it, as unity-explorer's local-space trails do. Three
   start a second while the avatar glides faster than 1 m/s across the ground, 0.5 to 1 m behind a
-  2 m line at the glider's wing, 2.6 m above the feet; each grows back to 3 to 5 m over half its
-  life with a `Tween` and thins out over the rest, living 1.2 to 1.6 s. Differences:
+  3.5 m line at the glider's wing (unity-explorer's edge emitter, of radius 1.76 m), 2.6 m above
+  the feet; each grows back to 3 to 5 m over half its life with a `Tween` and thins out over the
+  rest, living 1.2 to 1.6 s. Differences:
   - The SDK particle system has no trails. unity-explorer emits 10 particles a second and draws
     only their trails, which show three or four streaks at the wing's height; the scene draws
     those streaks.

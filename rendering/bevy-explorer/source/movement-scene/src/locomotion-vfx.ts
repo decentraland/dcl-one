@@ -339,16 +339,17 @@ export const GLIDER_WIND_SPEED = 1;
 const BACK = Quaternion.fromEulerDegrees(0, 180, 0);
 
 // The glider's wind: thin streaks, three a second while the avatar glides faster than GLIDER_WIND_SPEED across the
-// ground, three or four at once. Each starts 0.5 to 1 m behind a line 2 m across the avatar at the glider's wing, 2.6 m
-// above its feet, within 0.2 m of that height, grows back to 3 to 5 m over half its life and thins out over the rest,
-// and lives 1.2 to 1.6 s. It moves with the avatar. The streaks fan out: each turns 10 to 20 degrees out to the side of
-// the line it starts on, and up or down by up to 2.5 degrees. When the glider closes, each streak thins out from where
-// it is in 0.12 s; a glide too slow for the wind starts none but lets those started live on.
+// ground, three or four at once. Each starts 0.5 to 1 m behind a line 3.5 m across the avatar at the glider's wing,
+// 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to 5 m over half its life and thins out over the
+// rest, and lives 1.2 to 1.6 s. It moves with the avatar. The streaks fan out: each turns 10 to 20 degrees out to the
+// side of the line it starts on, and up or down by up to 2.5 degrees. When the glider closes, each streak thins out from
+// where it is in 0.12 s; a glide too slow for the wind starts none but lets those started live on.
 export const GLIDER_RIBBONS = {
   rate: 3,
   // m: the wing's height above the feet in the glide clips
   wing: 2.6,
-  span: 2,
+  // m: the line across the wing the streaks start on
+  span: 3.5,
   height: 0.2,
   // m: two pixels or more at the default camera's 4.6 m
   width: 0.045,

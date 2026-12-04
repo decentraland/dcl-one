@@ -669,21 +669,23 @@ test("a ribbon streak starts behind the wing's line, grows back over half its li
   assert.equal(ribbons.streaks[0].phase, 'waiting')
 })
 
-test('ribbon streaks start within their ranges: 2 m across, 0.5 to 1 m behind, 3 to 5 m long, 0.04 to 0.05 m wide, living 1.2 to 1.6 s', () => {
+test('ribbon streaks start within their ranges: 3.5 m across, 0.5 to 1 m behind, 3 to 5 m long, 0.04 to 0.05 m wide, living 1.2 to 1.6 s', () => {
   const ribbons = new GliderRibbons(cycle([0, 0.13, 0.37, 0.61, 0.88, 1, 0.5]))
   ribbons.init()
   ribbons.update(1, true, 6)
   for (let t = 1.1; t < 2.6; t += 0.1) ribbons.update(t, true, 6)
   const { width, span, height, behind, length, life } = GLIDER_RIBBONS
-  assert.deepEqual([span, behind, length, life], [2, [0.5, 1], [3, 5], [1.2, 1.6]])
+  assert.deepEqual([span, behind, length, life], [3.5, [0.5, 1], [3, 5], [1.2, 1.6]])
   assert.ok(width >= 0.04 && width <= 0.05, `${width} m wide`)
   const within = (v: number, [low, high]: readonly [number, number]) => v >= low - 1e-9 && v <= high + 1e-9
   const streaks = ribbons.streaks.map((s) => streakOf(s.entity)).filter((s) => s.tween !== undefined)
   assert.ok(streaks.length >= 4)
+  let across = 0
   for (const { tween, duration } of streaks) {
     const growing = tween!.scaleStart!.z === 0
     const start = growing ? tween!.positionStart! : undefined
     if (start !== undefined) {
+      across = Math.max(across, Math.abs(start.x))
       assert.ok(within(start.x, [-span / 2, span / 2]), `x ${start.x}`)
       assert.ok(within(start.y, [-height / 2, height / 2]), `y ${start.y}`)
       assert.ok(within(start.z, behind), `behind ${start.z}`)
@@ -693,6 +695,7 @@ test('ribbon streaks start within their ranges: 2 m across, 0.5 to 1 m behind, 3
     assert.ok(within(long, length), `length ${long}`)
     assert.ok(within(duration! * 2 / 1000, life), `life ${duration! * 2 / 1000}`)
   }
+  assert.ok(Math.abs(across - 1.75) < 1e-9, `a streak starts at the line's end, ${across} m out`)
 })
 
 test("when the glider closes, each streak thins out from where it is in 0.12 s, keeping its turn, then waits", () => {

@@ -93,7 +93,7 @@ events of its own movement model:
   from the foot's rotation in that pose. A step that finds both of its foot's emitters playing is
   dropped.
 - wind while the avatar glides faster than 1 m/s across the ground: three thin streaks a second,
-  three or four at once (`GliderRibbons`). Each starts 0.5 to 1 m behind a line 2 m across the
+  three or four at once (`GliderRibbons`). Each starts 0.5 to 1 m behind a line 3.5 m across the
   avatar at the glider's wing, 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to
   5 m over half its life by a `Tween` and thins out over the rest, living 1.2 to 1.6 s. The streaks
   fan out: each turns 10 to 20 degrees out to the side of the line it starts on, and up or down by
