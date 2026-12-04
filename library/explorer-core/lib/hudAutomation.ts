@@ -138,6 +138,8 @@ export function roleOf(el: Element): string | null {
       return 'listitem'
     case 'nav':
       return 'navigation'
+    case 'aside':
+      return 'complementary'
     case 'progress':
       return 'progressbar'
     default:

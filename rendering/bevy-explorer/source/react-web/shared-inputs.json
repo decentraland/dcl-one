@@ -12806,7 +12806,7 @@
     },
     {
       "path": "library/explorer-core/lib/hudAutomation.ts",
-      "sha256": "26673b7a5e4e68633b1f3254b122caa0329dc38c2127a760548978db3c51fc82"
+      "sha256": "a81ff63041a82304cdc6c91984afa45add6bc3e24180f6992fb2e842fb7d8720"
     },
     {
       "path": "library/explorer-core/lib/hudScale.ts",
@@ -12994,7 +12994,7 @@
     },
     {
       "path": "library/explorer-core/test/hudAutomation.test.ts",
-      "sha256": "fc728985c976733ac716a8bf3f842beaa049b47b341adca0c07e76d78f0375b9"
+      "sha256": "0128d4984adc0569c1f22a07315bf0249e55e175e7ad1b6ae2e7969d274d0272"
     },
     {
       "path": "library/explorer-core/test/hudScale.test.ts",
@@ -14882,7 +14882,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/backpack/BackpackPage.tsx",
-      "sha256": "eb05291b624747fa82191f58e9b9202c7fb609d11c58a40ab7a4acaa6d7f5c8c"
+      "sha256": "9e2739618557fb23054fe06a4476a11ddff712c16f5c10e25872b0f106c5b096"
     },
     {
       "path": "library/ui/apps/hud/features/backpack/OutfitSlotCard.tsx",

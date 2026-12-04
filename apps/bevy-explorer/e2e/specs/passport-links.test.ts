@@ -7,12 +7,17 @@
 //
 // | Suite case       | Here                                                                            | Class   |
 // | Edit about me    | a link added and saved shows on the passport as a link, and is removed again     | Partial |
-// | Edit name color  | the colour palette next to the name                                             | Gap     |
+// | Edit name color  | a preset picked in the palette next to a claimed name is saved, then put back    | Port    |
 //
 // Partial, Edit about me: the bio half of the case is passport.test.ts's; this is its Links half. The
 // title is run-unique (the editor takes 15 characters), the link is removed and saved again whatever
 // the outcome, and an account with five links already is skipped, as none can be added.
-// Gap, Edit name color: the Bevy passport has no name colour picker (Notion U5).
+// Port, Edit name color: beside the `Edit name` pencil, a claimed name has a `Name color` swatch
+// (ProfilePassport.tsx) that opens a `Name color` dialog of preset `radio`s named by their hex.
+// The colour is deployed as the passport closes (Passport.tsx), so the scenario picks a preset other
+// than the current one, closes, reopens and finds it checked, then picks the first one back and
+// closes again. An unclaimed name has `CLAIM NAME` there instead and no palette: the scenario is
+// skipped for such an account.
 import assert from 'node:assert/strict'
 import { spec, until, type Explorer, type Selector } from '../driver/index.ts'
 import { pressRailRow } from './pages.ts'
@@ -26,6 +31,9 @@ const ADD_LINK: Selector = { name: '+ ADD LINK', role: 'button' }
 const LINKS_HEADING: Selector = { name: 'Links', role: 'heading' }
 const EQUIPPED_WEARABLES: Selector = { name: 'Equipped Items', role: 'heading' }
 const LINK_URL = /^Link (\d+) URL$/
+const NAME_COLOR: Selector = { name: 'Name color', role: 'button' }
+const NAME_COLOR_DIALOG: Selector = { name: 'Name color', role: 'dialog' }
+const CLAIM_NAME: Selector = { name: 'CLAIM NAME', role: 'button' }
 const READY_TIMEOUT_MS = 40_000
 const SAVE_TIMEOUT_MS = 15_000
 
@@ -129,6 +137,65 @@ scenario(
   { timeoutMs: 300_000 }
 )
 
-scenario('the colour palette next to a claimed name changes its colour', async () => {}, {
-  todo: 'the Bevy passport has no name colour picker (Notion U5)'
-})
+/** The palette's presets, by hex, and the one checked: the colour the name shows, when a preset. */
+async function openPalette(explorer: Explorer): Promise<{ presets: string[]; checked: string | undefined }> {
+  if (!(await explorer.hud.isVisible(NAME_COLOR_DIALOG))) await explorer.hud.click(NAME_COLOR)
+  await explorer.hud.wait(NAME_COLOR_DIALOG, { timeoutMs: SAVE_TIMEOUT_MS })
+  const presets = (await explorer.hud.list('radio')).map((radio) => radio.name).filter((name) => /^#[0-9a-f]{6}$/i.test(name))
+  assert.ok(presets.length > 1, 'the name colour palette should offer presets')
+  let checked: string | undefined
+  for (const name of presets) if ((await explorer.hud.get({ name, role: 'radio' })).checked) checked = name
+  return { presets, checked }
+}
+
+/** Pick a preset and close the passport, which deploys the colour: the profile version grows. */
+async function pickAndSave(explorer: Explorer, preset: string): Promise<void> {
+  await openPalette(explorer)
+  await explorer.hud.click({ name: preset, role: 'radio' })
+  await until(async () => (await explorer.hud.get({ name: preset, role: 'radio' })).checked, (checked) => checked === true, {
+    timeoutMs: SAVE_TIMEOUT_MS,
+    what: `the ${preset} preset to read checked`
+  })
+  const before = await explorer.profileVersion()
+  // the colour is a profile deployment, and the one before it may be seconds old
+  await explorer.profileDeployWindow()
+  await closePassport(explorer)
+  await until(() => explorer.profileVersion(), (version) => version > before, { timeoutMs: SAVE_TIMEOUT_MS, what: `the profile version to grow after picking ${preset}` })
+}
+
+scenario(
+  'a preset picked in the palette next to a claimed name is saved as its colour',
+  async ({ explorer, restore, t }) => {
+    await openOwnPassport(explorer)
+    if (await explorer.hud.isVisible(CLAIM_NAME)) {
+      t.skip("the account's name is not claimed: the name colour palette shows only beside a claimed NAME")
+      await closePassport(explorer)
+      return
+    }
+    const { presets, checked } = await openPalette(explorer)
+    const picked = presets.find((preset) => preset !== checked)!
+    // The colour to put back: the preset the name showed, or the first one when it showed none.
+    const original = checked ?? presets[0]!
+    t.diagnostic(`the name shows ${checked ?? 'no preset'}; picking ${picked}`)
+    let changed = false
+    restore(async () => {
+      if (!changed) {
+        if (await explorer.hud.isVisible(PASSPORT)) await closePassport(explorer)
+        return
+      }
+      if (!(await explorer.hud.isVisible(PASSPORT))) await openOwnPassport(explorer)
+      if (original !== picked) await pickAndSave(explorer, original)
+      else await closePassport(explorer)
+    })
+
+    changed = true
+    await pickAndSave(explorer, picked)
+    await openOwnPassport(explorer)
+    const reopened = await openPalette(explorer)
+    assert.equal(reopened.checked, picked, `the saved name colour should be ${picked}`)
+    if (original !== picked) await pickAndSave(explorer, original)
+    else await closePassport(explorer)
+    changed = false
+  },
+  { timeoutMs: 300_000 }
+)

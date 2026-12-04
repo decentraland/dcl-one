@@ -413,7 +413,7 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 
 | Section | Case | Spec | Class |
 | --- | --- | --- | --- |
-| Chat | Open/Close chat (rail, Enter; T is the microphone since #1327) | `chat` | Port |
+| Chat | Open/Close chat (rail, Enter; T is the microphone since #1327) | `chat`, `chat-composer` (Enter opens it, Close chat closes it) | Port |
 | Chat | Chat Functionalities | `chat` (link), `teleport` (coordinates), `chat-composer` (emoji) | Partial |
 | Chat | Chat Functionalities: mentions, bold and italic | `chat-composer` | Gap |
 | Chat | In-chat navbar | `chat` (Nearby); a DM tab in `chat-composer` | Partial, Gap |
@@ -421,13 +421,13 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Chat | Chat Reactions on Input | `chat` (the `Reactions` button plays a reaction) | Port |
 | Chat | Chat reactions on message | `chat` | Partial |
 | Wearables | Customize Avatar | `backpack-wearables` | Partial |
-| Wearables | Smart Wearables | `backpack-catalog` | Gap |
+| Wearables | Smart Wearables | `backpack-catalog` (an owned one equipped runs and the sidebar lists it; skipped when the account owns none), `smart-wearables` | Partial |
 | Wearables | Avatar Updates for Other Users | `backpack-catalog` | Gap |
 | Wearables | Filters | `backpack-catalog` | Partial |
 | Wearables | Category Selection | `backpack-catalog` | Port |
 | Wearables | Search | `backpack-wearables` (a match), `backpack-catalog` (none, Marketplace link) | Port |
 | Wearables | Pagination | `backpack-wearables` | Port |
-| Wearables | Wearable Details Panel | `backpack-catalog` | Gap |
+| Wearables | Wearable Details Panel | `backpack-catalog` (the `Item details` panel shows the selected card's name, rarity and description) | Port |
 | Outfits | Outfits Panel, Equip outfit, Save outfit | `backpack-outfits` | Port, Partial |
 | Outfits | Delete outfit | `backpack-outfits` (delete, YES); the prompt's CANCEL is not covered (in CI the delete after it never emptied the slot, cause unknown) | Port |
 | Outfits | Check outfits | `backpack-outfit-slots` | Partial |
@@ -438,7 +438,7 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Emotes | Wheel | `emote-wheel`, `emote-slots` | Port |
 | Emotes | Play | `emote-wheel` (a click), `emote-slots` (B, then the slot's numpad key: quick emotes are bound to the numpad, and play only while the wheel is open) | Port |
 | Profile | Passport, Overview, Edit name, Equipped items | `passport` | Port, Partial |
-| Profile | Edit name color | `passport-links` | Gap |
+| Profile | Edit name color | `passport-links` (a preset is saved and put back; skipped for an unclaimed name) | Port |
 | Profile | Edit about me | `passport` (bio), `passport-links` (links) | Partial |
 | Communities | NavBar, Content, View a Community, Search | `explore-panel`, `communities` | Port, Partial |
 | Map | View | `shortcuts` (M), `minimap`; Tab is not covered (it did not open the Map in CI, cause unknown) | Port |
@@ -521,7 +521,7 @@ serves the same project as the parcel scene at `0,0`, its `scene.json` rewritten
 
 What the HUD would need for more Ports, found while porting: roles on the Lobby's cards (title, creator, counters) and on its sections; a label per slider arrow in Settings; the FPS meter not `aria-hidden`; roles on the Create page; the photo options button reachable without hovering; roles or labels on the minimap's
 name and coordinates, the chat message text, the communities titles and counts, the passport
-header and bio, the skybox slider and switch, the Backpack's detail panel; `aria-selected` and
+header and bio, the skybox slider and switch; `aria-selected` and
 `aria-pressed` readable through `/hud_read`; implicit roles for `section` and `header` in
 `hudAutomation.ts`.
 

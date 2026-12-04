@@ -11,8 +11,8 @@
 // | Category Selection            | each of the 18 tiles filters the grid: pressed, then its chip with cards or the empty state | Port    |
 // | Filters                       | Name A-Z and Name Z-A reorder the first page; each View option loads    | Partial |
 // | Search                        | a search nothing matches empties the grid and links to the Marketplace  | Port    |
-// | Wearable Details Panel        | the side panel's name, type and description                             | Gap     |
-// | Smart Wearables               | an equipped smart wearable starts its portable experience               | Gap     |
+// | Wearable Details Panel        | a selected card's name, rarity and description show in the side panel   | Port    |
+// | Smart Wearables               | an equipped smart wearable runs and the sidebar lists it                 | Partial |
 // | Avatar Updates for Other Users| another user sees the new look                                          | Gap     |
 //
 // Partial, Filters: the suite applies "different filters" and reads the list. Here the sort is
@@ -20,13 +20,38 @@
 // first alphabetically under A-Z; the View options are checked to load (the cards carry no
 // collectible or smart flag the console can read: Smart Wearables only may well be empty). The
 // sort and the view are put back to Newest and All Items, whatever the outcome.
-// Gaps: the detail panel's name, rarity and description are spans with no role (DetailPanel), so
-// `/hud_read` cannot name them; the card being selected is backpack-wearables'. A smart wearable is
-// equipped as plain clothing in Bevy (Notion K7). Another user's view of the look needs a second
-// client in the realm; the suite drives one.
+// Port, Wearable Details Panel: the panel beside the grid is the `Item details` aside
+// (BackpackPage DetailPanel), read as text: the item's name, its rarity, DESCRIPTION and the
+// description (or the HUD's line for an item without one). Two cards are selected in turn, and the
+// panel follows each.
+// Partial, Smart Wearables: the account's first card under View `Smart Wearables only` is equipped
+// (when it is not already) and the Backpack closed, which deploys the look; `/smart_wearables` then
+// lists a running smart wearable, and the sidebar's `Portable experiences` popover offers `Stop` for
+// it. What the experience does in the world is the wearable's own and is not checked. The
+// scenario is skipped when the account owns no smart wearable (the view is empty), and an
+// equip it made is undone. specs/smart-wearables.test.ts runs a fixture smart wearable with no
+// ownership needed.
+// Gap: another user's view of the look needs a second client in the realm; the suite drives one.
 import assert from 'node:assert/strict'
 import { spec, until, type Explorer } from '../driver/index.ts'
-import { CATALOG, CATEGORIES, GRID_TIMEOUT_MS, normalize, openBackpack, searchFor, wearableCards, type Category } from './backpack.ts'
+import {
+  CATALOG,
+  CATEGORIES,
+  EQUIP_TIMEOUT_MS,
+  GRID_TIMEOUT_MS,
+  commitBackpack,
+  hoverCard,
+  normalize,
+  openBackpack,
+  pointAtCard,
+  searchFor,
+  startLook,
+  waitForAction,
+  waitForCards,
+  wearableCards,
+  type Card,
+  type Category
+} from './backpack.ts'
 import { PAGES, closePage } from './pages.ts'
 
 const scenario = spec(import.meta.url)
@@ -35,6 +60,16 @@ const FILTER_BUTTON = { name: 'FILTER & SORT', role: 'button' } as const
 const MARKETPLACE = { name: 'Marketplace', role: 'link' } as const
 const CONTROL_TIMEOUT_MS = 10_000
 const NO_MATCH = 'zzqx automation nothing'
+/** The panel beside the grid (BackpackPage DetailPanel). */
+const DETAIL = { name: 'Item details', role: 'complementary' } as const
+/** Its text: the name, the rarity, then DESCRIPTION and the description (and HIDES, when it hides any). */
+const DETAIL_TEXT = /^(.+) (base|common|uncommon|rare|epic|legendary|mythic|unique|exotic) DESCRIPTION (.+)$/i
+const ALL_ITEMS = 'All Items'
+const SMART_ONLY = 'Smart Wearables only'
+const PORTABLES = { name: 'Portable experiences', role: 'button' } as const
+const PORTABLES_POPOVER = { name: 'Portable experiences', role: 'dialog' } as const
+/** How long an equipped smart wearable has to load and run once its look is deployed. */
+const PORTABLE_TIMEOUT_MS = 60_000
 
 const option = (name: string) => ({ name, role: 'menuitemradio' }) as const
 
@@ -59,6 +94,28 @@ async function choose(explorer: Explorer, name: string): Promise<void> {
   // The button toggles the menu; a menu that closed on the pick is left closed.
   if (await explorer.hud.isVisible(option(name))) await explorer.hud.click(FILTER_BUTTON)
   await catalogReady(explorer)
+}
+
+/** The cards of the grid once it has answered: none when it shows its empty state instead. */
+async function settledCards(explorer: Explorer, what: string): Promise<Card[]> {
+  await until(async () => (await wearableCards(explorer)).length > 0 || (await explorer.hud.isVisible(MARKETPLACE)), (settled) => settled, {
+    timeoutMs: GRID_TIMEOUT_MS,
+    intervalMs: 500,
+    what
+  })
+  return wearableCards(explorer)
+}
+
+/** The side panel once it shows `card`: its name, rarity and description. */
+async function detailOf(explorer: Explorer, card: Card): Promise<{ name: string; rarity: string; description: string }> {
+  const panel = await until(
+    () => explorer.hud.find(DETAIL),
+    (read) => read !== undefined && normalize(read.text).startsWith(`${normalize(card.name)} `),
+    { timeoutMs: CONTROL_TIMEOUT_MS, intervalMs: 250, what: `the side panel to show "${card.name}"` }
+  )
+  const match = DETAIL_TEXT.exec(panel!.text)
+  assert.ok(match, `the side panel should read <name> <rarity> DESCRIPTION <description>: "${panel!.text}"`)
+  return { name: match[1]!, rarity: match[2]!.toLowerCase(), description: match[3]! }
 }
 
 scenario(
@@ -148,13 +205,85 @@ scenario('a search nothing matches empties the grid and links to the Marketplace
   await closePage(explorer, 'backpack')
 })
 
-scenario("a selected wearable's side panel shows its name, type and description", async () => {}, {
-  todo: "the detail panel's name, rarity and description are spans with no role (BackpackPage DetailPanel), which /hud_read cannot name"
+scenario("a selected wearable's side panel shows its name, rarity and description", async ({ explorer, restore, t }) => {
+  await openBackpack(explorer, 'wearables')
+  restore(async () => {
+    if (await explorer.hud.isVisible(CATALOG)) await closePage(explorer, 'backpack')
+  })
+  const cards = await waitForCards(explorer, wearableCards)
+  const first = cards[0]!
+  const second = cards.find((card) => normalize(card.name) !== normalize(first.name))
+  for (const card of second ? [first, second] : [first]) {
+    await pointAtCard(explorer, card.selector)
+    const detail = await detailOf(explorer, card)
+    t.diagnostic(`"${card.name}": ${detail.rarity}, "${detail.description}"`)
+    assert.equal(normalize(detail.name), normalize(card.name), 'the side panel should name the selected card')
+    assert.ok(detail.description.trim() !== '', 'the side panel should show a description')
+  }
+  await closePage(explorer, 'backpack')
 })
 
-scenario('an equipped smart wearable starts its portable experience', async () => {}, {
-  todo: 'Bevy equips a smart wearable as plain clothing and starts no portable experience (Notion K7)'
-})
+scenario(
+  'an equipped smart wearable runs as a portable experience and the sidebar lists it',
+  async ({ explorer, restore, t }) => {
+    await openBackpack(explorer, 'wearables')
+    // The card this scenario equipped, which the restore unequips again.
+    let equipped: string | undefined
+    restore(async () => {
+      if (await explorer.hud.isVisible(PORTABLES_POPOVER)) await explorer.hud.click(PORTABLES)
+      if (equipped === undefined) {
+        if (await explorer.hud.isVisible(CATALOG)) {
+          await choose(explorer, ALL_ITEMS)
+          await closePage(explorer, 'backpack')
+        }
+        return
+      }
+      if (!(await explorer.hud.isVisible(CATALOG))) await openBackpack(explorer, 'wearables')
+      await choose(explorer, SMART_ONLY)
+      const card = (await settledCards(explorer, 'the smart wearables to list')).find((candidate) => candidate.name === equipped)
+      const start = await startLook(explorer)
+      const { action } = card ? await hoverCard(explorer, card, ['UNEQUIP']) : { action: undefined }
+      if (action) await explorer.hud.click(action.selector)
+      await choose(explorer, ALL_ITEMS)
+      if (action) await commitBackpack(explorer, start, `unequipping "${equipped}"`)
+      else await closePage(explorer, 'backpack')
+    })
+
+    await choose(explorer, SMART_ONLY)
+    const cards = await settledCards(explorer, 'the Smart Wearables only view to list cards or show its empty state')
+    if (cards.length === 0) {
+      t.skip('the account owns no smart wearable: the Smart Wearables only view is empty')
+      return
+    }
+    const card = cards[0]!
+    const start = await startLook(explorer)
+    const { control, action } = await hoverCard(explorer, card)
+    assert.ok(action, `"${card.name}" should offer EQUIP or UNEQUIP`)
+    if (action.label === 'EQUIP') {
+      await explorer.hud.click(action.selector)
+      await waitForAction(explorer, control, 'UNEQUIP', EQUIP_TIMEOUT_MS)
+      equipped = card.name
+    }
+    t.diagnostic(`"${card.name}" ${equipped ? 'equipped' : 'was equipped already'}`)
+    await choose(explorer, ALL_ITEMS)
+    if (equipped) await commitBackpack(explorer, start, `equipping "${card.name}"`)
+    else await closePage(explorer, 'backpack')
+
+    const report = await until(() => explorer.smartWearables(), (wearables) => wearables.entries.some((entry) => entry.state === 'running'), {
+      timeoutMs: PORTABLE_TIMEOUT_MS,
+      intervalMs: 1000,
+      what: `a smart wearable to be running in /smart_wearables after "${card.name}" was equipped`
+    })
+    t.diagnostic(report.entries.map((entry) => `${entry.urn} ${entry.state}`).join('; '))
+    await explorer.hud.wait(PORTABLES, { timeoutMs: CONTROL_TIMEOUT_MS })
+    await explorer.hud.click(PORTABLES)
+    await explorer.hud.wait(PORTABLES_POPOVER, { timeoutMs: CONTROL_TIMEOUT_MS })
+    await explorer.hud.wait({ name: `Stop ${card.name}`, role: 'button' }, { timeoutMs: CONTROL_TIMEOUT_MS })
+    await explorer.hud.click(PORTABLES)
+    await explorer.hud.waitHidden(PORTABLES_POPOVER, CONTROL_TIMEOUT_MS)
+  },
+  { timeoutMs: 300_000 }
+)
 
 scenario("another user sees the player's new look", async () => {}, {
   todo: "needs a second client in the realm to read the player's avatar as another user's; the suite drives one"

@@ -210,6 +210,12 @@ describe('describing a control', () => {
     expect(describeControl({ name: 'Conversations', role: 'navigation' })).toMatchObject({ found: true, role: 'navigation' })
   })
 
+  it('gives an aside its implicit complementary role and reads its text', () => {
+    const root = render('<aside aria-label="Item details"><span>Red Hat</span><span>epic</span></aside>')
+    place(root.querySelector('aside')!, 0, 0, 200, 300)
+    expect(describeControl({ name: 'Item details', role: 'complementary' })).toMatchObject({ found: true, role: 'complementary', text: 'Red Hat epic' })
+  })
+
   it('reads values and checked state', () => {
     const root = render('<input type="checkbox" aria-label="Mute" checked><button aria-pressed="true">Mic</button>')
     for (const el of Array.from(root.children)) place(el, 0, 0)
