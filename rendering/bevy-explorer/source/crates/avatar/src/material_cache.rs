@@ -28,7 +28,7 @@ pub struct AvatarMaskKey {
     oob: u32,
 }
 
-fn color_bits(color: Color) -> [u32; 4] {
+pub(super) fn color_bits(color: Color) -> [u32; 4] {
     linear_bits(color.to_linear())
 }
 

@@ -3,6 +3,11 @@
 Builds and publishes the Explorer in `../../rendering/bevy-explorer/source` (its own Cargo
 workspace and `target/`); artifacts go to this app's ignored `dist/`.
 
+`src/play` is the Sites `/play` web host: its entry points, shell and the host modules behind
+`@hud-host` and `@shop-host`. Sites compiles it, and nothing here builds it
+([ADR](../../docs/adr/2026-11-30-play-web-host-in-bevy-explorer.md)); its
+[README](src/play/README.md) covers its tests and checks.
+
 ## Build locally
 
 Prerequisites: the [Explorer README](../../rendering/bevy-explorer/source/readme.md)'s platform
@@ -89,8 +94,7 @@ of the compiled engine's cache key, so that build recompiles the WASM.
 | Root workflow | Work | Outputs |
 | --- | --- | --- |
 | `bevy-explorer-ci.yml` | Selected engine checks and consumer build dependencies | Web app, tested Linux headless package, platform packages and APIs/Sites images, the `benchmark` runner for each *Test Suite* platform (Windows, macOS, Linux) |
-| `bevy-explorer-benchmark.yml` | A pull request's web app against main's in Chrome on the laptop fleet: after each passed CI run of a PR that built the web app, or by hand ([Benchmark](../../rendering/bevy-explorer/docs/guidelines/benchmark.md)) | The *Performance* section of the PR's [CI status comment](#bevy-explorer-ci-status); the report in the job summary |
-| `bevy-explorer-benchmark-leg.yml` | One laptop's leg, called by `bevy-explorer-benchmark.yml` | `benchmark-result-<label>` (run CSVs and logs) |
+| `bevy-explorer-benchmark-dispatch.yml` | After successful PR CI, rechecks the current head and web artifact ID, then automatically dispatches the PR-versus-main benchmark through `dcl-perf-dispatch` | Link to the private run in the hosted job summary. See the [benchmark guide](../../rendering/bevy-explorer/docs/guidelines/benchmark.md). |
 | `bevy-explorer-ci-status.yml` | After each `bevy-explorer-ci.yml` run of a PR that selected an explorer job | The *Build* and *Tests* sections of the PR's [CI status comment](#bevy-explorer-ci-status) |
 | `bevy-explorer-scenes.yml` | Graphical scene tests (main pushes, nightly 03:17 UTC, manual) | Verdict, logs, screenshots |
 | `bevy-explorer-desktop.yml` | Manual Linux/Windows AMD64 packaging | Desktop archives |
@@ -113,8 +117,11 @@ Cargo files, the web tools, the build cache tools or this workflow change; on ma
 the web build's latest successful main execution. Integration guards compare its list of crate
 directories with `Cargo.lock`, so a new path dependency fails there until the list names it. The
 Test Suite runs the same crate's host tests.
+*Movement scene* type-checks the movement scene (`rendering/bevy-explorer/source/movement-scene`) and
+runs its unit tests in Node.js. It runs when the scene's directory or this workflow changes; on
+main it compares with the web build's latest successful main execution.
 
-The build jobs (*Test Suite*, *Headless Smoke*, *Clippy*, *Relay wake in the browser*, the web build) start beside *Integration guards* and the
+The build jobs (*Test Suite*, *Headless Smoke*, *Clippy*, *Relay wake in the browser*, *Movement scene*, the web build) start beside *Integration guards* and the
 format checks. When one of those checks fails on a pull request from this repository, the *Stop the build jobs*
 job cancels the run; a pull request from a fork runs to the end, because its token cannot cancel a run.
 
@@ -136,7 +143,7 @@ per writer:
 | --- | --- | --- |
 | *Build* | `bevy-explorer-ci-status.yml` | The web app and the headless engine with their artifacts, the web app's PR preview on the zone services (a row with the publish job's time, for a PR from this repository), and the `benchmark` runner per platform |
 | *Tests* | `bevy-explorer-ci-status.yml` | *Test Suite* per platform and *Headless Smoke*, with job times |
-| *Performance* | `bevy-explorer-benchmark.yml` | After each passed CI run that built the web app: running, not run and why, cancelled, or the report with a badge from its *Overall* line |
+| *Performance* | `dcl-perf-results` from `decentraland/performance-testing` | The private benchmark updates this section of the existing comment with status and the PR-versus-main report |
 | *SDK* | `sdk.yml` | For a PR from this repository that changes the SDK: the command that installs its preview packages. Such a PR gets the comment with this section alone when no explorer job reports |
 
 `bevy-explorer-ci-status.yml` runs after each `bevy-explorer-ci.yml` run (`workflow_run`), in the
@@ -165,10 +172,18 @@ scripts' tests (`test-*.sh`, against a stubbed `gh`) run in CI's *Integration gu
 On main, a new push does not cancel a running CI run: it waits, replacing any run already waiting,
 so each completed run tests every earlier commit. A manual dispatch or re-run on main also waits
 and can replace a waiting push; to re-test main, push or dispatch rather than re-running an older
-run. A pull request push replaces that pull request's running run. Image and headless publishers
-run on successful main CI completion. They verify the source repository, workflow, SHA, attempt,
-complete platform matrix and artifacts before publishing. The launcher takes its version from the
-platform packages, never the callback run ID. The Linux ARM64 headless lane, package and image,
+run. To publish after the newest main run failed, use "re-run failed jobs" on it within 3 days,
+the retention of its image artifacts: the APIs + Sites images publish once the run passes,
+including image builds kept from an earlier attempt while the web artifact they imported is still
+the run's. After the web package is published, any retry that re-runs the web jobs, "re-run all
+jobs" included, fails, because npm refuses the version again. Otherwise push, or dispatch: a
+dispatched run on main publishes nothing (no web package, rollout, headless packages or images);
+once it passes, run `apis-sites-images.yml` on main with `publish` for the images. A pull request
+push replaces that pull request's running run. Image and headless publishers run on successful
+main CI completion. They verify the source repository, workflow, SHA, attempt, complete platform
+matrix and artifacts before publishing. The launcher takes its version from the platform packages
+it pins (the four required ones, and Linux ARM64 when it was built and published), never the
+callback run ID. The Linux ARM64 headless lane, package and image,
 is optional until it has passed on main once: when it fails, the four other packages and the
 AMD64 headless image still publish, without ARM64. Seven places declare that and must change
 together when it becomes required: `HEADLESS_OPTIONAL_JOBS` and the optional artifact name in
@@ -177,12 +192,11 @@ together when it becomes required: `HEADLESS_OPTIONAL_JOBS` and the optional art
 `bevy-explorer-headless-build.yml`, the `linux-arm64` publish in `bevy-explorer-headless.yml`, and
 the `headless-arm64` gate and the two `continue-on-error` lines in `bevy-explorer-images.yml`. The
 build steps of the two optional jobs have a limit below their job's: a step that exceeds its limit
-fails the job, while a job that exceeds its own is cancelled. An APIs + Sites or headless release is
-superseded only by a newer main run that changed that component and succeeded or was re-run (an
-earlier attempt may have published); a newer first attempt still waiting or failed does not. Any
-failed consumer build also fails the coordinated run and prevents automatic publication; graphical
-acceptance is still a separate verdict. The standalone manual build/release entrypoints remain
-available.
+fails the job, while a job that exceeds its own is cancelled. An APIs + Sites or headless release is superseded only by a
+newer main run that changed that component and succeeded or was re-run (an earlier attempt may
+have published); a newer first attempt still waiting or failed does not. Any failed consumer build
+also fails the coordinated run and prevents automatic publication; graphical acceptance is still a
+separate verdict. The standalone manual build/release entrypoints remain available.
 
 For timing queries, image jobs now appear under `Bevy Explorer / CI` as `APIs + Sites / build (...)`;
 non-Linux package jobs use `Headless packages / build (...)`. Linux package compilation is the
@@ -230,7 +244,7 @@ replays can overwrite tags. Desktop/headless `publish` creates a prerelease tagg
 
 | Package | Published by | Contents |
 | --- | --- | --- |
-| `@dcl-regenesislabs/bevy-explorer-web` | `bevy-explorer-ci.yml`, `publish-web` job | The `deploy/web` that `package-web` stamps and rebuilds from the web job's tested artifact, addressed to `https://cdn.decentraland.org/<package>/<version>` |
+| `@dcl-regenesislabs/bevy-explorer-web` | `bevy-explorer-ci.yml`, `publish-web` job | The `deploy/web` that `package-web` stamps and rebuilds from the web job's tested artifact, addressed to `https://cdn.decentraland.org/<package>/<version>`; the movement scene goes to the CDN only (`.npmignore`) |
 | `@dcl-regenesislabs/bevy-headless-server` + `-darwin-arm64`, `-darwin-x64`, `-linux-arm64`, `-linux-x64`, `-win32-x64` | `bevy-explorer-headless.yml`, `publish` job | Launcher, engine and `dcl_deno_ipc` sidecar |
 
 `decentraland/oddish-action` stamps `0.1.0-<run id>.commit-<sha>`: `next` from main, `latest` from a
@@ -238,8 +252,13 @@ manual headless run on main, a chosen `publish-tag` from a branch. npm trusted p
 of the seven names must list `decentraland/dcl-one` and its workflow on npmjs.com. Before the npm
 publish, `decentraland/actions/cdn-deploy` uploads the web package over OIDC without a rollout;
 once a main build's npm publish succeeds, the `rollout-web` job rolls that version out at
-`decentraland.zone/play`. Retry with "re-run failed jobs": the upload skips a version already on the
-CDN, and a failed rollout re-runs alone.
+`decentraland.zone/play`, unless the `next` dist-tag already names a newer run's version: the CDN
+broker also accepts older versions, so a re-run of an older run rolls nothing out (unless oddish
+could not read the dist-tags when it published and moved `next` back). It fails when it cannot
+read the dist-tags. Retry with "re-run failed jobs": the upload skips a version already on the
+CDN, and a failed rollout re-runs alone. The check reads `next`, not what the zone serves: after a
+manual rollout, the rollout of the run that `next` names rolls its version out again, whether it is
+re-run after a failure or was still queued behind the manual one.
 
 The headless `publish` job publishes the four required platform packages, then `-linux-arm64`,
 then the launcher, pinned to the platform packages this release has. npm accepts a trusted
@@ -261,15 +280,16 @@ checkout SHA. It uses the PR tag to look up the version if the run lacks a usabl
 or was dispatched manually.
 A PR publish failure does not fail the build, and closing the PR removes the tag (the trusted
 publisher needs "npm dist-tag"). A `pr-<n>` version is for testing only, never for a rollout;
-while `BENCHMARK_ENABLED_RUNNERS` is `none`, a PR that compiles the engine also skips wasm-opt. The
+a PR that compiles the engine skips wasm-opt unless `BEVY_PERF_REMOTE_ENABLED` is `true` and
+the PR has the `performance-suite` label. The
 automatic rollout takes only main builds, so `publish-tag` builds need "Manual CDN rollout".
 Before archiving `decentraland/bevy-explorer`, verify one `next` of each package and re-adapt
-`apps/ui3/src/play`.
+`apps/bevy-explorer/src/play`.
 
 ## Container runtime
 
-Web: port 8080, UID/GID 101; serves the app at `/` (a gateway must keep engine, bridge-scene and
-service-worker paths same-origin). Headless: UID/GID 1000, writable `/data` and `/tmp`; supply realm,
+Web: port 8080, UID/GID 101; serves the app at `/` (a gateway must keep engine, bridge-scene,
+movement-scene and service-worker paths same-origin). Headless: UID/GID 1000, writable `/data` and `/tmp`; supply realm,
 scene, admission and deployment settings explicitly (no Catalyst or LiveKit included).
 
 ## Headless scene metrics

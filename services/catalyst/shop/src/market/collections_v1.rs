@@ -265,6 +265,7 @@ pub fn fold(
             reviewed_at: add.block_time,
             sold_at: 0,
             first_listed_at: None,
+            content_hash: None,
         });
     }
     Some(Folded {
@@ -392,16 +393,12 @@ pub async fn project_in(
         unrepresented += f.unrepresented.len();
         folded.push((f.collection, f.items));
     }
-    sqlx::query("DELETE FROM shop.items WHERE network = $1")
-        .bind(net.db_name())
-        .execute(&mut *conn)
-        .await?;
     sqlx::query("DELETE FROM shop.collections WHERE network = $1")
         .bind(net.db_name())
         .execute(&mut *conn)
         .await?;
     let written_from = crate::shared::now_utc();
-    super::collections_projection::write(conn, net, &folded).await?;
+    super::collections_projection::write(conn, net, &folded, None).await?;
     // The v1 royalty catalogue follows the rows the projection wrote, as it
     // follows a completed mirror pass (`shop.publish_v1_royalty_catalogue`,
     // which the mirror's pass marker triggers): the rows of this write, and

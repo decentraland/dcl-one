@@ -1,4 +1,4 @@
-import { useId, type CSSProperties, type MouseEvent } from 'react'
+import { useId, type CSSProperties, type MouseEvent, type Ref } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import { Tabs } from '../../../components/Tabs/Tabs'
 import { TabsBar } from '../../../components/TabsBar/TabsBar'
@@ -25,6 +25,7 @@ type AllEventsDay = {
 type AllEventsTab = 'all' | 'my'
 
 type AllEventsProps = {
+  sectionRef?: Ref<HTMLElement>
   /** The section's id, so the page can scroll to it. */
   id?: string
   days: readonly AllEventsDay[]
@@ -111,7 +112,8 @@ function AllEvents({
   mine,
   status = 'ready',
   onRetry,
-  id
+  id,
+  sectionRef
 }: AllEventsProps) {
   const { text } = useEventsCopy()
   const titleId = useId()
@@ -121,6 +123,7 @@ function AllEvents({
   return (
     <section
       id={id}
+      ref={sectionRef}
       className={styles.root}
       aria-labelledby={views ? undefined : titleId}
       aria-label={views ? text('All Events') : undefined}

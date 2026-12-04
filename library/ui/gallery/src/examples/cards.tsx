@@ -7,15 +7,28 @@ import {
   CardActionButton,
   CommunityCard,
   EquippedItemCard,
+  CopyFeedback,
   EventCard,
   EventCardAction,
   EventCardActionLink,
   EventCardHost,
+  GeneralAddToCalendar,
+  GeneralDislike,
+  GeneralDislikeFilled,
+  GeneralFavorites,
+  GeneralFavoritesFilled,
+  GeneralHome,
+  GeneralHomeFilled,
+  GeneralLike,
+  GeneralLikeFilled,
+  GeneralReminderOff,
   GeneralReminderOn,
   JumpInCTA,
   MenusShare,
   PlaceCard,
+  ProfilePic,
   ShopCard,
+  ShopCardFavorite,
   ShopCardPrice,
   ShopCardSkeleton,
   WearableCard,
@@ -23,7 +36,7 @@ import {
   type WearableCardRarity
 } from '@dcl/one-ui'
 import type { GalleryEntry } from '../registry'
-import { covers, people } from './data'
+import { covers, people, placeholderFace } from './data'
 import layout from './layout.module.css'
 
 const host = { name: people.ada.name, avatar: people.ada.picture, profileHref: '#ada' }
@@ -73,23 +86,164 @@ function SelectableWearableCards() {
   )
 }
 
-const dayActions = (
-  <>
-    <EventCardAction
-      aria-label="Remind me"
-      label="Remind me"
-      icon={<GeneralReminderOn size={20} aria-hidden="true" />}
+type EventExampleProps = {
+  variant: 'day' | 'small'
+  title: string
+  image: string
+  time: string
+  live?: boolean
+  initiallyReminded?: boolean
+}
+
+function EventExample({
+  variant,
+  title,
+  image,
+  time,
+  live = false,
+  initiallyReminded = false
+}: EventExampleProps) {
+  const [active, setActive] = useState(initiallyReminded)
+  const href = '?component=EventCard#' + (variant === 'day' ? 'day' : live ? 'small-live' : 'small')
+  const Reminder = active ? GeneralReminderOn : GeneralReminderOff
+  return (
+    <EventCard
+      variant={variant}
+      title={title}
+      image={image}
+      href={href}
+      creator={host}
+      time={{ label: time }}
+      live={live}
+      players={live ? 128 : undefined}
+      playersLabel={live ? '128 online' : undefined}
+      actions={
+        <>
+          {live ? (
+            <JumpInCTA size={variant === 'day' ? 'lg' : 'sm'} href="/play" />
+          ) : (
+            <>
+              <EventCardAction
+                aria-label="Remind me"
+                aria-pressed={active}
+                label={variant === 'day' ? 'Remind me' : undefined}
+                onClick={() => setActive((previous) => !previous)}
+                icon={<Reminder size={24} aria-hidden="true" />}
+              />
+              <EventCardActionLink
+                aria-label="Add to calendar"
+                target="_blank"
+                rel="noopener noreferrer"
+                href={
+                  'https://calendar.google.com/calendar/render?' +
+                  new URLSearchParams({ action: 'TEMPLATE', text: title })
+                }
+                icon={<GeneralAddToCalendar size={24} aria-hidden="true" />}
+              />
+            </>
+          )}
+          <CopyFeedback value={new URL(href, window.location.href).href}>
+            {(copy) => (
+              <EventCardAction
+                aria-label="Share"
+                onClick={copy}
+                icon={<MenusShare size={24} aria-hidden="true" />}
+              />
+            )}
+          </CopyFeedback>
+        </>
+      }
     />
-    <EventCardActionLink
-      aria-label="Share"
-      href="#share"
-      icon={<MenusShare size={20} aria-hidden="true" />}
+  )
+}
+
+const eventWidth = { width: 340, maxWidth: '100%' }
+
+function PlaceCardPreview({
+  product,
+  title = 'Place Name',
+  access = 'private'
+}: {
+  product: 'web' | 'explorer'
+  title?: string
+  access?: 'private' | 'no-access' | 'password'
+}) {
+  const [vote, setVote] = useState<'like' | 'dislike' | null>('like')
+  const [favorite, setFavorite] = useState(true)
+  const [home, setHome] = useState(false)
+  const Like = vote === 'like' ? GeneralLikeFilled : GeneralLike
+  const Dislike = vote === 'dislike' ? GeneralDislikeFilled : GeneralDislike
+  const Favorite = favorite ? GeneralFavoritesFilled : GeneralFavorites
+  const Home = home ? GeneralHomeFilled : GeneralHome
+
+  return (
+    <PlaceCard
+      product={product}
+      title={title}
+      href="#place"
+      jumpHref="#jump"
+      image={covers.place}
+      access={access}
+      accessAction={access === 'password' ? <Button>Enter password</Button> : undefined}
+      live
+      featured
+      coords="100,91"
+      creator={{ name: 'PlayerName', avatar: people.ada.picture, profileHref: '#player-profile' }}
+      players={24}
+      playersLabel="24 online"
+      rating={87}
+      friends={
+        <div className={layout.placeFriends}>
+          <ProfilePic name={people.ada.name} src={people.ada.picture} size={24} />
+          <ProfilePic name={people.grace.name} src={people.grace.picture} size={24} />
+          <ProfilePic name="Alex" src={placeholderFace} size={24} />
+          <span className={layout.placeFriendsCount} aria-label="5 more friends">
+            +5
+          </span>
+        </div>
+      }
+      actions={
+        <>
+          <CardActionButton
+            aria-label="Like"
+            aria-pressed={vote === 'like'}
+            icon={<Like size={24} aria-hidden="true" />}
+            onClick={() => setVote(vote === 'like' ? null : 'like')}
+          />
+          <CardActionButton
+            aria-label="Dislike"
+            aria-pressed={vote === 'dislike'}
+            icon={<Dislike size={24} aria-hidden="true" />}
+            onClick={() => setVote(vote === 'dislike' ? null : 'dislike')}
+          />
+          <CardActionButton
+            aria-label="Favorite"
+            aria-pressed={favorite}
+            icon={
+              <Favorite
+                size={24}
+                aria-hidden="true"
+                className={favorite ? layout.placeFavorite : undefined}
+              />
+            }
+            onClick={() => setFavorite((value) => !value)}
+          />
+          <CardActionButton
+            aria-label="Home"
+            aria-pressed={home}
+            icon={<Home size={24} aria-hidden="true" />}
+            onClick={() => setHome((value) => !value)}
+          />
+          <CardActionButton aria-label="Share" icon={<MenusShare size={24} aria-hidden="true" />} />
+        </>
+      }
     />
-  </>
-)
+  )
+}
 
 function SelectableShopCard() {
   const [selected, setSelected] = useState(false)
+  const [saved, setSaved] = useState(false)
   return (
     <ShopCard
       name="Selectable gloves"
@@ -97,6 +251,13 @@ function SelectableShopCard() {
       rarity="rare"
       selected={selected}
       onSelect={() => setSelected((value) => !value)}
+      favorite={
+        <ShopCardFavorite
+          saved={saved}
+          label={saved ? 'Remove from favorites' : 'Save to favorites'}
+          onClick={() => setSaved((value) => !value)}
+        />
+      }
       price={<ShopCardPrice kind="credits" amount="120" />}
     />
   )
@@ -172,19 +333,12 @@ export const cardEntries: GalleryEntry[] = [
         id: 'small',
         title: 'Small, upcoming',
         render: () => (
-          <div className={layout.cards}>
-            <EventCard
+          <div style={eventWidth}>
+            <EventExample
+              variant="small"
               title="Morning yoga"
-              href="#event"
               image={covers.gallery}
-              creator={host}
-              time={{ label: 'Tomorrow, 9:00', dateTime: '2026-01-02T09:00:00Z' }}
-              actions={
-                <EventCardAction
-                  aria-label="Remind me"
-                  icon={<GeneralReminderOn size={24} aria-hidden="true" />}
-                />
-              }
+              time="9:00 AM"
             />
           </div>
         )
@@ -193,41 +347,57 @@ export const cardEntries: GalleryEntry[] = [
         id: 'small-live',
         title: 'Small, live with players and JUMP IN',
         render: () => (
-          <div className={layout.cards}>
-            <EventCard
+          <div style={eventWidth}>
+            <EventExample
+              variant="small"
               title="Music festival main stage"
-              href="#event"
               image={covers.festival}
-              creator={host}
+              time="Started 5 min ago"
               live
-              players={128}
-              playersLabel="128 online"
-              actions={<JumpInCTA size="sm" href="#jump" />}
             />
           </div>
         )
       },
       {
         id: 'day',
-        title: 'Day, with cover, host and actions',
+        title: 'Day (large): upcoming, reminder on, live, and without a cover',
         render: () => (
-          <div className={layout.cards}>
-            <EventCard
-              variant="day"
-              title="Art gallery opening"
-              href="#event"
-              image={covers.gallery}
-              creator={host}
-              time={{ label: '18:00' }}
-              actions={dayActions}
-            />
-            <EventCard
-              variant="day"
-              title="Without a cover"
-              href="#event"
-              creator={{ name: people.grace.name }}
-              time={{ label: '20:00' }}
-            />
+          <div className={layout.row}>
+            <div style={eventWidth}>
+              <EventExample
+                variant="day"
+                title="Art gallery opening"
+                image={covers.gallery}
+                time="18:00"
+              />
+            </div>
+            <div style={eventWidth}>
+              <EventExample
+                variant="day"
+                title="Reminder set"
+                image={covers.gallery}
+                time="20:00"
+                initiallyReminded
+              />
+            </div>
+            <div style={eventWidth}>
+              <EventExample
+                variant="day"
+                title="Music festival main stage"
+                image={covers.festival}
+                time="Started 5 min ago"
+                live
+              />
+            </div>
+            <div style={eventWidth}>
+              <EventCard
+                variant="day"
+                title="Without a cover"
+                href="#event"
+                creator={{ name: people.grace.name }}
+                time={{ label: '20:00' }}
+              />
+            </div>
           </div>
         )
       },
@@ -326,6 +496,35 @@ export const cardEntries: GalleryEntry[] = [
     components: ['PlaceCard'],
     examples: [
       {
+        id: 'below',
+        title: 'Web and Explorer at 358 px',
+        render: () => (
+          <div className={`${layout.placeCards} ${layout.placeComparison}`}>
+            {(['web', 'explorer'] as const).map((product) => (
+              <div key={product}>
+                <h3>{product === 'web' ? 'Web' : 'Explorer'}</h3>
+                <PlaceCardPreview product={product} />
+                <PlaceCard product={product} loading loadingLabel={`Loading ${product} place`} />
+              </div>
+            ))}
+          </div>
+        )
+      },
+      {
+        id: 'access',
+        title: 'Invite-only and password-protected places',
+        render: () => (
+          <div className={layout.placeCards}>
+            <div>
+              <PlaceCardPreview product="web" access="no-access" title="Members' gallery" />
+            </div>
+            <div>
+              <PlaceCardPreview product="explorer" access="password" title="Private festival" />
+            </div>
+          </div>
+        )
+      },
+      {
         id: 'grid',
         title: 'Grid: default, featured and live',
         render: () => (
@@ -396,7 +595,7 @@ export const cardEntries: GalleryEntry[] = [
     name: 'ShopCard',
     group: 'Cards',
     summary: 'An item in the Shop or a catalogue grid, with its price and loading skeleton.',
-    components: ['ShopCard', 'ShopCardPrice', 'ShopCardSkeleton'],
+    components: ['ShopCard', 'ShopCardFavorite', 'ShopCardPrice', 'ShopCardSkeleton'],
     examples: [
       {
         id: 'rarities',
@@ -624,6 +823,31 @@ export const cardEntries: GalleryEntry[] = [
             />
             <EquippedItemCard name="No picture" rarity="rare" shopUrl="#item" pinShop />
             <EquippedItemCard rarity="unique" price="120 MANA" />
+          </div>
+        )
+      },
+      {
+        id: 'action',
+        title: 'With an action: the picture is a button, and a click anywhere on the card runs it',
+        render: () => (
+          <div className={layout.itemCards}>
+            <EquippedItemCard
+              name="Disco"
+              thumbnail={covers.wearable}
+              rarity="epic"
+              categoryIcon={glyph}
+              onAction={() => undefined}
+              actionLabel="Play Disco"
+            />
+            <EquippedItemCard
+              name="Disco, on sale"
+              thumbnail={covers.wearable}
+              rarity="rare"
+              shopUrl="#item"
+              categoryIcon={glyph}
+              onAction={() => undefined}
+              actionLabel="Play Disco, on sale"
+            />
           </div>
         )
       }
