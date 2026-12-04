@@ -17,7 +17,7 @@ import {
   reportIntentSubmission,
 } from "@shop/credits/credits";
 import { nextBalancePoll } from "@shop/credits/balance-query";
-import { CREDIT_PACKS, offerablePacks, packBonus, fetchCreditPacks, creditsForUsd, usdForCredits } from "@shop/credits/packs";
+import { CREDIT_PACKS, offerablePacks, packBonus, fetchCreditPacks, creditsForUsd, recommendedPackId, usdForCredits } from "@shop/credits/packs";
 import { createPackCheckout, pollCreditGrant } from "@dcl/one-ui/apps/shop/credits/payments";
 import { ORDER_NOT_FOUND, pollCreditGrantReal } from "@dcl/one-ui/apps/shop/credits/payments-stripe";
 import { parseSseChunk } from "./program";
@@ -134,6 +134,15 @@ describe("packs", () => {
     const huge = offerablePacks(CREDIT_PACKS, 5000);
     expect(huge).toMatchObject({ closesGap: false, recommended: { credits: 540 } });
     expect(huge.packs).toHaveLength(4);
+  });
+
+  it("recommends the flagged pack, else the second in order, and never a lone pack", () => {
+    const plain = CREDIT_PACKS.map(({ id, usd, credits }) => ({ id, usd, credits }));
+    expect(recommendedPackId(CREDIT_PACKS)).toBe("pack_10");
+    expect(recommendedPackId([{ ...plain[0]!, bestValue: true }, ...plain.slice(1)])).toBe("pack_5");
+    expect(recommendedPackId(plain)).toBe("pack_10");
+    expect(recommendedPackId(plain.slice(0, 1))).toBeNull();
+    expect(recommendedPackId([])).toBeNull();
   });
 
   it("states a bonus only against the entry pack's real rate", () => {

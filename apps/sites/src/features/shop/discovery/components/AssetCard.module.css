@@ -178,6 +178,14 @@
     max-width: 100%;
     justify-content: flex-start;
   }
+  /* Only when the pair is wider than the whole row (five-digit prices on a 320px screen) does the price it was go
+     under the price, rather than past the card's edge. */
+  .price[data-variant="sale"] {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+    row-gap: 0;
+    min-width: 0;
+  }
   .addround {
     position: relative;
     z-index: 4;

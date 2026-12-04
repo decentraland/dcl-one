@@ -9,7 +9,6 @@ import { CATEGORIES, subCategoryLabel } from '../../../shop/discovery/lib/catego
 import {
   PRICE_SLIDER_MAX,
   PRICE_SLIDER_STEPS,
-  priceToSliderPct,
   priceToSliderPos,
   sliderPosToPrice
 } from '../../../shop/discovery/lib/price-slider'
@@ -18,6 +17,8 @@ import { RARITIES, rarityLabel } from '../../../shop/discovery/lib/rarity'
 import { ShopCategoryGlyph as Icon } from './ShopCategoryGlyph'
 import { Tooltip } from '../../components/Tooltip/Tooltip'
 import { CheckboxLabel } from '../../components/CheckboxLabel/CheckboxLabel'
+import { InputWebCreatorTools } from '../../components/InputWebCreatorTools/InputWebCreatorTools'
+import { RangeSlider } from '../../components/RangeSlider/RangeSlider'
 import { ShopCategoryFilter, ShopRarityFilter, ShopFilterSection } from './ShopCategoryFilter'
 import styles from './ShopCatalogueFilters.module.css'
 
@@ -212,9 +213,6 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
       : status === 'not_for_sale'
         ? t('filter.notForSale')
         : ''
-  const minPct = priceToSliderPct(sliderMin)
-  const maxPct = priceToSliderPct(sliderMax)
-
   return (
     <div className={styles.filters}>
       <ShopFilterSection
@@ -248,91 +246,61 @@ export function ShopCatalogueFilters(props: ShopCatalogueFiltersProps) {
             summary={priceSummary}
             desktopStatic
           >
+            {/* Figma's price-range (product=web): the two input-semi-transparent fields, over slider-range-bar,
+                over the range's two ends. */}
             <div className={styles.filter_prices}>
-              <label>
-                <span>{t('assets.min')}</span>
-                <span className={styles.filter_pricebox}>
-                  <input
-                    type="number"
-                    min="0"
-                    inputMode="numeric"
-                    aria-label={t('assets.minPriceAria')}
-                    placeholder="0"
-                    value={drag.min !== undefined ? minText(drag.min) : priceMin}
-                    onChange={(e) => props.onPriceMin(e.target.value)}
-                  />
-                </span>
-              </label>
+              <InputWebCreatorTools
+                className={styles.filter_price_field}
+                label={t('assets.min')}
+                type="number"
+                min="0"
+                inputMode="numeric"
+                aria-label={t('assets.minPriceAria')}
+                placeholder="0"
+                value={drag.min !== undefined ? minText(drag.min) : priceMin}
+                onChange={(e) => props.onPriceMin(e.target.value)}
+              />
               <span className={styles.filter_to}>{t('assets.priceTo')}</span>
-              <label>
-                <span>{t('assets.max')}</span>
-                <span className={styles.filter_pricebox}>
-                  <input
-                    type="number"
-                    min="0"
-                    inputMode="numeric"
-                    aria-label={t('assets.maxPriceAria')}
-                    placeholder="0"
-                    value={drag.max !== undefined ? maxText(drag.max) : priceMax}
-                    onChange={(e) => props.onPriceMax(e.target.value)}
-                  />
+              <InputWebCreatorTools
+                className={styles.filter_price_field}
+                label={t('assets.max')}
+                type="number"
+                min="0"
+                inputMode="numeric"
+                aria-label={t('assets.maxPriceAria')}
+                placeholder="0"
+                value={drag.max !== undefined ? maxText(drag.max) : priceMax}
+                onChange={(e) => props.onPriceMax(e.target.value)}
+              />
+            </div>
+            <div className={styles.filter_slider}>
+              <RangeSlider
+                low={priceToSliderPos(sliderMin)}
+                high={priceToSliderPos(sliderMax)}
+                max={PRICE_SLIDER_STEPS}
+                lowLabel={t('assets.minPriceSliderAria')}
+                highLabel={t('assets.maxPriceSliderAria')}
+                lowValueText={sliderMin.toLocaleString('en-US')}
+                highValueText={sliderMax.toLocaleString('en-US')}
+                onChange={(handle, position) =>
+                  setDrag((d) =>
+                    handle === 'low'
+                      ? { ...d, min: Math.min(sliderPosToPrice(position), d.max ?? committedMax) }
+                      : { ...d, max: Math.max(sliderPosToPrice(position), d.min ?? committedMin) }
+                  )
+                }
+                onCommit={commitSlide}
+              />
+              <div className={styles.filter_range}>
+                <span>
+                  <Icon name="credits" size={16} />
+                  {sliderMin.toLocaleString('en-US')}
                 </span>
-              </label>
-            </div>
-            <div
-              className={styles.filter_slider}
-              style={{
-                ['--min-pct' as string]: `${minPct}%`,
-                ['--max-pct' as string]: `${maxPct}%`
-              }}
-            >
-              <span className={styles.filter_track} aria-hidden="true" />
-              <span className={styles.filter_fill} aria-hidden="true" />
-              <input
-                type="range"
-                min={0}
-                max={PRICE_SLIDER_STEPS}
-                value={priceToSliderPos(sliderMin)}
-                aria-label={t('assets.minPriceSliderAria')}
-                aria-valuetext={sliderMin.toLocaleString('en-US')}
-                data-on-top={minPct >= 50 || undefined}
-                onChange={(e) =>
-                  setDrag((d) => ({
-                    ...d,
-                    min: Math.min(sliderPosToPrice(Number(e.target.value)), d.max ?? committedMax)
-                  }))
-                }
-                onPointerUp={commitSlide}
-                onKeyUp={commitSlide}
-                onBlur={commitSlide}
-              />
-              <input
-                type="range"
-                min={0}
-                max={PRICE_SLIDER_STEPS}
-                value={priceToSliderPos(sliderMax)}
-                aria-label={t('assets.maxPriceSliderAria')}
-                aria-valuetext={sliderMax.toLocaleString('en-US')}
-                onChange={(e) =>
-                  setDrag((d) => ({
-                    ...d,
-                    max: Math.max(sliderPosToPrice(Number(e.target.value)), d.min ?? committedMin)
-                  }))
-                }
-                onPointerUp={commitSlide}
-                onKeyUp={commitSlide}
-                onBlur={commitSlide}
-              />
-            </div>
-            <div className={styles.filter_range}>
-              <span>
-                <Icon name="credits" size={16} />
-                {sliderMin.toLocaleString('en-US')}
-              </span>
-              <span>
-                <Icon name="credits" size={16} />
-                {sliderMax.toLocaleString('en-US')}
-              </span>
+                <span>
+                  <Icon name="credits" size={16} />
+                  {sliderMax.toLocaleString('en-US')}
+                </span>
+              </div>
             </div>
           </ShopFilterSection>
 
