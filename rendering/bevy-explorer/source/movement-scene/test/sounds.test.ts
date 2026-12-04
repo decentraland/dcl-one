@@ -125,15 +125,62 @@ function markTime(h: Heard): number {
   return h.clock - since / speed
 }
 
-test('at 60 Hz steps are never closer than the gait\'s minimum interval, even on a clip a scene speeds up', () => {
-  // a scene's gait five times faster than the default: the clip's marks come every 0.1 s (walk) or so
-  for (const [gait, speed, interval] of [['walk', 7.5, 0.37], ['jog', 40, 0.31], ['run', 50, 0.25]] as const) {
+test('at 60 Hz steps are never closer than the gait\'s minimum interval over the clip\'s raise, five times faster too', () => {
+  // a scene's gait five times faster than the default: the clip's marks come every 0.1 s (walk) or so, and the interval
+  // shortens five times with them, so every foot still steps
+  for (const [gait, speed, interval, clip] of [
+    ['walk', 7.5, 0.37, LOCOMOTION.walk], ['jog', 40, 0.31, LOCOMOTION.jog], ['run', 50, 0.25, LOCOMOTION.run],
+  ] as const) {
     const steps = hold(gait, speed)
     assert.ok(steps.length >= 3, `${gait}: ${steps.length} steps`)
     // a tick hears a step up to a tick after its mark, so the interval holds between the marks' times
     const marks = steps.map(markTime)
     const gaps = marks.slice(1).map((m, i) => m - marks[i])
-    assert.ok(Math.min(...gaps) >= interval - 1e-9, `${gait}: marks ${gaps.map((g) => g.toFixed(3))} s apart`)
+    const half = CHARACTER_ANIMATOR.clips[clip].length / 2 / 5
+    assert.ok(Math.min(...gaps) >= interval / 5 - 1e-9, `${gait}: marks ${gaps.map((g) => g.toFixed(3))} s apart`)
+    assert.ok(Math.max(...gaps) < half + 0.05, `${gait}: marks ${gaps.map((g) => g.toFixed(3))} s apart, a foot every ${half.toFixed(3)} s`)
+  }
+})
+
+test('a gait a scene makes a little faster steps on both feet, as often as its clip speeds up', () => {
+  // above the clip speed the clip plays faster by the ground speed over it, and its marks come closer than the gait's
+  // interval at the default speed: a jog at 8.8 m/s puts a foot down every 0.333 / 1.1 = 0.303 s
+  for (const [gait, speed, clip, raised] of [
+    ['jog', 8.8, LOCOMOTION.jog, 1.1], ['walk', 2.5, LOCOMOTION.walk, 2.5 / 1.5], ['run', 11, LOCOMOTION.run, 1.1],
+    ['jog', 16, LOCOMOTION.jog, 2], ['run', 20, LOCOMOTION.run, 2],
+  ] as const) {
+    const length = CHARACTER_ANIMATOR.clips[clip].length
+    const marks = FOOT_DOWN[clip]
+    const steps = hold(gait, speed)
+    assert.ok(steps.every((s) => s.played?.src === clip), `${gait} at ${speed} m/s plays ${name(clip)}`)
+    const hit = steps.map((s) => marks.findIndex((m) => s.played!.playbackTime >= m - 1e-6 && s.played!.playbackTime < m + DT * raised + 1e-6))
+    assert.ok(hit.every((i) => i >= 0), `${gait} at ${speed} m/s: steps at ${steps.map((s) => s.played!.playbackTime.toFixed(3))} s of the clip`)
+    assert.ok(hit.every((i, k) => k === 0 || i !== hit[k - 1]), `${gait} at ${speed} m/s: the feet alternate, ${hit}`)
+    const times = steps.map(markTime)
+    const gaps = times.slice(1).map((m, i) => m - times[i])
+    const half = length / 2 / raised
+    assert.ok(gaps.every((g) => Math.abs(g - half) < 0.05), `${gait} at ${speed} m/s: marks ${gaps.map((g) => g.toFixed(3))} s apart, ${half.toFixed(3)} s expected`)
+  }
+})
+
+test('a switch of gait collapses the steps of the clips it crosses into the gait\'s interval', () => {
+  // walk, jog, run and back at the default speeds, each long enough to settle: whatever clip plays as the movement
+  // blend moves between them, two steps are never closer than the interval of the gait asked for at the later one
+  const INTERVAL = { walk: 0.37, jog: 0.31, run: 0.25 }
+  const scene = new Scene()
+  const asked: ModelState['gait'][] = []
+  for (const [gait, speed] of [['walk', 1.5], ['jog', 8], ['run', 10], ['jog', 8], ['walk', 1.5], ['run', 10], ['walk', 1.5]] as const) {
+    for (let i = 0; i < 90; i++) {
+      scene.tick(model({ gait, horizontalSpeed: speed }))
+      asked.push(gait)
+    }
+  }
+  const steps = scene.heard.flatMap((h, i) => h.sounds.some((s) => STEP.test(s)) ? [{ h, gait: asked[i] as keyof typeof INTERVAL }] : [])
+  assert.ok(steps.length >= 10, `${steps.length} steps`)
+  const times = steps.map((s) => markTime(s.h))
+  for (let k = 1; k < steps.length; k++) {
+    const gap = times[k] - times[k - 1]
+    assert.ok(gap >= INTERVAL[steps[k].gait] - 1e-9, `${steps[k - 1].gait} to ${steps[k].gait}: marks ${gap.toFixed(3)} s apart`)
   }
 })
 

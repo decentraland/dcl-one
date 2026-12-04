@@ -22,8 +22,9 @@ export const STEP_MARKS: Record<string, number[]> = {
 };
 
 // The step sounds of the gait the keys ask for, whichever clip the movement blend plays, and the least time (s) between
-// two of its steps: a clip a scene speeds up, or a switch of clip on the way to the gait, steps no faster. Standing
-// keys take the walk's: the blend eases down through the walk.
+// two of its steps: a switch of clip on the way to the gait steps no faster. A gait a scene makes faster than its clip
+// shortens it as much as the clip speeds up, so its feet keep alternating. Standing keys take the walk's: the blend
+// eases down through the walk.
 type Steps = { sounds: string[]; interval: number };
 const WALK_STEPS: Steps = { sounds: pool('walk', 8), interval: 0.37 };
 export const STEPS: Record<Gait, Steps> = {
@@ -106,10 +107,11 @@ export class AvatarSounds {
   }
 
   // The step of a foot that landed at `time`: heard on the ground, above the least movement blend and no sooner than
-  // the gait's interval after the last one.
+  // the gait's interval, over the clip's raise, after the last one.
   private step(t: SoundTick, time: number): string[] {
     const steps = STEPS[t.gait];
-    if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND || time - this.stepTime < steps.interval) return [];
+    const interval = steps.interval / t.locomotion.raised;
+    if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND || time - this.stepTime < interval) return [];
     this.stepTime = time;
     return [this.pick(steps.sounds)];
   }

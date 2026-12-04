@@ -44,7 +44,8 @@ export type AnimationTick = {
 
 // playbackTime (s of the clip): where the clip starts, set only on the tick it takes over from another gait's clip.
 // transitionSeconds: the cross-fade into the clip when it takes over from the last tick's (settings.ts).
-export type LocomotionClip = { src: string; speed: number; playbackTime?: number; transitionSeconds: number };
+// raised: how much faster than the tree's rate the clip plays, for a gait a scene makes faster than its clip (1 or more).
+export type LocomotionClip = { src: string; speed: number; raised: number; playbackTime?: number; transitionSeconds: number };
 
 // The clip the engine plays, as it last reported it (AvatarMovementInfo.activeAnimationState).
 export type PlayedClip = { src: string; speed: number; playbackTime: number; duration: number };
@@ -92,9 +93,9 @@ export class AnimationParameters {
       IsGliding: gliderOpen(m.glideProp),
     };
     const moving = m.gait !== 'idle' && m.horizontalSpeed > 0;
-    const { src, speed } = locomotionClip(this.moveBlend, moving, m.gait, m.horizontalSpeed);
+    const { src, speed, raised } = locomotionClip(this.moveBlend, moving, m.gait, m.horizontalSpeed);
     const locomotion: LocomotionClip = {
-      src, speed, playbackTime: gaitClipSeek(src, this.prevLocomotion, played, stepTime), transitionSeconds: settings.transLocomotion,
+      src, speed, raised, playbackTime: gaitClipSeek(src, this.prevLocomotion, played, stepTime), transitionSeconds: settings.transLocomotion,
     };
     this.prevLocomotion = src;
     return { params, jumpingOrFalling, newJump, locomotion };
@@ -141,13 +142,13 @@ function moveTowards(from: number, to: number, maxDelta: number): number {
 // An avatar `moving` under its keys plays at least the walk: below a blend of 0.5 (a slow walk, the first ticks of a
 // start) the dominant child is Idle, which would stand the avatar still while it moves. The jump tiers start at the
 // walk, so the floor keeps the ground and the jump states on one pick.
-export function locomotionClip(moveBlend: number, moving: boolean, gait: Gait, horizontalSpeed: number): { src: string; speed: number } {
+export function locomotionClip(moveBlend: number, moving: boolean, gait: Gait, horizontalSpeed: number): { src: string; speed: number; raised: number } {
   const p = { MovementBlend: moveBlend };
   let { clip } = dominant(MOVEMENT_TREE, p);
   if (moving && clip === LOCOMOTION.idle) clip = LOCOMOTION.walk;
   const treeRate = CHARACTER_ANIMATOR.clips[clip].length / treeLength(MOVEMENT_TREE, p, CHARACTER_ANIMATOR);
   const raised = gait === 'idle' ? 1 : Math.max(1, horizontalSpeed / gaitClipSpeed(gait));
-  return { src: clip, speed: treeRate * raised };
+  return { src: clip, speed: treeRate * raised, raised };
 }
 
 const GAIT_CLIPS: string[] = [LOCOMOTION.walk, LOCOMOTION.jog, LOCOMOTION.run];
