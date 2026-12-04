@@ -396,6 +396,7 @@ pub(super) async fn audit_rows(pool: &PgPool, actor: &str) -> Vec<audit::Row> {
     )
     .await
     .unwrap()
+    .expect("an unpaginated audit request always has a valid cursor")
     .0
 }
 

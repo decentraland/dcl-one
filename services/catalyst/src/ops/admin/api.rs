@@ -408,18 +408,19 @@ pub async fn mirrors(_session: AdminSession, State(state): State<SharedState>) -
     outcome.unwrap_or_else(internal)
 }
 
-/// `GET /admin/api/audit`: newest first; `nextBefore` is the id to pass as
-/// `before` for the following page, absent on the last one.
+/// `GET /admin/api/audit` lists the newest rows first. Pass the numeric
+/// `nextBefore` as `before` for the next page. The last page has a null
+/// `nextBefore`. A missing cursor row returns HTTP 400 (`invalid-audit-cursor`).
 pub async fn audit_list(
     _session: AdminSession,
     State(state): State<SharedState>,
     Query(filter): Query<audit::Filter>,
 ) -> Response {
     match audit::list(&state.pool, &filter).await {
-        Ok((rows, next_before)) => {
+        Ok(Some((rows, next_before))) => {
             AdminEnvelope::success(json!({ "rows": rows, "nextBefore": next_before }))
         }
-        Err(sqlx::Error::RowNotFound) => AdminEnvelope::error(
+        Ok(None) => AdminEnvelope::error(
             StatusCode::BAD_REQUEST,
             json!({ "error": "invalid-audit-cursor" }),
         ),

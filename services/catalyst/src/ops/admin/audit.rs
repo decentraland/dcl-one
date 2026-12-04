@@ -37,7 +37,8 @@ pub struct Row {
     pub result: String,
 }
 
-pub async fn list(pool: &PgPool, filter: &Filter) -> sqlx::Result<(Vec<Row>, Option<i64>)> {
+/// Returns a page for a valid or omitted cursor, and `None` when its row is missing.
+pub async fn list(pool: &PgPool, filter: &Filter) -> sqlx::Result<Option<(Vec<Row>, Option<i64>)>> {
     let limit = filter.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
     let blank = |v: &Option<String>| {
         v.as_deref()
@@ -79,7 +80,7 @@ pub async fn list(pool: &PgPool, filter: &Filter) -> sqlx::Result<(Vec<Row>, Opt
         if record.try_get::<Option<i64>, _>("id")?.is_some() {
             rows.push(Row::from_row(record)?);
         } else if record.try_get::<bool, _>("missing_cursor")? {
-            return Err(sqlx::Error::RowNotFound);
+            return Ok(None);
         }
     }
     let next_before = if crate::shared::casts::len_i64(rows.len()) > limit {
@@ -88,5 +89,5 @@ pub async fn list(pool: &PgPool, filter: &Filter) -> sqlx::Result<(Vec<Row>, Opt
     } else {
         None
     };
-    Ok((rows, next_before))
+    Ok(Some((rows, next_before)))
 }
