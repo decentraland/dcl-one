@@ -504,7 +504,12 @@ back as `analyticsSession`). Expectations:
   it); a new account (AVATAR_NAMING) picks a starting look and a name, deploys on JUMP IN and goes
   straight in, AUTH_DEPLOY_SUCCESS. LOGIN OR SIGNUP opens the methods screen: Google,
   MetaMask and More options leave for the sign-in page with `?loginMethod=` (SIGN_IN, AUTH_BROWSER_OPEN
-  {method}); an email code is sent and checked in the HUD (the web shell or the bridge scene makes
+  {method}). Where the shell's origin has no sign-in page (its `/auth/login` answers 404: a build
+  on the package CDN, as a pull request's preview is), the shell signs in with the browser wallet
+  on its own page instead (`@explorer-core/shell/walletLogin`): MetaMask and Coinbase ask that
+  extension to sign a new key for 7 days, the shell keeps the identity like the sign-in page's and
+  the page loads again as a return from sign-in. The other methods, no wallet and a declined or
+  failed request leave the methods screen up with a toast saying which. An email code is sent and checked in the HUD (the web shell or the bridge scene makes
   the thirdweb calls) and its account signs in as fully_registered. COMEBACK (after a failed stored
   sign-in), ACCOUNT_GUEST_CREATE, AUTH_BROWSER_OPEN, AUTH_SUCCESS {login_type}, AUTH_ERROR
   {error}. `Guest Wallet Creation` wraps the

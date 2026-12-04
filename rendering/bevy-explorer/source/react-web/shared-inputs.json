@@ -797,6 +797,10 @@
         {
           "name": "sign.ts",
           "kind": "regular"
+        },
+        {
+          "name": "walletLogin.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -965,6 +969,10 @@
         },
         {
           "name": "utm.test.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "walletLogin.test.ts",
           "kind": "regular"
         }
       ]
@@ -5203,6 +5211,10 @@
         {
           "name": "useEngineSession.ts",
           "kind": "regular"
+        },
+        {
+          "name": "walletLoginError.ts",
+          "kind": "regular"
         }
       ]
     },
@@ -6336,6 +6348,10 @@
         },
         {
           "name": "voiceSpeaking.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "walletSignIn.test.tsx",
           "kind": "regular"
         },
         {
@@ -11836,7 +11852,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/shell/main.ts",
-      "sha256": "831481dd2fdb68eab087301222f4123b1fde9421fbe6d5f2a80745104b6bb33b"
+      "sha256": "692ac85dad468d5a82692da6f30b62bc6896f2b7cb48e495cb8f94cdc21a1119"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/styles/global.css",
@@ -12119,6 +12135,10 @@
       "sha256": "e2336faaaa277e059e980e7b586ce1f64634667f3e393faecb147cab06fcab63"
     },
     {
+      "path": "rendering/bevy-explorer/source/react-web/src/test/shellAuthLogin.test.ts",
+      "sha256": "d56835dc872d20fa7daf1e727f74d88d6574df57dd492a93e695b1cbcbfb82d0"
+    },
+    {
       "path": "rendering/bevy-explorer/source/react-web/src/test/shellLogin.test.ts",
       "sha256": "c6179e141baa8e8fa1b1e715bdcd29b13dc52b7462d4236adc46dea328997fe0"
     },
@@ -12267,6 +12287,7 @@
     "rendering/bevy-explorer/source/react-web/src/test/setup.ts",
     "rendering/bevy-explorer/source/react-web/src/test/sharedAssets.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/sharedUi.test.tsx",
+    "rendering/bevy-explorer/source/react-web/src/test/shellAuthLogin.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/shellLogin.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/shellMain.test.ts",
     "rendering/bevy-explorer/source/react-web/src/test/shopQueries.test.tsx",
@@ -12321,7 +12342,7 @@
     },
     {
       "path": "library/explorer-core/engine/driver.ts",
-      "sha256": "b9afc2cfd0ee00dcfa63fc3df262b3296e5d4fbda098853049ef03b28c30b600"
+      "sha256": "81a473a393a6ab029ea92907b13a0327751e196be483d06cf1baad1c4624cb09"
     },
     {
       "path": "library/explorer-core/engine/engineRpc.ts",
@@ -12405,7 +12426,7 @@
     },
     {
       "path": "library/explorer-core/features/auth/sso.ts",
-      "sha256": "33e2085e7fc3a56eff1b5f6650319ce06dc803054ba38c582fa5e4dbcae9e60e"
+      "sha256": "30a042c5b345728ec1de0ea25a09ca25c611e96c269e01d0a4e1e0cb8351a2c1"
     },
     {
       "path": "library/explorer-core/features/auth/thirdweb.ts",
@@ -12828,6 +12849,10 @@
       "sha256": "06d50dd908575fafc3c167180964324bd311c03679bede1606325f4f5d6772c2"
     },
     {
+      "path": "library/explorer-core/shell/walletLogin.ts",
+      "sha256": "986494c91a472faaeae259a0e502691af67c60f3decaa33742fb8db796628f1a"
+    },
+    {
       "path": "library/explorer-core/test/analytics.boot.test.ts",
       "sha256": "5e143db481831977e0533444ee1380b530ad1e65a7dc9b8f1ad559627da334a9"
     },
@@ -12990,6 +13015,10 @@
     {
       "path": "library/explorer-core/test/utm.test.ts",
       "sha256": "ef127eabccc61e88b4dcb2bfcc60d89bca3709bec2f74c0fffdb5c15a492258f"
+    },
+    {
+      "path": "library/explorer-core/test/walletLogin.test.ts",
+      "sha256": "02fc27f46056bb09bab975830a254941348c89364ae5bdce62ed71ed3189b235"
     },
     {
       "path": "library/shop/checkout/lib/cart-rail.ts",
@@ -15889,7 +15918,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "dfb1d9508c869ebb47adc0a751efb68820b5cecf0e0213c33760a3796ee9dff7"
+      "sha256": "42c9813b0476e5afe463b5b0ead57835575e20381486cf047a195528d1f4bb39"
+    },
+    {
+      "path": "library/ui/apps/hud/features/session/walletLoginError.ts",
+      "sha256": "d9e393f0d4661be6660dd541b2415a86938489e11d063747ba46dcff16efb6f0"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -16545,7 +16578,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/inWorldConversion.test.tsx",
-      "sha256": "e45207204b447fa6a2d58f813ea700055a15a5a225685444bee9f700b70d5aa3"
+      "sha256": "c994a2d9f1115b76d72ec58dcd92f275949adbe00fa5914bf652def0388f0efd"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/itemPurchase.test.tsx",
@@ -16778,6 +16811,10 @@
     {
       "path": "library/ui/apps/hud/test/hosted/voiceSpeaking.test.tsx",
       "sha256": "cbc02c4828ddfbcd370ccf0ccfbc100299097f7f627167e2a347d3f306e35065"
+    },
+    {
+      "path": "library/ui/apps/hud/test/hosted/walletSignIn.test.tsx",
+      "sha256": "e216c35c8f484a3ac53a68a7f247ea4503574e040615a2e8df77e325a6b94c4c"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/wearables.test.tsx",
@@ -21482,6 +21519,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/explorer-core/shell/walletLogin.ts",
+      "to": "library/explorer-core/features/auth/guest.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/shell/walletLogin.ts",
+      "to": "library/explorer-core/features/auth/guest.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/shell/walletLogin.ts",
+      "to": "library/explorer-core/features/auth/guest.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/explorer-core/test/analytics.boot.test.ts",
       "to": "library/explorer-core/lib/analytics.ts",
       "kind": "native:dynamic"
@@ -22679,6 +22731,51 @@
     {
       "from": "library/explorer-core/test/utm.test.ts",
       "to": "library/explorer-core/lib/utm.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/walletLogin.test.ts",
+      "to": "library/explorer-core/features/auth/sso.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/walletLogin.test.ts",
+      "to": "library/explorer-core/features/auth/sso.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/walletLogin.test.ts",
+      "to": "library/explorer-core/features/auth/sso.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/walletLogin.test.ts",
+      "to": "library/explorer-core/shell/sign.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/walletLogin.test.ts",
+      "to": "library/explorer-core/shell/sign.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/walletLogin.test.ts",
+      "to": "library/explorer-core/shell/sign.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/walletLogin.test.ts",
+      "to": "library/explorer-core/shell/walletLogin.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/walletLogin.test.ts",
+      "to": "library/explorer-core/shell/walletLogin.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/explorer-core/test/walletLogin.test.ts",
+      "to": "library/explorer-core/shell/walletLogin.ts",
       "kind": "test:runtime"
     },
     {
@@ -44373,6 +44470,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/session/walletLoginError.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/session/walletLoginError.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
+      "to": "library/ui/apps/hud/features/session/walletLoginError.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/ui/apps/hud/features/settings/askBeforeLeaving.ts",
       "kind": "native:runtime"
     },
@@ -56068,6 +56180,36 @@
     },
     {
       "from": "library/ui/apps/hud/test/hosted/voiceSpeaking.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/walletSignIn.test.tsx",
+      "to": "library/explorer-core/lib/shell.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/walletSignIn.test.tsx",
+      "to": "library/explorer-core/lib/shell.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/walletSignIn.test.tsx",
+      "to": "library/explorer-core/lib/shell.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/walletSignIn.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/walletSignIn.test.tsx",
+      "to": "library/ui/apps/hud/test/harness.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/hosted/walletSignIn.test.tsx",
       "to": "library/ui/apps/hud/test/harness.tsx",
       "kind": "test:runtime"
     },
@@ -75557,6 +75699,16 @@
       "kind": "test:runtime"
     },
     {
+      "from": "rendering/bevy-explorer/source/react-web/src/shell/main.ts",
+      "to": "library/explorer-core/shell/walletLogin.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/shell/main.ts",
+      "to": "library/explorer-core/shell/walletLogin.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "rendering/bevy-explorer/source/react-web/src/styles/global.css",
       "to": "library/ui/apps/hud/styles/page.css",
       "kind": "native:css"
@@ -75839,6 +75991,16 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/sharedUi.test.tsx",
       "to": "library/ui/foundations/index.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/shellAuthLogin.test.ts",
+      "to": "library/explorer-core/features/auth/sso.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/src/test/shellAuthLogin.test.ts",
+      "to": "library/explorer-core/shell/sign.ts",
       "kind": "test:runtime"
     },
     {
@@ -76578,6 +76740,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/shell/walletLogin.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/analytics.boot.test.ts",
       "kind": "type"
     },
@@ -76779,6 +76946,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/explorer-core/test/utm.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/explorer-core/test/walletLogin.test.ts",
       "kind": "type"
     },
     {
@@ -77988,6 +78160,11 @@
     },
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/features/session/walletLoginError.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/features/settings/KeyBindingsTab.tsx",
       "kind": "type"
     },
@@ -78979,6 +79156,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/hosted/voiceSpeaking.test.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/hosted/walletSignIn.test.tsx",
       "kind": "type"
     },
     {

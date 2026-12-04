@@ -6,6 +6,11 @@
 // the identity directly, with no polling and no auth-server request. For a fresh login we
 // redirect the browser to `/auth/login?redirectTo=<here>`; the auth site signs in and
 // redirects back, by which point the identity is already in localStorage.
+//
+// An origin that serves the HUD without the auth site (a build on the package CDN) has no
+// `/auth/login` to leave for, and the auth site's identity is another origin's: there the web
+// shell signs in with the browser wallet itself and stores the identity under the same key
+// (shell/walletLogin.ts).
 
 import { attributionParams, sessionId } from '../../lib/analytics'
 import { inShell, postToShell, shellRequest } from '../../lib/shell'
