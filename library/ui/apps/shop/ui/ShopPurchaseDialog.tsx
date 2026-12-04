@@ -9,8 +9,9 @@
 //  - Processing, Purchase successful (what was bought, NEW), and the Error modal ("Oops! Something went wrong": what
 //    happened, CANCEL and TRY AGAIN when it may be tried again, else CLOSE; or CANCEL and SWITCH TO <network> AND RETRY
 //    when the buyer's wallet has to send it from that network).
-// A NAME is one row whose card is the NAME's art. Only its simulation is bought here, so a NAME's Purchase successful has
-// no next step past CONTINUE SHOPPING. A simulated NAME purchase (`simulation`, a testnet rehearsal that buys nothing)
+// A NAME is one row whose card is the NAME's art, and a NAME's Purchase successful has no next step past CONTINUE
+// SHOPPING. Bought with Credits here only as a simulation; with Ethereum MANA, its payment options are Choose your payment
+// method (Credits and Ethereum MANA, at the registrar's fixed price), and its later steps those of a mainnet NAME. A simulated NAME purchase (`simulation`, a testnet rehearsal that buys nothing)
 // says so on every step it shows, its failures included: a note that no Credits are spent and the NAME isn't registered
 // or reserved, SIMULATE PURCHASE for BUY NAME, and "Simulation complete" (the NAME without its NEW tag, named in its note,
 // PREVIEW ON AVATAR) for Purchase successful.
@@ -27,7 +28,7 @@
 import { useRef, useState } from 'react'
 import { formatCreditsFull } from '@shop/checkout/lib/currency'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
-import { Button, GeneralDecentralandColor, GeneralPolygonMana, ScrollThumb, Spinner } from '@dcl/one-ui'
+import { Button, GeneralDecentralandColor, GeneralMana, GeneralPolygonMana, ScrollThumb, Spinner } from '@dcl/one-ui'
 import { ArmedButton } from '@hud/design'
 import balanceCredit from '../assets/modal/balance-credit-small.svg'
 import creditsCoin from '../assets/modal/credits-coin.svg'
@@ -80,12 +81,13 @@ export interface ShopCreditsChoice {
   pays: boolean
 }
 
-/** The Polygon MANA option of Buy Item, in wei. */
+/** The MANA option of Buy Item, in wei: Polygon MANA, or `network: 'ethereum'` (a NAME, at its fixed price). */
 export interface ShopManaChoice {
   price: bigint
   balance: bigint
   /** Whether the buyer's MANA pays it now. */
   pays: boolean
+  network?: 'ethereum'
 }
 
 /**
@@ -104,12 +106,17 @@ export interface ShopPaymentProgress {
 }
 
 export type ShopPurchaseStep =
-  /** A mainnet NAME's review; `enough`: the Ethereum MANA balance covers its price. */
-  | { step: 'nameMana'; name: string; buyer: string; balance: bigint; enough: boolean; result?: undefined }
-  | { step: 'nameMana'; name: string; buyer: string; hash: string; result: 'registered'; balance?: bigint }
   /** A mainnet NAME's End checkout confirmation; `ended`: the checkout already ended, and this allows buying it on the web. */
   | { step: 'nameExit'; name: string; buyer: string; stage: 'approve' | 'register'; hash: string | null; message: string; ended?: true }
-  | { step: 'namePending'; message: string; nameTransaction: { step: 'approve' | 'register'; hash: string | null; name: string; buyer: string }; ended?: true }
+  /**
+   * A mainnet NAME's request on its way: its spinner and own words while Ethereum confirms it, or `message`, what else is
+   * known about it. `total: 2`: an approval then a registration ("Step 1 of 2").
+   */
+  | { step: 'namePending'; message?: string; nameTransaction: { step: 'approve' | 'register'; hash: string | null; name: string; buyer: string; total?: 2 }; ended?: true }
+  /**
+   * A mainnet NAME's approval confirmed: CONTINUE (`onConfirm`) to register it, or SWITCH (`onSwitchNetwork`) to Ethereum.
+   * CANCEL ends this checkout (`onEndCheckout`); the approval stays, and the next NAME registers without another.
+   */
   | { step: 'nameApproved'; name: string; buyer: string; message?: string }
   /** `count`: the units being bought (one unless said); `subject: 'name'`: a NAME is. */
   | ({ step: 'loading'; count?: number; subject?: 'name' } & Simulated)
@@ -256,8 +263,6 @@ export function ShopPurchaseDialog({
       Cancel
     </Button>
   )
-  const endCheckout = onEndCheckout && <ArmedButton variant="dark" size="dialog" onClick={onEndCheckout}>End checkout</ArmedButton>
-  const allowanceNotice = endCheckout && <p className={styles.message}>If you end this checkout, your MANA approval may remain active.</p>
   const txLink = (hash: string | null, label: string) => {
     const href = hash ? txUrl?.(hash) : null
     return href && <a className={styles.txLink} href={href} target="_blank" rel="noopener noreferrer">{label}</a>
@@ -283,55 +288,40 @@ export function ShopPurchaseDialog({
       )
     case 'nameApproved':
       return (
-        <ShopModal label="MANA approval confirmed" actions={<>
-          <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>
-          {endCheckout}
-          {onSwitchNetwork && <Button appearance="hud" size="dialog" onClick={onSwitchNetwork}>Switch</Button>}
+        <ShopModal label="MANA approved" actions={<>
+          <ArmedButton variant="dark" size="dialog" onClick={onEndCheckout ?? onClose}>Cancel</ArmedButton>
+          {onSwitchNetwork ? <Button appearance="hud" size="dialog" onClick={onSwitchNetwork}>Switch</Button>
+            : onConfirm && <ArmedButton size="dialog" onClick={onConfirm}>Continue</ArmedButton>}
         </>}>
-          <ShopModalHeader><h2 className={styles.title}>MANA approval confirmed</h2></ShopModalHeader>
-          <div className={styles.texts}>
-            <p className={styles.message}>{view.message ?? `${onSwitchNetwork ? 'Switch to Ethereum Mainnet to continue registering' : 'Registration is currently unavailable for'} ${view.name}.dcl.eth.`}</p>
-            {allowanceNotice}
+          <ShopModalHeader><h2 className={styles.title}>MANA approved</h2></ShopModalHeader>
+          <p className={styles.message}>{view.message ?? (onSwitchNetwork ? `Switch your wallet to Ethereum Mainnet to register ${view.name}.dcl.eth.`
+            : onConfirm ? `Now register ${view.name}.dcl.eth. Your wallet will ask you to confirm the 100 MANA payment and the network fee in ETH.`
+            : `Registration is currently unavailable for ${view.name}.dcl.eth.`)}</p>
+        </ShopModal>
+      )
+    case 'namePending': {
+      const t = view.nameTransaction
+      const approve = t.step === 'approve'
+      const title = view.ended ? 'Checkout ended' : approve ? 'Approving MANA' : 'Registering your NAME'
+      const words = view.message ?? (approve
+        ? `Ethereum takes about 15 minutes to confirm it. Then you’ll register ${t.name}.dcl.eth. You can close this window: we keep checking.`
+        : `Ethereum takes about 15 minutes to confirm your registration of ${t.name}.dcl.eth. You can close this window: we keep checking.`)
+      return (
+        <ShopModal label={title} busy={view.message == null} actions={<Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>}>
+          <ShopModalHeader>
+            <h2 className={styles.title}>{title}</h2>
+            {t.total === 2 && <p className={styles.count}>Step {approve ? 1 : 2} of 2</p>}
+          </ShopModalHeader>
+          {view.message == null && <Working label={title} size="small" />}
+          <p className={styles.message} {...(view.message == null ? {} : { role: 'alert' })}>{words}</p>
+          <div className={styles.links}>
+            {txLink(t.hash, 'View on Etherscan')}
+            {onCheckAgain && <button type="button" className={styles.textAction} onClick={onCheckAgain}>Check now</button>}
+            {onEndCheckout && <button type="button" className={styles.textAction} onClick={onEndCheckout}>{view.ended ? 'Buy on web' : 'End checkout'}</button>}
           </div>
         </ShopModal>
       )
-    case 'nameMana':
-      return (
-        <ShopModal label={view.result ? 'NAME registered' : 'Register NAME'} actions={<>
-          <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>{view.result ? 'Done' : endCheckout ? 'Close' : 'Cancel'}</Button>
-          {endCheckout}
-          {!view.result && <ArmedButton size="dialog" disabled={!view.enough} onClick={onConfirm}>Register</ArmedButton>}
-        </>}>
-          <ShopModalHeader><h2 className={styles.title}>{view.result ? 'You registered' : 'Register'} {view.name}.dcl.eth</h2></ShopModalHeader>
-          {view.result ? (
-            <div className={styles.texts}>
-              {view.balance != null && <p className={styles.message}>Ethereum MANA balance: {formatMana(view.balance as ManaWei)}</p>}
-              {txLink(view.hash, 'Registration transaction')}
-            </div>
-          ) : (
-            <div className={styles.texts}>
-              <p className={styles.message}>Register to {view.buyer} for 100 MANA on Ethereum Mainnet. You pay network fees in ETH.</p>
-              <p className={styles.message}>Your Ethereum MANA balance is {formatMana(view.balance as ManaWei)}. Your wallet may ask you to approve 100 MANA before registration.</p>
-              {allowanceNotice}
-              {!view.enough && <p className={styles.message} role="alert"><strong>You need 100 MANA on Ethereum to register this NAME.</strong></p>}
-            </div>
-          )}
-        </ShopModal>
-      )
-    case 'namePending':
-      return (
-        <ShopModal label="Pending Ethereum transaction" actions={<>
-          <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>
-          <Button appearance="hud" size="dialog" onClick={onCheckAgain}>Check again</Button>
-          {onEndCheckout && <Button appearance="hud" variant="dark" size="dialog" onClick={onEndCheckout}>{view.ended ? 'Buy on web' : 'End checkout'}</Button>}
-        </>}>
-          <ShopModalHeader><h2 className={styles.title}>{view.message}</h2></ShopModalHeader>
-          <div className={styles.texts}>
-            <p className={styles.message}>{view.nameTransaction.name}.dcl.eth · {view.nameTransaction.step === 'approve' ? 'MANA approval' : 'Registration'} on Ethereum Mainnet for {view.nameTransaction.buyer}</p>
-            {txLink(view.nameTransaction.hash, `${view.nameTransaction.step === 'approve' ? 'Approval' : 'Registration'} transaction on Etherscan`)}
-          </div>
-        </ShopModal>
-      )
+    }
     case 'loading': {
       const count = view.count ?? 1
       const name = view.subject === 'name'
@@ -653,8 +643,9 @@ function PaymentCount({ progress }: { progress?: ShopPaymentProgress }): React.J
   )
 }
 
-/** "Your Balance: ©700 ◇3,400": the Credits (— while unread), and the MANA where it is offered. */
-function Balance({ credits, mana }: { credits: number | null; mana?: bigint | null }): React.JSX.Element {
+/** "Your Balance: ©700 ◇3,400": the Credits (— while unread), and the MANA where it is offered (Polygon's, or Ethereum's). */
+function Balance({ credits, mana, network }: { credits: number | null; mana?: bigint | null; network?: 'ethereum' }): React.JSX.Element {
+  const ManaMark = network === 'ethereum' ? GeneralMana : GeneralPolygonMana
   return (
     <p className={styles.balance}>
       <span>Your Balance:</span>
@@ -664,7 +655,7 @@ function Balance({ credits, mana }: { credits: number | null; mana?: bigint | nu
       </span>
       {mana != null && (
         <>
-          <GeneralPolygonMana size={16} aria-hidden="true" />
+          <ManaMark size={16} aria-hidden="true" />
           <span className={styles.balanceAmount} title={`${formatMana(mana as ManaWei, { group: true })} MANA`}>
             {formatMana(mana as ManaWei, { group: true, decimals: 2 })}
           </span>
@@ -874,22 +865,25 @@ function MethodStep({
   }
   const method = picked && pays(picked) ? picked : null
   const count = view.items.length
+  const name = isName(view.items)
+  // A NAME's: the design's Choose your payment method, its CTA BUY NAME.
+  const title = name ? 'Choose your payment method' : buyTitle(count)
   return (
     <ShopModal
-      label={buyTitle(count)}
+      label={title}
       actions={
         <>
           {cancel}
           {/* Armed as BUY ITEM is: it appears where the loading step's disabled button was. */}
           <ArmedButton size="dialog" disabled={method == null} onClick={() => method && onPay?.(method)}>
-            {buyLabel(count)}
+            {buyLabel(count, name)}
           </ArmedButton>
         </>
       }
     >
       <ShopModalHeader>
-        <h2 className={styles.title}>{buyTitle(count)}</h2>
-        <Balance credits={credits.balance} mana={mana.balance} />
+        <h2 className={styles.title}>{title}</h2>
+        <Balance credits={credits.balance} mana={mana.balance} network={mana.network} />
       </ShopModalHeader>
       <ItemList items={view.items} />
       {view.notice && (
@@ -943,7 +937,10 @@ function PaymentOptions({
   ticked: Ticked
   onPick?: (option: 'credits' | 'mana') => void
 }): React.JSX.Element {
-  const rate = manaPerCredit(mana.price, credits.price)
+  // Ethereum MANA pays a NAME's fixed price: no rate to Credits.
+  const ethereum = mana.network === 'ethereum'
+  const ManaMark = ethereum ? GeneralMana : GeneralPolygonMana
+  const rate = ethereum ? null : manaPerCredit(mana.price, credits.price)
   const both = split != null && ticked.credits && ticked.mana
   const creditsFigure = both ? split.credits : credits.price
   const manaFigure = both ? split.mana : mana.price
@@ -976,7 +973,7 @@ function PaymentOptions({
         }
       />
       <PaymentOption
-        label="MANA"
+        label={ethereum ? 'Ethereum MANA' : 'MANA'}
         kind={kind}
         checked={ticked.mana}
         disabled={onPick == null || (!mana.pays && split == null)}
@@ -985,14 +982,14 @@ function PaymentOptions({
         balance={
           <>
             MANA Balance:
-            <GeneralPolygonMana size={12} aria-hidden="true" />
+            <ManaMark size={12} aria-hidden="true" />
             <span title={`${formatMana(mana.balance as ManaWei, { group: true })} MANA`}>{formatMana(mana.balance as ManaWei, { group: true, decimals: 2 })}</span>
           </>
         }
         price={
           <>
             <span className={styles.optionAmount} title={`${formatMana(manaFigure as ManaWei, { group: true })} MANA`}>
-              <GeneralPolygonMana size={20} aria-hidden="true" />
+              <ManaMark size={20} aria-hidden="true" />
               <span className={styles.optionFigure}>{formatManaPrice(manaFigure as ManaWei)}</span>
             </span>
             {rate != null && <span className={styles.optionRate}>1 Credit = {rate} MANA</span>}

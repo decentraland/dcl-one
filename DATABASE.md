@@ -10022,6 +10022,19 @@ own rows, so its per-token lookups run for the listed parcels only. The
 capped total reads the order legs only when a filter needs them: they are
 left joins of at most one row, so a sort on them changes no count.
 
+`on_sale` narrows its candidate listings by seller, signer or registry. A read that builds it keeps only rows with an order price, and that price is the token owner's own order: the legacy lookup needs the seller, and the v3 lookups the signer, to be the row's owner. So a listing the filter drops could never price a row. A listing it keeps may still price none: an owner's listing of a token now held by someone else stays a candidate, and the final owner join rules it out.
+- **An owner's read** keeps the legacy orders whose seller is that owner and the v3 listings that owner signed. It reads the legacy orders through `nft_order_open_seller_idx` (`(seller, expires_at) INCLUDE (network, contract_address, token_id) WHERE status = 'open'`), index-only. A lessor's page is not scoped, because it also holds the LAND the venue holds for it, and the venue lists that LAND.
+- **A read of the LAND registries or the NAME registrar alone** keeps those contracts' listings, through `nft_order_open_idx`.
+- **Unscoped**, `on_sale` holds every listed token. An owner's on-sale read then probed every listed token's row to find the owner's. For the seller with the most open orders on the dev database, that took 23.3 s cold (48,433 blocks read) and 6.2 s warm. Scoped, without the index, it takes 4.0 s and 0.48 s. The index replaces that read's sequential scan of `shop.nft_order` (12,166 blocks on an 85% copy) with 34 blocks. See [On-sale NFT reads](METRICS.md#on-sale-nft-reads-2026-12-03).
+
+The migrate object pass builds the index with a plain `CREATE INDEX`, holding NFT fold writes to `shop.nft_order` until the migration commits. On a live database, build it first:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS nft_order_open_seller_idx
+  ON shop.nft_order (seller, expires_at) INCLUDE (network, contract_address, token_id)
+  WHERE status = 'open';
+```
+
 A sort by price or listing time (`cheapest`, `recently_listed`) puts the
 rows with no order last, by contract and token. Without an owner and
 without a filter that keeps only listed rows, the page reads each source as
