@@ -11,7 +11,8 @@
 //! sample, which the old timer never fetched): the manifest first, then one
 //! conditional GET per listed region and variant. A region checked in this
 //! pass carries `checked_at >= started_at`, so a killed pass resumes where it
-//! stopped; a complete pass deletes the regions the manifest no longer lists
+//! stopped. A denied optional thumbnail keeps its last confirmed copy for four
+//! polling intervals. The denial does not renew its stamp. A complete pass deletes the regions the manifest no longer lists
 //! (refused when the manifest lists fewer than half of the held regions: a
 //! truncated manifest must not empty the map). Nothing is served from the
 //! upstream at request time. The upstream is `SATELLITE_MIRROR_UPSTREAM_URL`,
@@ -840,6 +841,7 @@ pub struct PassCounts {
     pub not_modified: usize,
     pub resumed_skips: usize,
     pub missing_thumbs: usize,
+    pub retained_thumbs: usize,
     pub failed: usize,
     pub pruned: u64,
 }
@@ -933,20 +935,21 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext, now: NaiveDateTime) -> a
             Manifest::Regions(regions) => regions,
             Manifest::Missing(status) => anyhow::bail!("{} answered {status}; keeping the held regions", mirror::shown(&manifest_url)),
         };
-        let counts = pass_body(state, ctx, started_at, manifest).await?;
+        let counts = pass_body(state, ctx, started_at, now, manifest).await?;
         tracing::info!(
             listed = counts.listed,
             fetched = counts.fetched,
             not_modified = counts.not_modified,
             resumed_skips = counts.resumed_skips,
             thumbs_absent = counts.missing_thumbs,
+            thumbs_retained = counts.retained_thumbs,
             pruned = counts.pruned,
             %started_at,
             "satellite regions mirrored"
         );
         ctx.progress(format!(
-            "{MIRROR}: {} regions listed, {} fetched, {} unchanged, {} resumed, {} thumbs absent, {} pruned",
-            counts.listed, counts.fetched, counts.not_modified, counts.resumed_skips, counts.missing_thumbs, counts.pruned
+            "{MIRROR}: {} regions listed, {} fetched, {} unchanged, {} resumed, {} thumbs absent, {} denied thumbs retained, {} pruned",
+            counts.listed, counts.fetched, counts.not_modified, counts.resumed_skips, counts.missing_thumbs, counts.retained_thumbs, counts.pruned
         ));
         Ok(mirror::PassOutcome { items: casts::len_i64(counts.listed), cursor: None })
     })
@@ -959,6 +962,7 @@ pub async fn pass_body(
     state: &Shared,
     ctx: &JobContext,
     started_at: NaiveDateTime,
+    now: NaiveDateTime,
     manifest: Vec<(i32, i32)>,
 ) -> anyhow::Result<PassCounts> {
     let base = upstream_base(state)?;
@@ -992,6 +996,12 @@ pub async fn pass_body(
         listed: manifest.len(),
         ..Default::default()
     };
+    // Use this attempt's clock even when the pass resumes an older start.
+    let denial_grace = state
+        .settings
+        .satellite_interval
+        .max(Duration::from_secs(60))
+        .saturating_mul(4);
     let mut last_error: Option<String> = None;
     for &(cx, cy) in &manifest {
         for variant in Variant::ALL {
@@ -1005,9 +1015,12 @@ pub async fn pass_body(
                 counts.resumed_skips += 1;
                 continue;
             }
-            match mirror_region(state, &base, cx, cy, variant, current).await {
+            let within_grace = current
+                .is_some_and(|h| (now - h.checked_at).to_std().unwrap_or_default() < denial_grace);
+            match mirror_region(state, &base, cx, cy, variant, current, within_grace).await {
                 Ok(RegionOutcome::Fetched) => counts.fetched += 1,
                 Ok(RegionOutcome::NotModified) => counts.not_modified += 1,
+                Ok(RegionOutcome::ThumbRetained) => counts.retained_thumbs += 1,
                 Ok(RegionOutcome::ThumbAbsent) => counts.missing_thumbs += 1,
                 Err(e) => {
                     counts.failed += 1;
@@ -1073,6 +1086,7 @@ enum RegionOutcome {
     Fetched,
     NotModified,
     ThumbAbsent,
+    ThumbRetained,
 }
 
 async fn mirror_region(
@@ -1082,6 +1096,7 @@ async fn mirror_region(
     cy: i32,
     variant: Variant,
     current: Option<&HeldRegion>,
+    within_grace: bool,
 ) -> anyhow::Result<RegionOutcome> {
     let url = format!("{base}/{}", variant.upstream_path(cx, cy));
     // Validators only for a copy the store still holds: a blob lost from the
@@ -1120,23 +1135,31 @@ async fn mirror_region(
             touch_region(&state.pool, cx, cy, variant).await?;
             Ok(RegionOutcome::NotModified)
         }
-        // Some buckets use 403 for missing keys. A denied request cannot establish
-        // that a previously published thumbnail has been removed.
-        Conditional::Missing(StatusCode::FORBIDDEN)
-            if variant == Variant::Thumb && current.is_some() =>
-        {
-            anyhow::bail!(
-                "{} denied access to a previously mirrored thumbnail",
-                mirror::shown(&url)
-            )
-        }
         Conditional::Missing(status) if variant == Variant::Thumb => {
-            sqlx::query("DELETE FROM explore.satellite_region WHERE cx = $1 AND cy = $2 AND variant = 'thumb'")
+            // Buckets may answer 403 for a missing key. Keep a recently
+            // confirmed thumbnail without making a denial a successful check.
+            let last_check = if status == StatusCode::FORBIDDEN {
+                let Some(row) = current else {
+                    return Ok(RegionOutcome::ThumbAbsent);
+                };
+                if within_grace {
+                    return Ok(RegionOutcome::ThumbRetained);
+                }
+                Some(row.checked_at)
+            } else {
+                None
+            };
+            // An expired denial must not discard a newer successful check.
+            let dropped = sqlx::query("DELETE FROM explore.satellite_region WHERE cx = $1 AND cy = $2 AND variant = 'thumb' AND ($3::timestamp IS NULL OR checked_at <= $3)")
                 .bind(cx)
                 .bind(cy)
+                .bind(last_check)
                 .execute(&state.pool)
                 .await
                 .context("dropping an absent thumbnail")?;
+            if last_check.is_some() && dropped.rows_affected() == 0 {
+                return Ok(RegionOutcome::ThumbRetained);
+            }
             tracing::debug!(cx, cy, %status, "no thumbnail upstream");
             Ok(RegionOutcome::ThumbAbsent)
         }

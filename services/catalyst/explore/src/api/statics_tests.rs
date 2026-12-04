@@ -503,13 +503,65 @@ async fn satellite_pass_mirrors_the_listed_regions_rechecks_conditionally_and_se
     assert_eq!(pixel(&png, 128, 128), [10, 10, 200, 255]);
 
     let thumb_path = "/sat/0/0.t.png";
+    let confirmed: chrono::NaiveDateTime = sqlx::query_scalar(
+        "SELECT checked_at FROM explore.satellite_region WHERE cx=0 AND cy=0 AND variant='thumb'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
     stub.forbidden.lock().insert(thumb_path.into());
-    assert!(satellite::run_pass(&node, &ctx, now()).await.is_err());
-    let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM explore.satellite_region WHERE cx=0 AND cy=0 AND variant='thumb')")
-        .fetch_one(&db.pool).await.unwrap();
-    assert!(held, "access denial must retain the published thumbnail");
+    *stub.manifest.lock() = json!([[0, 0]]);
+    let grace = chrono::Duration::from_std(
+        node.settings
+            .satellite_interval
+            .max(Duration::from_secs(60))
+            * 4,
+    )
+    .unwrap();
+    satellite::run_pass(
+        &node,
+        &ctx,
+        confirmed + grace - chrono::Duration::seconds(1),
+    )
+    .await
+    .unwrap();
+    let retained: chrono::NaiveDateTime = sqlx::query_scalar(
+        "SELECT checked_at FROM explore.satellite_region WHERE cx=0 AND cy=0 AND variant='thumb'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        retained, confirmed,
+        "a 403 keeps the copy without renewing its stamp"
+    );
+    assert_eq!(
+        node.satellite.region_count(),
+        1,
+        "the omitted region is still pruned"
+    );
+    satellite::run_pass(&node, &ctx, confirmed + grace)
+        .await
+        .unwrap();
+    let variants: Vec<String> = sqlx::query_scalar("SELECT variant FROM explore.satellite_region")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        variants,
+        ["full"],
+        "an expired denial drops only the optional thumbnail"
+    );
     stub.forbidden.lock().remove(thumb_path);
-    satellite::run_pass(&node, &ctx, now()).await.unwrap();
+    satellite::run_pass(
+        &node,
+        &ctx,
+        confirmed + grace + chrono::Duration::seconds(1),
+    )
+    .await
+    .unwrap();
+    let restored: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM explore.satellite_region WHERE cx=0 AND cy=0 AND variant='thumb')").fetch_one(&db.pool).await.unwrap();
+    assert!(restored, "a recovered thumbnail is fetched again");
 
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
