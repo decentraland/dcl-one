@@ -10020,7 +10020,13 @@ commits in between is never half-seen:
   Estates and the published NFT fold for other tokens. Nodes using the
   configured graph for legacy orders use that same proof for v3 listings.
   The Graph legacy leg tests raw seconds and milliseconds in disjoint
-  ranges in the same filter for pages and counts, using one request clock.
+  ranges in the same filter for pages and counts. The filter's cutoff is
+  the start of the request clock's 30-second window, so the requests of one
+  window share the reader's memoized pages and counts; rows past their
+  expiry at the request clock are dropped from the page, and the total can
+  count orders that expired inside the window. Open-by-items asks each
+  network for the cheapest window of several contracts in one request, one
+  aliased `orders` field per contract, 5,000 rows per request at most.
   Both routes emit `x-listings-owner-check: checked`.
 
 Queries, all bounded by one owner, one batch, one item or one v1 collection:
@@ -10414,9 +10420,12 @@ The check runs before any seller filter or pagination, so a pending owner
 change cannot move bids between seller pages or totals.
 
 The collections subgraph leg compares raw expiry in two disjoint ranges.
-Second values use the request cutoff in whole seconds. Millisecond values
-use the same cutoff in milliseconds. The Graph applies this filter to
-both the page and the count.
+Second values use the cutoff in whole seconds. Millisecond values
+use the same cutoff in milliseconds. The cutoff is the start of the request
+clock's 30-second window, so the requests of one window share the reader's
+memoized pages and counts. The Graph applies this filter to both the page
+and the count; bids past their expiry at the request clock are dropped from
+the page, and the total can count bids that expired inside the window.
 
 Measured on 60,000 synthetic bids over 2,000 catalogued contracts, plus
 3,000 bids on 200 contracts outside the catalogue, with 2M transfers and
