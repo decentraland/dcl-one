@@ -4,18 +4,42 @@
 // saves the canvas and the screenshot the page returned. Needs `?debug=1` on the url (the page then
 // keeps its host messages in `window.__messages`) and a WebGPU-capable Chrome.
 //
-//   node tools/contract-check.mjs "<url>" [seconds] [outPrefix]
+//   node tools/contract-check.mjs "<url>" [seconds] [outPrefix] [--scenario <file.json>]
+//
+// With `--scenario` the page is driven through the file's steps instead, and the exit code is 0 only
+// when every expectation holds (see tools/scenarios/). A scenario is
+//   { "query": "<appended to the url>", "steps": [...], "expect": [{ "step": <index>, ... }] }
+// with these steps, each of which has a result that the expectations read:
+//   { "update": { } }                  posts an `update` message; no result
+//   { "blobFrom": "<repo path>" }      a `blob:` url in the page for that file's bytes
+//   { "call": [ns, method, ...args] }  a controller request: its result, or the error it rejects with
+//   { "probe": "<expression>" }        the expression's value in the page (it may return a promise)
+//   { "waitMs": <ms> }                 pauses; no result
+// and these expectations: `equals` (deep equality with the result) and `rejects` (the call's error
+// message contains the text).
 //
 // `CHROME_PATH` names the browser (default: Windows Chrome from WSL). Each console line that
 // mentions a panic, an exception, an error or a command is printed at the end.
 import { spawn, spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { deepStrictEqual } from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const [url, secondsArg, outArg] = process.argv.slice(2);
-if (!url) {
-  console.error('usage: contract-check.mjs <url> [seconds] [outPrefix]');
+const args = process.argv.slice(2);
+const scenarioAt = args.indexOf('--scenario');
+const scenarioFile = scenarioAt >= 0 ? args.splice(scenarioAt, 2)[1] : null;
+if (scenarioAt >= 0 && !scenarioFile) {
+  console.error('--scenario needs a file');
   process.exit(2);
 }
+const scenario = scenarioFile ? JSON.parse(readFileSync(scenarioFile, 'utf8')) : null;
+const [pageUrl, secondsArg, outArg] = args;
+if (!pageUrl) {
+  console.error('usage: contract-check.mjs <url> [seconds] [outPrefix] [--scenario <file.json>]');
+  process.exit(2);
+}
+const url = scenario?.query ? `${pageUrl}${pageUrl.includes('?') ? '&' : '?'}${scenario.query}` : pageUrl;
 const seconds = Number(secondsArg || 30);
 const out = outArg || 'contract-check';
 const chromePath = process.env.CHROME_PATH || '/mnt/c/Program Files/Google/Chrome/Application/chrome.exe';
@@ -102,6 +126,68 @@ while (Date.now() < deadline) {
   if (await evaluate("Array.isArray(window.__messages) && window.__messages.some(m => m.type === 'load' || m.type === 'error')")) { loaded = true; break; }
 }
 console.log('LOADED', loaded, 'after', Math.round((seconds * 1000 - (deadline - Date.now())) / 100) / 10, 's');
+
+// a scenario's `blobFrom` paths are relative to the repository root
+const repoRoot = (() => {
+  for (let dir = dirname(fileURLToPath(import.meta.url)); ; dir = dirname(dir)) {
+    if (existsSync(resolve(dir, '.git')) || dirname(dir) === dir) return dir;
+  }
+})();
+
+// the result of one step: `{ value }`, or `{ error }` for a controller call that rejected
+async function runStep(step) {
+  if (step.update) {
+    await evaluate(`window.postMessage({ type: 'update', payload: { options: ${JSON.stringify(step.update)} } }, '*')`);
+    return {};
+  }
+  if (step.blobFrom) {
+    const bytes = readFileSync(resolve(repoRoot, step.blobFrom)).toString('base64');
+    return { value: await evaluate(`fetch('data:application/octet-stream;base64,${bytes}').then((r) => r.blob()).then((b) => URL.createObjectURL(b))`) };
+  }
+  if (step.call) {
+    const [namespace, method, ...params] = step.call;
+    const reply = await evaluate(`new Promise((done) => {
+      const id = 'scenario' + Math.random().toString(36).slice(2);
+      const listen = (e) => {
+        if (e.data?.type !== 'controller_response' || e.data.payload?.id !== id) return;
+        window.removeEventListener('message', listen);
+        done(e.data.payload);
+      };
+      window.addEventListener('message', listen);
+      window.postMessage({ type: 'controller_request', payload: { id, namespace: ${JSON.stringify(namespace)}, method: ${JSON.stringify(method)}, params: ${JSON.stringify(params)} } }, '*');
+    })`);
+    return reply.ok ? { value: reply.result } : { error: reply.error };
+  }
+  if (step.probe) return { value: await evaluate(step.probe) };
+  if (step.waitMs) { await sleep(step.waitMs); return {}; }
+  throw new Error(`unknown step ${JSON.stringify(step)}`);
+}
+
+if (scenario) {
+  let failures = 0;
+  if (!loaded) { console.log('FAIL the page never reported load'); failures++; }
+  const results = [];
+  for (const [i, step] of scenario.steps.entries()) {
+    results.push(loaded ? await runStep(step) : {});
+    console.log(`step ${i}`, JSON.stringify(step).slice(0, 100), '->', JSON.stringify(results[i]).slice(0, 300));
+  }
+  for (const want of scenario.expect || []) {
+    const got = results[want.step] || {};
+    try {
+      if ('equals' in want) deepStrictEqual(got.value, want.equals);
+      if ('rejects' in want && !String(got.error ?? '').includes(want.rejects)) throw new Error(`rejected with ${JSON.stringify(got.error)}`);
+      console.log('PASS step', want.step, JSON.stringify(want));
+    } catch (e) {
+      failures++;
+      console.log('FAIL step', want.step, JSON.stringify(want), 'got', JSON.stringify(got));
+    }
+  }
+  const page = await send('Page.captureScreenshot', { format: 'png' });
+  if (page?.data) writeFileSync(`${out}-page.png`, Buffer.from(page.data, 'base64'));
+  console.log(failures ? `SCENARIO FAILED (${failures})` : 'SCENARIO PASSED');
+  ws.close();
+  finish(failures ? 1 : 0);
+}
 
 const requests = [
   { id: 'r1', namespace: 'scene', method: 'getMetrics', params: [] },
