@@ -64,6 +64,20 @@ test('walkable ground, an overhang, a face out of reach and the edge of a step o
   assert.equal(steepContactAngle(capsule(85), undefined), 0, 'the edge of a ledge, the centre further out')
 })
 
+test('the capsule keeps the steep face it rested on near the foot of the face, where the ray finds the ground in front of it', () => {
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
+  // 2 m over the floor at the foot of an 85 degree face, whose plane passes 3.4 m under the centre
+  assert.equal(steepContactAngle(capsule(85), ray(0, 2.3)), 0, 'first touched there, it reads as the edge of a ledge')
+  assert.ok(near(steepContactAngle(capsule(85), ray(0, 2.3), face(85)), 85), 'slid down to there')
+  assert.ok(near(steepContactAngle(capsule(85), undefined, face(85)), 85), 'with nothing in reach under the centre')
+  // the faces a hit on an edge gives as the capsule rolls over it, and another face
+  const turned = (deg: number) => Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
+  assert.equal(steepContactAngle(capsule(60), ray(0, 0.3), turned(62)), 0, 'the edge of a step, rolled over')
+  assert.equal(steepContactAngle(capsule(85), ray(0, 2.3), Vector3.create(-face(85).x, face(85).y, 0)), 0,
+    'the face across a groove')
+  assert.equal(steepContactAngle(capsule(85), ray(0, 2.3), Vector3.Zero()), 0, 'no face the tick before')
+})
+
 test('the avatar is stuck on a steep face where a frame that asked it along the face did not move it, and the slide pose is for faces from 80 degrees', () => {
   const s = noSlope()
   const n = Vector3.create(0, Math.cos(rad(85)), -Math.sin(rad(85)))

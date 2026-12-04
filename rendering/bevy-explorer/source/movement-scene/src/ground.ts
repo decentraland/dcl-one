@@ -109,8 +109,10 @@ function recordGroundState() {
     prevGrounded = grounded;
     grounded = ((groundHitTick == tick) || (groundRayHitTick == tick) || (playerPosition.y < 0.01));
     castGrounded = grounded;
+    // steepNormal is still the last tick's face
     steepAngle = grounded ? 0
-        : steepContactAngle(capsuleHitTick == tick ? capsuleHit : undefined, rayHitTick == tick ? rayHit : undefined);
+        : steepContactAngle(capsuleHitTick == tick ? capsuleHit : undefined, rayHitTick == tick ? rayHit : undefined,
+            steepNormal);
     if (steepAngle > 0) Vector3.normalizeToRef(capsuleHit.normal, steepNormal);
     else Vector3.copyFrom(VEC3_ZERO, steepNormal);
     if (playerPosition.y < 0.01) {
@@ -140,17 +142,24 @@ function recordHit(hit: RaycastHit | undefined, into: GroundHit): boolean {
 // edge has walkable ground under the centre (the tread below a step) or nothing where the face would be. A face steeper
 // than about 85.5 degrees passes under the centre beyond the ray's reach, so the corner of a ledge over a deeper drop,
 // touched that steeply, reads as such a face.
-export function steepContactAngle(capsule: GroundHit | undefined, ray: GroundHit | undefined): number {
+// A hit on the plane of the face the capsule rested on the tick before (`face`, its unit normal; zero: none) is that
+// face whatever the ray finds. The face passes under the centre R / cos(angle) below the bottom sphere's centre (3.4 m
+// at 85 degrees), so within about that height of its foot the ray finds the ground in front of it instead; an edge's
+// hit turns as the capsule rolls over it.
+export function steepContactAngle(capsule: GroundHit | undefined, ray: GroundHit | undefined, face?: Vector3): number {
     if (capsule === undefined || capsule.length >= PLAYER_COLLIDER_RADIUS + GROUNDED_HEIGHT) return 0;
     const ny = cosFromVertical(capsule.normal);
     if (ny <= 0 || ny >= GROUNDED_ANGLE_Y_LEN) return 0;
-    if (ray !== undefined ? cosFromVertical(ray.normal) >= GROUNDED_ANGLE_Y_LEN
+    const same = face !== undefined
+        && Vector3.dot(capsule.normal, face) >= SAME_FACE_COS * (Vector3.length(capsule.normal) || 1);
+    const edge = ray !== undefined ? cosFromVertical(ray.normal) >= GROUNDED_ANGLE_Y_LEN
         // the ray's reach from the centre against the face's depth under the centre
-        : capsule.length - PLAYER_COLLIDER_RADIUS + PLAYER_COLLIDER_RADIUS / ny <= PLAYER_COLLIDER_RADIUS + GROUND_CAST_RANGE) {
-        return 0;
-    }
+        : capsule.length - PLAYER_COLLIDER_RADIUS + PLAYER_COLLIDER_RADIUS / ny <= PLAYER_COLLIDER_RADIUS + GROUND_CAST_RANGE;
+    if (edge && !same) return 0;
     return Math.acos(ny) * 180 / Math.PI;
 }
+// a capsule hit within a degree of the last tick's face is on that face
+const SAME_FACE_COS = Math.cos(Math.PI / 180);
 // the cosine of the angle of `n` from the vertical
 const cosFromVertical = (n: Vector3) => n.y / (Math.hypot(n.x, n.y, n.z) || 1);
 
