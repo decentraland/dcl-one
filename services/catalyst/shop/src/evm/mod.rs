@@ -68,6 +68,9 @@ pub mod transaction;
 pub mod transfer_shortfall;
 pub mod upstream;
 
+#[cfg(test)]
+pub(crate) mod fake_chain;
+
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -76,6 +79,9 @@ pub mod upstream;
 )]
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stored_nonce_tests;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -105,8 +111,24 @@ pub const QUOTA_WINDOW_SECS: i64 = 24 * 60 * 60;
 
 /// The request clock every statement binds (UTC, `timestamp without time zone`).
 pub fn now() -> NaiveDateTime {
-    chrono::Utc::now().naive_utc()
+    let now = chrono::Utc::now().naive_utc();
+    #[cfg(test)]
+    let now = now + chrono::Duration::seconds(REPLICA_CLOCK_SKEW_SECS.with(std::cell::Cell::get));
+    now
 }
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only skew of [`now`] on the current thread, as a replica whose
+    /// clock runs ahead of the database's would read it. A `#[tokio::test]`
+    /// runs its handlers on its own thread, so other tests never see it.
+    pub(crate) static REPLICA_CLOCK_SKEW_SECS: std::cell::Cell<i64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// [`Settings::relay_send_ceiling`]'s room for the reads and the quota reservation around a
+/// send (the relayer-list wait, the nonce and signature checks, the RPC's own timeouts).
+pub const RELAY_SEND_MARGIN: Duration = Duration::from_secs(60);
 
 /// The old crate's env table, filled by `main.rs` from `Config` (the secrets
 /// through `<NAME>_FILE`). No `Debug`: three fields are credentials.
@@ -337,6 +359,20 @@ impl Settings {
         self.trial_buyers
             .as_ref()
             .filter(|_| !self.trial_relay_all_wallets)
+    }
+
+    /// The longest a relay can be sending one call: the OZ relayer's status checks
+    /// (`sleep × checks`) or the upstream forward's timeout, whichever is longer, after the
+    /// first read of the relayer accounts, with [`RELAY_SEND_MARGIN`] for the reads and the
+    /// reservation around the send. A direct signer answers once its transaction is sent,
+    /// well within it. An approval request's claim still in flight past it is read as
+    /// unknown: the session that took it is no longer sending.
+    pub fn relay_send_ceiling(&self) -> Duration {
+        self.oz_sleep_between_checks
+            .saturating_mul(self.oz_max_status_checks)
+            .max(self.transactions_upstream_timeout)
+            .saturating_add(self.oz_accounts_first_wait)
+            .saturating_add(RELAY_SEND_MARGIN)
     }
 
     pub fn has_direct_broadcast(&self) -> bool {

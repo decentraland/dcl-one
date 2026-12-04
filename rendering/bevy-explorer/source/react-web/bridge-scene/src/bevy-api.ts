@@ -45,6 +45,7 @@ import type {
   ProximityEvent,
   ReactionData,
   SatelliteView,
+  SceneBanNotice,
   SceneLoadingUi,
   SetAvatarData,
   SetSinglePermission,
@@ -262,6 +263,9 @@ export type BevyApiInterface = {
   /** Checks the platform ban now; resolves with what is known once that check ends. Optional:
    *  absent on runtimes whose SystemApi predates it. */
   checkPlatformBan?: () => Promise<PlatformBanNotice>
+  /** The local user's scene or world ban for the current scene: now, then again on every change.
+   *  Optional: absent on runtimes whose SystemApi predates it. */
+  getSceneBanStream?: () => Promise<AsyncIterable<SceneBanNotice>>
   /** Answer a password prompt; `password: null` = the player gave up. */
   setWorldPassword?: (body: { password: string | null }) => void
   setPermanentPermission: (body: SetPermanentPermissionBody) => void

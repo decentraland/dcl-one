@@ -20,6 +20,7 @@ import type {
   PortableInfo,
   ReactionData,
   SatelliteView,
+  SceneBanNotice,
   SceneLoadingUi,
   TextureOptimizationStatus,
   VoiceChatAction,
@@ -1272,6 +1273,13 @@ export interface PlatformBanCheckedMessage {
   ban: PlatformBanNotice | null
 }
 
+/** The local user's scene or world ban for the scene they stand in, whole on subscribe and on every
+ *  change (scene → page). `scope` is null while the scene's room has not refused them as banned. */
+export interface SceneBanMessage {
+  kind: 'sceneBan'
+  ban: SceneBanNotice
+}
+
 /** The engine no longer needs the password prompt answered (its realm change is over). */
 export interface WorldPasswordWithdrawnMessage {
   kind: 'worldPasswordWithdrawn'
@@ -2004,8 +2012,8 @@ export interface CommunityPresenceMessage {
 /** Play a UI sound (page → scene → engine). A chat line landing in the selected conversation
  *  (`chatMessage`, or `chatMention` when it mentions the user) or in any other one
  *  (`chatUnfocused`), a line sent, a change of the chat input's text, an emoji or suggestion
- *  taken or the emoji panel opening, the chat's buttons, and a gift's "sent" and "received"
- *  popups showing (`giftPopup`). */
+ *  taken or the emoji panel opening, the chat's buttons, and a gift's "sent" popup, its
+ *  toast as it arrives and its "received" popup showing (`giftPopup`). */
 export type UiSound =
   | 'chatMessage'
   | 'chatMention'
@@ -2938,6 +2946,7 @@ export type SceneToPage =
   | ShopRequestMessage
   | PlatformBanMessage
   | PlatformBanCheckedMessage
+  | SceneBanMessage
   | EditorSceneResultMessage
   | PortablesMessage
   | MapPinsMessage

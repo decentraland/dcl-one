@@ -168,7 +168,6 @@ export const EN_MESSAGES: Readonly<Record<string, string>> = {
   "assetCard.listings": "{count} on sale",
   "assetCard.credits": "{count, plural, one {# Credit} other {# Credits}}",
   "assetCard.wasCredits": "was {count, plural, one {# Credit} other {# Credits}}",
-  "assetCard.orMana": "or {amount} MANA",
   "assetCard.manaOnly": "MANA",
   "assetCard.manaPriceOnPage": "Priced in MANA at checkout",
   "assetCard.creditsUnavailable": "Credits price unavailable",

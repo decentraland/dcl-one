@@ -245,6 +245,9 @@ pub enum SystemApi {
     GetPlatformBanStream(RpcStreamSender<PlatformBanNotice>),
     /// Checks the platform ban now and answers what is known once that check ends.
     CheckPlatformBan(RpcResultSender<PlatformBanNotice>),
+    /// The local user's scene or world ban for the current scene: now, then again on every
+    /// change.
+    GetSceneBanStream(RpcStreamSender<SceneBanNotice>),
     SetInteractableArea(Vec4),
     GetMicState(RpcResultSender<MicState>),
     SetMicEnabled(bool),

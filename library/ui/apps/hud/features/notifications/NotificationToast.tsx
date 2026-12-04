@@ -2,11 +2,14 @@
 // TOAST_MS each in arrival order, like unity-explorer's NewNotificationController. Imperative like
 // design/Toast: queueNotificationToasts() from the session, <NotificationToastHost/> mounted once.
 // Clicking a toast opens where it leads (a friend request, a passport) or the notifications panel.
+// A gift's toast takes its turn in the same queue and is drawn as the gift pill, at the top centre.
 
 import { useSyncExternalStore } from 'react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
 import type { ChatState, EngineSession, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
 import type { OpenExternalUrl } from '../gallery/reelActions'
+import { giftOf } from '../gifting/GiftReceivedPopup'
+import { GiftToast } from '../gifting/GiftToast'
 import { banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
 import styles from './NotificationToast.module.css'
 
@@ -72,13 +75,22 @@ export function NotificationToastHost({
     if (target != null) target()
     else if (!notifications.open) notifications.toggle()
   }
+  const label = body != null ? `${title}. ${body}` : title
+  const gift = giftOf(n)
+  if (gift != null) {
+    return (
+      <div className={styles.hostCentre} aria-live="polite">
+        <GiftToast key={n.id} gift={gift} label={label} onClick={open} />
+      </div>
+    )
+  }
   return (
     <div className={styles.host} aria-live="polite">
       <button
         key={n.id}
         type="button"
         className={styles.toast}
-        aria-label={body != null ? `${title}. ${body}` : title}
+        aria-label={label}
         onClick={open}
       >
         <span className={styles.thumb}>{image ? <img className={fitImage ? `${styles.img} ${styles.fit}` : styles.img} src={image} alt="" /> : <span className={styles.dot} />}</span>
