@@ -329,10 +329,11 @@ Presence and place maintenance:
   lease records, would weigh that moment twice in the day's averages. A pass
   cancelled after its snapshot skips the daily rollup and the retention sweep.
   Workload: one keyed `FOR SHARE` read per snapshot.
-- `comms-place-maintenance` does not use the fence. Each removal's cleanup
+- `comms-place-removal` does not use the fence. Each removal's cleanup
   locks its `explore.place_removal_pending` row and commits `cleaned_at` with
-  the work, and each notice moves `recipient_cursor` only from the value it
-  read, so a second pass repeats nothing committed. A cancelled pass starts no
+  the revocations. Two workers can attempt the same notice before either moves
+  `recipient_cursor`. Social deduplicates delivery by event and recipient, and
+  each cursor update checks the position the worker read. A cancelled pass starts no
   further removal, sends no further notice and adds no retry delay; what it
   leaves stays due for the process that holds the lease.
 
@@ -3528,6 +3529,43 @@ one pending per normalized wallet; retained media depends on its connection and
 cleanup lifecycle. Capacity and production latency are not established by the
 functional tests.
 
+A serving replica checks its open private subscriptions when its established
+Social subscription reconnects or another replica announces a reconnect.
+It reads up to 256 subscriptions per page in registration order. A pass ends
+at the greatest registration it saw at the start. Only those subscriptions
+receive the result. The read probes the callee index and the participant
+primary key and compares creation time against PostgreSQL's UTC clock and
+the configured call lifetime. The page, delivery check and incoming-call
+lookup each probe the `social.blocks` primary key with the caller and callee
+in both orders. Either party's current block hides the call. There is one
+page query in flight, with 25 ms between full pages. A timeout skips that page.
+Concurrent hints can schedule one further pass after a one-second cooldown.
+Idle sockets generate no polling queries.
+
+Each recovered ring takes a shared row lock with `SKIP LOCKED` at transport
+handoff and checks participants and age in a fresh `READ COMMITTED` statement.
+Page reads and final checks share a FIFO budget per process of half the pool
+size, rounded down, with a minimum of one and a maximum of four. Their
+one-second deadline includes waiting for a slot. A busy row or missed
+deadline suppresses that attempt. Ordinary live rings go directly to the
+socket. The incoming-call lookup uses the callee index, participant existence
+and database-clock expiry when the client reconnects.
+
+`social_private_ring_recovery_misses_total{reason,stage}` counts each failed
+page read (`page`) or delivery check (`guard`) once. The reason is `timeout`
+when the deadline or pool acquisition times out, and `error` for other SQL
+errors. A guard also counts `not_pending` when its row is missing, locked or
+belongs to another recipient, when the call has expired or been answered, or
+when either party has blocked the other.
+
+A catch-up pass that reaches its call-lifetime deadline increments
+`stage="pass", reason="timeout"` once. It counts interrupted passes,
+including those with no pending call.
+
+At 10,000 open private subscriptions a catch-up pass takes 40 page queries.
+The default call lifetime is 60 seconds. Production recovery latency and
+capacity remain unmeasured.
+
 Wallet-scoped media probes use `private_voice_chat_participants_address_idx`
 and `community_voice_chat_users_address_idx`, both nonunique B-trees on
 `address`. These are separate from the pending-call party indexes. They retain
@@ -3764,9 +3802,10 @@ removed during maintenance. Authority errors remain undecided.
 
 Access edits commit a unique revision and database-clock cutoff to
 `social.world_access_rechecks` in the same transaction. Community closures persist
-retry intent before their advisory wakeups. Maintenance shares one room inventory
-between 16 due edits and a rotating batch of 16 live worlds. Cutoffs stay after
-success so an old token cannot regain access by reconnecting. World tokens carry
+retry intent before their advisory wakeups. The primary's `comms-room-maintenance`
+pass shares one room inventory between 16 due edits and a rotating batch of 16
+live worlds. Cutoffs stay after success so an old token cannot regain access by
+reconnecting. World tokens carry
 additive signed authorization attributes bound to world, wallet, room and mint
 start time. The short `FOR SHARE` stamp orders against existing access writers.
 The `dcl.worldAuthorization` participant attribute survives normal client metadata
@@ -5338,6 +5377,22 @@ The fold upgrades prior publications in the same fenced transaction as the new m
 
 A wearable or emote filter on `/v1/sales` requires a published items source. The page and its total include sales whose item proves a requested category. A sale without category evidence remains in unfiltered history. In mirror mode, a newly created item can appear after a later items pass. Wearable requests that include Ethereum also require its collections source. Ethereum v1 resales use the token's latest Issue at or before execution and the published v1 collection and wearable item to classify the sale.
 
+Category pages with a buyer, seller, contract, token ID or item ID start with the matching ledger rows and classify those rows for both the page and the count. Other category pages use the time and price indexes on `shop.sale_category`. Each requested category and network contributes at most `skip + first` matching sale keys below its publication height. Sale type and price or time ranges can require examining additional keys to find those matches. Ties use the public sale ID. The count can use the narrower category and publication-height index. It stops at the request's existing count cap (5,000 on the first page). The reader resolves sellers and builds the response on the same repeatable-read snapshot. Ethereum v1 keys require the current collections and items evidence on that snapshot. An Issue queues token sales from its log position forward. A change above the publication does not delay a read of the published prefix. Before opening its repeatable-read snapshot, a category request takes access-share locks on the classification, payment and page sources. Inserts, updates and deletes proceed concurrently. The reader waits up to 250 ms per conflicting lock so a short autovacuum tail truncation can finish. A longer exclusive maintenance lock returns 503 sales-index. A truncate arriving during the read waits for the page and count to finish.
+
+On a busy existing database, operators can prebuild the two source indexes before schema migration. Run each statement outside a transaction and confirm both indexes are valid before starting the migration. The object pass creates the ordered indexes on the new, empty category table.
+
+```sql
+CREATE INDEX CONCURRENTLY sale_asset_category_contract
+    ON shop.sale_asset(network,contract_address,block_number,log_index) WHERE price>0;
+CREATE INDEX CONCURRENTLY nft_event_sale_issue
+    ON shop.nft_event(network,contract_address,token_id,block_number DESC,log_index DESC)
+    WHERE kind='issue_v1';
+```
+
+The per-network `sale-categories-ethereum` and `sale-categories-matic` jobs start with the mainnet sales walkers. An existing database starts scanning the ledger at its beginning. Source writes record changed executions in `shop.sale_category_dirty` in their own transaction, including writes from an older binary. The collections projection upserts retained items. A normal mint updates supply and leaves the item classification current. An older writer that deletes and reinserts the same item classification in one transaction cancels only the scan that it created. Previously committed invalidations remain durable. When the writer sees no priced sale for an item, its receipt also records the classification generation for its item bucket in the same snapshot. The classifier stamps the affected buckets in the statement that reads the assets. The reader can reuse the proof until a classification touches the same bucket. There are at most 4,096 buckets per network. The worker uses READ COMMITTED so classification sees catalogue commits made while it waited for the preceding worker. A concurrent sale remains covered by its own dirty execution or by the changed generation. Selective ledger reads can serve while category scans are pending. Item-type changes restart the affected item, Ethereum Issue changes restart the token, and v1 proof replacements restart the contract in `shop.sale_category_scan`. The worker retires up to 512 unsold item scans together. It expands up to 512 positions per scan transaction, then replaces up to 512 queued records in a separate transaction. The two queue tables disable autovacuum tail truncation so routine vacuum can run alongside category readers. The empty-contract row records the initial scan's progress and stays marked complete. A restart resumes from committed positions. The ordinary sales publication and the raw walkers can advance between batches.
+
+The reader checks pending catalogue scopes together against the published ledger on its snapshot. Unsold items and item keys already classified with the current type leave the page available. Up to 128 distinct affected executions across both networks are reclassified for both the page and the count. More affected executions return `503 sales-index` until the worker catches up. Truncating a source records a full rescan in the source transaction. The worker visits retained keys as well as current sale positions so it can remove keys with no surviving execution. Unfiltered sale pages continue to use the sales ledger during this interval.
+
 A wallet-filtered sale with an unresolved seller withholds a response only when indexed evidence ties that wallet to the sale. Candidates come from the asset, the consideration beneficiary for its line, the item or collection creator, collection seeds and published creatorship transfers. An unresolved sale without a candidate stays out of address lookups. An unfiltered sales page that contains it returns HTTP 503. The fold logs a warning with the count of sales without a candidate on the days it recomputed.
 
 `/v1/sales/royalties` reads a creator's published, priced resales and settled royalty legs in one snapshot. The route sums the proven payouts in wei and returns a collector address when one address received a positive royalty. Zero-royalty sales and payments split across several recipients carry a null collector. The sales ledger excludes bundles without an attributable per-asset price from the public sale set. An unresolved settlement in the requested window makes the whole read unavailable. The total sale count and royalty sum cover the window regardless of pagination.
@@ -6111,6 +6166,19 @@ and can keep failing until the fold ends. Before publishing, the sales
 ledger locks `collections`, `nft`, `sales` and `trade_events` cursors in
 that order. It can block on a fold while holding earlier cursor locks,
 which delays those walkers as well.
+
+The NFT fold's transaction also sets `plan_cache_mode = force_custom_plan`,
+so each of its statements is planned for its own `since`:
+- the pre-count of touched keys;
+- the ownership and order folds;
+- the legacy order fold;
+- the LAND data fold.
+
+Without it, a statement prepared on a pooled connection may switch to a
+generic plan. That plan cannot see the bound, so it scans every
+`shop.nft_event` row: 17.5 s for the pre-count on the dev database, against
+0.1 ms planned for its values. See the
+[NFT fold measurement](METRICS.md#nft-fold-custom-plans-2026-12-03).
 
 **Binding.** `chain_id` is the chain the history was read from, as the
 source proved it at the claim. The walk checks the source's chain every
@@ -8600,9 +8668,12 @@ Neither table has an FK: queue rows outlive catalogue deletion.
 
 Workload and invariants for removal notices: one immutable recipient set per
 live removal, with a durable `recipient_cursor` advanced after each Social
-acceptance. In the catalogue removal transaction Explore freezes, for a Genesis
-place, the valid active admin wallets of its base parcel into `recipients`. For a
-World it freezes the exact scene place keys into `admin_keys` and each active admin
+acceptance. Overlapping workers use the same event and recipient key for Social
+delivery. A worker yields if its cursor update finds that a peer already advanced
+the cursor or acknowledged the row. In the catalogue removal transaction Explore
+freezes, for a Genesis place, the valid active admin wallets of its base parcel
+into `recipients`. For a World it freezes the exact scene place keys into
+`admin_keys` and each active admin
 there with its original granter into `admin_grants` (a JSON array of
 `[admin, granter]` pairs); World admins are not saved as recipients because
 maintenance must first check that the granter still holds the world-wide
@@ -8873,7 +8944,10 @@ Invariants:
 
 - `LISTEN` belongs to a session: each configured serve holds one connection
   of its shared pool. With a single-slot pool, the subscriber stays off and
-  mandatory host recovery plus the existing key job supply recovery.
+  mandatory host recovery plus the existing key job supply recovery. The leased
+  `abgen-conversion` job ("Asset-bundle conversion queue") holds a second
+  subscription on these channels, a wake-up for its reconcile, and is off on a
+  single-slot pool as well.
 - A payload names a public place: no address, no secret. Every role may
   `LISTEN` and `NOTIFY`; a payload only selects keys for the check, which reads
   the authority again. The world payload is cut at 1000 characters, so
@@ -8893,6 +8967,12 @@ Invariants:
   lease and LiveKit configuration gate.
 - An existing database gains the function and its triggers from the object
   pass of `catalyst schema migrate`; no step exists.
+
+A second listener holds one more connection of the serve pool on the same two
+channels: the asset-bundle conversion job (`abgen-conversion`, see
+"Asset-bundle conversion queue"), which wakes its reconcile for a `scene` or
+`world` payload and ignores the others. Its notice is
+only a wake-up; its reconcile reads the tables.
 
 Not announced: a LAND owner or operator change, a NAME transfer until the
 owner reconcile writes `worlds.worlds.owner`, a ban. The key job and the check
@@ -8958,6 +9038,215 @@ an existing scalar value alone never marks the snapshot complete.
 Credential issuance has no per-place limit, as upstream; historical imports
 preserve creation times. Whether to bound it is open next work in the
 [streaming notification ADR](docs/adr/2026-11-21-streaming-notification-recipients.md).
+
+## Asset-bundle conversion queue
+
+`ops.abgen_conversion` (`schemas/60_ops.sql`, owned by the root crate, since
+its job reads the content and worlds tables) is the queue of the hand-off of
+this node's own scene publishes to the abgen function named by
+`ABGEN_LAMBDA_FUNCTION`. One row per entity (`entity_id` is the primary key),
+`kind` `content` or `world`, `status` `queued`, `sending` (leased), `sent` (the
+function answered 202: accepted, not converted), `converted` (the result was
+found on the asset-bundle CDN), `failed` or `skipped` (held back, see below),
+`attempts` (claims of the current send that have not recorded an outcome or whose answer was lost), `sends` (accepted sends), `answered` (how many of those sends had their failure manifest seen), `owner` (the world's name for a world scene, the deployer's lowercased `content.deployments.deployer_address` for a Genesis scene; set when the row is inserted), `sent_at`
+(when the last send was accepted), `queued_at` (when the row was inserted or last
+queued for a resend; the open rows' age counts from it), `next_attempt_at` (the next claim, or for a
+`sent` row the next check), a capped `last_error` and the timestamps. The
+leased `abgen-conversion` job (`services/catalyst/src/abgen.rs`, one `serve`
+process) fills the queue, claims, sends and verifies; with the setting empty it
+does not run. `GET /abgen-conversion/status` reads the table on any replica.
+
+Filling is a reconcile, never a write in the publish path. A pass inserts, with
+`INSERT ... SELECT ... ON CONFLICT DO NOTHING`, at most 100 entities for each
+source that have no row yet, newest first:
+
+- Genesis: `content.local_entities` rows with `tombstoned_at IS NULL`, joined
+  to `content.deployments` by `entity_id` with `deleter_deployment IS NULL` and
+  `entity_type = 'scene'`. A deploy to this node's write API records
+  provenance for a scene only. A synced entity has no `local_entities` row and
+  is never queued. An entity id in the operator's `content.denylist` (`id`, exact),
+  or a pointer of the deployment in it (`lower(id)` against `lower(pointer)`,
+  by `content_denylist_lower_id_idx`), is left out, so the hourly skip, sweep
+  and queue cycle does not run for it; the remote lists exist only in the
+  node's memory and are checked at the claim.
+- Worlds: `worlds.world_scenes` rows with `mirror_source IS NULL`: a replaced or
+  undeployed scene has no row and a mirrored one has a source. A scene of a
+  world with `worlds.worlds.blocked_since` set (an operator's block) is left out
+  (`NOT EXISTS` over `worlds.worlds` by its primary key `name`), so the world's
+  scenes are queued by a later pass once it is unblocked. An entity id in
+  `content.denylist` is left out the same way.
+
+Workload (expected, not measured): local publishes are tens a day; the first
+pass on a node with a backlog queues 100 entities a pass, a pass each five
+seconds while a source fills its bound, then one every 60 seconds and one soon
+after each wake-up (at most one every two seconds). Sends are serial and at
+most one a second, ten a pass, and a pass ends at its first retryable or
+refused send, which also pauses all sending (below), so a node's history is
+sent over time and an unreachable function costs one bounded send each pause. A pass reads `content.local_entities` and its deployments by primary
+key and anti-joins the queue's primary key: a table of the node's active local
+scenes plus the open rows. The claim reads `abgen_conversion_due_idx`, which holds only
+`queued` and `sending` rows, and the open-row gauges read the same rows;
+`abgen_conversion_verify_idx` holds only `sent` rows, in check order, and serves
+the verification pass, the awaiting count and the send gate; the failed count
+reads `abgen_conversion_failed_idx`. Verification adds, for a row awaiting its
+result, one CDN request (two once the first platform's manifest is there) every
+five minutes for up to an hour a send: at most five rows a pass, 500 ms apart,
+a pass each five-second tick and at most two requests for a row, so the CDN sees
+at most ten requests in a burst of about two seconds, about two a second over
+the pass, and at most 50 rows await at once, and at most 10 of one owner. The claim
+reads the `sent` rows (at most 50, through `abgen_conversion_verify_idx`) to find
+the owners at that cap and skips the open rows of those owners, so a backlog of
+one capped owner is read by each claim until its owner frees a slot: the open
+rows are the backlog of one node, thousands at most, read from
+`abgen_conversion_due_idx` in claim order. No index serves the owner, because the
+`sent` rows are bounded by the send gate. The status route runs one statement of four counts over the three
+partial indexes; an answered query is cached for ten seconds for all callers of a
+replica, a failing one is not (the route answers 503 and the next call asks again).
+
+Invariants:
+
+- The job subscribes to `new_deployment` and `world_authority` itself, on a
+  connection of the serve pool it holds for the lease, as a wake-up only (the
+  reconcile reads the tables). It is a second subscriber beside root
+  `serve_authority`, whose listener exists only when LiveKit or a scene host is
+  configured. On a single-connection pool the job does not subscribe and the
+  periodic reconcile alone fills the queue. Each listener holds one connection
+  of the pool; the guard counts only this subscription and keeps the job from
+  taking the last connection, so a pool of two with the other listener also
+  running leaves none for queries, and the pool is sized above the number of
+  listeners (the default is far above).
+- An entity has at most one row. A `sent`, `converted` or `failed` row stays
+  while its entity is active, because the reconcile inserts only an entity
+  without a row and a deleted row would send it again. The catch-up reconcile
+  (every 60 s, not the wake-up one) deletes at most 100 such rows a pass whose entity
+  no longer passes the queueing filters: a `content` row with no untombstoned
+  `local_entities` scene without a `deleter_deployment`, a `world` row with no
+  `worlds.world_scenes` row with that `entity_id` and `mirror_source IS NULL`.
+  A swept entity cannot be queued again while it stays inactive. A `queued`
+  or `sending` row is never swept. The same sweep deletes `skipped` rows last
+  updated more than an hour ago, so the next reconcile queues those entities
+  again and the check below is made again. The sweep scans the queue table, no
+  index serves it, and the table is the node's active local scenes plus the
+  open rows: tens of thousands at most, one scan a minute.
+- Held entities are not sent. After a claim and before the invocation, the job
+  checks the entity: its id on the content denylist (`storage::Denylist`,
+  operator and remote lists, the instance the node's routes use); for a
+  `content` row, a pointer of its deployment (`content.deployments.entity_pointers`)
+  the operator denied, compared case-insensitively as the routes do, and that its entity still passes the queueing predicate (an
+  untombstoned `local_entities` scene without a `deleter_deployment`), since a
+  resend can reach one overwritten or unpublished after the last sweep, which
+  ends `skipped` as "no longer active" and is deleted by the sweep after an
+  hour without being queued again, as the reconcile's predicate excludes it; for a
+  `world` row, that a `worlds.world_scenes` row with `mirror_source IS NULL`
+  hosts it and that at least one such world is neither operator-blocked
+  (`worlds.worlds.blocked_since`, read by `name`) nor on the name deny list
+  (`worlds::core::names::NameDenyList`, the instance the worlds routes use:
+  the DAO `banned-names` list and `BLOCKED_WORLD_NAMES`, kept in process
+  memory). A held row ends `skipped` under the claim's fence, its attempt
+  uncounted and the reason in `last_error`; no invocation is made and it is
+  not `failed`, so the failed-rows gauge keeps meaning an alert. A `skipped`
+  row is in neither `abgen_conversion_due_idx` nor `abgen_conversion_failed_idx`
+  and is not counted as open. While it exists the reconcile does not queue
+  the entity (its anti-join sees any status). A world whose owner's storage
+  quota is blocked is not held: that block has a two-day grace, lifts with the
+  owner's quota and is resolved through the live name holder, which the job
+  does not read.
+- A claim sets `sending`, counts the attempt (`attempts + 1`) and moves `next_attempt_at` to the
+  lease end (five minutes); a worker that died is retried then. `attempts` and
+  `sends` together fence a late finish, skip or release (a resend starts the
+  attempts over, so `attempts` alone repeats): a stale write writes nothing. A release
+  or a skip gives the attempt back, so `attempts` rises only for a claim whose outcome
+  was never recorded: a worker that died holding it. A send is
+  bounded at about 20 s (a 5 s credentials read and a 15 s request) and the
+  pacing wait is skipped on shutdown, so a send normally finishes before the
+  process stops. Delivery is at least once: a process stopped mid-send, or a
+  `finish` that fails after a 202, sends the entity again when its claim
+  expires, and the function treats a repeated entity as already converted. A row
+  claimed past 12 times that way ends `failed` unsent, for an operator to
+  requeue. A send whose answer was lost after the request was made (a timeout, or
+  a connection that broke after it was made) is ambiguous, since the function may
+  have queued the event: the row returns to `queued` and sending pauses, but the
+  attempt stays counted, so the same bound ends it `failed` rather than invoking
+  the function for it without limit.
+- 202 is `sent`: `sends` is counted, `sent_at` set and the first check due five
+  minutes later. 408, 429, 5xx, a timeout and a transport error describe the
+  function or the network, not the entity: the row returns to `queued` and all
+  sending pauses (below), with the attempt uncounted for 408, 429, 5xx and a
+  connection that could not be made, and counted for a timeout or a connection
+  that broke after it was made (the paragraph above); a status that is no success,
+  4xx or 5xx (a 200, a redirect) is `failed`. A 5xx answer keeps a capped body;
+  the other answers, 429 and 408 included, keep the status and the error type
+  (`x-amzn-errortype`) only.
+- Lambda drops a failed asynchronous event after two retries and tells nobody,
+  so a `sent` row is verified, by the leased job only, against the upstream
+  results CDN (`ABGEN_RESULT_CDN`, the address the function publishes to, read
+  directly: not `ABGEN_UPSTREAM_AB_CDN`, a different CDN, and not the node's own
+  `/ab-cdn` route, which caches an absent answer). The result is the manifest of each
+  platform, `manifest/<entityId>_mac.json` then `manifest/<entityId>_windows.json`,
+  which the converter writes after that platform's bundles, a scene with no
+  convertible model included; a world scene uses the same keys. Both must
+  answer 200 with an `exitCode` of 0 or 12 (assets tolerated as failed); a
+  failure tombstone carries another code and is not a result. A tombstone whose
+  `Last-Modified` header is later than `sent_at` is the final answer for that send
+  (below) when `answered = sends - 1`, that is, when every earlier send was itself
+  answered by a failure manifest; after a send that the window ended, which the
+  function may still run, a manifest may be that send's, so it counts as not yet,
+  as does one with no readable date or an earlier one. The Bevy lane's
+  manifest is not read: its failure does not fail the conversion. 404 and 403
+  mean not yet; any other status, a transport error and an unreadable manifest
+  mean unknown. The pass reads the due `sent` rows (`next_attempt_at <= now`,
+  five a tick) and writes each outcome with one `UPDATE ... WHERE status =
+  'sent' AND sends = $n`, so a stale pass writes nothing:
+  - found: `converted`;
+  - not yet, less than an hour after `sent_at`: `sent`, checked again in five
+    minutes;
+  - not yet, an hour or more after `sent_at`, fewer than three sends: `queued`,
+    due now, `attempts` 0, `last_error` says no result appeared after the send;
+    the claim, the held-entity check and the send are those of any `queued` row;
+  - not yet, an hour or more after `sent_at`, three sends: `failed`, `last_error`
+    "no result appeared after 3 sends";
+  - a failure tombstone newer than `sent_at`, at any time, when `answered = sends - 1`:
+    `answered` rises by one, and with fewer than three sends the row is `queued` as above
+    with `last_error` "the conversion failed after send n"; with three
+    sends, `failed` with "the conversion failed after 3 sends". The row does not
+    hold an awaiting slot for the rest of the window. When `answered` is lower, the
+    tombstone is read as not yet;
+  - unknown: `sent`, checked again in five minutes, nothing counted, and the
+    pass ends at the first unknown. A window that passed with only unknown
+    answers sends nothing again, but unknown three hours or more after
+    `sent_at` ends the row `failed` ("the result could not be read"), so rows
+    the CDN never answers cleanly do not hold the 50 awaiting slots.
+  No claim is more than 50 rows ahead of the results: while 50 rows are `sent`,
+  no `queued` row is claimed. Nor is a `queued` row whose `owner` already has 10
+  `sent` rows: other owners' rows are claimed, so one publisher's backlog cannot
+  take every slot.
+- A refused configuration (no credentials, or any 4xx other than 408 and 429: 400,
+  401, 403, 404, 409, ...; the request is the same two strings for every
+  entity, so such an answer describes the function or the identity) and a retryable
+  failure (408, 429, 5xx, a connection that could not be made) are the node's or the
+  function's, not the entity's: the row returns to `queued` with its attempt
+  uncounted and the reason in `last_error`, and all sending pauses, the pause doubling
+  from 10 s to ten minutes and starting over after the next 202, so an outage of any
+  length spends no row's attempts and fails no row. A timeout or a connection that
+  broke after it was made pauses sending the same way and keeps the row `queued`, but
+  its attempt is counted. The pause is set before the row is written back. The reconcile, the verification and
+  the gauges go on during a pause. The metric outcome is `retried` for a retryable or an ambiguous failure and
+  `blocked` for a refusal.
+- A `failed` row is not retried by itself. An operator requeues it with
+  `UPDATE ops.abgen_conversion SET status = 'queued', attempts = 0, sends = 0, answered = 0,
+  queued_at = timezone('UTC', now()), next_attempt_at = timezone('UTC', now()) WHERE entity_id = $1`.
+- `GET /abgen-conversion/status` answers `{"enabled", "open",
+  "oldestOpenAgeSeconds", "awaitingVerification", "failed"}`: counts of the
+  `queued`/`sending` rows, the age of the oldest of them (from `queued_at`), the `sent` rows and
+  the `failed` rows, and nothing else (no entity id, no `last_error`). It is
+  unauthenticated, read-only and `Cache-Control: public, max-age=10`, answers
+  on every `serve` replica from the table, not from the holder's gauges, and
+  with `ABGEN_LAMBDA_FUNCTION` unset answers `"enabled": false` and zeros
+  without a query. `skipped` and `converted` rows are in none of the counts.
+- The row carries no credential and no URL; the content address is derived at
+  send time from `PUBLIC_URL` and the row's `kind`.
+- An existing database gains the table and its indexes from the object pass of
+  `catalyst schema migrate`; no step exists.
 
 ## Stream state reconciliation
 

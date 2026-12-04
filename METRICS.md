@@ -280,6 +280,29 @@ v3 order enrichment of the 24 Ethereum tokens took 0.2–0.8 ms. The
 eight Ethereum runs in a mixed four-client probe had a median of 362 ms
 and a maximum of 399 ms. These are local SQL timings.
 
+### NFT fold custom plans (2026-12-03)
+
+The NFT fold counts the keys a pass touched before it picks its join
+strategy. Measured on the dev database: PostgreSQL 17, 8,530,159
+`shop.nft_event` rows, both networks' NFT cursors folded at their last
+block.
+
+| The pre-count | Calls | Time | Shared blocks |
+| --- | ---: | ---: | --- |
+| As run since 2026-10-19 (`pg_stat_statements` at 19:33Z) | 585,089 | 1,406 ms mean | 574.5 MiB read per call |
+| Generic plan (`force_generic_plan`), one run | 1 | 17.5 s | 290,267 read (2.27 GB): a sequential scan of every row |
+| Planned for its values, a 60-block Polygon pass, first and second run | 2 | 0.13 / 0.07 ms | 3 hit, none read |
+| Planned for its values, a 60-block Ethereum pass, first and second run | 2 | 0.10 / 0.07 ms | 6 / 3 hit, none read |
+
+Planned for its values, the count seeks `nft_event_pkey` on
+`(network, block_number > since)`. The generic plan cannot see `since`.
+It estimates 1.2 M rows and scans the table. Ethereum's plan for its
+values is estimated at 278,354 rows for those 60 blocks, because the
+`block_number` histogram spans both chains' block numbers.
+
+The fold now runs every statement in its transaction with
+`plan_cache_mode = force_custom_plan`.
+
 ## Ethereum collections-v1 first walk
 
 On 2026-11-26 the Ethereum `collections` walk (`shop::market::collections_v1`) ran its first history over `rpc.decentraland.org/mainnet`, which takes at most 10,000 blocks per `eth_getLogs`, with the default settings (10,000-block windows, a budget of 100 `eth_getLogs` per pass) and an empty scratch database. It walked from block 8,828,687 to the head, 17,671,095 blocks, in 18 passes run back to back, with 7,108 HTTP requests in all: `eth_getLogs` plus the headers of each window's bracket and of the blocks holding logs. That run recorded only the total. A two-pass rerun over the same start counted the requests by kind. Each pass spent its 100-request budget on `eth_getLogs`, about one per 10,000-block window: 989,704 and 1,000,000 blocks. Each pass also sent about 300 other requests, for the chain, the head, each window's bracket and the blocks holding logs: 299 and 302. So the full walk's `eth_getLogs` came to about 1,770, one per window, and the rest were headers. It took 2,198 s, plus the pause between passes a job adds (`MARKETPLACE_INDEX_INTERVAL_SECS`, 5 s, or 30 s under the mirror posture). It kept 438 `add_item`, 73,506 `issue` and 52 `ownership_transferred` rows. The 438 items and the 73,506 mints equal the collections subgraph's v1 items and their total supply at block 26,499,473. After the catch-up, each pass reads the same 42-address filter over the new blocks only. The command is in the `measure_the_first_walk` test, which prints each pass's `eth_getLogs` and other requests (`COLLECTIONS_V1_MEASURE_PASSES` stops it early).
@@ -1338,3 +1361,21 @@ released by that process after committed cleanup. These process counters can be
 summed across replicas. Cleanup cannot release pending obligations or durable
 room, identity and ingress watermarks. Budget saturation rejects new receipts;
 backoff does not free the space held by an unavailable required receiver.
+
+## Category-filtered sales pages
+
+PostgreSQL 17.6 held 307,988 synthetic sales (280,425 Polygon, 27,563 Ethereum) with 9,560 Ethereum v1 resales across 42 contracts. The 307,982 classified assets included 68,156 emotes, all on Polygon. The original shallow wearable query sorted 221,823 rows for 24. With 389 intervening transfers per v1 Issue, the original cold first-sale query took 15.415 s and read 227,577 PostgreSQL blocks. The fixture models the distribution and transfer history. Live data supplied the network totals.
+
+The chronological early-stop alternative took 28.9 ms and 2,441 shared block reads for 24 wearables on the shallow fixture, and 381.9 ms and 5,586 reads for an empty Ethereum emote page on the deep fixture. With published keys, a real HTTP GET to the Shop router returned the following results. Each sample started a new server and HTTP client after stopping the isolated database, evicting its database files from the OS cache, checking zero resident pages, and restarting PostgreSQL with 128 MiB of shared buffers. Times include the connection, readiness checks, page, total, JSON encoding and reading the complete response over TCP loopback.
+
+| `GET /shop-api/v1/sales?first=24` | HTTP | Rows | Total | Cold elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| `category=wearable`, both networks | 200 | 24 | 5,000 | 65.9 ms |
+| `category=emote&network=ETHEREUM` | 200 | 0 | 0 | 45.4 ms |
+| `category=wearable`, both networks, independent restart | 200 | 24 | 5,000 | 52.4 ms |
+
+On the same fixture, starting an absent buyer or contract filter from category keys hit the 10 s statement deadline. Starting from the ledger indexes returned zero rows and a zero total in 0.8–1.1 ms of SQL execution for the Polygon buyer, the buyer across both networks, and the Polygon contract. With one matching sale requested after skipping one, the buyer queries took 6.3–9.1 ms (seven matches) and the contract query took 19.5 ms (35 matches). Seller filters retain the wallet-evidence query for unresolved mediated bids. The absent Polygon seller took 2.83 s and the seller with eight matches took 1.72 s.
+
+On the 307,988-execution fixture, PostgreSQL 17.6 reported 11.6–20.0 ms inside the category trigger for a 2,000-row `sale_asset.item_id` reassignment across three rolled-back updates. For 2,000 inserts the trigger took 8.5, 190.6 and 9.2 ms. Total statement times varied with cache and host load. Building the partial `sale_asset_category_contract` and `nft_event_sale_issue` indexes without `CONCURRENTLY` took 0.55 s and 1.54 s respectively on the local fixture. The DATABASE.md prebuild procedure keeps these builds outside the migration transaction on larger installations.
+
+Separate cold `EXPLAIN (ANALYZE, BUFFERS)` runs of the standing query took 5.8 ms and 182 shared block reads for newest wearables, 0.7 ms and seven reads for Ethereum emotes, and 14.4 ms and 274 reads for price-ordered wearables. The wearable page read 24 keys per network before merging. The count consumed exactly 5,000 entries. After a historical rewrite the count needed 5,000 heap visibility checks. On an all-visible prefix the narrower count index used 31 buffer accesses and zero heap fetches, compared with 168 accesses using the time index for the same cap. On this fixture the height-count index used 12 MiB. The incrementally populated time and price indexes used 79 and 77 MiB respectively.
