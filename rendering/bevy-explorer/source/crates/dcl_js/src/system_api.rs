@@ -746,6 +746,7 @@ pub fn op_send_chat_reaction(
     message_id: String,
     emoji: String,
     remove: bool,
+    participation: i32,
 ) {
     state
         .borrow_mut()
@@ -755,6 +756,11 @@ pub fn op_send_chat_reaction(
             message_id,
             emoji,
             remove,
+            participated: match participation {
+                1 => Some(true),
+                -1 => Some(false),
+                _ => None,
+            },
         })
         .unwrap();
 }

@@ -4,6 +4,7 @@ let isNative = false
 vi.mock('@hud-host', async (importOriginal) => ({ ...(await importOriginal<object>()), isNativeHud: () => isNative }))
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { pending } from '@explorer-core/lib/analytics'
 import { setBackpackOpener } from '../../features/backpack/backpackOpener'
 import { NotificationsPanel } from '../../features/notifications/NotificationsPanel'
 import type { NotificationsState } from '../../features/session/useEngineSession'
@@ -34,6 +35,8 @@ describe('notifications panel clicks', () => {
     const recheck = vi.fn(async () => undefined)
     const openExternalUrl = vi.fn(async (_url: string) => true)
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const from = pending().length
+    const support = () => pending().slice(from).filter((event) => event.event === 'open_support')
     try {
       render(
         <NotificationsPanel
@@ -42,11 +45,13 @@ describe('notifications panel clicks', () => {
           openExternalUrl={openExternalUrl}
         />
       )
+      expect(support()).toHaveLength(0)
       await userEvent.click(screen.getByRole('button', { name: /Policy Violation Detected/ }))
       expect(open).toHaveBeenCalledOnce()
       expect(open.mock.calls[0][0]).toMatch(/\/help\/$/)
       expect(openExternalUrl).not.toHaveBeenCalled()
       expect(recheck).not.toHaveBeenCalled()
+      expect(support()).toHaveLength(1)
 
       // the native HUD has no tabs: the engine opens the page
       isNative = true
@@ -54,10 +59,12 @@ describe('notifications panel clicks', () => {
       expect(openExternalUrl).toHaveBeenCalledOnce()
       expect(openExternalUrl.mock.calls[0][0]).toMatch(/\/help\/$/)
       expect(open).toHaveBeenCalledOnce()
+      expect(support()).toHaveLength(2)
 
       await userEvent.click(screen.getByRole('button', { name: /You Have Been Banned/ }))
       expect(recheck).toHaveBeenCalledOnce()
       expect(screen.queryByRole('button', { name: /Your Access Has Been Restored/ })).toBeNull()
+      expect(support().map((event) => event.preAuth)).toEqual([undefined, undefined])
     } finally {
       open.mockRestore()
       isNative = false
