@@ -34,10 +34,7 @@ use crate::{
 // or if they are required for hierarchy parenting
 // TODO - consider Vec<Option<page>>
 // one slot per u16 id, so indexing with an id is always in bounds
-/// Indexed by scene entity id; ids past its end are never-seen entities. The first write past
-/// its end builds the whole table, or with `lazy_entity_table` grows it to that id.
-type LiveEntityTable = Vec<(u16, Option<Entity>)>;
-const UNSEEN_ENTITY: (u16, Option<Entity>) = (0, None);
+type LiveEntityTable = Box<[(u16, Option<Entity>); SceneEntityId::LIVE_TABLE_LEN]>;
 
 // scene worker lifecycle. `Broken` consumes the thread handle, so marking a scene broken
 // structurally drops the renderer channel, which signals the scene host to terminate the
@@ -91,8 +88,6 @@ pub struct RendererSceneContext {
     pub outbound_died: HashSet<SceneEntityId>,
     // entities that are live
     live_entities: LiveEntityTable,
-    /// The table grows to the highest id written instead of being built whole.
-    pub(crate) lazy_entity_table: bool,
 
     // list of entities that are not currently parented to their target parent
     pub unparented_entities: HashSet<Entity>,
@@ -279,8 +274,11 @@ impl RendererSceneContext {
             death_row: Default::default(),
             outbound_born: Default::default(),
             outbound_died: Default::default(),
-            live_entities: vec![UNSEEN_ENTITY; SceneEntityId::ROOT.id as usize + 1],
-            lazy_entity_table: false,
+            // through a Vec: the 1 MiB array is never built on the stack
+            live_entities: vec![(0, None); SceneEntityId::LIVE_TABLE_LEN]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap(),
             unparented_entities: HashSet::new(),
             hierarchy_changed: false,
             last_sent: 0.0,
@@ -313,22 +311,11 @@ impl RendererSceneContext {
     }
 
     fn entity_entry(&self, id: u16) -> &(u16, Option<Entity>) {
-        self.live_entities
-            .get(id as usize)
-            .unwrap_or(&UNSEEN_ENTITY)
+        &self.live_entities[id as usize]
     }
 
     fn entity_entry_mut(&mut self, id: u16) -> &mut (u16, Option<Entity>) {
-        let id = id as usize;
-        if id >= self.live_entities.len() {
-            let len = if self.lazy_entity_table {
-                id + 1
-            } else {
-                SceneEntityId::LIVE_TABLE_LEN
-            };
-            self.live_entities.resize(len, UNSEEN_ENTITY);
-        }
-        &mut self.live_entities[id]
+        &mut self.live_entities[id as usize]
     }
 
     pub fn associate_bevy_entity(&mut self, scene_entity: SceneEntityId, bevy_entity: Entity) {
@@ -517,65 +504,5 @@ impl RendererSceneContext {
             seq: log_ring::next_seq(),
             log,
         });
-    }
-}
-
-#[cfg(test)]
-mod live_table_tests {
-    use super::*;
-
-    fn context(lazy: bool) -> RendererSceneContext {
-        let root = Entity::from_raw(1);
-        let mut context = RendererSceneContext::new(
-            SceneId(root),
-            String::new(),
-            String::new(),
-            false,
-            0,
-            String::new(),
-            IVec2::ZERO,
-            HashSet::new(),
-            Vec::new(),
-            SceneBounds::default(),
-            Vec::new(),
-            root,
-            0.0,
-            false,
-            "",
-            false,
-            false,
-        );
-        context.lazy_entity_table = lazy;
-        context
-    }
-
-    fn associated_and_seen_dead(context: &mut RendererSceneContext, high: SceneEntityId) {
-        let entity = Entity::from_raw(2);
-        assert_eq!(context.bevy_entity(high), None);
-        context.associate_bevy_entity(high, entity);
-        assert_eq!(context.bevy_entity(high), Some(entity));
-        assert_eq!(
-            context.bevy_entity(SceneEntityId::ROOT),
-            Some(Entity::from_raw(1))
-        );
-        context.set_dead(high);
-        assert!(context.is_dead(high));
-        assert!(!context.is_dead(SceneEntityId::new(high.id - 1, 0)));
-    }
-
-    // a lazy table grows to the highest id the scene uses and still answers for every id
-    #[test]
-    fn a_lazy_table_grows_to_a_high_entity_id() {
-        let mut context = context(true);
-        associated_and_seen_dead(&mut context, SceneEntityId::new(60_000, 0));
-        assert_eq!(context.live_entities.len(), 60_001);
-    }
-
-    // otherwise the first write past the root builds the whole table
-    #[test]
-    fn a_table_that_is_not_lazy_is_built_whole() {
-        let mut context = context(false);
-        associated_and_seen_dead(&mut context, SceneEntityId::new(600, 0));
-        assert_eq!(context.live_entities.len(), SceneEntityId::LIVE_TABLE_LEN);
     }
 }

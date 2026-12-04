@@ -50,9 +50,6 @@ use wallet::{
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
 const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
-/// Allocations of this size and over are mapped on their own and unmapped when freed.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-const LARGE_ALLOC_BYTES: libc::c_int = 128 * 1024;
 /// Malloc arenas, in the engine and in the scene host.
 const MALLOC_ARENAS: u8 = 2;
 /// Seconds between returning freed memory to the OS, in the engine and in the scene host.
@@ -108,14 +105,6 @@ struct Args {
         value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..), help_heading = HEADLESS
     )]
     compute_threads: Option<usize>,
-
-    /// Per-scene JS heap cap in MiB; absent = 512
-    #[arg(
-        long,
-        value_name = "mb",
-        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(16..), help_heading = HEADLESS
-    )]
-    scene_heap_mb: Option<usize>,
 
     /// Scene tick rate
     #[arg(
@@ -399,14 +388,6 @@ fn configure_allocators() {
     if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
         eprintln!("[headless] could not limit malloc arenas");
     }
-    // a fixed threshold: glibc otherwise raises it as large blocks are freed, and a scene's
-    // load-time buffers then stay in the heap until the next trim instead of being unmapped
-    if common::util::headless_switch("MMAP_LARGE_ALLOCS")
-        // SAFETY: as above
-        && unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, LARGE_ALLOC_BYTES) } != 1
-    {
-        eprintln!("[headless] could not fix the malloc mmap threshold");
-    }
     if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
         std::env::set_var("MIMALLOC_PURGE_DELAY", "0");
     }
@@ -468,12 +449,6 @@ fn main() -> AppExit {
     // semi-spaces in full while idle
     if std::env::var_os(dcl_deno::SCENE_V8_FLAGS_ENV).is_none() {
         std::env::set_var(dcl_deno::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
-    }
-    if let Some(mb) = args.scene_heap_mb {
-        std::env::set_var(dcl_deno::SCENE_HEAP_MB_ENV, mb.to_string());
-    }
-    if std::env::var_os(dcl_deno::SCENE_DROP_SOURCE_ENV).is_none() {
-        std::env::set_var(dcl_deno::SCENE_DROP_SOURCE_ENV, "1");
     }
     // V8's native allocations: capped arenas, freed memory returned as the engine's own is
     if common::util::headless_switch("SCENE_HOST_ALLOCATOR") {
