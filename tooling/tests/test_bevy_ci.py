@@ -1855,7 +1855,7 @@ class PublicationTest(unittest.TestCase):
         # the optional package publishes after the required ones and never stops the launcher
         publish = (workflows / 'bevy-explorer-headless.yml').read_text()
         required, optional, pin = (publish.index(line) for line in (
-            '            publish "$tgz"\n', '            publish "$tgz" || leave_out ', '--revision "$REVISION" "${unpublished[@]}"'))
+            '            publish "$tgz"\n', '            publish "$tgz" || publish "$tgz" || leave_out ', '--revision "$REVISION" "${unpublished[@]}"'))
         self.assertLess(required, optional)
         self.assertLess(optional, pin)
         self.assertIn('            elif [[ "$spec" != *-linux-arm64@* ]]; then\n              pending+=("$tgz")\n', publish)

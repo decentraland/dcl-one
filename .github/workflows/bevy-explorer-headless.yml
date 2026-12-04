@@ -130,7 +130,8 @@ jobs:
             publish "$tgz"
           done
           for tgz in "${optional[@]+"${optional[@]}"}"; do
-            publish "$tgz" || leave_out "$(spec_of "$tgz")" "npm rejected it (see the first publish in apps/bevy-explorer/README.md)"
+            # one retry: a transient failure would otherwise leave ARM64 out of this release for good
+            publish "$tgz" || publish "$tgz" || leave_out "$(spec_of "$tgz")" "its publish failed (npm rejects it until the first publish in apps/bevy-explorer/README.md is done)"
           done
           if [ "${#unpublished[@]}" -gt 0 ]; then
             python3 ../../../apps/bevy-explorer/headless-packages.py deploy/headless/artifacts deploy/headless/launcher/package.json \
