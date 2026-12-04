@@ -23,7 +23,13 @@ import iosLogo from "./assets/ios-logo.svg?url";
 import microsoftLogo from "./assets/microsoft-logo.svg?url";
 import styles from "./DownloadPage.module.css";
 
-const WearablePreview = lazy(() => import("../wearable-preview/WearablePreview"));
+const AvatarStage = lazy(() => import("../shop/detail/components/AvatarStage"));
+
+// The Bevy preview's default view frames the avatar about a fifth larger than the box has always shown it; zoom 24 pulls
+// the camera back to the size and place the box held.
+const AVATAR_ZOOM = 24;
+// The preview fills its box and takes no input: the page shows the avatar and does not let it be turned or zoomed.
+const AVATAR_BOX = { position: "relative", width: "100%", height: "100%", pointerEvents: "none" } as const;
 
 // The Explorer's download page. Signed out it shows only the
 // logo and Sign In; signed in, the site nav, the account's ready line and its avatar. The reference renders the
@@ -118,25 +124,41 @@ function DownloadOptions({ primary, secondary, downloads, sid, userId, googlePla
   );
 }
 
-/** The avatar loads once its box is near the viewport, as the reference's useInView({ rootMargin: '200px' }) does. */
+/**
+ * The avatar is in the page only while its box is within 200px of the viewport (as the reference's
+ * useInView({ rootMargin: '200px' }) does): it mounts on the way in and the preview, with its WebGL context and
+ * models, is dropped again when the box has scrolled away.
+ */
 function AvatarPreview({ account }: { account: string }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [near, setNear] = useState(false);
   useEffect(() => {
     const node = ref.current;
-    if (!node || near) return;
-    const observer = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setNear(true), { rootMargin: "200px" });
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const latest = entries.at(-1);
+        if (latest) setNear(latest.isIntersecting);
+      },
+      { rootMargin: "200px" },
+    );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [near]);
+  }, []);
   return (
     <div className={styles.image}>
       <div className={styles.imageOverlay} />
       <div ref={ref} className={styles.preview} role="img" aria-label="Decentraland Avatar Preview">
         {near && (
-          <Suspense fallback={null}>
-            <WearablePreview profile={account} controls={false} spin={false} pauseOffscreen />
-          </Suspense>
+          <div style={AVATAR_BOX}>
+            <Suspense fallback={null}>
+              {/* Where no renderer can draw, the box stays empty over the page's background. */}
+              <AvatarStage
+                options={{ urns: [], profile: account, disableBackground: true, hideControls: true, disableAutoRotate: true, zoom: AVATAR_ZOOM }}
+                unityMode="marketplace"
+              />
+            </Suspense>
+          </div>
         )}
       </div>
     </div>
