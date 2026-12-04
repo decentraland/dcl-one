@@ -165,7 +165,7 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "WERT_EXTRA_CONTRACTS")]
     pub wert_extra_contracts: Option<String>,
 
-    /// Wert signing budget per verified wallet and replica, with a 60-second refill window.
+    /// Wert signing budget per verified wallet for the node, with a 60-second refill window.
     #[arg(long, env = "WERT_SIGN_REQUESTS_PER_MINUTE", default_value_t = DEFAULT_WERT_SIGN_REQUESTS_PER_MINUTE)]
     pub wert_sign_requests_per_minute: NonZeroU32,
 

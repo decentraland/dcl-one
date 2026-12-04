@@ -123,6 +123,10 @@ A process the gateway stops sending to, or one restarting in a rollout, takes it
 with it: the others keep theirs, so a client gets less than the configured value until it
 returns. With two processes that is half.
 
+Each process reports the count it applies as `apiProcesses` in its `/health` answer. A
+value that differs from the processes that run means the setting did not follow the
+replica count.
+
 Left unset with several processes, each process applies the whole limit and a client gets
 it once per process. Set higher than the processes that run, clients get less than the
 configured limits.
@@ -140,7 +144,7 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
 - **One budget for the node.** Kept in `ops.rate_limit_buckets`, so adding processes does
   not raise it: Social's key-package claims, message blob budget, direct messages,
   community federation calls and community post content uploads; Shop's trade posts,
-  studio grants and federation calls;
+  studio grants, federation calls, tip forwards and Wert signing requests;
   Explore's place reports and poster uploads; the player report evidence budgets per
   client address. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
   value. A spend waits at most 250 ms for the database; past that the process applies its
@@ -151,7 +155,7 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
   client address and upload bytes in flight per client address ("API process count"
   above).
 - **Once per process.** Each process applies the whole limit, so the node admits it times
-  the process count. Among them: Shop's Wert signing budget and tip limits, content
+  the process count. Among them: the tip route's loose budgets per client source, content
   deployments per pointer, Social's sockets per address and subscription rate, the
   builder's request budgets per wallet and per source address, its video uploads and its
   validator calls per address, and the upload totals that protect one process's memory.
@@ -344,7 +348,8 @@ needs four settings:
 - `WERT_API_KEY`, or `WERT_API_KEY_FILE`.
 
 Without them, the route answers 503 naming them. A partial set fails startup. The
-route writes nothing to the database, so it answers while `DATA_WRITES_ENABLED` is off.
+route writes only its signing budget row (`ops.rate_limit_buckets`), so it answers while
+`DATA_WRITES_ENABLED` is off.
 
 The startup allow-list uses the node's marketplace and CollectionStore addresses, the
 configured CreditsManager on `COLLECTIONS_CHAIN_ID`, and Builder's Polygon CollectionManager
@@ -361,9 +366,11 @@ network, contract and signing target. The route checks both wallet fields and th
 allow-list before spending a token. An exhausted wallet receives 429 before partner
 signing or session creation. `Retry-After` is the wait for the next token in the charged
 bucket, rounded up to whole seconds with a minimum of one. With the default limit,
-a fully depleted bucket earns a token in six seconds. At limiter capacity, wallets
-assigned to the same overflow bucket share its quota. Each replica has its own
-in-memory budget, which starts fresh on restart.
+a fully depleted bucket earns a token in six seconds. The budget is one for the node:
+every `serve` process spends the same bucket in the database, so it survives a restart
+and does not grow with the process count. When the database does not answer a spend
+within 250 ms, the process applies its own in-memory budget of the same size for that
+request.
 
 The Transak card on-ramp (`/v1/transak/widget-url`, `/v1/transak/orders/{id}` and
 `PUT /v1/transak/access-token`, under `/shop-api` and `/marketplace-api`) needs
