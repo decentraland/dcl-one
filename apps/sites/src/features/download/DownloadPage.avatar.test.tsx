@@ -28,7 +28,7 @@ vi.mock("../wearable-preview/WearablePreview", () => {
   threeLoaded();
   return { default: () => null };
 });
-vi.mock("@/features/shop/detail/lib/pickRenderer", () => ({ pickRenderer: () => ({ renderer: "full", reason: "connection-ok" }) }));
+vi.mock("../shop/detail/lib/pickRenderer", () => ({ pickRenderer: () => ({ renderer: "full", reason: "connection-ok" }) }));
 
 // An observer the test drives: it reports a box entering or leaving the viewport on demand.
 const observers = vi.hoisted(() => [] as { callback: (entries: { isIntersecting: boolean }[]) => void; options?: IntersectionObserverInit; disconnected: boolean }[]);
@@ -55,7 +55,7 @@ afterEach(() => {
 });
 
 beforeAll(async () => {
-  await import("@/features/shop/detail/components/AvatarStage");
+  await import("../shop/detail/components/AvatarStage");
 });
 
 const WINDOWS = { os: "windows", arch: "amd64", url: "https://installers.test/Decentraland_installer.exe" } as const;
