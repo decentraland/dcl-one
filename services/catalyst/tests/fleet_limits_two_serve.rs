@@ -1,13 +1,13 @@
 //! Two `catalyst serve` API processes over one database, as the gateway's
-//! round robin reaches them: a per-identity limit admits the same number of
-//! requests over both as one process admits alone, and a limit divided by the
-//! process count sums to its configured value.
+//! round robin reaches them: a per-identity limit kept in the shared store
+//! admits its configured budget over both, not twice it, and a limit divided
+//! by the process count sums to its configured value.
 //!
 //! The leased flags fetch is not driven here: `serve` refuses a loopback
 //! upstream, so a stub cannot stand for the flags service. Two job registries
 //! over one database cover it in
 //! `two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_it`.
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alloy::signers::local::PrivateKeySigner;
 use catalyst::{
@@ -61,6 +61,22 @@ fn admitted(answers: &[(StatusCode, String)], past: StatusCode, what: &str) -> u
     answers.iter().filter(|(status, _)| *status == past).count()
 }
 
+/// Asserts that `admitted` is `budget` plus at most what the bucket refilled
+/// since `started` at `per_second`, so a slow run does not fail the count.
+/// One more is allowed for the token in progress when the loop began.
+fn assert_budget(what: &str, admitted: usize, budget: usize, started: Instant, per_second: f64) {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a few seconds of refill"
+    )]
+    let refilled = (started.elapsed().as_secs_f64() * per_second).ceil() as usize + 1;
+    assert!(
+        (budget..=budget + refilled).contains(&admitted),
+        "{what}: admitted {admitted}, budget {budget}, refilled at most {refilled}"
+    );
+}
+
 #[tokio::test]
 async fn two_serve_processes_enforce_one_budget() {
     let Some(db) = OwnedDatabase::new("fleet_limits", Schema::Full, 4).await else {
@@ -103,19 +119,21 @@ async fn two_serve_processes_enforce_one_budget() {
     let peer = format!("{:#x}", PrivateKeySigner::random().address());
     let path = format!("/v1/friends/{peer}/messages");
     let mut statuses = Vec::new();
+    let started = Instant::now();
     for attempt in 0..80 {
         let url = format!("{}{path}", bases[attempt % 2]);
         let body = Some(json!({"body": ""}).to_string());
         statuses.push(signed(&client, &wallet, Method::POST, &url, &path, "{}", body).await);
     }
     let sends = admitted(&statuses, StatusCode::BAD_REQUEST, "direct messages");
-    assert!((60..=64).contains(&sends), "direct messages: {sends}");
+    assert_budget("direct messages", sends, 60, started, 1.0);
 
     // Shop: trade posts, 30 a minute per signer. A body that is no trade is
     // refused with 400 after the limit is spent.
     let wallet = PrivateKeySigner::random();
     let metadata = r#"{"signer":"dcl:marketplace","intent":"dcl:create-trade"}"#;
     let mut statuses = Vec::new();
+    let started = Instant::now();
     for attempt in 0..50 {
         let url = format!("{}/shop-api/v1/trades", bases[attempt % 2]);
         let body = Some("{}".to_string());
@@ -133,7 +151,7 @@ async fn two_serve_processes_enforce_one_budget() {
         );
     }
     let trades = admitted(&statuses, StatusCode::BAD_REQUEST, "trade posts");
-    assert!((30..=33).contains(&trades), "trade posts: {trades}");
+    assert_budget("trade posts", trades, 30, started, 0.5);
 
     // Player reports: 100 evidence slots a day per client address, whatever
     // wallet signs. Both processes see this client at one address.
@@ -147,7 +165,13 @@ async fn two_serve_processes_enforce_one_budget() {
         statuses.push(signed(&client, &wallet, Method::POST, &url, path, "{}", body).await);
     }
     let presigns = admitted(&statuses, StatusCode::OK, "evidence presigns");
-    assert_eq!(presigns, 20, "evidence presigns of five slots");
+    // A day's refill is nothing here. A spend that waits past the store's
+    // deadline is admitted from the process's own budget, one presign more
+    // each time: two are allowed, far from the 26 of two separate budgets.
+    assert!(
+        (20..=22).contains(&presigns),
+        "evidence presigns of five slots: {presigns}"
+    );
 
     // Credits: charge lookups, 120 a minute per wallet, kept in memory and
     // divided by the process count. One process admits its half; the two
@@ -167,8 +191,13 @@ async fn two_serve_processes_enforce_one_budget() {
             admitted(&statuses, StatusCode::NOT_FOUND, "charge lookups")
         }
     };
-    assert_eq!(lookups(PrivateKeySigner::random(), &[0], 80).await, 60);
-    assert_eq!(lookups(PrivateKeySigner::random(), &[0, 1], 150).await, 120);
+    // Each process's share refills one lookup a second.
+    let started = Instant::now();
+    let alone = lookups(PrivateKeySigner::random(), &[0], 80).await;
+    assert_budget("charge lookups on one process", alone, 60, started, 1.0);
+    let started = Instant::now();
+    let both = lookups(PrivateKeySigner::random(), &[0, 1], 150).await;
+    assert_budget("charge lookups over both", both, 120, started, 2.0);
 
     first.kill().await.unwrap();
     second.kill().await.unwrap();
