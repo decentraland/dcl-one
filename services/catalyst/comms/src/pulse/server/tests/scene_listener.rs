@@ -68,6 +68,7 @@ async fn whitelist_never_bypasses_listener_authentication() {
             auth_chain: b"invalid auth".to_vec(),
             aoi: vec![aoi("realm", vec![rect(0, 0, 10, 10)])],
             protocol_features: 0,
+            grant: None,
         },
     ));
     let action = srv.dispatch(1, channel::RELIABLE, &bytes, 0, 0);
@@ -271,6 +272,7 @@ fn scene_listener_msg(base: &[u8], aoi: Vec<SceneListenerAoi>, features: u32) ->
             auth_chain,
             aoi,
             protocol_features: features,
+            grant: None,
         },
     ))
 }
@@ -558,8 +560,10 @@ async fn scene_listener_handshake_accepts_and_is_never_a_subject() {
             session,
             duplicate_of,
             listener,
+            scope,
             features,
         } => {
+            assert_eq!(scope, None, "an ungranted listener has no pinned scope");
             assert_ne!(
                 session, w,
                 "a delegated chain names its ephemeral as the session"

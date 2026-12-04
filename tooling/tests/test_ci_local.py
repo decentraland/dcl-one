@@ -214,6 +214,14 @@ class CiLocalTest(unittest.TestCase):
                      'rendering/bevy-explorer/patches/bevy/series/0001-scene-spawner.patch'):
             self.assertFalse(ci.triggered('bevy-explorer-headless.yml', {name}, event='push'), name)
 
+    def test_multiplayer_image_inputs_are_checked_to_evaluate(self):
+        changed = {'infra/packages/multiplayer.nix'}
+        self.assertTrue(ci.triggered('multiplayer-images.yml', changed))
+        self.assertTrue(ci.triggered('multiplayer-images.yml', {'services/catalyst/comms/src/lib.rs'}))
+        self.assertIn('multiplayer image', [step.name for step in ci.pre_push_steps(changed)])
+        self.assertNotIn('multiplayer image',
+                         [step.name for step in ci.pre_push_steps({'services/catalyst/comms/src/lib.rs'})])
+
     def test_scene_insights_image_inputs_are_checked_to_evaluate(self):
         changed = {'infra/packages/scene-insights.nix'}
         self.assertTrue(ci.triggered('scene-insights-images.yml', changed))

@@ -1,4 +1,4 @@
-{ pkgs, catalyst, cast-bot, message-router, scene-insights, sites, gateway, nginx, revision }:
+{ pkgs, catalyst, cast-bot, message-router, multiplayer, scene-insights, sites, gateway, nginx, revision }:
 let
   inherit (pkgs) lib;
   accounts = pkgs.runCommand "foundation-container-accounts" { } ''
@@ -87,6 +87,12 @@ in {
     ];
     ExposedPorts."8080/tcp" = { };
     StopSignal = "SIGQUIT";
+  };
+  # Its own image: the controller runs in the cluster beside the scene pods, never from the APIs
+  # image (docs/adr/2026-11-28-multiplayer-pod-per-scene.md).
+  image-multiplayer = image "foundation-multiplayer" multiplayer {
+    Entrypoint = [ "${lib.getExe multiplayer}" ];
+    ExposedPorts = { "5213/tcp" = { }; "5009/tcp" = { }; };
   };
   # Its own image: the insights API scales apart from the node and holds only the telemetry
   # store's reader password (docs/adr/2026-11-29-scene-insights-server.md).

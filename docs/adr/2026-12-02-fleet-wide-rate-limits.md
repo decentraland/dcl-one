@@ -135,16 +135,16 @@ kept out of `content.denylist`.
 
 Social's write limits spend shared buckets: key-package claims, the message blob
 budget, direct messages and community federation calls (`DATABASE.md`, "Shared
-rate limit buckets", lists the scopes). So do Shop's trade posts, studio grants
-and federation calls, Explore's place reports and poster uploads, and the
+rate limit buckets", lists the scopes). So do Shop's trade posts, studio grants,
+federation calls, tip forwards and Wert signing requests, Explore's place reports
+and poster uploads, and the
 gatekeeper's player report evidence budgets per client address. Explore's two
 were fixed windows; as shared buckets they refill continuously, so a key that
 spent its hour's budget gets one action back every hour divided by the budget
 instead of the whole budget when the window closes.
 
-The remaining in-process limits move by area: Shop's Wert signing budget and tip
-limiters, and content deployments per pointer. Deployments stay per process for
-now. A deployment reserves every pointer of its entity at once (a scene has one
+The remaining in-process limit to move is content deployments per pointer.
+Deployments stay per process for now. A deployment reserves every pointer of its entity at once (a scene has one
 per parcel), gives them back when it fails, and is also refused while its type's
 window holds more distinct pointers than a cap (`max_size`). That needs a spend
 of several keys in one statement and a count over keys, which the shared bucket

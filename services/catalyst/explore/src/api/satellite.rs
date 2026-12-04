@@ -11,7 +11,8 @@
 //! sample, which the old timer never fetched): the manifest first, then one
 //! conditional GET per listed region and variant. A region checked in this
 //! pass carries `checked_at >= started_at`, so a killed pass resumes where it
-//! stopped; a complete pass deletes the regions the manifest no longer lists
+//! stopped. A denied optional thumbnail keeps its last confirmed copy for four
+//! polling intervals. The denial does not renew its stamp. A complete pass deletes the regions the manifest no longer lists
 //! (refused when the manifest lists fewer than half of the held regions: a
 //! truncated manifest must not empty the map). Nothing is served from the
 //! upstream at request time. The upstream is `SATELLITE_MIRROR_UPSTREAM_URL`,
@@ -288,7 +289,7 @@ struct CachedTile {
 
 pub struct SatelliteState {
     index: RwLock<Arc<Index>>,
-    reload: tokio::sync::Mutex<()>,
+    reload: tokio::sync::Mutex<Option<i64>>,
     sources: Mutex<Lru<String, Arc<Region>>>,
     decoding: crate::keyed_locks::KeyedLocks<String>,
     output: Mutex<Lru<TileKey, CachedTile>>,
@@ -307,7 +308,7 @@ impl SatelliteState {
             .and_then(|p| p.encode_png().ok())
             .unwrap_or_default();
         Self {
-            reload: tokio::sync::Mutex::new(()),
+            reload: tokio::sync::Mutex::new(None),
             index: RwLock::new(Arc::new(Index::default())),
             sources: Mutex::new(Lru::new(source_budget_bytes)),
             decoding: crate::keyed_locks::KeyedLocks::default(),
@@ -367,7 +368,11 @@ impl SatelliteState {
 
     /// The persisted index (at startup and after every pass).
     pub async fn load(&self, pool: &PgPool) -> anyhow::Result<()> {
-        let _reload = self.reload.lock().await;
+        let mut installed = self.reload.lock().await;
+        let revision = crate::shared::cache::projection_revision(pool, "satellite").await?;
+        if *installed == Some(revision) {
+            return Ok(());
+        }
         let rows: Vec<(i32, i32, String, String)> =
             sqlx::query_as("SELECT cx, cy, variant, blob_cid FROM explore.satellite_region")
                 .fetch_all(pool)
@@ -378,6 +383,7 @@ impl SatelliteState {
                 .filter_map(|(cx, cy, v, cid)| Variant::parse(&v).map(|v| (cx, cy, v, cid)))
                 .collect(),
         );
+        *installed = Some(revision);
         Ok(())
     }
 
@@ -835,6 +841,7 @@ pub struct PassCounts {
     pub not_modified: usize,
     pub resumed_skips: usize,
     pub missing_thumbs: usize,
+    pub retained_thumbs: usize,
     pub failed: usize,
     pub pruned: u64,
 }
@@ -928,20 +935,21 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext, now: NaiveDateTime) -> a
             Manifest::Regions(regions) => regions,
             Manifest::Missing(status) => anyhow::bail!("{} answered {status}; keeping the held regions", mirror::shown(&manifest_url)),
         };
-        let counts = pass_body(state, ctx, started_at, manifest).await?;
+        let counts = pass_body(state, ctx, started_at, now, manifest).await?;
         tracing::info!(
             listed = counts.listed,
             fetched = counts.fetched,
             not_modified = counts.not_modified,
             resumed_skips = counts.resumed_skips,
             thumbs_absent = counts.missing_thumbs,
+            thumbs_retained = counts.retained_thumbs,
             pruned = counts.pruned,
             %started_at,
             "satellite regions mirrored"
         );
         ctx.progress(format!(
-            "{MIRROR}: {} regions listed, {} fetched, {} unchanged, {} resumed, {} thumbs absent, {} pruned",
-            counts.listed, counts.fetched, counts.not_modified, counts.resumed_skips, counts.missing_thumbs, counts.pruned
+            "{MIRROR}: {} regions listed, {} fetched, {} unchanged, {} resumed, {} thumbs absent, {} denied thumbs retained, {} pruned",
+            counts.listed, counts.fetched, counts.not_modified, counts.resumed_skips, counts.missing_thumbs, counts.retained_thumbs, counts.pruned
         ));
         Ok(mirror::PassOutcome { items: casts::len_i64(counts.listed), cursor: None })
     })
@@ -954,6 +962,7 @@ pub async fn pass_body(
     state: &Shared,
     ctx: &JobContext,
     started_at: NaiveDateTime,
+    now: NaiveDateTime,
     manifest: Vec<(i32, i32)>,
 ) -> anyhow::Result<PassCounts> {
     let base = upstream_base(state)?;
@@ -987,6 +996,12 @@ pub async fn pass_body(
         listed: manifest.len(),
         ..Default::default()
     };
+    // Use this attempt's clock even when the pass resumes an older start.
+    let denial_grace = state
+        .settings
+        .satellite_interval
+        .max(Duration::from_secs(60))
+        .saturating_mul(4);
     let mut last_error: Option<String> = None;
     for &(cx, cy) in &manifest {
         for variant in Variant::ALL {
@@ -1000,9 +1015,12 @@ pub async fn pass_body(
                 counts.resumed_skips += 1;
                 continue;
             }
-            match mirror_region(state, &base, cx, cy, variant, current).await {
+            let within_grace = current
+                .is_some_and(|h| (now - h.checked_at).to_std().unwrap_or_default() < denial_grace);
+            match mirror_region(state, &base, cx, cy, variant, current, within_grace).await {
                 Ok(RegionOutcome::Fetched) => counts.fetched += 1,
                 Ok(RegionOutcome::NotModified) => counts.not_modified += 1,
+                Ok(RegionOutcome::ThumbRetained) => counts.retained_thumbs += 1,
                 Ok(RegionOutcome::ThumbAbsent) => counts.missing_thumbs += 1,
                 Err(e) => {
                     counts.failed += 1;
@@ -1068,6 +1086,7 @@ enum RegionOutcome {
     Fetched,
     NotModified,
     ThumbAbsent,
+    ThumbRetained,
 }
 
 async fn mirror_region(
@@ -1077,6 +1096,7 @@ async fn mirror_region(
     cy: i32,
     variant: Variant,
     current: Option<&HeldRegion>,
+    within_grace: bool,
 ) -> anyhow::Result<RegionOutcome> {
     let url = format!("{base}/{}", variant.upstream_path(cx, cy));
     // Validators only for a copy the store still holds: a blob lost from the
@@ -1116,12 +1136,30 @@ async fn mirror_region(
             Ok(RegionOutcome::NotModified)
         }
         Conditional::Missing(status) if variant == Variant::Thumb => {
-            sqlx::query("DELETE FROM explore.satellite_region WHERE cx = $1 AND cy = $2 AND variant = 'thumb'")
+            // Buckets may answer 403 for a missing key. Keep a recently
+            // confirmed thumbnail without making a denial a successful check.
+            let last_check = if status == StatusCode::FORBIDDEN {
+                let Some(row) = current else {
+                    return Ok(RegionOutcome::ThumbAbsent);
+                };
+                if within_grace {
+                    return Ok(RegionOutcome::ThumbRetained);
+                }
+                Some(row.checked_at)
+            } else {
+                None
+            };
+            // An expired denial must not discard a newer successful check.
+            let dropped = sqlx::query("DELETE FROM explore.satellite_region WHERE cx = $1 AND cy = $2 AND variant = 'thumb' AND ($3::timestamp IS NULL OR checked_at <= $3)")
                 .bind(cx)
                 .bind(cy)
+                .bind(last_check)
                 .execute(&state.pool)
                 .await
                 .context("dropping an absent thumbnail")?;
+            if last_check.is_some() && dropped.rows_affected() == 0 {
+                return Ok(RegionOutcome::ThumbRetained);
+            }
             tracing::debug!(cx, cy, %status, "no thumbnail upstream");
             Ok(RegionOutcome::ThumbAbsent)
         }
@@ -1206,6 +1244,35 @@ async fn touch_region(pool: &PgPool, cx: i32, cy: i32, variant: Variant) -> anyh
 mod tests {
     use super::*;
     use crate::api::map::tiles::Tile;
+
+    #[tokio::test]
+    async fn an_unchanged_satellite_revision_skips_the_region_scan() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let state = SatelliteState::new(1 << 20, 64);
+        state.load(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE explore.satellite_region IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), state.load(&pool))
+            .await
+            .expect("an unchanged revision reads no region rows")
+            .unwrap();
+        tx.rollback().await.unwrap();
+        sqlx::query("INSERT INTO explore.satellite_region(cx,cy,variant,blob_cid,byte_size,width,height,fetched_at,checked_at) VALUES(0,0,'full','changed',1,1,1,now(),now())")
+            .execute(&pool).await.unwrap();
+        state.load(&pool).await.unwrap();
+        assert_eq!(state.region_count(), 1);
+        sqlx::query("TRUNCATE explore.satellite_region")
+            .execute(&pool)
+            .await
+            .unwrap();
+        state.load(&pool).await.unwrap();
+        assert_eq!(state.region_count(), 0);
+    }
 
     fn grid(tiles: &[(i32, i32, &str)], stamp: i64) -> Arc<Grid> {
         let tiles = tiles

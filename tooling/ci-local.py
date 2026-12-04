@@ -214,6 +214,12 @@ def pre_push_steps(changed):
                                   'python3 infra/gateway/smoke.py --revision "$(git rev-parse HEAD)" '
                                   f'--arch {arch}', tools=('docker',)))
     # Its full build runs in CI; locally the image's own inputs are checked to evaluate.
+    if touches(changed, 'infra/packages/multiplayer.nix', 'infra/packages/default.nix',
+               'infra/containers/images.nix', '.github/workflows/multiplayer-images.yml'):
+        system = image_system()
+        steps.append(Step('multiplayer image', None if system is None else
+                          f'nix eval --raw .#packages.{system}.image-multiplayer.drvPath',
+                          tools=('nix',)))
     if touches(changed, 'infra/packages/scene-insights.nix', 'infra/packages/default.nix',
                'infra/containers/images.nix', '.github/workflows/scene-insights-images.yml'):
         system = image_system()
