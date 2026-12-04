@@ -77,3 +77,68 @@ test('a move down or along a steep face does not speed the slide up', () => {
     }
   }
 })
+
+// The avatar on flat ground 0.5 m from the foot of a plane face `deg` degrees from the horizontal that rises toward -x,
+// moving into it at `u` m/s and pressing the jump on every tick, the key held or not, for `seconds` at 60 fps, with the
+// collide-and-slide of slide() against the face and the ground. On the ground the reply cuts the move into the face
+// ahead (steepAhead) and the model's jump starts from the ground's height. Returns the highest a ground jump launched
+// from, the highest point reached in the first second and over the whole run.
+function jumpAtFace(deg: number, u: number, held: boolean, seconds = 5) {
+  initParameters(undefined, undefined)
+  const fps = 60
+  const dt = 1 / fps
+  const n = Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
+  const up = Vector3.create(0, 1, 0)
+  const s = initialVState()
+  const slope = noSlope()
+  const v = Vector3.create(0, 0, 0)
+  const p = Vector3.create(0.5, 0, 0)
+  let actual = Vector3.create(0, 0, 0)
+  let launch = 0, first = 0, top = 0
+  for (let i = 0; i < seconds * fps; i++) {
+    beginTick(dt, dt)
+    s.launched = false
+    s.airLaunched = false
+    const gap = Vector3.dot(p, n)
+    const onGround = p.y <= GROUNDED_HEIGHT && p.x >= 0
+    nextSlope(slope, !onGround && gap <= GROUNDED_HEIGHT ? deg : 0, Vector3.length(actual), n, actual.y)
+    if ((onGround || slope.angle > 0) && s.vy <= 0) s.y = p.y
+    slideResync(s, slope, actual.y)
+    s.triggerT = s.t
+    v.y = verticalTick(s, 0, onGround, false, held, false, false, dt, dt, slope)
+    if (s.launched) launch = Math.max(launch, p.y)
+    const ahead = onGround ? { x: 1, z: 0, distance: Math.max(0, gap) / n.x } : null
+    const h = replyVelocity(-u, 0, 0, 0, ahead, null, slope.angle > 0 && v.y <= 0 ? slope.normal : null)
+    v.x = h.x + s.sx
+    v.z = h.z + s.sz
+    capSpeed(v)
+    expectSlide(s, slope, v.x, v.y, v.z)
+    const d = Vector3.scale(v, dt)
+    // the corner where the face meets the ground: slide off each plane in turn until neither is entered
+    for (let k = 0; k < 4; k++) {
+      for (const [m, g] of [[n, Vector3.dot(p, n)], [up, p.y]] as const) {
+        const into = g + Vector3.dot(d, m)
+        if (into < 0) Vector3.subtractToRef(d, Vector3.scale(m, into), d)
+      }
+    }
+    Vector3.addToRef(p, d, p)
+    actual = Vector3.scale(d, 1 / dt)
+    top = Math.max(top, p.y)
+    if (i < fps) first = top
+  }
+  return { launch, first, top }
+}
+
+test('jumps into a steep face, pressed at every chance, do not climb it', () => {
+  for (const deg of [47, 60, 85]) {
+    for (const u of [1.5, 3, 6, 10]) {
+      for (const held of [false, true]) {
+        const r = jumpAtFace(deg, u, held)
+        const at = `${deg} degrees, ${u} m/s into the face, key ${held ? 'held' : 'released'}`
+        // the top of a jump, or of an air jump, against the face is no ground to jump from
+        assert.ok(r.launch < 0.1, `${at}: a jump launched ${r.launch} m up the face`)
+        assert.ok(r.top < r.first + 0.5, `${at}: ${r.top} m over 5 s, ${r.first} m in the first second`)
+      }
+    }
+  }
+})

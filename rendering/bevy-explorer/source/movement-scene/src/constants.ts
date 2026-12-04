@@ -83,6 +83,9 @@ export const SLIDE_ANGLE = 80;
 // stuck avatar presses down the face at STUCK_PRESS_SPEED, so it slides again once the faces no longer hold it. The press
 // clears the threshold with room for a frame shorter than the tick the scene measures the move over.
 export const STUCK_SPEED = 0.19;
+// A move up a steep face faster than STUCK_RISE_SPEED (m/s) is a rise: the avatar is stuck only after two moves that do
+// not rise, so the top of a jump against a face, where the move stops before the slide gathers speed, is no stuck.
+export const STUCK_RISE_SPEED = 0.01;
 export const STUCK_PRESS_SPEED = 0.3;
 // A slide that leaves a steep face and reaches one again within SLIDE_CARRY_TIME (s) carries its speed onto it. It is
 // the coyote time, over which a lost contact still counts as the ground for a jump, so a bump or a seam in the face, or

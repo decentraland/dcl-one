@@ -1625,7 +1625,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - Stuck means moving at most 0.19 m/s over a tick, and a stuck avatar presses down the face
     at 0.3 m/s, so it slides again once the faces let it go, at any frame rate, also over a
     frame a quarter shorter than the tick the scene measures the move over. unity-explorer
-    counts a move of at most 3.2 mm in a frame, which depends on the frame rate.
+    counts a move of at most 3.2 mm in a frame, which depends on the frame rate. As there, the
+    move must not rise, nor the one before it (here: at most 0.01 m/s up), so the top of a jump
+    against a face, where the move stops before the slide gathers speed, is no ground to jump
+    from again.
   - A scene's steady force down stops on the face with a push's vertical speed: the engine
     reports a frame's impulses and forces as one push, and the model tells a force from an
     impulse only for the part up to g that pushes up. unity-explorer adds that force to gravity,

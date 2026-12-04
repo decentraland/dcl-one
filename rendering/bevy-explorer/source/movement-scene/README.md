@@ -70,9 +70,10 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
   a move up, down or along the face gives the slide no speed. A slide that leaves a face and
   reaches one again within 0.14s, before the ground, a jump or the glider, keeps its speed.
   Sliding, it is in the air for the jump, and the glider stays closed.
-  Faces that hold it still (moving at most 0.19m/s) leave it stuck, which counts as ground: no
-  fall speed builds up, a press jumps from the ground, and the reply presses down the face at
-  0.3m/s so the avatar slides again once they let it go. The edge of a step or a ledge is no
+  Faces that hold it still (moving at most 0.19m/s, over two ticks that do not rise) leave it
+  stuck, which counts as ground: no fall speed builds up, a press jumps from the ground, and the
+  reply presses down the face at 0.3m/s so the avatar slides again once they let it go. The top
+  of a jump against a face is no stuck, so jumps into the face do not climb it. The edge of a step or a ledge is no
   steep face, except the corner of a ledge over a drop deeper than the ground ray's 3.6m,
   touched more than about 85.5 degrees from the vertical.
 
