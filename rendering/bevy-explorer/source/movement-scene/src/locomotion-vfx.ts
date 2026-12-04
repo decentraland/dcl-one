@@ -432,6 +432,7 @@ export const GLIDER_RIBBONS = {
 // An alpha texture, which the engine loads as sRGB and reads by its linear colour's length: 0 at a streak's ends and
 // edges, 0.5 in its middle (tools/textures.ts draws it).
 const RIBBON_ALPHA = 'assets/textures/ribbon.png';
+const ribbonMaterial = () => ({ diffuseColor: Color4.White(), alphaTexture: Material.Texture.Common({ src: RIBBON_ALPHA }) });
 
 type Streak = { entity: Entity; phase: 'waiting' | 'growing' | 'thinning'; until: number; half: number };
 
@@ -456,9 +457,7 @@ export class GliderRibbons implements Wind {
       const entity = engine.addEntity();
       Transform.create(entity, { parent: this.wing, scale: Vector3.Zero() });
       MeshRenderer.setBox(entity);
-      Material.setBasicMaterial(entity, {
-        diffuseColor: Color4.White(), alphaTexture: Material.Texture.Common({ src: RIBBON_ALPHA }),
-      });
+      Material.setBasicMaterial(entity, ribbonMaterial());
       VisibilityComponent.create(entity, { visible: false });
       this.streaks.push({ entity, phase: 'waiting', until: 0, half: 0 });
     }
@@ -538,4 +537,63 @@ export class GliderRibbons implements Wind {
       }),
     });
   }
+}
+
+// ---------------------------------------------------------------- warm-up
+
+// The first time the engine draws an effect it compiles the effect's shaders and loads its texture; on web that froze
+// the page for 0.35 to 0.5 s, once for each effect. The scene draws an unseen copy of each effect from its start for
+// WARM_UP_TIME s of the engine's frames, then removes the copies.
+export const WARM_UP_TIME = 3;
+
+// Sets an unseen copy of an effect on an entity under the player's.
+export type WarmUpCopy = (entity: Entity) => void;
+
+const CLEAR = Color4.create(1, 1, 1, 0);
+
+// An effect's particles, unseen: its shape, space, texture, facing and changes over time, which pick the engine's
+// shaders, with transparent particles that it emits all along.
+export function unseenParticles(particles: PBParticleSystem): WarmUpCopy {
+  return (entity) => ParticleSystem.create(entity, {
+    ...particles,
+    initialColor: { start: CLEAR, end: CLEAR },
+    loop: true,
+    rate: 10,
+    maxParticles: 4,
+    bursts: undefined,
+    active: true,
+    playbackState: PBParticleSystem_PlaybackState.PS_PLAYING,
+  });
+}
+
+// m: an unseen ribbon's size, far under a pixel
+export const UNSEEN_SIZE = 0.001;
+
+// A ribbon streak, unseen: its box and material, far under a pixel.
+export const unseenRibbon: WarmUpCopy = (entity) => {
+  Transform.getMutable(entity).scale = Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE);
+  MeshRenderer.setBox(entity);
+  Material.setBasicMaterial(entity, ribbonMaterial());
+};
+
+// The effects in use: the dust (the footsteps' too) and the ring share their shaders and texture; the wind has its own.
+export const EFFECT_WARM_UPS: WarmUpCopy[] = [unseenParticles(DUST.particles), unseenParticles(GLIDER_WIND)];
+
+// The unseen copies, under `parent` (the player's entity, at its feet, in view), from now for WARM_UP_TIME.
+export function warmUpEffects(parent: Entity, copies: WarmUpCopy[]): Entity[] {
+  const entities = copies.map((copy) => {
+    const entity = engine.addEntity();
+    Transform.create(entity, { parent });
+    copy(entity);
+    return entity;
+  });
+  let left = WARM_UP_TIME;
+  const warmUp = (dt: number) => {
+    left -= dt;
+    if (left > 0) return;
+    for (const entity of entities) engine.removeEntity(entity);
+    engine.removeSystem(warmUp);
+  };
+  engine.addSystem(warmUp);
+  return entities;
 }

@@ -109,6 +109,12 @@ finds every emitter of its pool busy is dropped. The particles are a white lump,
 `assets/textures/lump.png` (opaque out to half its size, drawn by `tools/textures.ts`), and stay
 where they were thrown (world space). The wind's points are a soft dot, `assets/textures/dust.png`.
 
+The first time the engine draws an effect it compiles the effect's shaders and loads its texture,
+which froze the web page for 0.35 to 0.5 s at each effect's first use. From its start the scene
+draws an unseen copy of each effect under the player's entity (`warmUpEffects`: particles emitted
+all along but transparent, a ribbon far under a pixel) for 3 s of the engine's frames, then removes
+the copies.
+
 Every emitter hangs under the player's entity or under an entity attached to the avatar, so the
 effects hide with the avatar, as where an avatar modifier area hides it.
 

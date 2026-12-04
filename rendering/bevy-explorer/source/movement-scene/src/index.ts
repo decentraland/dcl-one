@@ -9,6 +9,8 @@ import { MAX_SPEED, MAX_TICK_TIME, GLIDE_TILT_DAMP_TIME, GLIDE_TILT_FULL_ANGLE, 
 import { settings } from './settings';
 import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
+import { EFFECT_WARM_UPS, warmUpEffects } from './locomotion-vfx';
+import { unseenParticles, unseenRibbon } from './locomotion-vfx'; // vfx-ab
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
@@ -77,6 +79,11 @@ export * from '@dcl/sdk'
 export function main() {
   // Pre-load every movement clip up front so playback never hitches on first use.
   AssetLoad.create(engine.addEntity(), { assets: PRELOAD_CLIPS });
+  // Draw unseen copies of the locomotion effects from the start, so their first use does not hitch either.
+  warmUpEffects(engine.PlayerEntity, [
+    ...EFFECT_WARM_UPS,
+    unseenParticles(RING_TEXTURE.particles), unseenRibbon, // vfx-ab
+  ]);
 
   initGroundRaycast();
   initStepCasts();

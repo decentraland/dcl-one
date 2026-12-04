@@ -7,9 +7,10 @@ import {
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
-  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
+  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
   GLIDER_WIND, GLIDER_WING_HEIGHT, GliderRibbons, GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents,
-  MovementTick, movementTick, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, Wind,
+  MovementTick, movementTick, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, UNSEEN_SIZE, unseenRibbon, WARM_UP_TIME,
+  warmUpEffects, Wind,
 } from '../src/locomotion-vfx'
 import { LOCOMOTION } from '../src/character-animator'
 import { lumpAlpha } from '../tools/textures'
@@ -581,4 +582,60 @@ test('ribbon streaks past the pool are dropped, not queued', () => {
   ribbons.update(4.6, true, 6) // they thin out
   ribbons.update(5.2, true, 6) // they end: those due since the last tick start, not the ones dropped before
   assert.ok(visible() <= 8, `${visible()} started`)
+})
+
+// What picks the engine's shaders for a particle system, and its texture.
+function shaders(p: PBParticleSystem) {
+  const changes = (range?: { start: number; end: number }) => range !== undefined && (range.start !== 1 || range.end !== 1)
+  return JSON.stringify([
+    p.shape?.$case, p.simulationSpace ?? PBParticleSystem_SimulationSpace.PSS_LOCAL, p.texture?.src, p.billboard ?? true,
+    p.faceTravelDirection ?? false, changes(p.sizeOverTime), p.colorOverTime !== undefined, p.spriteSheet !== undefined,
+    p.limitVelocity !== undefined, p.rotationOverTime !== undefined, p.blendMode,
+  ])
+}
+
+test('every effect in use has an unseen copy that draws with its shaders and texture, transparent and emitting', () => {
+  const copies = EFFECT_WARM_UPS.map((copy) => {
+    const entity = engine.addEntity()
+    Transform.create(entity)
+    copy(entity)
+    return ParticleSystem.get(entity) as PBParticleSystem
+  })
+  const warmed = new Set(copies.map(shaders))
+  for (const { particles } of [DUST, RING, FOOT_DUST, { particles: GLIDER_WIND }]) {
+    assert.ok(warmed.has(shaders(particles)), `no copy draws as ${shaders(particles)}`)
+  }
+  for (const copy of copies) {
+    assert.equal(copy.initialColor?.start?.a, 0)
+    assert.equal(copy.initialColor?.end?.a, 0)
+    assert.equal(copy.loop, true)
+    assert.ok((copy.rate ?? 0) > 0, 'it emits all along')
+    assert.equal(copy.playbackState, PBParticleSystem_PlaybackState.PS_PLAYING)
+    assert.notEqual(copy.active, false)
+  }
+})
+
+test("an unseen ribbon is a streak's box and material, far under a pixel", () => {
+  const ribbons = new GliderRibbons()
+  ribbons.init()
+  const entity = engine.addEntity()
+  Transform.create(entity)
+  unseenRibbon(entity)
+  assert.deepEqual(Material.get(entity), Material.get(ribbons.streaks[0].entity))
+  assert.deepEqual(MeshRenderer.get(entity), MeshRenderer.get(ribbons.streaks[0].entity))
+  assert.deepEqual(Transform.get(entity).scale, Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE))
+  assert.ok(UNSEEN_SIZE <= 0.001)
+})
+
+test('the warm-up copies play under the player from the start for WARM_UP_TIME of the engine frames, then go', async () => {
+  const entities = warmUpEffects(engine.PlayerEntity, EFFECT_WARM_UPS)
+  assert.equal(entities.length, EFFECT_WARM_UPS.length)
+  for (const entity of entities) assert.equal(Transform.get(entity).parent, engine.PlayerEntity)
+  const present = () => entities.filter((e) => ParticleSystem.getOrNull(e) !== null).length
+  await engine.update(WARM_UP_TIME - 1.5)
+  await engine.update(1)
+  assert.equal(present(), entities.length, 'still warming up')
+  await engine.update(0.5)
+  assert.equal(present(), 0, 'gone')
+  await engine.update(1)
 })
