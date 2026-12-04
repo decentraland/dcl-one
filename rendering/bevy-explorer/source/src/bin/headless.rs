@@ -428,8 +428,8 @@ fn main() -> AppExit {
     dcl_deno_ipc::EXIT_ON_SIDECAR_LOSS.store(true, std::sync::atomic::Ordering::SeqCst);
     // V8 sizes a young generation for a browser tab; each scene isolate on a server commits its
     // semi-spaces in full while idle
-    if std::env::var_os(dcl_deno_ipc::SCENE_V8_FLAGS_ENV).is_none() {
-        std::env::set_var(dcl_deno_ipc::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
+    if std::env::var_os(dcl_deno::SCENE_V8_FLAGS_ENV).is_none() {
+        std::env::set_var(dcl_deno::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
     }
     init_runtime().unwrap();
 
