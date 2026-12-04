@@ -1578,6 +1578,8 @@ fn fit_to_bounds(
         // now (a registration of a worn item with other files does bring one)
         if outfit_already_built(&built, &gate, &selection.shape.0) {
             state.loaded = Some(now - 1.0);
+            // a requested item whose model failed before is still left out
+            note_item_failure(&mut gate, failures.get(root).ok());
         }
     }
     for report in reports.read() {
@@ -1592,16 +1594,7 @@ fn fit_to_bounds(
                     gate.rebuild_expected = false;
                     // a requested item whose model failed was left out of the build, which then
                     // finished without it
-                    if gate.item_failed.is_none() {
-                        if let Ok(failures) = failures.get(root) {
-                            let failed = failures.sorted();
-                            gate.item_failed = gate
-                                .requested
-                                .iter()
-                                .find(|urn| model_failed(&failed, urn))
-                                .cloned();
-                        }
-                    }
+                    note_item_failure(&mut gate, failures.get(root).ok());
                 }
                 LoadingState::Loading => {
                     // a build is under way after all: wait for its report
@@ -1618,6 +1611,7 @@ fn fit_to_bounds(
         gate.rebuild_expected = false;
         if state.loaded.is_none() && outfit_already_built(&built, &gate, &selection.shape.0) {
             state.loaded = Some(now - 1.0);
+            note_item_failure(&mut gate, failures.get(root).ok());
         }
     }
     if state.done {
@@ -1946,7 +1940,9 @@ fn fit_item(
             state.loaded = Some(now);
             // the item avatar wears only the item: a model of it that failed was left out of the
             // build, which then finished without it
-            if let (Some(urn), Ok(failures)) = (selection.shape.0.wearables.first(), failures.get(item)) {
+            if let (Some(urn), Ok(failures)) =
+                (selection.shape.0.wearables.first(), failures.get(item))
+            {
                 if model_failed(&failures.sorted(), urn) {
                     gate.item_failed = Some(urn.clone());
                 }
@@ -2001,7 +1997,9 @@ fn unity_item_scale(size: Vec3, orthographic: bool, aspect: f32) -> f32 {
         0.5 * size.length()
     } else {
         let frustum = 2.0 * UNITY_CAMERA_DISTANCE * 10f32.to_radians().tan();
-        size.max_element() / (0.7 * frustum * aspect.min(1.0))
+        // a panel with no width yet: as a square one, so the scale stays finite
+        let aspect = if aspect > 0.0 { aspect.min(1.0) } else { 1.0 };
+        size.max_element() / (0.7 * frustum * aspect)
     }
     .max(0.01)
 }
@@ -2111,6 +2109,25 @@ fn failure_message(gate: &mut LoadGate) -> Option<String> {
         .or_else(|| {
             emote.map(|urn| format!("the requested emote's model could not be loaded: {urn}"))
         })
+}
+
+/// Notes the first requested item whose model the avatar left out, unless one is noted already:
+/// on every path that counts the outfit as loaded, a build's report or none, so an update that
+/// leaves a broken item's outfit as it was still answers `error`.
+fn note_item_failure(gate: &mut LoadGate, failures: Option<&avatar::AvatarLoadFailures>) {
+    if gate.item_failed.is_none() {
+        if let Some(failures) = failures {
+            gate.item_failed = first_failed(&gate.requested, &failures.sorted());
+        }
+    }
+}
+
+/// The first of `requested` among an avatar's failed models.
+fn first_failed(requested: &[String], failed: &[Vec<String>; 3]) -> Option<String> {
+    requested
+        .iter()
+        .find(|urn| model_failed(failed, urn))
+        .cloned()
 }
 
 /// Whether `urn` is among an avatar's failed files (`AvatarLoadFailures::sorted`: bodies, models
@@ -2655,6 +2672,8 @@ mod tests {
         // orthographic: the bounding sphere to 1 m
         assert!((unity_item_scale(size, true, 0.5) - 0.5 * size.length()).abs() < 1e-6);
         assert_eq!(unity_item_scale(Vec3::ZERO, false, 1.0), 0.01);
+        // a panel with no width: finite, as a square one
+        assert_eq!(unity_item_scale(size, false, 0.0), square);
     }
 
     #[test]
@@ -2745,7 +2764,10 @@ mod tests {
         assert!(!model_failed(&none, urn));
         assert!(model_failed(&[vec![], vec![urn.to_owned()], vec![]], urn));
         assert!(model_failed(&[vec![], vec![], vec![urn.to_owned()]], urn));
-        assert!(model_failed(&[vec![], vec![urn.to_uppercase()], vec![]], urn));
+        assert!(model_failed(
+            &[vec![], vec![urn.to_uppercase()], vec![]],
+            urn
+        ));
         assert!(!model_failed(&[vec![urn.to_owned()], vec![], vec![]], urn));
         let other = "urn:decentraland:off-chain:base-avatars:other_hat".to_owned();
         assert!(!model_failed(&[vec![], vec![other], vec![]], urn));

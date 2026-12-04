@@ -146,8 +146,8 @@ good model sent under the urn of one that failed is built again. `controller_req
 (`getScreenshot`, `getMetrics`, `changeZoom`, `panCamera`, `changeCameraPosition`,
 `setUsername`, `cleanup`), `emote` (`play`, `stop`, `isPlaying`, sound getters) and
 `physics`, with `controller_response` back. Profiles resolve on the page through
-`/lambdas/profiles/{id}`, so the engine only receives urns. The avatar's body shape is the page's
-`bodyShape`, else the profile's, else the male body. So an item shown on its own with neither
+`/lambdas/profiles/{id}`, so the engine only receives urns. Outside the profile modes, the avatar's body
+shape is the page's `bodyShape`, else the profile's, else the male body. So an item shown on its own with neither
 (the Shop's item view, the creators' wearable drafts) is drawn from its male representation, and
 its screenshots and `getMetrics` counts come from that one; an item made only for the female body
 then locks the view to it. With a profile, `disableDefaultWearables` leaves the profile's wearables
