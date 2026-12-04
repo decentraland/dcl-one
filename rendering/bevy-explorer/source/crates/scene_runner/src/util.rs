@@ -13,7 +13,7 @@ use bevy::{
 use bevy_console::{ConsoleCommand, PrintConsoleLine};
 use common::{
     runtime_analytics::LoadingEvent,
-    structs::{PreviewCommand, PrimaryUser},
+    structs::{Landing, OutOfWorld, PreviewCommand, PrimaryUser},
     util::{JoinRelativeExt, TaskExt},
 };
 use console::{DoAddConsoleCommand, PendingConsoleResponses};
@@ -32,8 +32,9 @@ use crate::{
 
 pub struct SceneUtilPlugin;
 mod rapid_reload;
-mod reload_hold;
 pub mod settle;
+#[cfg(test)]
+mod tests;
 
 impl Plugin for SceneUtilPlugin {
     fn build(&self, app: &mut App) {
@@ -43,10 +44,7 @@ impl Plugin for SceneUtilPlugin {
         app.add_console_command::<ReloadCommand, _>(reload_command);
         app.init_resource::<settle::SceneWaits>();
         app.add_event::<LoadingEvent>();
-        app.add_plugins((
-            rapid_reload::RapidReloadPlugin,
-            reload_hold::ReloadHoldPlugin,
-        ));
+        app.add_plugins(rapid_reload::RapidReloadPlugin);
         app.add_preview_console_command::<ClearStoreCommand, _>(clear_store_command);
         app.add_systems(
             Update,
@@ -221,9 +219,9 @@ struct ReloadCommand {
 }
 
 fn reload_command(
+    mut commands: Commands,
     mut input: ConsoleCommand<ReloadCommand>,
     mut live_scenes: ResMut<LiveScenes>,
-    mut hold: ResMut<reload_hold::ReloadHold>,
     targets: ParcelReloadTarget,
     mut waits: ResMut<settle::SceneWaits>,
     mut pending: ResMut<PendingConsoleResponses>,
@@ -249,7 +247,8 @@ fn reload_command(
         }
         match hash {
             Some(hash) => {
-                let Some(replaced) = reload_hash(&mut live_scenes, &mut hold, &hash) else {
+                let Some(replaced) = reload_hash(&mut live_scenes, &targets, &mut commands, &hash)
+                else {
                     input.reply_failed(format!("{hash} not found"));
                     return;
                 };
@@ -264,7 +263,7 @@ fn reload_command(
                 input.reply_failed("--wait waits for one scene: give its hash or --current")
             }
             None => {
-                live_scenes.scenes.clear();
+                reload_all(&mut live_scenes, &targets, &mut commands);
                 input.reply_ok("all scenes reloaded");
             }
         }
@@ -276,13 +275,13 @@ fn reload_command(
 #[derive(bevy::ecs::system::SystemParam)]
 struct ParcelReloadTarget<'w, 's> {
     pointers: Res<'w, ScenePointers>,
-    player: Query<'w, 's, &'static GlobalTransform, With<PrimaryUser>>,
+    player: Query<'w, 's, (Entity, &'static GlobalTransform), With<PrimaryUser>>,
     scenes: Query<'w, 's, &'static RendererSceneContext, Without<SuperUserScene>>,
 }
 
 impl ParcelReloadTarget<'_, '_> {
     fn parcel_hash(&self) -> Option<&str> {
-        let player = self.player.single().ok()?;
+        let (_, player) = self.player.single().ok()?;
         self.pointers
             .scene_hash(crate::vec3_to_parcel(player.translation()))
             .ok()
@@ -300,16 +299,36 @@ impl ParcelReloadTarget<'_, '_> {
         (!scene.is_portable && scene.sender().is_some() && scene.hash.as_ref() == hash)
             .then_some(hash)
     }
+
+    /// Keeps the player where they stand until the parcel scene under them can hold them again,
+    /// unless a landing is already under way.
+    fn hold_player(&self, commands: &mut Commands) {
+        if let Ok((player, transform)) = self.player.single() {
+            commands.entity(player).try_insert_if_new(OutOfWorld {
+                landing: Landing::Stay(transform.translation()),
+            });
+        }
+    }
 }
 
 fn reload_hash(
     scenes: &mut LiveScenes,
-    hold: &mut reload_hold::ReloadHold,
+    targets: &ParcelReloadTarget,
+    commands: &mut Commands,
     hash: &str,
 ) -> Option<Entity> {
     let replaced = scenes.scenes.remove(hash)?;
-    hold.arm(hash);
+    if targets.parcel_hash() == Some(hash) {
+        targets.hold_player(commands);
+    }
     Some(replaced)
+}
+
+fn reload_all(scenes: &mut LiveScenes, targets: &ParcelReloadTarget, commands: &mut Commands) {
+    scenes.scenes.clear();
+    if targets.parcel_hash().is_some() {
+        targets.hold_player(commands);
+    }
 }
 
 #[derive(clap::Parser, ConsoleCommand)]
@@ -319,8 +338,10 @@ struct ClearStoreCommand {
 }
 
 fn clear_store_command(
+    mut commands: Commands,
     mut input: ConsoleCommand<ClearStoreCommand>,
     mut live_scenes: ResMut<LiveScenes>,
+    targets: ParcelReloadTarget,
     contexts: Query<&RendererSceneContext>,
     mut clear_task: Local<Option<Task<()>>>,
 ) {
@@ -359,9 +380,7 @@ fn clear_store_command(
         };
 
         if let Some(hash) = hash {
-            if let Some(ctx) = live_scenes
-                .scenes
-                .remove(&hash)
+            if let Some(ctx) = reload_hash(&mut live_scenes, &targets, &mut commands, &hash)
                 .and_then(|e| contexts.get(e).ok())
             {
                 let storage_digest =
@@ -374,8 +393,7 @@ fn clear_store_command(
             }
             live_scenes.block_new_scenes = clear_task.is_some();
         } else {
-            // all
-            live_scenes.scenes.clear();
+            reload_all(&mut live_scenes, &targets, &mut commands);
             remove(project_directories.data_local_dir(), "LocalStorage");
             live_scenes.block_new_scenes = clear_task.is_some();
         }
@@ -383,9 +401,10 @@ fn clear_store_command(
 }
 
 fn handle_preview_command(
+    mut commands: Commands,
     mut events: EventReader<PreviewCommand>,
     mut live_scenes: ResMut<LiveScenes>,
-    mut hold: ResMut<reload_hold::ReloadHold>,
+    targets: ParcelReloadTarget,
     scenes: Query<&RendererSceneContext>,
     mut toaster: Toaster,
 ) {
@@ -413,7 +432,7 @@ fn handle_preview_command(
                         continue;
                     }
                 };
-                reload_hash(&mut live_scenes, &mut hold, hash);
+                reload_hash(&mut live_scenes, &targets, &mut commands, hash);
             }
         }
     }

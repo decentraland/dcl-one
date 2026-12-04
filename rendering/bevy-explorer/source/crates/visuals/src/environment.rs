@@ -730,7 +730,7 @@ mod tests {
             PortableSource::new("pid".to_owned(), None, None, true),
         );
         let player = world
-            .spawn((GlobalTransform::default(), OutOfWorld { spawn_point: None }))
+            .spawn((GlobalTransform::default(), OutOfWorld::default()))
             .id();
         world.insert_resource(PrimaryPlayerRes(player));
         app.update();

@@ -8,7 +8,9 @@ use bevy::{
 use common::{
     rpc::{RpcCall, RpcCallEvent, RpcResultSender},
     runtime_analytics::{LoadingEvent, LoadingOrigin},
-    structs::{AvatarDynamicState, PermissionType, PrimaryUser, ReturnedToWorld, SpawnPoint},
+    structs::{
+        AvatarDynamicState, Landing, PermissionType, PrimaryUser, ReturnedToWorld, SpawnPoint,
+    },
 };
 use comms::global_crdt::ForeignPlayer;
 use ipfs::{ChangeRealmEvent, RealmInitialLocation};
@@ -172,7 +174,7 @@ pub fn teleport_player(
         transform.translation.z = -to.y as f32 * 16.0 - 8.0;
         dynamic_state.velocity = Vec3::ZERO;
         if let Ok(mut commands) = commands.get_entity(ent) {
-            commands.try_insert(OutOfWorld { spawn_point });
+            commands.try_insert(OutOfWorld::at_spawn_point(spawn_point));
         }
 
         debug!("teleport -> none");
@@ -218,12 +220,82 @@ fn default_spawn_points(spawn_points: &[SpawnPoint]) -> Vec<&SpawnPoint> {
 fn end_landing(commands: &mut Commands, player: Entity, out_of_world: &OutOfWorld, found: bool) {
     let mut player = commands.entity(player);
     player.remove::<OutOfWorld>();
-    if let Some(name) = &out_of_world.spawn_point {
+    if let Some(name) = out_of_world.spawn_point() {
         player.insert(LastNamedLanding {
             name: name.clone(),
             found,
         });
     }
+}
+
+/// A free spot on the scene's spawn point named `name` (compared in lowercase), or on its default
+/// ones, away from other players, and whether the scene had the named one.
+fn spawn_position(
+    context: &RendererSceneContext,
+    collider_data: Option<Mut<SceneColliderData>>,
+    foreign_players: &Query<&GlobalTransform, With<ForeignPlayer>>,
+    name: Option<&str>,
+) -> (Vec3, bool) {
+    let other_positions = foreign_players
+        .iter()
+        .map(|gt| gt.translation())
+        .collect::<Vec<_>>();
+    let base_position = Vec3::new(context.base.x as f32, 0.0, -context.base.y as f32) * PARCEL_SIZE;
+
+    let rng = &mut rand::thread_rng();
+    let mut best_distance = 0.0;
+    let mut best_position = Vec3::new(
+        rng.gen_range(0.0..PARCEL_SIZE),
+        1000.0,
+        -rng.gen_range(0.0..PARCEL_SIZE),
+    ) + base_position;
+    best_position.y = 1000.0
+        - collider_data
+            .and_then(|mut cd| cd.get_ground(best_position))
+            .map(|(h, _)| h)
+            .unwrap_or(1000.0);
+    let mut count = 100;
+
+    // the spawn point this landing names, when the scene has it; without one, spawn
+    // points marked `default` take precedence, and a scene without any uses them all
+    let named = name.and_then(|name| {
+        let found = named_spawn_point(&context.spawn_points, name);
+        if found.is_none() {
+            debug!(
+                "scene {} has no spawn point named {name:?}, using its default",
+                context.hash
+            );
+        }
+        found
+    });
+    let spawn_points = match named {
+        Some(named) => vec![named],
+        None => default_spawn_points(&context.spawn_points),
+    };
+
+    if !spawn_points.is_empty() {
+        while best_distance < 0.75 && count > 0 {
+            let spawn_point = spawn_points.choose(rng).unwrap();
+            let aabb = spawn_point.position.bounding_box();
+            let position = base_position
+                + Vec3::new(
+                    rng.gen_range(aabb.0.x..=aabb.1.x),
+                    rng.gen_range(aabb.0.y..=aabb.1.y),
+                    -rng.gen_range(aabb.0.z..=aabb.1.z),
+                );
+            let distance = other_positions
+                .iter()
+                .fold(0.75, |d, other| f32::min(d, (position - *other).length()));
+            if distance > best_distance {
+                best_distance = distance;
+                best_position = position;
+            }
+
+            count -= 1;
+        }
+    }
+
+    (best_position, named.is_some())
 }
 
 pub(crate) fn handle_out_of_world(
@@ -335,69 +407,18 @@ pub(crate) fn handle_out_of_world(
                 context.tick_number
             );
 
-            let other_positions = foreign_players
-                .iter()
-                .map(|gt| gt.translation())
-                .collect::<Vec<_>>();
-            let base_position =
-                Vec3::new(context.base.x as f32, 0.0, -context.base.y as f32) * PARCEL_SIZE;
-
-            let rng = &mut rand::thread_rng();
-            let mut best_distance = 0.0;
-            let mut best_position = Vec3::new(
-                rng.gen_range(0.0..PARCEL_SIZE),
-                1000.0,
-                -rng.gen_range(0.0..PARCEL_SIZE),
-            ) + base_position;
-            best_position.y = 1000.0
-                - maybe_collider_data
-                    .and_then(|mut cd| cd.get_ground(best_position))
-                    .map(|(h, _)| h)
-                    .unwrap_or(1000.0);
-            let mut count = 100;
-
-            // the spawn point this landing names, when the scene has it; without one, spawn
-            // points marked `default` take precedence, and a scene without any uses them all
-            let named = out_of_world.spawn_point.as_ref().and_then(|name| {
-                let found = named_spawn_point(&context.spawn_points, name);
-                if found.is_none() {
-                    debug!(
-                        "scene {} has no spawn point named {name:?}, using its default",
-                        context.hash
-                    );
-                }
-                found
-            });
-            let spawn_points = match named {
-                Some(named) => vec![named],
-                None => default_spawn_points(&context.spawn_points),
+            let (position, found) = match &out_of_world.landing {
+                Landing::Stay(position) => (*position, false),
+                Landing::SpawnPoint(name) => spawn_position(
+                    context,
+                    maybe_collider_data,
+                    &foreign_players,
+                    name.as_deref(),
+                ),
             };
-
-            if !spawn_points.is_empty() {
-                while best_distance < 0.75 && count > 0 {
-                    let spawn_point = spawn_points.choose(rng).unwrap();
-                    let aabb = spawn_point.position.bounding_box();
-                    let position = base_position
-                        + Vec3::new(
-                            rng.gen_range(aabb.0.x..=aabb.1.x),
-                            rng.gen_range(aabb.0.y..=aabb.1.y),
-                            -rng.gen_range(aabb.0.z..=aabb.1.z),
-                        );
-                    let distance = other_positions
-                        .iter()
-                        .fold(0.75, |d, other| f32::min(d, (position - *other).length()));
-                    if distance > best_distance {
-                        best_distance = distance;
-                        best_position = position;
-                    }
-
-                    count -= 1;
-                }
-            }
-
-            debug!("chose {best_position}");
-            t.translation = best_position;
-            end_landing(&mut commands, player, out_of_world, named.is_some());
+            debug!("chose {position}");
+            t.translation = position;
+            end_landing(&mut commands, player, out_of_world, found);
             let outcome = if context.broken() {
                 ReturnedToWorld::SceneBroken
             } else {
@@ -599,9 +620,7 @@ mod tests {
         let player = world
             .spawn((
                 PrimaryUser::default(),
-                OutOfWorld {
-                    spawn_point: spawn_point.map(str::to_owned),
-                },
+                OutOfWorld::at_spawn_point(spawn_point.map(str::to_owned)),
                 Transform::from_xyz(8.0, 0.0, -8.0),
             ))
             .id();
@@ -683,6 +702,25 @@ mod tests {
     }
 
     #[test]
+    fn a_reload_landing_puts_the_player_back_where_they_stood() {
+        let (mut world, player) = landing(None, Some((None, two_spawn_points())));
+        let stood = Vec3::new(5.0, 7.0, -6.0);
+        world.entity_mut(player).insert(OutOfWorld {
+            landing: Landing::Stay(stood),
+        });
+
+        world.run_system_once(handle_out_of_world).unwrap();
+
+        assert!(!world.entity(player).contains::<OutOfWorld>());
+        assert_eq!(
+            world.entity(player).get::<Transform>().unwrap().translation,
+            stood
+        );
+        assert_eq!(returned(&world), vec![ReturnedToWorld::SceneReady]);
+        assert_eq!(last_named(&world, player), None);
+    }
+
+    #[test]
     fn a_release_records_the_final_parcel_once() {
         let (mut world, _) = landing(None, None);
 
@@ -744,8 +782,8 @@ mod tests {
                 .entity(player)
                 .get::<OutOfWorld>()
                 .unwrap()
-                .spawn_point
-                .as_deref(),
+                .spawn_point()
+                .map(String::as_str),
             Some("roof")
         );
         assert_eq!(returned(&world), vec![]);
@@ -833,7 +871,7 @@ mod tests {
         app.world()
             .entity(player)
             .get::<OutOfWorld>()
-            .map(|out_of_world| out_of_world.spawn_point.clone())
+            .map(|out_of_world| out_of_world.spawn_point().cloned())
     }
 
     fn realm_changes(app: &App) -> usize {
@@ -1103,9 +1141,7 @@ mod tests {
             .world_mut()
             .spawn((
                 PrimaryUser::default(),
-                OutOfWorld {
-                    spawn_point: Some("roof".to_owned()),
-                },
+                OutOfWorld::at_spawn_point(Some("roof".to_owned())),
                 Transform::from_xyz(8.0, 0.0, -8.0),
                 GlobalTransform::default(),
                 AvatarDynamicState::default(),
