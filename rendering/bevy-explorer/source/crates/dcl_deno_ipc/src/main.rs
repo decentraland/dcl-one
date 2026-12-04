@@ -128,7 +128,7 @@ fn main() -> Result<()> {
         .unwrap();
 
     let mut args = env::args().skip(1);
-    let name_str = args.next().context("no socket name provided")?;
+    let name_str = args.next().context("No socket name provided")?;
     if let Some(arg) = args.next() {
         anyhow::bail!("unknown argument {arg}");
     }
