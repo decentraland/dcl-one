@@ -461,35 +461,56 @@ fn a_mirror_reads_the_subgraphs_lamb2_defaults_to() {
     }
 }
 
-/// lamb2's defaults for a mirror's profile snapshots and /about parcel
-/// view; island and journey leave both to the node's own routes.
+/// lamb2's default for a mirror's /about parcel view; island and journey
+/// draw their own minimap.
 #[test]
-fn a_mirror_names_lamb2_snapshot_and_parcel_view_hosts() {
+fn a_mirror_names_lamb2_parcel_view_host() {
     let mirror = expanded(Posture::Mirror, &[]);
-    assert_eq!(
-        mirror["PROFILE_CDN_BASE_URL"],
-        "https://profile-images.decentraland.org"
-    );
     assert_eq!(
         mirror["MAP_PARCEL_VIEW_URL"],
         "https://api.decentraland.org/v1/minimap.png"
     );
     for posture in [Posture::Island, Posture::Journey] {
         let got = expanded(posture, &[]);
-        assert!(!got.contains_key("PROFILE_CDN_BASE_URL"), "{posture:?}");
         assert!(!got.contains_key("MAP_PARCEL_VIEW_URL"), "{posture:?}");
     }
     let c = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, "mirror")]);
     assert_eq!(
-        c.market_upstreams.profile_cdn_base_url.as_deref(),
-        Some("https://profile-images.decentraland.org")
-    );
-    assert_eq!(
         c.map_urls().parcel_view,
         "https://api.decentraland.org/v1/minimap.png"
     );
-    let island = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, "island")]);
-    assert!(island.market_upstreams.profile_cdn_base_url.is_none());
+}
+
+/// No posture sets a base for the profile snapshots, so they name this
+/// node's `/profile-images`; a mirror keeps the upstream that route reads a
+/// face from, and a base the operator sets is kept.
+#[test]
+fn every_posture_leaves_profile_snapshots_on_this_node() {
+    for posture in Posture::ALL {
+        let got = expanded(posture, &[]);
+        assert!(!got.contains_key("PROFILE_CDN_BASE_URL"), "{posture:?}");
+        let c = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+        ]);
+        assert!(
+            c.market_upstreams.profile_cdn_base_url.is_none(),
+            "{posture:?}"
+        );
+    }
+    assert_eq!(
+        expanded(Posture::Mirror, &[])["PROFILE_IMAGES_ORIGIN_URL"],
+        "https://profile-images.decentraland.org"
+    );
+    let set = parsed(&[
+        ("DATABASE_URL", "postgres:///catalyst"),
+        (ENV, "mirror"),
+        ("PROFILE_CDN_BASE_URL", "https://images.example.test"),
+    ]);
+    assert_eq!(
+        set.market_upstreams.profile_cdn_base_url.as_deref(),
+        Some("https://images.example.test")
+    );
 }
 
 /// A mirror may not blank the readers that filter its profiles; an island
@@ -1073,7 +1094,10 @@ fn the_asset_bundle_function_is_off_under_every_posture() {
             "{}",
             posture.name()
         );
-        let c = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, posture.name())]);
+        let c = parsed(&[
+            ("DATABASE_URL", "postgres:///catalyst"),
+            (ENV, posture.name()),
+        ]);
         assert!(
             Config::non_empty(&c.admin.abgen_lambda_function).is_none(),
             "{}",

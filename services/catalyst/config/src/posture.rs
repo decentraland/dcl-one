@@ -635,13 +635,15 @@ const ROWS: &[Row] = &[
         "PROFILE_IMAGES_ORIGIN_URL",
         "https://profile-images.decentraland.org",
     ),
-    // lamb2's default snapshot base: a mirror's profiles name Decentraland's
-    // profile images, as the Catalyst it replaces does; island and journey
-    // name their own `/profile-images`.
+    // Every posture's profiles name this node's `/profile-images`, which a
+    // mirror fills from `PROFILE_IMAGES_ORIGIN_URL` above. lamb2's default,
+    // Decentraland's host, redirects a browser to a bucket whose answer has
+    // CORS headers only for a request with `Origin`, so a copy a page cached
+    // for an `<img>` fails a later `fetch` of the same url.
     row(
         "upstreams",
         "PROFILE_CDN_BASE_URL",
-        Is("https://profile-images.decentraland.org"),
+        Own("<PUBLIC_URL>/profile-images"),
         Own("<PUBLIC_URL>/profile-images"),
         Own("<PUBLIC_URL>/profile-images"),
     ),
