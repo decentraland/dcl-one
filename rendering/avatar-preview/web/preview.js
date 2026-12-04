@@ -30,7 +30,8 @@ async function loadModule() {
   try {
     await module.default(wasm);
   } catch (first) {
-    console.warn('avatar preview: module download failed, retrying without the cache', first);
+    // any failure is retried once: an aborted download can also surface as a compile error
+    console.warn('avatar preview: module failed to load, retrying once without the cache', first);
     // Two frames downloading the same module at once can make the browser fail one of them
     // (net::ERR_CACHE_WRITE_FAILURE with an in-memory cache). The glue keeps its instance only
     // after a success, so a second call starts clean; bypassing the cache avoids the failed write.
@@ -243,12 +244,19 @@ class NotFound extends Error {}
 
 const getJson = async (url) => {
   const response = await fetch(url);
-  if (response.status === 404) throw new NotFound(`${url}: 404`);
-  if (!response.ok) throw new Error(`${url}: ${response.status}`);
+  if (!response.ok) {
+    // the body is not read: let the browser drop it
+    response.body?.cancel().catch(() => {});
+    if (response.status === 404) throw new NotFound(`${url}: 404`);
+    throw new Error(`${url}: ${response.status}`);
+  }
   return response.json();
 };
 
 const STOCK_PROFILES = 159; // default1 .. default159
+
+// `default` or one of the stock profiles' own ids
+const isStock = (id) => id === 'default' || (/^default[1-9]\d*$/.test(id) && Number(id.slice(7)) <= STOCK_PROFILES);
 
 // a stable pick of a stock profile for a profile that does not exist: the same id always gets the
 // same avatar (FNV-1a over the lower-cased id)
@@ -264,7 +272,8 @@ function stockFor(id) {
 // showing a person's avatar still has one to show, and always the same one. A lookup that fails any
 // other way is an error. With `fallback: false` a missing profile gives null instead.
 async function fetchProfile(peer, profile, { fallback = true } = {}) {
-  const stock = /^default\d*$/.test(profile);
+  // only `default` and the stock ids end the fallback; any other id the catalyst does not know falls back
+  const stock = isStock(profile);
   if (profile === 'default') profile = `default${Math.floor(Math.random() * STOCK_PROFILES) + 1}`;
   let avatar;
   try {
