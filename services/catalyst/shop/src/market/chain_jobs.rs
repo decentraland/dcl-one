@@ -1423,6 +1423,9 @@ pub fn projections(
 }
 
 /// Includes explicitly enabled projections even when their RPC is missing.
+/// The committee index is the exception: it is on by default, so a node that
+/// never asked for it and has no Polygon endpoint expects no cursor from it
+/// (the startup line still names the endpoint it would need).
 pub fn expected_cursors(
     state: &Arc<MarketplaceState>,
     net: ChainNet,
@@ -1532,13 +1535,15 @@ fn visit_projections(
     if settings.committee_enabled && net == ChainNet::Matic {
         let index = super::committee_index::CommitteeIndex::for_chain(chain_id)
             .expect("validated Polygon index chain");
-        add(
-            "committee-index",
-            state.polygon_index_rpc_url(),
-            Arc::new(move || Arc::new(index)),
-            None,
-            market_cfg(),
-        );
+        if let Some(url) = state.polygon_index_rpc_url() {
+            add(
+                "committee-index",
+                Some(url),
+                Arc::new(move || Arc::new(index)),
+                None,
+                market_cfg(),
+            );
+        }
     }
     if settings.collections_enabled && net == ChainNet::Matic {
         let factories = super::collections_index::Factories::for_chain(chain_id)
