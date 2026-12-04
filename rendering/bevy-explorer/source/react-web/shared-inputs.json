@@ -14742,7 +14742,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Glyphs.tsx",
-      "sha256": "65c007487751cbfe9a49efd78d01878dcde02899d708c60a13887a0e4cda6c76"
+      "sha256": "18e23fc041b9d48e805b457ee2119b78a4394e07c97b80294144137dc25a3258"
     },
     {
       "path": "library/ui/apps/hud/design/HeaderButton.tsx",
@@ -18746,7 +18746,7 @@
     },
     {
       "path": "library/ui/apps/sites/places/PlaceDetail.tsx",
-      "sha256": "bdce7edf5a313a103bb48dfc6268b6d4e00d235dd54c512baa2587414089f800"
+      "sha256": "62a8d229571f8db2940f9810235f28166e73eaf0ecf1062c3e990c66268c3f38"
     },
     {
       "path": "library/ui/apps/sites/places/PlaceGrid.module.css",
@@ -18766,11 +18766,11 @@
     },
     {
       "path": "library/ui/apps/sites/places/cards/PlaceCardSlot.tsx",
-      "sha256": "df5a6c34d929e9e64d7f698f96d8b6ed120364d5e3dffd97143d1a02f6ff026e"
+      "sha256": "a0a410eda4f27c4f8283ee32a717acacc10d9d90d70345d423e55a1e6489881c"
     },
     {
       "path": "library/ui/apps/sites/places/cards/types.ts",
-      "sha256": "1c92d71d5b2fb2bab041ba18285ba31373fd1ac37a4d7888b8f98d51fd356657"
+      "sha256": "227e6dc8ae5e738df4b7a3922ab3a77a7d92699e7c6708419ef28c0d13a8b7ee"
     },
     {
       "path": "library/ui/apps/sites/places/foundation.svg",
@@ -70189,6 +70189,21 @@
     {
       "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
       "to": "library/ui/components/Modal/Modal.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/places/PlaceDetail.tsx",
+      "to": "library/ui/components/Spinner/Spinner.tsx",
       "kind": "test:runtime"
     },
     {
