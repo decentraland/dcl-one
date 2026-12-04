@@ -64,16 +64,24 @@ impl Paths {
 
     /// Both paths are still FIFOs.
     pub fn check_fifos(&self) -> std::io::Result<()> {
-        use std::os::unix::fs::FileTypeExt;
-        for path in [&self.ctl_in, &self.ctl_out] {
-            if !std::fs::symlink_metadata(path)?.file_type().is_fifo() {
+        self.fifo_ids().map(|_| ())
+    }
+
+    /// The `(st_dev, st_ino)` of `ctl.in` and `ctl.out`; an error unless both are FIFOs.
+    fn fifo_ids(&self) -> std::io::Result<[(u64, u64); 2]> {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let mut ids = [(0, 0); 2];
+        for (id, path) in ids.iter_mut().zip([&self.ctl_in, &self.ctl_out]) {
+            let meta = std::fs::symlink_metadata(path)?;
+            if !meta.file_type().is_fifo() {
                 return Err(std::io::Error::other(format!(
                     "{} is no longer a FIFO",
                     path.display()
                 )));
             }
+            *id = (meta.dev(), meta.ino());
         }
-        Ok(())
+        Ok(ids)
     }
 
     /// Creates both FIFOs unless they exist; a non-FIFO at either path is an error.
@@ -306,8 +314,10 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
 /// Opens `ctl.out` for reading and `ctl.in` for writing at the same time; each blocks until
 /// the engine opens the other end. When one open fails, the other is released by opening its
 /// counterpart without blocking, so a failure never leaves a thread parked on a FIFO. A path
-/// that stops being a FIFO while an open is parked is an error at once.
+/// that stops being a FIFO, or becomes another FIFO, while an open is parked is an error at once.
 fn open_pair(paths: &Paths) -> std::io::Result<(File, File)> {
+    // a missing or wrong path is left to its open to report
+    let ids = paths.fifo_ids().ok();
     let (tx, rx) = std::sync::mpsc::channel();
     let spawn_open = |path: PathBuf, write: bool, tx: std::sync::mpsc::Sender<_>| {
         std::thread::spawn(move || {
@@ -331,7 +341,13 @@ fn open_pair(paths: &Paths) -> std::io::Result<(File, File)> {
                     break;
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    let replaced = paths.check_fifos().err();
+                    // a FIFO re-created at the path is still a FIFO: only its inode tells
+                    let replaced = match (paths.fifo_ids(), ids) {
+                        (Ok(now), Some(before)) if now != before => {
+                            Some(std::io::Error::other("a control FIFO was re-created"))
+                        }
+                        (now, _) => now.err(),
+                    };
                     if replaced.is_some() || failure.is_some() {
                         release(paths, stdout.is_none(), stdin.is_none());
                     }
@@ -711,6 +727,33 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
         std::fs::remove_file(&paths.ctl_in).unwrap();
         std::fs::write(&paths.ctl_in, "not a fifo").unwrap();
+        let result = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("open_pair stayed parked");
+        assert!(result.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_fifo_recreated_while_the_opens_are_parked_is_an_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "ssv-recreated-{}",
+            &uuid::Uuid::new_v4().to_string()[..8]
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = Paths::in_dir(&dir);
+        paths.create_fifos().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = paths.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_pair(&p).map(|_| ()));
+        });
+        // no engine yet: both opens park on the FIFOs
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        // the parked open keeps the old inode alive, so the new FIFO gets another number
+        std::fs::remove_file(&paths.ctl_in).unwrap();
+        paths.create_fifos().unwrap();
+        assert!(paths.check_fifos().is_ok());
         let result = rx
             .recv_timeout(Duration::from_secs(5))
             .expect("open_pair stayed parked");
