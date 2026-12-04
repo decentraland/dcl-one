@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pin the launcher only after the platform archives agree on a version: the four required
 ones, plus Linux ARM64 when it was built (it is not required until its lane has passed on main
-once; without it the launcher does not name it)."""
+once; without it, or when it could not be published, the launcher does not name it)."""
 import argparse
 import json
 import re
@@ -12,7 +12,7 @@ import tarfile
 OPTIONAL = ('linux-arm64',)
 
 
-def pin_launcher(archives, launcher, revision):
+def pin_launcher(archives, launcher, revision, unpublished=()):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Invalid source revision")
     package = json.loads(launcher.read_text())
@@ -21,6 +21,8 @@ def pin_launcher(archives, launcher, revision):
     optional = {package['name'] + '-' + platform for platform in OPTIONAL}
     if set(package['optionalDependencies']) != expected | optional:
         raise ValueError('The launcher must declare exactly the five supported platforms')
+    if not set(unpublished) <= optional:
+        raise ValueError('Only an optional platform package may stay unpublished')
     versions = {}
     for path in sorted(archives.glob('*.tgz')):
         with tarfile.open(path, 'r:gz') as archive:
@@ -40,9 +42,10 @@ def pin_launcher(archives, launcher, revision):
         raise ValueError('Platform version does not identify the checked-out source revision')
     package['version'] = version
     package['commit'] = revision
-    # a platform that was not built is left out rather than pinned to a version never published
+    # a platform that was not built or not published is left out rather than pinned to a version
+    # never published
     package['optionalDependencies'] = {name: version for name in package['optionalDependencies']
-                                       if name in versions}
+                                       if name in versions and name not in unpublished}
     launcher.write_text(json.dumps(package, indent=2) + '\n')
     return package['version']
 
@@ -52,8 +55,11 @@ def main():
     parser.add_argument('archives', type=Path)
     parser.add_argument('launcher', type=Path)
     parser.add_argument('--revision', required=True)
+    parser.add_argument('--unpublished', action='append', default=[], metavar='PACKAGE',
+                        help='optional platform package that could not be published')
     args = parser.parse_args()
-    print(f'Validated the platform packages at {pin_launcher(args.archives, args.launcher, args.revision)}')
+    version = pin_launcher(args.archives, args.launcher, args.revision, args.unpublished)
+    print(f'Validated the platform packages at {version}')
 
 
 if __name__ == '__main__':

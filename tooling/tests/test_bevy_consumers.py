@@ -132,6 +132,20 @@ class PlatformPackageTests(unittest.TestCase):
         result = json.loads(self.launcher.read_text())
         self.assertEqual(set(result['optionalDependencies']), set(self.names) - {arm64})
 
+    def test_an_unpublished_arm64_package_is_left_out_of_the_launcher(self):
+        arm64 = self.package['name'] + '-linux-arm64'
+        for name in self.names:
+            self.archive(name)
+        packages.pin_launcher(self.root, self.launcher, "a" * 40)
+        pinned = self.launcher.read_text()
+        with self.assertRaises(ValueError):
+            packages.pin_launcher(self.root, self.launcher, "a" * 40, [self.package['name'] + '-linux-x64'])
+        self.assertEqual(self.launcher.read_text(), pinned)
+        packages.pin_launcher(self.root, self.launcher, "a" * 40, [arm64])
+        result = json.loads(self.launcher.read_text())
+        self.assertEqual(result['optionalDependencies'],
+                         {name: '0.1.0-42.commit-aaaaaaa' for name in self.names if name != arm64})
+
     def test_partial_mixed_or_duplicate_archives_never_modify_launcher(self):
         original = self.launcher.read_text()
         for name in self.names[:-1]:
