@@ -499,6 +499,8 @@ Limits that spend here, by scope (the key in parentheses):
 | `shop.trades_signer` (signer) | 30 a minute | each signed trade post |
 | `shop.studio_grants` (operator) | 60 a minute | each grant request of a wallet that acts for the studio |
 | `shop.fed_calls` (signer) | 120 a minute | each signed Shop federation call |
+| `shop.tip_forwards` (signer) | 30 a minute | each signed tip forward, after its signature verifies; the loose budgets per client source before it stay in the process's memory |
+| `shop.wert_signatures` (wallet) | `WERT_SIGN_REQUESTS_PER_MINUTE` a minute, 10 by default | each Wert signing request that passed the wallet and allow-list checks |
 | `explore.place_reports_wallet` (reporter) | 20 an hour | each place report, by either route, once its place is found |
 | `explore.place_reports_network` (client network, IPv6 by its /64) | 60 an hour | the same report, after the wallet's spend, when its network is known; a refusal refunds the wallet |
 | `explore.poster_uploads` (signer) | 30 an hour | each event poster upload |

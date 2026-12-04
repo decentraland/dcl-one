@@ -304,7 +304,8 @@ needs four settings:
 - `WERT_API_KEY`, or `WERT_API_KEY_FILE`.
 
 Without them, the route answers 503 naming them. A partial set fails startup. The
-route writes nothing to the database, so it answers while `DATA_WRITES_ENABLED` is off.
+route writes only its signing budget row (`ops.rate_limit_buckets`), so it answers while
+`DATA_WRITES_ENABLED` is off.
 
 The startup allow-list uses the node's marketplace and CollectionStore addresses, the
 configured CreditsManager on `COLLECTIONS_CHAIN_ID`, and Builder's Polygon CollectionManager
@@ -321,9 +322,11 @@ network, contract and signing target. The route checks both wallet fields and th
 allow-list before spending a token. An exhausted wallet receives 429 before partner
 signing or session creation. `Retry-After` is the wait for the next token in the charged
 bucket, rounded up to whole seconds with a minimum of one. With the default limit,
-a fully depleted bucket earns a token in six seconds. At limiter capacity, wallets
-assigned to the same overflow bucket share its quota. Each replica has its own
-in-memory budget, which starts fresh on restart.
+a fully depleted bucket earns a token in six seconds. The budget is one for the node:
+every `serve` process spends the same bucket in the database, so it survives a restart
+and does not grow with the process count. When the database does not answer a spend
+within 250 ms, the process applies its own in-memory budget of the same size for that
+request.
 
 The Transak card on-ramp (`/v1/transak/widget-url`, `/v1/transak/orders/{id}` and
 `PUT /v1/transak/access-token`, under `/shop-api` and `/marketplace-api`) needs
