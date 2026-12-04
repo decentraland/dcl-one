@@ -1,0 +1,20 @@
+{
+  "query": "profile=0x0000000000000000000000000000000000000001&debug=1",
+  "steps": [
+    {"probe": "window.__messages.some((m) => m.type === 'load')"},
+    {"probe": "window.__messages.some((m) => m.type === 'error')"}
+  ],
+  "expect": [
+    {"step": 0, "equals": true},
+    {"step": 1, "equals": false}
+  ],
+  "results": {
+    "production": {
+      "renderer": "wearable-preview.decentraland.org, with and without unity=true: the profile answers 404, the page posts load and draws a default avatar (no error)"
+    },
+    "before": {
+      "renderer": "dcl.dev/avatar-preview",
+      "posted": "ready, then error (the profile lookup answered 404), no load"
+    }
+  }
+}

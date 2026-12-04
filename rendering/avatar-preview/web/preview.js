@@ -237,22 +237,35 @@ function onEngineEvent(json) {
 // --- resolving options into commands ---
 const hex = (c) => '#' + [c.r, c.g, c.b].map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('');
 
+class NotFound extends Error {}
+
 const getJson = async (url) => {
   const response = await fetch(url);
+  if (response.status === 404) throw new NotFound(`${url}: 404`);
   if (!response.ok) throw new Error(`${url}: ${response.status}`);
   return response.json();
 };
 
 // `default` picks one of the stock profiles, as wearable-preview does; a content hash is a profile
-// entity; anything else is an address the lambdas resolve
+// entity; anything else is an address the lambdas resolve. A profile the catalyst does not have (a
+// 404, or an answer with no avatar) draws a stock profile instead, as wearable-preview does: hosts
+// ask for any address, and a person without a profile still has a default avatar. A lookup that
+// fails any other way is an error.
 async function fetchProfile(peer, profile) {
-  if (profile === 'default') profile = `default${Math.floor(Math.random() * 159) + 1}`;
-  const json = /^(bafy|Qm)/.test(profile)
-    ? (await getJson(`${peer}/content/contents/${profile}`)).metadata
-    : await getJson(`${peer}/lambdas/profiles/${profile}`);
-  const avatar = json?.avatars?.[0]?.avatar;
-  if (!avatar) throw new Error(`profile ${profile}: no avatar`);
-  return avatar;
+  const stock = profile === 'default';
+  if (stock) profile = `default${Math.floor(Math.random() * 159) + 1}`;
+  let avatar;
+  try {
+    const json = /^(bafy|Qm)/.test(profile)
+      ? (await getJson(`${peer}/content/contents/${profile}`)).metadata
+      : await getJson(`${peer}/lambdas/profiles/${profile}`);
+    avatar = json?.avatars?.[0]?.avatar;
+  } catch (error) {
+    if (!(error instanceof NotFound)) throw error;
+  }
+  if (avatar) return avatar;
+  if (stock || /^default\d+$/.test(profile)) throw new Error(`profile ${profile}: no avatar`);
+  return fetchProfile(peer, 'default');
 }
 
 // a profile's body shape urn, or null when the profile does not resolve or names another shape

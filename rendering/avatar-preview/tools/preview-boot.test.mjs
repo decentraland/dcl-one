@@ -207,3 +207,37 @@ test('metrics refuse while an update is being applied, and are asked of the engi
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(page.response(after), { id: after, ok: true, result: { triangles: 540, materials: 1, textures: 1, meshes: 1, bodies: 1, entities: 1 } });
 });
+
+// the profile lookups of a page: the stock profiles answer with one avatar, `missing` as the fake
+// catalyst answers for the address under test
+const STOCK_AVATAR = { bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseMale', wearables: ['urn:decentraland:off-chain:base-avatars:eyebrows_00'], skin: { color: { r: 0.5, g: 0.4, b: 0.3 } } };
+const MISSING_ADDRESS = '0x0000000000000000000000000000000000000001';
+const profileFetch = (missing) => async (url) => {
+  const text = String(url);
+  if (text.includes(`/lambdas/profiles/${MISSING_ADDRESS}`)) return missing(text);
+  if (/\/lambdas\/profiles\/default\d+$/.test(text)) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
+  return null;
+};
+const outfitOf = (commands) => commands.filter((command) => command.op === 'outfit');
+
+test('a profile that does not exist draws the default avatar', async () => {
+  const reference = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&profile=default', profileFetch(() => ({ ok: false, status: 404 })));
+  await reference.boot();
+  for (const answer of [{ ok: false, status: 404 }, { ok: true, status: 200, json: async () => ({ avatars: [] }) }]) {
+    const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, profileFetch(() => answer));
+    await page.boot();
+    assert.equal(outfitOf(page.commands).length, 1);
+    assert.deepEqual(outfitOf(page.commands), outfitOf(reference.commands));
+    assert.equal(page.messages.some((message) => message.type === 'error'), false);
+    assert.equal(page.messages.some((message) => message.type === 'ready'), true);
+  }
+});
+
+for (const [name, answer] of [['rejects', () => { throw new TypeError('network down'); }], ['answers 500', () => ({ ok: false, status: 500 })]]) {
+  test(`a profile lookup that ${name} is still an error`, async () => {
+    const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, profileFetch(answer));
+    await page.boot();
+    assert.equal(page.messages.filter((message) => message.type === 'error').length, 1);
+    assert.equal(outfitOf(page.commands).length, 0);
+  });
+}

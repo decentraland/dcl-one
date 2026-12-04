@@ -124,6 +124,10 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `physics`, with `controller_response` back. Profiles resolve on the page through
 `/lambdas/profiles/{id}`, so the engine only receives urns.
 
+A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or has no avatar for the
+address) draws what `profile=default` draws and posts `load`, as wearable-preview does; any other
+failed lookup (network error, a 5xx answer) posts `error`.
+
 Emote names map to the catalyst's base emotes (`clap`, `dab`, `dance`, `money`, `wave`,
 `fist-pump`, `head-explode`) or to the poses in `web/emotes/` (`fashion`, `fashion-2..4`,
 `love`, `walk`, `run`, `jump`). `url`, `base64` and `blob` items (unpublished wearables and
