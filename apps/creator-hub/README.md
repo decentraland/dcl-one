@@ -563,6 +563,8 @@ A release run picks the next Creator Hub version from the commits since the last
 
 The conventional forms don't raise the major version: `feat!:` matches the minor pattern, and a `BREAKING CHANGE:` footer is not at the start of the body. To release a new major version, merge a pull request whose squash title starts with `major:`, then start the release run. The run publishes the installers as a pre-release; installed apps update to it only after `creator-hub-promote.yml` makes it Latest.
 
+The npm packages `@dcl/inspector` and `@dcl/asset-packs` pick their versions the same way from their own paths and tags, except that only a commit whose subject or body starts with `major(inspector):` or `major(asset-packs):` raises their major version. A `major:` title for the app leaves them on their current major version.
+
 ### Asset Distribution
 
 Asset Packs follows a controlled deployment model:
