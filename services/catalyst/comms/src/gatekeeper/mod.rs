@@ -65,12 +65,12 @@ pub mod errors;
 pub mod events;
 pub use crate::shared::livekit;
 pub mod message_router;
-pub(crate) mod room_metadata;
 pub mod moderation;
 pub(crate) mod removal;
 pub mod removed_places;
 pub mod reports;
 pub mod revocation;
+pub(crate) mod room_metadata;
 pub mod streaming;
 pub mod voice;
 pub mod webhook;
@@ -167,6 +167,19 @@ pub struct RawSettings {
     /// `REALM_NAME`: this node's Genesis City realm name (default `main`).
     pub realm_name: Option<String>,
 }
+
+const BAN_REMOVAL_JOB: &str = "comms-livekit-ban-removal";
+const STREAMING_CLEANUP_JOB: &str = "comms-streaming-cleanup";
+const PLACE_REMOVAL_JOB: &str = "comms-place-removal";
+const VOICE_EXPIRATION_JOB: &str = "comms-voice-expiration";
+
+/// Leases an API replica configured for durable cleanup can acquire.
+pub const CLEANUP_JOBS: &[&str] = &[
+    BAN_REMOVAL_JOB,
+    STREAMING_CLEANUP_JOB,
+    PLACE_REMOVAL_JOB,
+    VOICE_EXPIRATION_JOB,
+];
 
 impl RawSettings {
     /// The old binary's defaults for everything but the credentials.
@@ -595,8 +608,8 @@ impl CommsState {
     /// A failed refresh keeps the last document with no age limit, so a
     /// revocation waits for the next successful refresh. Social's
     /// `social_dapps_flags_last_refresh_timestamp_seconds` shows its age; it
-    /// exists only after a process's first successful refresh, so a staleness
-    /// alert must also fire while it is absent.
+    /// exists only once a document is stored, so a staleness alert must also
+    /// fire while it is absent.
     pub fn platform_moderators(&self) -> std::borrow::Cow<'_, [Address]> {
         let held = self
             .platform_moderator_flags
@@ -870,11 +883,8 @@ impl CommsState {
         self.eip1654.as_deref()
     }
 
-    /// The RoomService client over the shared unguarded client (the API host
-    /// is operator configuration, commonly a private address).
-    /// Read-only local recovery runs in every serving replica, independently
-    /// of fleet-wide jobs and the primary connector assignment subscriber.
-    /// Every replica applies any replica's World room events to its online view.
+    /// Every serving replica recovers presence, webhook work and room metadata
+    /// independently of fleet leases. World room events feed each replica's online view.
     pub fn spawn_presence_recovery(self: &Arc<Self>, jobs: &Jobs) {
         use crate::protocol::bus::room_events::{RoomEvent, SUBJECT};
         let presence = self.presence.clone();
@@ -905,6 +915,7 @@ impl CommsState {
         Ok(())
     }
 
+    /// RoomService uses the shared unguarded client for the operator's LiveKit API host.
     pub fn room_service(&self) -> livekit::RoomServiceClient<'_> {
         livekit::RoomServiceClient::new(
             self.http.raw(),
@@ -928,18 +939,32 @@ impl CommsState {
     /// the rows.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         // Every serve dials the existing link for read-only island validation.
-        // Fleet-disabled replicas still start no destructive subscriber/job.
+        // Connector ownership is assigned separately from cleanup leases.
         self.bus.connect();
         streaming::spawn_jobs(self, jobs);
         removal::spawn_jobs(self, jobs);
         let state = self.clone();
         jobs.spawn_periodic_leased(
-            "comms-place-maintenance",
+            PLACE_REMOVAL_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
-            move |_ctx| {
+            move |ctx| {
                 let state = state.clone();
-                async move { moderation::maintenance::run_once(&state).await }
+                async move { moderation::maintenance::drain_removed_places(&state, &ctx.cancel).await }
+            },
+        );
+        let state = self.clone();
+        jobs.spawn_periodic_leased(
+            "comms-room-maintenance",
+            PeriodicCfg::every(Duration::from_secs(60)),
+            move |ctx| {
+                let state = state.clone();
+                async move {
+                    if ctx.cancel.is_cancelled() {
+                        return Ok(());
+                    }
+                    revocation::sweep(&state).await
+                }
             },
         );
         let pool = self.pool.clone();
@@ -960,7 +985,7 @@ impl CommsState {
         );
         let state = self.clone();
         jobs.spawn_periodic_leased(
-            "comms-voice-expiration",
+            VOICE_EXPIRATION_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
             move |_ctx| {

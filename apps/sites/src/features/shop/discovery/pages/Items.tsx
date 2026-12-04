@@ -14,7 +14,7 @@ import { type FilterStatus } from "@shop/discovery/lib/itemsGrid";
 import { useCollectionName, useCreatorNames } from "../components/PickerFilters";
 
 import { indexUnavailable, type IndexFreshness } from "@shop/discovery/freshness";
-import { useMarketplace } from "@dcl/one-ui/apps/shop/capabilities";
+import { useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { useShopFlags } from "@dcl/one-ui/apps/shop/flags";
 import { useListingsFreshness, useSeo } from "../catalogue-document";
 import { useScrollTopOnChange, useUrlFilters } from "../navigation";
@@ -58,6 +58,7 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
 
   const flags = useShopFlags();
   const marketplace = useMarketplace();
+  const marketplaceAccess = useMarketplaceAccess();
   const dealsRequested = dealsRequestedIn(searchParams, flags.creatorSales);
   const filterDefaults = useMemo(() => ({ ...itemsFilterDefaults(q, dealsRequested), ...(paginated ? { page: null } : {}) }), [dealsRequested, paginated, q]);
   const [filterState, patchFilters] = useUrlFilters(filterDefaults);
@@ -108,7 +109,12 @@ export default function Items({ contracts, hideNames = false, seo, lockStatus, p
   useEffect(() => {
     if (settledCount !== null) setShownCount(settledCount);
   }, [settledCount]);
-  if (category === "names") return <Navigate to={NAMES_ROUTE} replace />;
+  // NAMEs: the resale browse for a visitor with the Marketplace (NAME resale is its), else the claim page; while the
+  // access is unread nothing is sent anywhere.
+  if (category === "names") {
+    if (marketplaceAccess === "pending") return null;
+    return <Navigate to={marketplaceAccess === "on" ? `${NAMES_ROUTE}?section=resale` : NAMES_ROUTE} replace />;
+  }
 
   const pickCategory = (key: string) => setFilters({ category: key, subCategory: null, ...emoteFilters.resetFor(key) });
   const toggleRarity = (r: string) => setFilters({ rarities: rarities.includes(r) ? rarities.filter((x) => x !== r) : [...rarities, r] });
