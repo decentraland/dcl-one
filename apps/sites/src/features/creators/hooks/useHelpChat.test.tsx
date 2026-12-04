@@ -137,6 +137,19 @@ describe('useHelpChat', () => {
     })
   })
 
+  it('should boot at once on the next Create page when the visitor leaves while the widget script downloads', async () => {
+    const first = render(<Chat />)
+    goIdle()
+    idle.run = []
+    first.unmount()
+    render(<Chat />)
+    expect(idle.run).toHaveLength(0)
+    loadScript()
+    await waitFor(() => expect(intercom).toHaveBeenCalledWith('boot', expect.anything()))
+    expect(scripts()).toHaveLength(1)
+    expect(intercom.mock.calls.filter(([command]) => command === 'boot')).toHaveLength(1)
+  })
+
   it('should lift the launcher without a new session when the page turns full-screen', async () => {
     const view = render(<Chat />)
     goIdle()

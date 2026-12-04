@@ -102,9 +102,10 @@ type LiveSession = {
 // workspace and visitor, so a client navigation keeps an open conversation instead of shutting it down.
 let live: LiveSession | null = null;
 
-/** Whether a messenger session is running or being handed between pages. */
+/** Whether a messenger session is running, being handed between pages, or its widget script is still downloading. */
 export function intercomRunning(): boolean {
-  return live !== null;
+  if (live !== null) return true;
+  return intercomWindow()?.document.querySelector('script[data-intercom]:not([data-loaded="true"])') != null;
 }
 
 /** Enable chat only after the workspace accepts this visitor's session. */

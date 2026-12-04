@@ -3,6 +3,13 @@
   /* Under Sites' top bar. */
   top: var(--site-header-h, 92px);
   z-index: 10;
+  /* The wash's bottom border stays inside the height the landing field and the shell's --sub-nav-h assume. */
+  box-sizing: border-box;
+  height: 44px;
+
+  @media (min-width: 768px) {
+    height: 64px;
+  }
 }
 
 /* On the landing, Sites' top bar overlays the page. The field fills the room of the two bars at the top of the page

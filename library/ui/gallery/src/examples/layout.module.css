@@ -233,3 +233,8 @@
     var(--dcl-neutrals-shadow) 24px 48px
   );
 }
+
+.sectionField {
+  width: 100%;
+  padding-bottom: var(--dcl-space-48);
+}
