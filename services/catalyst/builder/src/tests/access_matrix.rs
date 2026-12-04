@@ -30,7 +30,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use super::support::{FakeCommittee, FakeOracle, address, rarities_index, fresh_pass, request};
+use super::support::{FakeCommittee, FakeOracle, address, fresh_pass, rarities_index, request};
 use super::upstream_routes::{Route, UPSTREAM};
 use crate::shared::validator_signature::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 

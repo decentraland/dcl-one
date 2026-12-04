@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::support::{FakeCommittee, address, rarities_index, on_chain, own_pool};
+use super::support::{FakeCommittee, address, on_chain, own_pool, rarities_index};
 use crate::curation::forum::fake::{API_USERNAME, FakeForum};
 
 const OWNER_KEY: &str = super::support::OWNER_KEY;
