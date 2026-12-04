@@ -24,8 +24,11 @@ export const ENGINE_RUN_SPEED = 9.5;
 
 // The movement model's state at the end of a tick, as the animation reads it.
 export type ModelState = {
-  gait: Gait; // the gait the keys ask for, idle without movement input; engineMoveGait's during a move the engine makes
+  gait: Gait; // the gait the keys ask for, idle without movement input
   horizontalSpeed: number; // m/s, of the move alone: a scene's push does not change the gait
+  // m/s, the horizontal speed of a move the engine makes itself (a timed movePlayerTo), while it makes it: no key is held,
+  // so its gait (engineMoveGait) and its speed take the place of the keys'
+  engineMoveSpeed?: number;
   verticalSpeed: number; // m/s, of the published velocity
   grounded: boolean;
   jumpCount: number; // jumps since the ground, as the model counts them
@@ -40,6 +43,7 @@ export type AnimationTick = {
   jumpingOrFalling: boolean; // a jump rises or the avatar is off the ground
   newJump: boolean; // a jump launched on this tick
   locomotion: LocomotionClip; // the clip the Movement state plays on this tick
+  gait: Gait; // the gait the animation plays: the keys', or that of a move the engine makes
 };
 
 // playbackTime (s of the clip): where the clip starts, set only on the tick it takes over from another gait's clip.
@@ -71,7 +75,9 @@ export class AnimationParameters {
     const newJump = m.jumpStartHeight !== undefined && this.prevJumpStartHeight === undefined;
     this.prevJumpStartHeight = m.jumpStartHeight;
 
-    this.updateMoveBlend(m.gait, m.horizontalSpeed, dt);
+    const gait = m.engineMoveSpeed === undefined ? m.gait : engineMoveGait(m.engineMoveSpeed);
+    const horizontalSpeed = m.engineMoveSpeed ?? m.horizontalSpeed;
+    this.updateMoveBlend(gait, horizontalSpeed, dt);
     const { jumps, trigger } = countJumps(this.jumps, m.jumpCount, m.isDoubleJump, m.jumpStartHeight, newJump);
     this.jumps = jumps;
     // drawn only for the air jump, the one state that reads it
@@ -91,13 +97,13 @@ export class AnimationParameters {
       StartGliding: startGliding,
       IsGliding: gliderOpen(m.glideProp),
     };
-    const moving = m.gait !== 'idle' && m.horizontalSpeed > 0;
-    const { src, speed } = locomotionClip(this.moveBlend, moving, m.gait, m.horizontalSpeed);
+    const moving = gait !== 'idle' && horizontalSpeed > 0;
+    const { src, speed } = locomotionClip(this.moveBlend, moving, gait, horizontalSpeed);
     const locomotion: LocomotionClip = {
       src, speed, playbackTime: gaitClipSeek(src, this.prevLocomotion, played, stepTime), transitionSeconds: settings.transLocomotion,
     };
     this.prevLocomotion = src;
-    return { params, jumpingOrFalling, newJump, locomotion };
+    return { params, jumpingOrFalling, newJump, locomotion, gait };
   }
 
   // The movement blend over this tick, on the ground and in the air alike. With no movement input its target is 0
