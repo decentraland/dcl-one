@@ -35,11 +35,12 @@ if [ "$status" -eq 0 ]; then
   exit 0
 fi
 cat "$log"
+[ -z "$(tail -c1 "$log")" ] || echo
 if [ -e "$overdue" ]; then
   unfinished=$(awk '
     / has been running for over / { t = $0; sub(/^test /, "", t); sub(/ has been running for over .*/, "", t); warned[t] = 1; slow++; next }
-    /^test .* \.\.\. (ok|FAILED|ignored)/ { t = $0; sub(/^test /, "", t); sub(/ \.\.\. .*/, "", t); done[t] = 1; next }
-    /^test .* \.\.\. *$/ { last = $0; sub(/^test /, "", last); sub(/ \.\.\. *$/, "", last) }
+    /^test .* \.\.\. (ok|FAILED|ignored)/ { t = $0; sub(/^test /, "", t); sub(/ \.\.\. .*/, "", t); sub(/ - should panic$/, "", t); done[t] = 1; next }
+    /^test .* \.\.\. *$/ { last = $0; sub(/^test /, "", last); sub(/ \.\.\. *$/, "", last); sub(/ - should panic$/, "", last) }
     END {
       for (t in warned) if (!(t in done)) print t
       if (!slow && last != "" && !(last in done)) print last
