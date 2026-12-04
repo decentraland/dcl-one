@@ -125,6 +125,17 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `physics`, with `controller_response` back. Profiles resolve on the page through
 `/lambdas/profiles/{id}`, so the engine only receives urns.
 
+A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or has no avatar for the
+address; a profile entity hash whose content answers 404 likewise) draws a stock profile and posts
+`load`, so a host that shows a person's avatar always has one to show. The stock profile is picked
+from the lower-cased id, so the same id always draws the same avatar (`profile=default` stays
+random). This holds for any id the catalyst answers with a 404 or no avatar, except
+`default1`..`default159`, the stock profiles themselves: one of those missing posts `error`. Any
+other failed lookup (network error, a 5xx answer) posts `error` too. Builder mode, which takes only
+a body shape from a profile, never posts `error` for it: when the lookup gives no body shape (a
+missing profile, a missing stock profile, a failed lookup, or a shape that is not one of the two),
+it keeps its male body.
+
 Emote names map to the catalyst's base emotes (`clap`, `dab`, `dance`, `money`, `wave`,
 `fist-pump`, `head-explode`) or to the poses in `web/emotes/` (`fashion`, `fashion-2..4`,
 `love`, `walk`, `run`, `jump`). `url`, `base64` and `blob` items (unpublished wearables and
