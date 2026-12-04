@@ -32,7 +32,7 @@ function fly(
     const onGround = landing !== undefined && i === 0
     beginTick(dt, dt)
     const p = push(i * dt, dt)
-    speed = verticalTick(s, p, onGround, onGround && p > G * dt, glide, false, false, dt, dt)
+    speed = verticalTick(s, p, onGround, onGround && p > G * dt, glide, false, false, dt, dt, -Infinity)
     y += speed * dt
     top = Math.max(top, y)
   }
@@ -50,7 +50,7 @@ function jump(fps: number, push: (i: number, dt: number) => number, seconds: num
     beginTick(dt, dt)
     s.launched = false
     const p = push(i, dt)
-    const speed = verticalTick(s, p, ground, ground && p > G * dt, i >= 1, false, false, dt, dt)
+    const speed = verticalTick(s, p, ground, ground && p > G * dt, i >= 1, false, false, dt, dt, -Infinity)
     if (s.launched) ground = false
     // the scene's tick makes a new press due on the next step
     if (i === 0) s.triggerT = s.t
@@ -106,7 +106,7 @@ test('a force that balances gravity holds the avatar when the frames alternate i
   for (let i = 1; i <= 10 * 65; i++) {
     const prev = frames[(i - 1) % 2], frame = frames[i % 2]
     beginTick(prev, frame)
-    speed = verticalTick(s, G * prev, false, false, false, false, false, tickAdvance, prev)
+    speed = verticalTick(s, G * prev, false, false, false, false, false, tickAdvance, prev, -Infinity)
     y += speed * frame
   }
   assert.ok(Math.abs(y) < 1e-6 && Math.abs(speed) < 1e-6, `${y} m, ${speed} m/s`)
@@ -139,7 +139,7 @@ test('a push weaker than gravity leaves a standing avatar on the ground', () => 
     const s: VState = initialVState()
     for (let i = 0; i < fps; i++) {
       beginTick(dt, dt)
-      assert.equal(verticalTick(s, 8 * dt, true, false, false, false, false, dt, dt), 0, `8 m/s² at ${fps} fps, tick ${i}`)
+      assert.equal(verticalTick(s, 8 * dt, true, false, false, false, false, dt, dt, -Infinity), 0, `8 m/s² at ${fps} fps, tick ${i}`)
     }
   }
 })
@@ -164,7 +164,7 @@ test('a long fall stops speeding up at the speed the reply is capped at, and the
       for (let i = 0; i < 10 * fps; i++) {
         beginTick(dt, dt)
         // the scene caps the speed it sends (src/index.ts), here while moving sideways at `across`
-        const v = Vector3.create(across, verticalTick(s, 0, false, false, false, false, false, dt, dt), 0)
+        const v = Vector3.create(across, verticalTick(s, 0, false, false, false, false, false, dt, dt, -Infinity), 0)
         capSpeed(v)
         speed = v.y
         y += speed * dt
@@ -187,7 +187,7 @@ test('a fall at the cap holds the capped speed under a steady upward force, at e
       let y = 0, speed = 0
       for (let i = 0; i < seconds * fps; i++) {
         beginTick(dt, dt)
-        speed = Math.max(-MAX_SPEED, verticalTick(s, i * dt >= start - 1e-9 ? force * dt : 0, false, false, false, false, false, dt, dt))
+        speed = Math.max(-MAX_SPEED, verticalTick(s, i * dt >= start - 1e-9 ? force * dt : 0, false, false, false, false, false, dt, dt, -Infinity))
         y += speed * dt
       }
       // the fall speeds up at g - force from the force's start, and at g before it

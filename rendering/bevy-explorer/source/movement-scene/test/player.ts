@@ -1,10 +1,10 @@
-// The vertical model (src/vertical.ts) driven tick by tick as the scene drives it: frames of 1/60 s, the default
-// locomotion settings, a jump key press due on the step after it, and the ground found or not as the test says, at the
-// height it says.
+// The vertical model (src/vertical.ts) driven tick by tick as the scene drives it (verticalTick): frames of 1/60 s, the
+// default locomotion settings, no push, a jump key press due on the step after it, and the ground found or not as the
+// test says, at the height it says.
 import { ModelState } from '../src/animation-parameters'
 import { beginTick } from '../src/clock'
 import { initParameters } from '../src/parameters'
-import { GlideProp, initialVState, vadvance, VState } from '../src/vertical'
+import { GlideProp, initialVState, verticalTick, VState } from '../src/vertical'
 
 export const DT = 1 / 60
 const NEVER = initialVState().airLaunchT
@@ -26,7 +26,7 @@ export class Player {
   tick(onGround: boolean, frames = 1) {
     this.s.launched = false
     this.s.airLaunched = false
-    vadvance(this.s, this.held, false, onGround, false, frames * DT, this.ground)
+    verticalTick(this.s, 0, onGround, false, this.held, false, false, frames * DT, frames * DT, this.ground)
     if (this.s.launched || this.s.airLaunched) this.jumpStartHeight = this.s.y
     if (this.s.vy <= 0 || this.s.prop === GlideProp.GLIDING) this.jumpStartHeight = undefined
   }

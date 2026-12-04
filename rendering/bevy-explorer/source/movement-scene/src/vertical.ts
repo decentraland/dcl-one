@@ -411,9 +411,10 @@ function heldUntil(s: VState, pressed: boolean): number {
   return pressed ? s.consumedT + JUMP_HOLD_TIME : -Infinity;
 }
 
-// Advances the model by `time` (s) in steps of the frame's length, over the ground at `ground` (the tick's).
+// Advances the model by `time` (s) in steps of the frame's length, over the ground at `ground` (the tick's; -Infinity:
+// none in range).
 export function vadvance(
-  s: VState, pressed: boolean, running: boolean, onGround: boolean, noGravity: boolean, time: number, ground = groundY,
+  s: VState, pressed: boolean, running: boolean, onGround: boolean, noGravity: boolean, time: number, ground: number,
 ) {
   const n = stepsFor(time);
   // the tick that finds the ground after the air (see vstep's glide close)
@@ -455,6 +456,7 @@ function applyJumpAndGravity(noGravity: boolean) {
   // the steps up to the end of this frame run on the previous tick's keys
   const replyVy = verticalTick(
     vstate, prevExternalVelocity.y, onGround, pushLaunched, prevJumpPressed, prevRunning, noGravity, tickAdvance, tickTime,
+    groundY,
   );
   // a push launch ends once the avatar no longer rises
   if (pushLaunched && vstate.vy + vstate.ve <= 0) pushLaunched = false;
@@ -487,15 +489,16 @@ function applyJumpAndGravity(noGravity: boolean) {
 // One tick of the vertical model: takes the engine's push, summed over the engine's frame `pushTime`, runs the steps over
 // `time`, and returns the vertical speed to reply. A push is added before the steps, so they carry it and the reply sends what they moved. On the ground a push
 // that does not launch the avatar (`pushLaunched`) is the ground's to stop, except on the tick a jump leaves the ground:
-// that tick takes it after its steps, and the reply sends it as it is.
+// that tick takes it after its steps, and the reply sends it as it is. `ground`: the ground's height under the avatar
+// (-Infinity: none in range).
 export function verticalTick(
   s: VState, push: number, onGround: boolean, pushLaunched: boolean, pressed: boolean, running: boolean,
-  noGravity: boolean, time: number, pushTime: number,
+  noGravity: boolean, time: number, pushTime: number, ground: number,
 ): number {
   const pushFirst = !onGround || pushLaunched;
   if (pushFirst) takePush(s, push, onGround, noGravity ? 0 : G, pushTime);
   else s.va = 0;
-  vadvance(s, pressed, running, onGround, noGravity, time);
+  vadvance(s, pressed, running, onGround, noGravity, time, ground);
   let latePush = 0;
   if (!pushFirst && s.launched) {
     const ve = s.ve;
