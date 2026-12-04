@@ -7,15 +7,27 @@ import type { WearablePreviewProps } from './types'
 // How long option changes are coalesced before they are pushed to the iframe.
 const UPDATE_DEBOUNCE_MS = 500
 
+/**
+ * How long a mounted preview may go without its first `load` or `error`, while the page is visible, before it counts as
+ * failed to start: a renderer that cannot start does not always say so.
+ */
+export const START_TIMEOUT_MS = 45_000
+
 // The option each prop travels as in the iframe's URL, where its name differs.
 const PARAM_NAMES: Record<string, string> = { urns: 'urn', unityMode: 'mode' }
 
-function toUrl(baseUrl: string, options: Record<string, unknown>, dev: boolean): string {
+/** The page each renderer is served from: the Bevy preview by this site, Unity by wearable-preview. */
+function baseUrlFor(renderer: WearablePreviewProps['renderer']): string {
+  return renderer === 'bevy' ? `${window.location.origin}/avatar-preview/` : config.get('WEARABLE_PREVIEW_URL')
+}
+
+function toUrl(baseUrl: string, options: Record<string, unknown>, renderer: WearablePreviewProps['renderer'], dev: boolean): string {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(options)) {
     if (key === 'blob' || value === undefined || value === null || value === '') continue
     for (const item of Array.isArray(value) ? value : [value]) params.append(PARAM_NAMES[key] ?? key, String(item))
   }
+  if (renderer === 'unity') params.set('unity', 'true')
   if (dev) params.set('env', 'dev')
   return `${baseUrl}?${params}`
 }
@@ -29,22 +41,43 @@ function blobId(blob: object): number {
   return id
 }
 
-/** The wearable preview in an iframe: its options travel in the URL, and later changes (and a `blob`, always) as messages. */
-export function WearablePreview({ id, dev = false, onLoad, onError, onUpdate, ...options }: WearablePreviewProps) {
-  const baseUrl = config.get('WEARABLE_PREVIEW_URL')
+/**
+ * The avatar preview in an iframe: its options travel in the URL, and later changes (and a `blob`, always) as messages.
+ * The renderer is picked at mount; a different one needs a new mount (a new `key`).
+ */
+export function WearablePreview({
+  id,
+  renderer,
+  dev = false,
+  onLoad,
+  onError,
+  onUpdate,
+  onRendererFailed,
+  ...options
+}: WearablePreviewProps) {
+  const baseUrl = baseUrlFor(renderer)
+  const origin = new URL(baseUrl).origin
   const frame = useRef<HTMLIFrameElement>(null)
-  const callbacks = useRef({ onLoad, onError, onUpdate })
-  callbacks.current = { onLoad, onError, onUpdate }
+  const callbacks = useRef({ onLoad, onError, onUpdate, onRendererFailed })
+  callbacks.current = { onLoad, onError, onUpdate, onRendererFailed }
 
   // A blob holds files, which JSON drops: it is told apart by identity.
   const serialized = JSON.stringify({ ...options, blob: options.blob ? blobId(options.blob) : undefined })
-  const url = useMemo(() => toUrl(baseUrl, options, dev), [baseUrl, serialized, dev])
+  const url = useMemo(() => toUrl(baseUrl, options, renderer, dev), [baseUrl, serialized, renderer, dev])
   // The URL the iframe was mounted with: changing `src` would reload the preview, so it never changes.
   const src = useRef(url).current
 
   const ready = useRef(false)
   // What the iframe already has. The mount URL carries everything but a blob.
   const delivered = useRef(options.blob ? null : serialized)
+  // Whether the preview has answered (drawn or failed) once, and whether its start was reported as failed.
+  const start = useRef({ answered: false, failed: false })
+  const failStart = useRef(() => undefined as void)
+  failStart.current = () => {
+    if (start.current.answered || start.current.failed) return
+    start.current.failed = true
+    callbacks.current.onRendererFailed?.()
+  }
 
   const push = useRef(() => undefined as void)
   push.current = () => {
@@ -58,20 +91,51 @@ export function WearablePreview({ id, dev = false, onLoad, onError, onUpdate, ..
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       // Another preview on the page posts the same messages: only this iframe's count.
-      if (event.source !== frame.current?.contentWindow || event.origin !== new URL(baseUrl).origin) return
-      const { type, payload } = (event.data ?? {}) as { type?: string; payload?: { renderer?: never; message?: string } }
+      if (event.source !== frame.current?.contentWindow || event.origin !== origin) return
+      const { type, payload } = (event.data ?? {}) as { type?: string; payload?: { renderer?: string; message?: string } }
       if (type === PreviewMessageType.READY) {
         ready.current = true
         push.current()
       } else if (type === PreviewMessageType.LOAD) {
+        start.current.answered = true
         callbacks.current.onLoad?.(payload?.renderer)
       } else if (type === PreviewMessageType.ERROR) {
+        // Before the first `load`, the renderer could not start; after it, the error is about a scene.
+        failStart.current()
+        start.current.answered = true
         callbacks.current.onError?.(new Error(payload?.message))
       }
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [baseUrl])
+  }, [origin])
+
+  useEffect(() => {
+    // Only visible time counts: a hidden tab runs no animation frames, so the preview cannot draw there.
+    let left = START_TIMEOUT_MS
+    let since = 0
+    let timer: number | undefined
+    const run = () => {
+      since = performance.now()
+      timer = window.setTimeout(() => failStart.current(), left)
+    }
+    const pause = () => {
+      window.clearTimeout(timer)
+      timer = undefined
+      left = Math.max(0, left - (performance.now() - since))
+    }
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (timer !== undefined) pause()
+      } else if (timer === undefined) run()
+    }
+    if (!document.hidden) run()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.clearTimeout(timer)
+    }
+  }, [])
 
   useEffect(() => {
     const timeout = setTimeout(() => push.current(), UPDATE_DEBOUNCE_MS)

@@ -3,17 +3,26 @@ import '@/data/lib/creators/test/setup'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
-import { PreviewRenderer } from '@dcl/schemas'
 import userEvent from '@testing-library/user-event'
 import { TranslationProvider } from '@/data/lib/creators/intl'
 import { ItemFileError, THUMBNAIL_PATH } from '@/data/lib/creators/itemFiles'
 import { ItemType } from '@/data/lib/creators/items'
 import { ThumbnailModal } from './ThumbnailModal'
 
-let renderer: PreviewRenderer | undefined
-vi.mock('../../hooks/usePreviewRenderer', () => ({ usePreviewRenderer: () => renderer }))
+let renderer: 'bevy' | 'unity' | 'none' | undefined
+const reportBevyFailed = vi.fn()
+vi.mock('../../hooks/usePreviewRenderer', () => ({
+  usePreviewRenderer: () => renderer,
+  reportBevyFailed: () => reportBevyFailed()
+}))
 
-type PreviewProps = { id: string; unity?: boolean; onLoad?: () => void }
+type PreviewProps = {
+  id: string
+  renderer?: string
+  onLoad?: () => void
+  onError?: (error: Error) => void
+  onRendererFailed?: () => void
+}
 let previewProps: PreviewProps | null = null
 const getScreenshot = vi.fn()
 vi.mock('../WearablePreview', () => ({
@@ -38,16 +47,16 @@ vi.mock('@/data/lib/creators/media', async importOriginal => ({
 
 function renderModal(contents: Record<string, Blob> | null = null, onSave = vi.fn()) {
   const wrapper = ({ children }: { children: ReactNode }) => <TranslationProvider>{children}</TranslationProvider>
-  render(<ThumbnailModal type={ItemType.WEARABLE} contents={contents} onSave={onSave} onClose={vi.fn()} />, {
-    wrapper
-  })
-  return { onSave }
+  const modal = () => <ThumbnailModal type={ItemType.WEARABLE} contents={contents} onSave={onSave} onClose={vi.fn()} />
+  const { rerender } = render(modal(), { wrapper })
+  return { onSave, rerender: () => rerender(modal()) }
 }
 
 beforeEach(() => {
   renderer = undefined
   previewProps = null
   getScreenshot.mockReset()
+  reportBevyFailed.mockClear()
 })
 
 describe('ThumbnailModal', () => {
@@ -99,18 +108,61 @@ describe('ThumbnailModal', () => {
   })
 
   it('captures the Unity preview, waiting out a reload that overtook the capture', async () => {
-    renderer = PreviewRenderer.UNITY
+    renderer = 'unity'
     getScreenshot
       .mockRejectedValueOnce(new Error('The preview reloaded during the capture'))
       .mockResolvedValue(PNG_DATA_URL)
     const { onSave } = renderModal({ 'hat.glb': new Blob(['glb']) })
 
-    expect(previewProps?.unity).toBe(true)
+    expect(previewProps?.renderer).toBe('unity')
     act(() => previewProps?.onLoad?.())
     await userEvent.click(screen.getByTestId('thumbnail-capture'))
 
     await waitFor(() => expect(onSave).toHaveBeenCalled(), { timeout: 3000 })
     expect(onSave.mock.calls[0][0]).toMatchObject({ thumbnail: PNG_DATA_URL, isAutoThumbnail: false })
     expect(screen.queryByTestId('thumbnail-error')).not.toBeInTheDocument()
+  })
+
+  it('poses the item in the Bevy preview, and moves to the next renderer when Bevy fails to start', () => {
+    renderer = 'bevy'
+    const { rerender } = renderModal({ 'hat.glb': new Blob(['glb']) })
+    expect(previewProps?.renderer).toBe('bevy')
+    const bevyFrame = document.getElementById('thumbnail-editor')
+
+    act(() => {
+      previewProps?.onRendererFailed?.()
+      previewProps?.onError?.(new Error('no WebGL'))
+    })
+    expect(reportBevyFailed).toHaveBeenCalledTimes(1)
+
+    renderer = 'unity'
+    rerender()
+    expect(previewProps?.renderer).toBe('unity')
+    expect(document.getElementById('thumbnail-editor')).not.toBe(bevyFrame)
+    expect(screen.queryByTestId('thumbnail-load-error')).not.toBeInTheDocument()
+  })
+
+  it('shows the load-failed state for a preview that failed after it had drawn, and stays on its renderer', () => {
+    renderer = 'bevy'
+    renderModal({ 'hat.glb': new Blob(['glb']) })
+    act(() => previewProps?.onLoad?.())
+
+    act(() => previewProps?.onError?.(new Error('the renderer stopped')))
+
+    expect(screen.getByTestId('thumbnail-load-error')).toBeInTheDocument()
+    expect(document.getElementById('thumbnail-editor')).toBeNull()
+    expect(screen.getByTestId('thumbnail-capture')).toBeDisabled()
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+  })
+
+  it('shows the load-failed state and mounts no frame when no renderer can draw, leaving the upload', () => {
+    renderer = 'none'
+    renderModal({ 'hat.glb': new Blob(['glb']) })
+
+    expect(screen.getByTestId('thumbnail-load-error')).toBeInTheDocument()
+    expect(document.getElementById('thumbnail-editor')).toBeNull()
+    expect(screen.queryByTestId('thumbnail-loading')).not.toBeInTheDocument()
+    expect(screen.getByTestId('thumbnail-capture')).toBeDisabled()
+    expect(screen.getByTestId('thumbnail-upload')).toBeEnabled()
   })
 })

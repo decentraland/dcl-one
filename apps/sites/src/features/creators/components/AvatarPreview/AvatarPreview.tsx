@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { PreviewEmote, PreviewEmoteEventType, PreviewRenderer, PreviewUnityMode } from '@dcl/schemas'
+import { PreviewEmote, PreviewEmoteEventType, PreviewUnityMode } from '@dcl/schemas'
 import { Env } from '@/data/lib/creators/config'
 import {
   WearablePreview,
@@ -7,7 +7,7 @@ import {
   type WearablePreviewController
 } from '../WearablePreview'
 import { config } from '@/data/lib/creators/config'
-import { usePreviewRenderer } from '../../hooks/usePreviewRenderer'
+import { reportBevyFailed, usePreviewRenderer } from '../../hooks/usePreviewRenderer'
 import type { AvatarAttributes } from '@/data/lib/creators/avatar'
 import {
   PREVIEW_WHEEL_START,
@@ -29,7 +29,7 @@ type Props = {
   avatar: AvatarAttributes
   /** Ignored while an emote item is the subject: the item owns the animation then. */
   emote?: PreviewEmote
-  onLoad?: (renderer?: PreviewRenderer) => void
+  onLoad?: (renderer?: string) => void
   onError?: (error: Error) => void
   onController?: (controller: WearablePreviewController) => void
   /** Overlay slot along the bottom (playback, customizer, badges). */
@@ -38,13 +38,15 @@ type Props = {
 }
 
 /**
- * The shared avatar preview. Picks the renderer once (`usePreviewRenderer`), then mounts the
- * WearablePreview once with a frozen snapshot of the URL-bound options and pushes every later change
- * through `lib/previewBridge`, so avatar and item changes never reload the iframe.
+ * The shared avatar preview. Mounts the WearablePreview with the page's renderer (`usePreviewRenderer`) and a frozen
+ * snapshot of the URL-bound options, and pushes every later change through `lib/previewBridge`, so avatar and item
+ * changes never reload the iframe. A Bevy frame that fails to start moves the page to the next renderer, which mounts
+ * afresh; with none left, the preview shows its load-failed state.
  */
 export function AvatarPreview(props: Props) {
   const renderer = usePreviewRenderer()
   const testId = props.testId ?? 'avatar-preview'
+  if (renderer === 'none') return <FailedPreview testId={testId} onError={props.onError} />
   if (renderer === undefined) {
     return (
       <div className={styles.wrap} data-testid={testId} data-loading>
@@ -54,7 +56,17 @@ export function AvatarPreview(props: Props) {
       </div>
     )
   }
-  return <MountedPreview {...props} unity={renderer === PreviewRenderer.UNITY} />
+  return <MountedPreview key={renderer} {...props} renderer={renderer} />
+}
+
+/** No renderer can draw on this page: the state a failed preview shows, with no frame and no controls over it. */
+function FailedPreview({ testId, onError }: { testId: string; onError?: (error: Error) => void }) {
+  const onErrorRef = useRef(onError)
+  onErrorRef.current = onError
+  useEffect(() => {
+    onErrorRef.current?.(new Error('No preview renderer can draw on this device'))
+  }, [])
+  return <div className={styles.wrap} data-testid={testId} data-failed />
 }
 
 function MountedPreview({
@@ -62,14 +74,14 @@ function MountedPreview({
   source,
   avatar,
   emote = PreviewEmote.IDLE,
-  unity,
+  renderer,
   onLoad,
   onError,
   onController,
   children,
   testId = 'avatar-preview'
-}: Props & { unity: boolean }) {
-  const [snapshot] = useState(() => ({ ...avatar, emote, unity, emoteSubject: isEmoteSubject(source) }))
+}: Props & { renderer: 'bevy' | 'unity' }) {
+  const [snapshot] = useState(() => ({ ...avatar, emote, emoteSubject: isEmoteSubject(source) }))
   const [isLoading, setLoading] = useState(true)
   const bridgeRef = useRef<PreviewBridge | null>(null)
   const showSceneBoundaries = useAvatarPreview(state => state.showSceneBoundaries)
@@ -137,7 +149,7 @@ function MountedPreview({
         zoom={getPreviewZoom(snapshot.emoteSubject ? undefined : snapshot.emote)}
         wheelZoom={PREVIEW_WHEEL_ZOOM}
         wheelStart={PREVIEW_WHEEL_START}
-        unity={snapshot.unity}
+        renderer={renderer}
         unityMode={PreviewUnityMode.BUILDER}
         dev={config.is(Env.DEVELOPMENT)}
         onLoad={renderer => {
@@ -148,6 +160,7 @@ function MountedPreview({
           setLoading(false)
           onErrorRef.current?.(error)
         }}
+        onRendererFailed={renderer === 'bevy' ? reportBevyFailed : undefined}
       />
       {isLoading && (
         <div className={styles.loader} aria-busy="true" data-testid={`${testId}-loading`}>

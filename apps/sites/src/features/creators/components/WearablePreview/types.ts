@@ -4,7 +4,6 @@ import type {
   IPreviewController,
   PreviewEmote,
   PreviewProjection,
-  PreviewRenderer,
   PreviewUnityMode,
   WearableWithBlobs
 } from '@dcl/schemas'
@@ -25,6 +24,8 @@ export type WearablePreviewController = {
  */
 export type WearablePreviewProps = {
   id: string
+  /** `bevy`: the Bevy avatar preview this site serves at /avatar-preview/; `unity`: wearable-preview's Unity renderer. */
+  renderer: 'bevy' | 'unity'
   blob?: WearableWithBlobs | EmoteWithBlobs
   profile?: string
   bodyShape?: BodyShape
@@ -42,11 +43,16 @@ export type WearablePreviewProps = {
   disableFace?: boolean
   disableDefaultWearables?: boolean
   disableDefaultEmotes?: boolean
-  unity?: boolean
   unityMode?: PreviewUnityMode
   dev?: boolean
-  onLoad?: (renderer?: PreviewRenderer) => void
+  /** The renderer the preview reports drawing with (`bevy`, `unity`, or `babylon` for Unity's own fallback). */
+  onLoad?: (renderer?: string) => void
   onError?: (error: Error) => void
+  /**
+   * The renderer could not start: an `error` before its first `load`, or 45 seconds of visible time without either.
+   * Called once per mount; an error after the preview has drawn reaches `onError` only.
+   */
+  onRendererFailed?: () => void
   /** Fired when the iframe is sent new options. */
   onUpdate?: () => void
 }

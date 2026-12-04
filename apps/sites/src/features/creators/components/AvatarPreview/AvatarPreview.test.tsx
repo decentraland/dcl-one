@@ -2,12 +2,12 @@
 import '@/data/lib/creators/test/setup'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
-import { BodyShape, PreviewEmote, PreviewEmoteEventType, PreviewMessageType, PreviewRenderer } from '@dcl/schemas'
+import { BodyShape, PreviewEmote, PreviewEmoteEventType, PreviewMessageType } from '@dcl/schemas'
 import mitt from 'mitt'
 import type { AvatarAttributes } from '@/data/lib/creators/avatar'
 import { useAvatarPreview } from '../../store/avatarPreview'
 
-type PreviewProps = Record<string, unknown> & { id: string; onLoad?: () => void }
+type PreviewProps = Record<string, unknown> & { id: string; onLoad?: () => void; onRendererFailed?: () => void }
 const previewProps: PreviewProps[] = []
 const events = mitt()
 const controller = {
@@ -24,8 +24,12 @@ vi.mock('../WearablePreview', () => ({
   createWearablePreviewController: vi.fn(() => controller)
 }))
 
-let renderer: PreviewRenderer | undefined = PreviewRenderer.UNITY
-vi.mock('../../hooks/usePreviewRenderer', () => ({ usePreviewRenderer: () => renderer }))
+let renderer: 'bevy' | 'unity' | 'none' | undefined = 'bevy'
+const reportBevyFailed = vi.fn()
+vi.mock('../../hooks/usePreviewRenderer', () => ({
+  usePreviewRenderer: () => renderer,
+  reportBevyFailed: () => reportBevyFailed()
+}))
 
 const { AvatarPreview } = await import('./AvatarPreview')
 
@@ -59,7 +63,8 @@ function ready() {
 beforeEach(() => {
   vi.useFakeTimers()
   previewProps.length = 0
-  renderer = PreviewRenderer.UNITY
+  renderer = 'bevy'
+  reportBevyFailed.mockClear()
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -73,7 +78,7 @@ describe('AvatarPreview', () => {
     )
     const postMessage = vi.fn()
     Object.defineProperty(iframe(), 'contentWindow', { value: { postMessage }, configurable: true })
-    expect(previewProps[0]).toMatchObject({ skin: 'aaaaaa', urns: ['urn:a'], unity: true, emote: PreviewEmote.WAVE })
+    expect(previewProps[0]).toMatchObject({ skin: 'aaaaaa', urns: ['urn:a'], renderer: 'bevy', emote: PreviewEmote.WAVE })
     expect(screen.getByTestId('avatar-preview-loading')).toBeInTheDocument()
 
     ready()
@@ -103,9 +108,39 @@ describe('AvatarPreview', () => {
     expect(screen.getByTestId('avatar-preview-loading')).toBeInTheDocument()
     expect(previewProps).toHaveLength(0)
 
-    renderer = PreviewRenderer.BABYLON
+    renderer = 'unity'
     rerender(<AvatarPreview id="preview" source={source} avatar={avatar} />)
-    expect(previewProps[0]).toMatchObject({ unity: false })
+    expect(previewProps[0]).toMatchObject({ renderer: 'unity' })
+  })
+
+  it('reports a Bevy frame that failed to start, and mounts again under the next renderer', () => {
+    const { rerender } = render(<AvatarPreview id="preview" source={source} avatar={avatar} />)
+    const bevyFrame = iframe()
+    act(() => previewProps[previewProps.length - 1].onRendererFailed?.())
+    expect(reportBevyFailed).toHaveBeenCalledTimes(1)
+
+    renderer = 'unity'
+    rerender(<AvatarPreview id="preview" source={source} avatar={{ ...avatar, skin: '123456' }} />)
+    expect(iframe()).not.toBe(bevyFrame)
+    expect(previewProps[previewProps.length - 1]).toMatchObject({ renderer: 'unity', skin: '123456' })
+    expect(previewProps[previewProps.length - 1].onRendererFailed).toBeUndefined()
+  })
+
+  it('shows the load-failed state and mounts no frame when no renderer can draw', () => {
+    renderer = 'none'
+    const onError = vi.fn()
+    render(
+      <AvatarPreview id="preview" source={source} avatar={avatar} onError={onError}>
+        <button type="button">Play</button>
+      </AvatarPreview>
+    )
+
+    expect(previewProps).toHaveLength(0)
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(screen.getByTestId('avatar-preview')).toHaveAttribute('data-failed')
+    expect(screen.queryByTestId('avatar-preview-loading')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('avatar-preview-overlay')).not.toBeInTheDocument()
+    expect(onError).toHaveBeenCalledTimes(1)
   })
 
   it('reports loads and the controller and mirrors emote playback into the store', () => {

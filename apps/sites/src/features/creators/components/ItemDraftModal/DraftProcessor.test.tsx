@@ -2,12 +2,21 @@
 import '@/data/lib/creators/test/setup'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render } from '@testing-library/react'
-import { PreviewRenderer } from '@dcl/schemas'
+import { useEffect, useSyncExternalStore } from 'react'
 import { ItemType } from '@/data/lib/creators/items'
 import type { PreviewDraft } from '@/data/lib/creators/draftPreview'
 
-type PreviewProps = { id: string; onLoad?: () => void; onUpdate?: () => void }
+type PreviewProps = {
+  id: string
+  renderer: string
+  onLoad?: () => void
+  onUpdate?: () => void
+  onError?: (error: Error) => void
+  onRendererFailed?: () => void
+}
 const previewProps: PreviewProps[] = []
+/** The renderer of each iframe mounted, in order. */
+const mounts: string[] = []
 const getMetrics = vi.fn()
 const controller = {
   scene: { getMetrics, getScreenshot: vi.fn(async () => 'data:image/png;base64,iVBORw0KGgo=') },
@@ -17,12 +26,34 @@ const controller = {
 vi.mock('../WearablePreview', () => ({
   WearablePreview(props: PreviewProps) {
     previewProps.push(props)
+    useEffect(() => void mounts.push(props.renderer), [])
     return <iframe id={props.id} title="preview" />
   },
   createWearablePreviewController: vi.fn(() => controller)
 }))
 
-vi.mock('../../hooks/usePreviewRenderer', () => ({ usePreviewRenderer: () => PreviewRenderer.UNITY }))
+// The page's renderer: Bevy until a preview reports it failed, then whatever the fallback decided.
+const rendererStore = vi.hoisted(() => {
+  const listeners = new Set<() => void>()
+  const store = {
+    current: 'bevy' as string | undefined,
+    next: 'unity' as string | undefined,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    set(renderer: string | undefined) {
+      store.current = renderer
+      for (const listener of listeners) listener()
+    }
+  }
+  return store
+})
+const reportBevyFailed = vi.fn(() => rendererStore.set(rendererStore.next))
+vi.mock('../../hooks/usePreviewRenderer', () => ({
+  usePreviewRenderer: () => useSyncExternalStore(rendererStore.subscribe, () => rendererStore.current),
+  reportBevyFailed: () => reportBevyFailed()
+}))
 
 const { captureError } = vi.hoisted(() => ({ captureError: vi.fn() }))
 vi.mock('@/data/lib/creators/monitoring', () => ({ captureError }))
@@ -34,10 +65,10 @@ const EMPTY_SCENE_METRICS = { triangles: 0, materials: 0, meshes: 0, textures: 0
 // Babylon's boot scene holds one empty mesh.
 const BOOT_SCENE_METRICS = { triangles: 0, materials: 0, meshes: 1, textures: 0, bodies: 1, entities: 1 }
 
-function wearableDraft(): PreviewDraft {
+function wearableDraft(id = 'draft-1'): PreviewDraft {
   const file = new File([new Blob(['glb'])], 'hat.glb')
   return {
-    id: 'draft-1',
+    id,
     type: ItemType.WEARABLE,
     model: 'hat.glb',
     contents: { 'hat.glb': file },
@@ -71,8 +102,12 @@ async function elapse(ms: number) {
 beforeEach(() => {
   vi.useFakeTimers()
   previewProps.length = 0
+  mounts.length = 0
   getMetrics.mockReset()
   captureError.mockReset()
+  reportBevyFailed.mockClear()
+  rendererStore.current = 'bevy'
+  rendererStore.next = 'unity'
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -248,5 +283,78 @@ describe('DraftProcessor', () => {
 
     expect(onResult).toHaveBeenCalledTimes(1)
     expect(onResult.mock.calls[0][1].metrics).toEqual(REAL_METRICS)
+  })
+
+  it('draws with the Bevy preview and reports a Bevy frame that failed to start', async () => {
+    render(<DraftProcessor draft={wearableDraft()} flow="add_items" onResult={vi.fn()} onError={vi.fn()} />)
+    expect(previewProps[previewProps.length - 1].renderer).toBe('bevy')
+
+    await act(async () => previewProps[previewProps.length - 1].onRendererFailed?.())
+
+    expect(reportBevyFailed).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks for the metrics again while the preview says it is reloading, without counting a failed attempt', async () => {
+    getMetrics
+      .mockRejectedValueOnce(new Error('The preview is reloading'))
+      .mockRejectedValueOnce(new Error('The preview is reloading'))
+      .mockResolvedValue(REAL_METRICS)
+    const onResult = vi.fn()
+    const onError = vi.fn()
+    render(<DraftProcessor draft={wearableDraft()} flow="add_items" onResult={onResult} onError={onError} />)
+
+    await iframeLoads()
+    await elapse(2_000)
+
+    expect(onError).not.toHaveBeenCalled()
+    expect(onResult).toHaveBeenCalledTimes(1)
+    expect(onResult.mock.calls[0][1].metrics).toEqual(REAL_METRICS)
+  })
+
+  it('moves a batch to the next renderer when Bevy fails part-way: finished drafts keep their results and the current one runs again', async () => {
+    let answerLate: (metrics: typeof REAL_METRICS) => void = () => {}
+    getMetrics
+      .mockResolvedValueOnce(REAL_METRICS)
+      .mockImplementationOnce(() => new Promise(resolve => (answerLate = resolve)))
+      .mockResolvedValue(REAL_METRICS)
+    const onResult = vi.fn()
+    const onError = vi.fn()
+    const { rerender } = render(
+      <DraftProcessor draft={wearableDraft('draft-1')} flow="add_items" batchSize={2} onResult={onResult} onError={onError} />
+    )
+    await iframeLoads()
+    expect(onResult).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <DraftProcessor draft={wearableDraft('draft-2')} flow="add_items" batchSize={2} onResult={onResult} onError={onError} />
+    )
+    // The second draft is being read on Bevy when another preview on the page reports Bevy failed.
+    await iframeLoads()
+    await act(async () => reportBevyFailed())
+    expect(mounts).toEqual(['bevy', 'unity'])
+    expect(previewProps[previewProps.length - 1].renderer).toBe('unity')
+
+    // What the Bevy frame still owed belongs to the run it left.
+    await act(async () => answerLate(REAL_METRICS))
+    expect(onResult).toHaveBeenCalledTimes(1)
+
+    await iframeLoads()
+    expect(onResult).toHaveBeenCalledTimes(2)
+    expect(onResult.mock.calls.map(([id]) => id)).toEqual(['draft-1', 'draft-2'])
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('fails the draft at once, without a frame, when no renderer can draw', async () => {
+    rendererStore.next = 'none'
+    const onResult = vi.fn()
+    const onError = vi.fn()
+    render(<DraftProcessor draft={wearableDraft()} flow="add_items" onResult={onResult} onError={onError} />)
+
+    await act(async () => reportBevyFailed())
+
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith('draft-1', 'timeout')
+    expect(onResult).not.toHaveBeenCalled()
   })
 })

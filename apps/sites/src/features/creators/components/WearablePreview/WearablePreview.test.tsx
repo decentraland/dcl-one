@@ -6,7 +6,9 @@ import userEvent from '@testing-library/user-event'
 import { BodyShape, PreviewEmoteEventType, PreviewMessageType, type WearableWithBlobs } from '@dcl/schemas'
 import { EmoteControls, TranslationControls, WearablePreview, createWearablePreviewController } from '.'
 
-const ORIGIN = 'https://wearable-preview.decentraland.zone'
+// The Bevy preview is served by the page's own site.
+const ORIGIN = window.location.origin
+const UNITY_ORIGIN = 'https://wearable-preview.decentraland.zone'
 
 const frame = () => document.getElementById('preview') as HTMLIFrameElement
 
@@ -17,30 +19,74 @@ function watchFrame() {
 }
 
 /** A message arriving from the preview iframe. */
-function fromFrame(type: string, payload: unknown = {}, source: MessageEventSource | null = frame().contentWindow) {
+function fromFrame(
+  type: string,
+  payload: unknown = {},
+  source: MessageEventSource | null = frame().contentWindow,
+  origin = ORIGIN
+) {
   act(() => {
-    window.dispatchEvent(new MessageEvent('message', { data: { type, payload }, origin: ORIGIN, source }))
+    window.dispatchEvent(new MessageEvent('message', { data: { type, payload }, origin, source }))
   })
 }
 
-afterEach(() => vi.useRealTimers())
+function setHidden(hidden: boolean) {
+  Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+  act(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+})
 
 describe('WearablePreview', () => {
-  it('mounts an iframe under the given id with the options baked into its URL', () => {
-    render(<WearablePreview id="preview" bodyShape={BodyShape.FEMALE} skin="aabbcc" urns={['urn:a', 'urn:b']} unity />)
+  it("mounts the Bevy preview of the page's own site with the options baked into its URL", () => {
+    render(
+      <WearablePreview id="preview" renderer="bevy" bodyShape={BodyShape.FEMALE} skin="aabbcc" urns={['urn:a', 'urn:b']} />
+    )
 
     const url = new URL(frame().src)
-    expect(url.origin).toBe(ORIGIN)
+    expect(`${url.origin}${url.pathname}`).toBe(`${ORIGIN}/avatar-preview/`)
     expect(url.searchParams.get('skin')).toBe('aabbcc')
     expect(url.searchParams.get('bodyShape')).toBe(BodyShape.FEMALE)
     expect(url.searchParams.getAll('urn')).toEqual(['urn:a', 'urn:b'])
+    expect(url.searchParams.has('unity')).toBe(false)
+    expect(url.searchParams.has('env')).toBe(false)
+  })
+
+  it('tells the Bevy preview to read the development services on a development page', () => {
+    render(<WearablePreview id="preview" renderer="bevy" dev />)
+
+    expect(new URL(frame().src).searchParams.get('env')).toBe('dev')
+  })
+
+  it('mounts wearable-preview with Unity asked for when the renderer is Unity', () => {
+    render(<WearablePreview id="preview" renderer="unity" skin="aabbcc" dev />)
+
+    const url = new URL(frame().src)
+    expect(url.origin).toBe(UNITY_ORIGIN)
     expect(url.searchParams.get('unity')).toBe('true')
+    expect(url.searchParams.get('skin')).toBe('aabbcc')
+    expect(url.searchParams.get('env')).toBe('dev')
+  })
+
+  it("listens to wearable-preview's origin under Unity", () => {
+    const onLoad = vi.fn()
+    render(<WearablePreview id="preview" renderer="unity" onLoad={onLoad} />)
+
+    fromFrame(PreviewMessageType.LOAD, { renderer: 'unity' }, frame().contentWindow, ORIGIN)
+    expect(onLoad).not.toHaveBeenCalled()
+    fromFrame(PreviewMessageType.LOAD, { renderer: 'unity' }, frame().contentWindow, UNITY_ORIGIN)
+    expect(onLoad).toHaveBeenCalledWith('unity')
   })
 
   it('sends a model the URL cannot carry once the preview says it is ready', () => {
     const blob = { id: 'item' } as WearableWithBlobs
     const onUpdate = vi.fn()
-    render(<WearablePreview id="preview" blob={blob} onUpdate={onUpdate} />)
+    render(<WearablePreview id="preview" renderer="bevy" blob={blob} onUpdate={onUpdate} />)
     const posted = watchFrame()
 
     fromFrame(PreviewMessageType.READY)
@@ -50,7 +96,7 @@ describe('WearablePreview', () => {
   })
 
   it('does not repeat to a ready preview what its URL already said', () => {
-    render(<WearablePreview id="preview" skin="aabbcc" />)
+    render(<WearablePreview id="preview" renderer="bevy" skin="aabbcc" />)
     const posted = watchFrame()
 
     fromFrame(PreviewMessageType.READY)
@@ -60,12 +106,12 @@ describe('WearablePreview', () => {
 
   it('pushes changed options to the mounted preview instead of reloading it', () => {
     vi.useFakeTimers()
-    const { rerender } = render(<WearablePreview id="preview" skin="aabbcc" />)
+    const { rerender } = render(<WearablePreview id="preview" renderer="bevy" skin="aabbcc" />)
     const src = frame().src
     const posted = watchFrame()
     fromFrame(PreviewMessageType.READY)
 
-    rerender(<WearablePreview id="preview" skin="ddeeff" />)
+    rerender(<WearablePreview id="preview" renderer="bevy" skin="ddeeff" />)
     act(() => vi.runAllTimers())
 
     expect(frame().src).toBe(src)
@@ -75,19 +121,101 @@ describe('WearablePreview', () => {
   it('reports when the preview loaded and when it failed', () => {
     const onLoad = vi.fn()
     const onError = vi.fn()
-    render(<WearablePreview id="preview" onLoad={onLoad} onError={onError} />)
+    render(<WearablePreview id="preview" renderer="bevy" onLoad={onLoad} onError={onError} />)
 
-    fromFrame(PreviewMessageType.LOAD, { renderer: 'unity' })
+    fromFrame(PreviewMessageType.LOAD, { renderer: 'bevy' })
     fromFrame(PreviewMessageType.ERROR, { message: 'no model' })
 
-    expect(onLoad).toHaveBeenCalledWith('unity')
+    expect(onLoad).toHaveBeenCalledWith('bevy')
     expect(onError).toHaveBeenCalledWith(new Error('no model'))
+  })
+
+  it('reports a renderer that failed to start once, when it errs before its first load', () => {
+    const onError = vi.fn()
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="bevy" onError={onError} onRendererFailed={onRendererFailed} />)
+
+    fromFrame(PreviewMessageType.ERROR, { message: 'no WebGL' })
+    fromFrame(PreviewMessageType.ERROR, { message: 'no WebGL' })
+
+    expect(onRendererFailed).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith(new Error('no WebGL'))
+  })
+
+  it('does not count an error after the preview has drawn as a failed start', () => {
+    const onError = vi.fn()
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="bevy" onError={onError} onRendererFailed={onRendererFailed} />)
+
+    fromFrame(PreviewMessageType.LOAD, { renderer: 'bevy' })
+    fromFrame(PreviewMessageType.ERROR, { message: 'the wearable could not load' })
+
+    expect(onError).toHaveBeenCalledWith(new Error('the wearable could not load'))
+    expect(onRendererFailed).not.toHaveBeenCalled()
+  })
+
+  it('reports a renderer that has not drawn after 45 seconds of visible time, once', () => {
+    vi.useFakeTimers()
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="bevy" onRendererFailed={onRendererFailed} />)
+
+    act(() => vi.advanceTimersByTime(30_000))
+    // A hidden tab runs no animation frames: the preview cannot draw there, so that time does not count.
+    setHidden(true)
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(onRendererFailed).not.toHaveBeenCalled()
+    setHidden(false)
+    act(() => vi.advanceTimersByTime(14_000))
+    expect(onRendererFailed).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(onRendererFailed).toHaveBeenCalledTimes(1)
+
+    fromFrame(PreviewMessageType.ERROR, { message: 'late' })
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(onRendererFailed).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops the start deadline once the preview has drawn', () => {
+    vi.useFakeTimers()
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="bevy" onRendererFailed={onRendererFailed} />)
+
+    act(() => vi.advanceTimersByTime(40_000))
+    fromFrame(PreviewMessageType.LOAD, { renderer: 'bevy' })
+    act(() => vi.advanceTimersByTime(60_000))
+
+    expect(onRendererFailed).not.toHaveBeenCalled()
+  })
+
+  it('ignores messages from another origin', () => {
+    const onLoad = vi.fn()
+    const onError = vi.fn()
+    const onRendererFailed = vi.fn()
+    render(
+      <WearablePreview
+        id="preview"
+        renderer="bevy"
+        onLoad={onLoad}
+        onError={onError}
+        onRendererFailed={onRendererFailed}
+      />
+    )
+    const posted = watchFrame()
+
+    fromFrame(PreviewMessageType.READY, {}, frame().contentWindow, UNITY_ORIGIN)
+    fromFrame(PreviewMessageType.LOAD, {}, frame().contentWindow, UNITY_ORIGIN)
+    fromFrame(PreviewMessageType.ERROR, { message: 'x' }, frame().contentWindow, 'https://elsewhere.example')
+
+    expect(posted()).toEqual([])
+    expect(onLoad).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect(onRendererFailed).not.toHaveBeenCalled()
   })
 
   it('ignores the messages of another preview on the page', () => {
     const blob = { id: 'item' } as WearableWithBlobs
     const onLoad = vi.fn()
-    render(<WearablePreview id="preview" blob={blob} onLoad={onLoad} />)
+    render(<WearablePreview id="preview" renderer="bevy" blob={blob} onLoad={onLoad} />)
     const posted = watchFrame()
 
     fromFrame(PreviewMessageType.READY, {}, window)
@@ -100,7 +228,7 @@ describe('WearablePreview', () => {
 
 describe('createWearablePreviewController', () => {
   it('asks the preview and answers with what it responds', async () => {
-    render(<WearablePreview id="preview" />)
+    render(<WearablePreview id="preview" renderer="bevy" />)
     const posted = watchFrame()
     const controller = createWearablePreviewController('preview')
 
@@ -116,7 +244,7 @@ describe('createWearablePreviewController', () => {
   })
 
   it('rejects a request the preview refuses', async () => {
-    render(<WearablePreview id="preview" />)
+    render(<WearablePreview id="preview" renderer="bevy" />)
     const posted = watchFrame()
     const controller = createWearablePreviewController('preview')
 
@@ -127,7 +255,7 @@ describe('createWearablePreviewController', () => {
   })
 
   it('ignores an answer that does not come from the preview it asked', async () => {
-    render(<WearablePreview id="preview" />)
+    render(<WearablePreview id="preview" renderer="bevy" />)
     const posted = watchFrame()
     const controller = createWearablePreviewController('preview')
 
@@ -140,7 +268,7 @@ describe('createWearablePreviewController', () => {
   })
 
   it('hands the emote events of its preview to whoever listens', () => {
-    render(<WearablePreview id="preview" />)
+    render(<WearablePreview id="preview" renderer="bevy" />)
     const controller = createWearablePreviewController('preview')
     const onPlay = vi.fn()
     controller.emote.events.on(PreviewEmoteEventType.ANIMATION_PLAY, onPlay)
@@ -173,7 +301,7 @@ describe('preview controls', () => {
   it('plays and pauses the emote, following what the preview reports', async () => {
     render(
       <>
-        <WearablePreview id="preview" />
+        <WearablePreview id="preview" renderer="bevy" />
         <EmoteControls previewId="preview" />
       </>
     )
@@ -192,7 +320,7 @@ describe('preview controls', () => {
   it('offers to mute an emote that has sound, unless told to hide it', async () => {
     const { rerender } = render(
       <>
-        <WearablePreview id="preview" />
+        <WearablePreview id="preview" renderer="bevy" />
         <EmoteControls previewId="preview" />
       </>
     )
@@ -206,7 +334,7 @@ describe('preview controls', () => {
 
     rerender(
       <>
-        <WearablePreview id="preview" />
+        <WearablePreview id="preview" renderer="bevy" />
         <EmoteControls previewId="preview" hideSoundButton />
       </>
     )
@@ -216,7 +344,7 @@ describe('preview controls', () => {
   it('moves the camera up when the slider goes up', () => {
     render(
       <>
-        <WearablePreview id="preview" />
+        <WearablePreview id="preview" renderer="bevy" />
         <TranslationControls previewId="preview" vertical verticalPosition="left" />
       </>
     )

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { PreviewProjection, PreviewRenderer } from '@dcl/schemas'
+import { PreviewProjection } from '@dcl/schemas'
 import { WearablePreview, createWearablePreviewController } from '../WearablePreview'
-import { usePreviewRenderer } from '../../hooks/usePreviewRenderer'
+import { reportBevyFailed, usePreviewRenderer } from '../../hooks/usePreviewRenderer'
 import { track } from '@/data/lib/creators/analytics'
 import { captureError } from '@/data/lib/creators/monitoring'
 import { ItemType, hasEmptyModelMetrics, type ItemMetrics } from '@/data/lib/creators/items'
@@ -22,7 +22,7 @@ const THUMBNAIL_SIZE = 1024
 // has replaced it"); a few attempts absorb that without hiding a genuinely broken file.
 const MAX_ATTEMPTS = 4
 const RETRY_DELAY_MS = 750
-// A Unity scene that never loads wedges the instance for every later draft, so a run that overruns its budget
+// A scene that never loads wedges the instance for every later draft, so a run that overruns its budget
 // remounts the iframe once and then fails the draft instead of holding the queue. A fresh iframe has to boot first.
 export const BOOT_BUDGET_MS = 45_000
 export const RUN_BUDGET_MS = 20_000
@@ -60,7 +60,9 @@ type LoadPhase = 'idle' | 'update-sent' | 'loaded'
  * Off-screen preview that fills a draft's metrics and auto thumbnail, one draft at a
  * time (the parent passes the next draft that still needs preview data). Categories with a
  * thumbnail pose are rendered offscreen instead of screenshotting the preview, and re-rendered
- * when the category change alters the pose.
+ * when the category change alters the pose. When the page moves to another renderer (a Bevy frame
+ * failed to start), the iframe mounts again under it and the current draft runs again; the drafts
+ * already done keep their results. With no renderer left, each draft fails at once.
  */
 export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }: Props) {
   const renderer = usePreviewRenderer()
@@ -98,8 +100,8 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
   }
 
   const isEmote = draft.type === ItemType.EMOTE
-  // Emote-only options are URL params, so a type switch is a fresh iframe too.
-  const iframeKey = `${isEmote ? 'emote' : 'wearable'}-${mountCount}`
+  // Emote-only options are URL params, so a type switch is a fresh iframe too, as is a new renderer.
+  const iframeKey = `${renderer ?? 'pending'}-${isEmote ? 'emote' : 'wearable'}-${mountCount}`
   // Until a fresh iframe's first LOAD, the run's budget also covers the boot.
   const bootedRef = useRef({ iframeKey: '', booted: false })
   if (bootedRef.current.iframeKey !== iframeKey) bootedRef.current = { iframeKey, booted: false }
@@ -128,6 +130,17 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
   // previous scene and must not trigger an attempt.
   const loadRef = useRef<{ draftId: string; phase: LoadPhase }>({ draftId: '', phase: 'idle' })
   if (loadRef.current.draftId !== draft.id) {
+    loadRef.current = { draftId: draft.id, phase: 'idle' }
+  }
+
+  // Another renderer starts the current draft over on its fresh iframe, with its own remount: a fresh run object
+  // orphans whatever the previous iframe still owes the old one.
+  const rendererRef = useRef(renderer)
+  if (rendererRef.current !== renderer) {
+    rendererRef.current = renderer
+    const run = runRef.current
+    window.clearTimeout(run.retryTimer)
+    if (!run.done) runRef.current = { ...run, busy: false, loadPending: false, attempts: 0, retryTimer: 0, mounts: 1 }
     loadRef.current = { draftId: draft.id, phase: 'idle' }
   }
 
@@ -239,8 +252,15 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runKey])
 
+  // No renderer can draw here: the draft cannot be previewed, and the queue moves on.
   useEffect(() => {
-    if (renderer === undefined) return
+    const run = runRef.current
+    if (renderer === 'none' && !run.done) fail(run, 'timeout')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runKey, renderer])
+
+  useEffect(() => {
+    if (renderer !== 'bevy' && renderer !== 'unity') return
     armWatchdog(bootedRef.current.booted ? RUN_BUDGET_MS : BOOT_BUDGET_MS)
     return () => window.clearTimeout(watchdogRef.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -254,12 +274,12 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
 
   return (
     <div className={styles.hiddenPreview} aria-hidden data-testid="draft-processor">
-      {renderer !== undefined && (
+      {(renderer === 'bevy' || renderer === 'unity') && (
         <WearablePreview
           key={iframeKey}
           id={PREVIEW_ID}
+          renderer={renderer}
           blob={blob}
-          unity={renderer === PreviewRenderer.UNITY}
           disableBackground
           disableAutoRotate
           projection={PreviewProjection.ORTHOGRAPHIC}
@@ -288,6 +308,7 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
               run.retryTimer = window.setTimeout(attempt, RETRY_DELAY_MS)
             }
           }}
+          onRendererFailed={renderer === 'bevy' ? reportBevyFailed : undefined}
         />
       )}
     </div>

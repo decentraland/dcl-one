@@ -110,13 +110,20 @@ suite drives these pages with every service faked; see its README.
 
 ## Item editor
 
-- **The URL holds the selection** (`?collection=&item=&reviewing=true&unity=false`). A missing or unknown `item`
+- **The URL holds the selection** (`?collection=&item=&reviewing=true`). A missing or unknown `item`
   selects the first wearable, else the first item. `reviewing=true` applies only to committee members.
 - **The preview iframe never reloads for a change**: `AvatarPreview` mounts it once and sends every later change,
   items included, as UPDATE messages, re-sent after each boot.
-- **Renderer:** `?unity=false` → Babylon; `unity-wearable-preview` flag off → Babylon; data saver, a measured link under
-  10 Mbps, under 4GB of memory or a high-DPR low-core device → Babylon; else Unity, phones included. The link is
-  measured by timing the second half of an incompressible 512KiB download.
+- **Renderer:** every preview (the editor, the live preview, the thumbnail editor, the hidden draft processor) draws
+  with the Bevy avatar preview this site serves at `/avatar-preview/`, on every device, with no flag or link check.
+  A Bevy frame that sends `error` before its first `load`, or shows nothing for 45 seconds of visible time, failed to
+  start: every preview on the page mounts again under the fallback, decided once per page load. The fallback is
+  wearable-preview's Unity renderer, only with the `unity-wearable-preview` flag on and on a capable device (no data
+  saver, a measured link of at least 10 Mbps, 4GB of memory or more, and not a high-DPR low-core device; phones
+  included); otherwise none, and each preview shows its load-failed state (the draft processor fails the file as not
+  rendered in time). The link is measured, only then, by timing the second half of an incompressible 512KiB download.
+  An `error` after the preview has drawn is not a failed start: that preview shows its load-failed state and the page
+  stays on its renderer. Each pick is reported as `bd_preview_renderer_picked`.
 - **Review mode is read-only and complete**: the properties panel is always shown, disabled, so a curator reads every
   item's metadata, not only its model.
 - **Name and description:** at most 32 and 64 characters, no `:` (both are fields of the on-chain metadata). Rarity is
