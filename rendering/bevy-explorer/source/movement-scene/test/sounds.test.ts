@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { test } from 'node:test'
 import { ModelState } from '../src/animation-parameters'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { sinceMarkCrossed } from '../src/sounds'
+import { latestMarkCrossed } from '../src/sounds'
 import { DT, Player } from './player'
 import { Heard, hold, model, name, Scene, STEP } from './scene'
 
@@ -31,6 +31,7 @@ test('each gait steps as a foot lands, on marks inside its clip, two to a cycle'
     const hit = steps.map((s) => marks.findIndex((m) => s.played!.playbackTime >= m - 1e-6 && s.played!.playbackTime < m + DT + 1e-6))
     assert.ok(hit.every((i) => i >= 0), `${gait}: steps at ${steps.map((s) => s.played!.playbackTime.toFixed(3))} s of the clip, marks ${marks}`)
     assert.ok(hit.every((i, k) => k === 0 || i !== hit[k - 1]), `${gait}: the feet alternate`)
+    assert.deepEqual(steps.map((s) => s.step?.foot), hit.map((i) => ['right', 'left'][i]), `${gait}: the right foot on the first mark`)
     assert.ok(Math.abs(steps.length - 2 * 3 / length) <= 1, `${gait}: ${steps.length} steps in 3 s of a ${length} s cycle`)
   }
 })
@@ -83,16 +84,19 @@ test('at 60 Hz steps are never closer than the gait\'s minimum interval, even on
 test('a mark crossed by a loop wrap counts from its own time, before or after the clip\'s end', () => {
   const marks = [0.1, 0.9]
   // forward past a mark, then past none
-  assert.equal(sinceMarkCrossed(0.05, 0.12, 1, marks), 0.12 - 0.1)
-  assert.equal(sinceMarkCrossed(0.12, 0.2, 1, marks), undefined)
+  assert.deepEqual(latestMarkCrossed(0.05, 0.12, 1, marks), { mark: 0, since: 0.12 - 0.1 })
+  assert.equal(latestMarkCrossed(0.12, 0.2, 1, marks), undefined)
   // wrapped from 0.95 to 0.15: the mark at 0.1 after the start
-  assert.ok(Math.abs(sinceMarkCrossed(0.95, 0.15, 1, marks)! - 0.05) < 1e-9)
+  assert.equal(latestMarkCrossed(0.95, 0.15, 1, marks)?.mark, 0)
+  assert.ok(Math.abs(latestMarkCrossed(0.95, 0.15, 1, marks)!.since - 0.05) < 1e-9)
   // wrapped from 0.85 to 0.05: the mark at 0.9 before the clip's end, 0.15 s of playback ago
-  assert.ok(Math.abs(sinceMarkCrossed(0.85, 0.05, 1, marks)! - 0.15) < 1e-9)
+  assert.equal(latestMarkCrossed(0.85, 0.05, 1, marks)?.mark, 1)
+  assert.ok(Math.abs(latestMarkCrossed(0.85, 0.05, 1, marks)!.since - 0.15) < 1e-9)
   // wrapped from 0.85 to 0.15: both marks, the one after the start the latest
-  assert.ok(Math.abs(sinceMarkCrossed(0.85, 0.15, 1, marks)! - 0.05) < 1e-9)
+  assert.equal(latestMarkCrossed(0.85, 0.15, 1, marks)?.mark, 0)
+  assert.ok(Math.abs(latestMarkCrossed(0.85, 0.15, 1, marks)!.since - 0.05) < 1e-9)
   // a step back of less than half the clip is backward play, not a wrap
-  assert.equal(sinceMarkCrossed(0.4, 0.05, 1, marks), undefined)
+  assert.equal(latestMarkCrossed(0.4, 0.05, 1, marks), undefined)
 })
 
 test('at a low frame rate every foot that lands still steps, at the gait\'s default speed', () => {

@@ -1575,13 +1575,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step whose
   sound plays (see "The local player's footsteps"), on that tick, with no least time of its own:
   the sounds' gates and interval hold the steps apart, as unity-explorer plays a step's sound and
-  its particles together behind one interval. Only the local player has it; unity-explorer puffs
-  at every visible avatar's steps. Other differences:
-  - The step does not name its foot: its event is the clip time its sound plays at, so the scene
-    puffs at the foot further forward along the avatar's facing, by the pose the engine wrote
-    back on its last frame, where unity-explorer's step events name the foot. On a sharp turn or a
-    stair the same foot may be the further forward on two steps in a row; each foot has two
-    emitters, and a step that finds both playing is dropped.
+  its particles together behind one interval. Each puff is at the foot its step's mark names, as
+  unity-explorer's step events name theirs. Only the local player has it; unity-explorer puffs at
+  every visible avatar's steps. Other differences:
   - The puff is the jump's: one lifetime of 0.2 s and flat lumps, not dust meshes. A running
     step's has a lump more always, three to six, where unity-explorer's run shows 2 to 4 lumps
     larger than its walk's: single lumps of 0.16 to 0.26 m, where its walk's are 0.06 to 0.22 m.

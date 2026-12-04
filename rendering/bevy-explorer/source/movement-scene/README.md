@@ -84,12 +84,11 @@ events of its own movement model:
   dust has no least time of its own, so every step that sounds puffs, on ticks of any length.
   A running step's puff has a lump more always, three to six, and no small lumps: 0.22 to 0.34 m
   where the walk's are 0.16 to 0.34 m. Each foot has two emitters for walking and jogging and two
-  for running under an entity attached to its bone (`AvatarAttach`), so the dust follows the foot. The step's
-  event does not name its foot, so the scene takes the foot further forward along the avatar's
-  facing, in the pose the engine writes back to those entities, for the one that comes down; at a
-  heel strike the foot behind, on its toes, has the lower ankle. Each burst sets its emitter down
-  to the foot's sole (at most 0.1 m below the bone, and not below the player's feet) and turns it
-  from the foot's rotation in that pose. A step that finds both of its gait's emitters on its foot
+  for running under an entity attached to its bone (`AvatarAttach`), so the dust follows the foot. A
+  step puffs at the foot its mark names: the right on its clip's first mark, the left on its
+  second. Each burst sets its emitter down to the foot's sole (at most 0.1 m below the bone, and
+  not below the player's feet) and turns it from the foot's rotation in the pose the engine writes
+  back to those entities. A step that finds both of its gait's emitters on its foot
   playing is dropped.
 - wind while the avatar glides faster than 1 m/s across the ground: three thin streaks a second,
   three or four at once (`GliderRibbons`). Each starts 0.5 to 1 m behind a line 3.5 m across the

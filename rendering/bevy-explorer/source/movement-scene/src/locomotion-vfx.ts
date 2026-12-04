@@ -10,7 +10,7 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import type { AnimationTick } from './animation-parameters'
 import { LOCOMOTION } from './character-animator'
-import { type Footstep, LAND_DROP } from './sounds'
+import { type Foot, type Footstep, LAND_DROP } from './sounds'
 
 // m: a landing makes its dust only when its fall started more than this above it, so a step off a curb stays quiet:
 // the landing sound's drop (sounds.ts).
@@ -114,10 +114,10 @@ export type Emitter = {
   burst(now: number): boolean;
 };
 
-// The footstep dust: a burst at the foot that comes down, the run's puff when `run`.
+// The footstep dust: a burst at the `foot` that comes down, the run's puff when `run`.
 export type FeetEmitter = {
   tick(now: number): void;
-  burst(now: number, run: boolean): boolean;
+  burst(now: number, run: boolean, foot: Foot): boolean;
 };
 
 // An emitter's position and rotation from its parent.
@@ -235,8 +235,8 @@ export const DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_B
 export const RING: BurstEffect = { particles: RING_PARTICLES, rotation: UP, poolSize: 3 };
 // A walking or jogging step's puff, the jump's, from two emitters on each foot; a running step's, from two more. A step
 // puffs as its sound plays (sounds.ts), so the steps' marks come at least a gait's interval apart (0.25 s running) and
-// are heard up to a tick closer, and the scene usually picks the feet in turn, but it may pick the same foot on two
-// steps in a row (a sharp turn, a stair): two emitters on each foot hold every puff of a gait while a puff holds its
+// are heard up to a tick closer, and the feet take turns, but a step the interval holds back may leave the same foot on
+// two steps in a row (a clip a scene speeds up): two emitters on each foot hold every puff of a gait while a puff holds its
 // slot less than two intervals less two ticks (0.43 s running at 30 fps), for ticks up to 1/15 s. A puff that finds
 // both of its foot's emitters busy is dropped.
 export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 2 };
@@ -255,9 +255,7 @@ export const RUN_DUST: BurstEffect = {
 export const ANKLE_HEIGHT = 0.1;
 
 // The footstep dust: emitters on each foot, the walk's and the jog's and the run's, under an entity the engine attaches
-// to the foot's bone. A step puffs at the foot further forward along the avatar's facing, the one that comes down: the
-// step's event, the clip time its sound plays at, does not name its foot, and at a heel strike the foot behind, on its
-// toes, has the lower ankle. The engine writes each attached entity's pose back from the player's last frame: its
+// to the foot's bone. A step puffs at the foot its mark names (sounds.ts). The engine writes each attached entity's pose back from the player's last frame: its
 // position from the player's, not turned into the player's facing, and its rotation from the player's. An emitter on a
 // bone moves and turns with it, so each burst sets its emitter down to the sole and turns it from the foot's rotation
 // to UP_AND_BACK from the player's.
@@ -283,13 +281,9 @@ export class FootDust implements FeetEmitter {
     for (const emitter of [...this.emitters, ...this.runEmitters]) emitter.tick(now);
   }
 
-  burst(now: number, run: boolean): boolean {
-    const [left, right] = this.feet.map((foot) => Transform.getOrNull(foot));
-    const facing = Vector3.rotate(Vector3.Forward(), Transform.getOrNull(engine.PlayerEntity)?.rotation ?? Quaternion.Identity());
-    const ahead = (pose: Place | null) => (pose === null ? -Infinity : Vector3.dot(pose.position, facing));
-    // the left foot until the engine has written a pose back
-    const i = ahead(right) > ahead(left) ? 1 : 0;
-    const pose = i === 1 ? right : left;
+  burst(now: number, run: boolean, foot: Foot): boolean {
+    const i = foot === 'right' ? 1 : 0;
+    const pose = Transform.getOrNull(this.feet[i]);
     return (run ? this.runEmitters : this.emitters)[i].burst(now, pose ? underFoot(pose) : undefined);
   }
 }
@@ -330,7 +324,7 @@ export class LocomotionVfx {
     this.feet.tick(now);
     this.wind.update(now, glide.gliding, glide.horizontalSpeed);
     // every step the sounds hear puffs: their interval holds the steps apart
-    if (step !== undefined) this.feet.burst(now, step.src === LOCOMOTION.run);
+    if (step !== undefined) this.feet.burst(now, step.src === LOCOMOTION.run, step.foot);
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now)) {
       this.lastJumpDust = now;
     }

@@ -12,15 +12,15 @@ import {
   RING, RUN_DUST, UNSEEN_SIZE, WARM_UP_TIME, warmUpEffects, Wind,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { Footstep, STEPS } from '../src/sounds'
+import { Foot, Footstep, STEPS } from '../src/sounds'
 import { linearToSrgb, lumpAlpha, srgbToLinear } from '../tools/textures'
 import { DT, Player } from './player'
 import { model, name, Scene, STEP } from './scene'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
 const GROUND: Glide = { gliding: false, horizontalSpeed: 0 }
-// a tick on which the `src` clip plays a footstep sound
-const step = (src: string): Footstep => ({ src })
+// a tick on which the `src` clip plays the `foot`'s footstep sound
+const step = (src: string, foot: Foot = 'right'): Footstep => ({ src, foot })
 
 // The player with the events as the scene finds them each tick: the model steps, the animation parameters update from
 // its state, and the detector reads both through movementTick, as index.ts does. Records the events of every tick.
@@ -85,13 +85,15 @@ test('a landing from more than 0.5 m is an event on its touchdown tick; a drop o
 class Recorder implements Emitter {
   bursts: number[] = []
   runs: boolean[] = []
+  feet: Foot[] = []
   ticks = 0
   accepting = true
   tick() { this.ticks += 1 }
-  burst(now: number, run = false) {
+  burst(now: number, run = false, foot?: Foot) {
     if (this.accepting) {
       this.bursts.push(now)
       this.runs.push(run)
+      if (foot !== undefined) this.feet.push(foot)
     }
     return this.accepting
   }
@@ -290,12 +292,13 @@ test('footstep dust puffs on each tick its step sounds, at any gap the sounds le
   const feet = new Recorder()
   const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
   vfx.update(1, NONE, undefined, GROUND) // no step this tick
-  vfx.update(2, NONE, step(LOCOMOTION.walk), GROUND)
-  vfx.update(2.1, NONE, step(LOCOMOTION.jog), GROUND)
-  vfx.update(2.2, NONE, step(LOCOMOTION.run), GROUND)
+  vfx.update(2, NONE, step(LOCOMOTION.walk, 'right'), GROUND)
+  vfx.update(2.1, NONE, step(LOCOMOTION.jog, 'left'), GROUND)
+  vfx.update(2.2, NONE, step(LOCOMOTION.run, 'left'), GROUND)
   vfx.update(2.25, NONE, undefined, GROUND)
   assert.deepEqual(feet.bursts, [2, 2.1, 2.2])
   assert.deepEqual(feet.runs, [false, false, true], "the run's puff on a running step")
+  assert.deepEqual(feet.feet, ['right', 'left', 'left'], 'at the foot the step names')
 })
 
 // A seeded random source, the same draws on every run.
@@ -348,10 +351,12 @@ test("walking, jogging and running puff at every step sound, on its tick, at 60 
       assert.ok(heard.every((h) => (h.step !== undefined) === h.sounds.some((s) => STEP.test(s))),
         `${at}: the sounds hand a step on each tick that sounds one, and on no other`)
       assert.deepEqual(feet.bursts, sounded.map((h) => h.time), `${at}: a puff on each step sound's tick`)
+      assert.deepEqual(feet.feet, sounded.map((h) => h.step?.foot), `${at}: at the foot of each step`)
       // after a second to reach the gait
       const steady = sounded.filter((h) => h.time > 1)
       assert.ok(steady.length >= 2 * 19 / length - 1, `${at}: ${steady.length} steps of a ${length} s cycle in 19 s`)
       assert.ok(steady.every((h) => h.played?.src === clip), `${at}: plays ${name(clip)}`)
+      assert.ok(steady.every((h, i) => i === 0 || h.step?.foot !== steady[i - 1].step?.foot), `${at}: the feet take turns`)
       const runs = feet.runs.slice(sounded.length - steady.length)
       assert.ok(runs.every((run) => run === (clip === LOCOMOTION.run)), `${at}: the run's puffs on the run's steps`)
       if (ticks !== '60 Hz') closest = Math.min(closest, ...steady.slice(1).map((h, i) => h.time - steady[i].time))
@@ -404,7 +409,7 @@ function emittersOf(foot: Entity): Entity[] {
 const playing = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
 const puffing = (foot: Entity) => emittersOf(foot).filter(playing)
 
-test("a footstep puffs at the foot further forward along the facing, at its sole, up and back whatever the foot's turn", () => {
+test("a footstep puffs at the foot its step names, at its sole, up and back whatever the foot's turn", () => {
   const footDust = new FootDust()
   footDust.init()
   const [left, right] = footDust.feet
@@ -425,35 +430,41 @@ test("a footstep puffs at the foot further forward along the facing, at its sole
   }
 
   // a heel strike, walking east: the left foot comes down 0.35 m ahead on its heel, its ankle 0.12 m up; the right
-  // pushes off 0.3 m behind on its toes, its ankle lower. Across the facing the right foot is the further north.
+  // pushes off 0.3 m behind on its toes, its ankle lower
   facing(90)
   const leftTurn = Quaternion.fromEulerDegrees(20, 70, -100)
   const rightTurn = Quaternion.fromEulerDegrees(-35, 10, 80)
   writeBack(left, Vector3.create(0.35, 0.12, -0.1), leftTurn)
   writeBack(right, Vector3.create(-0.3, 0.08, 0.1), rightTurn)
   footDust.tick(1)
-  assert.ok(footDust.burst(1, false))
-  assert.equal(puffing(left).length, 1, 'the left foot is ahead')
+  assert.ok(footDust.burst(1, false, 'left'))
+  assert.equal(puffing(left).length, 1, "the left foot's step")
   assert.deepEqual(puffing(right), [])
   puffs(left, Vector3.create(0.35, 0.02, -0.1))
 
-  // the next step, facing west: the right foot comes down ahead, on the ground
+  // the next step, the right foot's, facing west, on the ground
   facing(270)
   writeBack(left, Vector3.create(0.3, 0.1, 0), leftTurn)
   writeBack(right, Vector3.create(-0.35, 0.05, 0), rightTurn)
   footDust.tick(1.5)
-  assert.ok(footDust.burst(1.5, false))
-  assert.equal(puffing(right).length, 1, 'the right foot is ahead')
+  assert.ok(footDust.burst(1.5, false, 'right'))
+  assert.equal(puffing(right).length, 1, "the right foot's step")
   puffs(right, Vector3.create(-0.35, 0, 0))
 
-  // up a stair: the foot ahead stands a step above the player's feet
+  // up a stair: the left foot stands a step above the player's feet
   facing(0)
   writeBack(left, Vector3.create(0, 0.3, 0.3), leftTurn)
   writeBack(right, Vector3.create(0, 0.05, -0.2), rightTurn)
   footDust.tick(2)
-  assert.ok(footDust.burst(2, false))
-  assert.equal(puffing(left).length, 1, 'the left foot is ahead, higher')
+  assert.ok(footDust.burst(2, false, 'left'))
+  assert.equal(puffing(left).length, 1, "the left foot's step, higher")
   puffs(left, Vector3.create(0, 0.3 - ANKLE_HEIGHT, 0.3))
+
+  // the right foot's step with the left foot further forward: the step's foot, wherever the feet stand
+  footDust.tick(2.5)
+  assert.ok(footDust.burst(2.5, false, 'right'))
+  assert.equal(puffing(right).length, 1, "the right foot's step, behind")
+  puffs(right, Vector3.create(0, 0, -0.2))
 })
 
 test("a foot's two emitters play two puffs at a time: a third step on the same foot is dropped, the other foot's is free", () => {
@@ -464,16 +475,14 @@ test("a foot's two emitters play two puffs at a time: a third step on the same f
   writeBack(left, Vector3.create(0, 0.1, 0.3))
   writeBack(right, Vector3.create(0, 0.1, -0.3))
   footDust.tick(1)
-  assert.ok(footDust.burst(1, false))
+  assert.ok(footDust.burst(1, false, 'left'))
   footDust.tick(1.1)
-  assert.ok(footDust.burst(1.1, false), 'the left foot again, on its second emitter')
+  assert.ok(footDust.burst(1.1, false, 'left'), 'the left foot again, on its second emitter')
   assert.equal(puffing(left).length, 2)
   footDust.tick(1.15)
-  assert.equal(footDust.burst(1.15, false), false, "both of the left foot's emitters are still puffing")
+  assert.equal(footDust.burst(1.15, false, 'left'), false, "both of the left foot's emitters are still puffing")
   assert.equal(footDust.emitters[0].pool.dropped, 1)
-  writeBack(left, Vector3.create(0, 0.1, -0.3))
-  writeBack(right, Vector3.create(0, 0.1, 0.3))
-  assert.ok(footDust.burst(1.15, false))
+  assert.ok(footDust.burst(1.15, false, 'right'))
   assert.equal(puffing(right).length, 1)
 })
 
@@ -499,18 +508,18 @@ test("a running step's puff has a lump more always, 3 to 6, from the run's own t
   writeBack(right, Vector3.create(0, 0.1, -0.3))
   const lumps = (entity: Entity) => counts(ParticleSystem.get(entity) as PBParticleSystem)
   footDust.tick(1)
-  assert.ok(footDust.burst(1, true))
+  assert.ok(footDust.burst(1, true, 'left'))
   const [run] = puffing(left)
   assert.deepEqual(lumps(run), [3, 6])
   footDust.tick(1.1)
-  assert.ok(footDust.burst(1.1, true), "the left foot again, on the run's second emitter")
+  assert.ok(footDust.burst(1.1, true, 'left'), "the left foot again, on the run's second emitter")
   footDust.tick(1.15)
-  assert.equal(footDust.burst(1.15, true), false, "both of the run's emitters on the left foot are still puffing")
+  assert.equal(footDust.burst(1.15, true, 'left'), false, "both of the run's emitters on the left foot are still puffing")
   assert.equal(footDust.runEmitters[0].pool.dropped, 1)
-  assert.ok(footDust.burst(1.15, false), "a walking step's emitters are its own")
+  assert.ok(footDust.burst(1.15, false, 'left'), "a walking step's emitters are its own")
   assert.deepEqual(puffing(left).map(lumps).sort(), [[2, 5], [3, 6], [3, 6]])
   for (const t of [1.4, 1.45, 1.5]) footDust.tick(t)
-  assert.ok(footDust.burst(1.5, true), "the run's emitters play again once their puffs are gone")
+  assert.ok(footDust.burst(1.5, true, 'left'), "the run's emitters play again once their puffs are gone")
 })
 
 // A random source that cycles through `values`.
