@@ -127,6 +127,13 @@ impl AssetLoader for ExtendedImageLoader {
         let mut data = Vec::default();
         reader.read_to_end(&mut data).await?;
 
+        // the image loader reads no GIF: a GIF is drawn as its first frame, which an animation
+        // replaces when it animates
+        if matches!(image::guess_format(&data), Ok(image::ImageFormat::Gif)) {
+            return crate::media::gif_first_frame(&data, settings.asset_usage)
+                .map_err(|e| ImageLoaderError::Io(std::io::Error::other(e.to_string())));
+        }
+
         // a BC texture variant: the DDS its KTX2 unwraps to
         let dds_settings;
         let (data, settings) = match ipfs::bevy_variants::ktx2::bc_ktx2_dds(&data) {

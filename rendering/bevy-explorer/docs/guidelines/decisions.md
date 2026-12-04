@@ -1697,6 +1697,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     does, isn't supported by the layout.
   - An absolute `<size>` on an auto-sized `TextShape` is taken against its `fontSize`, not the
     size the fit chose, because the spans are built before the fit.
+- **An NFT frame animates a GIF or WebP.** Unity tells an NFT's `image_url` apart by its
+  `Content-Type` and plays a video, but has no GIF decoder of its own. The engine decodes an
+  animated GIF or WebP (OpenSea's image CDN serves a GIF token as an animated WebP), on desktop
+  and on the web, and shows each frame for its delay (100 ms for 10 ms or less, as browsers do).
+  The frames are downscaled under a memory budget; past it the token shows a still
+  ([NFT frames play their media](../../../../docs/adr/2026-12-03-nft-frames-play-their-media.md)).
+- **An NFT's video never takes a scene screen's slot.** Unity plays every NFT video it finds. Here
+  NFT videos play under their own cap of two, nearest first, beside the scenes' `max_videos`, and
+  never report state to the scene. As in Unity, they loop at full volume and are silent outside
+  their scene.
+- **An NFT frame draws its still image first.** The image loader reads `image_url` at once,
+  a GIF as its first frame, and the `HEAD` request only swaps it for a video or an animation.
+  When that request fails or names neither an image nor a video, the still stays; Unity shows
+  the frame empty. Unity's 8 MiB limit on a still NFT image, which applies only with its
+  texture converter off, is not applied.
 
 ## Deliberate choices that look like mistakes
 
