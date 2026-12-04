@@ -396,6 +396,7 @@ pub(super) async fn audit_rows(pool: &PgPool, actor: &str) -> Vec<audit::Row> {
     )
     .await
     .unwrap()
+    .0
 }
 
 pub(super) async fn cleanup(pool: &PgPool, actor: &str) {
@@ -817,6 +818,9 @@ async fn the_reports_read_the_registry_the_caches_the_cursors_and_the_mirror_row
         .unwrap();
         assert!(id > 0);
     }
+    // Concurrent transactions can allocate IDs in a different order from their timestamps.
+    sqlx::query("UPDATE ops.admin_audit SET at = timestamp '2020-01-01' + CASE action WHEN 'one' THEN interval '3 hours' WHEN 'two' THEN interval '2 hours' ELSE interval '1 hour' END WHERE actor = $1")
+        .bind(&actor).execute(&pool).await.unwrap();
     let (status, _, body) = send(
         &app,
         "GET",
@@ -831,14 +835,14 @@ async fn the_reports_read_the_registry_the_caches_the_cursors_and_the_mirror_row
         rows.iter()
             .map(|r| r["action"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        vec!["three", "two"]
+        vec!["one", "two"]
     );
     let before = body["body"]["nextBefore"].as_i64().unwrap();
     assert_eq!(before, rows[1]["id"].as_i64().unwrap());
     let (_, _, body) = send(
         &app,
         "GET",
-        &format!("/admin/api/audit?actor={actor}&limit=2&before={before}"),
+        &format!("/admin/api/audit?actor={actor}&limit=1&before={before}"),
         &h,
         None,
     )
@@ -848,7 +852,7 @@ async fn the_reports_read_the_registry_the_caches_the_cursors_and_the_mirror_row
         rows.iter()
             .map(|r| r["action"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        vec!["one"]
+        vec!["three"]
     );
     assert!(body["body"]["nextBefore"].is_null(), "the last page");
     let (_, _, body) = send(

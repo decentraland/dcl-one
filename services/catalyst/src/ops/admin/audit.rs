@@ -37,7 +37,7 @@ pub struct Row {
     pub result: String,
 }
 
-pub async fn list(pool: &PgPool, filter: &Filter) -> sqlx::Result<Vec<Row>> {
+pub async fn list(pool: &PgPool, filter: &Filter) -> sqlx::Result<(Vec<Row>, Option<i64>)> {
     let limit = filter.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
     let blank = |v: &Option<String>| {
         v.as_deref()
@@ -45,14 +45,14 @@ pub async fn list(pool: &PgPool, filter: &Filter) -> sqlx::Result<Vec<Row>> {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
-    sqlx::query_as::<_, Row>(
+    let mut rows = sqlx::query_as::<_, Row>(
         "SELECT id, at, actor, domain, action, target, detail, result
          FROM ops.admin_audit
          WHERE ($1::text IS NULL OR domain = $1)
            AND ($2::text IS NULL OR action = $2)
            AND ($3::text IS NULL OR actor = $3)
            AND ($4::text IS NULL OR target = $4)
-           AND ($5::bigint IS NULL OR id < $5)
+           AND ($5::bigint IS NULL OR (at, id) < (SELECT a.at, a.id FROM ops.admin_audit a WHERE a.id = $5))
          ORDER BY at DESC, id DESC
          LIMIT $6",
     )
@@ -61,7 +61,14 @@ pub async fn list(pool: &PgPool, filter: &Filter) -> sqlx::Result<Vec<Row>> {
     .bind(blank(&filter.actor))
     .bind(blank(&filter.target))
     .bind(filter.before)
-    .bind(limit)
+    .bind(limit + 1)
     .fetch_all(pool)
-    .await
+    .await?;
+    let next_before = if crate::shared::casts::len_i64(rows.len()) > limit {
+        rows.pop();
+        rows.last().map(|row| row.id)
+    } else {
+        None
+    };
+    Ok((rows, next_before))
 }
