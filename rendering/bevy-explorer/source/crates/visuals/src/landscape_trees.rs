@@ -3,7 +3,8 @@
 //! Only empty parcels carry them, as the realm's resolved pointers say: a parcel that is unknown,
 //! occupied or outside the terrain counts as occupied, and an instance whose footprint reaches
 //! such a parcel is hidden.
-//! They stand within `TREE_DISTANCE` of the player, on the terrain.
+//! They stand within the Landscape Distance of the player, on the terrain, and draw their model,
+//! their baked impostor or nothing by their size on screen (`lod`).
 
 use bevy::{
     asset::{embedded_asset, embedded_path, RenderAssetUsages},
@@ -20,7 +21,10 @@ use bevy::{
 };
 use bevy_console::ConsoleCommand;
 use common::{
-    partition::PARCEL_SIZE, sets::RealmLifecycle, structs::PrimaryUser, terrain::Occupancy,
+    partition::PARCEL_SIZE,
+    sets::RealmLifecycle,
+    structs::{LandscapeDistance, PrimaryUser},
+    terrain::Occupancy,
 };
 use console::DoAddConsoleCommand;
 use scene_runner::{initialize_scene::ScenePointers, vec3_to_parcel};
@@ -28,23 +32,29 @@ use serde_json::json;
 
 use crate::{
     mips::{add_mips, TexelKind},
-    solids::prototype_solid,
     terrain::{TerrainSet, TerrainSurface},
 };
+use impostor::{atlas_files, atlas_settings, tree_impostor_plugin, TreeImpostor};
 use layout::{
     hidden_by_occupancy, TreeLayout, TreeLayoutLoader, TreeLayouts, GENESIS_LABEL, WORLDS_LABEL,
 };
+use lod::{impostor_box, update_lods, ImpostorDraw, ImpostorsEnabled, ModelRange, TreeInstances};
 use material::{
     stone_material, surface_material, StoneMaterial, Surface, SurfaceMaterial, TreeMaterial,
     TreeSway, ALL_SURFACES,
 };
 use prototypes::PROTOTYPES;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod bake;
+pub(crate) mod impostor;
 pub(crate) mod layout;
+pub(crate) mod lod;
 pub(crate) mod material;
 pub(crate) mod prototypes;
 
 const ASSET_DIR: &str = "embedded://landscape/trees";
+const IMPOSTOR_DIR: &str = "embedded://landscape/impostors";
 /// Both realms' tree layouts (`layout`).
 const LAYOUT: &str = "embedded://landscape/layout/landscape.trees";
 
@@ -59,6 +69,7 @@ impl Plugin for LandscapeTreesPlugin {
             .add_plugins((
                 MaterialPlugin::<TreeMaterial>::default(),
                 MaterialPlugin::<StoneMaterial>::default(),
+                tree_impostor_plugin(),
             ))
             .init_resource::<TreeWind>()
             .add_console_command::<TreeWindCommand, _>(tree_wind_command)
@@ -68,6 +79,16 @@ impl Plugin for LandscapeTreesPlugin {
                 PostUpdate,
                 dress_trees.before(VisibilitySystems::CalculateBounds),
             );
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let preview = app
+                .world()
+                .get_resource::<common::structs::PreviewMode>()
+                .is_some_and(|preview| preview.is_preview);
+            if !preview {
+                bake::add_bake_command(app);
+            }
+        }
         add_spawn_systems(app);
     }
 }
@@ -77,10 +98,16 @@ impl Plugin for LandscapeTreesPlugin {
 /// would close a cycle through the collider update, so a tree spawned here gets its colliders in
 /// the next frame's collider update.
 pub(crate) fn add_spawn_systems(app: &mut App) {
-    app.add_systems(
-        PostUpdate,
-        update_trees.after(TerrainSet).after(RealmLifecycle),
-    );
+    app.init_resource::<TreeInstances>()
+        .init_resource::<ImpostorsEnabled>()
+        .init_resource::<ImpostorDraw>()
+        .add_systems(
+            PostUpdate,
+            (update_trees, update_lods)
+                .chain()
+                .after(TerrainSet)
+                .after(RealmLifecycle),
+        );
 }
 
 /// The farthest the wind moves a vertex, in metres: the sway at full force (a crest of the wave
@@ -106,6 +133,31 @@ pub(crate) fn wind_padding(wind: Option<&material::Wind>) -> f32 {
 fn embed_shaders(app: &mut App) {
     embedded_asset!(app, "landscape_tree.wgsl");
     embedded_asset!(app, "soft_shadows.wgsl");
+    embedded_asset!(app, "landscape_tree_bake.wgsl");
+    embedded_asset!(app, "landscape_tree_impostor.wgsl");
+}
+
+/// The fragment stage the impostors draw with.
+pub(crate) fn tree_impostor_shader() -> ShaderRef {
+    ShaderRef::Path(
+        format!(
+            "embedded://{}",
+            embedded_path!("landscape_tree_impostor.wgsl").display()
+        )
+        .into(),
+    )
+}
+
+/// A surface's fragment stage while it is baked into an impostor.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn tree_bake_shader() -> ShaderRef {
+    ShaderRef::Path(
+        format!(
+            "embedded://{}",
+            embedded_path!("landscape_tree_bake.wgsl").display()
+        )
+        .into(),
+    )
 }
 
 pub(crate) fn tree_vertex_shader() -> ShaderRef {
@@ -128,10 +180,13 @@ pub(crate) fn soft_shadows_fragment() -> ShaderRef {
     )
 }
 
-/// A spawned instance of the layout: its parcel and its index among the parcel's instances.
+/// A drawn instance of the layout. Tests name it by its parcel and its index among the parcel's
+/// instances.
 #[derive(Component)]
 pub(crate) struct Tree {
+    #[cfg(test)]
     pub parcel: IVec2,
+    #[cfg(test)]
     pub index: u32,
 }
 
@@ -167,6 +222,7 @@ fn setup(
     mut materials: ResMut<Assets<TreeMaterial>>,
     mut stone_materials: ResMut<Assets<StoneMaterial>>,
     wind: Res<TreeWind>,
+    (mut meshes, mut impostor_materials): (ResMut<Assets<Mesh>>, ResMut<Assets<TreeImpostor>>),
 ) {
     let mut textures = Vec::new();
     let surfaces: Vec<_> = ALL_SURFACES
@@ -186,7 +242,7 @@ fn setup(
         .collect();
     let mut by_model_material = HashMap::new();
     let mut model_materials = Vec::new();
-    let meshes = std::array::from_fn(|index| {
+    let model_meshes = std::array::from_fn(|index| {
         let path = format!("{ASSET_DIR}/{}.glb", PROTOTYPES[index].asset);
         asset_server.load(
             GltfAssetLabel::Primitive {
@@ -215,11 +271,34 @@ fn setup(
         }
         asset_server.load(GltfAssetLabel::Scene(0).from_asset(path))
     });
+    let mut atlases = Vec::new();
+    let impostors = std::array::from_fn(|index| {
+        let prototype = &PROTOTYPES[index];
+        prototype.lod.impostor.map(|_| {
+            let [colour, normal_depth] = atlas_files(prototype.asset);
+            let colour: Handle<Image> = asset_server
+                .load_with_settings(format!("{IMPOSTOR_DIR}/{colour}"), atlas_settings(true));
+            let normal_depth: Handle<Image> = asset_server.load_with_settings(
+                format!("{IMPOSTOR_DIR}/{normal_depth}"),
+                atlas_settings(false),
+            );
+            atlases.extend([colour.clone(), normal_depth.clone()]);
+            impostor_materials.add(TreeImpostor::new(index, colour, normal_depth))
+        })
+    });
+    commands.insert_resource(ImpostorDraw {
+        boxes: std::array::from_fn(|index| {
+            let impostor = PROTOTYPES[index].lod.impostor;
+            impostor.map(|_| meshes.add(impostor_box(index)))
+        }),
+        materials: impostors,
+        atlases,
+    });
     commands.insert_resource(LandscapeTreeAssets {
         genesis: asset_server.load(format!("{LAYOUT}#{GENESIS_LABEL}")),
         worlds: asset_server.load(format!("{LAYOUT}#{WORLDS_LABEL}")),
         scenes,
-        meshes,
+        meshes: model_meshes,
     });
     commands.insert_resource(TreeMaterials {
         surfaces,
@@ -229,17 +308,21 @@ fn setup(
     });
 }
 
-/// The textures load without mips: give them theirs, then let the main world drop its copy.
+/// The textures and the impostors' atlases load without mips: give them theirs, then let the
+/// main world drop its copy. An atlas's colour and normal are premultiplied by coverage, so its
+/// texels average as they are stored.
 fn add_texture_mips(
     mut events: EventReader<AssetEvent<Image>>,
     mut images: ResMut<Assets<Image>>,
     materials: Res<TreeMaterials>,
+    impostors: Res<ImpostorDraw>,
 ) {
     for event in events.read() {
         let AssetEvent::LoadedWithDependencies { id } = event else {
             continue;
         };
-        if !materials.textures.iter().any(|texture| texture.id() == *id) {
+        let textures = materials.textures.iter().chain(&impostors.atlases);
+        if !textures.into_iter().any(|texture| texture.id() == *id) {
             continue;
         }
         if let Some(image) = images.get_mut(*id) {
@@ -262,14 +345,16 @@ type ModelMesh = (
     &'static Mesh3d,
 );
 
-/// The models carry placeholder materials; swap in the surfaces' as their meshes spawn, and pad a
-/// swaying mesh's bounds by the wind's reach so it is not culled while it leans out of them. The
-/// padded bounds are worked out once per mesh, not once per spawned instance.
+/// The models carry placeholder materials; swap in the surfaces' as their meshes spawn, hand each
+/// mesh the range of distances its model shows over (`lod`), and pad a swaying mesh's bounds by
+/// the wind's reach so it is not culled while it leans out of them. The padded bounds are worked
+/// out once per mesh, not once per spawned instance.
 fn dress_trees(
     mut commands: Commands,
     materials: Res<TreeMaterials>,
     meshes: Res<Assets<Mesh>>,
     added: Query<ModelMesh, Added<MeshMaterial3d<StandardMaterial>>>,
+    (parents, ranges): (Query<&ChildOf>, Query<&ModelRange>),
     mut padded: Local<HashMap<(AssetId<Mesh>, Surface), Aabb>>,
 ) {
     for (entity, material, mesh) in &added {
@@ -277,7 +362,13 @@ fn dress_trees(
         else {
             continue;
         };
+        let range = parents
+            .iter_ancestors(entity)
+            .find_map(|ancestor| ranges.get(ancestor).ok());
         let mut entity = commands.entity(entity);
+        if let Some(range) = range {
+            entity.insert(range.0.clone());
+        }
         entity.remove::<MeshMaterial3d<StandardMaterial>>();
         match surface_material {
             SurfaceMaterial::Tree(handle) => entity.insert(MeshMaterial3d(handle.clone())),
@@ -349,18 +440,15 @@ fn apply_tree_wind(
 struct Landscape<'w> {
     surface: Res<'w, TerrainSurface>,
     pointers: Res<'w, ScenePointers>,
+    distance: Res<'w, LandscapeDistance>,
     assets: Res<'w, LandscapeTreeAssets>,
     layouts: Res<'w, Assets<TreeLayout>>,
 }
 
-/// How far from the player instances stand, in metres: past it a full mesh covers too little of
-/// the screen to be worth drawing (from about 15 m for the bushes to 140 m for the largest tree,
-/// at scale 1), and the far trees are left to impostors.
-pub(crate) const TREE_DISTANCE: f32 = 150.0;
-
-/// The most instances spawned in one frame. Filling the distance at start or after a teleport
-/// spreads over frames, nearest first, instead of stalling one; a parcel resolving empty once that
-/// is done spawns its few instances in the frame it resolves.
+/// The most instances that start to draw in one frame (`lod::update_lods`). Filling the Landscape
+/// Distance at start or after a teleport spreads over frames, nearest first, instead of stalling
+/// one; a parcel resolving empty once that is done spawns its few instances in the frame it
+/// resolves.
 pub(crate) const SPAWN_BUDGET: usize = 200;
 
 #[derive(Default)]
@@ -372,9 +460,6 @@ struct TreeState {
     generation: Option<u64>,
     /// Something changed that the trees have not followed yet.
     pending: bool,
-    /// Instances still to spawn, with their prototype and their transform at height 0, farthest
-    /// first so the nearest pop first.
-    queue: Vec<(Key, usize, Transform)>,
 }
 
 /// An instance: its parcel and its index among the parcel's instances.
@@ -419,12 +504,14 @@ fn desired_trees(
     desired
 }
 
-/// Spawn and drop the layout's instances around the player, and keep them on the terrain.
+/// Keep the layout's instances in range of the player, and the drawn ones on the terrain. What
+/// each draws, if anything, `update_lods` decides after.
 fn update_trees(
     mut commands: Commands,
     landscape: Landscape,
     player: Query<&GlobalTransform, With<PrimaryUser>>,
-    mut trees: Query<(Entity, &Tree, &mut Transform)>,
+    mut trees: Query<&mut Transform, With<Tree>>,
+    mut instances: ResMut<TreeInstances>,
     mut state: Local<TreeState>,
 ) {
     let Ok(player) = player.single() else {
@@ -437,6 +524,7 @@ fn update_trees(
     let Landscape {
         surface,
         pointers,
+        distance,
         assets,
         layouts,
     } = landscape;
@@ -447,6 +535,7 @@ fn update_trees(
     state.pending |= state.centre != Some(centre)
         || state.world != Some(world)
         || state.generation != Some(pointers.generation())
+        || distance.is_changed()
         || changes.relayout
         || changes.targets.is_some();
     state.generation = Some(pointers.generation());
@@ -457,52 +546,18 @@ fn update_trees(
     });
     // a realm of the other kind: the old layout's trees go at once, whether or not the new
     // layout has loaded
-    let switched = state.world != Some(world);
-    if switched {
-        for (entity, _, _) in &trees {
-            commands.entity(entity).despawn();
-        }
+    if state.world != Some(world) {
+        instances.clear(&mut commands);
         state.world = Some(world);
-        state.queue.clear();
     }
     if let (true, Some(layout)) = (state.pending, layout) {
         state.centre = Some(centre);
         state.pending = false;
         // unknown parcels stay clear until the realm says they are empty
-        let mut desired = desired_trees(layout, position, TREE_DISTANCE, |parcel| {
+        let desired = desired_trees(layout, position, distance.0, |parcel| {
             surface.contains(parcel) && pointers.occupancy(parcel) == Occupancy::Empty
         });
-        // after a switch the old trees are already going
-        if !switched {
-            for (entity, tree, _) in &trees {
-                if desired.remove(&(tree.parcel, tree.index)).is_none() {
-                    commands.entity(entity).despawn();
-                }
-            }
-        }
-        let distance_to =
-            |transform: &Transform| transform.translation.xz().distance(position.xz());
-        state.queue = desired
-            .into_iter()
-            .map(|(key, (prototype, transform))| (key, prototype, transform))
-            .collect();
-        state
-            .queue
-            .sort_by(|a, b| distance_to(&b.2).total_cmp(&distance_to(&a.2)));
-    }
-    let start = state.queue.len().saturating_sub(SPAWN_BUDGET);
-    for ((parcel, index), prototype, mut transform) in state.queue.drain(start..) {
-        let translation = transform.translation;
-        transform.translation.y = surface.height(translation.x, -translation.z);
-        let mut tree = commands.spawn((
-            Name::new(PROTOTYPES[prototype].name),
-            Tree { parcel, index },
-            SceneRoot(assets.scenes[prototype].clone()),
-            transform,
-        ));
-        if let Some(solid) = prototype_solid(prototype, &assets.meshes[prototype]) {
-            tree.insert(solid);
-        }
+        instances.replace(&mut commands, &surface, desired);
     }
 
     // only the heights move a tree: the layout, the step count and the parcels whose values
@@ -517,15 +572,11 @@ fn update_trees(
                 (min - 1).cmple(parcel).all() && (max + 1).cmpge(parcel).all()
             })
     };
-    for (_, tree, mut transform) in &mut trees {
-        if !resnap(tree.parcel) {
-            continue;
-        }
-        let y = surface.height(transform.translation.x, -transform.translation.z);
-        if transform.translation.y != y {
+    instances.resnap(&surface, resnap, |entity, y| {
+        if let Ok(mut transform) = trees.get_mut(entity) {
             transform.translation.y = y;
         }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -533,3 +584,6 @@ mod tests;
 
 #[cfg(test)]
 mod spawn_tests;
+
+#[cfg(test)]
+mod impostor_tests;

@@ -9,9 +9,8 @@ use bevy::{
     scene::ScenePlugin,
 };
 use common::{
-    partition::PARCEL_SIZE,
     sets::RealmLifecycle,
-    structs::PrimaryUser,
+    structs::{LandscapeDistance, PrimaryCamera, PrimaryUser, PLAYER_CAMERA_FOV},
     terrain::{Occupancy, TerrainTargets},
 };
 use scene_runner::initialize_scene::{PointerResult, ScenePointers};
@@ -21,7 +20,7 @@ use super::{
     layout::{TreeLayout, TreeLayoutLoader, TreeLayouts, GENESIS_LABEL, WORLDS_LABEL},
     material::{Surface, SURFACES, TERRAIN_TEXTURE},
     prototypes::PROTOTYPES,
-    tree_radius_parcels, LandscapeTreeAssets, Tree, ASSET_DIR, LAYOUT, SPAWN_BUDGET, TREE_DISTANCE,
+    tree_radius_parcels, LandscapeTreeAssets, Tree, ASSET_DIR, LAYOUT, SPAWN_BUDGET,
 };
 use crate::{
     solids::{prototype_capsules, prototype_solid, Solid},
@@ -35,7 +34,8 @@ const LAYOUT_FILE: &[u8] = include_bytes!(concat!(
 
 /// A headless app running `update_trees` over a settled terrain from parcel -`extent` to
 /// `extent` (plus the terrain's padding), in a realm spanning `realm`: parcels outside it read as
-/// empty, parcels inside it as unknown until a test resolves them. The player stands at `player`.
+/// empty, parcels inside it as unknown until a test resolves them. The player stands at `player`,
+/// and the camera with them.
 fn app(extent: i32, realm: (IVec2, IVec2), player: Vec3) -> App {
     let corners = [IVec2::splat(-extent), IVec2::splat(extent)];
     let mut targets = TerrainTargets::default();
@@ -70,11 +70,20 @@ fn app(extent: i32, realm: (IVec2, IVec2), player: Vec3) -> App {
         meshes: default(),
     })
     .insert_resource(TerrainSurface::settled(&targets))
-    .insert_resource(pointers);
+    .insert_resource(pointers)
+    .insert_resource(LandscapeDistance::default());
     add_spawn_systems(&mut app);
     app.world_mut().spawn((
         PrimaryUser::default(),
         GlobalTransform::from_translation(player),
+    ));
+    app.world_mut().spawn((
+        PrimaryCamera::default(),
+        GlobalTransform::from_translation(player),
+        Projection::Perspective(PerspectiveProjection {
+            fov: PLAYER_CAMERA_FOV,
+            ..default()
+        }),
     ));
     app
 }
@@ -90,7 +99,7 @@ fn parcel_centre(parcel: IVec2) -> Vec3 {
 
 /// A city whose realm is one parcel far from the origin, so the parcels around the origin are
 /// outside it and read as empty.
-fn open_land(extent: i32, player: Vec3) -> App {
+pub(super) fn open_land(extent: i32, player: Vec3) -> App {
     app(extent, (IVec2::splat(1000), IVec2::splat(1000)), player)
 }
 
@@ -112,14 +121,14 @@ fn occupied() -> PointerResult {
     }
 }
 
-struct Spawned {
-    parcel: IVec2,
-    index: u32,
-    transform: Transform,
-    solid: bool,
+pub(super) struct Spawned {
+    pub parcel: IVec2,
+    pub index: u32,
+    pub transform: Transform,
+    pub solid: bool,
 }
 
-fn spawned(app: &mut App) -> Vec<Spawned> {
+pub(super) fn spawned(app: &mut App) -> Vec<Spawned> {
     let mut trees = app
         .world_mut()
         .query::<(&Tree, &Transform, Option<&Solid>)>();
@@ -135,7 +144,7 @@ fn spawned(app: &mut App) -> Vec<Spawned> {
 }
 
 /// Runs frames until the spawn queue has drained: a frame that spawns nothing.
-fn settle(app: &mut App) {
+pub(super) fn settle(app: &mut App) {
     let mut count = usize::MAX;
     for _ in 0..10_000 {
         app.update();
@@ -149,7 +158,7 @@ fn settle(app: &mut App) {
 }
 
 /// Genesis City's layout, or the Worlds' when `worlds`.
-fn layout(worlds: bool) -> TreeLayout {
+pub(super) fn layout(worlds: bool) -> TreeLayout {
     TreeLayout::parse(LAYOUT_FILE, worlds).unwrap()
 }
 
@@ -462,19 +471,31 @@ fn capsules_carry_into_bevy_axes() {
     assert!((trunk.base.y - trunk.top.y).abs() > 1.0);
 }
 
-/// Instances stand out to the tree distance and no farther, whatever the open land around.
 #[test]
-fn trees_stop_at_the_tree_distance() {
+fn lowering_distance_despawns_far_trees() {
     let player = Vec3::ZERO;
     let mut app = open_land(40, player);
+    app.world_mut().resource_mut::<LandscapeDistance>().0 = 7000.0;
     settle(&mut app);
-    let distances: Vec<_> = spawned(&mut app)
-        .iter()
-        .map(|tree| tree.transform.translation.xz().distance(player.xz()))
-        .collect();
-    let farthest = distances.iter().copied().fold(0.0, f32::max);
-    assert!(farthest <= TREE_DISTANCE, "{farthest}");
-    assert!(farthest > TREE_DISTANCE - PARCEL_SIZE, "{farthest}");
+    let far = |trees: &[Spawned]| {
+        trees
+            .iter()
+            .filter(|tree| tree.transform.translation.xz().distance(player.xz()) > 500.0)
+            .count()
+    };
+    let all = spawned(&mut app);
+    assert!(far(&all) > 0, "the open land reaches past 500 m");
+
+    app.world_mut().resource_mut::<LandscapeDistance>().0 = 500.0;
+    app.update();
+    let near = spawned(&mut app);
+    assert_eq!(far(&near), 0);
+    assert!(!near.is_empty());
+
+    app.update();
+    let mut added = app.world_mut().query_filtered::<(), Added<Tree>>();
+    assert_eq!(added.iter(app.world()).count(), 0, "nothing respawns");
+    assert_eq!(spawned(&mut app).len(), near.len());
 }
 
 /// Taking the pointers mutably without changing them, as the imposters' `crc` does every frame,
@@ -641,6 +662,7 @@ fn spawned_meshes_wear_the_surface_materials() {
     .init_asset::<TreeLayout>()
     .init_asset::<TreeMaterial>()
     .init_asset::<StoneMaterial>()
+    .init_asset::<super::impostor::TreeImpostor>()
     .init_resource::<TreeWind>()
     .add_systems(Startup, setup)
     .add_systems(PostUpdate, dress_trees);

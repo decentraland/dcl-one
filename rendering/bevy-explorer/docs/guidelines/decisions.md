@@ -1349,12 +1349,51 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The baked trees, bushes and stones** keep unity-explorer's layouts (Genesis City's and the
   Worlds'), prototypes, scale ranges, footprints, first level of detail, the trees' and bushes'
   collider shapes, material values and occupancy rule, and differ in these ways.
-  - Each instance is an entity, spawned when it is within 150 m of the player (horizontally) and
-    checked again when the player changes parcel; bevy batches the shared meshes. Unity hands the
-    whole layout to a GPU instancing package that draws a prototype's full mesh only while it
-    covers enough of the screen (out to about 15 m for the bushes, 70 to 85 m for the stones and
-    90 to 140 m for the trees, at scale 1), then an impostor or nothing; 150 m covers its farthest
-    full mesh, and the Landscape Distance does not drive the trees.
+  - Each instance within the Landscape Distance of the player (horizontally, checked again when
+    the player changes parcel) is listed, and one that draws its model or its impostor is an
+    entity with that as its child; bevy batches the shared meshes. Unity hands the whole layout
+    to a GPU instancing package that culls by distance.
+  - The trees and bushes far off draw impostors baked here from the converted models, instead
+    of Unity's impostors, which come from a bought package and are not read. They switch at the
+    screen heights of Unity's own level-of-detail groups, measured as Unity measures them (under
+    the player camera's default field of view, since Unity scales its bias so that zooming does
+    not move the switches). The quality bias is fixed at 1, that of Unity's middle preset (its
+    three set 0.75, 1 and 1.25).
+  - No impostor draws under a hundredth of the view's height (about 11 pixels of a view 1080
+    high), so a bush leaves 240 to 400 m out. Unity's groups keep a bush's impostor down to
+    under three pixels, one to three kilometres out. Here each impostor is an entity, and at
+    those heights most of the entities in range on open land would be bushes: about 49,000 at
+    parcel 100,100 with the Landscape Distance at 1000 m, against about 3,000 with the impostors
+    off. The trees' own heights are above the floor, so they switch where Unity's do.
+  - A model dithers out over the last tenth of its range while its impostor dithers in, and the
+    impostor dithers out the same way at the end of its own; a stone dithers out into nothing.
+    The fade follows the distance, so a camera that stops inside it sees it held. Unity's
+    instancing profile cross-fades its levels too, over a quarter of a second from the moment
+    the level changes.
+  - An impostor is two atlases of 8 by 8 views over the upper hemisphere, 8 bits a channel with
+    mips: the base colour with its coverage, and the normal with the depth along the view. In
+    the colour atlas a tree's views are 128 texels a side and a bush's 64, and in the other half
+    as many, since the light and the depth vary more slowly than the outline; each view frames
+    the sphere its model's farthest vertex reaches. Unity's hold 16 by 16 views over the whole
+    sphere in atlases of 2048. The scene impostors' library, boimp, is not used for them: it
+    stores a colour channel in 16 levels and thins what a texel half covers, which suits a scene
+    seen from afar and not a tree that takes over from its model while it still stands a fifth
+    of the view tall.
+  - The impostors draw in the main pass only, on the box of their model's bounds, cut out at
+    half coverage: the three views nearest the camera's are blended, each read where the view
+    ray meets its surface. Out of the prepass, ambient occlusion sees what stands behind an
+    impostor. The shader writes the depth of the surface it shows, so depth of field and
+    whatever draws after it meet the tree where its model would stand. They cast and receive no
+    shadows. They are lit as the models are, by the sun and the sky light, at a roughness of 1.
+  - The stones draw their one model down to the screen height of the last of Unity's three
+    meshes, and nothing below it; they have no impostor in Unity either.
+  - An instance that draws nothing has no entity and no colliders. Unity keeps the colliders
+    near the characters only; the nearest anything stops drawing is a stone about 71 m from the
+    camera, and the camera stays within 50 m of the player, so what the player touches keeps
+    its colliders.
+  - The classes are worked out again only once the camera has moved a metre, and an instance's
+    only once the camera has moved as far as its nearest switch or a hundredth of its distance,
+    so a far instance may switch up to that late.
   - Bevy's lit material replaces the trees' and bushes' simple Blinn-Phong one. Colour, texture,
     cut-off, culling and normal maps carry over; the trunk takes a roughness of one minus its
     smoothness. The leaves are fully rough: their Unity smoothness of 1 is a pin-point

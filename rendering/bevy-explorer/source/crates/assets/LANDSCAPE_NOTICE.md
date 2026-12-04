@@ -1,6 +1,6 @@
 # Landscape assets
 
-The files under `src/assets/landscape/` come from the Decentraland Unity explorer,
+The files under `src/assets/landscape/`, the impostors excepted, come from the Decentraland Unity explorer,
 [decentraland/unity-explorer](https://github.com/decentraland/unity-explorer), and are embedded
 into the build as `embedded://landscape/...`.
 
@@ -24,6 +24,29 @@ run as `blender --background --factory-startup --python-exit-code 1 --python lan
 from this crate's folder, with `$U` standing for the Unity repository's `Explorer/Assets` folder. The
 `mesh` command keeps the first level of detail only and writes no textures; the `texture` command
 writes the image at 512x512 with its stored values unchanged.
+
+The impostors under `src/assets/landscape/impostors/` are generated here, not taken from Unity:
+each is baked by the explorer itself from the model of the same name under
+`src/assets/landscape/trees/` dressed in its textures, so it carries that model's licence. The
+bake photographs the model, held still, from 8 by 8 directions over the upper hemisphere, each
+view framing the sphere the model's farthest vertex reaches, at 512 by 512 pixels. It writes two
+atlases a model, as lossless WebP: `<model>.colour.webp`, the sRGB base colour premultiplied by
+its coverage, with the coverage in alpha, each view averaged down to 128 by 128 texels for a tree
+and 64 by 64 for a bush (an atlas of 1024 by 1024, or 512 by 512); and `<model>.normal.webp`, the
+normal premultiplied the same way and stored about 0.5, with the depth along the view in alpha,
+at half as many texels a side. It runs as a test in a renderer with no window, from
+`rendering/bevy-explorer/source` on a machine with a GPU:
+
+```sh
+LANDSCAPE_IMPOSTORS_OUT="$PWD/crates/assets/src/assets/landscape/impostors" cargo test -p visuals bake_landscape_impostors -- --ignored --nocapture
+```
+
+The client's `/bake_landscape_impostors <out_dir>` console command (native builds outside preview
+mode) runs the same bake. Both delete the old files first and check each was written anew.
+A bake is not byte-for-byte repeatable across machines: the GPU's sampling varies the bytes.
+The bake's own WebP encoder is a simple one, so `python landscape_tools/pack_impostors.py`, run
+from this crate's folder, then writes each file again with libwebp at its strongest lossless
+setting. It changes no texel, and stops before it writes a file that would not read back as it was.
 
 | Files here | Unity repository and commit | Unity source path | Licence | Conversion | Tool and version |
 | --- | --- | --- | --- | --- | --- |
@@ -52,3 +75,13 @@ writes the image at 512x512 with its stored values unchanged.
 | `src/assets/landscape/trees/stone03_color.jpg` (17,278 bytes) | decentraland/unity-explorer `206efdac5b8d447899e70dd732f45af9482ed97b` | `DCL/Landscape/Assets/Textures/stylizedRock03_baseColor.png` | Apache-2.0 | `texture --image $U/DCL/Landscape/Assets/Textures/stylizedRock03_baseColor.png --size 512 --out src/assets/landscape/trees/stone03_color.jpg` | Blender 4.5.9 LTS |
 | `src/assets/landscape/trees/stone03_normal.jpg` (28,053 bytes) | decentraland/unity-explorer `206efdac5b8d447899e70dd732f45af9482ed97b` | `DCL/Landscape/Assets/Textures/stylizedRock03_normal.png` | Apache-2.0 | `texture --image $U/DCL/Landscape/Assets/Textures/stylizedRock03_normal.png --size 512 --out src/assets/landscape/trees/stone03_normal.jpg` | Blender 4.5.9 LTS |
 | `src/assets/landscape/trees/terrain_color.jpg` (18,326 bytes) | decentraland/unity-explorer `206efdac5b8d447899e70dd732f45af9482ed97b` | `DCL/Landscape/Assets/Terrain/TerrainBase_basecolor.tga` | Apache-2.0 | `texture --image $U/DCL/Landscape/Assets/Terrain/TerrainBase_basecolor.tga --size 512 --out src/assets/landscape/trees/terrain_color.jpg` | Blender 4.5.9 LTS |
+| `src/assets/landscape/impostors/tree01.colour.webp` (311,400 bytes) | generated | baked from `src/assets/landscape/trees/tree01.glb` | as its model, Apache-2.0 | the bake above, then `landscape_tools/pack_impostors.py` | the explorer; Pillow 12.1.0 with libwebp 1.6.0 |
+| `src/assets/landscape/impostors/tree01.normal.webp` (277,256 bytes) | generated | baked from `src/assets/landscape/trees/tree01.glb` | as its model, Apache-2.0 | the bake above, then `landscape_tools/pack_impostors.py` | the explorer; Pillow 12.1.0 with libwebp 1.6.0 |
+| `src/assets/landscape/impostors/tree02.colour.webp` (274,390 bytes) | generated | baked from `src/assets/landscape/trees/tree02.glb` | as its model, Apache-2.0 | the bake above, then `landscape_tools/pack_impostors.py` | the explorer; Pillow 12.1.0 with libwebp 1.6.0 |
+| `src/assets/landscape/impostors/tree02.normal.webp` (258,696 bytes) | generated | baked from `src/assets/landscape/trees/tree02.glb` | as its model, Apache-2.0 | the bake above, then `landscape_tools/pack_impostors.py` | the explorer; Pillow 12.1.0 with libwebp 1.6.0 |
+| `src/assets/landscape/impostors/tree03.colour.webp` (260,458 bytes) | generated | baked from `src/assets/landscape/trees/tree03.glb` | as its model, Apache-2.0 | the bake above, then `landscape_tools/pack_impostors.py` | the explorer; Pillow 12.1.0 with libwebp 1.6.0 |
+| `src/assets/landscape/impostors/tree03.normal.webp` (165,910 bytes) | generated | baked from `src/assets/landscape/trees/tree03.glb` | as its model, Apache-2.0 | the bake above, then `landscape_tools/pack_impostors.py` | the explorer; Pillow 12.1.0 with libwebp 1.6.0 |
+| `src/assets/landscape/impostors/bush01.colour.webp` (49,882 bytes) | generated | baked from `src/assets/landscape/trees/bush01.glb` | as its model, Apache-2.0 | the bake above, then `landscape_tools/pack_impostors.py` | the explorer; Pillow 12.1.0 with libwebp 1.6.0 |
+| `src/assets/landscape/impostors/bush01.normal.webp` (59,712 bytes) | generated | baked from `src/assets/landscape/trees/bush01.glb` | as its model, Apache-2.0 | the bake above, then `landscape_tools/pack_impostors.py` | the explorer; Pillow 12.1.0 with libwebp 1.6.0 |
+| `src/assets/landscape/impostors/bush02.colour.webp` (92,484 bytes) | generated | baked from `src/assets/landscape/trees/bush02.glb` | as its model, Apache-2.0 | the bake above, then `landscape_tools/pack_impostors.py` | the explorer; Pillow 12.1.0 with libwebp 1.6.0 |
+| `src/assets/landscape/impostors/bush02.normal.webp` (82,910 bytes) | generated | baked from `src/assets/landscape/trees/bush02.glb` | as its model, Apache-2.0 | the bake above, then `landscape_tools/pack_impostors.py` | the explorer; Pillow 12.1.0 with libwebp 1.6.0 |
