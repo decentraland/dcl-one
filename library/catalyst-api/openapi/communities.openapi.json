@@ -311,7 +311,7 @@
             }
           },
           "302": {
-            "description": "The imported community's local thumbnail is missing. Follow Location to its configured upstream asset URL.",
+            "description": "An imported or mirrored community has no local thumbnail here. Follow Location to its configured upstream asset URL.",
             "headers": {
               "Location": { "schema": { "type": "string", "format": "uri" } },
               "Cache-Control": { "schema": { "type": "string" } }

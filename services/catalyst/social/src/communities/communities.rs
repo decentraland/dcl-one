@@ -276,7 +276,7 @@ fn missing_thumbnail(state: &SharedState, id: CommunityId, has_upstream: bool) -
     thumbnail_error(StatusCode::NOT_FOUND, "thumbnail not found")
 }
 
-/// Serve local artwork first. A miss for an imported community can redirect to the upstream CDN.
+/// Serve local artwork first. A miss for an imported or mirrored community can redirect to the upstream CDN.
 pub async fn get_raw_thumbnail(
     State(state): State<SharedState>,
     Path(id_str): Path<String>,
