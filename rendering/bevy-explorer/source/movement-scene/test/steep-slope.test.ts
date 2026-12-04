@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { Vector3 } from '@dcl/sdk/math'
 import { beginTick } from '../src/clock'
 import { GRAVITY, JUMP_COYOTE_TIME, MAX_SPEED, STUCK_ASK_SPEED, STUCK_PRESS_SPEED } from '../src/constants'
-import { GroundHit, steepContactAngle } from '../src/ground'
+import { GroundHit, nextSteepContact, steepContactAngle } from '../src/ground'
 import { initParameters } from '../src/parameters'
 import { alongFace, nextSlope, noSlope, Slope } from '../src/slope'
 import { expectSlide, GlideProp, initialVState, resyncVertical, slideResync, verticalTick, VState } from '../src/vertical'
@@ -76,6 +76,23 @@ test('the capsule keeps the steep face it rested on near the foot of the face, w
   assert.equal(steepContactAngle(capsule(85), ray(0, 2.3), Vector3.create(-face(85).x, face(85).y, 0)), 0,
     'the face across a groove')
   assert.equal(steepContactAngle(capsule(85), ray(0, 2.3), Vector3.Zero()), 0, 'no face the tick before')
+})
+
+test('tick by tick, the steep face the capsule rested on high up carries it down to the foot of the face', () => {
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
+  const last = Vector3.Zero()
+  // high on an 85 degree face, where the ray finds the face under the centre
+  assert.ok(near(nextSteepContact(false, capsule(85), ray(85, under(85)), last), 85))
+  assert.ok(near(Vector3.dot(last, face(85)), 1), 'the face is kept for the next tick')
+  // 2 m over the floor at its foot, where the ray finds the floor in front of the face
+  assert.ok(near(nextSteepContact(false, capsule(85), ray(0, 2.3), last), 85), 'slid down to the foot')
+  // the ground, or no face, ends it
+  assert.equal(nextSteepContact(true, capsule(85), ray(0, 2.3), last), 0, 'on the ground')
+  assert.equal(Vector3.length(last), 0)
+  assert.equal(nextSteepContact(false, capsule(85), ray(0, 2.3), last), 0, 'first touched there after the ground')
+  nextSteepContact(false, capsule(85), ray(85, under(85)), last)
+  assert.equal(nextSteepContact(false, undefined, undefined, last), 0, 'off the face')
+  assert.equal(Vector3.length(last), 0)
 })
 
 test('the avatar is stuck on a steep face where a frame that asked it along the face did not move it, and the slide pose is for faces from 80 degrees', () => {

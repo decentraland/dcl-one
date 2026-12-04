@@ -109,12 +109,8 @@ function recordGroundState() {
     prevGrounded = grounded;
     grounded = ((groundHitTick == tick) || (groundRayHitTick == tick) || (playerPosition.y < 0.01));
     castGrounded = grounded;
-    // steepNormal is still the last tick's face
-    steepAngle = grounded ? 0
-        : steepContactAngle(capsuleHitTick == tick ? capsuleHit : undefined, rayHitTick == tick ? rayHit : undefined,
-            steepNormal);
-    if (steepAngle > 0) Vector3.normalizeToRef(capsuleHit.normal, steepNormal);
-    else Vector3.copyFrom(VEC3_ZERO, steepNormal);
+    steepAngle = nextSteepContact(grounded, capsuleHitTick == tick ? capsuleHit : undefined,
+        rayHitTick == tick ? rayHit : undefined, steepNormal);
     if (playerPosition.y < 0.01) {
         Vector3.copyFrom(VEC3_UP, groundNormal);
     }
@@ -142,8 +138,9 @@ function recordHit(hit: RaycastHit | undefined, into: GroundHit): boolean {
 // edge has walkable ground under the centre (the tread below a step) or nothing where the face would be. A face steeper
 // than about 85.5 degrees passes under the centre beyond the ray's reach, so the corner of a ledge over a deeper drop,
 // touched that steeply, reads as such a face.
-// A hit on the plane of the face the capsule rested on the tick before (`face`, its unit normal; zero: none) is that
-// face whatever the ray finds. The face passes under the centre R / cos(angle) below the bottom sphere's centre (3.4 m
+// A hit on a face with the same normal, within a degree, as the face the capsule rested on the tick before (`face`, its
+// unit normal; zero: none) is that face whatever the ray finds: normals, not planes, so a seam of over a degree between
+// the faces of a meshed slope drops it. The face passes under the centre R / cos(angle) below the bottom sphere's centre (3.4 m
 // at 85 degrees), so within about that height of its foot the ray finds the ground in front of it instead; an edge's
 // hit turns as the capsule rolls over it.
 export function steepContactAngle(capsule: GroundHit | undefined, ray: GroundHit | undefined, face?: Vector3): number {
@@ -157,6 +154,17 @@ export function steepContactAngle(capsule: GroundHit | undefined, ray: GroundHit
         : capsule.length - PLAYER_COLLIDER_RADIUS + PLAYER_COLLIDER_RADIUS / ny <= PLAYER_COLLIDER_RADIUS + GROUND_CAST_RANGE;
     if (edge && !same) return 0;
     return Math.acos(ny) * 180 / Math.PI;
+}
+// One tick of the steep face the capsule rests on: its angle (steepContactAngle; 0 on the ground or on none), from the
+// first hits of the casts this tick, and `face`, the unit normal of the face it rested on the tick before (zero: none),
+// which becomes this tick's.
+export function nextSteepContact(
+    onGround: boolean, capsule: GroundHit | undefined, ray: GroundHit | undefined, face: Vector3,
+): number {
+    const angle = onGround ? 0 : steepContactAngle(capsule, ray, face);
+    if (angle > 0 && capsule !== undefined) Vector3.normalizeToRef(capsule.normal, face);
+    else Vector3.copyFrom(VEC3_ZERO, face);
+    return angle;
 }
 // a capsule hit within a degree of the last tick's face is on that face
 const SAME_FACE_COS = Math.cos(Math.PI / 180);
