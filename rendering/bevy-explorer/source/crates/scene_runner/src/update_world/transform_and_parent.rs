@@ -323,6 +323,9 @@ impl ParentPositionSyncStage for AvatarAttachStage {}
 pub struct SceneProxyStage;
 impl ParentPositionSyncStage for SceneProxyStage {}
 
+/// The frames a scene's own-area exemption outlasts the areas, see `parent_position_sync`.
+const EXEMPTION_HOLD_FRAMES: u8 = 2;
+
 pub(crate) fn parent_position_sync<T: ParentPositionSyncStage>(
     mut commands: Commands,
     syncees: Query<(
@@ -336,12 +339,13 @@ pub(crate) fn parent_position_sync<T: ParentPositionSyncStage>(
     globals: Query<&GlobalTransform>,
     gt_helper: TransformHelperPub,
     inherited_visibility: Query<&InheritedVisibility>,
+    visibilities: Query<&Visibility>,
     hidden_by_areas: AvatarHiddenByAreas,
     mut contexts: Query<&mut RendererSceneContext>,
     mut buf: Local<Vec<u8>>,
-    mut exempt: Local<HashSet<Entity>>,
+    mut exemptions: Local<HashMap<Entity, u8>>,
 ) {
-    let previously_exempt = std::mem::take(&mut *exempt);
+    let previous_exemptions = std::mem::take(&mut *exemptions);
     for (
         ent,
         sync,
@@ -416,21 +420,32 @@ pub(crate) fn parent_position_sync<T: ParentPositionSyncStage>(
         let maybe_override_visibility = if maybe_explicit_visibility.is_some() {
             None
         } else {
-            // a scene's own avatar modifier areas do not hide what it attaches to the avatar.
-            // The avatar's visibility trails its causes by a frame, so the exemption holds one
-            // frame longer: the avatar shows again by then
-            let own_areas_only = maybe_scene_entity.is_some_and(|scene_entity| {
-                hidden_by_areas.by_scene_areas_only(
-                    sync.translation_target.unwrap_or(sync.sync_to),
-                    scene_entity.root,
-                )
-            });
-            if own_areas_only {
-                exempt.insert(ent);
-            }
-            let shown = inherited_visibility.get(sync.sync_to).unwrap().get()
-                || own_areas_only
-                || previously_exempt.contains(&ent);
+            // a scene's own avatar modifier areas do not hide what it attaches to the avatar,
+            // unless the anchor is hidden itself, as a hidden nametag is
+            let player = sync.translation_target.unwrap_or(sync.sync_to);
+            let anchor_hidden = sync.sync_to != player
+                && visibilities
+                    .get(sync.sync_to)
+                    .is_ok_and(|visibility| *visibility == Visibility::Hidden);
+            let own_areas_only = !anchor_hidden
+                && maybe_scene_entity.is_some_and(|scene_entity| {
+                    hidden_by_areas.by_scene_areas_only(player, scene_entity.root)
+                });
+            // the sync reads the avatar's visibility from the previous frame, and the local
+            // player's visibility system runs unordered with the areas: the avatar shows up to
+            // two frames after its last area ends, so the exemption holds that long
+            let exempt = if own_areas_only {
+                exemptions.insert(ent, EXEMPTION_HOLD_FRAMES);
+                true
+            } else if let Some(&frames) = previous_exemptions.get(&ent) {
+                if frames > 1 {
+                    exemptions.insert(ent, frames - 1);
+                }
+                true
+            } else {
+                false
+            };
+            let shown = exempt || inherited_visibility.get(sync.sync_to).unwrap().get();
 
             Some(match shown {
                 true => Visibility::Visible,
@@ -611,6 +626,7 @@ mod tests {
     struct Scene {
         root: Entity,
         avatar: Entity,
+        attach_point: Entity,
         proxy: Entity,
         attachment: Entity,
         proxy_child: Entity,
@@ -670,6 +686,7 @@ mod tests {
         let scene = Scene {
             root,
             avatar,
+            attach_point,
             proxy,
             attachment,
             proxy_child,
@@ -734,12 +751,12 @@ mod tests {
         assert!(shown(&app, scene.attachment_child));
     }
 
-    /// Hides the avatar by the avatar modifier areas of `area_scene` alone.
-    fn hide_by_areas_of(app: &mut App, scene: &Scene, area_scene: Entity) {
+    /// Hides the avatar by the avatar modifier areas of `area_scenes` alone.
+    fn hide_by_areas_of(app: &mut App, scene: &Scene, area_scenes: &[Entity]) {
         app.world_mut().entity_mut(scene.avatar).insert((
             PlayerModifiers {
                 hide: true,
-                hide_avatar_scenes: vec![area_scene],
+                hide_avatar_scenes: area_scenes.to_vec(),
                 ..Default::default()
             },
             Visibility::Hidden,
@@ -747,10 +764,24 @@ mod tests {
         settle(app);
     }
 
+    fn assert_attachments_shown(app: &App, scene: &Scene) {
+        assert!(shown(app, scene.proxy));
+        assert!(shown(app, scene.proxy_child));
+        assert!(shown(app, scene.attachment));
+        assert!(shown(app, scene.attachment_child));
+    }
+
+    fn assert_attachments_hidden(app: &App, scene: &Scene) {
+        assert!(!shown(app, scene.proxy));
+        assert!(!shown(app, scene.proxy_child));
+        assert!(!shown(app, scene.attachment));
+        assert!(!shown(app, scene.attachment_child));
+    }
+
     #[test]
     fn a_scene_keeps_its_attachments_shown_through_its_own_hiding_area_only() {
         let (mut app, scene) = app();
-        hide_by_areas_of(&mut app, &scene, scene.root);
+        hide_by_areas_of(&mut app, &scene, &[scene.root]);
         assert!(!shown(&app, scene.avatar));
         assert!(shown(&app, scene.proxy));
         assert!(shown(&app, scene.proxy_child));
@@ -768,9 +799,48 @@ mod tests {
         }
 
         let other_scene = app.world_mut().spawn_empty().id();
-        hide_by_areas_of(&mut app, &scene, other_scene);
-        assert!(!shown(&app, scene.proxy));
-        assert!(!shown(&app, scene.proxy_child));
+        hide_by_areas_of(&mut app, &scene, &[other_scene]);
+        assert_attachments_hidden(&app, &scene);
+
+        // its own area and another scene's at once: the other scene's hides them
+        hide_by_areas_of(&mut app, &scene, &[scene.root]);
+        assert_attachments_shown(&app, &scene);
+        hide_by_areas_of(&mut app, &scene, &[scene.root, other_scene]);
+        assert_attachments_hidden(&app, &scene);
+    }
+
+    #[test]
+    fn attachments_stay_shown_until_the_avatar_shows_two_frames_after_its_own_area() {
+        let (mut app, scene) = app();
+        hide_by_areas_of(&mut app, &scene, &[scene.root]);
+
+        // the area ends a frame before the local player's visibility system shows the avatar,
+        // and the sync reads that a frame later still
+        app.world_mut()
+            .entity_mut(scene.avatar)
+            .insert(PlayerModifiers::default());
+        app.update();
+        assert_attachments_shown(&app, &scene);
+        app.world_mut()
+            .entity_mut(scene.avatar)
+            .insert(Visibility::Visible);
+        for _ in 0..4 {
+            app.update();
+            assert_attachments_shown(&app, &scene);
+        }
+    }
+
+    #[test]
+    fn an_attachment_on_a_hidden_anchor_hides_in_its_own_scenes_area() {
+        let (mut app, scene) = app();
+        // the anchor hidden itself, as a nametag area hides the nametag anchor
+        app.world_mut()
+            .entity_mut(scene.attach_point)
+            .insert(Visibility::Hidden);
+        hide_by_areas_of(&mut app, &scene, &[scene.root]);
+
+        assert!(shown(&app, scene.proxy));
+        assert!(shown(&app, scene.proxy_child));
         assert!(!shown(&app, scene.attachment));
         assert!(!shown(&app, scene.attachment_child));
     }
