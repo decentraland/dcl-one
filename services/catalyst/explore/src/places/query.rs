@@ -256,10 +256,11 @@ pub(super) fn own_rows_sql() -> impl Iterator<Item = &'static str> {
 
 /// The reads a `creator_address` filter matches, each served by an index of
 /// its own (schemas/10_explore.sql; a test pins them): the row's column (the
-/// creator a derived place's scene names, a mirrored place's owner, else its
-/// creator), `metadata_creator` and the document's own `creator_address` (a
-/// mirrored place's creator; a derived document repeats its column in both).
-/// None reads a derived place's signed deployer (`raw.deployer`).
+/// creator a derived place's scene names, else its signed deployer; a
+/// mirrored place's owner, else its creator), `metadata_creator` (the creator
+/// a derived place's scene names, null when it names none) and the document's
+/// own `creator_address` (a mirrored place's creator; a derived document
+/// repeats its column). None reads the `raw.deployer` key.
 pub(super) const CREATOR_FILTER_EXPRS: [&str; 3] = [
     SERVED_CREATOR_EXPR,
     "LOWER(raw->>'metadata_creator')",
@@ -274,7 +275,8 @@ const SERVED_CREATOR_EXPR: &str = "LOWER(creator_address)";
 /// their indexes. With `served_only` (`only_served_creator`) the column alone,
 /// so every row matched serves the wallet asked for as its `creator_address`:
 /// a mirrored document's own creator selects no row. A derived row's column
-/// is the creator its scene names, which any deployer can set to any wallet.
+/// is the creator its scene names, which any deployer can set to any wallet,
+/// else its signed deployer.
 fn creator_filter_sql(idx: usize, served_only: bool) -> String {
     if served_only {
         return format!("{SERVED_CREATOR_EXPR} = ${idx}");
@@ -419,7 +421,8 @@ pub(super) fn build_where_from(
     // to the catalogue by `operated_positions_in_catalogue`; empty while the
     // index is absent).
     if let Some(owner) = &f.owner {
-        // The served `owner` (rows.rs): the document's, else the served creator.
+        // The served `owner` (rows.rs): the document's (a derived place's is the
+        // one its scene names, else its signed deployer), else the served creator.
         let mut owner_clause = format!("LOWER(COALESCE(raw->>'owner', creator_address)) = ${idx}");
         binds.push(Bind::Text(owner.to_lowercase()));
         idx += 1;

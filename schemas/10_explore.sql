@@ -148,13 +148,16 @@ CREATE INDEX place_like_score_world_updated_idx ON explore.place
 -- `textsearch @@ to_tsquery(...)` of a searched list (query.rs build_where_from).
 CREATE INDEX place_textsearch_gin ON explore.place USING gin (textsearch);
 -- `LOWER(COALESCE(raw->>'owner', creator_address)) = $1` of an owner-filtered
--- list: the served owner is the document's, else the row's creator.
+-- list: the served owner is the document's (a derived place's is the owner
+-- its scene names, else its signed deployer), else the row's creator.
 CREATE INDEX place_owner_idx ON explore.place (LOWER(COALESCE(raw->>'owner', creator_address)));
 -- The creator filter of a list (query.rs CREATOR_FILTER_EXPRS), a BitmapOr
 -- over the three: the row's column (the creator a derived place's scene
--- names, a mirrored place's owner, else its creator), a derived place's
--- metadata_creator, which repeats that column, and a mirrored place's own
--- creator_address. Without them each leg reads every row's document.
+-- names, else its signed deployer; a mirrored place's owner, else its
+-- creator), a derived place's metadata_creator (the creator its scene names,
+-- NULL when it names none), and the document's own creator_address (a
+-- mirrored place's creator; a derived document repeats its column). Without
+-- them each leg reads every row's document.
 CREATE INDEX place_creator_idx ON explore.place (LOWER(creator_address));
 CREATE INDEX place_metadata_creator_idx ON explore.place (LOWER(raw->>'metadata_creator'));
 CREATE INDEX place_raw_creator_idx ON explore.place (LOWER(raw->>'creator_address'));
@@ -1423,8 +1426,8 @@ BEGIN
         -- Read through MVCC without taking admin locks after catalogue locks.
         INSERT INTO explore.place_removal_pending (place_id, owner_address, world, world_name, base_position, positions, admin_keys, admin_grants, recipients, notify)
         -- A derived Genesis place records its signed deployer (`raw.deployer`,
-        -- written by the derive pass alone): its `raw.owner` is whatever the
-        -- scene's metadata names. A row without the key keeps `raw.owner`.
+        -- written by the derive pass alone): its `raw.owner` can be whatever
+        -- the scene's metadata names. A row without the key keeps `raw.owner`.
         VALUES (place_key, CASE WHEN snapshot.world THEN COALESCE(snapshot.raw->>'owner', snapshot.creator_address)
                                 WHEN snapshot.raw ? 'deployer' THEN snapshot.raw->>'deployer'
                                 ELSE snapshot.raw->>'owner' END,

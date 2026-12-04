@@ -175,12 +175,13 @@ pub fn derive(
             h
         )
     });
-    // Two identities. The served `owner` and `creator_address` are the ones the scene
-    // names, unauthenticated text; `deployer`, from the signed deployment, is the only
-    // one that inherits curation or is recorded with a removal.
+    // Two identities. `metadata_owner` and `metadata_creator` are what the scene names,
+    // unauthenticated text; `deployer`, from the signed deployment, is the only one that
+    // inherits curation or is recorded with a removal. `serve_identities` writes the
+    // served `owner` and `creator_address` from them.
     let deployer = non_empty(Some(deployer_address)).map(|s| s.to_lowercase());
     let owner = non_empty(m.get("owner").and_then(Value::as_str));
-    let creator_address = non_empty(m.get("creator").and_then(Value::as_str));
+    let creator = non_empty(m.get("creator").and_then(Value::as_str));
     let categories = creator_categories(&tags);
     let id = super::parcel_place_id(&base);
     let at = deployed_at.map(|d| DateTime::<Utc>::from_naive_utc_and_offset(d, Utc));
@@ -188,10 +189,8 @@ pub fn derive(
         "id": id,
         "title": title,
         "description": description,
-        "owner": owner,
         "metadata_owner": owner,
-        "metadata_creator": creator_address,
-        "creator_address": creator_address,
+        "metadata_creator": creator,
         "deployer": deployer,
         "sdk": non_empty(m.get("runtimeVersion").and_then(Value::as_str)),
         "positions": positions,
@@ -211,17 +210,36 @@ pub fn derive(
     if local {
         raw["local"] = json!(true);
     }
-    Some(DerivedPlace {
+    let mut place = DerivedPlace {
         id,
         base_position: base,
         title,
         description,
-        creator_address,
+        creator_address: None,
         content_rating,
         deployed_at,
         raw,
         local,
-    })
+    };
+    serve_identities(&mut place);
+    Some(place)
+}
+
+/// The served `owner` and `creator_address` (column and document) of a derived
+/// place: the one its scene names (`raw.metadata_owner`, `raw.metadata_creator`),
+/// else the address that signed its deployment (`raw.deployer`). Every path
+/// that sets what a scene names calls this, so a cached pass serves the same.
+fn serve_identities(place: &mut DerivedPlace) {
+    let served = |named: &str| {
+        place.raw[named]
+            .as_str()
+            .or_else(|| place.raw["deployer"].as_str())
+            .map(str::to_string)
+    };
+    let (owner, creator) = (served("metadata_owner"), served("metadata_creator"));
+    place.raw["owner"] = json!(owner);
+    place.raw["creator_address"] = json!(creator);
+    place.creator_address = creator;
 }
 
 /// Keyset, never OFFSET: an undeployment sets deleter_deployment mid-scan and
@@ -698,19 +716,12 @@ async fn scene_file(
     }
 }
 
-/// The served `creator_address`, column and document, is the creator the
-/// scene names (`raw.metadata_creator`).
-fn serve_scene_creator(place: &mut DerivedPlace) {
-    place.creator_address = place.raw["metadata_creator"].as_str().map(str::to_string);
-    place.raw["creator_address"] = json!(place.creator_address);
-}
-
 fn apply_scene_file(place: &mut DerivedPlace, scene: &Value, metadata: &Value) {
     place.raw["metadata_creator"] = json!(
         non_empty(scene.get("creator").and_then(Value::as_str))
             .or_else(|| non_empty(scene_json(metadata).get("creator").and_then(Value::as_str)))
     );
-    serve_scene_creator(place);
+    serve_identities(place);
     place.raw["sdk"] = json!(
         non_empty(scene.get("runtimeVersion").and_then(Value::as_str)).or_else(|| non_empty(
             scene_json(metadata)
@@ -819,7 +830,7 @@ async fn run_once_with_storage(
                     for key in ["sdk", "metadata_creator"] {
                         place.raw[key] = previous[key].clone();
                     }
-                    serve_scene_creator(&mut place);
+                    serve_identities(&mut place);
                 } else {
                     let file = scene_file(storage, &entity, &hash).await;
                     if let Some(pass) = pass.as_mut() {
@@ -1225,7 +1236,10 @@ mod tests {
         .expect("derives");
         assert_eq!(p.base_position, "135,2");
         assert_eq!(p.title.as_deref(), Some("My Scene"));
-        assert_eq!(p.creator_address, None);
+        // The scene names neither a creator nor an owner: the signer is served.
+        assert_eq!(p.creator_address.as_deref(), Some("0xabc"));
+        assert_eq!(p.raw["creator_address"], "0xabc");
+        assert_eq!(p.raw["owner"], "0xabc");
         assert_eq!(p.raw["deployer"], "0xabc");
         assert_eq!(p.content_rating.as_deref(), Some("E"));
         assert_eq!(p.raw["image"], "/content/contents/hash123");
@@ -1245,15 +1259,17 @@ mod tests {
         metadata["v"]["tags"] =
             json!(["poi", "game", "game", "art", "social", "music", "featured"]);
         let mut place = derive("0xDEPLOYER", &[], None, &metadata, None, "/content", true).unwrap();
-        // The entity metadata names no creator, and the deployer never fills it.
-        assert_eq!(place.creator_address, None);
-        assert_eq!(place.raw["creator_address"], Value::Null);
+        // The entity metadata names no creator: the signed deployer is served,
+        // and `metadata_creator` still says the scene named none.
+        assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
+        assert_eq!(place.raw["creator_address"], "0xdeployer");
+        assert_eq!(place.raw["metadata_creator"], Value::Null);
         apply_scene_file(
             &mut place,
             &json!({ "creator": "0xAUTHOR", "runtimeVersion": "7.1" }),
             &metadata,
         );
-        // Served: the owner and the creator the scene names, as written.
+        // Served: the owner and the creator the scene names, as written, before the deployer.
         assert_eq!(place.creator_address.as_deref(), Some("0xAUTHOR"));
         assert_eq!(place.raw["creator_address"], "0xAUTHOR");
         assert_eq!(place.raw["owner"], "0xLAND");
@@ -1263,10 +1279,12 @@ mod tests {
         assert_eq!(place.raw["metadata_creator"], "0xAUTHOR");
         assert_eq!(place.raw["sdk"], "7.1");
         assert_eq!(place.raw["categories"], json!(["game", "art", "social"]));
-        // Neither the scene.json nor the entity metadata names a creator: none is served.
+        // Neither the scene.json nor the entity metadata names a creator: the
+        // signed deployer is served again, and the owner the scene names stays.
         apply_scene_file(&mut place, &json!({}), &metadata);
-        assert_eq!(place.creator_address, None);
-        assert_eq!(place.raw["creator_address"], Value::Null);
+        assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
+        assert_eq!(place.raw["creator_address"], "0xdeployer");
+        assert_eq!(place.raw["owner"], "0xLAND");
         assert_eq!(place.raw["sdk"], "6");
         assert_eq!(place.raw["metadata_creator"], Value::Null);
         // A scene.json without a creator falls back to the entity metadata's.
@@ -1289,19 +1307,30 @@ mod tests {
     }
 
     #[test]
-    fn a_scene_that_names_no_owner_serves_none_and_never_the_deployer() {
-        let place = derive("0xDEPLOYER", &[], None, &wrapped(), None, "/content", false).unwrap();
-        assert_eq!(place.raw["owner"], Value::Null);
-        assert_eq!(place.raw["metadata_owner"], Value::Null);
-        assert_eq!(place.raw["deployer"], "0xdeployer");
+    fn a_scene_that_names_no_owner_serves_the_signed_deployer() {
         let mut blank = wrapped();
         blank["v"]["owner"] = json!("  ");
-        let place = derive("0xDEPLOYER", &[], None, &blank, None, "/content", false).unwrap();
-        assert_eq!(place.raw["owner"], Value::Null);
+        blank["v"]["creator"] = json!("");
+        for metadata in [wrapped(), blank] {
+            let place =
+                derive("0xDEPLOYER", &[], None, &metadata, None, "/content", false).unwrap();
+            assert_eq!(place.raw["owner"], "0xdeployer");
+            assert_eq!(place.raw["creator_address"], "0xdeployer");
+            assert_eq!(place.creator_address.as_deref(), Some("0xdeployer"));
+            // What the scene names is kept apart: it names none.
+            assert_eq!(place.raw["metadata_owner"], Value::Null);
+            assert_eq!(place.raw["metadata_creator"], Value::Null);
+            assert_eq!(place.raw["deployer"], "0xdeployer");
+            // A deployment without a deployer has nobody to serve.
+            let unsigned = derive(" ", &[], None, &metadata, None, "/content", false).unwrap();
+            assert_eq!(unsigned.raw["owner"], Value::Null);
+            assert_eq!(unsigned.raw["creator_address"], Value::Null);
+            assert_eq!(unsigned.creator_address, None);
+        }
     }
 
     #[tokio::test]
-    async fn creator_filters_match_the_scene_json_creator_and_never_the_deployer() {
+    async fn creator_filters_match_the_creator_a_scene_names_else_its_signed_deployer() {
         use axum::body::{Body, to_bytes};
         use tower::ServiceExt;
         let Some(pool) = crate::db::scratch::pool(2).await else {
@@ -1320,7 +1349,16 @@ mod tests {
         let mut derived = derive(deployer, &[], None, &meta, None, "/content", false).unwrap();
         apply_scene_file(&mut derived, &json!({ "creator": author }), &meta);
         let derived_id = derived.id.clone();
-        upsert_page(&pool, vec![derived], None).await.unwrap();
+        // A second scene names no creator: its own deployer is served.
+        let lone_deployer = "0x00000000000000000000000000000000000D0002";
+        meta["v"]["scene"]["base"] = json!("-149,79");
+        meta["v"]["scene"]["parcels"] = json!(["-149,79"]);
+        let mut unnamed = derive(lone_deployer, &[], None, &meta, None, "/content", false).unwrap();
+        apply_scene_file(&mut unnamed, &json!({}), &meta);
+        let unnamed_id = unnamed.id.clone();
+        upsert_page(&pool, vec![derived, unnamed], None)
+            .await
+            .unwrap();
         // A mirrored row carries no `metadata_creator`; its column (the owner)
         // and its document's `creator_address` match.
         let mirrored_id = uuid::Uuid::new_v4().to_string();
@@ -1389,13 +1427,21 @@ mod tests {
                     "{path} {creator}"
                 );
             }
-            // The signed deployer is no creator: the filter never reads it.
+            // The deployer of a scene that names a creator is not its creator.
             for creator in [
                 deployer.to_string(),
                 deployer.to_uppercase().replace("0X", "0x"),
             ] {
                 assert!(
                     listed(path, creator.clone()).await.is_empty(),
+                    "{path} {creator}"
+                );
+            }
+            // The deployer of a scene that names none is, lowercased.
+            for creator in [lone_deployer.to_string(), lone_deployer.to_lowercase()] {
+                assert_eq!(
+                    listed(path, creator.clone()).await,
+                    vec![(unnamed_id.clone(), lone_deployer.to_lowercase())],
                     "{path} {creator}"
                 );
             }
@@ -1418,7 +1464,8 @@ mod tests {
         }
         // `only_served_creator` answers a wallet only the rows that serve it
         // as `creator_address`: a derived row under the creator its scene.json
-        // names, a mirrored row under its column, not its document's creator.
+        // names, else under its deployer; a mirrored row under its column, not
+        // its document's creator.
         let served = "/api/places?only_served_creator=true";
         assert_eq!(
             listed(served, author.to_lowercase()).await,
@@ -1427,6 +1474,10 @@ mod tests {
         assert_eq!(
             listed(served, owner.to_string()).await,
             vec![(mirrored_id.clone(), owner.to_string())]
+        );
+        assert_eq!(
+            listed(served, lone_deployer.to_string()).await,
+            vec![(unnamed_id, lone_deployer.to_lowercase())]
         );
         for creator in [deployer, legacy_creator, stranger] {
             assert!(
@@ -1488,7 +1539,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_derived_place_serves_the_owner_its_scene_names_and_never_the_deployer() {
+    async fn a_derived_place_serves_the_owner_its_scene_names_else_its_signed_deployer() {
         let Some(pool) = crate::db::scratch::pool(2).await else {
             return;
         };
@@ -1499,8 +1550,8 @@ mod tests {
         let place =
             |owner, creator, i| derived_place(&deployer, owner, creator, &parcel(i), &[parcel(i)]);
         let named = place(Some(owner.as_str()), Some(creator.as_str()), 0);
-        // Without `metadata.owner` the served owner falls back to the served
-        // creator, as it does for a mirrored row that carries no owner.
+        // Without `metadata.owner` the served owner is the signed deployer,
+        // whatever creator the scene names.
         let unowned = place(None, Some(creator.as_str()), 1);
         let anonymous = place(None, None, 2);
         let ids = [named.id.clone(), unowned.id.clone(), anonymous.id.clone()];
@@ -1519,12 +1570,15 @@ mod tests {
             served,
             vec![
                 (json!(owner.to_lowercase()), json!(creator)),
-                (json!(creator.to_lowercase()), json!(creator)),
-                (Value::Null, Value::Null),
+                (json!(deployer.to_lowercase()), json!(creator)),
+                (
+                    json!(deployer.to_lowercase()),
+                    json!(deployer.to_lowercase())
+                ),
             ]
         );
-        // The `owner` filter reads the same value.
-        for (wallet, rows) in [(&owner, 1), (&creator, 1), (&deployer, 0)] {
+        // The `owner` filter reads the same value: a named owner hides the deployer.
+        for (wallet, rows) in [(&owner, 1), (&creator, 0), (&deployer, 2)] {
             let body = get(&pool, &format!("/api/places?owner={wallet}")).await;
             assert_eq!(
                 body["data"].as_array().map(Vec::len),
@@ -1685,13 +1739,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_destinations_feed_lists_a_derived_place_with_a_scene_owner_or_a_named_contact() {
+    async fn the_destinations_feed_lists_a_derived_place_with_an_owner_or_a_named_contact() {
         let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
             return;
         };
         let deployer = "0x00000000000000000000000000000000000d0301";
         // None of these parcels is a road (`explore.road_positions`).
-        let place = |base: &str, title: &str, owner: Option<&str>, contact: Option<&str>| {
+        let place = |deployer: &str,
+                     base: &str,
+                     title: &str,
+                     owner: Option<&str>,
+                     contact: Option<&str>| {
             let mut meta = wrapped();
             meta["v"]["scene"]["base"] = json!(base);
             meta["v"]["scene"]["parcels"] = json!([base]);
@@ -1713,16 +1771,26 @@ mod tests {
             &pool,
             vec![
                 place(
+                    deployer,
                     "135,3",
                     "Owned",
                     Some("0x00000000000000000000000000000000000a0301"),
                     None,
                 ),
-                place("135,4", "Signed by a studio", None, Some("Harbor Studio")),
-                // Nobody behind these two but the deployer, who is no owner:
-                // the template's contact name is no contact.
-                place("135,5", "Nameless", None, None),
-                place("135,6", "Template contact", None, Some("sdk")),
+                place(
+                    deployer,
+                    "135,4",
+                    "Signed by a studio",
+                    None,
+                    Some("Harbor Studio"),
+                ),
+                // The scene names nobody, and the template's contact name is no
+                // contact: the signed deployer is the owner behind these two.
+                place(deployer, "135,5", "Nameless", None, None),
+                place(deployer, "135,6", "Template contact", None, Some("sdk")),
+                // A deployment without a deployer has no owner to fall back on.
+                place("", "135,7", "Unsigned", None, Some("sdk")),
+                place("", "135,8", "Unsigned studio", None, Some("Harbor Studio")),
             ],
             None,
         )
@@ -1736,10 +1804,21 @@ mod tests {
             .filter_map(|p| p["title"].as_str())
             .collect();
         titles.sort_unstable();
-        assert_eq!(titles, vec!["Owned", "Signed by a studio"]);
-        // A lookup is not gated: a place nobody claims is still found by its parcel.
+        assert_eq!(
+            titles,
+            vec![
+                "Nameless",
+                "Owned",
+                "Signed by a studio",
+                "Template contact",
+                "Unsigned studio"
+            ]
+        );
         let body = get(&pool, "/api/destinations?positions=135,5").await;
-        assert_eq!(body["data"][0]["title"], "Nameless");
+        assert_eq!(body["data"][0]["owner"], deployer);
+        // A lookup is not gated: a place nobody stands behind is still found by its parcel.
+        let body = get(&pool, "/api/destinations?positions=135,7").await;
+        assert_eq!(body["data"][0]["title"], "Unsigned");
         assert_eq!(body["data"][0]["owner"], Value::Null);
     }
 
@@ -1783,9 +1862,59 @@ mod tests {
                 .unwrap();
         assert_eq!(creator.as_deref(), Some("0xAuthor"));
         assert_eq!(raw["creator_address"], "0xAuthor");
-        assert_eq!(raw["owner"], Value::Null);
+        // The scene names no owner: the signed deployer stays the served owner.
+        assert_eq!(raw["owner"], "0xabc");
+        assert_eq!(raw["metadata_owner"], Value::Null);
         assert_eq!(raw["deployer"], "0xabc");
         assert_eq!(raw["sdk"], "7");
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cached_pass_still_serves_the_signed_deployer_of_a_scene_that_names_no_creator() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let root = std::env::temp_dir().join(format!("deployer-cached-{token}"));
+        let storage = crate::storage::Storage::from_config(&root).await.unwrap();
+        // Neither the entity metadata nor the scene.json names a creator or an owner.
+        let deployment = scene(&pool, "bafyunnamed", "9,9", &["9,9"], None).await;
+        let bytes = bytes::Bytes::from_static(br#"{"runtimeVersion":"7"}"#);
+        let hash = crate::auth::hash_bytes(&bytes);
+        storage.store(&hash, bytes).await.unwrap();
+        sqlx::query("INSERT INTO content.content_files (deployment, content_hash, key) VALUES ($1, $2, 'scene.json')")
+            .bind(deployment).bind(&hash).execute(&pool).await.unwrap();
+        let id = super::super::parcel_place_id("9,9");
+        for cached in [false, true] {
+            if cached {
+                // The blob no longer reads: only the row's cached reading of it
+                // lets this pass derive the place.
+                let path = storage.file_path(&hash).await.unwrap().unwrap();
+                tokio::fs::remove_file(&path).await.unwrap();
+                tokio::fs::create_dir(&path).await.unwrap();
+                assert!(scene_file(&storage, "bafyunnamed", &hash).await.is_err());
+            }
+            let summary =
+                run_once_with_storage(&pool, DeriveScope::All, "/content", Some(&storage), None)
+                    .await
+                    .unwrap();
+            assert_eq!(summary.derived, 1, "cached: {cached}");
+            let (creator, raw): (Option<String>, Value) =
+                sqlx::query_as("SELECT creator_address, raw FROM explore.place WHERE id = $1")
+                    .bind(&id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(creator.as_deref(), Some("0xabc"), "cached: {cached}");
+            assert_eq!(raw["creator_address"], "0xabc", "cached: {cached}");
+            assert_eq!(raw["owner"], "0xabc", "cached: {cached}");
+            assert_eq!(raw["deployer"], "0xabc", "cached: {cached}");
+            // What the scene names stays apart from the fallback: it names none.
+            assert_eq!(raw["metadata_creator"], Value::Null, "cached: {cached}");
+            assert_eq!(raw["metadata_owner"], Value::Null, "cached: {cached}");
+            assert_eq!(raw["sdk"], "7", "cached: {cached}");
+        }
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
@@ -2161,7 +2290,8 @@ mod tests {
         );
         let rows: Vec<(String, String, Option<String>, String)> = sqlx::query_as("SELECT base_position, raw->>'sdk', creator_address, raw->>'deployer' FROM explore.place ORDER BY base_position")
             .fetch_all(&pool).await.unwrap();
-        // The faulted row keeps the creator it served; the refreshed scene.json names none.
+        // The faulted row keeps the creator it served; the refreshed scene.json
+        // names none, so its signed deployer is served.
         assert_eq!(
             rows,
             vec![
@@ -2171,7 +2301,12 @@ mod tests {
                     Some("0xforged".into()),
                     "0xabc".into()
                 ),
-                ("2,2".into(), "8".into(), None, "0xabc".into())
+                (
+                    "2,2".into(),
+                    "8".into(),
+                    Some("0xabc".into()),
+                    "0xabc".into()
+                )
             ]
         );
         tokio::fs::remove_dir(&path).await.unwrap();

@@ -48,8 +48,8 @@ BEGIN
         -- Read through MVCC without taking admin locks after catalogue locks.
         INSERT INTO explore.place_removal_pending (place_id, owner_address, world, world_name, base_position, positions, admin_keys, admin_grants, recipients, notify)
         -- A derived Genesis place records its signed deployer (`raw.deployer`,
-        -- written by the derive pass alone): its `raw.owner` is whatever the
-        -- scene's metadata names. A row without the key keeps `raw.owner`.
+        -- written by the derive pass alone): its `raw.owner` can be whatever
+        -- the scene's metadata names. A row without the key keeps `raw.owner`.
         VALUES (place_key, CASE WHEN snapshot.world THEN COALESCE(snapshot.raw->>'owner', snapshot.creator_address)
                                 WHEN snapshot.raw ? 'deployer' THEN snapshot.raw->>'deployer'
                                 ELSE snapshot.raw->>'owner' END,

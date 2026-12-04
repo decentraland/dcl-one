@@ -42,7 +42,7 @@ impl RemovedPlaces {
     }
     /// A Genesis place Explore derived answers its signed deployer
     /// (`raw.deployer`), as the removal trigger records it: its `raw.owner`
-    /// is scene-authored text. Either way a Genesis notice goes to the LAND
+    /// can be scene-authored text. Either way a Genesis notice goes to the LAND
     /// owner (`notifications::owner`), never to this value.
     pub async fn place(&self, id: &str) -> Result<Option<PlaceContext>, sqlx::Error> {
         sqlx::query_as("SELECT id AS place_id, CASE WHEN world THEN COALESCE(raw->>'owner', creator_address) WHEN raw ? 'deployer' THEN raw->>'deployer' ELSE raw->>'owner' END AS owner_address, world, world_name, base_position, COALESCE(raw->'positions', jsonb_build_array(base_position)) AS positions FROM explore.place_indexed WHERE id = $1 ORDER BY (raw->>'local' = 'true') DESC NULLS LAST LIMIT 1").bind(id).fetch_optional(&self.pool).await

@@ -3248,10 +3248,14 @@ provider equivalence.
 `raw->>'metadata_creator'` and `raw->>'creator_address'`. Each has its own
 index (`place_creator_idx`, `place_metadata_creator_idx`,
 `place_raw_creator_idx`), so the filter is a BitmapOr of three index scans.
-A row the derive pass wrote holds the creator its scene names in all three
-(`places/derive.rs`); its signed deployer is `raw->>'deployer'`, which no
-filter reads and no index covers. A mirrored row's column is its owner, else
-its creator, and its document's `creator_address` its creator.
+A row the derive pass wrote holds, in the column and in
+`raw->>'creator_address'`, the creator its scene names, else the lowercased
+address that signed its deployment, and in `raw->>'metadata_creator'` the
+named creator alone, NULL when the scene names none (`places/derive.rs`,
+[decision](docs/adr/2026-12-04-place-served-and-signed-identities.md)). The
+signed address is also `raw->>'deployer'`, which no filter reads and no index
+covers. A mirrored row's column is its owner, else its creator, and its
+document's `creator_address` its creator.
 With `only_served_creator=true`, `GET /api/places` keeps the column leg alone:
 one equality probe of `place_creator_idx` per request, sent by the sites tip
 screen once per tip shown. The probe returns only the rows whose column is
@@ -8610,7 +8614,8 @@ address that signed the scene deployment into every row it derives, on every
 pass, and is the key's only writer (the places mirror drops it from an
 upstream document; the import builds its documents from fixed keys). A
 derived row's `raw.owner` is the owner its scene's metadata names,
-unauthenticated text, so it is not what the feed records; a mirrored or
+unauthenticated text, else that deployer, so it is not what the feed records
+([decision](docs/adr/2026-12-04-place-served-and-signed-identities.md)); a mirrored or
 imported row has no `raw.deployer` and records `raw.owner`. The test is the
 key's presence (`raw ? 'deployer'`), so a derived row of a deployment without
 a deployer records NULL, not the scene's owner. The gatekeeper's `place`
