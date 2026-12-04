@@ -203,6 +203,40 @@ test('on the step a jump leaves a steep face, and while an air jump holds the he
   }
 })
 
+test('while an air jump holds the height on a steep face, or launches there, a push keeps its speed, as in the air', () => {
+  const t = 1
+  const cases: [string, Partial<VState>][] = [
+    ['the held height', { vy: 0, vg: -1, jumpCount: 1, airPressT: t - 0.1, consumedT: t - 0.1, airLaunchT: t + 0.1 }],
+    ['the air jump\'s launch', { vy: 0, vg: -1, jumpCount: 1, airPressT: t - 0.2, consumedT: t - 0.2, airLaunchT: t }],
+  ]
+  for (const [name, start] of cases) {
+    // a hit down on this tick
+    const run = (slope: Slope) => {
+      initParameters(undefined, undefined)
+      beginTick(DT, DT)
+      const s = initialVState()
+      Object.assign(s, { t, t0: t - DT }, start)
+      const reply = verticalTick(s, -3, false, false, false, false, false, DT, DT, slope)
+      return { reply, vy: s.vy, ve: s.ve, y: s.y }
+    }
+    const air = run(noSlope())
+    const face = run(on(60))
+    assert.ok(air.ve < -2, `${name}: ${air.ve} m/s of pushes in the air`)
+    for (const k of ['reply', 'vy', 've', 'y'] as const) {
+      assert.ok(Math.abs(face[k] - air[k]) < 1e-12, `${name}: ${k} ${face[k]} on the face, ${air[k]} in the air`)
+    }
+  }
+})
+
+test('a fall after an air jump turns down the steep face it reaches', () => {
+  const sin = Math.sin(rad(60))
+  // an air jump that launched 1 s ago, and the fall since
+  const s = initialVState()
+  Object.assign(s, { t: 2, t0: 2 - DT, vy: -5, vg: -5, jumpCount: 2, airPressT: 0.8, consumedT: 0.8, airLaunchT: 1 })
+  slideResync(s, reaching(60), -5)
+  assert.ok(Math.abs(s.vy + 5 * sin) < 1e-9, `${s.vy} m/s, not ${-5 * sin} m/s`)
+})
+
 test('the reply sends the slide along the steep face, at its speed, so past the face\'s edge the avatar leaves it along the face', () => {
   for (const angle of [47, 60, 85]) {
     const p = new Slide()

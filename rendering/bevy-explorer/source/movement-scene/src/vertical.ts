@@ -526,7 +526,8 @@ export function resyncVertical(s: VState, actualVy: number) {
 // reply sends what they moved. On the ground a push that does not launch the avatar (`pushLaunched`) is the ground's to
 // stop, except on the tick a jump leaves the ground: that tick takes it after its steps, and the reply sends it as it
 // is. On a steep face, where the avatar counts as on the ground, the pushes' vertical speed stops unless a push
-// launches the avatar; their steady force up, like gravity, acts along the face (ownMove). A jump that leaves the face takes the part of the tick's push that arrives at once after
+// launches the avatar or an air jump holds the height, which leaves the face; their steady force up, like gravity, acts
+// along the face (ownMove). A jump that leaves the face takes the part of the tick's push that arrives at once after
 // its steps, as a jump off the ground takes the push. On a steep face the reply also sends the slide's horizontal
 // velocity (s.sx, s.sz: slopeReply), and s.slid what it moves the avatar at with no move of its own (expectSlide).
 export function verticalTick(
@@ -534,7 +535,7 @@ export function verticalTick(
   noGravity: boolean, time: number, pushTime: number, slope: Slope = NO_SLOPE,
 ): number {
   const pushFirst = !onGround || pushLaunched;
-  const faceStops = slope.angle > 0 && !pushLaunched && s.vy <= 0;
+  const faceStops = slope.angle > 0 && !pushLaunched && s.vy <= 0 && !airJumpHolds(s);
   // the part of the push that arrives at once, which a steep face stops
   const atOnce = pushFirst ? takePush(s, push, onGround, noGravity ? 0 : G, pushTime) : 0;
   if (!pushFirst) s.va = 0;
@@ -562,6 +563,11 @@ function stuckGround(s: VState, slope: Slope): boolean {
   return slope.stuck && s.airLaunchT === NEVER;
 }
 
+// Before a tick's steps: an air jump holds the height over them, or launches on one of them.
+function airJumpHolds(s: VState): boolean {
+  return s.airLaunchT !== NEVER && s.t0 < s.airLaunchT - EPS;
+}
+
 // Down a steep face the model's own vertical speed is the avatar's slide, the vertical part of its speed down the face;
 // the face stops the pushes' speed (s.ve) unless a push launches the avatar (verticalTick), which then goes on as in
 // the air. The first tick on the face turns the fall down the face at its speed, with the horizontal speed of a slide
@@ -571,7 +577,7 @@ function stuckGround(s: VState, slope: Slope): boolean {
 // press it moved at starts the slide. After the engine took the move over (resyncVertical), the slide takes what the
 // avatar moved at. Not while the avatar rises, or an air jump holds the height.
 export function slideResync(s: VState, slope: Slope, actualVy: number) {
-  if (slope.angle === 0 || s.vy > 0 || s.airLaunchT !== NEVER || stuckGround(s, slope)) return;
+  if (slope.angle === 0 || s.vy > 0 || airJumpHolds(s) || stuckGround(s, slope)) return;
   const sin = sinOf(slope);
   const carried = s.t - s.slideEndT <= SLIDE_CARRY_TIME + EPS ? s.slideH : 0;
   s.vy = slope.entered ? -Math.hypot(s.vy, carried) * sin
