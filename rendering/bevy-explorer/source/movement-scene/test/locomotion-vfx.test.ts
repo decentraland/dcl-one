@@ -181,6 +181,7 @@ test('a puff of dust: 2 to 5 lumps of 0.12 to 0.26 m that rise 0.3 to 0.7 m and 
   const { start: small, end: large } = particles.initialSize!
   assert.ok(Math.abs(opaqueAcross(small) - 0.12) < 0.01, `${opaqueAcross(small)} m`)
   assert.ok(Math.abs(opaqueAcross(large) - 0.26) < 0.01, `${opaqueAcross(large)} m`)
+  assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_WORLD, 'left where they were thrown')
   const lifetime = particles.lifetime!
   assert.equal(lifetime, 0.2)
   // along the cone's axis, the emitter's forward turned from the avatar's
@@ -514,6 +515,35 @@ test("the glider's ribbons: ten streaks a second while the avatar glides faster 
   ribbons.update(2.6, false, 6)
   ribbons.update(2.7, true, 0.5)
   assert.equal(started(), 5, 'the glide ended: no more start, those started live on')
+})
+
+test('a glide that stops and starts again starts its streaks afresh: the first with the wind, then ten a second', () => {
+  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.2 s
+  ribbons.init()
+  const started = () => ribbons.streaks.filter((s) => s.phase !== 'waiting').length
+  ribbons.update(1, true, 6)
+  ribbons.update(1.06, true, 6) // 0.6 of a streak due
+  assert.equal(started(), 1)
+  ribbons.update(1.07, false, 6) // the glide stops
+  ribbons.update(1.6, false, 6)
+  ribbons.update(2.2, false, 6)
+  assert.equal(started(), 0, 'the streak has ended')
+  ribbons.update(3, true, 6) // it glides again
+  ribbons.update(3.07, true, 6)
+  assert.equal(started(), 1, '0.7 of a streak due since, none left over from the last glide')
+  ribbons.update(3.12, true, 6)
+  assert.equal(started(), 2)
+})
+
+test("a streak's start writes its Tween and visibility, not its Transform: the Tween places it", () => {
+  const ribbons = new GliderRibbons(cycle([1, 0, 1, 1, 1]))
+  ribbons.init()
+  const { entity } = ribbons.streaks[0]
+  const before = Transform.get(entity)
+  ribbons.update(5, true, 6)
+  assert.equal(streakOf(entity).visible, true)
+  assert.deepEqual(Transform.get(entity), before)
+  assert.deepEqual(before.scale, Vector3.Zero(), 'without width until the Tween places it')
 })
 
 test("a ribbon streak starts behind the wing's line, grows back over half its life, thins out over the rest, then waits", () => {

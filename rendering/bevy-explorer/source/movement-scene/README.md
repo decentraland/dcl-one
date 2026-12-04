@@ -132,7 +132,8 @@ Two effects have an alternative in `src/locomotion-vfx.ts`, on trial against the
   avatar, 2 m above its feet, grows back to 2 to 4 m over half its life by a `Tween` and thins out
   over the rest, living 0.8 to 1.6 s. The streaks hang under an entity attached to the avatar, so
   they move and hide with it; a waiting streak is hidden and has no `Tween`, so it costs the engine
-  nothing.
+  nothing. While a streak tweens, the engine writes its `Transform` and `TweenState` back to the
+  scene every frame: up to 16 streaks at once.
 
 While they are on trial, `src/vfx-ab.ts` switches between them: key 1 switches the ring between the
 points and the texture, key 2 the wind between the points and the ribbons, and each switch logs

@@ -437,8 +437,9 @@ const ribbonMaterial = () => ({ diffuseColor: Color4.White(), alphaTexture: Mate
 type Streak = { entity: Entity; phase: 'waiting' | 'growing' | 'thinning'; until: number; half: number };
 
 // A streak is a box on an entity under the wing, with an unlit material and the alpha texture; a waiting streak is
-// hidden and has no Tween, so it costs the engine nothing. The engine grows and thins it with a Tween; the scene writes
-// only when a streak starts, turns to thinning and ends.
+// hidden and has no Tween, so it costs the engine nothing. The engine grows and thins it with a Tween, and writes its
+// Transform and the Tween's state back to the scene every frame while it tweens; the scene writes only when a streak
+// starts (its Tween and visibility), turns to thinning and ends.
 export class GliderRibbons implements Wind {
   wing: Entity | undefined;
   readonly streaks: Streak[] = [];
@@ -499,8 +500,7 @@ export class GliderRibbons implements Wind {
     streak.until = now + streak.half;
     // the wing's forward is the avatar's back: the streak grows back from its front end
     const middle = Vector3.add(front, Vector3.create(0, 0, long / 2));
-    Transform.getMutable(streak.entity).position = front;
-    Transform.getMutable(streak.entity).scale = Vector3.create(width, width, 0);
+    // the Tween places it; until then it keeps the last scale a Tween gave it, or its first, both without width
     VisibilityComponent.getMutable(streak.entity).visible = true;
     const thin = Vector3.create(width, width, 0);
     this.tween(streak, { start: front, end: middle }, { start: thin, end: Vector3.create(width, width, long) });
