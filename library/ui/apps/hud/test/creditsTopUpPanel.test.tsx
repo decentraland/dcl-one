@@ -30,6 +30,15 @@ describe('the Buy Credits panel', () => {
     expect([...packs[1]!.querySelectorAll('img')].at(-1)?.getAttribute('src')).toBe('https://img.test/pack10.webp')
   })
 
+  it.each([
+    [[40, 100], ['stack3', 'chest']],
+    [[40, 100, 260], ['stack2', 'stack3', 'chest']]
+  ])('gives the largest of %j packs the chest, and the others the pictures before it', (sizes, art) => {
+    show({ step: 'packs', packs: sizes.map((credits, i) => ({ id: `p${i}`, usd: i + 1, credits })), balance: 0 })
+    const drawn = screen.getAllByRole('listitem').map((li) => [...li.querySelectorAll('img')].at(-1)?.getAttribute('src')?.match(/pack-(stack\d|chest)/)?.[1])
+    expect(drawn).toEqual(art)
+  })
+
   it('draws a pack the catalogue has no picture for by its place among the packs by size, the chest for the largest', () => {
     const packs: TopUpPack[] = [
       { id: 'c', usd: 25, credits: 260 },

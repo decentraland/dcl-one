@@ -27,9 +27,10 @@ function manaNetwork(item: CatalogItem): 'ethereum' | 'polygon' {
 
 /**
  * An item's price as its card and panel show it, and its sale's tag ("-20%"). A creator's sale shows its price before it,
- * struck through, and its tag only while it runs: one that has ended (or a resale) shows the price alone, as the web Shop's
- * card does. It is judged by the clock at each render, and a sale still running is redrawn at its end, whichever end the
- * latest read of the item gave.
+ * struck through, and its tag only while it runs. Once it has ended (or for an end that is no time), the item costs its
+ * price before the sale again, which is shown alone, as the feed itself prices a sale it doesn't apply (discovery/api's
+ * `withoutSale`). It is judged by the clock at each render, and a sale still running is redrawn at its end, whichever end
+ * the latest read of the item gave.
  */
 export function useShownPrice(item: CatalogItem): { price: CardPrice; tag?: string } {
   const price = cardPrice(item, SIGNED_OUT)
@@ -52,7 +53,9 @@ export function useShownPrice(item: CatalogItem): { price: CardPrice; tag?: stri
     return () => clearTimeout(timer)
   }, [live, end, tick])
   if (price.kind !== 'credits' || price.compareAt == null) return { price }
-  if (!live) return { price: { ...price, compareAt: null } }
+  // A resale has no creator's sale: its price stands.
+  if (resale) return { price: { ...price, compareAt: null } }
+  if (!live) return { price: { ...price, credits: price.compareAt, compareAt: null } }
   return { price, tag: `-${saleDiscountPct(price.compareAt, price.credits)}%` }
 }
 

@@ -765,8 +765,11 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
   The hosted dialog emits `credits_topup_opened` with `source='hud'` when it opens from the HUD.
 - **The Buy Credits panel** (`features/credits/CreditsTopUpPanel.tsx`) is drawn by the `/play` shell
   (`apps/bevy-explorer/src/play/shell/credits`), which lists the packs, opens the payment page in another tab and watches the
-  order. BUY on a pack answers only `ARM_MS` (500 ms) after the packs appear (`design/ArmedButton`). While waiting it
-  links to the payment page; CLOSE takes the panel away and stops nothing.
+  order. Each pack is the design system's credits-card (explorer, md): its Credits, its picture (the catalogue's, else
+  the web Buy Credits page's, the largest pack getting the chest) and its price on the button that buys it; the pack the
+  catalogue recommends carries the featured tag "Recommended". A pack is drawn selected while its button has the
+  keyboard's focus or is pressed. The price's button answers only `ARM_MS` (500 ms) after the packs appear
+  (`design/ArmedButton`). While waiting it links to the payment page; CLOSE takes the panel away and stops nothing.
 - Tests: `library/ui/apps/hud/test/credits.test.tsx`, `creditsTopUpPanel.test.tsx`, `shopPanel.test.tsx`; the `/play`
   side in `apps/bevy-explorer/src/play/test/creditsHost.test.ts`, `creditsTopUp.test.ts`, `shellBalance.test.ts` and
   `shellMount.test.ts`. Both balance surfaces show in `?mock=1`, whose guest is shown the fixed balance all the

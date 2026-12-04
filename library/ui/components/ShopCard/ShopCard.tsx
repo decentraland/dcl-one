@@ -336,15 +336,15 @@ function FlapGlyph() {
  * The design system's discount-badge: a flame and a sale's cut, e.g. "-20%". `ShopCard` lays it over its
  * thumbnail; `className` places it elsewhere, and `size="lg"` draws it 32px high, beside an item panel's rarity.
  */
-export function ShopDiscountBadge({
-  label,
-  size = 'sm',
-  className
-}: {
+export type ShopDiscountBadgeProps = {
+  /** The sale's cut, e.g. "-20%". */
   label: string
+  /** `sm` (18px, a card's) or `lg` (32px, an item panel's). */
   size?: 'sm' | 'lg'
   className?: string
-}) {
+}
+
+export function ShopDiscountBadge({ label, size = 'sm', className }: ShopDiscountBadgeProps) {
   return (
     <span className={className ? `${styles.discountBadge} ${className}` : styles.discountBadge} data-size={size}>
       <span className={styles.discountFlame} aria-hidden="true">

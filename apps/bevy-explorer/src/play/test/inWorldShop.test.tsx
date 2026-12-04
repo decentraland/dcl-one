@@ -543,6 +543,8 @@ describe('in-world shop', () => {
     // The price before the sale, struck through and read as such.
     expect(within(card).getByText('500').tagName).toBe('S')
     expect(within(card).getByText('500')).toHaveTextContent('Was 500')
+    // Read as one price: the sale's, then the one before it.
+    expect(within(card).getByText('400')).toHaveTextContent(/^400 Was 500$/)
     await userEvent.click(screen.getByRole('button', { name: 'Golden Armor' }))
     const panel = screen.getByRole('complementary', { name: 'Golden Armor' })
     expect(within(panel).getByText('-20%')).toBeInTheDocument()
@@ -550,22 +552,25 @@ describe('in-world shop', () => {
     expect(within(panel).getByText('500').tagName).toBe('S')
   })
 
-  it('shows a sale that has already ended at its price alone, on the card and in its panel', async () => {
+  it('shows a sale that has already ended at the price before it, alone, on the card and in its panel', async () => {
     const ended = Math.floor(Date.now() / 1000) - 60
     serve({ listings: [[listingRow({ priceCredits: 400, compareAtCredits: 500, saleEndsAt: ended })]], flags: { 'dapps-shop-creator-sales': true } })
     renderShop()
     await openTab('Wearables')
     const card = await cardOf()
-    expect(within(card).getByText('400')).toBeInTheDocument()
+    // The item costs its price before the sale again, not the sale's.
+    expect(within(card).getByText('500')).toBeInTheDocument()
+    expect(within(card).queryByText('400')).toBeNull()
     expect(within(card).queryByText('-20%')).toBeNull()
     expect(card.querySelector('s')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Golden Armor' }))
     const panel = screen.getByRole('complementary', { name: 'Golden Armor' })
     expect(within(panel).queryByText('-20%')).toBeNull()
     expect(panel.querySelector('s')).toBeNull()
+    expect(within(panel).getByText('500')).toBeInTheDocument()
   })
 
-  it('takes a sale\'s tag and struck price off the card and the open panel as the sale ends', async () => {
+  it('takes a sale\'s tag and struck price off the card and the open panel as the sale ends, back at the price before it', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     try {
       const ends = Math.floor(Date.now() / 1000) + 120
@@ -583,7 +588,9 @@ describe('in-world shop', () => {
       expect(screen.queryByText('-20%')).toBeNull()
       expect(card.querySelector('s')).toBeNull()
       expect(panel.querySelector('s')).toBeNull()
-      expect(within(panel).getByText('400')).toBeInTheDocument()
+      expect(within(panel).getByText('500')).toBeInTheDocument()
+      expect(within(card).getByText('500')).toBeInTheDocument()
+      expect(within(card).queryByText('400')).toBeNull()
     } finally {
       vi.useRealTimers()
     }
@@ -602,7 +609,7 @@ describe('in-world shop', () => {
       expect(result.current.tag).toBe('-30%')
       act(() => vi.advanceTimersByTime(11_000))
       expect(result.current.tag).toBeUndefined()
-      expect(result.current.price).toMatchObject({ kind: 'credits', credits: 350, compareAt: null })
+      expect(result.current.price).toMatchObject({ kind: 'credits', credits: 500, compareAt: null })
       // An end that is no time (a malformed feed) shows no sale, and draws once.
       let renders = 0
       const malformed = renderHook(() => {
@@ -612,6 +619,24 @@ describe('in-world shop', () => {
       expect(malformed.result.current.tag).toBeUndefined()
       act(() => vi.advanceTimersByTime(1_000))
       expect(renders).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a sale ending more than 24.8 days out until its end, past setTimeout\'s longest wait', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const DAY = 24 * 3600_000
+      const item = { id: 'trade-1', tradeId: 'trade-1', listingType: 'primary', name: 'Golden Armor', creator: CREATOR, contractAddress: CONTRACT, itemId: '1', category: 'wearable', rarity: 'epic', network: 'MATIC', chainId: 137, thumbnail: '', priceCredits: 400, compareAtCredits: 500, saleEndsAt: Date.now() + 30 * DAY, available: 35, onSale: true } as CatalogItem
+      const { result } = renderHook(() => useShownPrice(item))
+      // The first wait is capped at 2^31-1 ms (about 24.8 days); it wakes, finds the sale still on, and waits again.
+      act(() => vi.advanceTimersByTime(25 * DAY))
+      expect(result.current.tag).toBe('-20%')
+      // Its end, and the 50 ms the wake allows past it.
+      act(() => vi.advanceTimersByTime(5 * DAY + 100))
+      expect(result.current.tag).toBeUndefined()
+      expect(result.current.price).toMatchObject({ kind: 'credits', credits: 500, compareAt: null })
     } finally {
       vi.useRealTimers()
     }

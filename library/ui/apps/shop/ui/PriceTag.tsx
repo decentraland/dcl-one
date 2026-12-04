@@ -30,7 +30,7 @@ export function PriceTag({
           {formatCredits(price.credits)}
           {price.compareAt != null && (
             <s className={styles.was} title={`Was ${formatCreditsFull(price.compareAt)} Credits`}>
-              <span className={styles.hidden}>Was </span>
+              <span className={styles.hidden}> Was </span>
               {formatCredits(price.compareAt)}
             </s>
           )}

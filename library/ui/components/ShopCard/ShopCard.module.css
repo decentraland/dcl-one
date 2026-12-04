@@ -228,18 +228,18 @@
 
   .discountFlame {
     display: block;
-    font-size: 10px;
+    font-size: var(--dcl-font-size-caption);
     line-height: 1;
   }
 
   .discountBadge[data-size='lg'] {
     height: 32px;
     padding: 0 var(--dcl-space-8);
-    font-size: 14px;
+    font-size: var(--dcl-font-size-label-sm-caps);
   }
 
   .discountBadge[data-size='lg'] .discountFlame {
-    font-size: 13px;
+    font-size: var(--dcl-font-size-button-sm);
   }
 
   /* On the card: 6px over the thumbnail's bottom left. */

@@ -17,15 +17,19 @@ import styles from './CreditsTopUpPanel.module.css'
 const TITLE = 'Choose your Credits Pack'
 /** The packs' pictures, smallest pack first, growing with the pack as the web Shop's Buy Credits page draws them. */
 const PACK_ART = [packStack1, packStack2, packStack3, packChest]
-/** A pack card's width and the space between cards (Figma credits-card, size md), and the modal's padding and border. */
+/** A pack card's width and the space between cards (Figma credits-card, size md). */
 const CARD = 176
 const GAP = 16
-const MODAL_INSET = 58
 
-/** Each pack's picture: the catalogue's own, else the one for its place among the packs by size. */
+/**
+ * Each pack's picture: the catalogue's own, else the one for its place among the packs by size, counted from the largest,
+ * which always gets the chest (with fewer packs than pictures, the smallest ones are left out; with more, the largest
+ * share the chest).
+ */
 function packArt(packs: readonly TopUpPack[]): Map<string, string> {
   const bySize = [...packs].sort((a, b) => a.credits - b.credits)
-  return new Map(packs.map((p) => [p.id, p.artUrl ?? PACK_ART[Math.min(bySize.indexOf(p), PACK_ART.length - 1)]!]))
+  const shift = Math.max(0, PACK_ART.length - packs.length)
+  return new Map(packs.map((p) => [p.id, p.artUrl ?? PACK_ART[Math.min(bySize.indexOf(p) + shift, PACK_ART.length - 1)]!]))
 }
 
 function Balance({ credits }: { credits: number | null }): React.JSX.Element | null {
@@ -57,7 +61,7 @@ function Pack({ pack, art, onBuy }: { pack: TopUpPack; art: string; onBuy?: (pac
       </span>
       <img className={styles.art} src={art} alt="" draggable={false} />
       {/* The packs replace the loading step under the pointer: a second click of the press that opened it must not buy. */}
-      <ArmedButton variant="secondary" className={styles.buy} aria-label={`Buy ${wholeCredits(pack.credits)} Credits for ${packPrice(pack.usd)}`} onClick={() => onBuy?.(pack.id)}>
+      <ArmedButton variant="secondary" radius="md" className={styles.buy} aria-label={`Buy ${wholeCredits(pack.credits)} Credits for ${packPrice(pack.usd)}`} onClick={() => onBuy?.(pack.id)}>
         {packPrice(pack.usd)}
       </ArmedButton>
     </li>
@@ -89,7 +93,7 @@ export function CreditsTopUpPanel({ view, handlers }: { view: CreditsTopUpView; 
       const art = packArt(view.packs)
       const across = Math.min(4, view.packs.length)
       return (
-        <Modal ariaLabel={TITLE} className={styles.packsModal} width={across * CARD + (across - 1) * GAP + MODAL_INSET}>
+        <Modal ariaLabel={TITLE} className={styles.packsModal} width={across * CARD + (across - 1) * GAP}>
           <ModalTitle title={TITLE} onClose={handlers.onClose} />
           <Balance credits={view.balance} />
           <ul className={styles.packs}>
