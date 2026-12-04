@@ -70,6 +70,7 @@ pub(crate) mod removal;
 pub mod removed_places;
 pub mod reports;
 pub mod revocation;
+pub(crate) mod room_metadata;
 pub mod streaming;
 pub mod voice;
 pub mod webhook;
@@ -464,6 +465,7 @@ crate::shared::send_sync_once! {
         pub bans: Arc<dyn moderation::BanStatus>,
         pub social: Arc<dyn crate::interfaces::SocialDirectory>,
         metadata_cursor: Mutex<Option<String>>,
+        authority_hints: streaming::AuthorityHints,
         pub voice_db: VoiceDb,
         /// The marketplace readers (ENS names, world-name ownership); `None`
         /// answers empty names and refuses non-admin world moderation.
@@ -544,6 +546,7 @@ impl CommsState {
             bans: Arc::new(Moderation::new(pool.clone())),
             social,
             metadata_cursor: Mutex::new(None),
+            authority_hints: streaming::AuthorityHints::default(),
             voice_db: VoiceDb::new(pool.clone(), settings.voice),
             livekit: settings.livekit.clone(),
             policy,
@@ -572,6 +575,12 @@ impl CommsState {
             island_feed: Mutex::new(Weak::new()),
             platform_moderator_flags: std::sync::OnceLock::new(),
         }
+    }
+
+    /// A committed authority hint from serve's subscription. No external or SQL
+    /// work happens here; the existing fleet lease admits key rechecks.
+    pub fn authority_changed(&self, payload: &str) {
+        self.authority_hints.changed(payload);
     }
 
     /// Attaches the refreshed dapps flags document the moderator gate reads (once).
@@ -880,6 +889,7 @@ impl CommsState {
         );
         self.presence.spawn_recovery(self.clone(), events, jobs);
         webhook::spawn_recovery(self, jobs);
+        room_metadata::spawn_recovery(self, jobs);
     }
 
     /// Admission evidence requires the live room reader, not the provider's
@@ -927,9 +937,9 @@ impl CommsState {
             "comms-place-maintenance",
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
-            move |_ctx| {
+            move |ctx| {
                 let state = state.clone();
-                async move { moderation::maintenance::run_once(&state).await }
+                async move { moderation::maintenance::run_until(&state, &ctx.cancel).await }
             },
         );
         let pool = self.pool.clone();

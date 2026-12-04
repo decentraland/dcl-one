@@ -86,6 +86,8 @@ pub(in crate::gatekeeper) struct ParticipantEvent {
     pub(in crate::gatekeeper) sid: String,
     #[serde(default)]
     pub(in crate::gatekeeper) joined_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::gatekeeper) world_admission_grant: Option<uuid::Uuid>,
     pub(in crate::gatekeeper) identity: String,
     pub(in crate::gatekeeper) room: String,
     pub(in crate::gatekeeper) current_key: String,
@@ -138,7 +140,7 @@ pub(in crate::gatekeeper) struct ValidatedEvent {
 }
 
 impl ValidatedEvent {
-    fn parse(event: &Value) -> Result<Self, ApiError> {
+    pub(in crate::gatekeeper) fn parse(event: &Value) -> Result<Self, ApiError> {
         let (Some(id), Some(at)) = (
             event_id(event).filter(|id| id.len() <= 128),
             event_time_ms(event),
@@ -168,6 +170,9 @@ impl ValidatedEvent {
                     ));
                 };
                 let participant = ParticipantEvent {
+                    world_admission_grant: event
+                        .get("participant")
+                        .and_then(crate::shared::livekit::world_admission_grant),
                     joined_at_ms: lifecycle_ms(
                         event.get("participant"),
                         "joined_at_ms",
@@ -255,7 +260,7 @@ impl ValidatedEvent {
 }
 
 // Host identities and counted players retain separate case-insensitive session keys.
-fn identity_key(room: &str, identity: &str) -> String {
+pub(super) fn identity_key(room: &str, identity: &str) -> String {
     let class = if crate::presence::counts_as_player(identity) {
         "player"
     } else {
@@ -368,6 +373,17 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
     if let Some(room) = &event.room {
         state.presence.invalidate_room(room);
     }
+    // A signed join or leave records a matching World session after the grant
+    // was issued. The room, wallet, grant id and session start fence replay.
+    if let Some(p) = event.participant()
+        && let (Some(grant), Some(joined)) = (p.world_admission_grant, p.joined_at_ms)
+    {
+        super::admission::world_capacity::observe(
+            &state.pool,
+            &[(p.room.as_str(), p.identity.as_str(), grant, joined)],
+        )
+        .await?;
+    }
     if receipt.superseded {
         if let EventKind::ParticipantJoined(p) = &event.kind
             && let Some(attempt) =
@@ -388,7 +404,35 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
             && let Some(attempt) =
                 durable::start_effect(&state.pool, receipt, "metadata", false).await?
         {
-            let updated = super::moderation::maintenance::initialize_room(state, room, sid).await?;
+            let joined = event
+                .participant()
+                .filter(|_| event.joined())
+                .and_then(|p| {
+                    receipt
+                        .session
+                        .as_ref()
+                        .map(|proof| (proof, p.identity.as_str()))
+                });
+            // A start hint has no participant proof with which to replace an
+            // established incarnation. Its metadata effect is not applicable.
+            let unrelated_start = if matches!(event.kind, EventKind::RoomStarted)
+                && receipt.session.is_none()
+                && let Some(sid) = sid.filter(|sid| !sid.is_empty())
+            {
+                let mut tx = durable::begin(&state.pool).await?;
+                durable::lock_room(&mut tx, room).await?;
+                let different: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.room_metadata_projection WHERE room_name=$1 AND room_sid<>$2)")
+                    .bind(room).bind(sid).fetch_one(&mut *tx).await?;
+                tx.commit().await?;
+                different
+            } else {
+                false
+            };
+            let updated = if unrelated_start {
+                None
+            } else {
+                super::moderation::maintenance::initialize_room(state, room, sid, joined).await?
+            };
             if let Some(updated) = updated.filter(|updated| sid == Some(updated.as_str())) {
                 state
                     .webhooks
@@ -410,6 +454,11 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
                     &p.room,
                     &p.identity,
                     p.watcher.as_ref(),
+                    receipt
+                        .session
+                        .as_ref()
+                        .ok_or_else(|| ApiError::internal("missing webhook session"))?,
+                    attempt,
                 )
                 .await?;
                 durable::finish_effect(&state.pool, &event.id, "cast_join", attempt).await?;
@@ -421,8 +470,17 @@ async fn process_effects(state: &CommsState, receipt: &durable::Receipt) -> Resu
                 && let Some(attempt) =
                     durable::start_effect(&state.pool, receipt, "cast_leave", false).await?
             {
-                super::streaming::cast::forget_departed_streamer(state, &p.room, &p.identity)
-                    .await?;
+                super::streaming::cast::forget_departed_streamer(
+                    state,
+                    &p.room,
+                    &p.identity,
+                    receipt
+                        .session
+                        .as_ref()
+                        .ok_or_else(|| ApiError::internal("missing webhook session"))?,
+                    attempt,
+                )
+                .await?;
                 durable::finish_effect(&state.pool, &event.id, "cast_leave", attempt).await?;
             }
             super::voice::apply_webhook_plan(state, receipt).await?;

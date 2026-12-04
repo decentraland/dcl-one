@@ -15,6 +15,8 @@ use crate::{
 
 #[path = "serve_adapters.rs"]
 mod adapters;
+#[path = "serve_authority.rs"]
+mod authority;
 #[path = "serve_health.rs"]
 mod health;
 #[path = "serve_lifecycle.rs"]
@@ -1165,6 +1167,18 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     } else {
         presence_badge_store
     };
+    // One referral state: comms credits `/ws` logins to it, social serves it.
+    let referral = Arc::new(communities::referral::Referral::new(
+        pool.clone(),
+        http_client.clone(),
+        referral_settings(&config),
+    ));
+    // `client-login` sits behind the social writes switch; so does this credit.
+    let logins: Arc<dyn comms::interfaces::LoginRecorder> = if config.writes.social_writes_enabled {
+        referral.clone()
+    } else {
+        Arc::new(comms::interfaces::NoLoginRecorder)
+    };
     let comms_stage = comms_states(
         &config,
         &pool,
@@ -1180,6 +1194,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         live_presence.clone(),
         eip1654.clone(),
         content.denylist.clone(),
+        logins,
         primary,
         &jobs,
     )
@@ -1265,6 +1280,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &explore,
         explorer_api.onboarding.clone(),
         analytics,
+        referral,
     )?;
     social
         .rpc
@@ -1353,6 +1369,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .add_revocation_sink(Arc::new(worlds::core::CommsRoomRevocations(
             comms_stage.gatekeeper.clone(),
         )));
+    // The Registry's world manifest of a world held here comes from the worlds core.
+    explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
     // A community exit re-decides admission to the worlds listing it.
     social
         .communities
@@ -1393,6 +1411,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         }
     });
     comms_stage.gatekeeper.spawn_jobs(&jobs);
+    authority::spawn(
+        &jobs,
+        &pool,
+        &comms_stage.gatekeeper,
+        stage5.scene_host.clone(),
+    );
     social.media.spawn_jobs(&jobs);
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);

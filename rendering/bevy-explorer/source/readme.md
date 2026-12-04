@@ -97,7 +97,7 @@ In `nix develop .#explorer` on x86_64 Linux, skip `just setup-cef` and the expor
 just native-release --realm https://realm-provider-ea.decentraland.org/main --position 52,-52
 ```
 
-`--base-domain` retargets the backend hosts (auth, comms, places, worlds, social, ...) at another deployment's domain. `renderer-artifacts` (sdk6 adaption layer) and `builder-items` (inspector asset catalog) stay on decentraland.org — they have no other deployment:
+`--base-domain` retargets the backend hosts (auth, comms, places, worlds, social, ...) at another deployment's domain. `builder-items` (inspector asset catalog) stays on decentraland.org — it has no other deployment:
 
 ```bash
 just native-release --base-domain interconnected.online --position 0,0
@@ -309,7 +309,7 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/home_state` (the signed-in account's home and the home that applies at startup;
   `/home_clear` takes that account's home back), `/entity_screen_position <entity>
   [--bounds]` (pixels, `normalized` and `screen`), `/photo_mode [on|off]` (the camera reel's in-world camera: its state, or open or
-  close it) and `/take_photo` (a photo, captured and uploaded; the reply is the state, a refusal
+  close it; `--position`, `--look-at` and `--fov` place it, replying once it is there) and `/take_photo` (a photo, captured and uploaded; the reply is the state, a refusal
   names why), plus the older `/player_position`, `/get_user_data`, `/connected_players`, `/time`
   and the scene commands.
 - Frames: `/screenshot` alone replies the frame as raw base64 PNG at full size; with
@@ -378,9 +378,17 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   ([Smart wearables and portables](#smart-wearables-and-portables)); a portable experience's map
   pins: `/map_pins_state`.
 - Scene pointer: `/hover_entity <entity>` and `/click_entity <entity>` hover and click a scene
-  entity by id through the pointer pipeline, on native and web alike, and answer with the hit, the
-  hover entries, the scene's pointer events and a diagnosis (`docs/guidelines/running.md`). A hover
-  lasts at most 1800 frames (`--frames`) and is never cut short by `--timeout-frames`.
+  entity by id through the pointer pipeline, on native and web alike (`--button` presses any scene
+  input action by its lowercase SDK name: `pointer`, `primary`, `jump`, `action_3`, ...), and
+  answer with the hit, the hover entries, the scene's pointer events and a diagnosis
+  (`docs/guidelines/running.md`). A hover lasts at most 1800 frames (`--frames`) and is never cut
+  short by `--timeout-frames`. `/debug_pointer [true|false]` (preview only) shows or hides the
+  pointer target in the debug overlay and replies JSON with what the pointer targets now: its
+  `kind`, `container`, `inPlayerScene`, distances, entries and the `ray`.
+- Scene logs: `/scene_logs [count] [--since seq] [--severity level] [--client]` reads the scene's
+  log lines after a header `latestSeq=N dropped=N source=scene`: pass the last `latestSeq` as
+  `--since` to get only newer lines, `--client` adds the engine's warnings and errors as
+  `[client:<target>]` (`docs/guidelines/running.md`).
 - Scenes: `/teleport x y [realm] --wait [--timeout-seconds S]` and `/reload --current --wait`
   answer once the parcel's scene runs, shows its content (past tick 5, nothing blocking it) and a
   frame with it was presented (`settled`, `sceneState`, `ticksWaited`, `renderedFrames`,
@@ -403,7 +411,13 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   parcel), `entity`, `clip`, `state`, `weight`, `speed`, `seekSeconds`, `durationSeconds` and
   `looping`).
 - Movement: `/movement_state` reads the locomotion settings, the last movement step and the
-  height over the ground.
+  height over the ground. `/move_player_to <x> <y> <z> [duration] [--camera-target x y z]
+  [--avatar-target x y z] [--wait [--timeout-seconds S]]` moves the player as a scene's
+  `movePlayerTo` does, aiming the camera and turning the avatar the same way; with `--wait` it
+  replies JSON (`position`, `parcel`, `settled`, `settleMs`, `warning`) once the player has landed and is still,
+  which does not mean the scene there is ready (`/teleport --wait` waits for that).
+  `/camera_mode first_person|third_person|drone` sets the zoom level, refused while photo mode or
+  a scene holds the camera.
 - The preview-only commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
 
 **The loopback console.** Every native build, the headless client mode included, carries a JSON-RPC

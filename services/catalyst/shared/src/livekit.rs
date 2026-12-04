@@ -169,7 +169,7 @@ fn decode_body_digest(claim: &str) -> Option<Vec<u8>> {
 }
 
 /// LiveKit's leeway on `exp` and `nbf`.
-const TOKEN_LEEWAY: u64 = 60;
+pub const TOKEN_LEEWAY: u64 = 60;
 
 /// The claims of a LiveKit JWT that LiveKit itself would accept from this
 /// key: HS256 by `api_secret`, `iss` = `api_key`, unexpired at `now` (unix
@@ -483,6 +483,20 @@ pub struct OccupancyParticipant {
     /// When the participant joined, in milliseconds (`joined_at_ms`, else
     /// `joined_at` seconds; or their camelCase spellings); 0 when LiveKit sent neither.
     pub joined_at_ms: i64,
+    pub world_admission_grant: Option<uuid::Uuid>,
+}
+
+/// Correlates a World player grant with a participant's room, identity and
+/// provider-reported session start. The participant can edit its attributes.
+pub const WORLD_ADMISSION_GRANT: &str = "dcl.worldAdmissionGrant";
+
+pub fn world_admission_grant(participant: &serde_json::Value) -> Option<uuid::Uuid> {
+    participant
+        .get("attributes")?
+        .get(WORLD_ADMISSION_GRANT)?
+        .as_str()?
+        .parse()
+        .ok()
 }
 
 /// A complete inventory preserves entries whose state cannot prove live authority.
@@ -566,9 +580,18 @@ fn recovery_participants(
                 identity,
                 sid,
                 joined_at_ms,
+                world_admission_grant: participant_active(value)
+                    .then(|| world_admission_grant(value))
+                    .flatten(),
             })
         })
         .collect()
+}
+
+fn participant_active(value: &serde_json::Value) -> bool {
+    value
+        .get("state")
+        .is_some_and(|state| state.as_str() == Some("ACTIVE") || state.as_i64() == Some(2))
 }
 
 fn participant_observations(
@@ -579,10 +602,7 @@ fn participant_observations(
         .into_iter()
         .zip(inventory(body, "participants")?)
         .map(|(participant, value)| {
-            if value
-                .get("state")
-                .is_some_and(|state| state.as_str() == Some("ACTIVE") || state.as_i64() == Some(2))
-            {
+            if participant_active(value) {
                 ParticipantObservation::Active(participant)
             } else {
                 ParticipantObservation::Unknown(participant)
@@ -1281,7 +1301,6 @@ impl<'a> RoomServiceClient<'a> {
         expected_sid: Option<&str>,
         fields: serde_json::Map<String, serde_json::Value>,
     ) -> Result<Option<String>, RoomServiceError> {
-        let _guard = room_metadata_write_lock().lock().await;
         let info = self
             .get_room_info(room)
             .await?
@@ -1303,6 +1322,12 @@ impl<'a> RoomServiceClient<'a> {
             }
             _ => return Err(RoomServiceError::InvalidResponse),
         };
+        if fields
+            .iter()
+            .all(|(key, value)| metadata.get(key) == Some(value))
+        {
+            return Ok(Some(sid.to_owned()));
+        }
         metadata.extend(fields);
         let updated = self
             .call(
@@ -1317,73 +1342,6 @@ impl<'a> RoomServiceClient<'a> {
             return Err(RoomServiceError::InvalidResponse);
         }
         Ok(Some(sid.to_owned()))
-    }
-
-    pub async fn append_to_room_metadata_array(
-        &self,
-        room: &str,
-        field: &str,
-        value: &str,
-    ) -> Result<(), RoomServiceError> {
-        let _guard = room_metadata_write_lock().lock().await;
-        let Some(info) = self.get_room_info(room).await? else {
-            return Ok(());
-        };
-        let metadata = parse_room_metadata(info.get("metadata").and_then(|m| m.as_str()));
-        if let Some(updated) = metadata_with_appended(metadata, field, value) {
-            self.write_room_metadata(room, updated).await?;
-        }
-        Ok(())
-    }
-
-    /// Rewrites the string array `field` of the room's metadata in one read and
-    /// one write under the metadata lock: `rewrite` gets the current strings
-    /// (non-strings are dropped) and returns the new array. Nothing is written
-    /// when it is unchanged or the room is missing.
-    pub async fn rewrite_room_metadata_array(
-        &self,
-        room: &str,
-        field: &str,
-        rewrite: impl FnOnce(Vec<String>) -> Vec<String>,
-    ) -> Result<(), RoomServiceError> {
-        let _guard = room_metadata_write_lock().lock().await;
-        let Some(info) = self.get_room_info(room).await? else {
-            return Ok(());
-        };
-        let mut metadata = parse_room_metadata(info.get("metadata").and_then(|m| m.as_str()));
-        let current: Vec<String> = match metadata.get(field) {
-            Some(serde_json::Value::Array(a)) => a
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let updated = rewrite(current.clone());
-        if updated == current {
-            return Ok(());
-        }
-        metadata.insert(
-            field.to_string(),
-            serde_json::Value::Array(updated.into_iter().map(serde_json::Value::String).collect()),
-        );
-        self.write_room_metadata(room, metadata).await
-    }
-
-    pub async fn remove_from_room_metadata_array(
-        &self,
-        room: &str,
-        field: &str,
-        value: &str,
-    ) -> Result<(), RoomServiceError> {
-        let _guard = room_metadata_write_lock().lock().await;
-        let Some(info) = self.get_room_info(room).await? else {
-            return Ok(());
-        };
-        let metadata = parse_room_metadata(info.get("metadata").and_then(|m| m.as_str()));
-        if let Some(updated) = metadata_with_removed(metadata, field, value) {
-            self.write_room_metadata(room, updated).await?;
-        }
-        Ok(())
     }
 }
 
