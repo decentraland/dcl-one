@@ -31,18 +31,23 @@ access to the same bytes. The domain still decides which callers may read them.
 
 ### Where the bytes go
 
-| Data | Current path or setting | Proposed container path |
-| --- | --- | --- |
-| Catalyst entities and files, world scene assets, published snapshots and content-route media | `/data/content/contents/<shard>/<cid>` | `/shared/content/<shard>/<cid>` |
-| Private Builder wearable and emote assets, including accepted item videos | `/data/content/item-files/<shard>/<cid>` | `/shared/item-files/<shard>/<cid>` |
-| Badge images and models | `BADGES_ASSETS_DIR/<catalog-path>` when configured | `/shared/badge-art/<catalog-path>` |
-| Player-report attachments | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads |
-| Asset bundles and completed imposter archives | `AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT` | `/cache/asset-bundles`, `/cache/imposters` |
-| Incoming entity, world scene and item video uploads | `/data/content/tmp/{content-uploads,worlds-uploads,item-videos}` by default | `/scratch/entity-uploads`, `/scratch/world-scene-uploads`, `/scratch/item-video-uploads` |
-| Peer snapshot download in progress | Staging file in the shared content shard | `/scratch/peer-snapshots` |
-| Avatar render work | `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting under `PROFILE_IMAGES_CACHE_DIR` | `/scratch/avatar-renders` |
-| Imposter bake work, markers and locks | Under `BVIMPOSTERS_STORE_ROOT/bake` | `/scratch/imposter-bakes`, retaining the baker's local ownership and recovery rules |
-| Pulse handshake replay journal, lock and compaction files | `PULSE_REPLAY_STATE_PATH`, currently `/tmp/pulse-replay.tsv` in Kubernetes | `/state/pulse-replay/journal.tsv` and its siblings on a retained single-writer EBS claim |
+Use `/shared/content` for immutable bytes that Catalyst may deliver by
+content identifier (CID) under its content-serving and moderation rules.
+Changing the bytes gives them a new CID. For a new writer, check how a reader
+finds the file, who may read it, and what must survive a pod replacement.
+
+| Data | Current path or setting | Proposed container path | Why it belongs there |
+| --- | --- | --- | --- |
+| Catalyst entities and files, world scene assets, published snapshots and content-route media | `/data/content/contents/<shard>/<cid>` | `/shared/content/<shard>/<cid>` | Entities refer to assets by CID. A world scene and a Catalyst deployment can share the same texture and its lifetime follows the references to that CID. |
+| Private Builder wearable and emote assets, including accepted item videos | `/data/content/item-files/<shard>/<cid>` | `/shared/item-files/<shard>/<cid>` | A draft has a CID before publication. Reads require Builder authorization, and a draft must stay outside the content routes and gateway alias. |
+| Badge images and models | `BADGES_ASSETS_DIR/<catalog-path>` when configured | `/shared/badge-art/<catalog-path>` | The catalog names a stable path. An admin can replace the image at that path and every replica must serve the replacement at the same URL. |
+| Player-report attachments | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads | A moderator reads an attachment through its report. Keeping evidence in a separate tree preserves that access decision even when a caller knows the CID. |
+| Asset bundles and completed imposter archives | `AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT` | `/cache/asset-bundles`, `/cache/imposters` | A cold pod can fetch or regenerate these completed artifacts. It can evict its own copies when space is needed. |
+| Incoming entity, world scene and item video uploads | `/data/content/tmp/{content-uploads,worlds-uploads,item-videos}` by default | `/scratch/entity-uploads`, `/scratch/world-scene-uploads`, `/scratch/item-video-uploads` | A request owns its incomplete parts. Once a resumable batch is acknowledged, another pod needs the accepted bytes and their SQL receipt. |
+| Peer snapshot download in progress | Staging file in the shared content shard | `/scratch/peer-snapshots` | The sync worker verifies and processes this input locally. A failed download can restart from the peer. |
+| Avatar render work | `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting under `PROFILE_IMAGES_CACHE_DIR` | `/scratch/avatar-renders` | The renderer owns its intermediate files. Only the finished image referenced by the profile needs shared storage. |
+| Imposter bake work, markers and locks | Under `BVIMPOSTERS_STORE_ROOT/bake` | `/scratch/imposter-bakes`, retaining the baker's local ownership and recovery rules | A local worker owns the in-flight render and locks. A completed archive can be served from the imposter cache. |
+| Pulse handshake replay journal, lock and compaction files | `PULSE_REPLAY_STATE_PATH`, currently `/tmp/pulse-replay.tsv` in Kubernetes | `/state/pulse-replay/journal.tsv` and its siblings on a retained single-writer EBS claim | Admission after restart depends on earlier handshakes. One fenced writer must recover the same journal and its time floor. |
 
 World permissions, player storage, catalog records and upload receipts stay in
 PostgreSQL. Preserve domain-specific read policies for derived media, including
@@ -145,10 +150,17 @@ MLS payload with its owner before assigning it to a restricted tree.
 
 ## Alternatives considered
 
-A single volume makes setup simpler on a standalone node. Extending that
-layout across replicas puts either authoritative files on disposable disks
-or process-local queues and eviction on shared storage. Per-namespace override
-paths remain useful for self-hosting when their ownership and durability are
-explicit. A service directory per writer would duplicate world and Catalyst
-content that already shares a CID. Keeping the existing shared trees preserves
-deduplication and avoids a corpus-wide migration.
+- **One volume for the whole node.** A single mount simplifies standalone
+  setup. Across replicas, pod-local storage loses acknowledged files on
+  replacement, while a shared volume exposes local work queues and eviction
+  to competing processes.
+- **Flat namespaces with placement recorded only in code.** Shorter paths
+  hide which directories operators must restore and which they can rebuild.
+- **One directory per service.** Separating Worlds and Catalyst duplicates
+  identical assets and requires readers to know which service wrote a CID.
+- **Independent directory settings for every writer.** Overrides support
+  self-hosted layouts. Without a declared backing store, a missing mount can
+  still leave a writable local directory that disappears with the pod.
+- **File handling in each domain.** Separate implementations repeat staging,
+  cleanup and collector coordination. Namespace handles let domains keep
+  their authorization rules and use the same publication guarantees.
