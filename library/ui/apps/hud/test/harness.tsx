@@ -219,7 +219,7 @@ export function fakeSession(): EngineSession {
     loadingAdvances: 0,
     travelError: null,
     dismissTravelError: vi.fn(),
-    platformBan: { notice: null, travelRefused: false, dismissTravelRefused: vi.fn() },
+    platformBan: { notice: null, travelRefused: false, dismissTravelRefused: vi.fn(), confirmed: false, recheck: vi.fn(async () => undefined) },
     autoGraphics: { notice: null, dismiss: vi.fn() },
     travellingTo: null,
     fatalError: null,
@@ -280,6 +280,7 @@ export function fakeSession(): EngineSession {
     login: {
       status: 'sign-in-or-guest',
       account: null,
+      authenticated: false,
       signedInAs: null,
       busy: false,
       error: null,

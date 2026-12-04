@@ -9,6 +9,7 @@ import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { defaultFilters, pageCount, readsListings, serverSort, SHOP_PAGE_SIZE, shopQueries, statusOf, type CatalogueFilters } from '@dcl/one-ui/apps/shop/catalogueQuery'
 import { PopupHost, resetPopups } from '@hud/design'
 import type { Wearable } from '@explorer-core/engine/protocol'
+import * as commerce from '@explorer-core/features/shop/commerceAnalytics'
 import { fakeProfileState, fakeSession } from '@hud/test/harness'
 import { SessionProvider } from '@hud/features/session/SessionContext'
 
@@ -576,6 +577,47 @@ describe('in-world shop', () => {
     expect(await screen.findByText('Results for ‘armor’ (1)')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Exit search' }))
     await waitFor(() => expect(screen.queryByText(/Results for/)).toBeNull())
+  })
+
+  it('tracks one filter and search for the same criteria across reopen and tab changes', async () => {
+    const track = vi.spyOn(commerce, 'trackShop')
+    const f = serve({ listings: [[listingRow()]], catalogue: [[catalogueRow()]] })
+    const { props, rerender } = renderShop()
+    await findCard()
+    const setOpen = (open: boolean): void => rerender({ shop: { ...props.shop, open } })
+    await userEvent.click(screen.getByRole('button', { name: 'Sort by: Newest' }))
+    await userEvent.click(screen.getByText('Cheapest'))
+    await waitFor(() => expect(track).toHaveBeenCalledWith('Shop Applied Filter', expect.objectContaining({ result_count: 1 })))
+    setOpen(false)
+    setOpen(true)
+    await findCard()
+
+    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'armor' } })
+    await screen.findByText('Results for ‘armor’ (1)')
+    setOpen(false)
+    setOpen(true)
+    await screen.findByText('Results for ‘armor’ (1)')
+    await openTab('Emotes')
+    await waitFor(() => expect(calls(f, '/v3/catalog/items').at(-1)?.searchParams.get('category')).toBe('emote'))
+    await screen.findByText('Results for ‘armor’ (1)')
+    expect(track.mock.calls.filter(([name]) => name === 'Shop Searched' || name === 'Shop Applied Filter').map(([name]) => name))
+      .toEqual(['Shop Applied Filter', 'Shop Searched'])
+  })
+
+  it('does not track the default filter reset when leaving and returning to Wearables', async () => {
+    const track = vi.spyOn(commerce, 'trackShop')
+    const f = serve({ listings: [[listingRow()]] })
+    renderShop()
+    await findCard()
+    await userEvent.click(screen.getByRole('button', { name: 'Sort by: Newest' }))
+    await userEvent.click(screen.getByText('Cheapest'))
+    await waitFor(() => expect(track).toHaveBeenCalledWith('Shop Applied Filter', expect.objectContaining({ result_count: 1 })))
+
+    await openTab('All')
+    await openTab('Wearables')
+    await findCard()
+    await waitFor(() => expect(calls(f, '/v3/catalog/unified').at(-1)?.searchParams.get('sortBy')).toBe('newest'))
+    expect(track.mock.calls.filter(([name]) => name === 'Shop Applied Filter')).toHaveLength(1)
   })
 
   it('offers to explore every wearable when a narrowed list is empty', async () => {

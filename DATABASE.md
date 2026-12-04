@@ -329,10 +329,11 @@ Presence and place maintenance:
   lease records, would weigh that moment twice in the day's averages. A pass
   cancelled after its snapshot skips the daily rollup and the retention sweep.
   Workload: one keyed `FOR SHARE` read per snapshot.
-- `comms-place-maintenance` does not use the fence. Each removal's cleanup
+- `comms-place-removal` does not use the fence. Each removal's cleanup
   locks its `explore.place_removal_pending` row and commits `cleaned_at` with
-  the work, and each notice moves `recipient_cursor` only from the value it
-  read, so a second pass repeats nothing committed. A cancelled pass starts no
+  the revocations. Two workers can attempt the same notice before either moves
+  `recipient_cursor`. Social deduplicates delivery by event and recipient, and
+  each cursor update checks the position the worker read. A cancelled pass starts no
   further removal, sends no further notice and adds no retry delay; what it
   leaves stays due for the process that holds the lease.
 
@@ -3528,6 +3529,43 @@ one pending per normalized wallet; retained media depends on its connection and
 cleanup lifecycle. Capacity and production latency are not established by the
 functional tests.
 
+A serving replica checks its open private subscriptions when its established
+Social subscription reconnects or another replica announces a reconnect.
+It reads up to 256 subscriptions per page in registration order. A pass ends
+at the greatest registration it saw at the start. Only those subscriptions
+receive the result. The read probes the callee index and the participant
+primary key and compares creation time against PostgreSQL's UTC clock and
+the configured call lifetime. The page, delivery check and incoming-call
+lookup each probe the `social.blocks` primary key with the caller and callee
+in both orders. Either party's current block hides the call. There is one
+page query in flight, with 25 ms between full pages. A timeout skips that page.
+Concurrent hints can schedule one further pass after a one-second cooldown.
+Idle sockets generate no polling queries.
+
+Each recovered ring takes a shared row lock with `SKIP LOCKED` at transport
+handoff and checks participants and age in a fresh `READ COMMITTED` statement.
+Page reads and final checks share a FIFO budget per process of half the pool
+size, rounded down, with a minimum of one and a maximum of four. Their
+one-second deadline includes waiting for a slot. A busy row or missed
+deadline suppresses that attempt. Ordinary live rings go directly to the
+socket. The incoming-call lookup uses the callee index, participant existence
+and database-clock expiry when the client reconnects.
+
+`social_private_ring_recovery_misses_total{reason,stage}` counts each failed
+page read (`page`) or delivery check (`guard`) once. The reason is `timeout`
+when the deadline or pool acquisition times out, and `error` for other SQL
+errors. A guard also counts `not_pending` when its row is missing, locked or
+belongs to another recipient, when the call has expired or been answered, or
+when either party has blocked the other.
+
+A catch-up pass that reaches its call-lifetime deadline increments
+`stage="pass", reason="timeout"` once. It counts interrupted passes,
+including those with no pending call.
+
+At 10,000 open private subscriptions a catch-up pass takes 40 page queries.
+The default call lifetime is 60 seconds. Production recovery latency and
+capacity remain unmeasured.
+
 Wallet-scoped media probes use `private_voice_chat_participants_address_idx`
 and `community_voice_chat_users_address_idx`, both nonunique B-trees on
 `address`. These are separate from the pending-call party indexes. They retain
@@ -3764,9 +3802,10 @@ removed during maintenance. Authority errors remain undecided.
 
 Access edits commit a unique revision and database-clock cutoff to
 `social.world_access_rechecks` in the same transaction. Community closures persist
-retry intent before their advisory wakeups. Maintenance shares one room inventory
-between 16 due edits and a rotating batch of 16 live worlds. Cutoffs stay after
-success so an old token cannot regain access by reconnecting. World tokens carry
+retry intent before their advisory wakeups. The primary's `comms-room-maintenance`
+pass shares one room inventory between 16 due edits and a rotating batch of 16
+live worlds. Cutoffs stay after success so an old token cannot regain access by
+reconnecting. World tokens carry
 additive signed authorization attributes bound to world, wallet, room and mint
 start time. The short `FOR SHARE` stamp orders against existing access writers.
 The `dcl.worldAuthorization` participant attribute survives normal client metadata
@@ -8629,9 +8668,12 @@ Neither table has an FK: queue rows outlive catalogue deletion.
 
 Workload and invariants for removal notices: one immutable recipient set per
 live removal, with a durable `recipient_cursor` advanced after each Social
-acceptance. In the catalogue removal transaction Explore freezes, for a Genesis
-place, the valid active admin wallets of its base parcel into `recipients`. For a
-World it freezes the exact scene place keys into `admin_keys` and each active admin
+acceptance. Overlapping workers use the same event and recipient key for Social
+delivery. A worker yields if its cursor update finds that a peer already advanced
+the cursor or acknowledged the row. In the catalogue removal transaction Explore
+freezes, for a Genesis place, the valid active admin wallets of its base parcel
+into `recipients`. For a World it freezes the exact scene place keys into
+`admin_keys` and each active admin
 there with its original granter into `admin_grants` (a JSON array of
 `[admin, granter]` pairs); World admins are not saved as recipients because
 maintenance must first check that the granter still holds the world-wide

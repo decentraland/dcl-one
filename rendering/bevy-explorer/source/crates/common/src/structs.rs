@@ -2769,7 +2769,7 @@ pub struct PhotoMode;
 
 /// The player is let back into the world (`OutOfWorld` removed), and why: the parcel scene is
 /// ready (or there is none), or it never will be and they go in regardless.
-#[derive(Event, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReturnedToWorld {
     SceneReady,
     /// the parcel scene hung past the not-responding timeout, errored or was unreachable

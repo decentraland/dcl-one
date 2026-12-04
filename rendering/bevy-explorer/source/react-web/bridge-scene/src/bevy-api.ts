@@ -210,7 +210,7 @@ export type BevyApiInterface = {
   setAvatarShapeNametag?: (entity: number, nametag: AvatarShapeNametag | null) => void
   getChatStream: () => Promise<AsyncIterable<ChatStreamMessage>>
   /** Add or remove the local user's reaction to a chat message; echoed on getChatReactionStream. */
-  sendChatReaction: (channel: string, messageId: string, emoji: string, remove: boolean) => void
+  sendChatReaction: (channel: string, messageId: string, emoji: string, remove: boolean, participated?: boolean) => void
   /** Every reaction to a chat message, the local user's included. */
   getChatReactionStream: () => Promise<AsyncIterable<ChatReactionData>>
   /** React with an emoji, shown over the local user's avatar; an emoji the wire does not carry
@@ -264,6 +264,9 @@ export type BevyApiInterface = {
   /** What Auto Graphics lowered, once each time it settles on lower graphics. Optional: absent on
    *  runtimes whose SystemApi predates it. */
   getAutoGraphicsStream?: () => Promise<AsyncIterable<AutoGraphicsNotice>>
+  /** Checks the platform ban now; resolves with what is known once that check ends. Optional:
+   *  absent on runtimes whose SystemApi predates it. */
+  checkPlatformBan?: () => Promise<PlatformBanNotice>
   /** The local user's scene or world ban for the current scene: now, then again on every change.
    *  Optional: absent on runtimes whose SystemApi predates it. */
   getSceneBanStream?: () => Promise<AsyncIterable<SceneBanNotice>>

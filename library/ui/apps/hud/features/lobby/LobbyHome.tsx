@@ -38,6 +38,7 @@ import { modalHole } from '../backpack/BackpackModal'
 import { EngineViewport } from '../engine/EngineViewport'
 import { createAvatarTurner, type AvatarTurner } from '../engine/avatarTurner'
 import { openCommunityModal } from '../communities/CommunityModal'
+import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
 import { useBuyCredits, useCredits, wholeCredits } from '../credits/useCredits'
 import { openEventDetail } from '../events/EventDetail'
 import { eventCalendarUrl, eventCopyLink, eventShareUrl } from '../events/eventFormat'
@@ -307,7 +308,6 @@ export function LobbyHome({
   )
 
   const openSection = (section: ExploreSection): void => {
-    if (section === 'places' || section === 'events') lobbyAnalytics.sectionOpened(section)
     moveOn()
     openExploreSection(section)
   }
@@ -317,7 +317,7 @@ export function LobbyHome({
   const openShop = (): void => {
     clickButton('SHOP', 'LOBBY')
     moveOn()
-    if (inWorldShop) session.shop.toggle()
+    if (inWorldShop) session.shop.toggle('lobby')
     else openWebShop()
   }
 
@@ -413,13 +413,14 @@ export function LobbyHome({
           if (where.kind === 'genesis') {
             if (pick({ kind: 'parcel', x: where.parcel.x, y: where.parcel.y })) lobbyAnalytics.friendJoined(f.address, where.parcel)
           } else if (where.kind === 'world') {
-            if (pick({ kind: 'world', realm: where.world })) lobbyAnalytics.friendJoined(f.address, where.parcel ?? { x: 0, y: 0 })
+            if (pick({ kind: 'world', realm: where.world })) lobbyAnalytics.friendJoined(f.address, where.parcel)
           } else showToast(FRIEND_UNKNOWN)
         })
         .catch(() => showToast(FRIEND_UNKNOWN))
     },
     viewCommunity: (c: Community) => {
       moveOn()
+      trackCommunityProfileClick(c.id)
       openCommunityModal(c.id, () => undefined)
     },
     openPhoto: (index) => {

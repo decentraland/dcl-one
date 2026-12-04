@@ -212,6 +212,7 @@ pub enum SystemApi {
         message_id: String,
         emoji: String,
         remove: bool,
+        participated: Option<bool>,
     },
     GetChatReactionStream(RpcStreamSender<ChatReactionData>),
     /// The local user reacts with an emoji, shown over their avatar.
@@ -245,6 +246,8 @@ pub enum SystemApi {
     GetPlatformBanStream(RpcStreamSender<PlatformBanNotice>),
     /// What Auto Graphics lowered, once for each time it settles on lower graphics.
     GetAutoGraphicsStream(RpcStreamSender<AutoGraphicsNotice>),
+    /// Checks the platform ban now and answers what is known once that check ends.
+    CheckPlatformBan(RpcResultSender<PlatformBanNotice>),
     /// The local user's scene or world ban for the current scene: now, then again on every
     /// change.
     GetSceneBanStream(RpcStreamSender<SceneBanNotice>),

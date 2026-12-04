@@ -118,6 +118,7 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_read_platform_ban_stream(),
             op_get_auto_graphics_stream(),
             op_read_auto_graphics_stream(),
+            op_check_platform_ban(),
             op_get_scene_ban_stream(),
             op_read_scene_ban_stream(),
             op_set_world_password(),
@@ -499,8 +500,16 @@ pub fn op_send_chat_reaction(
     #[string] message_id: String,
     #[string] emoji: String,
     remove: bool,
+    participation: i32,
 ) {
-    dcl_js::system_api::op_send_chat_reaction(state, channel, message_id, emoji, remove)
+    dcl_js::system_api::op_send_chat_reaction(
+        state,
+        channel,
+        message_id,
+        emoji,
+        remove,
+        participation,
+    )
 }
 
 #[op2]
@@ -856,6 +865,15 @@ pub async fn op_read_auto_graphics_stream(
 ) -> Result<JsPlain<Option<AutoGraphicsNotice>>, OpError> {
     Ok(JsPlain(
         dcl_js::system_api::op_read_auto_graphics_stream(state, rid).await?,
+    ))
+}
+
+#[op2]
+pub async fn op_check_platform_ban(
+    state: Rc<RefCell<OpState>>,
+) -> Result<JsPlain<PlatformBanNotice>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_check_platform_ban(state).await?,
     ))
 }
 
