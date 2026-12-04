@@ -831,7 +831,8 @@ window.addEventListener('message', async (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
   if (data.type === 'update' && data.payload && typeof data.payload.options === 'object') {
-    // each update is the host's whole set: a key it stops sending falls back to the URL's value
+    // each update is the host's whole set: a key it leaves out falls back to the URL's value, and a
+    // key sent as undefined clears it
     state.overrides = data.payload.options;
     apply();
   } else if (data.type === 'bevy_effect' && data.payload && typeof data.payload === 'object') {
