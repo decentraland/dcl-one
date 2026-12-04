@@ -503,10 +503,6 @@
     "primitives": 0,
     "tokens": 12
   },
-  "library/ui/apps/sites/profile/PhotoTile.module.css": {
-    "primitives": 0,
-    "tokens": 10
-  },
   "library/ui/apps/sites/profile/PhotoViewer.module.css": {
     "primitives": 0,
     "tokens": 67
@@ -802,6 +798,10 @@
   "library/ui/components/ParcelAtlas/ParcelAtlas.module.css": {
     "primitives": 0,
     "tokens": 1
+  },
+  "library/ui/components/Photo/Photo.module.css": {
+    "primitives": 0,
+    "tokens": 19
   },
   "library/ui/components/PlaceCard/PlaceCard.module.css": {
     "primitives": 0,

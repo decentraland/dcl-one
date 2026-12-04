@@ -1,12 +1,12 @@
-// The Shop's item panel, beside the grid while an item is selected: the item on its rarity's glow, its
-// price (and, for a buyer shown MANA, its MANA equivalent under it), rarity and stock, creator, description
+// The Shop's item panel, beside the grid while an item is selected: the item on its rarity's glow, its price (and,
+// for a buyer shown MANA, its MANA equivalent under it), rarity and stock (and a sale's tag beside them), creator, description
 // and what it hides, and what can be done with it here.
 // A primary sale priced in credits is bought in-world; anything else (a resale, MANA only, not for
 // sale) is offered on the web Shop's item page.
 
 import type { CardPrice } from '@shop/discovery/cardPrice'
 import { formatMana, formatManaPrice, type ManaWei } from '@shop/model/money'
-import { GeneralClose, GeneralFavorites, GeneralPolygonMana, MaskIcon } from '@dcl/one-ui'
+import { GeneralClose, GeneralFavorites, GeneralPolygonMana, MaskIcon, ShopDiscountBadge } from '@dcl/one-ui'
 import hiddenIcon from '@hud/assets/backpack/icon-hidden.webp'
 import cartIcon from '../assets/cart.svg'
 import externalIcon from '../assets/external.svg'
@@ -29,6 +29,8 @@ export interface ShopItemPanelProps {
   /** Its category's glyph, before the name. */
   icon: React.ReactNode
   price: CardPrice
+  /** A sale's tag beside the rarity, e.g. "-20%", as the item's card shows it; absent off sale. */
+  discount?: string
   /** The network its MANA price is in, which picks the MANA mark; Polygon unless it says Ethereum. */
   network?: 'ethereum' | 'polygon'
   /** The MANA a credits price comes to, shown under it ("≈ 5,000 MANA") to a buyer shown MANA; absent otherwise. */
@@ -53,6 +55,7 @@ export function ShopItemPanel({
   rarity,
   icon,
   price,
+  discount,
   network,
   manaPrice,
   stock,
@@ -91,15 +94,18 @@ export function ShopItemPanel({
             )}
           </span>
         </div>
-        {/* Two words 8px apart, as the design's tag; the space between them keeps them two words when read. */}
-        <span className={styles.rarity}>
-          <span>{rarity}</span>
-          {stock != null && (
-            <>
-              {' '}
-              <span>{stock}</span>
-            </>
-          )}
+        <span className={styles.tags}>
+          {/* Two words 8px apart, as the design's tag; the space between them keeps them two words when read. */}
+          <span className={styles.rarity}>
+            <span>{rarity}</span>
+            {stock != null && (
+              <>
+                {' '}
+                <span>{stock}</span>
+              </>
+            )}
+          </span>
+          {discount != null && <ShopDiscountBadge label={discount} size="lg" />}
         </span>
         <span className={styles.creator}>
           {creator.picture ? <img className={styles.face} src={creator.picture} alt="" /> : <span className={styles.face} aria-hidden="true" />}

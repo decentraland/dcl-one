@@ -9,7 +9,6 @@ use std::{
 
 use alloy_core::primitives::Address;
 use bevy::{
-    math::DVec3,
     pbr::CascadeShadowConfig,
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -2633,7 +2632,12 @@ pub const CAMERA_CURSOR_LOCK: &str = "camera";
 pub struct EngineMovementControl {
     /// Non-empty means collision/clipping is disabled (e.g. "noclip" from /idnoclip)
     pub suppress_clipping: HashSet<&'static str>,
-    /// Non-empty means avatar physics movement systems are suppressed (e.g. "move_player_to" during interpolation)
+    /// Non-empty means avatar physics movement systems are suppressed (e.g. "player_move" during a
+    /// timed `movePlayerTo`). The controller scene's velocity and orientation are then ignored:
+    /// whoever holds the suppression moves the avatar, writes its `AvatarDynamicState::velocity`
+    /// and sets that velocity to zero when it lets go. The scene's animation still plays: the
+    /// holder tells the scene the velocity it applies (`AvatarMovementInfo`'s `actual_velocity`,
+    /// with no `requested_velocity`), and the scene animates the move from it.
     pub suppress_avatar_physics: HashSet<&'static str>,
     /// Scene-driven `AvatarMovement` is ignored (physics suppressed) until a tick
     /// initiated strictly after this time (engine dispatch clock, `last_sent` secs)
@@ -2641,16 +2645,13 @@ pub struct EngineMovementControl {
     /// orientation survives until the controller scene reads the new transform and
     /// echoes it back, rather than being clobbered by an in-flight stale tick.
     pub accept_movement_after: f64,
-    /// Set by `movePlayerTo` (teleport or interpolation end): the scene deliberately
-    /// placed the player here, possibly inside a collider (sit-on-chair emotes).
-    /// While set, depenetration is not applied in x/z and the sweep ignores colliders
-    /// the player starts inside; movement is only clamped to not go deeper. Cleared
-    /// by `resolve_collisions` once no correction is required.
-    pub deliberate_penetration: bool,
-    /// While `deliberate_penetration` is set: the per-axis depenetration bounds
-    /// (min, max) relative to the current transform, refreshed each frame by
-    /// `resolve_collisions`. `min.axis > 0` means the eject direction is +axis.
-    pub penetration_bounds: (DVec3, DVec3),
+}
+
+impl EngineMovementControl {
+    /// Whether anything holds `suppress_avatar_physics`: the engine is moving the avatar itself.
+    pub fn avatar_physics_suppressed(&self) -> bool {
+        !self.suppress_avatar_physics.is_empty()
+    }
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]

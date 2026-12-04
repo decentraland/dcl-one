@@ -206,26 +206,48 @@
   }
 
   /* The design system's discount-badge: a flame and the cut in label/tag, Feedback/Error on its
-     subtle fill with a hairline of the brand's ruby, 18px high, 6px over the thumbnail's bottom left.
-     The 0.5px hairline has no token. */
-  .discount {
+     subtle fill with a hairline of the brand's ruby, 18px high. The 0.5px hairline has no token. Its
+     line is one em, and the flame a box of its own, so the emoji font's tall ascent and descent can't
+     push the flame off the badge's middle. */
+  .discountBadge {
     composes: text6c6162656c2f746167 from '../../foundations/typography/text-styles.module.css';
 
-    position: absolute;
-    z-index: 3;
-    bottom: 6px;
-    left: 6px;
     display: inline-flex;
     box-sizing: border-box;
     align-items: center;
     gap: var(--dcl-space-4);
     height: 18px;
-    padding: var(--dcl-space-4);
+    padding: 0 var(--dcl-space-4);
     border: 0.5px solid var(--dcl-brand-ruby);
     border-radius: var(--dcl-radius-xs);
     background: var(--dcl-feedback-error-subtle);
     color: var(--dcl-feedback-error);
+    line-height: 1;
     white-space: nowrap;
+  }
+
+  .discountFlame {
+    display: block;
+    font-size: var(--dcl-font-size-caption);
+    line-height: 1;
+  }
+
+  .discountBadge[data-size='lg'] {
+    height: 32px;
+    padding: 0 var(--dcl-space-8);
+    font-size: var(--dcl-font-size-label-sm-caps);
+  }
+
+  .discountBadge[data-size='lg'] .discountFlame {
+    font-size: var(--dcl-font-size-button-sm);
+  }
+
+  /* On the card: 6px over the thumbnail's bottom left. */
+  .discount {
+    position: absolute;
+    z-index: 3;
+    bottom: 6px;
+    left: 6px;
   }
 
   /* It fills a card stretched to its grid row, so a row of cards ends level. */
@@ -312,6 +334,17 @@
     gap: var(--dcl-space-8);
   }
 
+  /* A price too long to share the row with the tags (a sale's, its struck price beside it) wraps under them,
+     right-aligned, in either variant. */
+  .meta {
+    flex-wrap: wrap;
+    row-gap: var(--dcl-space-4);
+  }
+
+  .meta > .price {
+    margin-left: auto;
+  }
+
   .tags {
     display: flex;
     align-items: center;
@@ -392,20 +425,12 @@
     pointer-events: auto;
   }
 
-  /* The catalogue variant (web grids): a price too long to share the row wraps under the label, and a
-     touch screen, which has no hover, always shows the actions under the info. */
-  .catalogue .meta {
-    flex-wrap: wrap;
-    row-gap: var(--dcl-space-4);
-  }
-
-  .catalogue .price {
-    margin-left: auto;
-  }
+  /* The catalogue variant (web grids): a touch screen, which has no hover, always shows the actions under the
+     info. */
 
   /* NOT FOR SALE is no price: right of the tags when it fits, else on its own line from the left, as the meta
      row's space-between wraps it (shop-card type=not-for-sale). */
-  .catalogue .price:has(> [data-kind='not-for-sale']) {
+  .catalogue .meta > .price:has(> [data-kind='not-for-sale']) {
     margin-left: 0;
   }
 

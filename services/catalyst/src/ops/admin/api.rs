@@ -416,16 +416,7 @@ pub async fn audit_list(
     Query(filter): Query<audit::Filter>,
 ) -> Response {
     match audit::list(&state.pool, &filter).await {
-        Ok(rows) => {
-            let limit = filter
-                .limit
-                .unwrap_or(audit::DEFAULT_PAGE)
-                .clamp(1, audit::MAX_PAGE);
-            // Clamped to 1..=MAX_PAGE, so the conversion holds.
-            let limit = usize::try_from(limit).unwrap_or(0);
-            let next_before = (rows.len() == limit)
-                .then(|| rows.last().map(|r| r.id))
-                .flatten();
+        Ok((rows, next_before)) => {
             AdminEnvelope::success(json!({ "rows": rows, "nextBefore": next_before }))
         }
         Err(e) => internal(e),
