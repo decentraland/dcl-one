@@ -517,7 +517,10 @@ async function resolveOutfit(o) {
   if (o.profile) {
     const avatar = await fetchProfile(peer, o.profile);
     outfit.bodyShape = o.bodyShape || avatar.bodyShape || null;
-    outfit.wearables = [...(avatar.wearables || [])];
+    // `disableDefaultWearables` leaves the profile's wearables off: only the requested items are
+    // worn, on its body and in its colours unless the page names its own (the creators' emote
+    // mannequin: a black, bare, faceless body)
+    outfit.wearables = o.disableDefaultWearables ? [] : [...(avatar.wearables || [])];
     outfit.skin = o.skin || (avatar.skin?.color ? hex(avatar.skin.color) : null);
     outfit.hair = o.hair || (avatar.hair?.color ? hex(avatar.hair.color) : null);
     outfit.eyes = o.eyes || (avatar.eyes?.color ? hex(avatar.eyes.color) : null);

@@ -131,7 +131,11 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `bodyShape`, else the profile's, else the male body. So an item shown on its own with neither
 (the Shop's item view, the creators' wearable drafts) is drawn from its male representation, and
 its screenshots and `getMetrics` counts come from that one; an item made only for the female body
-then locks the view to it.
+then locks the view to it. With a profile, `disableDefaultWearables` leaves the profile's wearables
+off: only the requested items are worn, on the profile's body and in its colours unless the page
+names its own (`skin`, `hair`, `eyes`), and `disableFace` hides the face. So the creators' emote
+draft options (`profile=default`, `disableDefaultWearables`, `disableFace`, `skin=000000`) give a
+black, bare, faceless mannequin.
 
 A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or has no avatar for the
 address; a profile entity hash whose content answers 404 likewise) draws a stock profile and posts

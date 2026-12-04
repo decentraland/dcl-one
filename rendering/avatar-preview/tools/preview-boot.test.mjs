@@ -935,3 +935,20 @@ test('a camera call during a sized capture of a page already on the item waits f
   assert.deepEqual(page.commands.slice(from).filter(isCall).map((command) => command.op === 'zoomBy' ? command.radius : command.offset),
     [-0.75, [0, -0.4, 0]]);
 });
+
+test("disableDefaultWearables leaves a profile's wearables off, keeping its body and the page's colours", async () => {
+  const fetchFor = async (url) => (/\/lambdas\/profiles\//.test(String(url)) ? { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) } : hatFetch(url));
+  const outfitFor = async (query) => {
+    const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}&type=avatar&profile=default1${query}`, fetchFor, {});
+    await page.boot();
+    return outfitOf(page.commands).at(-1);
+  };
+  // the profile dresses the avatar
+  assert.deepEqual((await outfitFor('')).wearables, [HAT, ...STOCK_AVATAR.wearables]);
+  // without the defaults, only the requested items are worn, on the profile's body
+  const bare = await outfitFor('&disableDefaultWearables=true&skin=000000&disableFace=true');
+  assert.deepEqual(bare.wearables, [HAT]);
+  assert.equal(bare.bodyShape, STOCK_AVATAR.bodyShape);
+  assert.equal(bare.skin, '#000000');
+  assert.equal(bare.hideFace, true);
+});
