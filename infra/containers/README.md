@@ -127,7 +127,7 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
 - **One budget for the node.** Kept in `ops.rate_limit_buckets`, so adding processes does
   not raise it: Social's key-package claims, message blob budget, direct messages,
   community federation calls and community post content uploads; Shop's trade posts,
-  studio grants and federation calls;
+  studio grants, federation calls, tip forwards and Wert signing requests;
   Explore's place reports and poster uploads; the player report evidence budgets per
   client address. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
   value. A spend waits at most 250 ms for the database; past that the process applies its
@@ -138,7 +138,7 @@ Three kinds of limit exist, and each behaves differently when `serve` processes 
   client address and upload bytes in flight per client address ("API process count"
   above).
 - **Once per process.** Each process applies the whole limit, so the node admits it times
-  the process count. Among them: Shop's Wert signing budget and tip limits, content
+  the process count. Among them: the tip route's loose budgets per client source, content
   deployments per pointer, Social's sockets per address and subscription rate, the
   builder's request budgets per wallet and per source address, its video uploads and its
   validator calls per address, and the upload totals that protect one process's memory.
