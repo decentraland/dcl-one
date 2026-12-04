@@ -33,6 +33,23 @@ describe('SectionSubnav', () => {
     expect(document.body.hasAttribute('data-page-scrolled')).toBe(false)
   })
 
+  it('keeps the body mark while another scrolled instance stays mounted', () => {
+    vi.spyOn(window, 'scrollY', 'get').mockReturnValue(0)
+    render(<SectionSubnav data-testid="kept" />)
+    const { unmount } = render(<SectionSubnav />)
+    const pageScrolled = () => document.body.hasAttribute('data-page-scrolled')
+
+    scrollTo(100)
+    expect(pageScrolled()).toBe(true)
+    unmount()
+    expect(pageScrolled()).toBe(true)
+    expect(screen.getByTestId('kept')).toHaveAttribute('data-scrolled')
+    scrollTo(10)
+    expect(pageScrolled()).toBe(true)
+    scrollTo(0)
+    expect(pageScrolled()).toBe(false)
+  })
+
   it('starts marked on a page that opens already scrolled', () => {
     vi.spyOn(window, 'scrollY', 'get').mockReturnValue(400)
     render(<SectionSubnav data-testid="subnav" />)
