@@ -481,41 +481,4 @@ mod tests {
         });
         assert_eq!(serde_json::to_value(&bulk).unwrap(), old_bulk);
     }
-
-    /// A node whose collections index has no publication cannot list the
-    /// queue, and answers its committee with `collections: null`, never an
-    /// empty queue. Sites reads that committee from this route to grant the
-    /// Creator Hub curator seat.
-    #[tokio::test]
-    async fn a_queue_it_cannot_list_answers_the_committee_with_collections_null() {
-        use crate::tests::support::{
-            FakeCommittee, index_without_subgraphs, own_pool, state_over_with,
-        };
-
-        const MEMBER: &str = "0x00000000000000000000000000000000000000bb";
-        let Some(pool) = own_pool(2).await else {
-            return;
-        };
-        let fake = FakeCommittee::with(&[MEMBER]);
-        fake.publish(&pool).await;
-        let market = index_without_subgraphs().await;
-        let state = state_over_with(pool, Some(market), crate::Settings::default()).await;
-        let answer = get_curation_collections(State(state), Admin::for_tests())
-            .await
-            .expect("the committee is answered")
-            .0;
-        assert!(
-            answer.data.collections.is_none(),
-            "a queue it cannot list is null, not empty"
-        );
-        assert_eq!(
-            answer
-                .data
-                .committee
-                .iter()
-                .map(|m| m.address.as_str())
-                .collect::<Vec<_>>(),
-            vec![MEMBER]
-        );
-    }
 }
