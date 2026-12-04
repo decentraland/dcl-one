@@ -1,16 +1,15 @@
 import { redirect, useLocation, useNavigate, useNavigation } from "react-router";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { Button, PlaceDetail } from "@dcl/one-ui";
-import { isPlaceholderThumbnail, type PlaceViewer } from "@web-core/place-view";
+import { isPlaceholderThumbnail } from "@web-core/place-view";
 import SitesLayout from "@/features/components/chrome/SitesLayout";
 
 import UpstreamUnavailable from "@/features/components/UpstreamUnavailable";
 import { openSignIn } from "@/features/components/auth/signin-store";
 import { useAuth } from "@/data/lib/auth/context";
-import type { AuthIdentity } from "@/data/lib/auth/types";
+import { usePlaceViewer } from "@/features/places/usePlaceViewer";
 import { loadPlace } from "@/data/lib/catalyst/places/index.server";
-import { loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
 import { sceneTravelHref } from "@/data/lib/catalyst/places/world-scenes";
 import { loadPlaceDetail } from "@/features/explorer/place-detail.server";
 import { usePlaceDetailChat, usePlaceDetailCreator } from "@/features/explorer/place-detail-profiles";
@@ -61,26 +60,11 @@ function signInFirst(): Promise<never> {
 // A world's pane, which never joins a room (see `fetchSceneRoom`).
 const WORLD_CHAT: SceneChat = { status: "unavailable", messages: [] };
 
-// The session lives only in the browser, so the visitor's own like and save are read once it is known.
-function usePlaceViewer(signer: AuthIdentity | null, placeId: string | undefined): PlaceViewer | null {
-  const [read, setRead] = useState<{ signer: AuthIdentity; placeId: string; viewer: PlaceViewer } | null>(null);
-  useEffect(() => {
-    if (!signer || !placeId) return;
-    const controller = new AbortController();
-    loadPlaceViewer(signer, placeId, controller.signal).then(
-      (viewer) => setRead({ signer, placeId, viewer }),
-      () => {},
-    );
-    return () => controller.abort();
-  }, [signer, placeId]);
-  return read && read.signer === signer && read.placeId === placeId ? read.viewer : null;
-}
-
 export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
   const { place, sid, unavailable, travel, livePlayers, scenes, mobile } = loaderData;
   const { identity, isConnected } = useAuth();
   const signer = isConnected ? identity : null;
-  const viewer = usePlaceViewer(signer, place?.id);
+  const { query: viewer, write } = usePlaceViewer(signer, place?.id);
   const [sceneId, setSceneId] = useState<string | null>(null);
   const navigate = useNavigate();
   const navigation = useNavigation();
@@ -153,10 +137,12 @@ export default function PlaceDetailRoute({ loaderData }: Route.ComponentProps) {
           onCreator={(address) => navigate(`/profile/${address}`)}
           jumpHref={jumpHref}
           chat={chatView}
-          viewer={viewer}
+          viewer={viewer.data ?? null}
+          viewerLoading={viewer.isFetching}
+          onViewerRetry={viewer.isError && !viewer.isFetching ? () => void viewer.refetch() : undefined}
           account={signer?.signer ?? null}
-          onLike={(id, like) => (signer ? savePlaceLike(signer, id, like) : signInFirst())}
-          onFavorite={(id, favorite) => (signer ? savePlaceFavorite(signer, id, favorite) : signInFirst())}
+          onLike={(_, liked) => (signer ? write({ liked }) : signInFirst())}
+          onFavorite={(_, favorite) => (signer ? write({ favorite }) : signInFirst())}
           onJumpIn={() => {
             if (!place) return;
             onTravel(place.id, jumpHref, launchError);
