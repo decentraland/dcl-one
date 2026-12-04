@@ -718,7 +718,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         const pending = { name: name.toLowerCase(), session, early: [] as string[] }
         nameOpenings.current.add(pending)
         let operation: string | undefined
-        const opening = await purchase.buyName(name, 'live', input, undefined, (answer) => { operation = answer.operation })
+        let answeredFor: string | null | undefined
+        const opening = await purchase.buyName(name, 'live', input, undefined, (answer) => { operation = answer.operation; answeredFor = answer.buyer })
         nameOpenings.current.delete(pending)
         // Busy: the review already open stays the one a Credits pick belongs to.
         if (opening === 'busy') return
@@ -731,6 +732,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           }
           return
         }
+        // Credits for the buyer who asked, and no one else (the shell's sign-in can change before this page's).
+        if (opening === 'credits' && (answeredFor !== session.buyer || nameClaimSession.current !== session)) return
         if (opening === 'unavailable') {
           // No answer (or no definite one): the review may still be open in the shell, so nothing else starts. CLAIM NAME
           // again asks the shell, which says whether it is (busy) or opens a new one.

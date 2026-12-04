@@ -446,7 +446,12 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
     try {
       const answer = versioned(await shellRequest<ShopOperation>(SHOP_METHODS.buyName, request, BUY_TIMEOUT_MS))
       if (answer) onAnswer?.(answer)
-      return answer?.name !== undefined && answer.mode === 'live' && answer.next === 'credits' ? 'credits' : 'opened'
+      // Credits only from a well-formed answer, as an event would be: this NAME's live review, ended for Credits. The caller
+      // checks its buyer.
+      const parsed = answer ? parseOperationEvent({ ...answer, type: SHOP_EVENT }) : null
+      const credits = parsed?.name !== undefined && parsed.mode === 'live' && parsed.state === 'cancelled' && parsed.next === 'credits' &&
+        parsed.name.toLowerCase() === name.toLowerCase()
+      return credits ? 'credits' : 'opened'
     } catch (e) {
       return failedOpening(e, 'NAME purchase', queryClient.getQueryData(purchaseQueries.capabilities().queryKey))
     }

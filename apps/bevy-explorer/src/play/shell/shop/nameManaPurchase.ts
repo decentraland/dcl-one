@@ -40,6 +40,21 @@ export function productionNameManaBuild() {
 
 class NameReviewError extends Error {}
 
+/**
+ * A new review shows its choice within this, or never: the HUD stops waiting for the answer at 30 s (BUY_TIMEOUT_MS in
+ * purchaseQuery) and couldn't follow a choice it never heard of.
+ */
+export const NAME_REVIEW_DEADLINE_MS = 25_000
+/** The optional Credits price and balance get this long; past it, Credits are shown unavailable and MANA still pays. */
+export const NAME_CREDITS_READ_MS = 5_000
+/** `read`, or null once `ms` passed first. */
+function within<T>(read: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise(resolve => {
+    const timer = window.setTimeout(() => resolve(null), ms)
+    read.then(value => { window.clearTimeout(timer); resolve(value) }, () => { window.clearTimeout(timer); resolve(null) })
+  })
+}
+
 async function liveTerms(buyer: string, name: string) {
   const signal = AbortSignal.timeout(10_000)
   const banned = await readBannedNames(signal, { strict: true })
@@ -416,7 +431,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           if (approved) throw e
           return toCredits()
         }
-        const creditsRead = approved ? null : ctx.credits?.(buyer).catch(() => null) ?? null
+        const creditsRead = approved || !ctx.credits ? null : within(ctx.credits(buyer), NAME_CREDITS_READ_MS)
         let balance: bigint
         try { ({ balance } = await terms(buyer, name)) } catch (e) {
           if (approved) throw e
@@ -440,9 +455,11 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         }
         // A new checkout, on whichever network the wallet is: Ethereum MANA is offered only where it pays the NAME, and
         // otherwise the buyer goes straight to Credits, without waiting for the Credits quote.
+        if (late()) return retire()
         if (balance < NAME_PRICE_WEI) return toCredits()
         const credits = await creditsRead
         if (!active()) return
+        if (late()) return retire()
         const price = credits?.price ?? null, have = credits?.balance ?? null
         ctx.slot.show(op, {
           step: 'method', items: [nameItem(price ?? 0)],
@@ -475,6 +492,13 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         await confirm()
       }
       const nameItem = (credits: number): ShellPurchaseItem => ({ kind: 'name', name, creator: '', rarity: '', credits })
+      // Too late for the HUD to hear of it: the review is retired before it offers anything.
+      const started = ctx.now()
+      const late = () => !answered && ctx.now() - started > NAME_REVIEW_DEADLINE_MS
+      function retire(): never {
+        close()
+        throw new Error('This NAME’s review took too long. Try again.')
+      }
       // Credits, picked here or the only way that pays: the HUD buys it as it does a NAME with Credits (its simulation, or
       // the web Shop). Before this request has answered, it hears so in the answer; after, as one event.
       let toCreditsNow = false, answered = false

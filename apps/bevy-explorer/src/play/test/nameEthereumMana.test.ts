@@ -7,7 +7,7 @@ import { landNetwork } from '@shop/land/contracts'
 import { NAME_PRICE_WEI, nameTokenIdOf } from '@shop/names/name'
 import { nameManaCalls } from '@shop/names/mana'
 import { createDialogSlot, type ShellShopUi } from '../shell/shop/purchase'
-import { createLiveNamePurchase } from '../shell/shop/nameManaPurchase'
+import { createLiveNamePurchase, NAME_CREDITS_READ_MS, NAME_REVIEW_DEADLINE_MS } from '../shell/shop/nameManaPurchase'
 import { checkNameEvidence as nameEvidence, sendNameHandoff, type NameReadRpc } from '../shell/shop/nameManaGuard'
 import { nameManaJournal, nameSnapshot, nameState, NameSenderUnavailable, type NameRecord } from '../shell/shop/nameManaJournal'
 import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
@@ -1547,5 +1547,37 @@ describe('mainnet NAME registration', () => {
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(provider.request.mock.calls.filter(([r]) => r.method === 'wallet_switchEthereumChain')).toHaveLength(0)
     expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(0)
+  })
+
+  it('retires a new review that runs past the HUD’s deadline, offering nothing, and is busy while it reads', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { ctx, slot, terms } = setup('direct')
+    terms.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve({ balance: NAME_PRICE_WEI, allowance: 0n }), NAME_REVIEW_DEADLINE_MS + 1_000)))
+    const rail = createLiveNamePurchase(ctx, terms, async () => null)
+    const slow = rail.buy(request)
+    const outcome = slow.then(() => 'answered', () => 'retired')
+    await vi.advanceTimersByTimeAsync(1_000)
+    // CLAIM NAME again while it reads: busy.
+    await expect(rail.buy(request)).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(NAME_REVIEW_DEADLINE_MS)
+    expect(await outcome).toBe('retired')
+    expect(slot.open()).toBe(false)
+    expect(vi.mocked(ctx.post).mock.calls.filter(([e]) => (e as { next?: string }).next === 'credits')).toHaveLength(0)
+  })
+
+  it('shows the selector with Credits unavailable when the Credits read stalls, and a late quote reopens nothing', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    const { ctx, slot, terms } = setup('direct')
+    const late = new Promise<{ price: number; balance: number }>(resolve => setTimeout(() => resolve({ price: 94, balance: 700 }), 3 * NAME_CREDITS_READ_MS))
+    const rail = createLiveNamePurchase({ ...ctx, credits: () => late }, terms, async () => null)
+    const opening = rail.buy(request)
+    await vi.advanceTimersByTimeAsync(NAME_CREDITS_READ_MS + 10)
+    await opening
+    expect(slot.shown()?.view).toMatchObject({ step: 'method', credits: { price: null, balance: null, pays: false }, mana: { pays: true } })
+    slot.shown()!.handlers.onClose()
+    await vi.advanceTimersByTimeAsync(3 * NAME_CREDITS_READ_MS)
+    expect(slot.open()).toBe(false)
   })
 })

@@ -351,6 +351,20 @@ describe('CLAIM NAME in the web shell', () => {
     expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
   })
 
+  it.each([
+    ['another buyer', { buyer: '0x' + '9'.repeat(40) }],
+    ['another NAME', { name: 'Someone' }],
+    ['a pending review', { state: 'pending' }]
+  ] as const)('takes a direct Credits answer only for this NAME, its buyer and an ended review: not %s', async (_, change) => {
+    serve()
+    answerShell(undefined, { ethereumMana: 'selector', liveReply: async () => ({ v: 1, operation: 'n1', buyer: BUYER, state: 'cancelled', items: [], name: 'Carolo', mode: 'live', next: 'credits', ...change }) })
+    renderShop()
+    await claimName()
+    await waitFor(() => expect(buyNameCalls()).toHaveLength(1))
+    await settle()
+    expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
+  })
+
   it('starts nothing else when the Ethereum MANA review gives no definite answer (a timeout), and says so', async () => {
     serve()
     answerShell(undefined, { ethereumMana: 'selector', refuseLive: true })
