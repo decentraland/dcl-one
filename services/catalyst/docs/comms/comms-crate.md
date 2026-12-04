@@ -750,11 +750,10 @@ with two replicas and the right to create pods in the scenes namespace only.
 - It reconciles room occupancy on start and every 15 s (`MULTIPLAYER_RECONCILE_INTERVAL_SECS`),
   since `comms.room_events.v1` is at most once: a missed leave must not keep a pod forever and a
   missed join must not leave a room without a server. Each pass reads the occupied scene rooms
-  once, `GET /comms-gatekeeper/v1/scene-rooms?occupied=true`, and starts every listed room
-  without a pod. A room the list counts 2 or more participants in (players besides the server)
-  is occupied without further reads; for a room that is unlisted or counts 1 or less, the
-  controller reads its strict roster,
-  `GET /comms-gatekeeper/v1/scene-rooms/{realm}/{sceneId}`. Both routes are signed by the
+  once, `GET /comms-gatekeeper/v1/scene-rooms?occupied=true`, as candidates. A room is occupied
+  only if its strict roster, `GET /comms-gatekeeper/v1/scene-rooms/{realm}/{sceneId}`, lists
+  wallets: the listed count includes the server and any stream ingress. A listed room without a
+  pod starts only after that read. Both routes are signed by the
   authoritative key and answer an error, never an empty room, when LiveKit cannot be read; an
   error never stamps a room empty or stops a pod. A roster 400 (the room cannot exist) reads as
   empty. The controller's gatekeeper timeout is 8 s. The webhook publishes each canonical scene
@@ -780,7 +779,9 @@ with two replicas and the right to create pods in the scenes namespace only.
   pass has completed for 3 reconcile intervals plus 5 minutes. It refuses to start when it cannot
   derive the engine's `--realm` ([contract](multiplayer-channels.md#engine-control-channel-additions)).
 - Rollout: the gatekeeper's strict scene room routes and an engine image built with
-  `--require-pulse-grant` must be live before the controller. The scenes namespace's admission
+  `--require-pulse-grant` must be live before the controller. Credits delegations must not be
+  served until the credits server and the engine's delegation parser accept the claim's
+  `Assignment` line; both refuse it today. The scenes namespace's admission
   policy, RBAC and network policies are deploy prerequisites: without them the credentials
   endpoint's image and annotation checks prove nothing. Confining the scene host with Landlock and
   seccomp is not merged yet and is required before hosting arbitrary creators' scenes.

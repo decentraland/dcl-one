@@ -135,9 +135,11 @@ a stale UID is refused.
   (6 to 15: the credits server refuses a claim expiring more than 16 minutes ahead). The
   assignment is current only while the pod and its engine incarnation are. It is the last
   line of the signed claim (`Assignment: <execution id>:<engineStart>`), so a delegation names
-  the run it was minted for and the controller does not reuse one across engine starts. The
-  credits server reads the line and does not check it against a live assignment, so a
-  delegation still verifies until it expires. The supervisor
+  the run it was minted for and the controller does not reuse one across engine starts.
+  Neither consumer accepts the line yet: the credits server and the engine's
+  `CreditsDelegation::parse` refuse a claim with an unknown line until each is changed. Once
+  it does, the credits server reads the line and does not check it against a live assignment,
+  so a delegation still verifies until it expires. The supervisor
   forwards it, but no engine reads it yet: the credits commands below are pending engine work.
 - `pulseGrant`: see [Pulse scene-listener grant](#pulse-scene-listener-grant).
 - `sceneId` lets the supervisor cross-check its downward API annotation; a mismatch is fatal.
@@ -153,7 +155,7 @@ request is logged with pod UID and kinds, never with the credential.
 |---|---|---|
 | 400 | `bad-request`: malformed JSON, an unknown or repeated `want`, a missing or malformed `engineAddress` | fatal: exit 78 |
 | 401 | `unauthenticated` (token missing, over 4 KiB, invalid, for another audience, or not a scene pod's), with `WWW-Authenticate: Bearer` | re-read the token; retry once, then exit 78 |
-| 403 | `not-assigned`: the pod is gone, has another UID, lacks the `managed-by` label, has another `schema`, has no readable assignment, its realm is no longer allowed or is now denied, or the scene is not held at the pod's base or at exactly its recorded parcels | exit 78 |
+| 403 | `not-assigned`: the pod is gone, is in another namespace, has another UID, lacks the `managed-by` label, has another `schema`, has no readable assignment, its realm is no longer allowed or is now denied, its room is no longer the one the node names for the scene, or the scene is not held at the pod's base or at exactly its recorded parcels | exit 78 |
 | 403 | `image-not-pinned`: the pod is not exactly the `engine` container plus the `supervisor` native sidecar, has an ephemeral container, or a container image is not pinned by digest, differs from the pair recorded on the pod at creation, or the record is missing | exit 78 |
 | 403 | `adapter-refused`: the gatekeeper refused the room adapter with a 4xx (configuration, never an outage) | exit 78 |
 | 409 | `terminating`: the pod is being deleted, or is stamped `failed-at` and held for the failure cooldown | exit 78 |
@@ -163,7 +165,7 @@ request is logged with pod UID and kinds, never with the credential.
 | 415 | `unsupported-media-type`: a body that is not `application/json` | fatal: exit 78 |
 | 429 | `rate-limited`, with `Retry-After` seconds; also more than 6 TokenReviews a minute caused by one caller address | wait `Retry-After` |
 | 500 | `internal-error`: a Pulse grant that cannot be signed | retry like `503` |
-| 503 | `upstream-unavailable`, with `Retry-After: 5`: the TokenReview, the cluster API, the gatekeeper or the content server failed, or nothing is active at the scene's base | wait `Retry-After`, else retry with exponential backoff from 1 s to 30 s, full jitter |
+| 503 | `upstream-unavailable`, with `Retry-After: 5`: the TokenReview, the cluster API, the gatekeeper or the content server failed, a storage or credits delegation could not be signed, or nothing is active at the scene's base | wait `Retry-After`, else retry with exponential backoff from 1 s to 30 s, full jitter |
 
 The supervisor gives each request a 10 s deadline; a timeout, a connection error or any other 5xx
 is retried like `503`, any other 4xx or a `200` that breaks this contract is fatal. Its
