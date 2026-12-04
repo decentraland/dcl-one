@@ -15,8 +15,9 @@
 //!   stream closes without an error (the client reconnects and resumes) when the scoped login
 //!   expires, after `max_duration`, when the store keeps failing, or when the process stops.
 //! - Polls run on the store's tail slots, apart from the request slots. A poll the store is too
-//!   busy for is load, not a failure: the tail waits longer (doubling to 30 s, jittered) and
-//!   stays open. The open tails are held to what those slots carry ([`capacity`]).
+//!   busy for is load, not a failure: the tail waits longer (doubling to 30 s, jittered, never
+//!   past its end or its next recheck) and stays open. The open tails are held to what those
+//!   slots carry ([`capacity`]).
 //! - `: ping` comments keep idle connections open; `retry:` sets the reconnect delay.
 
 use std::collections::HashMap;
@@ -134,6 +135,30 @@ fn jittered(wait: Duration) -> Duration {
         % 1000;
     let half = wait / 2;
     half + half * u32::try_from(roll).unwrap_or(0) / 1000
+}
+
+/// The stream's next deadline, when the loop must run again whatever the wait.
+#[derive(Debug, Clone, Copy)]
+struct Due {
+    opened: Instant,
+    max_duration: Duration,
+    next_recheck: Instant,
+    /// The scoped login's expiry, in wall milliseconds.
+    expires_ms: i64,
+}
+
+impl Due {
+    /// The time left until the earliest of `max_duration`, the login's expiry and the recheck.
+    fn left(&self, now: Instant, now_ms: i64) -> Duration {
+        let lifetime = self
+            .max_duration
+            .saturating_sub(now.saturating_duration_since(self.opened));
+        let login = Duration::from_millis(
+            u64::try_from(self.expires_ms.saturating_sub(now_ms)).unwrap_or(0),
+        );
+        let recheck = self.next_recheck.saturating_duration_since(now);
+        lifetime.min(login).min(recheck)
+    }
 }
 
 /// The open tails of this process: a global cap, a per-address one and a per-source one.
@@ -467,6 +492,14 @@ async fn follow(
             }
         }
         if !full {
+            // a back-off never sleeps past the stream's end or its next recheck
+            let due = Due {
+                opened,
+                max_duration: settings.max_duration,
+                next_recheck,
+                expires_ms: stream.caller.expires_ms,
+            };
+            let wait = wait.min(due.left(Instant::now(), now_ms()));
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 () = tx.closed() => return,
@@ -535,6 +568,58 @@ mod tests {
         // A poll interval over the cap is never shortened.
         let slow = Duration::from_secs(45);
         assert_eq!(Polls::default().failed(&StoreError::Busy, slow), Some(slow));
+    }
+
+    #[test]
+    fn a_wait_ends_at_the_earliest_of_the_lifetime_the_login_and_the_recheck() {
+        let opened = Instant::now();
+        let now = opened + Duration::from_secs(100);
+        let now_ms = 1_000_000;
+        let due = Due {
+            opened,
+            max_duration: Duration::from_secs(1800),
+            next_recheck: now + Duration::from_secs(300),
+            expires_ms: now_ms + 3_600_000,
+        };
+        // Nothing is due within the longest back-off: the wait stands.
+        assert!(due.left(now, now_ms) >= MAX_BUSY_WAIT);
+        assert_eq!(due.left(now, now_ms), Duration::from_secs(300));
+        let lifetime = Due {
+            max_duration: Duration::from_secs(107),
+            ..due
+        };
+        assert_eq!(lifetime.left(now, now_ms), Duration::from_secs(7));
+        let login = Due {
+            expires_ms: now_ms + 4_500,
+            ..due
+        };
+        assert_eq!(login.left(now, now_ms), Duration::from_millis(4_500));
+        let recheck = Due {
+            next_recheck: now + Duration::from_secs(3),
+            ..due
+        };
+        assert_eq!(recheck.left(now, now_ms), Duration::from_secs(3));
+        assert_eq!(
+            MAX_BUSY_WAIT.min(recheck.left(now, now_ms)),
+            Duration::from_secs(3)
+        );
+        // Anything already due leaves no wait.
+        for past in [
+            Due {
+                max_duration: Duration::from_secs(100),
+                ..due
+            },
+            Due {
+                expires_ms: now_ms - 1,
+                ..due
+            },
+            Due {
+                next_recheck: opened,
+                ..due
+            },
+        ] {
+            assert_eq!(past.left(now, now_ms), Duration::ZERO);
+        }
     }
 
     #[test]
