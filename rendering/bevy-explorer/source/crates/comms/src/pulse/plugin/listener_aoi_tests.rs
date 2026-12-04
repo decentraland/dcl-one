@@ -378,3 +378,35 @@ fn a_realm_without_a_transport_yet_is_not_announced() {
     let realms: Vec<String> = aoi.listener().aoi.iter().map(|e| e.realm.clone()).collect();
     assert_eq!(realms, [REALM]);
 }
+
+/// With grants required a world scene keeps its exact rects, which is all its grant admits; the
+/// same scene without a grant is its bounding box.
+#[test]
+fn a_granted_world_scene_is_announced_exactly() {
+    use crate::pulse::grant::PulseListenerGrants;
+    let l_shape = ["0,0", "0,1", "1,0"];
+    let exact = [
+        parcel_rect(IVec2::new(0, 0), IVec2::new(0, 1)),
+        parcel_rect(IVec2::new(1, 0), IVec2::new(1, 0)),
+    ];
+
+    let mut aoi = Aoi::listening();
+    let mut grants = PulseListenerGrants::required();
+    assert!(grants.set(SCENE, grant()));
+    aoi.app.insert_resource(grants);
+    aoi.in_realm(SCENE, WORLD);
+    aoi.context(SCENE, true);
+    aoi.definition(SCENE, &l_shape);
+    aoi.update();
+    assert_eq!(aoi.rects(WORLD), exact);
+
+    let mut aoi = Aoi::listening();
+    aoi.in_realm(SCENE, WORLD);
+    aoi.context(SCENE, true);
+    aoi.definition(SCENE, &l_shape);
+    aoi.update();
+    assert_eq!(
+        aoi.rects(WORLD),
+        [parcel_rect(IVec2::new(0, 0), IVec2::new(1, 1))]
+    );
+}

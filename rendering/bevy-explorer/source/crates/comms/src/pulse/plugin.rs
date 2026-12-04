@@ -261,8 +261,8 @@ struct ListenerRole {
     /// well as parcel because a parcel index only means something inside one: every world numbers
     /// its parcels from 0,0, so a server cohosting two worlds has two different scenes at `0,0`.
     transport_by_parcel: HashMap<String, HashMap<IVec2, Entity>>,
-    /// The AoI we want observed: one entry per hosted realm. A world is its hosted parcels'
-    /// bounding box ([`is_world_realm`]), which counts its whole area against the server's Σ-area
+    /// The AoI we want observed: one entry per hosted realm. A world, unless grants are required,
+    /// is its hosted parcels' bounding box ([`is_world_realm`]), which counts its whole area against the server's Σ-area
     /// budget. Any other realm is its parcels consolidated into one rect per contiguous rectangular
     /// block ([`scene_regions`]), which tile the parcel set exactly — no overlap, no
     /// over-coverage — so for those consolidating is purely a wire-size win.
@@ -1967,8 +1967,8 @@ fn update_listener_aoi(
         })
         .collect();
 
-    // One entry per realm: a world as the bounding box of its hosted parcels, anything else with
-    // its parcels consolidated into one rect per contiguous rectangular block — blocks from
+    // One entry per realm: a world as the bounding box of its hosted parcels, unless grants are
+    // required, anything else with its parcels consolidated into one rect per contiguous rectangular block — blocks from
     // adjacent scenes in the same realm merging is fine, the AoI is only a filter. Sorted so an
     // unchanged AoI compares equal across frames (HashMap iteration order does not). A realm whose
     // scenes have no transport yet is left out: the server rejects a realm with no rects.
@@ -1977,7 +1977,8 @@ fn update_listener_aoi(
         .iter()
         .filter(|(_, parcels)| !parcels.is_empty())
         .map(|(realm, parcels)| {
-            let parcel_rects = if is_world_realm(realm) {
+            // a grant admits only rects inside its own, so a granted scene is never boxed
+            let parcel_rects = if listened.is_none() && is_world_realm(realm) {
                 let min = parcels.keys().fold(IVec2::MAX, |a, b| a.min(*b));
                 let max = parcels.keys().fold(IVec2::MIN, |a, b| a.max(*b));
                 vec![parcel_rect(min, max)]
@@ -2006,7 +2007,8 @@ fn update_listener_aoi(
 /// is something else (renamed, or with `.dcl.eth` stripped by the worlds server that publishes it)
 /// is announced exactly. A world is announced as its bounding box, one rect however irregular it
 /// is: only the world's own scenes are inside it, so the extra parcels are empty ground, and
-/// routing still uses the exact parcels, so a peer standing there reaches no scene.
+/// routing still uses the exact parcels, so a peer standing there reaches no scene. With grants
+/// required the granted scene is announced exactly, world or not.
 fn is_world_realm(realm: &str) -> bool {
     realm.ends_with(".eth")
 }

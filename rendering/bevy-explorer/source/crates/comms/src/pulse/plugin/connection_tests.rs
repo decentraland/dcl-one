@@ -2207,3 +2207,72 @@ fn a_player_rejected_for_a_malformed_handshake_stops() {
 
     assert!(matches!(harness.session().state, Connection::Dead));
 }
+
+/// Under a grant an L-shaped world scene is announced as its exact rects, which the grant
+/// admits: its bounding box would take in the notch and be refused.
+#[test]
+fn a_granted_l_shaped_world_scene_is_announced_exactly() {
+    use crate::pulse::grant::PulseListenerGrants;
+    use bevy::ecs::system::RunSystemOnce;
+    const WORLD: &str = "track.dcl.eth";
+    IoTaskPool::get_or_init(TaskPool::default);
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+    let mut wallet = Wallet::default();
+    wallet.finalize_as_guest();
+    harness.world.insert_resource(wallet);
+    let mut grants = PulseListenerGrants::required();
+    assert!(grants.set("scene", granted(3600)));
+    harness.world.insert_resource(grants);
+
+    let context = harness
+        .world
+        .spawn(GlobalCrdtState::new(Some("scene".to_owned())))
+        .id();
+    let mut definitions = Assets::<EntityDefinition>::default();
+    definitions.add(EntityDefinition {
+        id: "scene".to_owned(),
+        pointers: ["0,0", "0,1", "1,0"].map(str::to_owned).to_vec(),
+        ..default()
+    });
+    harness.world.insert_resource(definitions);
+    harness
+        .world
+        .init_resource::<Events<AssetEvent<EntityDefinition>>>();
+    harness.world.init_resource::<CurrentRealm>();
+    harness
+        .world
+        .insert_resource(CrdtContexts(HashMap::from_iter([(
+            "scene".to_owned(),
+            context,
+        )])));
+    harness
+        .world
+        .insert_resource(SceneRealms(HashMap::from_iter([(
+            "scene".to_owned(),
+            WORLD.to_owned(),
+        )])));
+    harness.world.run_system_once(update_listener_aoi).unwrap();
+    harness.session_mut().state = Connection::Idle;
+
+    let handshake = signed_listener_handshake(&mut harness, 1.0);
+    assert_eq!(handshake.grant, Some(granted_at_dial(&harness)));
+    assert_eq!(
+        handshake.aoi,
+        [pulse::SceneListenerAoi {
+            realm: WORLD.to_owned(),
+            parcel_rects: vec![
+                parcel_rect(IVec2::new(0, 0), IVec2::new(0, 1)),
+                parcel_rect(IVec2::new(1, 0), IVec2::new(1, 0)),
+            ],
+        }]
+    );
+    let notch = IVec2::new(1, 1);
+    assert!(handshake.aoi[0].parcel_rects.iter().all(|r| {
+        !(r.min_x <= notch.x && notch.x <= r.max_x && r.min_z <= notch.y && notch.y <= r.max_z)
+    }));
+}
+
+/// The grant the session carried into its handshake.
+fn granted_at_dial(harness: &Harness) -> pulse::SceneListenerGrant {
+    harness.session().grant_carried.clone().unwrap().1
+}
