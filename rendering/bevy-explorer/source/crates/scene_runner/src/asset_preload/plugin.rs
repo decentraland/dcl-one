@@ -132,10 +132,10 @@ fn asset_load_on_insert(
         // path and the first load's settings win, so preloading with default settings
         // would strip `include_source` (and the render asset usages) from any
         // GltfContainer sharing the file.
-        // Audio is held as well: kira's loaders take no settings, so every user of the file
-        // (a scene `AudioSource`, avatar movement sounds) shares the held clip. A runtime
-        // without kira's assets (the headless server) loads the file untyped and drops it once
-        // loaded.
+        // Audio is held as well: kira's loaders take no settings, so a scene `AudioSource` of
+        // the file shares the held clip, and avatar movement sounds find it through
+        // `PreloadedAudio`. A runtime without kira's assets (the headless server) loads the
+        // file untyped and drops it once loaded.
         let lower_file_path = file_path.to_lowercase();
         let is_gltf = lower_file_path.ends_with(".glb") || lower_file_path.ends_with(".gltf");
         let is_audio = audio_assets.is_some()

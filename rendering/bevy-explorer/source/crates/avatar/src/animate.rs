@@ -2658,9 +2658,7 @@ mod scene_sound_tests {
         LoadState,
     };
     use common::structs::SceneDrivenAnimationRequest;
-    use dcl_types::SceneId;
     use ipfs::{IpfsIo, IpfsResource};
-    use scene_runner::renderer_context::RendererSceneContext;
 
     use super::*;
 
@@ -2691,31 +2689,6 @@ mod scene_sound_tests {
             })
             .add_systems(Update, play_scene_driven_sounds);
         app
-    }
-
-    /// The movement scene runs here.
-    fn run_scene(app: &mut App) {
-        let scene = app.world_mut().spawn_empty().id();
-        let context = RendererSceneContext::new(
-            SceneId(scene),
-            SCENE.to_owned(),
-            String::new(),
-            true,
-            0,
-            String::new(),
-            IVec2::ZERO,
-            default(),
-            Vec::new(),
-            default(),
-            Vec::new(),
-            scene,
-            0.0,
-            false,
-            "",
-            false,
-            false,
-        );
-        app.world_mut().entity_mut(scene).insert(context);
     }
 
     /// The scene's `AssetLoad` holds the step sound: the entity of that hold and its clip.
@@ -2805,7 +2778,6 @@ mod scene_sound_tests {
     #[test]
     fn a_second_play_of_a_preloaded_movement_sound_reuses_the_preloaded_clip() {
         let mut app = app_playing_scene_sounds();
-        run_scene(&mut app);
         let (_, preloaded) = preload_step(&mut app);
         let avatar = app.world_mut().spawn_empty().id();
         // another avatar playing the same scene, as a remote player's does
@@ -2824,8 +2796,6 @@ mod scene_sound_tests {
     #[test]
     fn a_movement_sound_the_scene_did_not_preload_goes_when_it_ends() {
         let mut app = app_playing_scene_sounds();
-        // the remote player's scene runs here too, but its `AssetLoad` holds no such sound
-        run_scene(&mut app);
         let remote = app.world_mut().spawn_empty().id();
 
         play_step(&mut app, remote);
@@ -2842,7 +2812,6 @@ mod scene_sound_tests {
     #[test]
     fn a_movement_sound_whose_load_failed_loads_again_on_its_next_play() {
         let mut app = app_playing_scene_sounds();
-        run_scene(&mut app);
         let avatar = app.world_mut().spawn_empty().id();
 
         let first = play_step(&mut app, avatar);
@@ -2862,7 +2831,6 @@ mod scene_sound_tests {
     #[test]
     fn a_movement_sound_whose_preload_failed_loads_on_its_next_play() {
         let mut app = app_playing_scene_sounds();
-        run_scene(&mut app);
         let (preload, preloaded) = preload_step(&mut app);
         let avatar = app.world_mut().spawn_empty().id();
 

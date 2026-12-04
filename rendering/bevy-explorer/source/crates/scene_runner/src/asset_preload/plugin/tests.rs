@@ -15,6 +15,10 @@ const SCENE: &str = "bafyscene";
 const STEP_FILE: &str = "assets/sounds/step.wav";
 const STEP_HASH: &str = "bafystep";
 
+/// Bounds a wait for a load against the in-memory reader, which settles within a few frames;
+/// generous so a slow runner does not fail the test.
+const LOAD_SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
 /// A silent mono 16-bit PCM wav of 16 samples.
 fn silent_wav() -> Vec<u8> {
     let samples = 16u32;
@@ -45,8 +49,16 @@ fn step_path() -> PathBuf {
 
 /// A scene whose content holds one step sound, and the entity of its `AssetLoad` of that file.
 fn app_with_preloaded_step() -> (App, Entity) {
+    app_with_asset_load_of_step(Some(silent_wav()))
+}
+
+/// A scene whose content lists one step sound, and the entity of its `AssetLoad` of that file.
+/// The reader serves `step` as the file's bytes, or nothing (the file is missing) when `None`.
+fn app_with_asset_load_of_step(step: Option<Vec<u8>>) -> (App, Entity) {
     let files = Dir::default();
-    files.insert_asset(&step_path(), silent_wav());
+    if let Some(step) = step {
+        files.insert_asset(&step_path(), step);
+    }
     let mut app = App::new();
     app.register_asset_source(
         AssetSourceId::Default,
@@ -123,9 +135,9 @@ fn app_with_preloaded_step() -> (App, Entity) {
     (app, asset_load)
 }
 
-/// Runs the app until the step sound is loaded and its load state reported.
+/// Runs the app until the step sound's load settles and its load state is reported.
 fn update_until_reported(app: &mut App) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + LOAD_SETTLE_DEADLINE;
     loop {
         app.update();
         let mut loading = app
@@ -136,7 +148,7 @@ fn update_until_reported(app: &mut App) {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the step sound never loaded"
+            "the step sound's load never settled"
         );
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -192,4 +204,18 @@ fn an_asset_loaded_audio_file_is_found_by_its_scene_and_content_hash() {
         .map(|p| p.handle.id());
     assert_eq!(found, held_step(&app).map(|h| h.id()));
     assert!(found.is_some());
+}
+
+#[test]
+fn an_asset_loaded_audio_file_that_fails_to_load_is_not_held() {
+    let (mut app, _) = app_with_asset_load_of_step(None);
+    update_until_reported(&mut app);
+
+    let mut preloaded = app.world_mut().query::<&PreloadedAudio>();
+    assert_eq!(
+        preloaded.iter(app.world()).count(),
+        0,
+        "a failed load leaves no `PreloadedAudio`, so movement sounds load the file by itself"
+    );
+    assert!(held_step(&app).is_none(), "nothing holds the failed load");
 }
