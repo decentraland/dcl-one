@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { alphaTextureAlpha, alphaTextureGrey, decodePng, Image, ribbon, TEXTURES } from '../tools/textures'
+import { alphaTextureAlpha, alphaTextureGrey, decodePng, Image, lump, ribbon, TEXTURES } from '../tools/textures'
 
 const texel = ({ width, rgba }: Image, x: number, y: number) => rgba.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)
 
@@ -26,6 +26,16 @@ test("the ribbon's alpha texture reads 0.5 in its middle and fades to 0 at its e
   for (let x = 1; x <= middle; x++) assert.ok(alpha(x, middle) >= alpha(x - 1, middle), 'rising to its middle')
   const [r, g, b, a] = texel(image, middle, middle)
   assert.deepEqual([g, b, a], [r, r, 255], 'opaque grey')
+})
+
+test('the lump is white, opaque out to half its size and clear at its edge', () => {
+  const image = lump()
+  const middle = image.width / 2
+  const alpha = (x: number) => texel(image, x, middle)[3]
+  assert.deepEqual([...texel(image, middle, middle)], [255, 255, 255, 255])
+  for (let x = middle; x < middle + image.width / 4; x++) assert.equal(alpha(x), 255, `${x}`)
+  assert.ok(alpha(image.width - 1) <= 5 && alpha(0) <= 5, 'clear at its edge')
+  assert.equal(texel(image, 0, 0)[3], 0, 'clear in its corner')
 })
 
 // Git LFS keeps the textures; a checkout without them has pointer files, which this test skips.

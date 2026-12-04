@@ -24,6 +24,12 @@ export function ribbonAlpha(u: number, v: number): number {
   return 0.5 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v)
 }
 
+// A lump's alpha at `r`, its distance from the middle over the half-size: opaque to half-way, then a smooth edge.
+export function lumpAlpha(r: number): number {
+  const t = Math.min(Math.max((1 - r) / 0.5, 0), 1)
+  return t * t * (3 - 2 * t)
+}
+
 export type Image = { width: number; height: number; rgba: Uint8Array }
 
 // A square texture whose texel (x, y) is `texel` at its centre, (u, v) from 0 to 1.
@@ -41,7 +47,10 @@ export const ribbon = (): Image => draw((u, v) => {
   return [grey, grey, grey, 255]
 })
 
-export const TEXTURES: Record<string, () => Image> = { 'ribbon.png': ribbon }
+// The dust's and the air jump ring's particle: a white lump whose alpha channel is lumpAlpha.
+export const lump = (): Image => draw((u, v) => [255, 255, 255, Math.round(255 * lumpAlpha(2 * Math.hypot(u - 0.5, v - 0.5)))])
+
+export const TEXTURES: Record<string, () => Image> = { 'ribbon.png': ribbon, 'lump.png': lump }
 
 function chunk(type: string, data: Uint8Array): Buffer {
   const body = Buffer.concat([Buffer.from(type, 'latin1'), data])

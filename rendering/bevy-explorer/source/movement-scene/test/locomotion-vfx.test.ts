@@ -12,6 +12,7 @@ import {
   MovementTick, movementTick, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, Wind,
 } from '../src/locomotion-vfx'
 import { LOCOMOTION } from '../src/character-animator'
+import { lumpAlpha } from '../tools/textures'
 import { DT, Player } from './player'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
@@ -158,11 +159,27 @@ function counts(particles: PBParticleSystem): [number, number] {
   return [always, bursts.reduce((n, b) => n + b.count, 0)]
 }
 
-test('a puff of dust: 2 to 5 particles of 0.06 to 0.22 m that rise 0.3 to 0.7 m and drift back about 1.5 to 2 m/s', () => {
+// m: the part of a particle at least half opaque, of `size` m: the lump texture's (tools/textures.ts)
+function opaqueAcross(size: number): number {
+  let r = 0
+  while (lumpAlpha(r + 0.001) >= 0.5) r += 0.001
+  return size * r
+}
+
+// A particle `t` into its life (0 to 1): its alpha and its size over its initial size.
+function over(particles: PBParticleSystem, t: number): { alpha: number; size: number } {
+  const color = particles.colorOverTime!, size = particles.sizeOverTime!
+  return { alpha: color.start!.a + (color.end!.a - color.start!.a) * t, size: size.start + (size.end - size.start) * t }
+}
+
+test('a puff of dust: 2 to 5 lumps of 0.12 to 0.26 m that rise 0.3 to 0.7 m and drift back about 1.5 to 2 m/s', () => {
   const { particles, rotation } = DUST
   assert.deepEqual(counts(particles), [2, 5])
   assert.equal(particles.maxParticles, 5)
-  assert.deepEqual(particles.initialSize, { start: 0.06, end: 0.22 })
+  assert.equal(particles.texture?.src, 'assets/textures/lump.png')
+  const { start: small, end: large } = particles.initialSize!
+  assert.ok(Math.abs(opaqueAcross(small) - 0.12) < 0.01, `${opaqueAcross(small)} m`)
+  assert.ok(Math.abs(opaqueAcross(large) - 0.26) < 0.01, `${opaqueAcross(large)} m`)
   const lifetime = particles.lifetime!
   assert.equal(lifetime, 0.2)
   // along the cone's axis, the emitter's forward turned from the avatar's
@@ -178,9 +195,21 @@ test('a puff of dust: 2 to 5 particles of 0.06 to 0.22 m that rise 0.3 to 0.7 m 
   assert.deepEqual(FOOT_DUST.particles, particles, "a footstep's puff is the jump's")
 })
 
+test('dust and ring lumps stay mostly opaque, then shrink away: 0.6 opaque at 0.4 of their size, 3/4 into their life', () => {
+  for (const { particles } of [DUST, RING]) {
+    assert.deepEqual(over(particles, 0), { alpha: 1, size: 1 })
+    const late = over(particles, 0.75)
+    assert.ok(late.alpha >= 0.6, `${late.alpha} opaque`)
+    assert.ok(Math.abs(late.size - 0.4) <= 0.1, `${late.size} of its size`)
+    assert.ok(over(particles, 1).size <= 0.25, 'shrunk away at its end')
+  }
+})
+
 test("an air jump's ring: 20 particles thrown out level at 2 m/s for 0.2 s, about 1.2 m across at 0.18 s", () => {
   const { particles, rotation } = RING
   assert.deepEqual(counts(particles), [20, 20])
+  assert.deepEqual(particles.initialSize, { start: 0.16, end: 0.16 })
+  assert.ok(Math.abs(opaqueAcross(0.16) - 0.12) < 0.01, 'lumps opaque across 0.12 m')
   assert.deepEqual(particles.initialVelocitySpeed, { start: 2, end: 2 })
   assert.equal(particles.lifetime, 0.2)
   assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Up()) < 1e-6, 'a cone turned up')
@@ -432,6 +461,7 @@ test("the air jump's ring as a texture: one flat particle whose ring grows to ab
   }
   assert.ok(Math.abs(across(0) - 0.36) < 0.01, `${across(0)} m across at its start`)
   assert.ok(Math.abs(across(0.18) - 1.2) < 0.05, `${across(0.18)} m across at 0.18 s`)
+  assert.equal(particles.colorOverTime?.end?.a, 0, 'it fades out')
   assert.equal(poolSize, RING.poolSize)
 })
 

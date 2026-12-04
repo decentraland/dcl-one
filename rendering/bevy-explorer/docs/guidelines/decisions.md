@@ -1536,7 +1536,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     unity-explorer's play on the jump and landing clips' events, up to about 0.08 s later, a jump's
     by then 0.35 to 0.77 m up in the air.
   - The ring's 20 particles are thrown from a disc of 0.2 m, the outer ones level, not set on its
-    circle, and fade out without fading in. The dust is a soft dot, not a dust mesh.
+    circle.
+  - The dust and the ring are flat white lumps, not dust meshes. The SDK's colour over a
+    particle's life is linear, so they cannot stay opaque and then fade: they fade to half opaque
+    and shrink to a fifth, and three quarters into their life are 0.6 opaque at 0.4 of their size.
   - A landing puffs when the fall started more than 0.5 m above it, the landing sound's rule, so a
     jump onto a ledge near its top puffs nothing.
 - **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step of the
@@ -1548,7 +1551,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     back on its last frame, where unity-explorer's step events name the foot. On a sharp turn or a
     stair the same foot may be the further forward on two steps in a row; each foot has two
     emitters, and a step that finds both playing is dropped.
-  - The puff is the jump's: one lifetime of 0.2 s and a soft dot, not a dust mesh.
+  - The puff is the jump's: one lifetime of 0.2 s and flat lumps, not dust meshes.
   - The puff starts under the foot's bone, at most 0.1 m below it and not below the player's
     feet, where unity-explorer's starts at the ground a cast finds under the animated foot.
 - **The glider's wind is points without trails.** The movement scene throws the local player's

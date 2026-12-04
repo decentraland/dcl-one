@@ -175,34 +175,41 @@ export class BurstEmitters implements Emitter {
 // leans back, 50 degrees above the avatar's back, so the dust rises and trails behind it.
 const UP = Quaternion.fromEulerDegrees(-90, 0, 0);
 export const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
+// the glider wind's soft dot
 const SOFT_DOT = { src: 'assets/textures/dust.png' };
-// white, fading to a light blue and out over the particles' lifetime
-const DUST_COLOR = { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0) };
+// the dust's and the ring's lump, opaque out to three quarters of its size (tools/textures.ts)
+const LUMP = { src: 'assets/textures/lump.png' };
+// white, turning a light blue over the particles' lifetime, and fading out or to half opaque
+const FADE_OUT = { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0) };
+const TO_HALF = { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0.5) };
 
-// A puff of dust: two particles, and three more at even odds each, of 0.06 to 0.22 m. They leave at 2 to 3.5 m/s within
-// 20 degrees of the cone's axis, from a disc of 0.1 m, and live 0.2 s: along UP_AND_BACK they rise 0.3 to 0.55 m and
-// drift back at about 1.8 m/s, left where they were thrown.
+// A puff of dust: two lumps, and three more at even odds each, of 0.16 to 0.34 m, opaque across 0.12 to 0.26 m. A
+// linear colour cannot hold them opaque and then fade, so they fade to half opaque and shrink to a fifth: three
+// quarters into their life they are still 0.6 opaque, at 0.4 of their size. They leave at 2 to 3.5 m/s within 20
+// degrees of the cone's axis, from a disc of 0.1 m, and live 0.2 s: along UP_AND_BACK they rise 0.3 to 0.55 m and drift
+// back at about 1.8 m/s, left where they were thrown.
 const DUST_PARTICLES: PBParticleSystem = {
   rate: 0,
   loop: false,
   maxParticles: 5,
   lifetime: 0.2,
-  initialSize: { start: 0.06, end: 0.22 },
+  initialSize: { start: 0.16, end: 0.34 },
+  sizeOverTime: { start: 1, end: 0.2 },
   initialVelocitySpeed: { start: 2, end: 3.5 },
-  colorOverTime: DUST_COLOR,
-  texture: SOFT_DOT,
+  colorOverTime: TO_HALF,
+  texture: LUMP,
   blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
   simulationSpace: PBParticleSystem_SimulationSpace.PSS_WORLD,
   shape: { $case: 'cone', cone: { angle: 20, radius: 0.1 } },
   bursts: { values: [{ time: 0, count: 2 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
 };
 
-// An air jump's ring: 20 particles of 0.1 m thrown out at 2 m/s from a disc of 0.2 m, the outer ones level, living
-// 0.2 s: the ring is 1.2 m across when it fades.
+// An air jump's ring: 20 lumps of 0.16 m, opaque across 0.12 m, thrown out at 2 m/s from a disc of 0.2 m, the outer
+// ones level, living 0.2 s and shrinking as the dust's: the ring is 1.2 m across when it fades.
 const RING_PARTICLES: PBParticleSystem = {
   ...DUST_PARTICLES,
   maxParticles: 20,
-  initialSize: { start: 0.1, end: 0.1 },
+  initialSize: { start: 0.16, end: 0.16 },
   initialVelocitySpeed: { start: 2, end: 2 },
   shape: { $case: 'cone', cone: { angle: 90, radius: 0.2 } },
   bursts: { values: [{ time: 0, count: 20 }] },
@@ -396,6 +403,7 @@ export const RING_TEXTURE: BurstEffect = {
     initialSize: { start: 0.4, end: 0.4 },
     sizeOverTime: { start: 1, end: 3.6 },
     initialVelocitySpeed: { start: 0, end: 0 },
+    colorOverTime: FADE_OUT,
     texture: { src: 'assets/textures/ring.png' },
     billboard: false,
     shape: { $case: 'point', point: {} },

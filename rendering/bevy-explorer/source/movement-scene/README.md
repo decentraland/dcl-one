@@ -93,18 +93,21 @@ movement model:
   the wind stops, the emitter plays on until its last particles are gone (1.2 s),
   then stops.
 
-A puff of dust is two particles and three more at even odds each, of 0.06 to 0.22 m, thrown at 2
-to 3.5 m/s along a cone 50 degrees above the avatar's back: over their 0.2 s they rise 0.3 to
-0.55 m and drift back at about 1.8 m/s. The ring is 20 particles of 0.1 m thrown out level at 2 m/s
-from a disc of 0.2 m: it is 1.2 m across when it fades, 0.2 s later.
+A puff of dust is two lumps and three more at even odds each, opaque across 0.12 to 0.26 m, thrown
+at 2 to 3.5 m/s along a cone 50 degrees above the avatar's back: over their 0.2 s they rise 0.3 to
+0.55 m and drift back at about 1.8 m/s. The ring is 20 lumps opaque across 0.12 m thrown out level
+at 2 m/s from a disc of 0.2 m: it is 1.2 m across when it fades, 0.2 s later. The SDK's colour over
+a particle's life is linear, so the lumps fade only to half opaque and shrink to a fifth of their
+size instead: three quarters into their life they are still 0.6 opaque.
 
 Each burst effect has a fixed pool of emitters (dust 4, ring 3, two on each foot). The jump,
 landing and ring emitters are children of the player's entity at its feet, so the engine plays each
 burst where the avatar is on that frame, not where the scene last saw it. An emitter waits stopped,
 which costs the engine nothing; an event plays its one burst. Once the particles are gone it stops,
 and it stays stopped for two ticks so the engine sees the stop before the next play. An event that
-finds every emitter of its pool busy is dropped. The particles are a soft dot,
-`assets/textures/dust.png`, and stay where they were thrown (world space).
+finds every emitter of its pool busy is dropped. The particles are a white lump,
+`assets/textures/lump.png` (opaque out to half its size, drawn by `tools/textures.ts`), and stay
+where they were thrown (world space). The wind's points are a soft dot, `assets/textures/dust.png`.
 
 Every emitter hangs under the player's entity or under an entity attached to the avatar, so the
 effects hide with the avatar, as where an avatar modifier area hides it.
