@@ -532,7 +532,12 @@ async fn a_new_scene_takes_the_warm_host_and_a_replacement_starts() {
     let replacement = tokio::time::timeout(TIMEOUT, launched.recv()).await;
     let replacement = replacement.unwrap().unwrap();
     assert_ne!(replacement.pid, spare.pid);
-    eventually(|| pool.hosts().len() == 2).await;
+    eventually(|| {
+        pool.hosts()
+            .iter()
+            .any(|host| host.pid == Some(replacement.pid) && host.state == HostState::Ready)
+    })
+    .await;
     let hosts = pool.hosts();
     let running = hosts
         .iter()
