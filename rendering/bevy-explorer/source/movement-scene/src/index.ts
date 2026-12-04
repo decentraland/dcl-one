@@ -63,9 +63,10 @@ const FOOTSTEPS: Record<string, [number[], string[]]> = {
   [LOCOMOTION.run]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
 };
 
-// Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(), which
-// the engine holds while the scene runs: otherwise the first use of a clip hitches while its GLB streams in (most
-// visible on the first jump/glide of a session), and the first play of a sound starts late.
+// Every GLB clip the scene can drive and every sound it plays, pre-loaded by a single AssetLoad entity in main(). The
+// engine keeps each loaded file while that AssetLoad exists, so for the scene's lifetime: otherwise the first use of a
+// clip hitches while its GLB streams in (most visible on the first jump/glide of a session), and the first play of a
+// sound starts late.
 export const PRELOAD_ASSETS: string[] = [
   ...Object.keys(CHARACTER_ANIMATOR.clips),
   ...WALK_STEP_SOUNDS,

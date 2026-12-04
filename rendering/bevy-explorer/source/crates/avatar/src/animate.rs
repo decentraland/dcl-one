@@ -2365,10 +2365,12 @@ const HELD_SOUNDS_PER_SCENE: usize = 64;
 
 /// The sounds scene-driven movement animations played, held per scene and content hash so the
 /// next play of a clip reuses the loaded one: an emitter is a one-shot's only other holder and goes
-/// when the sound ends, which would drop the clip and load it again on the next step. Only scenes
-/// running here hold clips, released once no running scene has the hash: a remote avatar names
-/// its scene and sounds over the network, so a scene that runs only there loads each play's clip
-/// for that play, and a remote step of a scene running here plays its held clips.
+/// when the sound ends, which would drop the clip and load it again on the next step. A scene hash
+/// holds clips only while a scene with that hash runs here, local or remote avatars' plays alike,
+/// and its clips are released on the first frame no scene with that hash runs here, whether or not
+/// an avatar's animation still names it. A remote avatar names its scene and sounds over the
+/// network, so a play for a scene that does not run here takes the preloaded clip or loads one for
+/// that play alone, and network input cannot keep clips loaded.
 #[derive(Default)]
 struct SceneSounds {
     /// Scene hash -> content hash -> clip and the play count when it last played.
@@ -2421,7 +2423,8 @@ impl SceneSounds {
 // the same list across frames doesn't re-fire sounds — a new play is triggered
 // only when the list transitions to a different value (including the scene clearing
 // and re-asserting it on a later frame). Emitters are `OneShotAudio`, so the audio
-// backend despawns them once they finish; the clips stay loaded in `SceneSounds`.
+// backend despawns them once they finish; the clips of scenes running here stay loaded in
+// `SceneSounds`.
 fn play_scene_driven_sounds(
     mut commands: Commands,
     avatars: Query<(Entity, &SceneDrivenAnim)>,
