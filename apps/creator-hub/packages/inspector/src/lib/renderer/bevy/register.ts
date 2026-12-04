@@ -720,16 +720,17 @@ export function registerBevyRenderer(): void {
         },
         isShown: spawnMarkersShown,
       });
-      // Read a microtask later: the hot reload's Play request lands right after the
-      // stop, in the same task.
+      // Re-check on either input. Read a microtask later: the hot reload's Play
+      // request lands right after the stop, in the same task.
       let spawnMarkersLive = true;
-      const offSpawnMarkersStopped = sceneRunBridge.onStoppedChange(() =>
+      const syncSpawnMarkers = () =>
         queueMicrotask(() => {
           if (!spawnMarkersLive) return;
           spawnAreas.refresh();
           showSpawnGizmo();
-        }),
-      );
+        });
+      const offSpawnMarkersStopped = sceneRunBridge.onStoppedChange(syncSpawnMarkers);
+      const offSpawnMarkersPendingRun = bevy.onPendingRunChange(syncSpawnMarkers);
 
       // Broken-asset markers (#1465): draw a placeholder for each entity whose
       // GltfContainer src is invalid (the engine renders nothing, so a deselected
@@ -783,6 +784,7 @@ export function registerBevyRenderer(): void {
           disconnectSceneBase();
           spawnMarkersLive = false;
           offSpawnMarkersStopped();
+          offSpawnMarkersPendingRun();
           spawnAreas.disconnect();
           disconnectBrokenAssets();
           avatarHitboxes?.disconnect();
