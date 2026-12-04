@@ -777,11 +777,9 @@ async fn a_pass_that_lost_its_lease_records_no_snapshot() {
 
 #[tokio::test]
 async fn the_retention_sweep_is_bounded_and_keeps_recent_snapshots() {
-    let _lock = DB_LOCK.lock().await;
-    let Some(state) = state(FakeSources::default(), true).await else {
+    let Some(ref pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
-    let pool = &state.pool;
     let at = now();
     let mut ids = Vec::new();
     for days_ago in [30, 20, 10, 8, 1] {
@@ -879,12 +877,62 @@ async fn daily_stats_rolls_a_day_up_and_rebuilds_on_rerun() {
 }
 
 #[tokio::test]
-async fn rollup_recovers_missing_days_in_batches_and_keeps_completed_summaries() {
-    let _lock = DB_LOCK.lock().await;
-    let Some(state) = state(FakeSources::default(), true).await else {
+async fn rollup_retains_the_deletion_boundary_after_retention_is_disabled() {
+    let Some(ref pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
-    let pool = &state.pool;
+    let day = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+    let next = day.succ_opt().unwrap();
+    for at in [
+        day.and_hms_opt(1, 0, 0).unwrap(),
+        day.and_hms_opt(20, 0, 0).unwrap(),
+        next.and_hms_opt(1, 0, 0).unwrap(),
+    ] {
+        store_snapshot(pool, &sample(at.and_utc())).await.unwrap();
+    }
+    let cutoff = day.and_hms_opt(12, 0, 0).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(
+        collector::sweep_retention(&mut *tx, cutoff, 5)
+            .await
+            .unwrap(),
+        1
+    );
+    tx.rollback().await.unwrap();
+    let initial: Option<NaiveDate> =
+        sqlx::query_scalar("SELECT incomplete_through FROM presence.retention_progress")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(initial, None);
+    assert_eq!(
+        collector::sweep_retention(pool, cutoff, 5).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        collector::sweep_retention(pool, cutoff, 5).await.unwrap(),
+        0
+    );
+    let boundary: NaiveDate =
+        sqlx::query_scalar("SELECT incomplete_through FROM presence.retention_progress")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(boundary, day);
+    assert!(collector::backfill_days(pool, next, None).await.unwrap());
+    let rows: Vec<(NaiveDate, i32)> =
+        sqlx::query_as("SELECT date, snapshots_taken FROM presence.daily_stats ORDER BY date")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![(next, 1)]);
+}
+
+#[tokio::test]
+async fn rollup_recovers_missing_days_in_batches_and_keeps_completed_summaries() {
+    let Some(ref pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let first = NaiveDate::from_ymd_opt(1972, 2, 1).unwrap();
     let yesterday = first + Duration::days(6);
     let mut ids = Vec::new();

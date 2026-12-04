@@ -363,7 +363,7 @@ pub async fn aggregate_day<'a>(db: impl PgExecutor<'a>, date: NaiveDate) -> Resu
 }
 
 /// Use the archived summary rows as durable completion records. Only days with
-/// retained input need recovery. Yesterday still gets an empty-day row.
+/// complete retained ranges are eligible, including an empty yesterday.
 pub(super) async fn backfill_days(
     pool: &PgPool,
     yesterday: NaiveDate,
@@ -371,10 +371,16 @@ pub(super) async fn backfill_days(
 ) -> Result<bool> {
     const BATCH: usize = 4;
     let mut tx = pool.begin().await?;
+    let incomplete_through: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT incomplete_through FROM presence.retention_progress WHERE singleton FOR SHARE",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     let days: Vec<NaiveDate> = sqlx::query_scalar(
         "WITH oldest AS (SELECT LEAST(min(taken_at)::date, $1::date) AS day FROM presence.snapshots)
          SELECT oldest.day + n AS day FROM oldest, generate_series(0, $1::date - oldest.day) n
-         WHERE NOT EXISTS (SELECT 1 FROM presence.daily_stats d WHERE d.date = oldest.day + n)
+         WHERE ($3::date IS NULL OR oldest.day + n > $3)
+           AND NOT EXISTS (SELECT 1 FROM presence.daily_stats d WHERE d.date = oldest.day + n)
            AND (oldest.day + n = $1 OR EXISTS (
              SELECT 1 FROM presence.snapshots s
              WHERE s.taken_at >= oldest.day + n AND s.taken_at < oldest.day + n + 1))
@@ -382,6 +388,7 @@ pub(super) async fn backfill_days(
     )
     .bind(yesterday)
     .bind(crate::shared::casts::len_i64(BATCH + 1))
+    .bind(incomplete_through)
     .fetch_all(&mut *tx)
     .await?;
     let complete = days.len() <= BATCH;
@@ -402,16 +409,26 @@ pub async fn sweep_retention<'a>(
     cutoff: NaiveDateTime,
     limit: i64,
 ) -> Result<u64> {
-    let done = sqlx::query(
-        "WITH due AS (SELECT id FROM presence.snapshots WHERE taken_at < $1 ORDER BY taken_at, id LIMIT $2) \
-         DELETE FROM presence.snapshots s USING due WHERE s.id = due.id",
+    let deleted: i64 = sqlx::query_scalar(
+        "WITH due AS (
+             SELECT id FROM presence.snapshots WHERE taken_at < $1 ORDER BY taken_at, id LIMIT $2
+         ), removed AS (
+             DELETE FROM presence.snapshots s USING due WHERE s.id = due.id RETURNING s.taken_at
+         ), summary AS (
+             SELECT count(*) AS deleted, max(taken_at)::date AS last_day FROM removed
+         ), advanced AS (
+             UPDATE presence.retention_progress p SET incomplete_through = s.last_day
+             FROM summary s WHERE p.singleton AND s.last_day IS NOT NULL
+               AND (p.incomplete_through IS NULL OR p.incomplete_through < s.last_day)
+         )
+         SELECT deleted FROM summary",
     )
     .bind(cutoff)
     .bind(limit)
-    .execute(db)
+    .fetch_one(db)
     .await
     .context("retention sweep")?;
-    Ok(done.rows_affected())
+    Ok(u64::try_from(deleted)?)
 }
 
 /// The collector job's body at `now`. Refuses on a node whose data-plane

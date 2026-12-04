@@ -183,24 +183,51 @@ struct RankedMetrics {
     metrics: Metrics,
 }
 
-pub async fn recalculate(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
-    let mut after = Uuid::nil();
-    let mut total = 0;
-    let mut first_error = None;
-    loop {
-        let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM social.communities WHERE origin='local' AND active AND id>$1 ORDER BY id LIMIT 100")
-            .bind(after).fetch_all(pool).await?;
-        let Some(&last) = ids.last() else {
-            return first_error.map_or(Ok(total), Err);
-        };
-        match recalculate_ids(pool, &ids, now).await {
-            Ok(()) => total += ids.len() as u64,
-            Err(error) => {
-                tracing::warn!(%error, %last, "community ranking batch deferred");
-                first_error.get_or_insert(error);
+#[derive(Default)]
+struct RankingSchedule {
+    next_full: Option<NaiveDateTime>,
+    failed: std::collections::BTreeSet<Uuid>,
+}
+
+impl RankingSchedule {
+    async fn run(&mut self, pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
+        let mut total = 0;
+        let mut first_error = None;
+        if self.next_full.is_some_and(|next| now < next) {
+            // A batch failure rolls back every member. Isolate them on retry
+            // so one expensive community cannot indefinitely hold its peers.
+            for id in self.failed.clone() {
+                match recalculate_ids(pool, &[id], now).await {
+                    Ok(()) => {
+                        self.failed.remove(&id);
+                        total += 1;
+                    }
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                    }
+                }
             }
+        } else {
+            let mut after = None::<Uuid>;
+            let mut failed = std::collections::BTreeSet::new();
+            loop {
+                let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM social.communities WHERE origin='local' AND active AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 100")
+                    .bind(after).fetch_all(pool).await?;
+                let Some(&last) = ids.last() else { break };
+                match recalculate_ids(pool, &ids, now).await {
+                    Ok(()) => total += ids.len() as u64,
+                    Err(error) => {
+                        tracing::warn!(%error, %last, "community ranking batch deferred");
+                        failed.extend(ids);
+                        first_error.get_or_insert(error);
+                    }
+                }
+                after = Some(last);
+            }
+            self.failed = failed;
+            self.next_full = Some(now + chrono::Duration::days(1));
         }
-        after = last;
+        first_error.map_or(Ok(total), Err)
     }
 }
 
@@ -423,19 +450,25 @@ pub fn spawn_jobs(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
         }
     });
     let pool = state.pool.clone();
-    // Refresh daily. A failed batch leaves later communities eligible in this
-    // pass and retries in an hour.
+    // The leased periodic loop retains ownership between hourly ticks. A fresh
+    // process taking over starts with a full reconciliation, then tracks only
+    // its failed IDs until the next daily refresh.
+    let schedule = Arc::new(tokio::sync::Mutex::new(RankingSchedule::default()));
     jobs.spawn_periodic_leased(
         "community-ranking",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(86_400))
-            .with_error_backoff(Duration::from_secs(3_600)),
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(3_600)),
         move |_ctx| {
-            let pool = pool.clone();
+            let (pool, schedule) = (pool.clone(), schedule.clone());
             async move {
-                let count = recalculate(&pool, Utc::now().naive_utc())
+                let count = schedule
+                    .lock()
+                    .await
+                    .run(&pool, Utc::now().naive_utc())
                     .await
                     .context("community ranking calculation failed")?;
-                tracing::info!(count, "community scores calculated");
+                if count > 0 {
+                    tracing::info!(count, "community scores calculated");
+                }
                 Ok(())
             }
         },
