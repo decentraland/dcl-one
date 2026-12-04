@@ -74,6 +74,7 @@ members = [
     "message-router",
     "multiplayer",
     "price",
+    "scene-supervisor",
     "shared",
     "shop",
     "social",
