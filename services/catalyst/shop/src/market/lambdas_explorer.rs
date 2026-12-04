@@ -669,6 +669,11 @@ fn third_party_providers(collection_ids: &[String]) -> Vec<&str> {
 /// `thirdPartyCollectionId` only the providers it names
 /// ([`third_party_providers`]); a name no approved provider has is
 /// `Third Party not found`.
+///
+/// A node with the registry index off holds no third-party leg to read, so
+/// an unnamed leg is empty and the backpack keeps its base and on-chain
+/// items; `thirdPartyCollectionId` asks for that leg alone and answers the
+/// index's own 503, as the dedicated third-party routes do.
 async fn fetch_third_party_items(
     state: &MarketplaceState,
     owner: &str,
@@ -676,7 +681,11 @@ async fn fetch_third_party_items(
     on_failure: OnFailure,
 ) -> Result<Vec<OwnedItem>, FetchFailure> {
     if collection_ids.is_empty() {
-        let found = fetch_all_third_party_wearables(state, owner, None, on_failure).await?;
+        let found = match fetch_all_third_party_wearables(state, owner, None, on_failure).await {
+            Ok(found) => found,
+            Err(FetchFailure::RegistryDisabled) => return Ok(Vec::new()),
+            Err(failure) => return Err(failure),
+        };
         return Ok(found.into_iter().map(third_party_item).collect());
     }
     let mut items = Vec::new();

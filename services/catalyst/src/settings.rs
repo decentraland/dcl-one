@@ -159,8 +159,8 @@ pub(crate) fn market_settings(
             coupon_refresh_interval: Duration::from_secs(
                 config.marketplace.marketplace_coupon_refresh_interval_secs,
             ),
-            chain_id_ethereum: config.marketplace.marketplace_index_chain_id_ethereum,
-            chain_id_matic: config.marketplace.marketplace_index_chain_id_matic,
+            chain_id_ethereum: config.index_chain_ids().0,
+            chain_id_matic: config.index_chain_ids().1,
         })?)
         .with_portal(shop::market::chain_jobs::PortalSettings::parse(
             &config.marketplace.chain_logs_source,
@@ -331,7 +331,14 @@ mod tests {
                 .collect();
             let expected: &[&str] = match net {
                 ChainNet::Ethereum => &["nft", "sales", "trade_events"],
-                ChainNet::Matic => &["nft", "sales", "trade_events"],
+                ChainNet::Matic => &[
+                    "nft",
+                    "sales",
+                    "trade_events",
+                    "committee",
+                    "collections",
+                    "third_party_registry",
+                ],
             };
             assert_eq!(names, expected);
         }
@@ -368,10 +375,43 @@ mod tests {
     }
 
     #[test]
+    fn unset_index_chains_follow_eth_network_and_an_explicit_one_wins() {
+        use shop::market::chain_walk::ChainNet;
+        let chains = |vars: &[(&str, &str)]| {
+            let mut env = vec![("DATABASE_URL", "postgres:///catalyst")];
+            env.extend_from_slice(vars);
+            let config = Config::parse_env_for_tests(env).unwrap();
+            let settings = market_settings(&config, &[]).unwrap();
+            let indexes = settings.market.indexes;
+            (
+                indexes.chain_id(ChainNet::Ethereum),
+                indexes.chain_id(ChainNet::Matic),
+            )
+        };
+        assert_eq!(chains(&[]), (1, 137));
+        assert_eq!(chains(&[("ETH_NETWORK", "mainnet")]), (1, 137));
+        assert_eq!(chains(&[("ETH_NETWORK", "sepolia")]), (11_155_111, 80_002));
+        assert_eq!(
+            chains(&[
+                ("ETH_NETWORK", "sepolia"),
+                ("MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM", "1"),
+                ("MARKETPLACE_INDEX_CHAIN_ID_MATIC", "137"),
+            ]),
+            (1, 137),
+            "an explicit chain wins over the pair ETH_NETWORK names"
+        );
+        assert_eq!(
+            chains(&[("ETH_NETWORK", "unsupported")]),
+            (1, 137),
+            "a network naming no pair keeps the mainnet chains"
+        );
+    }
+
+    #[test]
     fn shared_market_settings_reject_unsupported_chain_ids() {
         let mut config =
             Config::parse_env_for_tests([("DATABASE_URL", "postgres:///catalyst")]).unwrap();
-        config.marketplace.marketplace_index_chain_id_ethereum = 999;
+        config.marketplace.marketplace_index_chain_id_ethereum = Some(999);
         let error = market_settings(&config, &[]).expect_err("unsupported chain");
         assert!(
             error

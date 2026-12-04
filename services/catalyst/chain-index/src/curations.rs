@@ -246,9 +246,15 @@ pub struct RepairCounts {
 
 impl RepairCounts {
     /// Whether every candidate is settled: none row-less, unresolved or
-    /// unchecked. The posture that drops the collections subgraph URLs, and
-    /// the Builder queue's move to the native curation read (#2806 step B),
-    /// must refuse while it is false. Decide it on counts read live
+    /// unchecked. The posture that drops the collections subgraph URLs must
+    /// refuse while it is false; the Builder's queue needs no such bound,
+    /// because [`latest_curations`] answers each collection on its own and
+    /// the queue lists an unknown one without a curation. Each of the three
+    /// leaves its collection unknown there — a row-less candidate joins to
+    /// no row, and an unresolved or unchecked one is not settled — so a
+    /// repair still running costs that collection its curation and never
+    /// names a curator the repair has not proven. Decide it on
+    /// counts read live
     /// ([`repair_counts`]), or on the repair's status summary only while it
     /// is fresh and counted on the current walk: a stale, foreign or absent
     /// summary never satisfies it.

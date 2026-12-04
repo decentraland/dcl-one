@@ -442,6 +442,33 @@ pub async fn holds(
     .await?)
 }
 
+/// The published fold of the collections index when it serves the
+/// catalogue of the builder's Polygon `chain`, for a listing read from the
+/// index's own log beside the catalogue's rows; `None` while the
+/// collections mirror serves it or the index cannot answer, as the
+/// listing's own snapshot sees it. Its publication is read for
+/// [`Purpose::Describe`], so one of any age serves; what refuses is an
+/// index that cannot describe the catalogue (another chain, quarantined,
+/// diverged, not caught up, no published fold), which the condition log
+/// names, and a failed read, which this logs.
+pub async fn index_fold(conn: &mut PgConnection, clock: &Clock, chain: i64) -> Option<i64> {
+    let now = (clock.now)();
+    match serving(conn, clock, chain, now, Purpose::Describe).await {
+        Ok(Source::Index(published)) => Some(published.folded_block),
+        Ok(Source::Mirror(_)) => None,
+        Err(error) => {
+            if matches!(error, ApiError::Database(_)) {
+                tracing::error!(
+                    %error,
+                    "builder chain state: the readiness read of the Polygon catalogue failed; \
+                     a listing that needs the published fold answers without it"
+                );
+            }
+            None
+        }
+    }
+}
+
 /// A view for a decision; 503 also while the mirror's last pass is stale or
 /// the index has walked catalogue events past the fold it published.
 pub async fn for_decision(

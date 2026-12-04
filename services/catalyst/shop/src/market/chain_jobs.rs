@@ -1423,6 +1423,9 @@ pub fn projections(
 }
 
 /// Includes explicitly enabled projections even when their RPC is missing.
+/// The committee index is the exception: it is on by default, so a node that
+/// never asked for it and has no Polygon endpoint expects no cursor from it
+/// (the startup line still names the endpoint it would need).
 pub fn expected_cursors(
     state: &Arc<MarketplaceState>,
     net: ChainNet,
@@ -1529,26 +1532,26 @@ fn visit_projections(
             market_cfg(),
         );
     }
-    // The switch alone: `add` schedules nothing without the URL, and the
-    // cursor stays in the monitored targets with none, an alertable gap.
-    if settings.walks_committee() && net == ChainNet::Matic {
-        add(
-            "committee-index",
-            state.polygon_mainnet_rpc_url(),
-            Arc::new(|| Arc::new(super::committee_index::CommitteeIndex)),
-            None,
-            market_cfg(),
-        );
+    if settings.committee_enabled && net == ChainNet::Matic {
+        let index = super::committee_index::CommitteeIndex::for_chain(chain_id)
+            .expect("validated Polygon index chain");
+        if let Some(url) = state.polygon_index_rpc_url() {
+            add(
+                "committee-index",
+                Some(url),
+                Arc::new(move || Arc::new(index)),
+                None,
+                market_cfg(),
+            );
+        }
     }
-    if settings.collections_enabled && net == ChainNet::Matic && mainnet {
-        // Nothing repairs pre-upgrade curations without the subgraph: say
-        // so loudly while any remain (#2806).
+    if settings.collections_enabled && net == ChainNet::Matic {
+        let factories = super::collections_index::Factories::for_chain(chain_id)
+            .expect("validated Polygon index chain");
         if super::curation_attestation::source_warning_due(
             settings.collections_owned.contains(&ChainNet::Matic),
             state.settings.matic_collections_subgraph_url.as_deref(),
         ) {
-            // Once a process: this is reached for the scheduler and for the
-            // metrics' expected cursors alike.
             static WARNED: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
             if !WARNED.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -1558,17 +1561,13 @@ fn visit_projections(
                 });
             }
         }
-        let url = state.chain_rpc_url(net);
-        // The factories' lists (the walk's filter) and the collections'
-        // creation state, read before each attempt.
+        let url = state.polygon_index_rpc_url();
         let gate: Gate = {
             let (state, url) = (state.clone(), url.clone().unwrap_or_default());
             Arc::new(move || {
                 let (state, url) = (state.clone(), url.clone());
                 async move {
                     let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url);
-                    // The repair of pre-upgrade curations reads the
-                    // collections subgraph, where one is configured.
                     let graph = state
                         .settings
                         .matic_collections_subgraph_url
@@ -1577,7 +1576,7 @@ fn visit_projections(
                             index: &state.index,
                             url,
                         });
-                    super::collections_index::gate(&state.pool, &rpc, graph).await
+                    super::collections_index::gate(factories, &state.pool, &rpc, graph).await
                 }
                 .boxed()
             })
@@ -1586,12 +1585,10 @@ fn visit_projections(
             "collections-index",
             url,
             {
-                // Only a network the operator hands it is projected: the
-                // mirror and the fold never both write a network's rows.
                 let project = settings.collections_owned.contains(&ChainNet::Matic);
                 Arc::new(move || {
-                    Arc::new(super::collections_index::CollectionsIndex::projecting(
-                        project,
+                    Arc::new(super::collections_index::CollectionsIndex::on(
+                        factories, project,
                     ))
                 })
             },
@@ -1614,11 +1611,13 @@ fn visit_projections(
             market_cfg(),
         );
     }
-    if settings.third_party_registry_enabled && net == ChainNet::Matic && mainnet {
+    if settings.third_party_registry_enabled && net == ChainNet::Matic {
+        let index = super::third_party_registry::ThirdPartyRegistryIndex::for_chain(chain_id)
+            .expect("validated Polygon index chain");
         add(
             "third-party-registry-index",
-            state.polygon_mainnet_rpc_url(),
-            Arc::new(|| Arc::new(super::third_party_registry::ThirdPartyRegistryIndex)),
+            state.polygon_index_rpc_url(),
+            Arc::new(move || Arc::new(index)),
             None,
             market_cfg(),
         );
@@ -1831,13 +1830,6 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
     let settings = &state.settings.market.indexes;
     let any_url =
         |f: &dyn Fn(ChainNet) -> Option<String>| ChainNet::ALL.into_iter().any(|n| f(n).is_some());
-    let polygon_mainnet = settings.serves_mainnet(ChainNet::Matic);
-    if !polygon_mainnet {
-        tracing::info!(
-            chain_id = settings.chain_id(ChainNet::Matic),
-            "mainnet-only committee, collections and third-party registry walks are off for this catalogue"
-        );
-    }
     for net in ChainNet::ALL {
         if settings.mana_transfers_enabled && !settings.serves_mainnet(net) {
             tracing::info!(
@@ -1896,21 +1888,20 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
     if !settings.committee_enabled {
         tracing::info!(
             job = "committee-index",
-            "committee index off: builder's committee routes admit only BUILDER_ADMIN_ADDRESSES"
+            "committee index off: every builder committee decision answers 503 unless some node publishes the index on this database"
         );
-    } else if polygon_mainnet && state.polygon_mainnet_rpc_url().is_none() {
+    } else if state.polygon_index_rpc_url().is_none() {
         tracing::warn!(
             job = "committee-index",
-            "committee index enabled but no Polygon JSON-RPC endpoint is configured (TRADE_RPC_URLS 137=, or RPC_ENDPOINT_POLYGON on mainnet): it stays off"
+            chain_id = settings.chain_id(ChainNet::Matic),
+            "committee index enabled but no Polygon JSON-RPC endpoint is configured for its chain (TRADE_RPC_URLS, or RPC_ENDPOINT_POLYGON on the chain ETH_NETWORK pairs): it stays off"
         );
     }
-    if settings.collections_enabled
-        && polygon_mainnet
-        && state.chain_rpc_url(ChainNet::Matic).is_none()
-    {
+    if settings.collections_enabled && state.polygon_index_rpc_url().is_none() {
         tracing::warn!(
             job = "collections-index",
-            "collections index enabled but no Polygon JSON-RPC endpoint is configured (TRADE_RPC_URLS 137=): it stays off"
+            chain_id = settings.chain_id(ChainNet::Matic),
+            "collections index enabled but no Polygon JSON-RPC endpoint is configured for its chain (TRADE_RPC_URLS, or RPC_ENDPOINT_POLYGON on the chain ETH_NETWORK pairs): it stays off"
         );
     }
     let ethereum_walk = settings.serves_mainnet(ChainNet::Ethereum)
@@ -1933,13 +1924,11 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
         ),
         None => {}
     }
-    if settings.third_party_registry_enabled
-        && polygon_mainnet
-        && state.polygon_mainnet_rpc_url().is_none()
-    {
+    if settings.third_party_registry_enabled && state.polygon_index_rpc_url().is_none() {
         tracing::warn!(
             job = "third-party-registry-index",
-            "third-party registry index enabled but no Polygon JSON-RPC endpoint is configured (TRADE_RPC_URLS 137=, or RPC_ENDPOINT_POLYGON on mainnet): it stays off"
+            chain_id = settings.chain_id(ChainNet::Matic),
+            "third-party registry index enabled but no Polygon JSON-RPC endpoint is configured for its chain (TRADE_RPC_URLS, or RPC_ENDPOINT_POLYGON on the chain ETH_NETWORK pairs): it stays off"
         );
     }
     if rentals == Some(false) {

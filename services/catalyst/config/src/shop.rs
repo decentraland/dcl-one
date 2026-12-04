@@ -11,9 +11,9 @@ use crate::config::{DEFAULT_MANA_PRICE_MAX_STALENESS_SECS, DEFAULT_WERT_SIGN_REQ
 pub struct MarketUpstreamsConfig {
     // marketplace: subgraph readers, the trades mirror and the profile CDN.
     /// L1 collections subgraph, read by the collections mirror and the
-    /// Builder's on-chain routes (Builder and the web Shop's Sell page).
-    /// `NODE_POSTURE=mirror` sets it on every chain pair; on mainnet the
-    /// Builder routes keep it until they read the collections index (#2806).
+    /// lambdas catalogue's fallback. `NODE_POSTURE=mirror` sets it on every
+    /// chain pair; on mainnet it stays set for that fallback even where the
+    /// collections index owns the network.
     #[arg(long, env = "ETH_COLLECTIONS_SUBGRAPH_URL")]
     pub eth_collections_subgraph_url: Option<String>,
 
@@ -250,18 +250,25 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_SALES_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_sales_index_enabled: bool,
 
-    /// Walk the Polygon Committee contracts' MemberSet logs into `shop.committee_event`
-    /// over the `TRADE_RPC_URLS` 137 entry, else on mainnet `RPC_ENDPOINT_POLYGON`.
-    #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
+    /// Walk the Committee contracts' MemberSet logs into `shop.committee_event` on the Polygon chain
+    /// `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names, over that chain's `TRADE_RPC_URLS` entry, else
+    /// `RPC_ENDPOINT_POLYGON` where it is the chain `ETH_NETWORK` pairs.
+    /// On unless turned off: the builder reads the curation committee from this index
+    /// alone, and answers 503 everywhere it needs one while no node publishes it. The
+    /// `island` and `journey` postures turn it off, so a node under one of them answers
+    /// 503 on every committee decision unless its operator turns it back on.
+    #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub marketplace_committee_index_enabled: bool,
 
     /// Walk the Polygon Third Party Registry for approved providers and publishing slots.
     #[arg(long, env = "MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_third_party_registry_index_enabled: bool,
 
-    /// Walk the Polygon collection factories and their collections' events, and on Ethereum
-    /// mainnet the collections-v1 contracts', into `shop.collection_event`, over each network's
-    /// `TRADE_RPC_URLS` entry (Ethereum's falls back to `ETH_RPC_URL`).
+    /// Walk the collection factories and their collections' events on the Polygon chain
+    /// `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names, and on Ethereum mainnet the collections-v1
+    /// contracts', into `shop.collection_event`. Polygon reads that chain's `TRADE_RPC_URLS`
+    /// entry, else `RPC_ENDPOINT_POLYGON` where it is the chain `ETH_NETWORK` pairs; Ethereum
+    /// reads its own `TRADE_RPC_URLS` entry, else `ETH_RPC_URL`.
     #[arg(long, env = "MARKETPLACE_COLLECTIONS_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_collections_index_enabled: bool,
 
@@ -322,11 +329,12 @@ pub struct MarketplaceConfig {
 
     /// The chains the NFT and trade-events walks read. A catalogue node serves
     /// Ethereum and Polygon mainnet (1/137) or Sepolia and Amoy (11155111/80002).
-    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM", default_value_t = 1)]
-    pub marketplace_index_chain_id_ethereum: i64,
+    /// Unset: the pair `ETH_NETWORK` names.
+    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM")]
+    pub marketplace_index_chain_id_ethereum: Option<i64>,
 
-    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC", default_value_t = 137)]
-    pub marketplace_index_chain_id_matic: i64,
+    #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC")]
+    pub marketplace_index_chain_id_matic: Option<i64>,
 
     /// `rpc` (default), `shadow` or `portal`. In shadow, each window the RPC
     /// walk accepts is also read from the portal (`CHAIN_LOGS_PORTAL_URL`) in
@@ -933,10 +941,13 @@ mod tests {
             !c.marketplace.marketplace_nft_index_enabled
                 && !c.marketplace.marketplace_trade_events_index_enabled
                 && !c.marketplace.marketplace_sales_index_enabled
-                && !c.marketplace.marketplace_committee_index_enabled
                 && !c.marketplace.marketplace_third_party_registry_index_enabled
                 && !c.marketplace.marketplace_collections_index_enabled,
             "the chain indexes are opt-in"
+        );
+        assert!(
+            c.marketplace.marketplace_committee_index_enabled,
+            "the committee index is on unless turned off: the builder reads the curation committee from it alone"
         );
         assert_eq!(
             (
@@ -965,7 +976,7 @@ mod tests {
                 c.marketplace.marketplace_index_chain_id_ethereum,
                 c.marketplace.marketplace_index_chain_id_matic
             ),
-            (1, 137)
+            (None, None)
         );
         assert_eq!(
             (

@@ -242,7 +242,9 @@ pub struct Settings {
     /// `RPC_ENDPOINT_POLYGON`: the POI list, and third-party ownership on
     /// the L2 of `ETH_NETWORK` (its `TRADE_RPC_URLS` entry otherwise).
     pub polygon_rpc_url: Option<String>,
-    /// `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL`: approved providers on nodes without the local registry index.
+    /// `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL`: the registry subgraph the
+    /// builder reads on Amoy. No shop route reads it: the shop's provider
+    /// and holder routes read the registry index on every chain.
     pub third_party_registry_subgraph_url: Option<String>,
     /// `NFT_WORKER_BASE_URL`: the owner's third-party holdings (`third_party`).
     pub nft_worker_base_url: Option<String>,
@@ -1112,23 +1114,27 @@ impl MarketplaceState {
         self.rpc_url_for(net, self.settings.market.indexes.chain_id(net))
     }
 
-    /// Whether this deployment walks the Polygon curation committee index:
-    /// the switch on a node serving mainnet Polygon
-    /// ([`chain_walk::IndexSettings::walks_committee`]) with a Polygon mainnet
-    /// RPC to walk it with ([`Self::polygon_mainnet_rpc_url`]). The committee
-    /// job runs exactly then, and the Builder's curation console answers a
-    /// missing publication as this deployment's own lag exactly then. The
-    /// cursor is monitored on the switch alone, so a missing RPC stays
-    /// visible as a gap.
+    /// Whether this deployment walks the curation committee index: the
+    /// switch with an endpoint for the Polygon chain it indexes
+    /// ([`Self::polygon_index_rpc_url`]). The committee job runs exactly
+    /// then, and the Builder's curation console answers a missing
+    /// publication as this deployment's own lag exactly then. The cursor is
+    /// monitored on the switch alone, so a missing RPC stays visible as a
+    /// gap.
     pub fn walks_committee(&self) -> bool {
-        self.settings.market.indexes.walks_committee() && self.polygon_mainnet_rpc_url().is_some()
+        self.settings.market.indexes.committee_enabled && self.polygon_index_rpc_url().is_some()
     }
 
-    /// The `TRADE_RPC_URLS` 137 entry, with `RPC_ENDPOINT_POLYGON` as a
-    /// fallback when `ETH_NETWORK` is mainnet. Callers verify the chain ID.
-    pub fn polygon_mainnet_rpc_url(&self) -> Option<String> {
-        self.chain_rpc_url(chain_walk::ChainNet::Matic).or_else(|| {
-            (self.land_network() == Some(crate::land_authz::LAND_MAINNET))
+    /// The endpoint the committee and third-party-registry walks read: the
+    /// `TRADE_RPC_URLS` entry of the Polygon chain this catalogue indexes
+    /// (`MARKETPLACE_INDEX_CHAIN_ID_MATIC`), with `RPC_ENDPOINT_POLYGON` as
+    /// a fallback where that is the chain `ETH_NETWORK` pairs. Callers
+    /// verify the chain ID.
+    pub fn polygon_index_rpc_url(&self) -> Option<String> {
+        let net = chain_walk::ChainNet::Matic;
+        let chain_id = self.settings.market.indexes.chain_id(net);
+        self.rpc_url_for(net, chain_id).or_else(|| {
+            (self.settings.catalogue_chain(net) == Some(chain_id))
                 .then(|| self.settings.polygon_rpc_url.clone())
                 .flatten()
         })

@@ -125,8 +125,8 @@ use sqlx::{PgConnection, PgPool, Row};
 
 use super::chain_walk::ChainNet;
 use super::collections_index::{
-    CollectionEvent, READS_LOCK, Reply, curation_envelopes, decode_log, hex_field, is_tx_hash,
-    reads_token, tx_kind_topic,
+    CollectionEvent, READS_LOCK, Reply, curation_envelopes, decode_curation_log, hex_field,
+    is_tx_hash, reads_token, tx_kind_topic,
 };
 use crate::chain_index::ChainIndex;
 use crate::chain_index::curations::{self, Candidate, Committee};
@@ -687,11 +687,23 @@ struct Start {
     unaccounted: bool,
 }
 
+/// The Polygon chain the collections walk reads, as its cursor records it:
+/// what dates the repair's pre-upgrade window
+/// ([`curations::rescue_start`]). Mainnet's while no cursor is bound.
+async fn walked_chain(conn: &mut PgConnection) -> sqlx::Result<i64> {
+    Ok(sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT chain_id FROM shop.chain_cursor WHERE indexer = 'collections' AND network = 'matic'",
+    )
+    .fetch_optional(conn)
+    .await?
+    .flatten()
+    .unwrap_or_else(|| ChainNet::Matic.chain_id()))
+}
+
 async fn start(db: Db<'_>, finalized: i64) -> anyhow::Result<Option<Start>> {
     let mut tx = db.snapshot().await?;
-    let owed =
-        curations::rowless_candidates(&mut tx, ChainNet::Matic.chain_id(), finalized, i64::MAX)
-            .await?;
+    let chain = walked_chain(&mut tx).await?;
+    let owed = curations::rowless_candidates(&mut tx, chain, finalized, i64::MAX).await?;
     let walk = reads_token(&mut *tx, ChainNet::Matic).await?;
     let Some(walk) = walk else {
         tx.commit().await?;
@@ -1789,7 +1801,7 @@ fn log_of_candidate<'l>(
     }
     let decoded: Option<CollectionEvent> = serde_json::from_value::<RpcLog>(log.clone())
         .ok()
-        .and_then(|l| decode_log(&l, c.block_time).ok().flatten());
+        .and_then(|l| decode_curation_log(&l, c.block_time).ok().flatten());
     match decoded {
         None => differs.push("a payload that decodes to no collection event".into()),
         Some(d) => {
@@ -3005,16 +3017,19 @@ struct Counted {
 
 async fn count(tx: &mut PgConnection, deadline: Instant) -> anyhow::Result<Counted> {
     bound(&mut *tx, deadline).await?;
-    let through: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
-        "SELECT last_block FROM shop.chain_cursor WHERE indexer = 'collections' AND network = 'matic'",
+    let cursor: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT last_block, chain_id FROM shop.chain_cursor WHERE indexer = 'collections' AND network = 'matic'",
     )
     .fetch_optional(&mut *tx)
-    .await?
-    .flatten();
+    .await?;
+    let through = cursor.and_then(|(last_block, _)| last_block);
+    let chain = cursor
+        .and_then(|(_, chain_id)| chain_id)
+        .unwrap_or_else(|| ChainNet::Matic.chain_id());
     let counts = match through {
         Some(through) => {
             bound(&mut *tx, deadline).await?;
-            Some(curations::repair_counts(&mut *tx, ChainNet::Matic.chain_id(), through).await?)
+            Some(curations::repair_counts(&mut *tx, chain, through).await?)
         }
         None => None,
     };
@@ -3282,7 +3297,8 @@ pub fn source_warning_due(owns_polygon: bool, subgraph_url: Option<&str>) -> boo
 /// [`curations::RepairCounts::complete`]). The counts it logged.
 pub async fn warn_without_source(pool: &PgPool) -> Option<curations::RepairCounts> {
     let mut conn = pool.acquire().await.ok()?;
-    let counts = curations::repair_counts(&mut conn, ChainNet::Matic.chain_id(), i64::MAX)
+    let chain = walked_chain(&mut conn).await.ok()?;
+    let counts = curations::repair_counts(&mut conn, chain, i64::MAX)
         .await
         .ok()?;
     // Only row-less candidates are a debt that only a subgraph can pay: the
