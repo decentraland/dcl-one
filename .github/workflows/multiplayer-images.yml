@@ -10,7 +10,7 @@ on:
       - 'services/catalyst/**'
       - '!services/catalyst/docs/**'
       - 'schemas/**'
-      - 'apps/ui3/public/assets/event-default.webp'
+      - 'apps/sites/public/assets/event-default.webp'
       - 'apps/dcl-scene-cli/Cargo.toml'
       - 'apps/dcl-scene-cli/src/main.rs'
       - 'library/dcl-*/**'
@@ -26,6 +26,7 @@ on:
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
       - '.github/workflows/multiplayer-images.yml'
+      - '.github/actions/install-nix/**'
   pull_request:
     paths:
       - 'flake.*'
@@ -33,7 +34,7 @@ on:
       - 'services/catalyst/**'
       - '!services/catalyst/docs/**'
       - 'schemas/**'
-      - 'apps/ui3/public/assets/event-default.webp'
+      - 'apps/sites/public/assets/event-default.webp'
       - 'apps/dcl-scene-cli/Cargo.toml'
       - 'apps/dcl-scene-cli/src/main.rs'
       - 'library/dcl-*/**'
@@ -49,6 +50,7 @@ on:
       - 'tooling/image-publish.py'
       - 'tooling/tests/test_image_publish.py'
       - '.github/workflows/multiplayer-images.yml'
+      - '.github/actions/install-nix/**'
   workflow_dispatch:
     inputs:
       publish:
@@ -79,7 +81,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
               'flake.*' 'rust-toolchain*' .cargo infra/packages infra/containers/images.nix \
               'services/catalyst/rust-toolchain*' 'services/catalyst/Cargo.*' 'services/catalyst/**/Cargo.toml' \
-              'library/**/Cargo.toml' 'tooling/image-*' .github/workflows/multiplayer-images.yml; then
+              'library/**/Cargo.toml' 'tooling/image-*' .github/workflows/multiplayer-images.yml .github/actions/install-nix; then
             matrix='[{"arch":"amd64","runner":"ubuntu-26.04"}]'
           fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
