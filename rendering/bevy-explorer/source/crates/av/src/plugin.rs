@@ -462,52 +462,51 @@ fn video_player_should_be_playing(
         }
     }
 
-    // Removing first for better Trigger ordering
-    for ent in scratch_shouldnt_be_playing.drain(..) {
+    // Removing first for better Trigger ordering: both caps take their slots back before either
+    // gives one out
+    let caps = [
+        (&*scratch_scene_videos, config.max_videos),
+        (&*scratch_engine_videos, MAX_ENGINE_VIDEOS),
+    ];
+    for ent in scratch_shouldnt_be_playing.drain(..).chain(
+        caps.iter()
+            .flat_map(|(candidates, cap)| over_cap(candidates, *cap)),
+    ) {
         commands
             .entity(ent)
             .try_remove::<ShouldBePlaying<VideoPlayer>>();
     }
-    apply_video_cap(&mut commands, &scratch_scene_videos, config.max_videos);
-    apply_video_cap(&mut commands, &scratch_engine_videos, MAX_ENGINE_VIDEOS);
+    for (candidates, cap) in caps {
+        for candidate in candidates.iter().take(cap) {
+            if candidate.distance_to_player == FloatOrd(f32::MAX) {
+                if candidate.has_should_be_playing {
+                    commands
+                        .entity(candidate.entity)
+                        .try_remove::<ShouldBePlaying<VideoPlayer>>();
+                }
+            } else if !candidate.has_should_be_playing {
+                commands
+                    .entity(candidate.entity)
+                    .try_insert(ShouldBePlaying::<VideoPlayer>::default());
+            }
+        }
+    }
 
     scratch_scene_videos.clear();
     scratch_engine_videos.clear();
 }
 
-/// The first `cap` candidates play and the rest pause; a candidate at an infinite distance
-/// never plays.
-fn apply_video_cap(
-    commands: &mut Commands,
+/// The candidates past the first `cap` that are playing and must stop.
+fn over_cap(
     candidates: &BTreeSet<ShouldBePlayingCandidate>,
     cap: usize,
-) {
-    for ent in candidates
+) -> impl Iterator<Item = Entity> + '_ {
+    candidates
         .iter()
         .skip(cap)
-        // Only call remove on those that have `ShouldBePlaying`
         // The `filter` MUST be after the `skip`
         .filter(|candidate| candidate.has_should_be_playing)
         .map(|candidate| candidate.entity)
-    {
-        commands
-            .entity(ent)
-            .try_remove::<ShouldBePlaying<VideoPlayer>>();
-    }
-
-    for candidate in candidates.iter().take(cap) {
-        if candidate.distance_to_player == FloatOrd(f32::MAX) {
-            if candidate.has_should_be_playing {
-                commands
-                    .entity(candidate.entity)
-                    .try_remove::<ShouldBePlaying<VideoPlayer>>();
-            }
-        } else if !candidate.has_should_be_playing {
-            commands
-                .entity(candidate.entity)
-                .try_insert(ShouldBePlaying::<VideoPlayer>::default());
-        }
-    }
 }
 
 fn receiver_image_added(

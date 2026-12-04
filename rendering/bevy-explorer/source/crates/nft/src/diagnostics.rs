@@ -9,7 +9,8 @@ use serde_json::json;
 
 use crate::{
     media::{AnimationBudget, ANIMATION_TOTAL_BUDGET},
-    NftAnimation, NftAnimationShownStill, NftLoading, NftProbe, NftStill, NftVideo,
+    AnimationDecoding, AnimationFetching, AnimationQueued, NftAnimation, NftAnimationShownStill,
+    NftLoading, NftProbe, NftStill, NftVideo, ShowsAnimation, MAX_ANIMATION_LOADS,
 };
 
 pub(crate) struct NftDiagnosticsPlugin;
@@ -24,10 +25,15 @@ impl Plugin for NftDiagnosticsPlugin {
                     ("Loading metadata", "loading"),
                     ("Asking the media type", "probing"),
                     ("Still images", "images"),
-                    ("Animated GIFs and WebPs", "animated"),
+                    ("Frames showing an animation", "animatedFrames"),
+                    ("Animated GIFs and WebPs (each decoded once)", "animated"),
                     (
                         "Animations shown still (past the total budget)",
                         "stillAnimations",
+                    ),
+                    (
+                        "Animations loading (waiting / downloading / decoding / slots)",
+                        "animationsLoading",
                     ),
                     ("Videos", "videos"),
                     ("Videos (playing / cap)", "videosPlaying"),
@@ -52,6 +58,10 @@ fn nft_media_state(
     loading: Query<(), With<NftLoading>>,
     probing: Query<(), With<NftProbe>>,
     stills: Query<(), With<NftStill>>,
+    viewers: Query<(), (With<ShowsAnimation>, Without<NftStill>)>,
+    queued: Query<(), With<AnimationQueued>>,
+    fetching: Query<(), With<AnimationFetching>>,
+    decoding: Query<(), With<AnimationDecoding>>,
     animated: Query<(), With<NftAnimation>>,
     shown_still: Query<(), With<NftAnimationShownStill>>,
     videos: Query<Has<ShouldBePlaying<VideoPlayer>>, (With<NftVideo>, With<EngineVideo>)>,
@@ -65,6 +75,13 @@ fn nft_media_state(
             "loading": loading.iter().count(),
             "probing": probing.iter().count(),
             "images": stills.iter().count(),
+            "animatedFrames": viewers.iter().count(),
+            "animationsLoading": [
+                queued.iter().count(),
+                fetching.iter().count(),
+                decoding.iter().count(),
+                MAX_ANIMATION_LOADS,
+            ],
             "animated": animated.iter().count(),
             "stillAnimations": shown_still.iter().count(),
             "videos": videos.iter().count(),

@@ -5,8 +5,9 @@
 
 ## Decision
 
-An `NftShape` shows what its token's `image_url` holds, told by the `Content-Type` of a `HEAD`
-request to that URL:
+An `NftShape` draws its token's `image_url` through the image loader at once, then asks what
+it holds with a `HEAD` request to an `http` or `https` URL, and swaps the still for what the
+`Content-Type` names:
 
 1. `video/*` plays on an engine video player: a `VideoPlayer` the `nft` crate puts on the
    frame's own entity, marked `av::EngineVideo`. It plays looped, at full volume under the
@@ -23,11 +24,15 @@ request to that URL:
    48 MiB. Below 64 px the animation is drawn as a still image, and while every animation
    together would pass 256 MiB it shows its first frame. The body is read until 32 MiB, whether
    or not the host says how long it is, and an animation whose canvas side is over 4096 px is
-   drawn as a still image before any frame is decoded. An animation advances only while the
-   camera sees its frame, and each new frame is copied into the texture it is drawn from.
+   drawn as a still image before any frame is decoded. One with more than 1000 frames, or more
+   than 1000 × 512 × 512 canvas pixels to composite over all its frames, is drawn as a still.
+   Each URL is downloaded and decoded once, on the IO pool and then the async compute pool,
+   whatever number of frames show it, and at most two downloads or decodes run at once. An
+   animation advances only while the camera sees one of the frames showing it, and each new
+   frame is copied into the texture they are drawn from.
 3. A still GIF or WebP, any other image, a type that is neither image nor video, and a probe
-   that fails (no `http` or `https` URL, a refused `HEAD`, a timeout) keep the image loader's
-   read of `image_url`.
+   that fails (a refused `HEAD`, a timeout) keep the still image the loader is drawing. A URL
+   that isn't `http` or `https`, or doesn't parse, is drawn as a still with no probe.
 
 `animation_url` is never read: a token whose `image_url` is a still shows that still.
 
@@ -46,13 +51,20 @@ request to that URL:
 - Decoded frames grow with frame count times size; the per-animation halving and the total
   budget bound that memory, and a still is the fallback past either. A token minter controls
   the bytes, so the declared canvas and the body length are bounded before anything is
-  allocated for them.
+  allocated for them, and the frame and compositing limits bound the decoding work.
+- The total budget is counted once an animation is decoded. Before that, the two load slots
+  bound what downloads and decodes hold, and sharing one decode per URL keeps a scene full of
+  frames of one token from repeating it.
+- Decoding is CPU work, which on the web runs on the async compute workers rather than the
+  engine worker.
+- The still shows while the `HEAD` request runs, so a slow media host never delays it.
 
 ## Consequences
 
 - Web playback needs the media host to allow cross-origin reads (`<video crossOrigin=anonymous>`
   and a fetch for a GIF or WebP), as still NFT images already do.
-- A failed probe draws the URL as a still image, so a host that refuses `HEAD` still shows it.
+- A failed probe keeps the still image, so a host that refuses `HEAD` still shows it. A GIF
+  draws nothing until it animates, as the image loader reads no GIF.
 - Still images load through the image loader with no size limit of their own.
 - Every video NFT gets a player, as every scene video does; the cap decides which play, not
   how many decoders are open.

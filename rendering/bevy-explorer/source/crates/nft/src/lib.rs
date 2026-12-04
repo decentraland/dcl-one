@@ -20,7 +20,7 @@ use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     scene::InstanceId,
-    tasks::{IoTaskPool, Task},
+    tasks::{AsyncComputeTaskPool, IoTaskPool, Task},
 };
 use common::{
     sets::SceneSets,
@@ -37,7 +37,9 @@ use dcl_component::{
 use dcl_types::interface::ComponentPosition;
 use extended_image_loader::ExtendedImageLoader;
 use ipfs::ipfs_path::IpfsPath;
-use media::{AnimatedFrames, AnimationBudget, AnimationReservation, NftMedia, ProbeError};
+use media::{
+    AnimatedFrames, AnimationBudget, AnimationReservation, ContentKind, NotAnimated, ProbeError,
+};
 use once_cell::sync::Lazy;
 use reqwest::Url;
 use scene_material::{SceneBound, SceneMaterial};
@@ -57,6 +59,7 @@ impl Plugin for NftShapePlugin {
         app.preregister_asset_loader::<ExtendedImageLoader>(extended_image_loader::EXTENSIONS);
         app.init_asset::<Nft>();
         app.init_resource::<AnimationBudget>();
+        app.init_resource::<AnimationSources>();
         app.add_plugins(diagnostics::NftDiagnosticsPlugin);
         app.add_crdt_lww_component::<PbNftShape, NftShape>(
             SceneComponentId::NFT_SHAPE,
@@ -69,7 +72,10 @@ impl Plugin for NftShapePlugin {
                 load_frame,
                 process_frame,
                 load_nft,
-                apply_nft_media,
+                apply_nft_probe,
+                load_animations,
+                show_animations,
+                drop_unshown_animations,
                 bind_nft_video,
                 animate_nft_images,
                 resize_nft,
@@ -275,25 +281,59 @@ fn process_frame(
 #[derive(Component)]
 pub struct NftLoading(Handle<Nft>);
 
-/// The probe of an NFT's `image_url`, and that URL.
+/// The check of what an NFT's `image_url` holds, while its still image shows.
 #[derive(Component)]
 pub(crate) struct NftProbe {
-    task: Task<Result<NftMedia, ProbeError>>,
+    task: Task<Result<ContentKind, ProbeError>>,
     image_url: Url,
 }
 
-/// An NFT drawn as a still image.
+/// An NFT drawn as a still image from its `image_url`.
 #[derive(Component)]
 pub(crate) struct NftStill;
-
-/// An animated NFT drawn as its first frame, because the animations together would pass
-/// [`media::ANIMATION_TOTAL_BUDGET`].
-#[derive(Component)]
-pub(crate) struct NftAnimationShownStill;
 
 /// An NFT whose `image_url` is a video, played by an engine video player on this entity.
 #[derive(Component)]
 pub(crate) struct NftVideo;
+
+/// An NFT showing the animation of its `image_url`, decoded once for every NFT with that URL.
+#[derive(Component)]
+#[relationship(relationship_target = AnimationViewers)]
+pub(crate) struct ShowsAnimation(Entity);
+
+/// The NFTs showing an animation; it is dropped when the last one goes.
+#[derive(Component)]
+#[relationship_target(relationship = ShowsAnimation)]
+pub(crate) struct AnimationViewers(Vec<Entity>);
+
+/// The URL an animation entity loads, one per URL ([`AnimationSources`]).
+#[derive(Component)]
+pub(crate) struct AnimationSource(Url);
+
+/// The animation entity of each URL being loaded or shown.
+#[derive(Resource, Default)]
+pub(crate) struct AnimationSources(HashMap<Url, Entity>);
+
+/// An animation waiting for one of the [`MAX_ANIMATION_LOADS`] download and decode slots.
+#[derive(Component)]
+pub(crate) struct AnimationQueued;
+
+/// An animation's download, on the IO pool.
+#[derive(Component)]
+pub(crate) struct AnimationFetching(Task<Result<Vec<u8>, ProbeError>>);
+
+/// An animation's decode, on the async compute pool.
+#[derive(Component)]
+pub(crate) struct AnimationDecoding(Task<Result<AnimatedFrames, NotAnimated>>);
+
+/// An animation that turned out not to animate; its NFTs keep their still image.
+#[derive(Component)]
+pub(crate) struct AnimationFailed;
+
+/// An animation drawn as its first frame, because the animations together would pass
+/// [`media::ANIMATION_TOTAL_BUDGET`].
+#[derive(Component)]
+pub(crate) struct NftAnimationShownStill(Handle<Image>);
 
 /// An animation's frames, the image they are drawn into, and the bytes they hold.
 #[derive(Component)]
@@ -305,13 +345,24 @@ pub(crate) struct NftAnimation {
     _reservation: AnimationReservation,
 }
 
+/// Downloads and decodes running at once, which bounds the memory they hold before the frames
+/// are counted against the animation budget.
+pub(crate) const MAX_ANIMATION_LOADS: usize = 2;
+
+/// Draws the NFT's `image_url` as a still image at once, then asks what it holds.
+#[allow(clippy::too_many_arguments)]
 fn load_nft(
     mut commands: Commands,
-    q: Query<(Entity, &NftLoading)>,
+    q: Query<(Entity, &SceneEntity, &NftLoading)>,
     asset_server: Res<AssetServer>,
     nfts: Res<Assets<Nft>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+    mut mesh: Local<Option<Handle<Mesh>>>,
+    scenes: Query<&RendererSceneContext>,
+    config: Res<AppConfig>,
 ) {
-    for (ent, nft) in q.iter() {
+    for (ent, scene_ent, nft) in q.iter() {
         let Some(nft) = nfts.get(nft.0.id()) else {
             if let LoadState::Failed(_) = asset_server.load_state(nft.0.id()) {
                 debug!("nft failed");
@@ -321,16 +372,42 @@ fn load_nft(
             }
             continue;
         };
+
+        let Ok(bounds) = scenes
+            .get(scene_ent.root)
+            .map(|ctx| ctx.scene_bounds.clone())
+        else {
+            continue;
+        };
         commands.entity(ent).remove::<NftLoading>();
 
-        let image_url = match Url::parse(&nft.image_url) {
-            Ok(url) => url,
-            Err(e) => {
-                debug!("nft image url {:?}: {e}", nft.image_url);
-                continue;
-            }
+        let ipfs_path = IpfsPath::new_from_url(&nft.image_url, "image");
+        let h_image: Handle<Image> = asset_server.load(PathBuf::from(&ipfs_path));
+        commands.entity(ent).try_insert((
+            NftStill,
+            NftResize(h_image.clone()),
+            Transform::from_translation(Vec3::Z * 0.03),
+            Mesh3d(
+                mesh.get_or_insert_with(|| meshes.add(Rectangle::default()))
+                    .clone(),
+            ),
+            MeshMaterial3d(materials.add(SceneMaterial {
+                base: StandardMaterial {
+                    base_color_texture: Some(h_image),
+                    alpha_mode: AlphaMode::Blend,
+                    ..Default::default()
+                },
+                extension: SceneBound::new(&bounds, config.graphics.oob),
+            })),
+        ));
+
+        // only an http(s) url can turn out to animate or play
+        let Some(image_url) = Url::parse(&nft.image_url)
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+        else {
+            continue;
         };
-        // what the image url holds decides how it is drawn
         let task =
             IoTaskPool::get().spawn_compat(media::probe(reqwest_client(), image_url.clone()));
         commands
@@ -339,98 +416,201 @@ fn load_nft(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply_nft_media(
+/// Swaps an NFT's still image for a video or a shared animation once its probe says so.
+fn apply_nft_probe(
     mut commands: Commands,
-    mut q: Query<(Entity, &SceneEntity, &mut NftProbe)>,
-    asset_server: Res<AssetServer>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    mut q: Query<(
+        Entity,
+        &SceneEntity,
+        &mut NftProbe,
+        &MeshMaterial3d<SceneMaterial>,
+    )>,
     mut materials: ResMut<Assets<SceneMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut mesh: Local<Option<Handle<Mesh>>>,
-    scenes: Query<&RendererSceneContext>,
-    config: Res<AppConfig>,
-    animation_budget: Res<AnimationBudget>,
+    mut sources: ResMut<AnimationSources>,
+    existing: Query<(), With<AnimationSource>>,
 ) {
-    for (ent, scene_ent, mut probe) in q.iter_mut() {
-        let Some(media) = probe.task.complete() else {
+    // sources spawned in this run don't exist in the world until its commands apply
+    let mut spawned = HashSet::new();
+    for (ent, scene_ent, mut probe, material) in q.iter_mut() {
+        let Some(kind) = probe.task.complete() else {
             continue;
         };
         commands.entity(ent).remove::<NftProbe>();
-        let media = media.unwrap_or_else(|e| {
-            debug!("nft media {}: {e}; drawn as a still image", probe.image_url);
-            NftMedia::Still
-        });
-
-        let Ok(bounds) = scenes
-            .get(scene_ent.root)
-            .map(|ctx| ctx.scene_bounds.clone())
-        else {
-            continue;
-        };
-
-        let (texture, base_color) = match media {
-            NftMedia::Still => {
-                let ipfs_path = IpfsPath::new_from_url(probe.image_url.as_str(), "image");
-                let h_image: Handle<Image> = asset_server.load(PathBuf::from(&ipfs_path));
+        match kind {
+            Err(e) => debug!("nft media {}: {e}; kept as a still image", probe.image_url),
+            Ok(ContentKind::Still) => (),
+            Ok(ContentKind::Video) => {
+                // black until the video tells its size
+                if let Some(material) = materials.get_mut(material.id()) {
+                    material.base.base_color = Color::BLACK;
+                    material.base.base_color_texture = None;
+                }
+                // an NFT plays looped at full volume; the player keeps it silent outside its scene
                 commands
                     .entity(ent)
-                    .try_insert((NftStill, NftResize(h_image.clone())));
-                (Some(h_image), Color::WHITE)
+                    .remove::<(NftStill, NftResize)>()
+                    .try_insert((
+                        VideoPlayer::from(PbVideoPlayer {
+                            src: probe.image_url.to_string(),
+                            playing: Some(true),
+                            r#loop: Some(true),
+                            volume: Some(1.0),
+                            ..Default::default()
+                        }),
+                        ContainerEntity {
+                            container: ent,
+                            root: scene_ent.root,
+                            container_id: scene_ent.id,
+                        },
+                        EngineVideo,
+                        NftVideo,
+                    ));
             }
-            NftMedia::Animated(frames) => {
-                let h_image = images.add(frame_image(&frames, 0));
-                commands.entity(ent).try_insert(NftResize(h_image.clone()));
-                match animation_budget.reserve(frames.bytes()) {
-                    Some(reservation) => commands.entity(ent).try_insert(NftAnimation {
+            Ok(ContentKind::Animatable) => {
+                let source = match sources.0.get(&probe.image_url) {
+                    Some(source) if existing.contains(*source) || spawned.contains(source) => {
+                        *source
+                    }
+                    _ => {
+                        let source = commands
+                            .spawn((AnimationSource(probe.image_url.clone()), AnimationQueued))
+                            .id();
+                        spawned.insert(source);
+                        sources.0.insert(probe.image_url.clone(), source);
+                        source
+                    }
+                };
+                commands.entity(ent).try_insert(ShowsAnimation(source));
+            }
+        }
+    }
+}
+
+/// Downloads and decodes the queued animations, [`MAX_ANIMATION_LOADS`] at a time.
+#[allow(clippy::type_complexity)]
+fn load_animations(
+    mut commands: Commands,
+    queued: Query<(Entity, &AnimationSource), With<AnimationQueued>>,
+    mut fetching: Query<(Entity, &AnimationSource, &mut AnimationFetching)>,
+    mut decoding: Query<(Entity, &AnimationSource, &mut AnimationDecoding)>,
+    mut images: ResMut<Assets<Image>>,
+    budget: Res<AnimationBudget>,
+) {
+    for (ent, source, mut fetch) in fetching.iter_mut() {
+        let Some(result) = fetch.0.complete() else {
+            continue;
+        };
+        let mut entity = commands.entity(ent);
+        entity.remove::<AnimationFetching>();
+        match result {
+            Ok(bytes) => {
+                let task = AsyncComputeTaskPool::get().spawn(async move {
+                    media::decode_animation(&bytes, media::ANIMATION_FRAME_BUDGET)
+                });
+                entity.try_insert(AnimationDecoding(task));
+            }
+            Err(e) => {
+                debug!("nft animation {}: {e}; kept as a still image", source.0);
+                entity.try_insert(AnimationFailed);
+            }
+        }
+    }
+
+    for (ent, source, mut decode) in decoding.iter_mut() {
+        let Some(result) = decode.0.complete() else {
+            continue;
+        };
+        let mut entity = commands.entity(ent);
+        entity.remove::<AnimationDecoding>();
+        match result {
+            Ok(frames) => {
+                let image = images.add(frame_image(&frames, 0));
+                // past the total budget an animation shows its first frame
+                match budget.reserve(frames.bytes()) {
+                    Some(reservation) => entity.try_insert(NftAnimation {
                         frames,
-                        image: h_image.clone(),
+                        image,
                         index: 0,
                         shown_for: Duration::ZERO,
                         _reservation: reservation,
                     }),
-                    None => commands.entity(ent).try_insert(NftAnimationShownStill),
+                    None => entity.try_insert(NftAnimationShownStill(image)),
                 };
-                (Some(h_image), Color::WHITE)
             }
-            NftMedia::Video(url) => {
-                // an NFT plays looped at full volume; the player keeps it silent outside its scene
-                commands.entity(ent).try_insert((
-                    VideoPlayer::from(PbVideoPlayer {
-                        src: url.into(),
-                        playing: Some(true),
-                        r#loop: Some(true),
-                        volume: Some(1.0),
-                        ..Default::default()
-                    }),
-                    ContainerEntity {
-                        container: ent,
-                        root: scene_ent.root,
-                        container_id: scene_ent.id,
-                    },
-                    EngineVideo,
-                    NftVideo,
-                ));
-                (None, Color::BLACK)
+            Err(not_animated) => {
+                debug!(
+                    "nft animation {}: {not_animated}; kept as a still image",
+                    source.0
+                );
+                entity.try_insert(AnimationFailed);
             }
-        };
+        }
+    }
 
-        commands.entity(ent).try_insert((
-            Transform::from_translation(Vec3::Z * 0.03),
-            Mesh3d(
-                mesh.get_or_insert_with(|| meshes.add(Rectangle::default()))
-                    .clone(),
-            ),
-            MeshMaterial3d(materials.add(SceneMaterial {
-                base: StandardMaterial {
-                    base_color,
-                    base_color_texture: texture,
-                    alpha_mode: AlphaMode::Blend,
-                    ..Default::default()
-                },
-                extension: SceneBound::new(&bounds, config.graphics.oob),
-            })),
-        ));
+    let running = fetching.iter().len() + decoding.iter().len();
+    for (ent, source) in queued
+        .iter()
+        .take(MAX_ANIMATION_LOADS.saturating_sub(running))
+    {
+        let task =
+            IoTaskPool::get().spawn_compat(media::fetch_source(reqwest_client(), source.0.clone()));
+        commands
+            .entity(ent)
+            .remove::<AnimationQueued>()
+            .try_insert(AnimationFetching(task));
+    }
+}
+
+/// Draws each NFT showing an animation from the animation's image once it has one, and puts back
+/// the still image of an NFT whose animation failed.
+#[allow(clippy::type_complexity)]
+fn show_animations(
+    mut commands: Commands,
+    viewers: Query<(Entity, &ShowsAnimation, &MeshMaterial3d<SceneMaterial>), With<NftStill>>,
+    sources: Query<(
+        Option<&NftAnimation>,
+        Option<&NftAnimationShownStill>,
+        Has<AnimationFailed>,
+    )>,
+    mut materials: ResMut<Assets<SceneMaterial>>,
+) {
+    for (ent, shows, material) in viewers.iter() {
+        let Ok((animation, shown_still, failed)) = sources.get(shows.0) else {
+            continue;
+        };
+        if failed {
+            commands.entity(ent).remove::<ShowsAnimation>();
+            continue;
+        }
+        let Some(image) = animation
+            .map(|animation| &animation.image)
+            .or(shown_still.map(|still| &still.0))
+        else {
+            continue;
+        };
+        if let Some(material) = materials.get_mut(material.id()) {
+            material.base.base_color_texture = Some(image.clone());
+        }
+        commands
+            .entity(ent)
+            .remove::<NftStill>()
+            .try_insert(NftResize(image.clone()));
+    }
+}
+
+/// Drops the animations no NFT shows any more, with their frames and budget.
+fn drop_unshown_animations(
+    mut commands: Commands,
+    q: Query<(Entity, &AnimationSource, Option<&AnimationViewers>)>,
+    mut sources: ResMut<AnimationSources>,
+) {
+    for (ent, source, viewers) in q.iter() {
+        if viewers.is_none_or(|viewers| viewers.0.is_empty()) {
+            if sources.0.get(&source.0) == Some(&ent) {
+                sources.0.remove(&source.0);
+            }
+            commands.entity(ent).despawn();
+        }
     }
 }
 
@@ -478,15 +658,20 @@ fn bind_nft_video(
     }
 }
 
-/// Shows each frame of an animation for its delay, looping, while the camera sees its NFT. An
-/// unseen animation holds its frame until it is seen again.
+/// Shows each frame of an animation for its delay, looping, while the camera sees one of the
+/// NFTs showing it. An unseen animation holds its frame until it is seen again.
 fn animate_nft_images(
-    mut q: Query<(&mut NftAnimation, &ViewVisibility)>,
+    mut q: Query<(&mut NftAnimation, &AnimationViewers)>,
+    visibility: Query<&ViewVisibility>,
     mut images: ResMut<Assets<Image>>,
     time: Res<Time>,
 ) {
-    for (mut animation, visibility) in q.iter_mut() {
-        if !visibility.get() {
+    for (mut animation, viewers) in q.iter_mut() {
+        if !viewers
+            .0
+            .iter()
+            .any(|viewer| visibility.get(*viewer).is_ok_and(|visible| visible.get()))
+        {
             continue;
         }
         let animation = &mut *animation;
@@ -642,6 +827,31 @@ mod tests {
         assert_eq!(advance(&frames, 1, &mut shown_for, ms(450)), 2);
         assert_eq!(shown_for, ms(250));
         assert_eq!(advance(&frames, 2, &mut shown_for, ms(50)), 0);
+    }
+
+    #[test]
+    fn nfts_with_one_url_share_its_animation_until_the_last_goes() {
+        let mut world = World::new();
+        world.init_resource::<AnimationSources>();
+        let url = Url::parse("https://example.org/a.gif").unwrap();
+        let source = world
+            .spawn((AnimationSource(url.clone()), AnimationQueued))
+            .id();
+        world
+            .resource_mut::<AnimationSources>()
+            .0
+            .insert(url.clone(), source);
+        let first = world.spawn(ShowsAnimation(source)).id();
+        let second = world.spawn(ShowsAnimation(source)).id();
+
+        world.despawn(first);
+        world.run_system_cached(drop_unshown_animations).unwrap();
+        assert!(world.get_entity(source).is_ok());
+
+        world.despawn(second);
+        world.run_system_cached(drop_unshown_animations).unwrap();
+        assert!(world.get_entity(source).is_err());
+        assert!(world.resource::<AnimationSources>().0.is_empty());
     }
 
     #[test]

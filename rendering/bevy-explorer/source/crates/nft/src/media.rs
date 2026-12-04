@@ -20,17 +20,6 @@ use image::{
 };
 use reqwest::{StatusCode, Url};
 
-/// What an NFT's `image_url` turned out to hold.
-pub(crate) enum NftMedia {
-    /// An image the image loader draws: any still format, including a GIF or WebP that doesn't
-    /// animate.
-    Still,
-    /// An animated GIF or WebP, decoded.
-    Animated(AnimatedFrames),
-    /// A `video/*` URL for an engine video player.
-    Video(Url),
-}
-
 /// The largest GIF or WebP the engine downloads to animate.
 pub(crate) const MAX_ANIMATION_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 /// The largest canvas side an animation may declare. Its frames are composited at that size
@@ -43,6 +32,12 @@ pub(crate) const ANIMATION_TOTAL_BUDGET: usize = 256 * 1024 * 1024;
 /// What the decoder may allocate at once for one frame: the canvas, the previous frame it
 /// composites over, and the frame's own rectangle.
 const ANIMATION_DECODE_ALLOC: u64 = 3 * (MAX_ANIMATION_CANVAS as u64).pow(2) * 4;
+/// The most frames an animation may have; one with more is drawn as a still.
+pub(crate) const MAX_ANIMATION_FRAMES: usize = 1000;
+/// The most canvas pixels an animation may composite over all its frames (frames times canvas
+/// area): every frame is composited at the full canvas before it is scaled down, so this bounds
+/// the decoding work. 1000 frames of 512x512.
+pub(crate) const MAX_ANIMATION_COMPOSITED_PIXELS: u64 = 1000 * 512 * 512;
 /// The longest side a decoded frame starts at; halved while the frames don't fit.
 const ANIMATION_MAX_SIDE: u32 = 512;
 /// The shortest longest-side a frame is halved to before an animation is drawn as a still.
@@ -120,7 +115,7 @@ impl TryFrom<&str> for ContentKind {
     }
 }
 
-/// Why a probe couldn't tell what an `image_url` holds. The caller draws the URL as a still.
+/// Why a probe or a download failed. The NFT keeps showing its still image.
 #[derive(Debug)]
 pub(crate) enum ProbeError {
     Request(reqwest::Error),
@@ -128,7 +123,6 @@ pub(crate) enum ProbeError {
     NoContentType,
     Unrecognised(UnrecognisedContentType),
     SourceTooLarge,
-    Decode(ImageError),
 }
 
 impl std::fmt::Display for ProbeError {
@@ -141,20 +135,19 @@ impl std::fmt::Display for ProbeError {
                 write!(f, "neither an image nor a video: {t}")
             }
             ProbeError::SourceTooLarge => write!(f, "larger than the animation source limit"),
-            ProbeError::Decode(e) => write!(f, "{e}"),
         }
     }
 }
 
-/// Asks what `url` holds and fetches what may animate. A URL that isn't `http` or `https` is a
-/// still image: there is nothing to ask.
-pub(crate) async fn probe(client: reqwest::Client, url: Url) -> Result<NftMedia, ProbeError> {
+/// Asks what `url` holds. A URL that isn't `http` or `https` is a still image: there is nothing
+/// to ask.
+pub(crate) async fn probe(client: reqwest::Client, url: Url) -> Result<ContentKind, ProbeError> {
     if !matches!(url.scheme(), "http" | "https") {
-        return Ok(NftMedia::Still);
+        return Ok(ContentKind::Still);
     }
 
     let head = client
-        .head(url.clone())
+        .head(url)
         .timeout(Duration::from_secs(30))
         .send()
         .await
@@ -167,24 +160,12 @@ pub(crate) async fn probe(client: reqwest::Client, url: Url) -> Result<NftMedia,
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .ok_or(ProbeError::NoContentType)?;
-
-    match ContentKind::try_from(content_type).map_err(ProbeError::Unrecognised)? {
-        ContentKind::Video => Ok(NftMedia::Video(url)),
-        ContentKind::Still => Ok(NftMedia::Still),
-        ContentKind::Animatable => {
-            let source = fetch_source(&client, url).await?;
-            match decode_animation(&source, ANIMATION_FRAME_BUDGET) {
-                Ok(frames) => Ok(NftMedia::Animated(frames)),
-                Err(NotAnimated::Invalid(e)) => Err(ProbeError::Decode(e)),
-                Err(_) => Ok(NftMedia::Still),
-            }
-        }
-    }
+    ContentKind::try_from(content_type).map_err(ProbeError::Unrecognised)
 }
 
 /// The body of `url`, read until [`MAX_ANIMATION_SOURCE_BYTES`] whether or not the host says
 /// how long it is.
-async fn fetch_source(client: &reqwest::Client, url: Url) -> Result<Vec<u8>, ProbeError> {
+pub(crate) async fn fetch_source(client: reqwest::Client, url: Url) -> Result<Vec<u8>, ProbeError> {
     let response = client
         .get(url)
         .timeout(Duration::from_secs(60))
@@ -223,7 +204,23 @@ pub(crate) enum NotAnimated {
     CanvasTooLarge,
     /// Frames that don't fit the budget even at [`ANIMATION_MIN_SIDE`].
     OverBudget,
+    /// More than [`MAX_ANIMATION_FRAMES`] frames, or more than
+    /// [`MAX_ANIMATION_COMPOSITED_PIXELS`] to composite.
+    TooMuchWork,
     Invalid(ImageError),
+}
+
+impl std::fmt::Display for NotAnimated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotAnimated::UnrecognisedFormat => write!(f, "neither a GIF nor a WebP"),
+            NotAnimated::SingleFrame => write!(f, "a single frame"),
+            NotAnimated::CanvasTooLarge => write!(f, "a canvas larger than the animation limit"),
+            NotAnimated::OverBudget => write!(f, "frames over the animation budget"),
+            NotAnimated::TooMuchWork => write!(f, "more frames than the decoding limit"),
+            NotAnimated::Invalid(e) => write!(f, "{e}"),
+        }
+    }
 }
 
 /// The frames of an animated GIF or WebP, told by its bytes.
@@ -238,7 +235,7 @@ pub(crate) fn decode_animation(bytes: &[u8], budget: usize) -> Result<AnimatedFr
             let mut decoder = GifDecoder::new(Cursor::new(bytes)).map_err(NotAnimated::Invalid)?;
             check_canvas(decoder.dimensions())?;
             decoder.set_limits(limits).map_err(NotAnimated::Invalid)?;
-            decoder.into_frames()
+            (decoder.dimensions(), decoder.into_frames())
         }
         Ok(ImageFormat::WebP) => {
             let mut decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(NotAnimated::Invalid)?;
@@ -247,11 +244,12 @@ pub(crate) fn decode_animation(bytes: &[u8], budget: usize) -> Result<AnimatedFr
             }
             check_canvas(decoder.dimensions())?;
             decoder.set_limits(limits).map_err(NotAnimated::Invalid)?;
-            decoder.into_frames()
+            (decoder.dimensions(), decoder.into_frames())
         }
         _ => return Err(NotAnimated::UnrecognisedFormat),
     };
-    decode_frames(frames, budget)
+    let (canvas, frames) = frames;
+    decode_frames(frames, canvas, budget)
 }
 
 fn check_canvas((width, height): (u32, u32)) -> Result<(), NotAnimated> {
@@ -265,14 +263,29 @@ fn check_canvas((width, height): (u32, u32)) -> Result<(), NotAnimated> {
 /// Decodes every frame, composited to the full canvas, at a size where all of them fit in
 /// `budget` bytes. Frames start with their longest side at most [`ANIMATION_MAX_SIDE`] and are
 /// halved while they don't fit.
-fn decode_frames(decoded: Frames, budget: usize) -> Result<AnimatedFrames, NotAnimated> {
+fn decode_frames(
+    mut decoded: Frames,
+    (canvas_width, canvas_height): (u32, u32),
+    budget: usize,
+) -> Result<AnimatedFrames, NotAnimated> {
     let mut side = ANIMATION_MAX_SIDE;
     let mut canvas: Option<(u32, u32)> = None;
     let mut frames: Vec<RgbaImage> = Vec::new();
     let mut delays: Vec<Duration> = Vec::new();
     let mut total = 0usize;
+    let canvas_area = canvas_width as u64 * canvas_height as u64;
 
-    for frame in decoded {
+    loop {
+        // each frame is composited at the full canvas, so the work is bounded before it is done
+        if !may_decode_another(frames.len(), canvas_area) {
+            if decoded.next().is_some() {
+                return Err(NotAnimated::TooMuchWork);
+            }
+            break;
+        }
+        let Some(frame) = decoded.next() else {
+            break;
+        };
         let frame = frame.map_err(NotAnimated::Invalid)?;
         let (numer, denom) = frame.delay().numer_denom_ms();
         let delay = Duration::from_secs_f64(numer as f64 / denom.max(1) as f64 / 1000.0);
@@ -307,9 +320,10 @@ fn decode_frames(decoded: Frames, budget: usize) -> Result<AnimatedFrames, NotAn
         return Err(NotAnimated::SingleFrame);
     };
     let (width, height) = first.dimensions();
+    // each frame is freed as it is copied, so the frames are held once
     let mut pixels = Vec::with_capacity(total);
     for frame in frames {
-        pixels.extend_from_slice(frame.as_raw());
+        pixels.extend_from_slice(&frame.into_raw());
     }
     Ok(AnimatedFrames {
         width,
@@ -317,6 +331,12 @@ fn decode_frames(decoded: Frames, budget: usize) -> Result<AnimatedFrames, NotAn
         pixels: pixels.into_boxed_slice(),
         delays: delays.into_boxed_slice(),
     })
+}
+
+/// Whether a frame past `decoded` frames fits the frame and compositing limits.
+fn may_decode_another(decoded: usize, canvas_area: u64) -> bool {
+    decoded < MAX_ANIMATION_FRAMES
+        && (decoded as u64 + 1) * canvas_area <= MAX_ANIMATION_COMPOSITED_PIXELS
 }
 
 /// `dims` scaled so its longest side is at most `side`, keeping the aspect ratio.
@@ -479,6 +499,35 @@ mod tests {
             decode_animation(&gif(1, 32, 100), ANIMATION_FRAME_BUDGET),
             Err(NotAnimated::SingleFrame)
         ));
+    }
+
+    #[test]
+    fn more_frames_than_the_limit_are_too_much_work() {
+        assert!(matches!(
+            decode_animation(
+                &gif(MAX_ANIMATION_FRAMES + 1, 1, 100),
+                ANIMATION_FRAME_BUDGET
+            ),
+            Err(NotAnimated::TooMuchWork)
+        ));
+        assert_eq!(
+            decode_animation(&gif(MAX_ANIMATION_FRAMES, 1, 100), ANIMATION_FRAME_BUDGET)
+                .unwrap()
+                .len(),
+            MAX_ANIMATION_FRAMES
+        );
+    }
+
+    #[test]
+    fn a_large_canvas_allows_fewer_frames() {
+        let area = |side: u64| side * side;
+        // 512x512 reaches the frame limit; 1024x1024 a quarter of it (250); 4096x4096 fifteen
+        assert!(may_decode_another(MAX_ANIMATION_FRAMES - 1, area(512)));
+        assert!(!may_decode_another(MAX_ANIMATION_FRAMES, area(512)));
+        assert!(may_decode_another(249, area(1024)));
+        assert!(!may_decode_another(250, area(1024)));
+        assert!(may_decode_another(14, area(4096)));
+        assert!(!may_decode_another(15, area(4096)));
     }
 
     #[test]
