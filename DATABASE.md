@@ -423,7 +423,7 @@ as a unit. This document contains diagnostics only, never independently mutable
 control authority. Each serve publishes every five seconds even with fleet jobs
 disabled. The snapshot holds at most 512 jobs, bounded text fields and 4 MiB;
 the sample-time index supports deletion of at most 128 rows older than 24 hours
-per publication. Reads consider at most 128 recent processes and return at most
+every five minutes per publisher. Reads consider at most 128 recent processes and return at most
 4,096 jobs, reporting truncation. Freshness expires after 30 seconds. Cost is
 O(processes × jobs) retained data and one small transaction per process per tick.
 
@@ -476,13 +476,35 @@ the two tiers and the failure rule.
 Workload. One statement per spend the process's own bucket admitted: a
 conditional upsert by primary key that moves `full_at` only when the spend fits,
 decided on the row version it locked, plus one keyed read of the same row for the
-wait a refusal names. A refused spend writes nothing, and a request the process's
-own bucket refuses reaches no statement, so one identity can cause at most its
-budget of writes per refill window per process. A refund is one keyed update.
-Rows live from a key's first spend until its bucket refills: one window at most,
+wait a refusal names. A refused spend leaves the row as it was but still locks it,
+and a request the process's own bucket refuses reaches no statement, so one
+identity can cause at most its budget of writes per refill window per process.
+A refund is one keyed update. Rows live from a key's first spend until its bucket refills: one window at most,
 between a minute and a day by limit. The row count is the number of identities
-that spent within their limit's window. Production rates and latency are
-unmeasured.
+that spent within their limit's window.
+
+The table is unlogged. Rows are disposable, and logged, a spend waited for the
+write-ahead log flush. It is empty after a database crash or a failover, so
+every budget re-opens once: a promoted replica starts with no buckets.
+
+Measured on one machine (PostgreSQL 18.6, Apple M3 Pro, a local server whose
+log flush waits for the drive, 16 clients for 15 seconds a case, 100,000 keys
+unless said); production rates and latency are unmeasured:
+
+| Case | Logged, p50 / p99 | Unlogged, p50 / p99 |
+| --- | --- | --- |
+| An empty round trip (`SELECT 1`) | 0.33 ms / 0.38 ms | 0.34 ms / 0.38 ms |
+| An admitted spend | 4.4 ms / 10.5 ms | 0.34 ms / 0.43 ms |
+| A refused spend | 4.1 ms / 7.7 ms | 0.34 ms / 0.42 ms |
+| A key's first spend | 5.6 ms / 9.6 ms | 0.33 ms / 0.46 ms |
+| An admitted spend, every client on one key | 24 ms / 210 ms | 1.1 ms / 11 ms |
+
+Logged, 27 of about 6,100 spends on the one key waited past the store's 250 ms
+deadline; unlogged, none did. An admitted spend wrote about 450 bytes of
+write-ahead log logged and 40 unlogged. No update is a heap-only update,
+because `full_at` is indexed: without that index 95 to 99 % are, and the sweep's
+batch of 1,000 rows takes 178 ms in place of 9.5 ms on 700,000 rows, so the
+index stays.
 
 Limits that spend here, by scope (the key in parentheses):
 
@@ -499,6 +521,13 @@ Limits that spend here, by scope (the key in parentheses):
 | `shop.trades_signer` (signer) | 30 a minute | each signed trade post |
 | `shop.studio_grants` (operator) | 60 a minute | each grant request of a wallet that acts for the studio |
 | `shop.fed_calls` (signer) | 120 a minute | each signed Shop federation call |
+| `shop.tip_forwards` (signer) | 30 a minute | each signed tip forward, after its signature verifies; the loose budgets per client source before it stay in the process's memory |
+| `shop.wert_signatures` (wallet) | `WERT_SIGN_REQUESTS_PER_MINUTE` a minute, 10 by default | each Wert signing request that passed the wallet and allow-list checks |
+| `explore.place_reports_wallet` (reporter) | 20 an hour | each place report, by either route, once its place is found |
+| `explore.place_reports_network` (client network, IPv6 by its /64) | 60 an hour | the same report, after the wallet's spend, when its network is known; a refusal refunds the wallet |
+| `explore.poster_uploads` (signer) | 30 an hour | each event poster upload |
+| `comms.report_evidence_slots` (client address) | 100 a day | a player report presign, one token per evidence slot |
+| `comms.report_evidence_kib` (client address) | 500 MiB a day, in KiB | each evidence `PUT` of the declared size and type; refunded when the node failed to store it |
 
 A key-package claim spends up to three buckets and a refused or empty claim
 refunds two, each its own statement. The claim's immediate refusal, before it
@@ -523,8 +552,8 @@ at most 1,000 full buckets a pass in `full_at` order through
 `rate_limit_buckets_full_at_idx`, skipping rows a spend holds locked. The database
 clock supplies every time the statements compare, so processes need no
 synchronized clocks. There is no foreign key: a key need not name a stored
-account. The rows are disposable; a restore or failover that loses them re-opens
-each budget once. The table arrives through the additive object pass, and the TS
+account. The rows are disposable; a database crash, a failover or a restore
+empties the table and re-opens each budget once. The table arrives through the additive object pass, and the TS
 importer does not read or write it.
 
 ## Social flags document
@@ -3468,12 +3497,11 @@ must pass the same saved room and identity revision checks as positive observati
 A room finish changes its observation revision even when its SID differs from
 the currently retained room, invalidating an earlier candidate-room observation.
 Ordinary other-participant observations do not change these admission guards.
-The
-`retry_at,event_id` partial index selects eight unfinished receipts per recovery
-pass. A separate every-serve compactor uses the completed
+The `retry_at,event_id` partial index selects up to eight unfinished receipts per recovery
+pass. Each worker locks and claims one due receipt immediately before processing it. A separate every-serve compactor uses the completed
 `retain_until,event_id` index for at most four batches of 256 expired receipts,
-stopping when a batch is partial. Each batch commits its deletion and budget
-release together. Both jobs run every five seconds after their own preceding work,
+stopping when a batch is partial. A nonempty batch commits its deletion and budget
+release together. An empty batch leaves the admission budget row untouched. Both jobs run every five seconds after their own preceding work,
 independently of fleet leases. Slow effects cannot hold up the cleanup callback;
 continuous expiry cannot make one callback drain indefinitely. These are work
 bounds, not measured cleanup throughput. Claims last 60 seconds; an attempt runs
@@ -4171,7 +4199,10 @@ admin, `POST /credits/admin/flags {addresses, source, ip}` (the shape the
 events-notifier posted to the credits server's `/flag`): one row per flagged
 wallet, keyed by address, with the source that raised it, the IP it reported
 and the wallets it was linked with (`linked_addresses`, the body's list). The
-node runs no detector: it keeps the flags it is told of.
+node runs no detector: it keeps the flags it is told of. The listener retries
+connection-pool acquisition timeouts and known rolled-back transactions in arrival
+order while it holds the lease. Producers that require acknowledgement across
+listener restarts can submit flags through the admin HTTP endpoint.
 
 Writers are the leased `credits-wallet-flags` listener (where
 `OPS_WRITES_ENABLED` is on) and the admin's `POST /credits/admin/flags`, the
@@ -5499,6 +5530,33 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS collection_event_creatorship_position_id
     ON shop.collection_event (network, contract_address, block_number, log_index)
     WHERE kind = 'creatorship_transferred';
 ```
+
+### Online index builds for forwarding retention and credit reversals
+
+Before running `catalyst schema migrate` on a live database with large forwarding outboxes, build each retention index in its own autocommitted statement. These partial indexes cover terminal rows for the hourly sweep. On a large credits checkout table, also prebuild the reversal index used by fulfillment.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS forward_outbox_retention_idx
+    ON content.forward_outbox (updated_at, id) WHERE status NOT IN ('queued', 'sending');
+CREATE INDEX CONCURRENTLY IF NOT EXISTS forward_outbox_retention_idx
+    ON worlds.forward_outbox (updated_at, id) WHERE status NOT IN ('queued', 'sending');
+CREATE INDEX CONCURRENTLY IF NOT EXISTS checkouts_reversing_idx
+    ON credits.checkouts (id) WHERE status = 'reversing';
+```
+
+Check each schema-qualified index before migrating. The schema object pass recognizes indexes by name. An interrupted concurrent build can leave an invalid index under that name.
+
+```sql
+SELECT indexrelid::regclass, indisvalid, pg_get_indexdef(indexrelid)
+FROM pg_index
+WHERE indexrelid IN (
+    to_regclass('content.forward_outbox_retention_idx'),
+    to_regclass('worlds.forward_outbox_retention_idx'),
+    to_regclass('credits.checkouts_reversing_idx')
+);
+```
+
+For each prebuild, confirm the row exists, `indisvalid` is true, and the table, columns and predicate match the definition above. Drop any invalid prebuilt index with `DROP INDEX CONCURRENTLY` using its schema-qualified name, then rerun its build before migrating.
 
 ### Wallet activity transfers
 
@@ -7624,8 +7682,8 @@ shorten the interval and trigger a fresh read. The partial
 future expiry per network. A request waiting for a fetch of the same key
 releases its database connection.
 
-Unless the same setting is 0, the Shop's default feeds are read every 60 s
-(`shop::market::feed_warmer`). The database's cache is shared, so one process
+The Shop reads its default feeds every 60 s when `MARKETPLACE_FEED_WARMER_ENABLED`
+is true. When omitted, the warmer follows the v1 cache setting (a positive TTL enables it). The database's cache is shared, so one process
 in the fleet does it: the warmer is a fleet-wide job (`shop-feed-warmer`)
 that runs under its lease. An API replica, which runs no fleet jobs, stands
 it down.
@@ -9375,15 +9433,18 @@ abandoned form never locks a wallet out for good.
 A fresh key is a new wallet, so the wallet limits alone bound nothing. Each
 client address (the one `serve` pins to the socket peer or takes from a
 trusted proxy, IPv6 by its /64) therefore has two budgets that no key
-escapes, both buckets that refill over a day, held in the memory of each
-`serve` process: 100 presigned slots (`SOURCE_SLOTS_PER_DAY`, four wallets'
+escapes, both buckets that refill over a day, one of each for the node in
+`ops.rate_limit_buckets` ("Shared rate limit buckets", scopes
+`comms.report_evidence_slots` and `comms.report_evidence_kib`): 100 presigned slots (`SOURCE_SLOTS_PER_DAY`, four wallets'
 pending quotas, for the people one address stands for) and 500 MiB sent to
 the store (`SOURCE_KIB_PER_DAY`, those slots filled once at the file cap;
 every `PUT` of the declared size and type spends its size, also one the slot
 then refuses). Both refuse with `429`.
 
-A sender with many addresses has as many budgets, and a process that
-restarts forgets them, so one bound holds for the whole node, and each
+A sender with many addresses has as many budgets, and the buckets are
+disposable (a failover that loses them re-opens each once; while the store
+does not answer, each process's own bucket decides), so one bound holds for
+the whole node, and each
 client address bucket has a share of it. Workload: one more read per
 presign, after the wallet quotas and the address budget pass: the sum of
 `greatest(declared_size, 262144)` over the slots that count, for the node
@@ -10079,6 +10140,12 @@ answers the same rows; the LAND source names those tokens on the registry's
 own rows, so its per-token lookups run for the listed parcels only. The
 capped total reads the order legs only when a filter needs them: they are
 left joins of at most one row, so a sort on them changes no count.
+
+For the Polygon collection feed with only `network=MATIC`, `isOnSale=true`
+and `sortBy=recently_listed`, the capped total and page share the eligible
+token keys and order fields. Only the requested page joins item metadata and
+latest-sale details. An empty page still returns its capped total. An owner
+filter keeps the owner-specific plan.
 
 `on_sale` narrows its candidate listings by seller, signer or registry. A read that builds it keeps only rows with an order price, and that price is the token owner's own order: the legacy lookup needs the seller, and the v3 lookups the signer, to be the row's owner. So a listing the filter drops could never price a row. A listing it keeps may still price none: an owner's listing of a token now held by someone else stays a candidate, and the final owner join rules it out.
 - **An owner's read** keeps the legacy orders whose seller is that owner and the v3 listings that owner signed. It reads the legacy orders through `nft_order_open_seller_idx` (`(seller, expires_at) INCLUDE (network, contract_address, token_id) WHERE status = 'open'`), index-only. A lessor's page is not scoped, because it also holds the LAND the venue holds for it, and the venue lists that LAND.
@@ -10978,8 +11045,17 @@ query cost and complete-pass age remain unmeasured.
 Every `serve`, including replicas with `FLEET_JOBS_ENABLED=false` and disabled
 mirrors, runs the display followers. Explorer flags, satellite regions and the
 world manifest reload every 5 seconds. Read and installation share a domain
-mutex with startup and manual reload. Flags and local overrides come from one
-SQL statement. A missing manifest row clears the current document. Startup logs
+mutex with startup and manual reload. The flags, satellite regions, content
+denylist and Explorer wallet denylist
+each have a row in `meta.projection_revisions`. Statement triggers advance the
+generation when the selected columns change, including directly issued SQL and
+TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
+Each follower reads its generation before loading the projection and remembers
+it only after installation. A concurrent change is eligible on the next probe.
+Flags and local overrides come from one SQL statement. One leased Social writer
+fetches its DAPPS audience document and fences its publication. Every configured
+serve follows that stored document and its overrides every five seconds. A
+missing manifest row clears the current document. Startup logs
 an unavailable manifest and continues so background jobs can retry. A changed
 manifest is read before its bytes replace the held document atomically; a failed
 or cancelled replacement read clears the previous document. Metadata changes

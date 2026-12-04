@@ -54,6 +54,7 @@ export * from './components/NavProfileButton/NavProfileButton'
 export * from './components/BlogBanner/BlogBanner'
 export * from './components/BlogCard/BlogCard'
 export * from './components/PlaceCard/PlaceCard'
+export { Photo, type PhotoProps } from './components/Photo/Photo'
 export * from './components/SearchBar/SearchBar'
 export * from './components/ShopCard/ShopCard'
 export * from './components/Skeleton/Skeleton'
@@ -184,6 +185,8 @@ export type {
   FriendCTAStatus
 } from './components/FriendCTA/FriendCTA'
 
+export { EventEntry, eventEntryBadge } from './components/EventEntry/EventEntry'
+export type { EventEntryProps } from './components/EventEntry/EventEntry'
 export { CloseButton } from './components/CloseButton/CloseButton'
 export type { CloseButtonProps, CloseButtonVariant } from './components/CloseButton/CloseButton'
 export { Modal } from './components/Modal/Modal'

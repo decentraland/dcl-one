@@ -77,4 +77,20 @@ describe('NotificationsPanel rendering', () => {
     expect(screen.getByText('You have Credits waiting to be claimed.')).toBeInTheDocument()
     expect(screen.getByText("You've been invited to join SheFi.")).toBeInTheDocument()
   })
+
+  it('draws event notifications as the shared EventEntry, unread and read', () => {
+    const list: AppNotification[] = [
+      { id: 'e1', type: 'events_started', timestamp: new Date().toISOString(), read: false, metadata: { title: 'The Art Bazaar is live!', description: 'The community event has started.', image: 'https://x/e.png' } },
+      { id: 'e2', type: 'events_starts_soon', timestamp: new Date().toISOString(), read: true, metadata: { title: 'Starts in one hour', description: 'Get ready.' } },
+      { id: 'c', type: 'item_sold', timestamp: new Date().toISOString(), read: false, metadata: { title: 'Item sold', description: 'Sold for 120 MANA.' } }
+    ]
+    const { container } = render(<NotificationsPanel notifications={panel(list)} />)
+    const entries = [...container.querySelectorAll('[data-event-entry]')]
+    expect(entries.map((entry) => entry.getAttribute('data-event-entry'))).toEqual(['explorer', 'explorer'])
+    expect(entries[0]).toHaveTextContent('The Art Bazaar is live!')
+    expect(entries[0]!.querySelector('[role="img"][aria-label="Unread"]')).not.toBeNull()
+    expect(entries[1]).toHaveTextContent('Starts in one hour')
+    expect(entries[1]!.querySelector('[role="img"][aria-label="Unread"]')).toBeNull()
+    expect(screen.getByText('Item sold').closest('[data-event-entry]')).toBeNull()
+  })
 })

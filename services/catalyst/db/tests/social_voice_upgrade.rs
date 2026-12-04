@@ -447,6 +447,8 @@ async fn populated_voice_notification_upgrade_preserves_facts_and_replays_its_le
             "0111_shop_escrow_name_write_ahead",
             "0112_shop_escrow_reclaim_retry",
             "0113_world_admission_redemption",
+            "0115_job_projection_revisions",
+            "0116_rate_limit_buckets_unlogged",
         ])
         .collect();
     let done = schema_migrate::migrate(pool, SCHEMA_SQL, MIGRATIONS_SQL)

@@ -71,7 +71,10 @@ CREATE TABLE ops.job_lease_fence (
 -- the sweep. Rows are disposable: losing them re-opens the budgets once. The
 -- database clock supplies the time, so processes share it. No FK: a key is
 -- a wallet, a client address or a pair the limit's owner names.
-CREATE TABLE ops.rate_limit_buckets (
+-- Unlogged: a spend then waits for no write-ahead log flush, which was most
+-- of its cost. The table is empty after a crash or a failover: a promoted
+-- replica starts with no buckets.
+CREATE UNLOGGED TABLE ops.rate_limit_buckets (
     scope text NOT NULL,
     key text NOT NULL,
     full_at timestamp without time zone NOT NULL,
@@ -458,6 +461,7 @@ CREATE TABLE credits.checkouts (
 
 -- /admin/credits/checkouts?address= and the wallet's own checkout history, newest first.
 CREATE INDEX checkouts_address_id_idx ON credits.checkouts (address, id DESC);
+CREATE INDEX checkouts_reversing_idx ON credits.checkouts (id) WHERE status = 'reversing';
 
 -- The fulfilment outbox: one row per charged UNIT (a line of qty N is N
 -- rows, one broker buy each), drained by the `credits-fulfillment` job.

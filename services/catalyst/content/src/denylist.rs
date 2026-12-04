@@ -609,6 +609,7 @@ impl ContentState {
                         tracing::warn!(error = %err, "remote denylist fetch failed; keeping its last list");
                         ctx.error(err.clone());
                     }
+                    anyhow::ensure!(errors.is_empty(), "remote denylist refresh failed: {}", errors.join(", "));
                     ctx.progress(format!("{n} remote ids"));
                     Ok(())
                 }
@@ -618,10 +619,18 @@ impl ContentState {
 
     /// Replaces the operator half of the projection with the table.
     pub async fn load_denylist(&self) -> sqlx::Result<usize> {
-        let _reload = self.denylist.operator_reload.lock().await;
+        let mut installed = self.denylist.operator_reload.lock().await;
+        let revision =
+            crate::shared::cache::projection_revision(&self.pool, "content-denylist").await?;
+        if let Some((seen, count)) = *installed
+            && seen == revision
+        {
+            return Ok(count);
+        }
         let ids = load(&self.pool).await?;
         let n = ids.len();
         self.denylist.set_operator(ids);
+        *installed = Some((revision, n));
         Ok(n)
     }
 
