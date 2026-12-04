@@ -7323,8 +7323,9 @@ caller asks for. It answers no publication under the same rule the registry
 index uses (`shop.chain_cursor`: `indexer`, `network`, `chain_id`,
 `full_history`, `quarantined_at`, `diverged_at`, `folded_block`,
 `folded_at`), over `shop.committee_event` (`network`, `block_number`,
-`log_index`, `member`, `is_member`). The builder reads neither table for the
-committee; it reads the collections subgraph, as above.
+`log_index`, `member`, `is_member`). No request path reads it yet: the
+accounts gate above checks the cursor, and the builder reads neither table
+for the committee; it reads the collections subgraph, as above.
 
 ## Third-party registry
 
