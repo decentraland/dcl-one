@@ -406,6 +406,51 @@ test('overlapping screenshots share one switch to the item view', async () => {
     ['data:image/png;base64,AAAA', 'data:image/png;base64,BBBB']);
 });
 
+test('a view change during a screenshot waits for it to end', async () => {
+  const page = await hatPage('');
+  const from = page.commands.length;
+  const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  // the visitor picks the item view, then the avatar view, and the host sends an update, all
+  // while the capture is in flight: none of it reaches the engine before the capture answers
+  page.click('show-item');
+  page.click('show-avatar');
+  await page.update({});
+  const during = page.commands.slice(from);
+  assert.deepEqual(views(during), [{ op: 'view', item: true, instant: true }, { op: 'screenshot' }]);
+  assert.equal(during.some((command) => command.op === 'camera' && command.autoRotate === true), false);
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  assert.equal(page.response(id).ok, true);
+  // then the view the page holds now, and the turn
+  const after = page.commands.slice(from + during.length);
+  assert.deepEqual(views(after), [{ op: 'view', item: false, instant: true }]);
+  assert.deepEqual(after.filter((command) => command.op === 'camera').map((command) => command.autoRotate), [true]);
+});
+
+test('a screenshot whose switch throws still lets later ones put the view back', async () => {
+  const page = await hatPage('');
+  const push = page.commands.push;
+  page.commands.push = () => { throw new Error('engine gone'); };
+  const failed = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  page.commands.push = push;
+  assert.equal(page.response(failed).ok, false);
+  // the next one switches and switches back as usual
+  const from = page.commands.length;
+  page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  const asked = page.commands.slice(from).find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  assert.deepEqual(views(page.commands.slice(from)), [
+    { op: 'view', item: true, instant: true },
+    { op: 'screenshot' },
+    { op: 'view', item: false, instant: true },
+  ]);
+});
+
 test('the stored view stays in a screenshot of a page that names its view, or one without a size', async () => {
   for (const [query, width, height] of [['&type=avatar', 1024, 1024], ['&mode=marketplace', 1024, 1024], ['', undefined, undefined]]) {
     const shot = await screenshot(query, width, height);

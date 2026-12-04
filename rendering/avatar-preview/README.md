@@ -197,12 +197,15 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
 
 - its screenshots: `getScreenshot(width, height)` renders the view off screen at exactly that size
   with the live look and vertical framing, no controls, and nothing under the subject (no floor
-  shadow or glow, no scene boundaries; the live view keeps them): the subject alone on a
-  transparent background, as the renderer's. On a page that names neither `mode` nor `type`, a
+  shadow or glow, no scene boundaries; the live view keeps them). The background is the live
+  one: with `disableBackground` the subject stands alone on a transparent background, as the
+  renderer's; otherwise the background colour fills it, and in authentication mode the platform
+  is still drawn under the avatar. On a page that names neither `mode` nor `type`, a
   sized screenshot of a wearable that has an item view captures the item view, whichever view the
   visitor last picked. When the page shows the avatar, the visitor sees the item view for the few
   frames of the capture, then the avatar again with its turn, zoom and pan as they were;
-  overlapping screenshots share one switch. Without a size,
+  overlapping screenshots share one switch, and a view change or update during a capture reaches
+  the engine when the last capture ends. Without a size,
   the canvas as it is; an invalid size, one over 4096, or a request while loading fails as the
   renderer's does.
 - its metrics: `getMetrics()` counts the previewed wearable's own model, not the avatar, the

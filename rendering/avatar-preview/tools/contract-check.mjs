@@ -196,9 +196,14 @@ async function runStep(step) {
 
 // the alpha of a PNG data url's `corners`, `bottomRow`, `edges` and `topFifth` pixels, decoded in the page: the
 // highest, and how many of those checked are not fully transparent
+const PIXEL_SETS = ['corners', 'bottomRow', 'topFifth', 'edges'];
 async function alphaOf(dataUrl, which) {
   if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png')) throw new Error('not a PNG data url');
-  return evaluateStrict(`new Promise((done, fail) => {
+  // a misspelled set would check no pixel and pass
+  const sets = [which].flat();
+  const unknown = sets.filter((name) => !PIXEL_SETS.includes(name));
+  if (!sets.length || unknown.length) throw new Error(`unknown pixel set ${JSON.stringify(unknown)}: use ${PIXEL_SETS.join(', ')}`);
+  const seen = await evaluateStrict(`new Promise((done, fail) => {
     const img = new Image();
     img.onerror = () => fail(new Error('the PNG does not decode'));
     img.onload = () => {
@@ -222,6 +227,8 @@ async function alphaOf(dataUrl, which) {
     };
     img.src = ${JSON.stringify(dataUrl)};
   })`);
+  if (!seen?.checked) throw new Error('no pixel was checked');
+  return seen;
 }
 
 if (scenario) {
@@ -246,7 +253,8 @@ if (scenario) {
     try {
       if ('equals' in want) deepStrictEqual(got.value, want.equals);
       if ('rejects' in want && !String(got.error ?? '').includes(want.rejects)) throw new Error(`rejected with ${JSON.stringify(got.error)}`);
-      if ('sameAs' in want && got.value !== (results[want.sameAs] || {}).value) {
+      // two rejected steps have no value each: that is not the same picture
+      if ('sameAs' in want && (got.value === undefined || got.value !== (results[want.sameAs] || {}).value)) {
         // a screenshot's data url runs to megabytes: only whether the two differ is printed
         const other = (results[want.sameAs] || {}).value;
         throw new Error(`differs from step ${want.sameAs} (${String(got.value).length} and ${String(other).length} characters)`);

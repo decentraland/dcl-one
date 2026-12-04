@@ -604,7 +604,8 @@ function cameraFrom(o) {
     op: 'camera',
     alpha: c.alpha, beta: c.beta, radius: c.radius, target: c.target,
     orthographic: o.projection === 'orthographic',
-    autoRotate: autoRotateFor(o),
+    // no turn while a sized capture holds the item view; its end turns it back on
+    autoRotate: state.itemShots === 0 && autoRotateFor(o),
     autoRotateSpeed: o.autoRotateSpeed ?? 0.2,
     interactive,
     dragSpeed: ((mode === 'builder' ? 2 : 0.5) * Math.PI) / 180,
@@ -643,8 +644,11 @@ const saveAvatarShown = (shown) => { try { localStorage.setItem(AVATAR_SHOWN, sh
 
 function showView(o, item) {
   state.view = item ? 'item' : 'avatar';
-  command({ op: 'view', item });
-  command({ op: 'camera', autoRotate: autoRotateFor(o) });
+  // a sized capture holds the item view still: the capture's end sends this view and turn
+  if (state.itemShots === 0) {
+    command({ op: 'view', item });
+    command({ op: 'camera', autoRotate: autoRotateFor(o) });
+  }
   ui.switcher(o);
 }
 
@@ -741,16 +745,20 @@ const controller = {
       const o = options();
       const itemShot = sized && !o.mode && !o.type && !!state.solo && !state.locked
         && (state.view !== 'item' || state.itemShots > 0);
-      if (itemShot && state.itemShots++ === 0) {
-        command({ op: 'camera', autoRotate: false });
-        command({ op: 'view', item: true, instant: true });
-      }
+      let held = false;
       try {
+        if (itemShot) {
+          held = true;
+          if (state.itemShots++ === 0) {
+            command({ op: 'camera', autoRotate: false });
+            command({ op: 'view', item: true, instant: true });
+          }
+        }
         const reply = await request('screenshot', sized ? { width, height } : {});
         return `data:image/png;base64,${reply.png}`;
       } finally {
-        // back to the page's view, as an update meanwhile may have set it
-        if (itemShot && --state.itemShots === 0) {
+        // back to the page's view, as an update or a click meanwhile may have set it
+        if (held && --state.itemShots === 0) {
           command({ op: 'view', item: state.view === 'item', instant: true });
           command({ op: 'camera', autoRotate: autoRotateFor(options()) });
         }
