@@ -275,6 +275,36 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
 A named default emote plays once in the marketplace, then the avatar idles; it loops in the
 builder.
 
+### Accepted differences from wearable-preview
+
+Measured against `wearable-preview.decentraland.org` with `unity=true`, the renderer the Sites pages
+get today, with the same options. These stay as they are:
+
+- Rarity background: a marketplace item (`contract` with `item` or `token`) sits on its rarity's
+  colour there unless the page sets `background`; here on `#4b4852`.
+- Texture-only wearables (an `eyes`, `eyebrows` or `mouth` item made of images): there the item view
+  draws them flat on the background; here the item view shows nothing.
+- `dcl://base-avatars/<name>` in `urn`: there the load fails (`Could not resolve urn`); here the urn is
+  left out and the avatar loads without it. A urn with a token id after the item id resolves on both.
+- Without a profile, the avatar there wears the stock profile `default1`'s outfit and colours on the
+  page's body shape (else male); here it wears only the requested items and the base body.
+- `cameraX`, `cameraY`, `cameraZ`: there a change of turn, tilt and distance from the Babylon
+  preview's default camera (`cameraY=1` alone leaves the view as it is); here an absolute camera
+  position (`cameraY=1` alone puts the camera inside the avatar).
+- `showThumbnailBoundaries` turns the floor's shadow and glow off there, and `shadow=off`, `glow=off`
+  turn either off; here the floor stays and those two options are not read.
+- `nftServerUrl` in an `update`: read there as the marketplace server, ignored here (it is read from
+  the URL).
+- A page with neither `mode` nor `type` that offers no switcher and names a urn (`disableSwitcher`,
+  or controls hidden by `hideControls`, `zoom`, `wheelZoom`, `showThumbnailBoundaries` or a static
+  camera): there it opens on the avatar; here on the item, since its visitor cannot pick a view.
+- The look: the avatar has a dark outline there, around the silhouette and along inner edges such as
+  hair strands, which the WebGL2 module has none of and the WebGPU module draws only faintly; edges
+  are smoothed by FXAA in the WebGL2 module. The canvas renders at the page's CSS pixel size, so on
+  a high-density screen (a phone at device scale 3) the avatar's edges are visibly stepped, where
+  the renderer draws at device pixels; and on a narrow phone panel the renderer frames the avatar
+  larger.
+
 Still to come: configurator mode, the Unity renderer's avatar creator (`Scripts/Configurator/` in
 `decentraland/unity-explorer`'s `avatar-preview-renderer`, read at
 `149b712d392420603c83b773a6d2f0463cb4685b`). It is a wizard drawn by the renderer,
