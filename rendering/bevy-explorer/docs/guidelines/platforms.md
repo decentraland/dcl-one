@@ -67,13 +67,16 @@ sees a `cfg`. Backend functionality that only one caller needs lives next to tha
   outgrow its cap unnoticed, and the entry ranks as unused until it is read. Reads go through
   `web_cache::find`, which records the use. How the cap and the least-recently-used eviction
   work is in `web_cache.rs` and `deploy/web/service_worker.js`.
-- **A url download leaves the browser's cache out.** A download that is not named by a content
-  hash (a profile's face, a url a scene gives) is sent with the `reload` cache mode
-  (`skips_browser_cache` in `crates/ipfs/src/download.rs`). The page shows some of those urls in
-  an `<img>`, a request without an `Origin`, and a server that sends its CORS headers only to a
-  request with one, and no `Vary`, leaves the browser a copy that fails the engine's request.
-  The engine's own cache is read first, so a url it holds is not downloaded again. Content
-  hashes keep the browser's cache: catalysts send the header to every request.
+- **A url download leaves the browser's cache out, until the profile image host is fixed.** A
+  stopgap, to remove with decentraland/dcl-one#3483. A download keyed by its url (a profile's
+  face, a url a scene gives) is sent with the `reload` cache mode (`skips_browser_cache` in
+  `crates/ipfs/src/download.rs`). `profile-images.decentraland.org` redirects a face to a bucket
+  that sends its CORS headers only to a request with an `Origin`, and `Vary: Origin` on no other
+  answer. The page shows the player's own face in an `<img>`, a request without an `Origin`, so
+  the browser holds a copy without the headers and answers the engine's request with it, which
+  fails. The engine's own cache is read first, so a url it holds is not downloaded again. A
+  download named by a content hash, and one with no cache key (preview content, an inline
+  entity's files), keep the browser's cache.
 - **Two GPUs: Chrome takes the low-power one.** On a laptop with integrated and discrete GPUs,
   Chrome's WebGPU renders on the integrated one while native wgpu takes the discrete one: on one
   laptop the same web build ran much slower (measurements (evidence supplied for the task)).
