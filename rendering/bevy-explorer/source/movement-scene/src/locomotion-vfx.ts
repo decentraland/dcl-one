@@ -3,7 +3,7 @@
 // its own movement model and draws them with the SDK's ParticleSystem, from a fixed set of emitters that cost nothing
 // while they wait.
 import {
-  AvatarAnchorPointType, AvatarAttach, EasingFunction, engine, Entity, Material, MeshRenderer, ParticleSystem,
+  AvatarAnchorPointType, AvatarAttach, AvatarMovementInfo, EasingFunction, engine, Entity, Material, MeshRenderer, ParticleSystem,
   PBParticleSystem, PBParticleSystem_BlendMode, PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace,
   Transform, Tween, VisibilityComponent,
 } from '@dcl/sdk/ecs'
@@ -542,9 +542,17 @@ export class GliderRibbons implements Wind {
 // ---------------------------------------------------------------- warm-up
 
 // The first time the engine draws an effect it compiles the effect's shaders and loads its texture; on web that froze
-// the page for 0.35 to 0.5 s, once for each effect. The scene draws an unseen copy of each effect from its start for
-// WARM_UP_TIME s of the engine's frames, then removes the copies.
+// the page for 0.35 to 0.5 s, once for each effect. The scene draws an unseen copy of each effect from its start, and
+// removes the copies WARM_UP_TIME s of the engine's frames after its first tick with the player in the world.
 export const WARM_UP_TIME = 3;
+
+// Whether the player is in the world, where the engine draws the scene's particles. The scene ticks from the start,
+// but while the realm loads the player is out of the world: the engine emits no particle of a scene the player is not
+// in, and plays no animation a scene publishes for the player. Once it plays the published animation, it reports the
+// animation's state to the scene.
+export function playerInWorld(): boolean {
+  return AvatarMovementInfo.getOrNull(engine.PlayerEntity)?.activeAnimationState !== undefined;
+}
 
 // Sets an unseen copy of an effect on an entity under the player's.
 export type WarmUpCopy = (entity: Entity) => void;
@@ -579,8 +587,9 @@ export const unseenRibbon: WarmUpCopy = (entity) => {
 // The effects in use: the dust (the footsteps' too) and the ring share their shaders and texture; the wind has its own.
 export const EFFECT_WARM_UPS: WarmUpCopy[] = [unseenParticles(DUST.particles), unseenParticles(GLIDER_WIND)];
 
-// The unseen copies, under `parent` (the player's entity, at its feet, in view), from now for WARM_UP_TIME.
-export function warmUpEffects(parent: Entity, copies: WarmUpCopy[]): Entity[] {
+// The unseen copies, under `parent` (the player's entity, at its feet, in view), from now until WARM_UP_TIME after the
+// first tick that `inWorld`.
+export function warmUpEffects(parent: Entity, copies: WarmUpCopy[], inWorld: () => boolean = playerInWorld): Entity[] {
   const entities = copies.map((copy) => {
     const entity = engine.addEntity();
     Transform.create(entity, { parent });
@@ -588,7 +597,13 @@ export function warmUpEffects(parent: Entity, copies: WarmUpCopy[]): Entity[] {
     return entity;
   });
   let left = WARM_UP_TIME;
+  let arrived = false;
   const warmUp = (dt: number) => {
+    // the frames before this tick may have been out of the world
+    if (!arrived) {
+      arrived = inWorld();
+      return;
+    }
     left -= dt;
     if (left > 0) return;
     for (const entity of entities) engine.removeEntity(entity);

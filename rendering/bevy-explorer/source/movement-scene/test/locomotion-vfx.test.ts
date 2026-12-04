@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  AvatarAnchorPointType, AvatarAttach, engine, Entity, Material, MeshRenderer, MoveRotateScale, ParticleSystem,
+  AvatarAnchorPointType, AvatarAttach, AvatarMovementInfo, engine, Entity, Material, MeshRenderer, MoveRotateScale, ParticleSystem,
   PBParticleSystem, PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform, Tween, VisibilityComponent,
 } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
@@ -9,7 +9,7 @@ import { AnimationParameters } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
   GLIDER_WIND, GLIDER_WING_HEIGHT, GliderRibbons, GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents,
-  MovementTick, movementTick, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, UNSEEN_SIZE, unseenRibbon, WARM_UP_TIME,
+  MovementTick, movementTick, playerInWorld, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, UNSEEN_SIZE, unseenRibbon, WARM_UP_TIME,
   warmUpEffects, Wind,
 } from '../src/locomotion-vfx'
 import { LOCOMOTION } from '../src/character-animator'
@@ -657,15 +657,38 @@ test("an unseen ribbon is a streak's box and material, far under a pixel", () =>
   assert.ok(UNSEEN_SIZE <= 0.001)
 })
 
-test('the warm-up copies play under the player from the start for WARM_UP_TIME of the engine frames, then go', async () => {
-  const entities = warmUpEffects(engine.PlayerEntity, EFFECT_WARM_UPS)
+test('the warm-up copies play under the player from the start, until WARM_UP_TIME after its first tick in the world', async () => {
+  let inWorld = false
+  const entities = warmUpEffects(engine.PlayerEntity, EFFECT_WARM_UPS, () => inWorld)
   assert.equal(entities.length, EFFECT_WARM_UPS.length)
   for (const entity of entities) assert.equal(Transform.get(entity).parent, engine.PlayerEntity)
   const present = () => entities.filter((e) => ParticleSystem.getOrNull(e) !== null).length
+  // the realm loads: the scene ticks with the player out of the world, where the engine draws none of its particles
+  await engine.update(WARM_UP_TIME * 2)
+  await engine.update(1)
+  assert.equal(present(), entities.length, 'kept while the player is out of the world')
+  inWorld = true
+  await engine.update(5) // the first tick in the world, whose frames were out of it
   await engine.update(WARM_UP_TIME - 1.5)
   await engine.update(1)
   assert.equal(present(), entities.length, 'still warming up')
   await engine.update(0.5)
   assert.equal(present(), 0, 'gone')
   await engine.update(1)
+})
+
+test('the player is in the world once the engine reports the animation the scene publishes for it', () => {
+  const info = {
+    stepTime: DT, previousStepTime: DT, requestedVelocity: undefined, actualVelocity: undefined,
+    externalVelocity: undefined, activeAvatarLocomotionSettings: undefined, activeInputModifier: undefined,
+  }
+  assert.equal(playerInWorld(), false, 'no movement info')
+  AvatarMovementInfo.createOrReplace(engine.PlayerEntity, info)
+  assert.equal(playerInWorld(), false, 'movement info without the animation: out of the world')
+  AvatarMovementInfo.createOrReplace(engine.PlayerEntity, {
+    ...info,
+    activeAnimationState: { src: LOCOMOTION.idle, loop: true, speed: 1, idle: true, playbackTime: 0, duration: 1, loopCount: 0 },
+  })
+  assert.equal(playerInWorld(), true)
+  AvatarMovementInfo.deleteFrom(engine.PlayerEntity)
 })
