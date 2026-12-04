@@ -32,9 +32,14 @@ struct CheckResult {
 }
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Report {
     status: Status,
     details: BTreeMap<&'static str, CheckResult>,
+    /// The API process count this process divides its in-memory limits by
+    /// (`FLEET_API_PROCESSES`). It differs from the processes that run when
+    /// the setting was not changed with the replica count.
+    api_processes: u32,
 }
 
 type Check = Box<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>;
@@ -88,7 +93,11 @@ impl Checks {
         } else {
             Status::Fail
         };
-        Report { status, details }
+        Report {
+            status,
+            details,
+            api_processes: crate::shared::fleet_share::api_processes(),
+        }
     }
 
     fn router(self) -> Router {
@@ -223,6 +232,7 @@ mod tests {
                 StatusCode::SERVICE_UNAVAILABLE,
                 json!({
                     "status": "fail",
+                    "apiProcesses": 1,
                     "details": {
                         "reader": {"required": true, "status": "fail"},
                         "server": {"required": true, "status": "pass"}
@@ -238,6 +248,7 @@ mod tests {
                 StatusCode::OK,
                 json!({
                     "status": "pass",
+                    "apiProcesses": 1,
                     "details": {
                         "reader": {"required": true, "status": "pass"},
                         "server": {"required": true, "status": "pass"}

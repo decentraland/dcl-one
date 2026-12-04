@@ -694,6 +694,51 @@ async fn seed_paid_purchase(pool: &PgPool, addr: &str, pi: &str, credits: &str, 
     .unwrap();
 }
 
+/// With one reader connection, its first release is the boundary between
+/// autocommit statements. The count and page must both precede the purchase.
+#[tokio::test]
+async fn credit_order_history_counts_the_snapshot_that_supplies_its_page() {
+    let Some(db) = crate::test_db::OwnDatabase::create("order_history_snapshot").await else {
+        return;
+    };
+    let address = scratch_wallet().address;
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_release({
+            let armed = armed.clone();
+            let writer = db.pool.clone();
+            let address = address.clone();
+            move |_, _| {
+                let (armed, writer, address) = (armed.clone(), writer.clone(), address.clone());
+                Box::pin(async move {
+                    if armed.swap(false, Ordering::SeqCst) {
+                        seed_paid_purchase(&writer, &address, "pi_history_snapshot", "10", 100)
+                            .await;
+                    }
+                    Ok(true)
+                })
+            }
+        })
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    armed.store(true, Ordering::SeqCst);
+    let credits = Credits::new(reader.clone());
+    let before = credits
+        .credit_orders_history(&address, 10, 0, 10, 0)
+        .await
+        .unwrap();
+    assert_eq!((before.total, before.orders.len()), (0, 0));
+    let after = credits
+        .credit_orders_history(&address, 10, 0, 10, 0)
+        .await
+        .unwrap();
+    assert_eq!((after.total, after.orders.len()), (1, 1));
+    reader.close().await;
+    db.drop().await;
+}
+
 async fn purchase_revoked(pool: &PgPool, pi: &str) -> String {
     sqlx::query_scalar::<_, String>(
         "SELECT revoked_credits::text FROM credits.purchases WHERE stripe_payment_intent = $1",
@@ -8446,7 +8491,25 @@ where
 /// ending the listener, and an unflag releases the one wallet it names.
 #[tokio::test]
 async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_releases_it() {
-    let Some(pool) = pool().await else { return };
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    // Sequence increments survive rollback, so only the first flag write aborts.
+    sqlx::raw_sql(
+        "CREATE SEQUENCE credits.flag_test_attempt;
+         CREATE FUNCTION credits.abort_first_flag() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF nextval('credits.flag_test_attempt') = 1 THEN
+                 RAISE EXCEPTION 'retry the flag' USING ERRCODE = '40001';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER abort_first_flag BEFORE INSERT ON credits.wallet_flags
+             FOR EACH ROW EXECUTE FUNCTION credits.abort_first_flag()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let credits = Credits::new(pool.clone());
     let addr = scratch_wallet().address;
     let other = scratch_wallet().address;
@@ -14602,4 +14665,39 @@ async fn pack_authority_lock_timeout_releases_backend_and_restores_pool_limits()
     assert_eq!(after_success, before);
     reader.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn fulfillment_attaches_common_maintenance_and_only_capable_purchase_workers() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    for (broker, capable) in [
+        (MockBroker::unconfigured(), false),
+        (MockBroker::configured(), true),
+    ] {
+        let state = state_with(
+            pool.clone(),
+            StateCfg::default(),
+            FakeMarket::default(),
+            broker,
+        );
+        let jobs = crate::jobs::Jobs::new();
+        state
+            .outbox_worker()
+            .spawn(&jobs, std::time::Duration::from_secs(60));
+        let reports = jobs.report();
+        assert!(
+            reports
+                .iter()
+                .any(|j| j.name == "credits-fulfillment-maintenance")
+        );
+        assert_eq!(
+            reports
+                .iter()
+                .any(|j| j.name == super::fulfillment::FULFILLMENT_JOB_NAME),
+            capable
+        );
+        jobs.shutdown(std::time::Duration::from_secs(5)).await;
+    }
 }

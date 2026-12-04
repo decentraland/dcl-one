@@ -101,13 +101,13 @@ struct Served {
 /// every pass or overlay change and periodically on every serving replica.
 pub struct Snapshot {
     inner: RwLock<Arc<Served>>,
-    reload: tokio::sync::Mutex<()>,
+    reload: tokio::sync::Mutex<Option<i64>>,
 }
 
 impl Default for Snapshot {
     fn default() -> Self {
         Self {
-            reload: tokio::sync::Mutex::new(()),
+            reload: tokio::sync::Mutex::new(None),
             inner: RwLock::new(Arc::new(Served {
                 list: Arc::new(Denylist::default()),
                 wallets: HashSet::new(),
@@ -133,7 +133,11 @@ impl Snapshot {
     pub async fn reload(&self, pool: &PgPool) -> sqlx::Result<()> {
         // A periodic read started before an admin write must not finish after
         // that write's own reload and replace its newer snapshot.
-        let _reload = self.reload.lock().await;
+        let mut installed = self.reload.lock().await;
+        let revision = crate::shared::cache::projection_revision(pool, "explorer-denylist").await?;
+        if *installed == Some(revision) {
+            return Ok(());
+        }
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT DISTINCT ON (wallet) wallet, wallet_raw FROM (
                  SELECT wallet, wallet_raw, 0 AS pri FROM explore_api.denylist_users
@@ -154,6 +158,7 @@ impl Snapshot {
             list: Arc::new(Denylist { users }),
             wallets,
         });
+        *installed = Some(revision);
         Ok(())
     }
 }

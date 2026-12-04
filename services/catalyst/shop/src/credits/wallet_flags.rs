@@ -13,6 +13,8 @@
 //! returns to standby. Notifications committed between the new holder's claim
 //! and its `LISTEN` can still be lost.
 
+use std::time::Duration;
+
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
@@ -80,13 +82,42 @@ pub async fn run_fenced(
             _ = cancel.cancelled() => return Ok(()),
             notification = listener.recv() => notification?,
         };
-        match apply_fenced(credits, notification.payload(), fence).await {
-            Ok(()) => {}
-            Err(ApiError::Conflict(refused)) if fence.is_some() => {
-                anyhow::bail!("wallet flags: lease taken: {refused}");
+        let mut delay = Duration::from_millis(250);
+        loop {
+            match apply_fenced(credits, notification.payload(), fence).await {
+                Ok(()) => break,
+                Err(ApiError::Conflict(refused)) if fence.is_some() => {
+                    anyhow::bail!("wallet flags: lease taken: {refused}");
+                }
+                Err(ApiError::Database(error)) if retryable(&error) => {
+                    tracing::warn!(?error, ?delay, "wallet flags: retrying notification");
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Ok(()),
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                    delay = (delay * 2).min(Duration::from_secs(5));
+                }
+                Err(error) => {
+                    tracing::warn!(?error, "wallet flags: notification not applied");
+                    break;
+                }
             }
-            Err(error) => tracing::warn!(?error, "wallet flags: notification not applied"),
         }
+    }
+}
+
+// Retry only failures known to precede acquisition or abort the transaction.
+// A disconnect during commit has an ambiguous outcome and replay could duplicate audit entries.
+fn retryable(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::PoolTimedOut => true,
+        sqlx::Error::Database(error) => {
+            matches!(
+                error.code().as_deref(),
+                Some("40001" | "40P01" | "55P03" | "57014")
+            )
+        }
+        _ => false,
     }
 }
 
