@@ -21,9 +21,9 @@ const scrollLeft = () => page.evaluate<number>(`document.querySelector("[data-ca
 const overflow = () => page.evaluate<number>(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
 
 describe.each([
-  [390, 40],
-  [1440, 28],
-])("an Events rail at %i px", (width, size) => {
+  [390, 40, "rgba(255, 255, 255, 0.1)"],
+  [1440, 28, "rgba(255, 255, 255, 0.2)"],
+])("an Events rail at %i px", (width, size, hovered) => {
   beforeAll(async () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
     await page.load();
@@ -38,6 +38,13 @@ describe.each([
     // Touch keeps scrolling the track, and the dots stay under it.
     expect(await page.evaluate<string>(`getComputedStyle(document.querySelector("[data-card]").parentElement).overflowX`)).toBe("auto");
     expect(await page.evaluate<number>(`document.querySelectorAll('[aria-label^="Page "]').length`)).toBe(4);
+  });
+
+  it("takes the hover background only from 768px up", async () => {
+    const point = await page.center('[aria-label="Show next live scenes"]');
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+    await page.until(`getComputedStyle(document.querySelector('[aria-label="Show next live scenes"]')).backgroundColor === ${JSON.stringify(hovered)}`);
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
   });
 
   it("pages forward with the next arrow and back with the previous one", async () => {

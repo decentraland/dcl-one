@@ -19,13 +19,14 @@
     transition: background-color 100ms ease-out;
   }
 
-  .root[data-viewport='mobile'] {
+  .root[data-viewport='mobile'],
+  .root[data-viewport='responsive'] {
     --nav-arrow-size: 40px;
   }
 
-  @media (max-width: 767px) {
+  @media (min-width: 768px) {
     .root[data-viewport='responsive'] {
-      --nav-arrow-size: 40px;
+      --nav-arrow-size: 28px;
     }
   }
 

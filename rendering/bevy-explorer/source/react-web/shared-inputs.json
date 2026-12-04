@@ -19514,7 +19514,7 @@
     },
     {
       "path": "library/ui/components/NavArrow/NavArrow.module.css",
-      "sha256": "0768b8ba9f301c155e7668901456ebc8bf92b5c3c17589071abe9121675aaabf"
+      "sha256": "401f38510cb880023849380e08ef2fcd4cada937f2fd4b8cf7a0330eb26a95e6"
     },
     {
       "path": "library/ui/components/NavArrow/NavArrow.tsx",
