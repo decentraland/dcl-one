@@ -286,6 +286,16 @@ the Polygon chain the catalogue indexes (`MARKETPLACE_INDEX_CHAIN_ID_MATIC`) via
 wearables of a holder read this index alone, on every chain, so they answer 503 until it publishes
 the full registry history. On Polygon the builder reads it alone too, and its third-party routes
 answer 503 until then.
+On a Sepolia node that index walks Amoy's `TPRV3` from block 12,126,197, and nothing else answers
+for the registry: let that walk publish before rolling this build out to the node. Enable
+`MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` on the index worker, wait for its publication,
+then roll out the API. While the walk catches up, and whenever it stalls past the readiness window,
+`/lambdas/third-party-integrations` and its `providers` and `managers` legs answer 503
+`third-party-registry-index`, and the third-party leg of `/explorer/{address}/wearables` and
+`/lambdas/explorer/{address}/wearables` answers lamb2's 502 fetcher error for every holder. With
+the index switched off those holder routes answer the same 503 as the provider routes. The builder
+keeps reading `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` on Amoy, so its third-party decisions are
+unaffected by that window.
 The NFT worker supplies wallet holdings for open mappings.
 
 The marketplace historical holdings API serves the subgraph worker at
