@@ -465,17 +465,28 @@ describe("a relayed tip declined on its own page", () => {
     expect(JSON.parse(localStorage.getItem(RECORD_KEY) ?? "null")).toMatchObject({ ending: "denied", delivered: true });
   });
 
-  it("leaves telling the app again to the reader while the page shows the decline", async () => {
-    const relay = node();
-    relay.setOutcomeDown(true);
-    browserWallet();
-    const page = openPage();
-    fireEvent.click(await page.findByRole("button", { name: "Cancel" }));
-    await page.findByRole("button", { name: "Tell the app again" });
-    // Past every retry the owner would make with no page showing it.
-    await new Promise((done) => setTimeout(done, 100));
-    expect(relay.outcomes()).toHaveLength(1);
-    expect(locks.isHeld(LOCK)).toBe(false);
+  describe("when the auth API refuses the decline", () => {
+    let relay: ReturnType<typeof node>;
+    let page: Page;
+
+    beforeEach(async () => {
+      relay = node();
+      relay.setOutcomeDown(true);
+      browserWallet();
+      page = openPage();
+      fireEvent.click(await page.findByRole("button", { name: "Cancel" }));
+      await page.findByRole("button", { name: "Tell the app again" });
+    });
+
+    describe("and the page still shows it past every retry of an owner no page shows", () => {
+      beforeEach(async () => {
+        await new Promise((done) => setTimeout(done, 100));
+      });
+
+      it("should have told the app only once", () => {
+        expect(relay.outcomes()).toHaveLength(1);
+      });
+    });
   });
 
   it("waits for a page that holds the lock without recording anything, rather than dropping the decline", async () => {

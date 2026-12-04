@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { forgetSubmissionOwners, ownSubmission, submissionOwner, type OwnerView } from "./auth-relayed-owner";
+import { forgetSubmissionOwners, ownSubmission, submissionOwner, type OwnerView, type SubmissionOwner } from "./auth-relayed-owner";
 import { claimRelayedSubmission, readRelayedSubmission, type SubmissionClaim } from "./auth-relayed-submissions";
 import { installFakeLocks, type FakeLocks } from "./auth-web-locks-fixture";
 
@@ -97,18 +97,33 @@ describe("a relayed request's owner", () => {
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: true });
   });
 
-  it("retries nothing on its own once a page shows it again", async () => {
-    refuseTheHash();
-    const deliver = authApi();
-    const owner = ownSubmission(REQUEST, await claim(), SENDER, deliver, RETRIES);
-    owner.settle(SENT);
-    // The refusal lands and a page shows the owner in one turn of the loop, before the first retry is due.
-    for (let turn = 0; turn < 100 && owner.view().delivery !== "failed"; turn += 1) await Promise.resolve();
-    expect(owner.view().delivery).toBe("failed");
-    owner.subscribe(() => {});
-    await new Promise((done) => setTimeout(done, 40));
-    expect(deliver).toHaveBeenCalledTimes(1);
-    expect(locks.isHeld(LOCK)).toBe(true);
+  describe("when the app refuses an outcome no page shows", () => {
+    let deliver: ReturnType<typeof authApi>;
+    let owner: SubmissionOwner;
+
+    beforeEach(async () => {
+      refuseTheHash();
+      deliver = authApi();
+      owner = ownSubmission(REQUEST, await claim(), SENDER, deliver, RETRIES);
+      owner.settle(SENT);
+      // The refusal lands without a turn of the timers, so the first retry isn't due yet.
+      for (let turn = 0; turn < 100 && owner.view().delivery !== "failed"; turn += 1) await Promise.resolve();
+    });
+
+    describe("and a page shows it before the first retry is due", () => {
+      beforeEach(async () => {
+        owner.subscribe(() => {});
+        await new Promise((done) => setTimeout(done, 40));
+      });
+
+      it("should retry nothing on its own", () => {
+        expect(deliver).toHaveBeenCalledTimes(1);
+      });
+
+      it("should keep the lock", () => {
+        expect(locks.isHeld(LOCK)).toBe(true);
+      });
+    });
   });
 
   it("lets go after a bounded number of attempts once no page shows it, so another page can recover", async () => {
