@@ -652,3 +652,15 @@ test('a camera call during a screenshot that holds the item view waits for the v
   assert.deepEqual(calls.map((command) => command.op === 'zoomBy' ? ['zoomBy', command.radius] : command.offset ? ['offset', command.offset] : ['alpha', command.alpha]),
     [['zoomBy', -1.5], ['offset', [0, 0.3, 0]], ['alpha', 0.5], ['zoomBy', 1]]);
 });
+
+test('zoomScale reaches the engine as extra zoom over the fitted builder view, from an update too', async () => {
+  const page = await hatPage('&type=avatar&mode=builder&zoom=41.666666666666664&wheelZoom=5&wheelStart=50');
+  const lastCamera = () => page.commands.filter((command) => command.op === 'camera' && 'zoomStart' in command).at(-1);
+  assert.equal(lastCamera().zoomScale, 1);
+  await page.update({ zoomScale: 3 });
+  const camera = lastCamera();
+  assert.equal(camera.zoomScale, 3);
+  // the zoom range and the radius stay as they were: the scale is on top of them
+  assert.equal(camera.radius, page.commands.filter((command) => command.op === 'camera' && 'zoomStart' in command)[0].radius);
+  assert.equal(camera.fitSubject, true);
+});

@@ -166,6 +166,9 @@ pub enum Command {
         zoom_max: Option<f32>,
         /// the zoom a reset starts at, within the range
         zoom_start: Option<f32>,
+        /// extra zoom over the zoom and its range (`zoomScale`): 2 shows the subject twice as large,
+        /// fitted or not, and the zoom steps keep their size
+        zoom_scale: Option<f32>,
         /// bring the measured middle of a fitted subject onto the view axis (the default); off, the
         /// avatar view keeps aiming at `target` and the item view at the item's origin, as the
         /// Unity renderer aims at the subject's own origin
@@ -411,6 +414,8 @@ pub struct OrbitCamera {
     pub zoom_max: f32,
     /// where a reset puts `zoom`
     pub zoom_start: f32,
+    /// extra zoom over `zoom`, outside its range and steps
+    pub zoom_scale: f32,
     /// a fitted avatar's middle is brought onto the view axis
     pub auto_center: bool,
     /// the drag pan, across and up the screen
@@ -477,6 +482,7 @@ impl Default for OrbitCamera {
             zoom_min: 1.0 / 1.5,
             zoom_max: 2.0,
             zoom_start: 1.0,
+            zoom_scale: 1.0,
             auto_center: true,
             pan: Vec2::ZERO,
             offset: Vec3::ZERO,
@@ -507,10 +513,11 @@ impl Default for OrbitCamera {
 impl OrbitCamera {
     /// Where the camera stands from the target, at the current zoom.
     pub fn distance(&self) -> f32 {
+        let zoom = self.zoom * self.zoom_scale;
         if self.item_view {
-            self.item_distance / self.zoom
+            self.item_distance / zoom
         } else {
-            self.radius * self.fit / self.zoom
+            self.radius * self.fit / zoom
         }
     }
 
@@ -901,12 +908,16 @@ fn apply_commands(
                 zoom_min,
                 zoom_max,
                 zoom_start,
+                zoom_scale,
                 auto_center,
                 reset,
                 fit_subject,
                 fixed,
                 offset,
             } => {
+                if let Some(v) = zoom_scale {
+                    orbit.zoom_scale = if v > 0.0 { v } else { 1.0 };
+                }
                 if let Some(v) = zoom_min {
                     orbit.zoom_min = v.max(0.05);
                 }
@@ -2342,6 +2353,27 @@ mod tests {
         };
         orbit.set_offset(Vec3::new(0.4, -0.8, 1.0));
         assert_eq!(orbit.slide(), Vec3::new(0.1, -0.2, 1.0));
+    }
+
+    #[test]
+    fn the_zoom_scale_brings_a_fitted_view_closer_and_leaves_the_zoom_steps_alone() {
+        let mut orbit = OrbitCamera {
+            fit_subject: true,
+            fit: 1.5,
+            ..default()
+        };
+        let plain = orbit.distance();
+        orbit.zoom_scale = 3.0;
+        assert!((orbit.distance() - plain / 3.0).abs() < 1e-5);
+        // a step moves the zoom as it would unscaled, and the view by the same share
+        let stepped = babylon_radius_step(orbit.zoom, -0.75, orbit.zoom_min, orbit.zoom_max);
+        assert!((stepped - babylon_radius_step(1.0, -0.75, 1.0 / 1.5, 2.0)).abs() < 1e-6);
+        orbit.zoom = stepped;
+        assert!((orbit.distance() - plain / 3.0 / stepped).abs() < 1e-5);
+        // the item view takes it too
+        orbit.item_view = true;
+        orbit.zoom = 1.0;
+        assert!((orbit.distance() - orbit.item_distance / 3.0).abs() < 1e-5);
     }
 
     #[test]

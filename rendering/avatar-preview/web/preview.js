@@ -586,9 +586,7 @@ function cameraFrom(o) {
     c.alpha = Math.atan2(dx, dz);
     c.beta = Math.asin(dy / c.radius);
   } else {
-    // `zoomScale` is extra zoom over the rest, as the Unity renderer takes it: 2 shows the subject
-    // twice as large
-    c.radius = DEFAULT_RADIUS / (o.zoomScale > 0 ? o.zoomScale : 1);
+    c.radius = DEFAULT_RADIUS;
   }
   const mode = modeOf(o);
   if (PROFILE_MODES.includes(mode)) {
@@ -609,6 +607,7 @@ function cameraFrom(o) {
       panning: false,
       fitSubject: false,
       fixed: true,
+      zoomScale: 1,
       reset: true,
     };
   }
@@ -633,6 +632,9 @@ function cameraFrom(o) {
     zoomMin: zoom.min,
     zoomMax: zoom.max,
     zoomStart: zoom.start,
+    // `zoomScale` is extra zoom over the zoom and its range, as the Unity renderer takes it: 2 shows
+    // the subject twice as large, fitted (the builder view) or not, and the zoom steps keep their size
+    zoomScale: o.zoomScale > 0 ? o.zoomScale : 1,
     autoCenter: !o.disableAutoCenter,
     // the builder view fits the avatar whatever its size, as the renderer's builder camera does
     fitSubject: mode === 'builder',
