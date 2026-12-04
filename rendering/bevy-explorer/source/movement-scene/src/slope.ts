@@ -10,11 +10,11 @@ export type Slope = {
   angle: number; // from the vertical (degrees), of the steep face the avatar rests on; 0: none
   entered: boolean; // the first tick on a steep face
   stuck: boolean; // on a steep face this tick and the last, having moved at most STUCK_SPEED between them
-  sliding: boolean; // the slide pose's target: on a face SLIDE_ANGLE or steeper, stuck or not
+  slidePose: boolean; // the slide pose's target: on a face SLIDE_ANGLE or steeper, stuck or not
 };
 
 export function noSlope(): Slope {
-  return { angle: 0, entered: false, stuck: false, sliding: false };
+  return { angle: 0, entered: false, stuck: false, slidePose: false };
 }
 
 // The slope after a tick that finds the avatar on a face of `angle` (0: none), having moved at `speed` (m/s) since the
@@ -24,7 +24,7 @@ export function nextSlope(s: Slope, angle: number, speed: number) {
   s.angle = angle;
   s.entered = angle > 0 && !was;
   s.stuck = angle > 0 && was && speed <= STUCK_SPEED;
-  s.sliding = angle >= SLIDE_ANGLE;
+  s.slidePose = angle >= SLIDE_ANGLE;
 }
 
 // This tick's slope, for the vertical model and the animation.

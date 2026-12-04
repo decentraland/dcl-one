@@ -62,11 +62,15 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
   ahead of the riser and reaches the tread with the face; a slower one climbs once it touches the
   face, over 0.1s;
 - steep face: off walkable ground, on a face steeper than 46.5 degrees, the avatar slides down
-  at g along the face (`src/slope.ts`). The reply sends the vertical speed that collide-and-slide
-  turns into the slide, and each tick takes the speed the avatar moved at. Sliding, it is in the
-  air for the jump, and the glider stays closed. Faces that hold it still (moving at most
-  0.19m/s) leave it stuck, which counts as ground: no fall speed builds up and a press jumps from
-  the ground. The edge of a step or a ledge is no steep face.
+  at g along the face, less a scene's steady force up (`src/slope.ts`). The reply sends the
+  vertical speed that collide-and-slide turns into the slide, and a push's speed as in the air;
+  each tick takes the speed the avatar moved at. A slide that leaves a face and reaches one again
+  before the ground keeps its speed. Sliding, it is in the air for the jump, and the glider stays closed.
+  Faces that hold it still (moving at most 0.19m/s) leave it stuck, which counts as ground: no
+  fall speed builds up, a press jumps from the ground, and the reply presses down the face at
+  0.3m/s so the avatar slides again once they let it go. The edge of a step or a ledge is no
+  steep face, except the corner of a ledge over a drop deeper than the ground ray's 3.6m,
+  touched more than about 85.5 degrees from the vertical.
 
 It reads the ground with four casts a tick: the avatar's capsule and a ray down from the feet,
 the capsule along the facing (1.3m) and a ray down onto the tread past the face that cast finds.

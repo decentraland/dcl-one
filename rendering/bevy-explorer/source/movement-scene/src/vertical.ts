@@ -125,7 +125,10 @@ export type VState = {
   airLaunched: boolean; // an air jump launched during the last advance
   topY: number; // height a landing stun measures the drop from: the ground, then the avatar's highest since
   stunEndT: number; // steps starting before it are stunned
-  slid: number; // the vertical speed the last reply asked of a slide down a steep face (NaN: none)
+  slid: number; // the vertical speed the last reply moved the avatar at, sliding down a steep face (NaN: none)
+  // the horizontal speed of the last slide down a steep face, which the next face the avatar reaches before the ground
+  // carries on with the fall speed
+  slideH: number;
 };
 const NEVER = -1e9;
 // tolerance of time comparisons (s)
@@ -136,7 +139,7 @@ export function initialVState(): VState {
     vy: 0, vg: 0, ve: 0, va: 0, t: 0, t0: 0, yo: 0, yo0: 0, ye: 0, ye0: 0, groundedLast: false, lastGroundedEnd: NEVER, triggerT: NEVER, consumedT: NEVER,
     jumpCount: 0, glideWanted: false, prop: GlideProp.CLOSED, propT: NEVER, glideOpenT: NEVER, glideClosedT: NEVER,
     launched: false, y: 0, airPressT: NEVER, airLaunchT: NEVER, airLaunched: false,
-    topY: -Infinity, stunEndT: NEVER, pressBack: 0, slid: NaN,
+    topY: -Infinity, stunEndT: NEVER, pressBack: 0, slid: NaN, slideH: 0,
   };
 }
 const vstate: VState = initialVState();
@@ -272,7 +275,7 @@ function vstep(
   if (hover) {
     own = s.vy * h;
   } else if (!onGround || justJumped) {
-    own = glideDrag ? glideMove(s, noGravity, h) : ownMove(s, pressed, noGravity, t0, h, sliding ? sinOf(slope) : 1);
+    own = glideDrag ? glideMove(s, noGravity, h) : ownMove(s, pressed, noGravity, t0, h, sliding ? sinOf(slope) : 0);
   } else {
     s.vy = 0;
     own = 0.5 * vy0 * h;
@@ -297,10 +300,12 @@ function vstep(
       push = target * h + (s.ve - target) * tau * (1 - e);
       s.ve = target + (s.ve - target) * e;
     } else {
+      // down a steep face the pushes' force acts on the slide (ownMove), and not on their speed
+      const fall = sliding ? gb : g;
       const vg0 = vb0 - s.ve;
       const b = ballisticStep(vb0, gb, h);
-      push = b.dy - (vg0 * h - 0.5 * g * h * h);
-      s.ve -= vb0 - g * h - b.v;
+      push = b.dy - (vg0 * h - 0.5 * fall * h * h);
+      s.ve -= vb0 - fall * h - b.v;
     }
     if (!hover && s.vy <= 0) s.vg = s.vy;
     else if (!noGravity) s.vg -= G * h;
@@ -308,6 +313,7 @@ function vstep(
   s.y += own + push;
   s.yo += own;
   s.ye += push;
+  if (onGround || s.launched || s.airLaunched) s.slideH = 0;
 
   if (airPress && s.y <= groundY) {
     // the press step reaches the ground: the landing cancels the air jump and spends the press
@@ -362,11 +368,12 @@ function glideMove(s: VState, noGravity: boolean, h: number): number {
 // falls as far as the avatar; gravity that a push balances is not part of that fall. That push's speed rises at s.va
 // over the step (vstep), so the limit on the player's own speed moves down at s.va, and at the limit the fall holds
 // MAX_SPEED at any step length.
-// Down a steep face the fall speeds up at `down` (the sine of the face's angle) times as much, which is G along the
-// face. Updates s.vy and returns the height moved.
-function ownMove(s: VState, pressed: boolean, noGravity: boolean, t0: number, h: number, down: number): number {
+// Down a steep face (`face`: the sine of its angle from the vertical; 0: none) the fall speeds up at G along the face,
+// less the pushes' force: like gravity, the force acts along the face there, so the pushes' speed does not take it
+// (vstep). Updates s.vy and returns the height moved.
+function ownMove(s: VState, pressed: boolean, noGravity: boolean, t0: number, h: number, face: number): number {
   const holdEnd = heldUntil(s, pressed);
-  const r = s.va;
+  const r = face > 0 ? 0 : s.va;
   let dy = 0, t = 0;
   for (let k = 0; k < 6 && t < h - 1e-12; k++) {
     const held = t0 + t < holdEnd - 1e-12;
@@ -384,7 +391,7 @@ function ownMove(s: VState, pressed: boolean, noGravity: boolean, t0: number, h:
         s.vy -= a * seg;
       }
     } else if (!noGravity) {
-      const a = G * scale * down;
+      const a = face > 0 ? Math.max(0, G * scale - s.va) * face : G * scale;
       // the limit at the start of the segment; the fall closes on it at a - r, and never while a <= r
       const floor = -MAX_SPEED - s.ve - r * t;
       const reach = a > r ? Math.max(0, (s.vy - floor) / (a - r)) : Infinity;
@@ -444,6 +451,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     vstate.vg = Math.min(0, vstate.vy);
     vstate.ve = 0;
     vstate.slid = NaN;
+    vstate.slideH = 0;
   }
 
   groundY = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
@@ -513,7 +521,7 @@ export function verticalTick(
     takePush(s, push, false);
     latePush = s.ve - ve;
   }
-  return slopeReply(s, slope, replyVerticalSpeed(s) + latePush);
+  return slopeReply(s, slope, replyOwnSpeed(s), replyPushSpeed(s)) + latePush;
 }
 
 // ---------------------------------------------------------------- a steep face (src/slope.ts)
@@ -525,27 +533,32 @@ function stuckGround(s: VState, slope: Slope): boolean {
   return slope.stuck && s.airLaunchT === NEVER;
 }
 
-// Down a steep face the model's vertical speed is the avatar's, which collide-and-slide makes sin² of the face's angle
-// of the vertical speed sent. The first tick on the face turns the fall down the face at its speed. Later ticks take what
-// the avatar moved at (`actualVy`) short of what the last reply asked, so a slide the faces hold back gathers no speed;
-// after a tick that asked nothing of a slide, they take what it moved at. Not while the avatar rises, or an air jump
-// holds the height.
+// Down a steep face the model's own vertical speed is the avatar's slide, of which collide-and-slide leaves sin² of the
+// face's angle of the vertical speed sent; the pushes' speed (s.ve) goes on as in the air. The first tick on the face
+// turns the fall down the face at its speed, with the horizontal speed of a slide down a face before. Later ticks take
+// what the avatar moved at (`actualVy`) short of what the last reply moved it at (s.slid) into the slide, so a slide the
+// faces hold back gathers no speed; after a tick that asked nothing of a slide, the slide takes what the avatar moved at
+// beyond the pushes. Not while the avatar rises, or an air jump holds the height.
 export function slideResync(s: VState, slope: Slope, actualVy: number) {
   if (slope.angle === 0 || s.vy > 0 || s.airLaunchT !== NEVER || stuckGround(s, slope)) return;
-  s.vy = slope.entered ? s.vy * sinOf(slope) : Math.min(0, Number.isNaN(s.slid) ? actualVy : s.vy + actualVy - s.slid);
+  s.vy = slope.entered ? -Math.hypot(s.vy, s.slideH) * sinOf(slope)
+    : Math.min(0, Number.isNaN(s.slid) ? actualVy - s.ve : s.vy + actualVy - s.slid);
   s.vg = s.vy;
-  s.ve = 0;
 }
 
-// The vertical speed to send on a steep face for the model's `vy`: sliding, the speed that collide-and-slide turns into
-// it; stuck, the press down the face (STUCK_PRESS_SPEED) on top.
-function slopeReply(s: VState, slope: Slope, vy: number): number {
+// The vertical speed to send on a steep face for the player's own part `own` and the pushes' part `push`: sliding, the
+// own speed that collide-and-slide turns into the slide and the pushes' as they are, which collide-and-slide takes as it
+// would in the air; stuck, the press down the face (STUCK_PRESS_SPEED) on top.
+function slopeReply(s: VState, slope: Slope, own: number, push: number): number {
   s.slid = NaN;
-  if (slope.angle === 0 || s.launched || s.airLaunched || s.vy > 0) return vy;
+  if (slope.angle === 0 || s.launched || s.airLaunched || s.vy > 0) return own + push;
   const sin = sinOf(slope);
-  if (stuckGround(s, slope)) return vy - STUCK_PRESS_SPEED / sin;
-  s.slid = vy;
-  return vy / (sin * sin);
+  if (stuckGround(s, slope)) return own + push - STUCK_PRESS_SPEED / sin;
+  const reply = own / (sin * sin) + push;
+  s.slideH = -s.vy * Math.cos(slope.angle * Math.PI / 180) / sin;
+  // collide-and-slide leaves sin² of a reply into the face; one away from it lifts the avatar off
+  s.slid = reply < 0 ? own + push * sin * sin : reply;
+  return reply;
 }
 
 // Adds a tick's vertical push to the pushes' speed. On the ground, the ground stops the fall first, as the tick's ground
@@ -565,19 +578,22 @@ function takePush(s: VState, push: number, onGround: boolean, g = 0, time = 0) {
   s.ve = Math.max(-MAX_EXTERNAL_SPEED, Math.min(MAX_EXTERNAL_SPEED - s.vg, s.ve + push - held));
 }
 
-// The vertical speed the reply sends. It carries the model's own vertical travel over its last step as a velocity over
-// that step, or over the frame when the step is shorter, so the engine integrates the model's height whatever the frame
-// length. A launch, and an air jump's hold and launch, are sent as they are. The pushes' travel over the step goes the
-// same way.
-function replyVerticalSpeed(s: VState): number {
-  const step = Math.max(s.t - s.t0, frameTime);
-  let vy = s.vy;
+// The vertical speed the reply sends is the player's own part and the pushes' part. The own part carries the model's own
+// vertical travel over its last step as a velocity over that step, or over the frame when the step is shorter, so the
+// engine integrates the model's height whatever the frame length. A launch, and an air jump's hold and launch, are sent
+// as they are. The pushes' travel over the step goes the same way.
+function replyOwnSpeed(s: VState): number {
   const airJump = s.airLaunched || (s.airLaunchT !== NEVER && s.t < s.airLaunchT - EPS);
   if (frameTime > 0 && !airJump && !s.launched && (s.vy !== 0 || s.airLaunchT !== NEVER)) {
-    vy = (s.yo - s.yo0) / step;
+    return (s.yo - s.yo0) / replyStep(s);
   }
-  return vy + (step > 0 ? (s.ye - s.ye0) / step : s.ve);
+  return s.vy;
 }
+function replyPushSpeed(s: VState): number {
+  const step = replyStep(s);
+  return step > 0 ? (s.ye - s.ye0) / step : s.ve;
+}
+const replyStep = (s: VState) => Math.max(s.t - s.t0, frameTime);
 // NEVER: no air jump.
 export function airLaunchTime(): number { return vstate.airLaunchT; }
 // Before the model lands, landingStuns() tells whether that landing will stun. Once landed it is false,

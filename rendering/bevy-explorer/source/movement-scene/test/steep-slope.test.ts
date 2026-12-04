@@ -67,35 +67,59 @@ test('walkable ground, an overhang, a face out of reach and the edge of a step o
 test('the avatar is stuck on a steep face it stays on without moving, and the slide pose is for faces from 80 degrees', () => {
   const s = noSlope()
   nextSlope(s, 85, 0)
-  assert.deepEqual(s, { angle: 85, entered: true, stuck: false, sliding: true }, 'the tick it reaches the face')
+  assert.deepEqual(s, { angle: 85, entered: true, stuck: false, slidePose: true }, 'the tick it reaches the face')
   nextSlope(s, 85, 0.1)
-  assert.deepEqual(s, { angle: 85, entered: false, stuck: true, sliding: true })
+  assert.deepEqual(s, { angle: 85, entered: false, stuck: true, slidePose: true })
   nextSlope(s, 85, STUCK_PRESS_SPEED)
   assert.equal(s.stuck, false, 'the press down the face moves it fast enough to slide again')
+  nextSlope(s, 85, 0)
+  nextSlope(s, 85, STUCK_PRESS_SPEED * 0.75)
+  assert.equal(s.stuck, false, 'also over a frame a quarter shorter than the tick the scene measures the move over')
   nextSlope(s, 79, 5)
-  assert.deepEqual(s, { angle: 79, entered: false, stuck: false, sliding: false })
+  assert.deepEqual(s, { angle: 79, entered: false, stuck: false, slidePose: false })
   nextSlope(s, 0, 0)
-  assert.deepEqual(s, { angle: 0, entered: false, stuck: false, sliding: false })
+  assert.deepEqual(s, { angle: 0, entered: false, stuck: false, slidePose: false })
 })
 
-// The avatar sliding down a face of `angle` degrees from rest, at `fps`: each tick the scene takes the speed the avatar
-// moved at, steps the model and replies, and collide-and-slide moves the avatar along the face at the part of the
-// reply's vertical speed that the face leaves. Returns the speed along the face after `seconds`.
-function slideSpeed(angle: number, fps: number, seconds: number, held = 1): number {
-  initParameters(undefined, undefined)
-  const dt = 1 / fps
-  const s: VState = initialVState()
-  const slope = noSlope()
-  const sin2 = Math.sin(rad(angle)) ** 2
-  let actual = 0
-  for (let i = 0; i < Math.round(seconds * fps); i++) {
-    beginTick(dt, dt)
-    nextSlope(slope, angle, 5)
-    slideResync(s, slope, actual)
-    // a face that holds the avatar back moves it at `held` of what it would
-    actual = verticalTick(s, 0, false, false, false, false, false, dt, dt, slope) * sin2 * held
+// The avatar off the ground, from rest, ticked as the scene ticks it `fps` times a second: each tick the scene takes the
+// speed the avatar moved at, steps the model with the tick's push and replies. On a face, collide-and-slide moves the
+// avatar at sin² of a reply's vertical speed into the face (along the face), and at all of one away from it; in the air,
+// at all of it.
+class Slide {
+  readonly s: VState = initialVState()
+  readonly slope: Slope = noSlope()
+  // the vertical speed the avatar moved at over the last tick
+  actual = 0
+
+  constructor(readonly fps = 60) {
+    initParameters(undefined, undefined)
   }
-  return -actual / Math.sin(rad(angle))
+
+  // One tick on a face of `angle` degrees (0: in the air) with a push of `push` (m/s, summed over the tick). A face that
+  // holds the avatar back moves it at `held` of what it would. Returns the reply's vertical speed.
+  tick(angle: number, push = 0, held = 1): number {
+    const dt = 1 / this.fps
+    beginTick(dt, dt)
+    this.s.launched = false
+    this.s.airLaunched = false
+    nextSlope(this.slope, angle, 5)
+    slideResync(this.s, this.slope, this.actual)
+    const reply = verticalTick(this.s, push, false, false, false, false, false, dt, dt, this.slope)
+    this.actual = (angle > 0 && reply < 0 ? reply * Math.sin(rad(angle)) ** 2 : reply) * held
+    return reply
+  }
+
+  // the speed down a face of `angle` degrees the avatar moved at over the last tick
+  along(angle: number): number {
+    return -this.actual / Math.sin(rad(angle))
+  }
+}
+
+// The speed down a face of `angle` degrees after sliding `seconds` from rest at `fps`.
+function slideSpeed(angle: number, fps: number, seconds: number, held = 1): number {
+  const p = new Slide(fps)
+  for (let i = 0; i < Math.round(seconds * fps); i++) p.tick(angle, 0, held)
+  return p.along(angle)
 }
 
 test('the slide down a steep face speeds up at g along the face, at any frame rate', () => {
@@ -116,6 +140,55 @@ test('the model takes the speed the avatar slides at, so a slide the faces hold 
   Object.assign(s, { vy: -10, vg: -10 })
   slideResync(s, reaching(60), -1)
   assert.ok(Math.abs(s.vy + 10 * Math.sin(rad(60))) < 1e-9, `${s.vy}`)
+})
+
+test('a push down a steep face goes on as in the air, and the face takes it as it takes the slide', () => {
+  const sin2 = Math.sin(rad(60)) ** 2
+  const free = new Slide()
+  const hit = new Slide()
+  for (let i = 0; i < 60; i++) {
+    free.tick(60)
+    hit.tick(60, i === 10 ? -5 : 0)
+    const extra = hit.actual - free.actual
+    assert.ok(Math.abs(extra - (i < 10 ? 0 : -5 * sin2)) < 1e-9, `tick ${i}: ${extra} m/s`)
+  }
+})
+
+test('a steady force up takes its part off the speed-up down a steep face, as it does off gravity, at any frame rate', () => {
+  for (const angle of [50, 85]) {
+    for (const fps of [30, 60, 144]) {
+      const p = new Slide(fps)
+      for (let i = 0; i < fps; i++) p.tick(angle, G / 2 / fps)
+      const v = p.along(angle)
+      assert.ok(Math.abs(v - G / 2 * (1 - 0.5 / fps)) < 1e-6, `${angle} degrees at ${fps} fps: ${v} m/s after 1 s`)
+    }
+  }
+})
+
+test('a push up that lifts the avatar off a steep face is sent as it is, not scaled up as the slide is', () => {
+  const free = new Slide()
+  const hit = new Slide()
+  for (let i = 0; i < 30; i++) {
+    free.tick(47)
+    hit.tick(47)
+  }
+  // the push is mostly an impulse, a little of it a force against this tick's gravity
+  const extra = hit.tick(47, 10) - free.tick(47)
+  assert.ok(hit.actual > 0, 'off the face')
+  assert.ok(Math.abs(extra - 10) < 0.5, `${extra} m/s more`)
+})
+
+test('the slide keeps its speed down a face it touches again after a tick off it', () => {
+  for (const angle of [47, 60, 85]) {
+    const p = new Slide()
+    for (let i = 0; i < 60; i++) p.tick(angle)
+    const before = p.along(angle)
+    p.tick(0)
+    p.tick(angle)
+    const after = p.along(angle)
+    // over the two ticks gravity adds less than 2 G / 60 along the face
+    assert.ok(after >= before && after < before + 2 * G * DT, `${angle} degrees: ${before} m/s, then ${after} m/s`)
+  }
 })
 
 test('stuck on a steep face, the fall speed does not build up, and the reply presses down the face', () => {
@@ -195,4 +268,65 @@ test('a slide that reaches the ground lands there with no stun, however far it s
   q.ticks(90, false)
   q.tick(false, 1, reaching(85))
   assert.ok(q.s.stunEndT > q.s.t0, 'stunned')
+})
+
+// A run that meets no steep face, on `slope` (none unless given): standing, a held jump, a steady force up, a hit down,
+// an air jump, the glide and a landing. Returns the replies and the model's state after them.
+function offFace(slope?: Slope): { replies: number[], s: VState } {
+  initParameters(undefined, undefined)
+  const s = initialVState()
+  const replies: number[] = []
+  let pressed = false
+  const tick = (onGround: boolean, push = 0) => {
+    beginTick(DT, DT)
+    s.launched = false
+    s.airLaunched = false
+    replies.push(verticalTick(s, push, onGround, false, pressed, false, false, DT, DT, slope))
+  }
+  const press = () => {
+    s.triggerT = s.t
+    pressed = true
+  }
+  for (let i = 0; i < 30; i++) tick(true)
+  press()
+  for (let i = 0; i < 11; i++) tick(i === 0)
+  pressed = false
+  for (let i = 0; i < 20; i++) tick(false, G / 2 * DT)
+  tick(false, -3)
+  press()
+  for (let i = 0; i < 10; i++) tick(false)
+  pressed = false
+  for (let i = 0; i < 30; i++) tick(false)
+  press()
+  for (let i = 0; i < 60; i++) tick(false)
+  pressed = false
+  for (let i = 0; i < 40; i++) tick(false)
+  for (let i = 0; i < 10; i++) tick(true)
+  return { replies, s }
+}
+
+test('off a steep face, the model moves and replies as it does with no slope state', () => {
+  const none = offFace()
+  const left = noSlope()
+  nextSlope(left, 85, 5)
+  nextSlope(left, 0, 5)
+  for (const run of [offFace(noSlope()), offFace(left)]) {
+    assert.deepEqual(run.replies, none.replies)
+    assert.deepEqual(run.s, none.s)
+  }
+  // the run with no slope state, pinned: a change to it is a change to the model off a face
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
+  const sum = none.replies.reduce((a, b) => a + b, 0)
+  const weighted = none.replies.reduce((a, b, i) => a + b * i, 0)
+  assert.ok(near(sum, -189.34621419663154), `${sum}`)
+  assert.ok(near(weighted, -45487.9169539249), `${weighted}`)
+  assert.ok(near(none.s.y, -3.2106906161342397), `${none.s.y}`)
+  assert.ok(near(none.s.airPressT, 1.0333333333333345), `${none.s.airPressT}`)
+  assert.ok(near(none.s.glideOpenT, 1.7), `${none.s.glideOpenT}`)
+  // nor does the scene's resync of the slide touch the model off a face
+  const s = initialVState()
+  Object.assign(s, { vy: -3, vg: -3, ve: -1, slid: -2, slideH: 1 })
+  const before = { ...s }
+  slideResync(s, left, -7)
+  assert.deepEqual(s, before)
 })

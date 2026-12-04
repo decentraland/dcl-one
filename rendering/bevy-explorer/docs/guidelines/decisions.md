@@ -1572,12 +1572,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
   Don't copy the fall cancel or the 4× gravity on forces: a net upward acceleration should
   mirror the same net downward one.
-- **The local player slides down a face too steep to stand on, and never hangs on an edge.**
+- **The local player slides down a face too steep to stand on, and walks or falls off the edge
+  of a step or a ledge.**
   The movement scene (`movement-scene/src/slope.ts`) finds the face from two ground casts: the
   capsule rests on a face steeper than 46.5°, and the ray down from the centre finds that face,
   another one too steep to stand on, or nothing where a face that steep is out of its reach.
-  Down the face the avatar speeds up at g along it, as in unity-explorer, and a fall that
-  reaches the face carries its speed onto it. A fall of more than 8 m stuns where it reaches the
+  Down the face the avatar speeds up at g along it, less a scene's steady force up, as in
+  unity-explorer. A fall that reaches the face carries its speed onto it, as does a slide that
+  leaves a face and reaches one again before the ground: the speed keeps its size and turns
+  down the face.
+  A scene's push goes on down the face as in the air, and the face takes the part of it that
+  presses into the face, as it takes the slide. A fall of more than 8 m stuns where it reaches the
   face; the slide adds nothing to the drop. Sliding, the avatar is in the air for the jump (the
   coyote time, then the air jump) and the glider stays closed. Faces that hold it still, such as
   a groove, leave it stuck, which counts as ground: no fall speed builds up, and a press jumps
@@ -1585,12 +1590,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - unity-explorer counts the corner of a ledge or a step under the capsule's rim as a steep
     face, so its avatar can hang on an edge, stuck. Here an edge with walkable ground under the
     centre (the tread below a step), or with nothing under the centre where a face would be, is
-    no steep face, and the avatar walks or falls off it. Don't copy the hang.
+    no steep face, and the avatar walks or falls off it. Don't copy the hang. The ray reaches
+    3.6 m below the feet, and a face steeper than about 85.5° passes under the centre beyond
+    that, so the corner of a ledge over a deeper drop, touched that steeply, reads as such a
+    face while the capsule touches it.
+  - unity-explorer drops the vertical speed of a scene's impulse on the face, where its
+    controller counts as grounded. Here the impulse goes on as in the air.
   - Each tick the model takes the speed the avatar moved at, short of what its reply asked, so a
     slide the faces hold back gathers no speed. unity-explorer keeps building its slide speed
     meanwhile, and a fall off the face starts at it.
   - Stuck means moving at most 0.19 m/s over a tick, and a stuck avatar presses down the face
-    at 0.2 m/s, so it slides again once the faces let it go, at any frame rate. unity-explorer
+    at 0.3 m/s, so it slides again once the faces let it go, at any frame rate, also over a
+    frame a quarter shorter than the tick the scene measures the move over. unity-explorer
     counts a move of at most 3.2 mm in a frame, which depends on the frame rate.
 - **The engine moves the local player at most 50 m/s horizontally and 50 m/s vertically,
   whatever a scene asks.** Any scene the player is in can write `AvatarMovement`, so

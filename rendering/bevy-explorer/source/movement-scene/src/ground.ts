@@ -133,7 +133,9 @@ function recordHit(hit: RaycastHit | undefined, into: GroundHit): boolean {
 // counts within grounded reach, facing up but not walkable. Resting on the corner of an edge also gives such a hit, the
 // normal being the capsule's own surface there, so the ray tells a face from an edge: a face reaches under the centre,
 // where the ray finds it (or misses it, for a face so steep that it passes under the centre beyond the ray's reach). An
-// edge has walkable ground under the centre (the tread below a step) or nothing where the face would be.
+// edge has walkable ground under the centre (the tread below a step) or nothing where the face would be. A face steeper
+// than about 85.5 degrees passes under the centre beyond the ray's reach, so the corner of a ledge over a deeper drop,
+// touched that steeply, reads as such a face.
 export function steepContactAngle(capsule: GroundHit | undefined, ray: GroundHit | undefined): number {
     if (capsule === undefined || capsule.length >= PLAYER_COLLIDER_RADIUS + GROUNDED_HEIGHT) return 0;
     const ny = cosFromVertical(capsule.normal);
