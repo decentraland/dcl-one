@@ -202,16 +202,14 @@
   gap: 30px;
   padding: 40px 40px 25px;
   overflow-y: auto;
+  scrollbar-width: none;
   -webkit-mask-image: linear-gradient(to bottom, var(--black) calc(100% - 60px), transparent 100%);
   mask-image: linear-gradient(to bottom, var(--black) calc(100% - 60px), transparent 100%);
 }
-.body::-webkit-scrollbar {
-  width: 14px;
-}
-.body::-webkit-scrollbar-thumb {
-  border: 1.5px solid var(--white);
-  border-radius: var(--r-pill);
-  background: var(--events-detail-handle);
+.detailThumb {
+  top: calc(386px + var(--dcl-space-4));
+  right: var(--dcl-space-4);
+  bottom: var(--dcl-space-4);
 }
 .section {
   display: flex;
