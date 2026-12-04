@@ -20,7 +20,7 @@ use crate::{
     SceneEntity,
 };
 
-use super::{UiLink, UiTransform};
+use super::{ui_background::UiBackgroundMarker, UiLink, UiTransform};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum VAlign {
@@ -117,6 +117,7 @@ pub fn set_ui_text(
     links: Query<&UiLink>,
     children: Query<&Children>,
     prev_texts: Query<&UiTextMarker>,
+    backgrounds: Query<(), With<UiBackgroundMarker>>,
     mut node_style: Query<&mut Node>,
     mut unrecognized_tags: ResMut<UnrecognisedTags>,
     mut scene_fonts: SceneFontServer,
@@ -284,7 +285,8 @@ pub fn set_ui_text(
             })
             .id();
 
-        ent_cmds.insert_children(0, &[text_element]);
+        let index = text_child_index(children.get(link.ui_entity).ok(), &backgrounds);
+        ent_cmds.insert_children(index, &[text_element]);
 
         // try and enforce wrapping ? not sure if this is a good idea but
         // without this we are not wrapping in some cases where foundation client does
@@ -294,6 +296,21 @@ pub fn set_ui_text(
             }
         }
     }
+}
+
+/// Where a node's text goes among its children: in front of the node's background, which sits
+/// first, and behind the scene's child nodes. A text rebuilt on its own (a counter ticking)
+/// would otherwise land behind a background that was not rebuilt with it.
+fn text_child_index(
+    children: Option<&Children>,
+    backgrounds: &Query<(), With<UiBackgroundMarker>>,
+) -> usize {
+    children.map_or(0, |children| {
+        children
+            .iter()
+            .filter(|child| backgrounds.contains(*child))
+            .count()
+    })
 }
 
 #[derive(Component)]
@@ -402,5 +419,58 @@ pub fn check_text_links(
 
             ui_target.0.set_label(label);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rebuilds the text of `node` the way `set_ui_text` does and returns the node's children.
+    fn rebuild_text(world: &mut World, node: Entity) -> Vec<Entity> {
+        world
+            .run_system_cached_with(
+                |In(node): In<Entity>,
+                 mut commands: Commands,
+                 children: Query<&Children>,
+                 texts: Query<(), With<UiTextMarker>>,
+                 backgrounds: Query<(), With<UiBackgroundMarker>>| {
+                    let node_children = children.get(node).ok();
+                    if let Some(node_children) = node_children {
+                        for child in node_children.iter().filter(|c| texts.contains(*c)) {
+                            commands.entity(child).despawn();
+                        }
+                    }
+                    let index = text_child_index(node_children, &backgrounds);
+                    let text = commands.spawn(UiTextMarker).id();
+                    commands.entity(node).insert_children(index, &[text]);
+                },
+                node,
+            )
+            .unwrap();
+        world.flush();
+        world.get::<Children>(node).unwrap().to_vec()
+    }
+
+    #[test]
+    fn rebuilt_text_stays_in_front_of_the_background() {
+        let mut world = World::new();
+        let node = world.spawn_empty().id();
+        let scene_child = world.spawn(ChildOf(node)).id();
+
+        // no background: the text goes first, behind the scene's child nodes
+        let children = rebuild_text(&mut world, node);
+        let text = children[0];
+        assert_eq!(children, vec![text, scene_child]);
+
+        // the background inserts itself first, as `set_ui_background` does
+        let background = world.spawn(UiBackgroundMarker).id();
+        world.entity_mut(node).insert_children(0, &[background]);
+
+        // only the text changes: it is rebuilt between the background and the child nodes
+        let children = rebuild_text(&mut world, node);
+        let rebuilt = children[1];
+        assert_ne!(rebuilt, text);
+        assert_eq!(children, vec![background, rebuilt, scene_child]);
     }
 }

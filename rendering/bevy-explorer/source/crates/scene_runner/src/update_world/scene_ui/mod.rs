@@ -485,7 +485,7 @@ impl Plugin for SceneUiPlugin {
                 layout_scene_ui,
                 retry_ui_text_fonts,
                 (
-                    set_ui_text,       // text runs before background as both insert to position 0.
+                    set_ui_text,       // text runs before background, which inserts to position 0,
                     set_ui_background, // so text is actually in front of background, but "behind"/before children
                     set_ui_input,
                     set_ui_dropdown,
