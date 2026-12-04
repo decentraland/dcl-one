@@ -102,6 +102,7 @@ mod webhook_startup_tests {
         drop(listener);
         let config = crate::config::Config::parse_env_for_tests([
             ("DATABASE_URL", "not-a-postgres-url"),
+            ("SERVE_STANDALONE", "true"),
             ("SERVE_METRICS_BIND", bind.as_str()),
             ("LIVEKIT_API_KEY", "APItest"),
             ("LIVEKIT_API_SECRET", "test-secret"),
@@ -210,6 +211,7 @@ mod metrics_tests {
 }
 
 pub async fn serve(mut config: Config) -> anyhow::Result<()> {
+    config.validate_serve_messaging()?;
     config.node.init_tracing();
     install_metrics(&config.node.serve_metrics_bind)?;
     shop::market::lambdas_metrics::record_build_info(&config.commit_hash().unwrap_or_default());
@@ -285,14 +287,21 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     .context("building the HTTP client")?;
 
     // Fleet-wide jobs run in one process at a time through leases in the
-    // database; an API replica (FLEET_JOBS_ENABLED=false) stands them down.
+    // database. An API replica can opt into the durable Comms cleanup leases.
     if !config.node.job_leases_enabled {
         tracing::info!("JOB_LEASES_ENABLED=false: fleet jobs run unconditionally in this process");
     }
     if !config.node.fleet_jobs_enabled {
-        tracing::info!("FLEET_JOBS_ENABLED=false: fleet jobs stand down in this process");
+        tracing::info!(
+            comms_cleanup_standby = config.node.comms_cleanup_standby,
+            "general fleet jobs stand down on this API replica"
+        );
     }
-    let jobs = Arc::new(crate::settings::jobs_from_config(&config, &pool)?);
+    let mut jobs = crate::settings::jobs_from_config(&config, &pool)?;
+    if config.node.comms_cleanup_standby {
+        jobs = jobs.with_standby_jobs(comms::gatekeeper::CLEANUP_JOBS);
+    }
+    let jobs = Arc::new(jobs);
     ops::admin::fleet_jobs::spawn(&jobs, pool.clone());
     content::operator_control::spawn_cache_refresh(&jobs, content.clone());
     // Every process mirrors the sync leader's state from the database into its
