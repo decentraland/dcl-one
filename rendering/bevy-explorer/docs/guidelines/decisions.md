@@ -1554,71 +1554,52 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   them with the SDK `ParticleSystem` from its own movement model
   (`movement-scene/src/locomotion-vfx.ts`), so only the local player has them; unity-explorer
   draws them over every visible avatar from each avatar's animation events. The scene cannot see
-  when other players jump or land. Other differences:
-  - A particle system has one lifetime: the dust and the ring live 0.2 s, where unity-explorer
-    gives each particle between 0.1 and 0.3 s.
-  - A puff throws two particles and three more at even odds each, the 2 to 5 seen at once in
-    unity-explorer, whose burst of 5 lives 0.1 to 0.3 s a particle. They leave at 2 to 3.5 m/s
-    within 20 degrees of a line 50 degrees above the avatar's back, not at unity-explorer's 2 m/s,
-    so they rise 0.3 to 0.55 m and drift back at about 1.8 m/s, as unity-explorer's are seen to.
-  - The jump's dust plays at the ground on the launch's tick, and the landing's on the touchdown's;
-    unity-explorer's play on the jump and landing clips' events, up to about 0.08 s later, a jump's
-    by then 0.35 to 0.77 m up in the air.
-  - The ring's 20 particles are thrown from a disc of 0.2 m, the outer ones level, not set on its
-    circle, and at 2.5 m/s, not unity-explorer's 2 m/s. They shrink and fade from their start, so
-    they leave faster to spread while they are still seen to about the width of unity-explorer's
-    ring, seen 1.21 m across 0.18 s after the jump: 1.15 m across three quarters into their 0.2 s.
-    Its lumps are 0.28 m, among the 0.25 to 0.35 m of unity-explorer's ring lumps.
-  - The dust and the ring are flat lumps, not lit dust meshes. The dust starts a light grey,
-    0.85 opaque, so that over the ground it shows the grey of unity-explorer's shaded lumps (about
-    185, 192 and 204 in sRGB), not a white disc; the ring stays white to its end, as
-    unity-explorer's lumps do. The SDK's colour over a particle's life is linear, so they cannot
-    stay opaque and then fade: the dust fades to 0.4 opaque and the ring to 0.6, and three quarters
-    into their life the dust is half opaque and the ring 0.7. They shrink only to 0.6 (the dust) and
-    0.7 (the ring) of their size, so they hold their shape near the ground as unity-explorer's lumps
-    do, rather than reading as dots rising from the feet.
-  - The dust plays on the jumps and landings the scene's sounds hear
-    (`movement-scene/src/sounds.ts`), so the sound and the dust share one rule: a landing puffs when
-    the fall started more than 0.5 m above it, so a jump onto a ledge near its top puffs nothing.
+  when other players jump or land. The comparison is against unity-explorer at
+  [`646bc7d2ab`](https://github.com/decentraland/unity-explorer/tree/646bc7d2ab05028136dc762bee0a22120c8093a2)
+  (`dev`). Other differences:
+  - A particle system has one lifetime, where unity-explorer gives each particle its own.
+  - The SDK's colour over a particle's life is linear, so a lump cannot stay opaque and then fade
+    as unity-explorer's do: the lumps fade and shrink only part way, so they keep their shape near
+    the ground rather than reading as dots rising from the feet.
+  - The dust and the ring are flat lumps, not lit dust meshes. The dust starts a light grey, so
+    that over the ground it shows the grey of unity-explorer's shaded lumps, not a white disc.
+  - The ring's lumps leave faster than unity-explorer's, so the ring reaches its width while its
+    lumps are still seen.
+  - The jump's dust plays at the ground on the launch's tick, and the landing's on the
+    touchdown's; unity-explorer's play on the jump and landing clips' events, a little later, a
+    jump's by then in the air.
+  - The dust and the ring play on the jumps, air jumps and landings the scene's sounds hear
+    (`movement-scene/src/sounds.ts`), so a sound and its effect share one rule: a landing too
+    small to sound puffs nothing.
 - **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step whose
   sound plays (see "The local player's footsteps"), on that tick, with no least time of its own:
   the sounds' gates and interval hold the steps apart, as unity-explorer plays a step's sound and
   its particles together behind one interval. Each puff is at the foot its step's mark names, as
   unity-explorer's step events name theirs. Only the local player has it; unity-explorer puffs at
   every visible avatar's steps. Other differences:
-  - The puff is the jump's: one lifetime of 0.2 s and flat lumps, not dust meshes. A running
-    step's has a lump more always, three to six, where unity-explorer's run shows 2 to 4 lumps
-    larger than its walk's: single lumps of 0.16 to 0.26 m, where its walk's are 0.06 to 0.22 m.
-    So the run's lumps are 0.22 to 0.34 m, half opaque across 0.165 to 0.255 m, and the walk's
-    0.16 to 0.34 m, half opaque from 0.12 m; the walk's stays the jump's. Both keep the same top
-    size: unity-explorer's larger run piles, up to 0.44 m, are lumps together, which the lump more
-    gives. Each foot has two more emitters for the run's puffs.
-  - The puff starts under the foot's bone, at most 0.1 m below it and not below the player's
-    feet, where unity-explorer's starts at the ground a cast finds under the animated foot.
-- **The glider's wind is tweened streaks, not particle trails.** The movement scene draws the
-  local player's glider wind (`movement-scene/src/locomotion-vfx.ts`) as thin boxes under an entity
-  attached to the avatar, so they move with it, as unity-explorer's local-space trails do. Three
-  start a second while the avatar glides faster than 1 m/s across the ground, 0.5 to 1 m behind a
-  3.5 m line at the glider's wing (unity-explorer's edge emitter, of radius 1.76 m), 2.6 m above
-  the feet; each grows back to 3 to 5 m over half its life with a `Tween` and thins out over the
-  rest, living 1.2 to 1.6 s. Differences:
-  - The SDK particle system has no trails. unity-explorer emits 10 particles a second and draws
-    only their trails, which show three or four streaks at the wing's height; the scene draws
-    those streaks.
-  - Each streak takes its own turn, 25 to 35 degrees out to the side of the line it starts on, and
-    its own tilt, up or down by up to 7 degrees. unity-explorer's emitter spherizes its particles'
-    directions (0.39) from its middle, which turns every particle out by the same 33 degrees and
-    none up or down; its streaks, seen from the side, spread 6 to 10 degrees apart as their noise
-    moves them. The random turn and tilt stand in for that noise, so the fan shows from the side.
-  - A streak is a box 0.03 m across, not a trail turned to the camera at one width: one passing
-    near the camera shows wider than the far ones. It is as thin as the far streaks look, so one 2
-    to 3 m from the camera stays a line, not a wide grey band.
-  - Each streak is straight, takes its alpha (0 at its ends, 0.5 in its middle) from a texture
-    along it and fades by thinning, where unity-explorer's trails follow their particles' slight
-    noise and fade by colour over the particle's life.
-  - The wind blows above 1 m/s across the ground, not 1 m/s in any direction, so a glider sinking
+  - The puff is the jump's. A running step's has a lump more and no small lumps, where
+    unity-explorer's run shows larger lumps than its walk: its larger run piles are lumps
+    together, which the lump more gives, so both keep the same top size.
+  - The puff starts under the foot's bone, set down to the sole and not below the player's feet,
+    where unity-explorer's starts at the ground a cast finds under the animated foot.
+- **The glider's wind is tweened streaks, not particle trails.** The SDK particle system has no
+  trails, so the movement scene draws the local player's glider wind
+  (`movement-scene/src/locomotion-vfx.ts`) as the streaks unity-explorer's trails show: thin
+  boxes under an entity attached to the avatar, so they move with it as unity-explorer's
+  local-space trails do, each grown and thinned by a `Tween`. Differences:
+  - Each streak takes its own random turn out to its side and its own tilt up or down.
+    unity-explorer turns every particle out by the same angle and none up or down, and its noise
+    spreads its streaks; the random turn and tilt stand in for that noise, so the fan shows from
+    the side.
+  - A streak is a box, not a trail turned to the camera at one width, so one passing near the
+    camera shows wider than the far ones. It is as thin as the far streaks look, so a near one
+    stays a line, not a wide grey band.
+  - Each streak is straight, takes its alpha from a texture along it and fades by thinning, where
+    unity-explorer's trails follow their particles' noise and fade by colour over the particle's
+    life.
+  - The wind blows above its speed across the ground, not in any direction, so a glider sinking
     straight down throws none.
-  - When the glider closes, its streaks thin out over 0.12 s from where they are; unity-explorer's
+  - When the glider closes, its streaks thin out quickly from where they are; unity-explorer's
     trails go with the glider prop as it closes.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in

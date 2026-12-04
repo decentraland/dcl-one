@@ -19,13 +19,12 @@ export function alphaTextureGrey(alpha: number): number {
   return Math.round(255 * linearToSrgb(alpha / Math.sqrt(3)))
 }
 
-// The ribbon's alpha at (u, v), 0 to 1 across the texture: 0 at its ends and edges, 0.5 in its middle.
+// The ribbon's alpha at (u, v), 0 to 1 across the texture: clear at its ends and edges, most opaque in its middle.
 export function ribbonAlpha(u: number, v: number): number {
   return 0.5 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v)
 }
 
-// A lump's alpha at `r`, its distance from the middle over the half-size: a solid core half its size and a soft edge,
-// still half opaque across three quarters of it.
+// A lump's alpha at `r`, its distance from the middle over the half-size: a solid core and a soft edge.
 export function lumpAlpha(r: number): number {
   const t = Math.min(Math.max((1 - r) / 0.5, 0), 1)
   return t * t * (3 - 2 * t)

@@ -135,11 +135,10 @@ export class BurstEmitters implements Emitter {
 // ---------------------------------------------------------------- the effects
 
 // The cone's axis is the emitter's forward. Turned up, it throws the particles up and out from the feet; the dust's
-// leans back, 50 degrees above the avatar's back, so the dust rises and trails behind it.
+// leans back over the avatar's back, so the dust rises and trails behind it.
 const UP = Quaternion.fromEulerDegrees(-90, 0, 0);
 const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
-// the dust's and the ring's lump: a solid core half its size and a soft edge, still half opaque across three quarters
-// of it (tools/textures.ts)
+// the dust's and the ring's lump: a solid core and a soft edge (tools/textures.ts)
 const LUMP = { src: 'assets/textures/lump.png' };
 // the ring's: white throughout the particles' lifetime, fading only part way
 const RING_COLOUR = { start: Color4.White(), end: Color4.create(1, 1, 1, 0.6) };
@@ -147,9 +146,9 @@ const RING_COLOUR = { start: Color4.White(), end: Color4.create(1, 1, 1, 0.6) };
 // grey of a shaded lump, not a white disc.
 const DUST_COLOUR = { start: Color4.create(0.77, 0.8, 0.85, 0.85), end: Color4.create(0.43, 0.83, 1, 0.4) };
 
-// A puff of dust: two lumps, and three more at even odds each. A linear colour cannot hold them opaque and then fade,
-// so they fade and shrink only part way, keeping their shape to the end. Thrown along UP_AND_BACK, they rise from the
-// feet and drift back behind the avatar, left where they were thrown.
+// A puff of dust: lumps that always come, and more at even odds each. A linear colour cannot hold them opaque and then
+// fade, so they fade and shrink only part way, keeping their shape to the end. Thrown along UP_AND_BACK, they rise from
+// the feet and drift back behind the avatar, left where they were thrown.
 const DUST_PARTICLES: PBParticleSystem = {
   rate: 0,
   loop: false,
@@ -349,8 +348,8 @@ export const GLIDER_RIBBONS = {
 // runs: a streak holds its box for up to the longest `life` and two ticks more, as the ticks that turn it to thinning
 // and end it each come up to a tick after their time.
 export const STREAKS = Math.ceil(GLIDER_RIBBONS.rate * (GLIDER_RIBBONS.life[1] + 2 * MAX_TICK_TIME));
-// An alpha texture, which the engine loads as sRGB and reads by its linear colour's length: 0 at a streak's ends and
-// edges, 0.5 in its middle (tools/textures.ts draws it).
+// An alpha texture, which the engine loads as sRGB and reads by its linear colour's length: clear at a streak's ends
+// and edges (tools/textures.ts draws it).
 const RIBBON_ALPHA = 'assets/textures/ribbon.png';
 const ribbonMaterial = () => ({ diffuseColor: Color4.White(), alphaTexture: Material.Texture.Common({ src: RIBBON_ALPHA }) });
 
@@ -478,7 +477,7 @@ export class GliderRibbons implements Wind {
 // ---------------------------------------------------------------- warm-up
 
 // The first time the engine draws an effect it compiles the effect's shaders and loads its texture, which on web freezes
-// the page for 0.35 to 0.5 s, once for each effect. The scene draws an unseen copy of each effect from its start, and
+// the page for a moment, once for each effect. The scene draws an unseen copy of each effect from its start, and
 // removes the copies WARM_UP_TIME s of the engine's frames after its first tick with the player in the world.
 export const WARM_UP_TIME = 3;
 

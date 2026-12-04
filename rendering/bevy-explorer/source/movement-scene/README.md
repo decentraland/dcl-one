@@ -74,66 +74,51 @@ the capsule along the facing (1.3m) and a ray down onto the tread past the face 
 
 The scene draws the local player's jump, landing and footstep dust and the air jump's ring with the
 SDK's `ParticleSystem`, and the glider's wind with tweened boxes (`src/locomotion-vfx.ts`), from the
-events of its own movement model:
+events of its own movement model. The sizes, speeds, colours, rates and pool sizes are the
+constants there.
 
-- dust where a jump leaves the ground and where the avatar lands, on the ticks the jump and landing
-  sounds play (`src/sounds.ts`: a landing from more than 0.5 m), each at most once every 0.25 s;
-- a ring where an air jump starts, on the tick its sound plays;
-- dust at a foot on each step of the walk, jog and run clips, on the tick its footstep sound plays:
-  the step the sounds hear (`src/sounds.ts`), after their gates and least interval. The dust has no
-  least time of its own, so every step that sounds puffs, on ticks of any length. A running step's
-  puff has a lump more always, three to six, and no small lumps: 0.22 to 0.34 m where the walk's are
-  0.16 to 0.34 m. Each foot has two emitters for walking and jogging and two for running under an
-  entity attached to its bone (`AvatarAttach`), so the dust follows the foot. A step puffs at the
-  foot its mark names: the right on its clip's first mark, the left on its second. Each burst sets
-  its emitter down to the foot's sole (at most 0.1 m below the bone, and not below the player's
-  feet) and turns it from the foot's rotation in the pose the engine writes back to those entities.
-  A step that finds both of its gait's emitters on its foot playing is dropped.
-- wind while the avatar glides faster than 1 m/s across the ground: three thin streaks a second,
-  three or four at once (`GliderRibbons`). Each starts 0.5 to 1 m behind a line 3.5 m across the
-  avatar at the glider's wing, 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to
-  5 m over half its life by a `Tween` and thins out over the rest, living 1.2 to 1.6 s. The streaks
-  fan out: each turns 25 to 35 degrees out to the side of the line it starts on, and up or down by
-  up to 7 degrees. When the glider closes, each streak thins out from where it is in 0.12 s; a
+- Dust where a jump leaves the ground and where the avatar lands, and a ring where an air jump
+  starts, each on the tick its sound plays (`src/sounds.ts`): the sound and the effect share one
+  rule. Jump puffs and landing puffs each come at most once a `DUST_INTERVAL`.
+- Dust at a foot on each step of the walk, jog and run clips, on the tick its footstep sound plays,
+  with no least time of its own: the sounds' gates and interval hold the steps apart. A running
+  step's puff has a lump more and no small lumps. A step puffs at the foot its mark names, from
+  emitters under an entity attached to that foot's bone (`AvatarAttach`), set down to the sole and
+  turned from the foot's rotation in the pose the engine writes back to that entity.
+- Wind while the avatar glides faster than `GLIDER_WIND_SPEED` across the ground: streaks that
+  start behind a line across the glider's wing, grow back by a `Tween` over half their life and
+  thin out over the rest, each turned out to its side and tilted up or down by its own random
+  amount (`GLIDER_RIBBONS`). When the glider closes, each thins out quickly from where it is; a
   glide too slow for the wind starts none but lets those started live on.
 
-A puff of dust is two lumps and three more at even odds each, half opaque across 0.12 to 0.26 m,
-thrown at 2 to 3.5 m/s along a cone 50 degrees above the avatar's back: over their 0.2 s they rise
-0.3 to 0.55 m and drift back at about 1.8 m/s. They start a light grey, 0.85 opaque, which over the
-ground shows as the grey of a shaded lump rather than a white disc, and turn a light blue as they
-fade. The ring is 20 white lumps half opaque across 0.21 m thrown out level at 2.5 m/s from a disc
-of 0.2 m: it is 1.15 m across three quarters into their 0.2 s, while they are still 0.7 opaque. They
-stay white to the end. The SDK's colour over a particle's life is linear, so the lumps fade only to
-0.4 opaque (the dust) or 0.6 opaque (the ring). They keep their shape, shrinking only to 0.6 (the
-dust) or 0.7 (the ring) of their size: three quarters into their life the dust is still half opaque
-and the ring 0.7.
+The dust and the ring are flat lumps (`assets/textures/lump.png`, drawn by `tools/textures.ts`).
+The SDK's colour over a particle's life is linear, so they fade and shrink only part way and keep
+their shape to the end. They stay where they were thrown (world space).
 
-Each burst effect has a fixed pool of emitters (dust 4, ring 3, two on each foot for walking and
-jogging and two for running). The jump, landing and ring emitters are children of the player's
-entity at its feet, so the engine plays each burst where the avatar is on that frame, not where the
-scene last saw it. An emitter waits stopped, which costs the engine nothing; an event plays its one
-burst. Once the particles are gone it stops, and it stays stopped for two ticks so the engine sees
-the stop before the next play. An event that finds every emitter of its pool busy is dropped. The
-particles are a lump, `assets/textures/lump.png` (a solid core half its size and a soft edge, still
-half opaque across three quarters of it, drawn by `tools/textures.ts`), and stay where they were
-thrown (world space).
+Each burst effect has a fixed pool of emitters, sized so that no event is dropped on ticks up to
+the longest each allows (`slotsFor`). The jump, landing and ring emitters are children of the
+player's entity at its feet, so the engine plays each burst where the avatar is on that frame, not
+where the scene last saw it. An emitter waits stopped, which costs the engine nothing; an event
+plays its one burst. Once the particles are gone it stops, and it stays stopped for two ticks so
+the engine sees the stop before the next play. An event that finds every emitter of its pool busy
+is dropped.
 
-The wind's streaks are boxes 0.03 m across with an unlit material whose alpha texture,
-`assets/textures/ribbon.png`, fades them from 0 at their ends and edges to 0.5 in the middle. The
-engine loads an alpha texture as sRGB and reads the length of its linear colour, so the middle's
-texels are a grey of 146, not 74. The streaks hang under an entity attached to the avatar's
-position, so they move with it; a waiting streak is hidden and has no `Tween`, so it costs the
-engine nothing. While a streak tweens, the engine writes its `Transform` and `TweenState` back to
-the scene every frame: up to 5 streaks at once.
+The wind's streaks are thin boxes with an unlit material whose alpha texture,
+`assets/textures/ribbon.png`, fades them out to their ends and edges. The engine loads an alpha
+texture as sRGB and reads the length of its linear colour, which `tools/textures.ts` accounts for.
+The streaks hang under an entity attached to the avatar's position, so they move with it; there is
+a box for every streak a glide holds at once on ticks up to the longest the scene runs
+(`STREAKS`). A waiting streak is hidden and has no `Tween`, so it costs the engine nothing. While a
+streak tweens, the engine writes its `Transform` and `TweenState` back to the scene every frame.
 
 The first time the engine draws an effect it compiles the effect's shaders and loads its texture,
-which froze the web page for 0.35 to 0.5 s at each effect's first use. From its start the scene
-draws an unseen copy of each effect under the player's entity (`warmUpEffects`: particles emitted
-all along but transparent, a streak far under a pixel). While the realm loads, the player is out of
-the world and the engine draws none of the scene's particles, so the scene removes the copies 3 s
-of the engine's frames after its first tick with the player in the world: the first tick on which
-the engine reports playing an animation that any scene, this one or another, publishes for the
-player. The copies live on while the engine plays none.
+which freezes the web page for a moment at each effect's first use. From its start the scene draws
+an unseen copy of each effect under the player's entity (`warmUpEffects`: particles emitted all
+along but transparent, a streak far under a pixel). While the realm loads, the player is out of
+the world and the engine draws none of the scene's particles, so the scene removes the copies
+`WARM_UP_TIME` of the engine's frames after its first tick with the player in the world: the first
+tick on which the engine reports playing an animation that any scene, this one or another,
+publishes for the player. The copies live on while the engine plays none.
 
 Every emitter hangs under the player's entity or under an entity attached to the avatar. Where an
 avatar modifier area hides the avatar, the effects still show; hiding them with it needs an engine
