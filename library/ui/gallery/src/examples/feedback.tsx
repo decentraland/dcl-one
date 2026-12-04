@@ -30,6 +30,7 @@ import {
   DclLogo,
   MaskIcon,
   ScrollThumb,
+  type ScrollThumbProps,
   StarWalletIcon,
   textClasses
 } from '@dcl/one-ui'
@@ -807,12 +808,13 @@ export const feedbackEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'tones',
-        title: 'Outline, dark and solid, beside a list that scrolls',
+        title: 'Outline, dark, solid and web, beside a list that scrolls',
         render: () => (
           <div className={layout.row}>
             <ScrollThumbExample tone="outline" />
             <ScrollThumbExample tone="dark" />
             <ScrollThumbExample tone="solid" />
+            <ScrollThumbExample tone="web" />
           </div>
         )
       }
@@ -1058,7 +1060,7 @@ export const feedbackEntries: GalleryEntry[] = [
 const MASK_EXAMPLE =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23fff' d='M12 2l3 7 7 .6-5.3 4.6 1.6 7L12 17.5 5.7 21.2l1.6-7L2 9.6l7-.6z'/%3E%3C/svg%3E"
 
-function ScrollThumbExample({ tone }: { tone: 'outline' | 'dark' | 'solid' }) {
+function ScrollThumbExample({ tone }: { tone: NonNullable<ScrollThumbProps['tone']> }) {
   const scroller = useRef<HTMLDivElement>(null)
   return (
     <div style={{ position: 'relative', width: 140, height: 120 }}>

@@ -1,8 +1,9 @@
-import { useId, type CSSProperties, type MouseEvent, type Ref } from 'react'
+import { useId, useRef, type CSSProperties, type MouseEvent, type Ref } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import { Tabs } from '../../../components/Tabs/Tabs'
 import { TabsBar } from '../../../components/TabsBar/TabsBar'
 import { Button } from '../../../components/Button/Button'
+import { ScrollThumb } from '../../../components/ScrollThumb/ScrollThumb'
 import { Busy } from './Busy'
 import { DayCard, UpcomingCard } from './cards'
 import { MyEvents, type MyEventsProps } from './MyEvents'
@@ -84,19 +85,28 @@ function Views({
 
 function DayColumn({ day }: { day: AllEventsDay }) {
   const { text } = useEventsCopy()
+  const scroller = useRef<HTMLUListElement>(null)
   return (
-    <ul className={styles.column} aria-label={text('Events for {day}', { day: day.fullLabel })}>
-      {day.cards.length ? (
-        day.cards.map((card) => (
-          <li key={card.id}>
-            <DayCard {...card} />
-          </li>
-        ))
-      ) : (
-        <li className={styles.empty}>{text('No events this day.')}</li>
-      )}
-      <li className={styles.filler} aria-hidden="true" />
-    </ul>
+    <div className={styles.dayColumn}>
+      <ul
+        ref={scroller}
+        className={styles.column}
+        aria-label={text('Events for {day}', { day: day.fullLabel })}
+        tabIndex={0}
+      >
+        {day.cards.length ? (
+          day.cards.map((card) => (
+            <li key={card.id}>
+              <DayCard {...card} />
+            </li>
+          ))
+        ) : (
+          <li className={styles.empty}>{text('No events this day.')}</li>
+        )}
+        <li className={styles.filler} aria-hidden="true" />
+      </ul>
+      <ScrollThumb target={scroller} tone="web" className={styles.columnThumb} />
+    </div>
   )
 }
 
