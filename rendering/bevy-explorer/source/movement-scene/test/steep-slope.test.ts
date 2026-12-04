@@ -96,7 +96,8 @@ class Slide {
   }
 
   // One tick on a face of `angle` degrees (0: in the air) with a push of `push` (m/s, summed over the tick). A face that
-  // holds the avatar back moves it at `held` of what it would. Returns the reply's vertical speed.
+  // holds the avatar back moves it at `held` of what it would. A push up stronger than gravity over the tick launches the
+  // avatar, as the scene finds it. Returns the reply's vertical speed.
   tick(angle: number, push = 0, held = 1): number {
     const dt = 1 / this.fps
     beginTick(dt, dt)
@@ -104,7 +105,7 @@ class Slide {
     this.s.airLaunched = false
     nextSlope(this.slope, angle, 5)
     slideResync(this.s, this.slope, this.actual)
-    const reply = verticalTick(this.s, push, false, false, false, false, false, dt, dt, this.slope)
+    const reply = verticalTick(this.s, push, false, push > G * dt, false, false, false, dt, dt, this.slope)
     this.actual = (angle > 0 && reply < 0 ? reply * Math.sin(rad(angle)) ** 2 : reply) * held
     return reply
   }
@@ -142,15 +143,23 @@ test('the model takes the speed the avatar slides at, so a slide the faces hold 
   assert.ok(Math.abs(s.vy + 10 * Math.sin(rad(60))) < 1e-9, `${s.vy}`)
 })
 
-test('a push down a steep face goes on as in the air, and the face takes it as it takes the slide', () => {
-  const sin2 = Math.sin(rad(60)) ** 2
+test('on a steep face, where the avatar counts as on the ground, a push loses its vertical speed', () => {
   const free = new Slide()
   const hit = new Slide()
   for (let i = 0; i < 60; i++) {
     free.tick(60)
     hit.tick(60, i === 10 ? -5 : 0)
-    const extra = hit.actual - free.actual
-    assert.ok(Math.abs(extra - (i < 10 ? 0 : -5 * sin2)) < 1e-9, `tick ${i}: ${extra} m/s`)
+    assert.ok(Math.abs(hit.actual - free.actual) < 1e-9, `tick ${i}: ${hit.actual - free.actual} m/s`)
+  }
+  // a push down in the air stops where the avatar reaches the face
+  const fall = new Slide()
+  const pushed = new Slide()
+  fall.tick(0)
+  pushed.tick(0, -5)
+  for (let i = 0; i < 30; i++) {
+    fall.tick(60)
+    pushed.tick(60)
+    assert.ok(Math.abs(pushed.actual - fall.actual) < 1e-9, `tick ${i}: ${pushed.actual - fall.actual} m/s`)
   }
 })
 

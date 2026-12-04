@@ -506,7 +506,9 @@ function applyJumpAndGravity(noGravity: boolean) {
 // One tick of the vertical model: takes the engine's push, summed over the engine's frame `pushTime`, runs the steps over
 // `time`, and returns the vertical speed to reply. A push is added before the steps, so they carry it and the reply sends what they moved. On the ground a push
 // that does not launch the avatar (`pushLaunched`) is the ground's to stop, except on the tick a jump leaves the ground:
-// that tick takes it after its steps, and the reply sends it as it is.
+// that tick takes it after its steps, and the reply sends it as it is. On a steep face, where the avatar counts as on the
+// ground, the pushes' vertical speed stops unless a push launches the avatar; their steady force up, like gravity, acts
+// along the face (ownMove).
 export function verticalTick(
   s: VState, push: number, onGround: boolean, pushLaunched: boolean, pressed: boolean, running: boolean,
   noGravity: boolean, time: number, pushTime: number, slope: Slope = NO_SLOPE,
@@ -514,6 +516,7 @@ export function verticalTick(
   const pushFirst = !onGround || pushLaunched;
   if (pushFirst) takePush(s, push, onGround, noGravity ? 0 : G, pushTime);
   else s.va = 0;
+  if (slope.angle > 0 && !pushLaunched && s.vy <= 0) s.ve = 0;
   vadvance(s, pressed, running, onGround, noGravity, time, slope);
   let latePush = 0;
   if (!pushFirst && s.launched) {
@@ -534,11 +537,12 @@ function stuckGround(s: VState, slope: Slope): boolean {
 }
 
 // Down a steep face the model's own vertical speed is the avatar's slide, of which collide-and-slide leaves sin² of the
-// face's angle of the vertical speed sent; the pushes' speed (s.ve) goes on as in the air. The first tick on the face
-// turns the fall down the face at its speed, with the horizontal speed of a slide down a face before. Later ticks take
-// what the avatar moved at (`actualVy`) short of what the last reply moved it at (s.slid) into the slide, so a slide the
-// faces hold back gathers no speed; after a tick that asked nothing of a slide, the slide takes what the avatar moved at
-// beyond the pushes. Not while the avatar rises, or an air jump holds the height.
+// face's angle of the vertical speed sent; the face stops the pushes' speed (s.ve) unless a push launches the avatar
+// (verticalTick), which then goes on as in the air. The first tick on the face turns the fall down the face at its
+// speed, with the horizontal speed of a slide down a face before. Later ticks take what the avatar moved at (`actualVy`)
+// short of what the last reply moved it at (s.slid) into the slide, so a slide the faces hold back gathers no speed;
+// after a tick that asked nothing of a slide, the slide takes what the avatar moved at beyond the pushes. Not while the
+// avatar rises, or an air jump holds the height.
 export function slideResync(s: VState, slope: Slope, actualVy: number) {
   if (slope.angle === 0 || s.vy > 0 || s.airLaunchT !== NEVER || stuckGround(s, slope)) return;
   s.vy = slope.entered ? -Math.hypot(s.vy, s.slideH) * sinOf(slope)
@@ -546,9 +550,9 @@ export function slideResync(s: VState, slope: Slope, actualVy: number) {
   s.vg = s.vy;
 }
 
-// The vertical speed to send on a steep face for the player's own part `own` and the pushes' part `push`: sliding, the
-// own speed that collide-and-slide turns into the slide and the pushes' as they are, which collide-and-slide takes as it
-// would in the air; stuck, the press down the face (STUCK_PRESS_SPEED) on top.
+// The vertical speed to send on a steep face for the player's own part `own` and the pushes' part `push` (that of a push
+// that launches the avatar): sliding, the own speed that collide-and-slide turns into the slide and the pushes' as they
+// are, which collide-and-slide takes as it would in the air; stuck, the press down the face (STUCK_PRESS_SPEED) on top.
 function slopeReply(s: VState, slope: Slope, own: number, push: number): number {
   s.slid = NaN;
   if (slope.angle === 0 || s.launched || s.airLaunched || s.vy > 0) return own + push;

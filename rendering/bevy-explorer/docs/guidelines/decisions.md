@@ -1581,8 +1581,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   unity-explorer. A fall that reaches the face carries its speed onto it, as does a slide that
   leaves a face and reaches one again before the ground: the speed keeps its size and turns
   down the face.
-  A scene's push goes on down the face as in the air, and the face takes the part of it that
-  presses into the face, as it takes the slide. A fall of more than 8 m stuns where it reaches the
+  On the face the avatar counts as on the ground, so a scene's push loses its vertical speed
+  there, as in unity-explorer; a push up that launches the avatar lifts it off the face as it
+  would off the ground. A fall of more than 8 m stuns where it reaches the
   face; the slide adds nothing to the drop. Sliding, the avatar is in the air for the jump (the
   coyote time, then the air jump) and the glider stays closed. Faces that hold it still, such as
   a groove, leave it stuck, which counts as ground: no fall speed builds up, and a press jumps
@@ -1594,8 +1595,6 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     3.6 m below the feet, and a face steeper than about 85.5° passes under the centre beyond
     that, so the corner of a ledge over a deeper drop, touched that steeply, reads as such a
     face while the capsule touches it.
-  - unity-explorer drops the vertical speed of a scene's impulse on the face, where its
-    controller counts as grounded. Here the impulse goes on as in the air.
   - Each tick the model takes the speed the avatar moved at, short of what its reply asked, so a
     slide the faces hold back gathers no speed. unity-explorer keeps building its slide speed
     meanwhile, and a fall off the face starts at it.
