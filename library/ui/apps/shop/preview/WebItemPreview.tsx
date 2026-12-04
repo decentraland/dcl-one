@@ -56,6 +56,14 @@ export function WebItemPreview({
   const [unityFailed, setUnityFailed] = useState(false)
   const [bevyFailed, setBevyFailed] = useState(false)
   const [generation, setGeneration] = useState(0)
+  // A new item starts with a clean slate. Reset during render, so no frame shows the last item's failure.
+  const [seenUrn, setSeenUrn] = useState(urn)
+  if (seenUrn !== urn) {
+    setSeenUrn(urn)
+    setView('avatar')
+    setUnityFailed(false)
+    setBevyFailed(false)
+  }
   const [replay, setReplay] = useState(0)
   const canPreview = !!urn && item.category !== 'ens'
   const isEmote = item.category === 'emote'
@@ -95,11 +103,6 @@ export function WebItemPreview({
   const drawnBy = drawn?.scene === scene ? drawn.by : undefined
   const mounted = wanted && settled && drawing !== null
 
-  useEffect(() => {
-    setView('avatar')
-    setUnityFailed(false)
-    setBevyFailed(false)
-  }, [urn])
   // What a retired or replaced frame drew is not the next one's, even when the next one comes back under the same key.
   useEffect(() => {
     setDrawn(null)
