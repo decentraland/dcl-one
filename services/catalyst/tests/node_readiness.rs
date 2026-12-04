@@ -9,7 +9,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 
-fn serve_command(db: &OwnedDatabase, root: &std::path::Path) -> (Command, String) {
+pub(crate) fn serve_command(db: &OwnedDatabase, root: &std::path::Path) -> (Command, String) {
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
         .local_addr()
@@ -41,7 +41,7 @@ fn serve_command(db: &OwnedDatabase, root: &std::path::Path) -> (Command, String
     (cmd, format!("http://127.0.0.1:{port}"))
 }
 
-async fn wait_for(
+pub(crate) async fn wait_for(
     child: &mut Child,
     client: &reqwest::Client,
     url: &str,
