@@ -10,6 +10,7 @@ use crate::shared::now_utc;
 use chrono::{DateTime, Duration, NaiveDateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -413,6 +414,43 @@ impl Moderation {
         )
         .await
         .map_err(|e| crate::AuthorityNotEstablished::store_unavailable("social.user_bans", &e))
+    }
+
+    /// Which wallets in `wallets` carry an in-force platform or recorded-device ban at `now`.
+    pub async fn banned_wallets(
+        &self,
+        wallets: &[Address],
+        now: NaiveDateTime,
+    ) -> Result<HashSet<Address>, crate::AuthorityNotEstablished> {
+        if wallets.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let lowered: Vec<&str> = wallets.iter().map(Address::as_str).collect();
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT ub.banned_address \
+             FROM social.user_bans ub \
+             WHERE ub.banned_address = ANY($1::text[]) \
+               AND ub.lifted_at IS NULL \
+               AND (ub.expires_at IS NULL OR ub.expires_at > $2) \
+             UNION \
+             SELECT p.address \
+             FROM social.player_connections p \
+             JOIN social.user_bans ub ON ub.banned_device_id = p.device_id \
+             WHERE p.address = ANY($1::text[]) \
+               AND p.device_id IS NOT NULL \
+               AND p.device_id <> '' \
+               AND ub.lifted_at IS NULL \
+               AND (ub.expires_at IS NULL OR ub.expires_at > $2)",
+        )
+        .bind(&lowered)
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| crate::AuthorityNotEstablished::store_unavailable("social.user_bans", &e))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|w| Address::parse(&w).ok())
+            .collect())
     }
 
     async fn ban_at(
@@ -983,6 +1021,14 @@ impl super::BanStatus for Moderation {
         now: NaiveDateTime,
     ) -> Result<Option<crate::access::Ban>, crate::AuthorityNotEstablished> {
         Moderation::ban(self, actor, scene, device, now).await
+    }
+
+    async fn banned_wallets(
+        &self,
+        wallets: &[Address],
+        at: NaiveDateTime,
+    ) -> Result<HashSet<Address>, crate::AuthorityNotEstablished> {
+        Moderation::banned_wallets(self, wallets, at).await
     }
 }
 

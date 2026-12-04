@@ -39,7 +39,7 @@
 //! signed-fetch verification (`src/auth`, `shared::signed_fetch`) that
 //! produces the actor, and every HTTP status/message.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use chrono::NaiveDateTime;
@@ -1742,6 +1742,28 @@ impl Policy {
             .map_err(|e| store_unavailable("worlds.blocked_wallets", &e))
     }
 
+    /// Which wallets in `wallets` appear in `worlds.blocked_wallets`.
+    pub async fn blocked_wallets(
+        &self,
+        wallets: &[Address],
+    ) -> Result<HashSet<Address>, AuthorityNotEstablished> {
+        if wallets.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let lowered: Vec<&str> = wallets.iter().map(Address::as_str).collect();
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT wallet FROM worlds.blocked_wallets WHERE wallet = ANY($1::text[])",
+        )
+        .bind(&lowered)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| store_unavailable("worlds.blocked_wallets", &e))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|w| Address::parse(&w).ok())
+            .collect())
+    }
+
     /// Full permission answer: operator block first, then comms-owned platform/scene bans.
     pub async fn is_banned(
         &self,
@@ -1968,6 +1990,13 @@ impl crate::comms::interfaces::AccessPolicy for Policy {
 
     async fn is_blocked(&self, actor: &Address) -> Result<bool, AuthorityNotEstablished> {
         Policy::is_blocked(self, actor).await
+    }
+
+    async fn blocked_wallets(
+        &self,
+        wallets: &[Address],
+    ) -> Result<HashSet<Address>, AuthorityNotEstablished> {
+        Policy::blocked_wallets(self, wallets).await
     }
 
     async fn is_admin(&self, scene: &SceneRef<'_>, actor: &Address) -> PermissionDecision {
@@ -3978,5 +4007,35 @@ mod tests {
             .await
             .unwrap();
         assert!(p.is_admin(&sref, &admin).await.is_allowed());
+    }
+
+    #[tokio::test]
+    async fn blocked_wallets_handles_empty_store_fault_and_batch_lookup() {
+        let pool = PgPool::connect_lazy("postgres://postgres@127.0.0.1:1/postgres").unwrap();
+        pool.close().await;
+        let closed = Policy::new(pool, PersonalWorldsPolicy::disabled(), None);
+        assert!(closed.blocked_wallets(&[]).await.unwrap().is_empty());
+        assert!(matches!(
+            closed.blocked_wallets(&[wallet()]).await,
+            Err(AuthorityNotEstablished::UndeterminedStoreUnavailable {
+                store: "worlds.blocked_wallets",
+                ..
+            })
+        ));
+
+        let Some(p) = scratch().await else {
+            return;
+        };
+        let blocked = wallet();
+        let clean = wallet();
+        sqlx::query("INSERT INTO worlds.blocked_wallets (wallet) VALUES ($1)")
+            .bind(&blocked)
+            .execute(p.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            p.blocked_wallets(&[blocked.clone(), clean]).await.unwrap(),
+            HashSet::from([blocked])
+        );
     }
 }

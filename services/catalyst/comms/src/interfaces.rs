@@ -12,7 +12,7 @@
 //! - [`LoginRecorder`]: social's referral login days, credited for a wallet
 //!   that completed the `/ws` challenge handshake.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use chrono::NaiveDateTime;
@@ -67,6 +67,19 @@ pub trait AccessPolicy: Send + Sync {
     ) -> Result<Access, AuthorityNotEstablished>;
     /// Whether the worlds operator block list holds `actor` out.
     async fn is_blocked(&self, actor: &Address) -> Result<bool, AuthorityNotEstablished>;
+    /// Which wallets in `wallets` the worlds operator block list holds out.
+    async fn blocked_wallets(
+        &self,
+        wallets: &[Address],
+    ) -> Result<HashSet<Address>, AuthorityNotEstablished> {
+        let mut blocked = HashSet::new();
+        for wallet in wallets {
+            if self.is_blocked(wallet).await? {
+                blocked.insert(wallet.clone());
+            }
+        }
+        Ok(blocked)
+    }
     /// Whether `actor` administers `scene`.
     async fn is_admin(&self, scene: &SceneRef<'_>, actor: &Address) -> PermissionDecision;
     /// The owner and every deployment/streaming grantee of `world` whose

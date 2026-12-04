@@ -5,14 +5,12 @@ use crate::gatekeeper::SharedState;
 use crate::jobs::{JobContext, Jobs};
 
 use dashmap::DashMap;
-use futures::{FutureExt, stream::StreamExt};
+use futures::FutureExt;
 
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
-
-const BAN_SWEEP_CONCURRENCY: usize = 20;
 
 /// Wallet room assignments used only for moderation and participant removal.
 /// A pre-heartbeat assignment survives until the last socket leaves.
@@ -78,16 +76,7 @@ impl Enforcement {
         if addrs.is_empty() {
             return;
         }
-        let checker = Arc::clone(&self.ban_checker);
-        let banned = futures::stream::iter(addrs)
-            .map(|addr| {
-                let checker = Arc::clone(&checker);
-                async move { checker.is_banned(&addr).await.then_some(addr) }
-            })
-            .buffer_unordered(BAN_SWEEP_CONCURRENCY)
-            .filter_map(|hit| async move { hit });
-        futures::pin_mut!(banned);
-        while let Some(addr) = banned.next().await {
+        for addr in self.ban_checker.banned_wallets(&addrs).await {
             tracing::info!(addr = %addr, "ban sweep: evicting banned peer from comms");
             self.kick_peer(&addr, "banned");
         }
@@ -369,5 +358,80 @@ mod tests {
         advance(Duration::from_millis(500)).await;
         settle().await;
         assert!(starts.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn ban_sweep_once_batches_wallets_and_kicks_only_banned_peers() {
+        use crate::archipelago::registry::SocketEvent;
+        use crate::gatekeeper::moderation::{BanStatus, test_support};
+        use crate::interfaces::test_support::StubPolicy;
+        use crate::{Address, AuthorityNotEstablished};
+        use std::collections::HashSet;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct BatchOnlyBans {
+            banned: Address,
+            batch_calls: AtomicUsize,
+            single_calls: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl BanStatus for BatchOnlyBans {
+            async fn ban(
+                &self,
+                _: &Address,
+                _: Option<&crate::access::SceneBanKey>,
+                _: Option<&str>,
+                _: chrono::NaiveDateTime,
+            ) -> Result<Option<crate::access::Ban>, AuthorityNotEstablished> {
+                self.single_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(None)
+            }
+            async fn banned_wallets(
+                &self,
+                wallets: &[Address],
+                _: chrono::NaiveDateTime,
+            ) -> Result<HashSet<Address>, AuthorityNotEstablished> {
+                self.batch_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(wallets
+                    .iter()
+                    .filter(|w| **w == self.banned)
+                    .cloned()
+                    .collect())
+            }
+        }
+
+        let banned_raw = "0x0000000000000000000000000000000000000bad";
+        let clean_raw = "0x000000000000000000000000000000000000c1ea";
+        let bans = Arc::new(BatchOnlyBans {
+            banned: Address::parse(banned_raw).unwrap(),
+            batch_calls: AtomicUsize::new(0),
+            single_calls: AtomicUsize::new(0),
+        });
+        let checker = BanChecker::new(Arc::new(StubPolicy::default()), bans.clone());
+        let gatekeeper = Arc::new(test_support::state(
+            StubPolicy::default(),
+            test_support::StubBanStatus::default(),
+        ));
+        let registry = PeersRegistry::new();
+        let enforcement = Enforcement::new(
+            ClusterConfig::default(),
+            gatekeeper,
+            checker,
+            registry.clone(),
+        );
+
+        let (_l1, mut banned_ev, _) = registry.on_peer_connected(banned_raw, "s1");
+        let (_l2, mut clean_ev, _) = registry.on_peer_connected(clean_raw, "s2");
+        enforcement.set_island(banned_raw, "i1");
+        enforcement.set_island(clean_raw, "i1");
+
+        enforcement.ban_sweep_once().await;
+
+        assert_eq!(bans.batch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(bans.single_calls.load(Ordering::SeqCst), 0);
+        assert!(enforcement.island_of(banned_raw).is_none());
+        assert!(enforcement.island_of(clean_raw).is_some());
+        assert!(matches!(banned_ev.try_recv(), Ok(SocketEvent::Kicked)));
+        assert!(clean_ev.try_recv().is_err());
     }
 }

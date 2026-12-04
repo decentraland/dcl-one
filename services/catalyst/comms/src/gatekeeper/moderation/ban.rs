@@ -4,6 +4,7 @@ use crate::access::SceneBanKey;
 use crate::interfaces::AccessPolicy;
 use crate::{Address, AuthorityNotEstablished};
 use chrono::NaiveDateTime;
+use std::collections::HashSet;
 
 #[async_trait::async_trait]
 pub trait BanStatus: Send + Sync {
@@ -14,6 +15,21 @@ pub trait BanStatus: Send + Sync {
         device: Option<&str>,
         now: NaiveDateTime,
     ) -> Result<Option<Ban>, AuthorityNotEstablished>;
+
+    /// Which wallets in `wallets` carry an active platform or recorded-device ban at `at`.
+    async fn banned_wallets(
+        &self,
+        wallets: &[Address],
+        at: NaiveDateTime,
+    ) -> Result<HashSet<Address>, AuthorityNotEstablished> {
+        let mut banned = HashSet::new();
+        for wallet in wallets {
+            if self.ban(wallet, None, None, at).await?.is_some() {
+                banned.insert(wallet.clone());
+            }
+        }
+        Ok(banned)
+    }
 }
 
 /// Full admission answer. Never calls the worlds full permission/ban operation.
@@ -282,5 +298,68 @@ mod tests {
             bans.ban(&actor, Some(&scene), None, now).await.unwrap(),
             Some(Ban::Scene)
         );
+    }
+
+    #[tokio::test]
+    async fn moderation_banned_wallets_handles_empty_fault_and_matches_platform_ban_semantics() {
+        let closed_pool =
+            sqlx::PgPool::connect_lazy("postgres://postgres@127.0.0.1:1/postgres").unwrap();
+        closed_pool.close().await;
+        let closed = super::super::Moderation::new(closed_pool);
+        let now = chrono::Utc::now().naive_utc();
+        assert!(closed.banned_wallets(&[], now).await.unwrap().is_empty());
+        assert!(matches!(
+            closed.banned_wallets(&[wallet()], now).await,
+            Err(AuthorityNotEstablished::UndeterminedStoreUnavailable {
+                store: "social.user_bans",
+                ..
+            })
+        ));
+
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let direct =
+            Address::parse(&format!("0x00000000{}", uuid::Uuid::new_v4().simple())).unwrap();
+        let via_device =
+            Address::parse(&format!("0x00000000{}", uuid::Uuid::new_v4().simple())).unwrap();
+        let clean =
+            Address::parse(&format!("0x00000000{}", uuid::Uuid::new_v4().simple())).unwrap();
+        let device = uuid::Uuid::new_v4().to_string();
+        let bans = super::super::Moderation::new(pool.clone());
+
+        sqlx::query("INSERT INTO social.user_bans (banned_address, banned_by, reason, banned_device_id, banned_at, expires_at) VALUES ($1, 'test', 'test', $2, $3, $4)")
+            .bind(&direct)
+            .bind(&device)
+            .bind(now)
+            .bind(now + chrono::Duration::hours(1))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.player_connections (address, device_id) VALUES ($1, $2)")
+            .bind(&via_device)
+            .bind(&device)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let query = [direct.clone(), via_device.clone(), clean.clone()];
+        assert_eq!(
+            bans.banned_wallets(&query, now).await.unwrap(),
+            HashSet::from([direct.clone(), via_device.clone()])
+        );
+        assert!(
+            bans.banned_wallets(&query, now + chrono::Duration::hours(2))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        sqlx::query("UPDATE social.user_bans SET lifted_at = $2, lifted_by = 'test' WHERE banned_address = $1")
+            .bind(&direct)
+            .bind(now)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(bans.banned_wallets(&query, now).await.unwrap().is_empty());
     }
 }
