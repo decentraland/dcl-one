@@ -266,6 +266,9 @@ In server mode the headless binary also runs every main schedule, `First` and `P
 included, on the single-threaded executor and sizes the task pools for the scenes it runs
 (`src/bin/headless.rs`). Each has a `DCL_HEADLESS_<name>=0` switch (`common::util::headless_switch`):
 `BATCH_DISPATCH`, `BLOCKING_REPLY_WAIT`, `PLAIN_SLEEP`, `SINGLE_THREADED`, `BOUNDED_POOLS`.
+Two more switches of the same kind are about memory, not scheduling: `LAZY_ENTITY_TABLE` (without
+a renderer a scene's entity tables grow to the highest id written instead of being built whole)
+and `SKIP_MEMORY_SAMPLER` (no memory sampling thread).
 
 ## Content request scheduling
 
