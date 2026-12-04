@@ -79,6 +79,39 @@ The host tests, the measurements and the tools for looking at one scene in both 
 described in
 [`source/crates/dcl_wasmtime/src/wasm_guest/tests`](../source/crates/dcl_wasmtime/src/wasm_guest/tests/README.md).
 
+## Teaching the rewrite an SDK build
+
+The rewrite knows a function of a deployed bundle's SDK by how it prints, and has those prints
+from tables, one to a build of the SDK (`scene_rewrite/tables`). A bundle is rewritten where
+its engine is a known build's; its tween system, its input system with its pointer-event
+system, and its adapter of React are each replaced only where that function is in some table
+too. So a scene built with an SDK that changed one of them since the tables were learnt keeps
+its own, as script, and nothing reports it: the scene runs, and costs more. Nothing learns a
+table when an SDK is published.
+
+To see what a bundle got, rewrite it and look for the calls of the library it was given:
+
+```bash
+scene_rewrite/target/release/scene_rewrite rewrite <bundle> scene_rewrite/tables rewrite-library/out/library.js <out>
+grep -o '__dclCoreRetrofit\.create[A-Za-z]*(' <out> | sort -u
+```
+
+A bundle the rewrite knows whole has `createTweenSystem`, `createInputSystem`,
+`createPointerEventsSystem` and, where it has a user interface, `createReconciler`.
+
+To learn a build:
+
+1. Add it to `rewrite-inputs/builds.tsv`, which says which SDK it is and what a scene of it is
+   bundled with (and a release to `rewrite-inputs/releases.tsv`).
+2. `sh tools/learn_sdk.sh <build> <table>` builds that SDK whole with its names kept
+   (`tools/build_sdk_reference.js`) and writes `scene_rewrite/tables/<table>` and
+   `<table>.dev` from it. It says where a table it wrote is another's file for file; such a
+   table says nothing new and is deleted.
+3. `sh tools/build_rewrite_inputs.sh <build>` builds the test scene with that SDK and rewrites
+   it. Add the build to the tests that play it
+   (`source/crates/dcl_wasmtime/src/wasm_guest/tests/retrofit.rs`).
+4. `just scene-runtime`, in `source/`, packs the tables for a client.
+
 ## Running a scene in a client
 
 `tools/serve_realm.py` serves scene folders as a realm:

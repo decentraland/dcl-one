@@ -20,7 +20,7 @@ the SDKs installed whole from a lock (`installs/`), and the files two builds lay
 scene. Any other SDK is its four packages from the registry,
 unpacked over an install; `DCL_SDK_TARBALLS` names a folder that has them already, as
 `<version>/dcl-<package>-<version>.tgz`. `--releases scene-runtime/rewrite-inputs/releases.tsv`
-builds every release from 7.7.2 to 7.33.0, which `DCL_RETROFIT_RELEASES` then has the tests
+builds every release from 7.7.2 to 7.35.2, which `DCL_RETROFIT_RELEASES` then has the tests
 play. Two of those tests play scenes that are not in this repository and play nothing
 without them: Genesis Plaza's central scene, original and rewritten, in the folder
 `DCL_RETROFIT_PLAZA` names, and the list of deployed scenes `DCL_RETROFIT_CENSUS` names.
