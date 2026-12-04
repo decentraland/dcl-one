@@ -69,6 +69,7 @@ import { OptimizeModal } from '../OptimizeModal';
 import type { SplitButtonHandle } from '../SplitButton';
 import { DeployModal } from './DeployModal';
 import { SaveStatus } from './SaveStatus';
+import { TitleBarReload } from './TitleBarReload';
 import { PreviewOptions, PublishOptions } from './MenuOptions';
 import { getPublishButtonText, getPublishOptions } from './utils';
 import { buildInspectorUrl } from './inspectorUrl';
@@ -350,7 +351,7 @@ export function EditorPage() {
     [project, updateScene, featureFlags, markSceneEdited],
   );
 
-  const handleRefresh = useCallback(async () => {
+  const handleRefresh = useCallback(() => {
     const rpc = iframeRef.current;
     if (!rpc) return;
     const { iframe } = rpc;
@@ -359,16 +360,8 @@ export function EditorPage() {
     setReloadTimedOut(false);
     rpc.dispose();
     iframeRef.current = undefined;
-    // Under Bevy the reload also brings back a realm that stopped or lost its Multiplayer
-    // Server. A replaced realm reaches the editor through the restart events, which remount
-    // the iframe on its URLs; a healthy one is reloaded in place.
-    const path = project?.path;
-    if (useBevy && path) {
-      const realm = await editorApi.ensureBevyRealm(path).catch(() => null);
-      if (!realm || realm.url !== bevyRealm?.url) return;
-    }
     iframe.src = src;
-  }, [useBevy, project?.path, bevyRealm?.url]);
+  }, []);
 
   const handleRetryRealm = useCallback(() => {
     const path = project?.path;
@@ -895,20 +888,10 @@ export function EditorPage() {
               </div>
               <div className="title">{project.title}</div>
               <SaveStatus status={saveStatus} />
-              <Tooltip
-                label={t('editor.header.actions.refresh')}
-                side="bottom"
-                portal
-                className="refresh-tip"
-              >
-                <div
-                  className="refresh"
-                  onClick={handleRefresh}
-                  aria-label="refresh-inspector"
-                >
-                  <RefreshIcon />
-                </div>
-              </Tooltip>
+              <TitleBarReload
+                renderer={settings.renderer}
+                onRefresh={handleRefresh}
+              />
             </>
             <div className="actions">
               {/* The Record button lives in the assistant panel. With the panel closed, a
