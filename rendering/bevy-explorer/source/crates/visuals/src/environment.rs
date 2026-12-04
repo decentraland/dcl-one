@@ -20,7 +20,7 @@ use dcl_component::{
     SceneComponentId,
 };
 use dcl_types::interface::ComponentPosition;
-use ipfs::IpfsAssetServer;
+use ipfs::{ipfs_path::image_variant, IpfsAssetServer};
 use scene_runner::{
     renderer_context::RendererSceneContext,
     update_world::{
@@ -187,16 +187,19 @@ fn load_sky_panoramas(
     }
     for (entity, skybox, context) in &skyboxes {
         let handle = skybox.texture.as_deref().and_then(|src| {
-            ipfs.load_content_file_with_settings::<Image, ImageLoaderSettings>(
+            // the panorama wraps around the horizon and stops at the poles
+            let sampler = ImageSamplerDescriptor {
+                address_mode_u: ImageAddressMode::Repeat,
+                address_mode_v: ImageAddressMode::ClampToEdge,
+                ..ImageSamplerDescriptor::linear()
+            };
+            ipfs.load_content_file_variant::<Image, ImageLoaderSettings>(
                 src,
                 &context.hash,
-                |settings| {
+                &image_variant(&sampler, true),
+                move |settings| {
                     settings.asset_usage = RenderAssetUsages::RENDER_WORLD;
-                    settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                        address_mode_u: ImageAddressMode::Repeat,
-                        address_mode_v: ImageAddressMode::ClampToEdge,
-                        ..ImageSamplerDescriptor::linear()
-                    });
+                    settings.sampler = ImageSampler::Descriptor(sampler.clone());
                 },
             )
             .ok()

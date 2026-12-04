@@ -42,7 +42,10 @@ use std::{
 use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine};
 use multihash_codetable::MultihashDigest;
 
-use bevy::log::error;
+use bevy::{
+    image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor},
+    log::error,
+};
 use urn::Urn;
 
 use crate::ServerAbout;
@@ -433,10 +436,43 @@ where
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum IpfsKey {
     BaseUrl,
+    /// Names nothing to fetch: it gives one file an asset path for each set of loader settings
+    /// it is loaded with (see `IpfsAssetServer::load_content_file_variant`). An image's is
+    /// [`image_variant`].
+    Variant,
     /// What part of a file the load takes, when not all of it: [`COLLIDERS_PART`]. The file
     /// resolves, downloads and caches as without it; only the asset path differs, so the part
     /// loads with its own settings beside the whole file's asset.
     Part,
+}
+
+/// The [`IpfsKey::Variant`] of an image loaded with `sampler` in the given colour space: its
+/// wrap along u and v, its magnification, minification and mip filters, then `s` for sRGB or
+/// `l` for linear data, as in `rc-lln-s`. Loads with equal settings share one asset, and no
+/// two loads with different ones do.
+pub fn image_variant(sampler: &ImageSamplerDescriptor, is_srgb: bool) -> String {
+    let wrap = |mode: ImageAddressMode| match mode {
+        ImageAddressMode::ClampToEdge => 'c',
+        ImageAddressMode::Repeat => 'r',
+        ImageAddressMode::MirrorRepeat => 'm',
+        ImageAddressMode::ClampToBorder => 'b',
+    };
+    let filter = |mode: ImageFilterMode| match mode {
+        ImageFilterMode::Nearest => 'n',
+        ImageFilterMode::Linear => 'l',
+    };
+    [
+        wrap(sampler.address_mode_u),
+        wrap(sampler.address_mode_v),
+        '-',
+        filter(sampler.mag_filter),
+        filter(sampler.min_filter),
+        filter(sampler.mipmap_filter),
+        '-',
+        if is_srgb { 's' } else { 'l' },
+    ]
+    .into_iter()
+    .collect()
 }
 
 /// The [`IpfsKey::Part`] of a glTF loaded for its colliders only (`scene_lod`).
@@ -465,6 +501,7 @@ impl AsRef<Path> for IpfsKey {
     fn as_ref(&self) -> &Path {
         match self {
             IpfsKey::BaseUrl => Path::new("&baseUrl"),
+            IpfsKey::Variant => Path::new("&variant"),
             IpfsKey::Part => Path::new("&part"),
         }
     }
@@ -476,6 +513,7 @@ impl TryFrom<&str> for IpfsKey {
     fn try_from(key: &str) -> Result<Self, Self::Error> {
         match key {
             "&baseUrl" => Ok(Self::BaseUrl),
+            "&variant" => Ok(Self::Variant),
             "&part" => Ok(Self::Part),
             other => anyhow::bail!("unrecognised ipfs key `{other}`"),
         }
@@ -898,9 +936,11 @@ pub fn resolve_content_uri(parent_path: &Path, uri: &str) -> PathBuf {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor};
+
     use super::{
-        content_file_path, is_http_url, resolve_content_uri, CacheKey, ContentPathExt, IpfsKey,
-        IpfsPath, IpfsType, COLLIDERS_PART,
+        content_file_path, image_variant, is_http_url, resolve_content_uri, CacheKey,
+        ContentPathExt, IpfsKey, IpfsPath, IpfsType, COLLIDERS_PART,
     };
     use crate::{ContentMap, IpfsContext, IpfsEntity};
 
@@ -1000,6 +1040,47 @@ mod tests {
             Path::new("$ipfs/$content_file/bafyhash/windows/textures/.bark.png")
         );
         assert!(IpfsPath::new_from_path(&as_path).unwrap().is_some());
+    }
+
+    #[test]
+    fn an_image_variant_names_every_setting() {
+        let clamped = ImageSamplerDescriptor::linear();
+        assert_eq!(image_variant(&clamped, true), "cc-lll-s");
+        assert_eq!(image_variant(&clamped, false), "cc-lll-l");
+        let panorama = ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            ..ImageSamplerDescriptor::linear()
+        };
+        assert_eq!(image_variant(&panorama, true), "rc-lll-s");
+        let blocky = ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::MirrorRepeat,
+            address_mode_v: ImageAddressMode::MirrorRepeat,
+            mag_filter: ImageFilterMode::Nearest,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Nearest,
+            ..Default::default()
+        };
+        assert_eq!(image_variant(&blocky, true), "mm-nln-s");
+    }
+
+    /// A variant changes the asset path only: the file it names, and so what is fetched and
+    /// cached, is the plain path's.
+    #[test]
+    fn a_variant_is_another_asset_path_of_the_same_file() {
+        let plain = IpfsPath::new(IpfsType::new_content_file(
+            "bafyhash".to_owned(),
+            "images/lava.jpg".to_owned(),
+        ));
+        let variant = plain
+            .clone()
+            .with_keyvalue(IpfsKey::Variant, "rr-lll-s".to_owned());
+        let (plain_path, variant_path) = (PathBuf::from(&plain), PathBuf::from(&variant));
+        assert_ne!(plain_path, variant_path);
+
+        let parsed = IpfsPath::new_from_path(&variant_path).unwrap().unwrap();
+        assert_eq!(parsed.get(&IpfsKey::Variant), Some("rr-lll-s"));
+        assert_eq!(parsed.content_path(), Some("images/lava.jpg"));
+        assert_eq!(parsed.content_path(), plain.content_path());
     }
 
     #[test]
