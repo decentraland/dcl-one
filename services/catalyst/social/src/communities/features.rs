@@ -97,8 +97,13 @@ impl super::State {
     /// overrides, and the refresh gauge ([`Self::record_fetch_time`]). A
     /// failed read keeps the held snapshot.
     pub async fn load_flags(&self) -> sqlx::Result<()> {
-        crate::explore::api::feature_flags::reload(&self.flags, &self.pool, "dapps").await?;
-        self.record_fetch_time().await
+        if let Some(at) =
+            crate::explore::api::feature_flags::reload_observed(&self.flags, &self.pool, "dapps")
+                .await?
+        {
+            dcl_metrics::gauge!("social_dapps_flags_last_refresh_timestamp_seconds").set(at);
+        }
+        Ok(())
     }
 
     /// Sets `social_dapps_flags_last_refresh_timestamp_seconds` to the stored
