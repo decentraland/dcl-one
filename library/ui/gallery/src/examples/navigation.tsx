@@ -11,6 +11,7 @@ import {
   NavBar,
   NavCreditsBalance,
   NavMenuItem,
+  NavArrow,
   NavMenuTab,
   NavNotificationsButton,
   NavProfileButton,
@@ -786,6 +787,21 @@ export const navigationEntries: GalleryEntry[] = [
     ]
   },
   {
+    name: 'NavArrow',
+    group: 'Navigation',
+    summary:
+      'The round previous and next arrow a carousel or a rail draws over or beside its cards.',
+    components: ['NavArrow'],
+    examples: [
+      {
+        id: 'variants',
+        title: 'Filled and transparent, on desktop and on mobile',
+        note: 'The rail decides when an arrow shows and where it sits; disabled keeps the native button behavior.',
+        render: () => <NavArrowExample />
+      }
+    ]
+  },
+  {
     name: 'Pager',
     group: 'Navigation',
     summary: 'Previous and next arrows around a window of page numbers.',
@@ -838,6 +854,39 @@ function PaginationDotsExample() {
           label="Plain pages"
         />
       </div>
+    </div>
+  )
+}
+
+function NavArrowExample() {
+  return (
+    <div className={layout.rows}>
+      {(['desktop', 'mobile'] as const).map((viewport) => (
+        <div key={viewport} className={layout.strip}>
+          {(['filled', 'none'] as const).map((appearance) => (
+            <span key={appearance} style={{ display: 'inline-flex', gap: 8 }}>
+              <NavArrow
+                direction="left"
+                appearance={appearance}
+                viewport={viewport}
+                aria-label={`Previous, ${appearance}, ${viewport}`}
+              />
+              <NavArrow
+                direction="right"
+                appearance={appearance}
+                viewport={viewport}
+                aria-label={`Next, ${appearance}, ${viewport}`}
+              />
+            </span>
+          ))}
+          <NavArrow
+            direction="right"
+            viewport={viewport}
+            disabled
+            aria-label={`Next, disabled, ${viewport}`}
+          />
+        </div>
+      ))}
     </div>
   )
 }
