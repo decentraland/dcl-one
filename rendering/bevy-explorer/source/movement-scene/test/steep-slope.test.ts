@@ -174,6 +174,46 @@ test('a steady force up takes its part off the speed-up down a steep face, as it
   }
 })
 
+test('on the step a jump leaves a steep face, and while an air jump holds the height there or launches, a steady force up acts as in the air', () => {
+  const t = 1
+  const cases: [string, Partial<VState>][] = [
+    // sliding within the coyote time, a press due on this step
+    ['a jump', { vy: -1, vg: -1, lastGroundedEnd: t - 0.05, triggerT: t }],
+    ['the held height', { vy: 0, vg: -1, jumpCount: 1, airPressT: t - 0.1, consumedT: t - 0.1, airLaunchT: t + 0.1 }],
+    ['the air jump\'s launch', { vy: 0, vg: -1, jumpCount: 1, airPressT: t - 0.2, consumedT: t - 0.2, airLaunchT: t }],
+  ]
+  for (const [name, start] of cases) {
+    const run = (slope: Slope) => {
+      initParameters(undefined, undefined)
+      beginTick(DT, DT)
+      const s = initialVState()
+      Object.assign(s, { t, t0: t - DT }, start)
+      const reply = verticalTick(s, G / 2 * DT, false, false, false, false, false, DT, DT, slope)
+      return { reply, vy: s.vy, ve: s.ve, y: s.y }
+    }
+    const air = run(noSlope())
+    const face = run(on(60))
+    assert.ok(air.ve > 0, `${name}: the force builds the pushes' speed in the air`)
+    for (const k of ['reply', 'vy', 've', 'y'] as const) {
+      assert.ok(Math.abs(face[k] - air[k]) < 1e-12, `${name}: ${k} ${face[k]} on the face, ${air[k]} in the air`)
+    }
+  }
+})
+
+test('with the jump key held, a steady force up stronger than the held gravity slows the slide down a steep face', () => {
+  initParameters(undefined, undefined)
+  const s = initialVState()
+  Object.assign(s, { t: 1, t0: 1 - DT, vy: -2, vg: -2, consumedT: 1 })
+  const ticks = 10
+  for (let i = 0; i < ticks; i++) {
+    beginTick(DT, DT)
+    verticalTick(s, 0.75 * G * DT, false, false, true, false, false, DT, DT, on(60))
+  }
+  // along the face the net acceleration is 0.25 G up it
+  const expected = -2 + 0.25 * G * Math.sin(rad(60)) * ticks * DT
+  assert.ok(Math.abs(s.vy - expected) < 1e-9, `${s.vy} m/s, not ${expected} m/s`)
+})
+
 test('a push up that lifts the avatar off a steep face is sent as it is, not scaled up as the slide is', () => {
   const free = new Slide()
   const hit = new Slide()

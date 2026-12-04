@@ -200,12 +200,14 @@ function vstep(
   s.groundedLast = onGround || sliding;
   // an air jump holds the height until its launch step; no other jump starts meanwhile
   const hover = s.airLaunchT !== NEVER && t0 < s.airLaunchT - EPS;
+  let airLaunch = false;
   if (hover) {
     s.vy = AIR_JUMP_HOVER_SPEED;
   } else if (s.airLaunchT !== NEVER && prevT0 < s.airLaunchT - EPS) {
     currentJumpHeight = doubleJumpHeight;
     s.vy = launchFor(doubleJumpHeight);
     s.airLaunched = true;
+    airLaunch = true;
   }
 
   let airPress = false;
@@ -236,6 +238,9 @@ function vstep(
       s.airLaunchT = s.t + AIR_JUMP_HOVER_TIME;
     }
   }
+
+  // the step slides down the face: a jump's launch, and an air jump's held height and launch, go on as in the air
+  const slides = sliding && !hover && !justJumped && !airLaunch;
 
   // the model's height: the avatar reaches it at the end of the frame
   const canGlide = glideEnabled && s.jumpCount > maxAirJumps && !onGround && slope.angle === 0
@@ -275,7 +280,7 @@ function vstep(
   if (hover) {
     own = s.vy * h;
   } else if (!onGround || justJumped) {
-    own = glideDrag ? glideMove(s, noGravity, h) : ownMove(s, pressed, noGravity, t0, h, sliding ? sinOf(slope) : 0);
+    own = glideDrag ? glideMove(s, noGravity, h) : ownMove(s, pressed, noGravity, t0, h, slides ? sinOf(slope) : 0);
   } else {
     s.vy = 0;
     own = 0.5 * vy0 * h;
@@ -301,7 +306,7 @@ function vstep(
       s.ve = target + (s.ve - target) * e;
     } else {
       // down a steep face the pushes' force acts on the slide (ownMove), and not on their speed
-      const fall = sliding ? gb : g;
+      const fall = slides ? gb : g;
       const vg0 = vb0 - s.ve;
       const b = ballisticStep(vb0, gb, h);
       push = b.dy - (vg0 * h - 0.5 * fall * h * h);
@@ -370,7 +375,7 @@ function glideMove(s: VState, noGravity: boolean, h: number): number {
 // MAX_SPEED at any step length.
 // Down a steep face (`face`: the sine of its angle from the vertical; 0: none) the fall speeds up at G along the face,
 // less the pushes' force: like gravity, the force acts along the face there, so the pushes' speed does not take it
-// (vstep). Updates s.vy and returns the height moved.
+// (vstep), and a force stronger than the held jump's gravity slows the slide. Updates s.vy and returns the height moved.
 function ownMove(s: VState, pressed: boolean, noGravity: boolean, t0: number, h: number, face: number): number {
   const holdEnd = heldUntil(s, pressed);
   const r = face > 0 ? 0 : s.va;
@@ -391,7 +396,7 @@ function ownMove(s: VState, pressed: boolean, noGravity: boolean, t0: number, h:
         s.vy -= a * seg;
       }
     } else if (!noGravity) {
-      const a = face > 0 ? Math.max(0, G * scale - s.va) * face : G * scale;
+      const a = face > 0 ? (G * scale - s.va) * face : G * scale;
       // the limit at the start of the segment; the fall closes on it at a - r, and never while a <= r
       const floor = -MAX_SPEED - s.ve - r * t;
       const reach = a > r ? Math.max(0, (s.vy - floor) / (a - r)) : Infinity;
