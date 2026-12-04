@@ -157,7 +157,8 @@ pub struct Grid {
     pub estates_all: HashMap<String, Vec<(i32, i32)>>,
     /// `(min_x, max_x, min_y, max_y)` over every tile; `None` for an empty grid.
     pub bounds: Option<(i32, i32, i32, i32)>,
-    /// The unfiltered `/v1/tiles` and `/v2/tiles` bodies, gzipped once here.
+    /// The unfiltered `/v1/tiles` and `/v2/tiles` bodies, gzipped once here;
+    /// every representation of those routes is served from them.
     pub default_tiles: tiles::DefaultBodies,
 }
 

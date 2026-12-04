@@ -8620,11 +8620,19 @@ builds it from its own indexes.
   4.8 MB of WAL) and a reload in every process (70 to 93 ms to fetch, inflate
   and parse, 50 to 130 MB of transient memory). The build and every reload
   also serialize and gzip the unfiltered `/v1/tiles` and `/v2/tiles` bodies
-  once, off the async workers: on the mainnet grid, about 0.5 s to serialize
-  (11 MB and 35 MB) and 0.13 s to compress them to 1.40 MB and 2.73 MB, held
-  with the grid. An unfiltered request that accepts gzip gets those bytes,
-  so no request rebuilds the grid. Other requests build their body per key
-  (cached two minutes), uncompressed: the node does not compress them.
+  once, off the async workers. On the mainnet grid that is about 0.5 s to
+  serialize them (11 MB and 35 MB, freed once compressed) and 0.13 s to
+  compress them to 1.40 MB and 2.73 MB. Those 4.1 MB stay resident with the
+  grid, twice while a swap holds the old grid. Every request for the whole
+  grid is answered from them and none walks or serializes the tiles:
+  - a client that takes gzip gets the stored bytes;
+  - any other client gets them inflated in 64 KiB chunks as it reads (about
+    100 KiB transient per request; a whole v1 or v2 response took 8 ms or
+    18 ms on localhost);
+  - one that excludes both gets 406.
+
+  Requests with a bbox or a projection build their body per key, cached two
+  minutes and uncompressed: the node does not compress them.
   The 1-minute floor allows at most 60 revisions an hour (about 290 MB of
   WAL and 60 reloads per process). The live atlas published no revision in 80 minutes on
   2026-11-24 (its `landVersion` and `overlayVersion` held), so the floor
