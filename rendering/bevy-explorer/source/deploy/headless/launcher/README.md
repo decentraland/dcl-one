@@ -24,7 +24,7 @@ enabled; you rarely need to run it by hand.
 | `--base-domain <domain>` | Deployment domain the backend hosts (comms gatekeeper, worlds, ...) are composed from. Defaults to `decentraland.org`; a zone deployment passes `decentraland.zone`. |
 | `--timeout <secs>` | Exit cleanly after N seconds. |
 | `--scene-hosts <shared\|per-scene>` | `shared` (default): one scene host process runs every scene. `per-scene`: each scene runs in its own scene host process, so losing one ends only that scene. |
-| `--scene-host-spares <n>` | `per-scene` only: target count for idle scene hosts. The pool attempts a top-up at startup and when placing scenes. It also attempts to replace idle hosts that stop after starting successfully. Defaults to 1. |
+| `--scene-host-spares <n>` | `per-scene` only: target count for idle scene hosts. The pool attempts a top-up at startup or when placing scenes. It can attempt one background top-up after a spare stops, then waits for scene placement to rearm it. Defaults to 1. |
 | `--scene-host-memory-mb <n>` | `per-scene` only: a scene host running a scene whose resident memory goes over this many MiB is ended and reported with reason `memory` while the scene is active. The cap continues through removal of an assigned scene. Idle spares are exempt. Memory is sampled every 2 seconds. No cap by default. |
 
 `--scene-id`, `--private-key` and `--env` are accepted for hammurabi compatibility and ignored.
@@ -56,8 +56,8 @@ losing the host exits the orchestrated engine with status 1. The `starting` even
 in `sceneHosts`.
 
 A per-scene host starts with an allowlisted environment covering logging, the scene log budget,
-temporary files, TLS roots, HTTP proxies, time zone, locale and scene storage paths. Proxy URLs
-are passed intact. Their credentials are available to the host process. On Linux the launcher sets
+temporary files, TLS roots, time zone, locale and scene storage paths. Scene HTTP clients ignore
+system proxy variables, so per-scene hosts omit them from their launch environment. On Linux the launcher sets
 a parent-death signal for every host and raises the OOM score of per-scene hosts. These settings
 help clean up after engine exits and reclaim memory from a runaway scene host.
 

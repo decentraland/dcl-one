@@ -22,7 +22,7 @@ use std::{
     pin::Pin,
     process::Stdio,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, RwLock, Weak,
     },
     time::{Duration, Instant},
@@ -51,8 +51,8 @@ const RETIRE_POLL: Duration = Duration::from_millis(250);
 // how often the resident memory of per-scene hosts is sampled
 const MEMORY_SAMPLE_PERIOD: Duration = Duration::from_secs(2);
 /// The environment a per-scene host is started with: what the scene host and the libraries it
-/// links read (logging, the scene log budget, temporary files, TLS roots, HTTP proxies, the time
-/// zone, locale and scene storage paths).
+/// links read (logging, the scene log budget, temporary files, TLS roots, time zone, locale
+/// and scene storage paths).
 const PER_SCENE_HOST_ENV: &[&str] = &[
     "RUST_LOG",
     "RUST_BACKTRACE",
@@ -65,14 +65,6 @@ const PER_SCENE_HOST_ENV: &[&str] = &[
     "TMP",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
     "TZ",
     "LANG",
     "LC_ALL",
@@ -801,6 +793,8 @@ pub struct HostPool {
     pub(crate) retire_after: Duration,
     memory: Mutex<Option<Box<dyn SampleMemory>>>,
     pub(crate) sample_every: Duration,
+    // One background top-up after startup or a scene placement, under the hosts lock.
+    spare_top_up_available: AtomicBool,
 }
 
 impl HostPool {
@@ -820,6 +814,7 @@ impl HostPool {
             retire_after: KILLED_SCENE_RETENTION,
             memory: Mutex::new(Some(memory)),
             sample_every: MEMORY_SAMPLE_PERIOD,
+            spare_top_up_available: AtomicBool::new(true),
         }
     }
 
@@ -834,12 +829,15 @@ impl HostPool {
                 ready_rx.blocking_recv()?
             }
             Placement::PerScene => {
-                self.start_spares(&mut self.hosts.lock().unwrap());
                 if let Some(memory) = self.memory.lock().unwrap().take() {
                     let pool = Arc::downgrade(self);
                     let every = self.sample_every;
-                    std::thread::spawn(move || sample_memory(pool, memory, every));
+                    std::thread::Builder::new()
+                        .name("scene-host-memory".to_owned())
+                        .spawn(move || sample_memory(pool, memory, every))
+                        .context("start the scene host memory sampler")?;
                 }
+                self.start_spares(&mut self.hosts.lock().unwrap());
                 Ok(())
             }
         }
@@ -864,19 +862,19 @@ impl HostPool {
         }
     }
 
-    // Replace a spare that had started successfully. If starting its replacement fails,
-    // a later scene placement can retry without a background loop of failed starts.
+    // A background top-up can replace lost spares once. Scene placement replenishes the
+    // allowance because hosts that repeatedly exit must not keep restarting on an idle server.
     fn replace_stopped_spares(&self) {
         let mut hosts = self.hosts.lock().unwrap();
         let mut replace = false;
         for entry in hosts.iter_mut() {
             if entry.spare && entry.host.scenes.lock().unwrap().closed {
                 entry.spare = false;
-                replace |= entry.host.pid.lock().unwrap().is_some();
+                replace = true;
             }
         }
         hosts.retain(|entry| entry.host.state() != HostState::Lost);
-        if replace {
+        if replace && self.spare_top_up_available.swap(false, Ordering::Relaxed) {
             self.start_spares(&mut hosts);
         }
     }
@@ -951,6 +949,7 @@ impl HostPool {
                     }
                     None => hosts.push(self.start_host(None, Some(command))?),
                 }
+                self.spare_top_up_available.store(true, Ordering::Relaxed);
                 self.start_spares(&mut hosts);
                 Ok(())
             }

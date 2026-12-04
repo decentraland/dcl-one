@@ -650,12 +650,12 @@ fn a_per_scene_process_receives_only_its_allowed_environment() {
             command.program = "/bin/sh".into();
             #[cfg(target_os = "linux")]
             let script = r#"
-                printf 'host env: canary=%s logging=%s\n' "${DCL_DENO_IPC_ENV_TEST_CANARY-absent}" "${RUST_LOG-absent}"
+                printf 'host env: canary=%s logging=%s proxy=%s\n' "${DCL_DENO_IPC_ENV_TEST_CANARY-absent}" "${RUST_LOG-absent}" "${HTTPS_PROXY-absent}"
                 read -r score < /proc/self/oom_score_adj
                 printf 'host oom score: %s\n' "$score"
             "#;
             #[cfg(not(target_os = "linux"))]
-            let script = r#"printf 'host env: canary=%s logging=%s\n' "${DCL_DENO_IPC_ENV_TEST_CANARY-absent}" "${RUST_LOG-absent}""#;
+            let script = r#"printf 'host env: canary=%s logging=%s proxy=%s\n' "${DCL_DENO_IPC_ENV_TEST_CANARY-absent}" "${RUST_LOG-absent}" "${HTTPS_PROXY-absent}""#;
             command.args = vec!["-c".into(), script.into()];
             // The test process prints its environment markers and exits without connecting.
             let (_shutdown, receiver) = tokio::sync::watch::channel(false);
@@ -672,12 +672,13 @@ fn a_per_scene_process_receives_only_its_allowed_environment() {
         .env(CHILD, "1")
         .env("DCL_DENO_IPC_ENV_TEST_CANARY", "present")
         .env("RUST_LOG", "info")
+        .env("HTTPS_PROXY", "http://example.invalid:8000")
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(
-        stderr.contains("host env: canary=absent logging=info"),
+        stderr.contains("host env: canary=absent logging=info proxy=absent"),
         "{stderr}"
     );
     #[cfg(target_os = "linux")]
@@ -693,6 +694,8 @@ fn scene_host_environment_preserves_profile_paths() {
     }
     assert!(scene_host_env_allows(OsStr::new("RUST_LOG")));
     assert!(!scene_host_env_allows(OsStr::new("PATH")));
+    assert!(!scene_host_env_allows(OsStr::new("HTTPS_PROXY")));
+    assert!(!scene_host_env_allows(OsStr::new("http_proxy")));
 }
 
 #[tokio::test]
@@ -791,6 +794,51 @@ async fn an_idle_spare_is_replaced_before_the_next_scene() {
     assert_eq!(replacement.started().await, scene_id(1));
     assert_eq!(pool.info().lost_hosts, 0);
     assert!(pool.drain_exits().is_empty());
+}
+
+#[tokio::test]
+async fn a_background_replacement_is_not_restarted_until_scene_placement() {
+    let (pool, mut launched, _, _) = pool_with(HostOptions {
+        placement: Placement::PerScene,
+        spares: 1,
+        memory_cap: None,
+    });
+    let pool = Arc::new(pool);
+    pool.start().unwrap();
+    let spare = tokio::time::timeout(TIMEOUT, launched.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually(|| pool.hosts().iter().any(|host| host.pid == Some(spare.pid))).await;
+    drop(spare);
+
+    let replacement = tokio::time::timeout(TIMEOUT, launched.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually(|| {
+        pool.hosts()
+            .iter()
+            .any(|host| host.pid == Some(replacement.pid) && host.state == HostState::Ready)
+    })
+    .await;
+    drop(replacement);
+
+    eventually(|| pool.hosts().is_empty()).await;
+    assert!(tokio::time::timeout(QUIET, launched.recv()).await.is_err());
+    let (responses, _receiver) = scene_response_channel();
+    let _scene = place(&pool, &responses, [1]);
+    // With no spare left, scene placement starts its host and opens one new spare.
+    let mut placed = Vec::new();
+    for _ in 0..2 {
+        placed.push(
+            tokio::time::timeout(TIMEOUT, launched.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    assert_ne!(placed[0].pid, placed[1].pid);
 }
 
 #[tokio::test]
