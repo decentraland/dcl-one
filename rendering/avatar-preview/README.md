@@ -93,7 +93,7 @@ Commands, as JSON objects with an `op`:
 | `item` | `urn` (or null), `bodyShape`, `skin`, `hair`, `eyes`, `keepHead` | the wearable shown on its own: a second avatar wearing only it, its body hidden (but the head, for a facial feature), framed once before `load` |
 | `boundaries` | `shown` | the scene boundaries: a cylinder 1 m round and 3 m tall on a grid floor, framed with the avatar |
 | `view` | `item`, `instant` | the item on its own, or the avatar wearing it; a switch glides the camera across and starts the view over. `instant` switches at once, keeping the turn, zoom and pan it leaves, and an instant switch back to that view puts them back |
-| `camera` | `alpha`, `beta` (radians), `radius` (m), `fov` (degrees), `orthographic`, `target[3]`, `autoRotate`, `autoRotateSpeed`, `interactive`, `lockAlpha`, `lockBeta` (the item view's vertical drag), `lockRadius`, `zoomMin`, `zoomMax`, `zoomStart` (factors over the framed view, closer is larger; a reset starts at `zoomStart`), `zoomScale` (extra zoom over the zoom and its range, fitted views included; steps keep their size), `autoCenter` (bring a fitted subject's middle onto the view axis), `fitSubject` (fit the avatar whatever its size, the builder view), `offset[3]` (metres across and up the screen and back from the subject, in every view, in place of the last offset and the drag pan; a reset or a view switch keeps it) | the orbit camera; unset fields keep their value |
+| `camera` | `alpha`, `beta` (radians), `radius` (m), `fov` (degrees), `orthographic`, `target[3]`, `autoRotate`, `autoRotateSpeed`, `interactive`, `lockAlpha`, `lockBeta` (the item view's vertical drag), `lockRadius`, `zoomMin`, `zoomMax`, `zoomStart` (factors over the framed view, closer is larger; a reset starts at `zoomStart`), `zoomScale` (extra zoom over the zoom and its range, fitted views included; steps keep their size), `autoCenter` (bring a fitted subject's middle onto the view axis), `fitSubject` (fit the avatar whatever its size, the builder view), `offset[3]` (metres across and up the screen and back from the subject, in every view, in place of the last offset and the drag pan; a reset or a view switch keeps it; the profile modes' fixed view stands without it) | the orbit camera; unset fields keep their value |
 | `zoomBy` | `radius` (m) | a step in the Babylon preview's metres (its orbit stands 3.5 m off), positive pulls back, within the zoom range |
 | `background` | `color` (`#rrggbb` or null for transparent) | the clear colour |
 | `emote` | `urn` (a urn or a base emote name), `loop` | plays on the avatar |
@@ -188,7 +188,8 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   switches. It moves the view as far on screen as the renderer's does: its cameras stand 7 m off,
   so the pull-back is scaled by the camera's distance over 7 m, and it scales the item of the item
   view to a set size (its largest side to 70% of the narrower side of a 20 degree view at 7 m), so
-  the offset across the item view is scaled by the item's size over that one;
+  the offset across the item view is scaled by the item's size over that one. The profile modes'
+  camera is never panned: it stands without the offset, which applies again in the other modes;
   `disableAutoCenter` aims at the subject's own origin (an avatar's feet) instead of its middle,
   the offsets acting from there;
 - its floor: the shadow catcher and, under it, the glow around the feet at the renderer's strength
@@ -299,7 +300,8 @@ get today, with the same options. These stay as they are:
   page's body shape (else male); here it wears only the requested items and the base body.
 - `cameraX`, `cameraY`, `cameraZ`: there a change of turn, tilt and distance from the Babylon
   preview's default camera (`cameraY=1` alone leaves the view as it is); here an absolute camera
-  position (`cameraY=1` alone puts the camera inside the avatar).
+  position (`cameraY=1` alone puts the camera inside the avatar), whose distance from the target
+  `zoomScale` divides, as it divides every view's.
 - `showThumbnailBoundaries` turns the floor's shadow and glow off there, and `shadow=off`, `glow=off`
   turn either off; here the floor stays and those two options are not read.
 - `nftServerUrl` in an `update`: read there as the marketplace server, ignored here (it is read from

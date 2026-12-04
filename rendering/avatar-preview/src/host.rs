@@ -566,18 +566,26 @@ impl OrbitCamera {
         }
     }
 
-    /// The host's offset, in place of the last one and of the drag pan.
+    /// The host's offset, in place of the last one and of the drag pan, the one an instant switch
+    /// kept included.
     pub fn set_offset(&mut self, offset: Vec3) {
         self.offset = offset;
         self.pan = Vec2::ZERO;
+        if let Some(kept) = self.stash.as_mut() {
+            kept.3 = Vec2::ZERO;
+        }
     }
 
     /// Where the camera stands from its place in front of the subject, in its own axes: the drag
     /// pan and the host's offset across and up the screen, and the offset back. The offset is in
     /// the Unity renderer's metres: its cameras stand 7 m off and it scales the item of the item
     /// view to a set size, so the offset is scaled to move the view as far on screen as it does
-    /// there, and to shrink the subject as much.
+    /// there, and to shrink the subject as much. A fixed view (the profile modes) is never panned:
+    /// it stands without either, and the offset applies again once the view is not fixed.
     pub fn slide(&self) -> Vec3 {
+        if self.fixed {
+            return Vec3::ZERO;
+        }
         let across = if self.item_view { self.item_scale } else { 1.0 };
         let back = self.distance() / UNITY_CAMERA_DISTANCE;
         (self.pan + self.offset.truncate() * across).extend(self.offset.z * back)
@@ -2367,6 +2375,31 @@ mod tests {
         // half as far off, the pull-back is half as long, so the subject shrinks as much
         orbit.radius = UNITY_CAMERA_DISTANCE / 2.0;
         assert_eq!(orbit.slide(), Vec3::new(0.3, 0.0, 0.5));
+    }
+
+    #[test]
+    fn a_fixed_view_stands_without_the_offset_and_keeps_it_for_later() {
+        let mut orbit = OrbitCamera::default();
+        orbit.set_offset(Vec3::new(0.0, -0.5, 1.0));
+        // the profile modes: never panned
+        orbit.fixed = true;
+        assert_eq!(orbit.slide(), Vec3::ZERO);
+        // back in an ordinary view, the offset applies again
+        orbit.fixed = false;
+        orbit.radius = UNITY_CAMERA_DISTANCE;
+        assert_eq!(orbit.slide(), Vec3::new(0.0, -0.5, 1.0));
+    }
+
+    #[test]
+    fn the_hosts_offset_drops_the_pan_an_instant_switch_kept() {
+        let mut orbit = OrbitCamera {
+            pan: Vec2::new(0.1, -0.2),
+            ..default()
+        };
+        orbit.switch_view(true, true);
+        orbit.set_offset(Vec3::new(0.3, 0.0, 0.0));
+        orbit.switch_view(false, true);
+        assert_eq!(orbit.pan, Vec2::ZERO);
     }
 
     #[test]
