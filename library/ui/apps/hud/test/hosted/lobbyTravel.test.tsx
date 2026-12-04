@@ -104,8 +104,9 @@ async function jumpInFromMap(): Promise<void> {
 
 async function placeJumpIn(): Promise<HTMLElement> {
   const results = screen.getByRole('region', { name: 'Places results' })
-  await userEvent.click(await within(results).findByRole('button', { name: /Plaza/ }))
-  return screen.findByRole('button', { name: 'Jump in to Plaza' })
+  await userEvent.click(await within(results).findByRole('button', { name: 'Plaza' }))
+  const detail = await screen.findByRole('dialog', { name: 'Plaza' })
+  return within(detail).findByRole('button', { name: 'Jump in to Plaza' })
 }
 
 const REFUSED = 'Still signing in. Try again in a moment.'

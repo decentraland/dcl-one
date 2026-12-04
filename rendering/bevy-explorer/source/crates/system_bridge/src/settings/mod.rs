@@ -40,6 +40,7 @@ use common::{
 };
 use constrain_ui::ConstrainUiSetting;
 use frame_rate::FpsTargetSetting;
+use hear_nearby_voice_setting::HearNearbyVoiceSetting;
 use language_setting::LanguageSetting;
 use left_drag_camera::LeftDragCameraSetting;
 use max_avatars::MaxAvatarsSetting;
@@ -82,6 +83,7 @@ pub mod max_avatars;
 pub mod max_avatars_unlimited;
 pub mod max_downloads;
 // only the web host reports microphones
+pub mod hear_nearby_voice_setting;
 #[cfg(any(target_arch = "wasm32", test))]
 mod microphone_setting;
 pub mod mute_mic_in_background_setting;
@@ -260,6 +262,8 @@ impl Plugin for SettingBridgePlugin {
         add_int_setting::<MasterVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<SceneVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<StreamingVolumeSetting>(app, &mut settings, &mut schedule, &config);
+        // before the volume it silences, so the panel lists the switch first
+        add_enum_setting::<HearNearbyVoiceSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<VoiceVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<VoiceChatVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<SystemVolumeSetting>(app, &mut settings, &mut schedule, &config);

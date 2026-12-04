@@ -35,6 +35,12 @@ capacity and refill of the in-process limiter it replaces. It has two tiers:
 A caller may refund a spend whose work did not land; the refund returns only the
 part that has not refilled.
 
+A request never waits for a second connection of the pool while it holds one. It
+spends before it takes its own connection, or on that connection outside its
+transaction (`reserve_on`, `refund_on`): a charge made inside a transaction would
+be undone with it. A refund that cannot use the request's connection runs in a
+task (`refund_in_background`).
+
 **One table for every area.** `ops` owns `ops.rate_limit_buckets`. A limit names
 its rows with a fixed scope, and the area that owns the limit owns that scope's
 keys. A leased job, `fleet-rate-limit-sweep`, deletes full buckets, which mean the
@@ -85,8 +91,45 @@ node's budget.
   ([World presence](2026-11-21-world-presence-counts-as-online.md)). The load on
   LiveKit is the per-process budget times the process count.
 
+## Upstream reads
+
+A read of an upstream that every process repeats is either made by one process
+and shared through the database, or kept per process with its cost stated.
+
+- **Social's DAPPS flags document.** One process fetches it under a lease and
+  stores it; every process loads the stored document every 30 seconds. The flags
+  service gets one request per refresh interval from the node. A process that
+  does not hold the lease follows a new document up to 30 seconds later than the
+  one that fetched it, which also delays a moderator removed from the flag by
+  that much there. A process that takes the lease fetches at once, so losing the
+  holder adds the takeover time to the document's age and not a second interval.
+  A starting process fetches only when no stored document is younger than the
+  interval, and does not replace one stored while it was fetching.
+- **The wallet deny list (`DENY_LIST_URL`).** The archipelago connector and the
+  gatekeeper of one process share one cached list. Each process still fetches it
+  at most once per five minutes while it has admissions to check.
+- **LiveKit occupancy.** Unchanged, as stated above: each process makes one room
+  list and up to 4096 participant lists per 30 seconds, at most three in flight.
+  The node's load is that times the process count.
+- **The media server probe behind `/about`.** Kept per process: it answers
+  whether this process reaches the media server. One request per 10 seconds per
+  process, only where the probe is configured.
+- **The disposable email domain list.** Kept per process: one fetch of a static
+  file per hour per process.
+
+Still one fetch per process: Shop's DAPPS document and the two Credits goal
+documents (every 60 seconds each), and the content deny lists of `DENYLIST_URLS`
+(every 120 seconds). Sharing them needs somewhere to store what each fetched,
+which is its own decision: the flags service answers by the asking site, so
+Shop's and Social's `dapps` documents are not one row, the Credits documents are
+dropped when their source fails, and the remote content lists are deliberately
+kept out of `content.denylist`.
+
 ## Next work
 
-The in-process limits move to shared buckets by area: Social writes, Shop writes,
-Explore and gatekeeper reports, and content deployments per pointer. The process
-count setting, the Cast route and the socket claims follow as separate changes.
+Social's write limits spend shared buckets: key-package claims, the message blob
+budget, direct messages and community federation calls (`DATABASE.md`, "Shared
+rate limit buckets", lists the scopes). The remaining in-process limits move by
+area: Shop writes, Explore and gatekeeper reports, and content deployments per
+pointer. The process count setting, the Cast route and the socket claims follow as
+separate changes.
