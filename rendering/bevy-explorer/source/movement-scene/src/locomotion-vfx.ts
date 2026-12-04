@@ -5,7 +5,7 @@ import {
   engine, Entity, ParticleSystem, PBParticleSystem, PBParticleSystem_BlendMode, PBParticleSystem_PlaybackState,
   PBParticleSystem_SimulationSpace, Transform,
 } from '@dcl/sdk/ecs'
-import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
+import { Color4, Quaternion } from '@dcl/sdk/math'
 import type { AnimationTick } from './animation-parameters'
 
 // m: a landing makes its sound and its dust only when its fall started more than this above it, so a step off a curb
@@ -107,7 +107,7 @@ export class BurstPool {
 
 export type Emitter = {
   tick(now: number): void;
-  burst(now: number, position: Vector3): boolean;
+  burst(now: number): boolean;
 };
 
 export type BurstEffect = {
@@ -116,7 +116,10 @@ export type BurstEffect = {
   poolSize: number;
 };
 
-// A pool of entities that play one burst effect, each where an event puts it.
+// A pool of entities that play one burst effect where their parent is. The emitters are children of the entity they
+// follow, at its origin, so the engine places each burst where that entity is on the frame it plays: a position the
+// scene wrote would be the player's position from its last report, a frame or more behind a moving avatar. The
+// particles stay where they were thrown (world space).
 export class BurstEmitters implements Emitter {
   readonly pool: BurstPool;
   private readonly entities: Entity[] = [];
@@ -125,10 +128,11 @@ export class BurstEmitters implements Emitter {
     this.pool = new BurstPool(effect.poolSize, effect.particles.lifetime ?? 0);
   }
 
-  init() {
+  // `parent`: the entity the emitters follow; the player's entity has its origin at the feet, under the centre.
+  init(parent: Entity) {
     for (let i = 0; i < this.effect.poolSize; i++) {
       const entity = engine.addEntity();
-      Transform.create(entity, { rotation: this.effect.rotation });
+      Transform.create(entity, { parent, rotation: this.effect.rotation });
       ParticleSystem.create(entity, { ...this.effect.particles, playbackState: PBParticleSystem_PlaybackState.PS_STOPPED });
       this.entities.push(entity);
     }
@@ -140,12 +144,10 @@ export class BurstEmitters implements Emitter {
     }
   }
 
-  burst(now: number, position: Vector3): boolean {
+  burst(now: number): boolean {
     const i = this.pool.claim(now);
     if (i === undefined) return false;
-    const entity = this.entities[i];
-    Transform.createOrReplace(entity, { position: Vector3.clone(position), rotation: this.effect.rotation });
-    ParticleSystem.getMutable(entity).playbackState = PBParticleSystem_PlaybackState.PS_PLAYING;
+    ParticleSystem.getMutable(this.entities[i]).playbackState = PBParticleSystem_PlaybackState.PS_PLAYING;
     return true;
   }
 }
@@ -175,11 +177,16 @@ function burst(count: number, lifetime: number, speed: number, angle: number, ra
   };
 }
 
-// A jump's and a landing's puff. Each comes at most once a DUST_INTERVAL and lives less, so two jump puffs and two
-// landing puffs at once fill the pool.
+// A burst holds its slot from its play to the first tick its particles are gone, then STOPPED_TICKS ticks more: its
+// lifetime rounded up to whole ticks, plus two ticks.
+//
+// A jump's and a landing's puff. Jumps come at most once a DUST_INTERVAL, as do landings, so while a puff holds its slot
+// less than two intervals (0.5 s) each holds at most two slots: 0.2 s plus two ticks is about 0.27 s at 30 fps, and
+// stays under 0.5 s for ticks up to 0.1 s. Longer ticks may drop a puff.
 export const DUST: BurstEffect = { particles: burst(5, 0.2, 2, 75, 0.15), rotation: UP, poolSize: 4 };
 // An air jump's ring: 20 particles thrown out from a disc of 0.2 m, the outer ones level. Air jumps come at least
-// AIR_JUMP_COOLDOWN (0.32 s) apart, so three rings at once fill the pool.
+// AIR_JUMP_COOLDOWN (0.32 s) apart, so three slots hold every ring while a ring holds its slot less than 0.96 s: 0.75 s
+// plus two ticks is about 0.82 s at 30 fps, and stays under 0.96 s for ticks up to 1/15 s. Longer ticks may drop a ring.
 export const RING: BurstEffect = { particles: burst(20, 0.75, 0.5, 90, 0.2), rotation: UP, poolSize: 3 };
 
 export class LocomotionVfx {
@@ -188,16 +195,16 @@ export class LocomotionVfx {
 
   constructor(private readonly dust: Emitter, private readonly ring: Emitter) {}
 
-  // A tick at `now` s with its events, the player's feet at `position`.
-  update(now: number, events: MovementEvents, position: Vector3) {
+  // A tick at `now` s with its events.
+  update(now: number, events: MovementEvents) {
     this.dust.tick(now);
     this.ring.tick(now);
-    if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now, position)) {
+    if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now)) {
       this.lastJumpDust = now;
     }
-    if (events.landing && now - this.lastLandingDust >= DUST_INTERVAL && this.dust.burst(now, position)) {
+    if (events.landing && now - this.lastLandingDust >= DUST_INTERVAL && this.dust.burst(now)) {
       this.lastLandingDust = now;
     }
-    if (events.airJump) this.ring.burst(now, position);
+    if (events.airJump) this.ring.burst(now);
   }
 }

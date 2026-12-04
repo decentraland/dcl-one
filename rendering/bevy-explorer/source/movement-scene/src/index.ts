@@ -79,8 +79,8 @@ export function main() {
   initGroundRaycast();
   initStepCasts();
   initWalkSystem();
-  dust.init();
-  ring.init();
+  dust.init(engine.PlayerEntity);
+  ring.init(engine.PlayerEntity);
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
@@ -237,7 +237,7 @@ function selectAnimation(): MovementAnimation {
   const { params, jumpingOrFalling, newJump, locomotion } = animationTick;
 
   const events = movementEvents.update(movementTick(animationTick, isDoubleJump, playerPosition.y));
-  vfx.update(time, events, playerPosition);
+  vfx.update(time, events);
 
   const pose = animator.update(params, tickTime);
   const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(locomotion)

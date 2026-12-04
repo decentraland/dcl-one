@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { engine, ParticleSystem, PBParticleSystem_PlaybackState, Transform } from '@dcl/sdk/ecs'
+import { engine, Entity, ParticleSystem, PBParticleSystem_PlaybackState, Transform } from '@dcl/sdk/ecs'
 import { Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
@@ -10,7 +10,6 @@ import {
 import { DT, Player } from './player'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
-const AT = Vector3.create(3, 1, 4)
 
 // The player with the events as the scene finds them each tick: the model steps, the animation parameters update from
 // its state, and the detector reads both through movementTick, as index.ts does. Records the events of every tick.
@@ -64,9 +63,10 @@ function fall(top: number, ground: number): MovementTick[] {
   ]
 }
 
-test('a landing from more than 0.5 m is an event on its touchdown tick; a smaller drop is none', () => {
+test('a landing from more than 0.5 m is an event on its touchdown tick; a drop of 0.5 m or less is none', () => {
   const detector = new MovementEventDetector()
   assert.deepEqual(fall(2.6, 2).map((t) => detector.update(t).landing), [false, false, false, false, true])
+  assert.deepEqual(fall(2.5, 2).map((t) => detector.update(t).landing), [false, false, false, false, false])
   assert.deepEqual(fall(2.4, 2).map((t) => detector.update(t).landing), [false, false, false, false, false])
 })
 
@@ -86,13 +86,13 @@ test('dust puffs at most once a DUST_INTERVAL for jumps and for landings apart; 
   const dust = new Recorder()
   const ring = new Recorder()
   const vfx = new LocomotionVfx(dust, ring)
-  vfx.update(1, { ...NONE, jump: true }, AT)
-  vfx.update(1.1, { ...NONE, landing: true }, AT) // a landing does not wait for the jump's puff
-  vfx.update(1.2, { ...NONE, jump: true }, AT) // too soon after the last jump puff
-  vfx.update(1.25, { ...NONE, jump: true }, AT)
-  vfx.update(1.3, { ...NONE, landing: true }, AT) // too soon after the last landing puff
-  vfx.update(1.3, { ...NONE, airJump: true }, AT)
-  vfx.update(1.31, { ...NONE, airJump: true }, AT)
+  vfx.update(1, { ...NONE, jump: true })
+  vfx.update(1.1, { ...NONE, landing: true }) // a landing does not wait for the jump's puff
+  vfx.update(1.2, { ...NONE, jump: true }) // too soon after the last jump puff
+  vfx.update(1.25, { ...NONE, jump: true })
+  vfx.update(1.3, { ...NONE, landing: true }) // too soon after the last landing puff
+  vfx.update(1.3, { ...NONE, airJump: true })
+  vfx.update(1.31, { ...NONE, airJump: true })
   assert.deepEqual(dust.bursts, [1, 1.1, 1 + DUST_INTERVAL])
   assert.deepEqual(ring.bursts, [1.3, 1.31])
   assert.equal(dust.ticks, 7, 'the pools advance on every tick, with or without an event')
@@ -102,9 +102,9 @@ test('a puff the pool drops does not hold the next one back', () => {
   const dust = new Recorder()
   const vfx = new LocomotionVfx(dust, new Recorder())
   dust.accepting = false
-  vfx.update(1, { ...NONE, jump: true }, AT)
+  vfx.update(1, { ...NONE, jump: true })
   dust.accepting = true
-  vfx.update(1.1, { ...NONE, jump: true }, AT)
+  vfx.update(1.1, { ...NONE, jump: true })
   assert.deepEqual(dust.bursts, [1.1])
 })
 
@@ -131,19 +131,27 @@ test('the pool plays as many bursts at once as it has slots and drops the rest',
   assert.equal(pool.dropped, 2)
 })
 
-test('a burst moves a stopped emitter to the event and plays it; the emitter stops once its particles are gone', () => {
+test('the emitters ride on the player: children of its entity at its feet, and a burst plays them where they are', () => {
   const emitters = new BurstEmitters(RING)
-  emitters.init()
+  emitters.init(engine.PlayerEntity)
   const entities = [...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity)
   assert.equal(entities.length, RING.poolSize)
+  const atFeet = (entity: Entity) => {
+    const { parent, position } = Transform.get(entity)
+    assert.equal(parent, engine.PlayerEntity, 'parented to the player, so the engine places it where the player is now')
+    assert.deepEqual(position, Vector3.Zero(), "at the player's origin, its feet")
+  }
+  entities.forEach(atFeet)
   const playing = () => entities.filter((e) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING)
   assert.deepEqual(playing(), [], 'the pool waits stopped')
 
+  // the player has moved since the scene last read its position: the burst writes none
+  Transform.createOrReplace(engine.PlayerEntity, { position: Vector3.create(3, 1, 4) })
   emitters.tick(5)
-  assert.ok(emitters.burst(5, AT))
+  assert.ok(emitters.burst(5))
   const [entity] = playing()
   assert.deepEqual(playing(), [entity])
-  assert.deepEqual(Transform.get(entity).position, AT)
+  atFeet(entity)
   assert.equal(ParticleSystem.get(entity).bursts?.values[0].count, 20)
 
   const lifetime = RING.particles.lifetime!
