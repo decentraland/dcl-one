@@ -482,7 +482,31 @@ budget of writes per refill window per process. A refund is one keyed update.
 Rows live from a key's first spend until its bucket refills: one window at most,
 between a minute and a day by limit. The row count is the number of identities
 that spent within their limit's window. Production rates and latency are
-unmeasured; no caller uses the table yet.
+unmeasured.
+
+Limits that spend here, by scope (the key in parentheses):
+
+| Scope | Budget | Spent by |
+| --- | --- | --- |
+| `social.mls_claims_claimer` (claimer) | 500 an hour | each key-package claim request |
+| `social.mls_claims_owner` (owner) | 60 an hour | a claim that reaches the owner's stock; refunded when no package was consumed |
+| `social.mls_claims_pair` (claimer:owner) | 10 an hour | the same claim, after the owner's spend; refunded with it |
+| `social.mls_blob_kib` (signer) | 16 MiB an hour, in KiB | a group create, commit or message before it stores its blobs; refunded when no blob was created |
+| `social.dm_sends` (signer) | 60 a minute | each direct message send |
+| `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
+| `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
+
+A key-package claim spends up to three buckets and a refused or empty claim
+refunds two, each its own statement. The claim's immediate refusal, before it
+takes a connection, reads only the process's own buckets. The owner and pair
+spends and their refunds run on the connection the claim checked out, before its
+transaction opens and after it ends, so a claim waits for no second connection;
+a claim whose statement failed releases the connection and refunds in a task.
+
+A group create, commit or message spends its blob budget before it opens its
+transaction. Its refund returns the process's own bucket at once and updates the
+shared row in a task, so the request neither waits for the store while it holds
+its transaction nor loses the refund when the client disconnects.
 
 Each spend runs under a 250 ms client deadline that includes the pool wait. On
 an error or a missed deadline the process's own bucket decides and
@@ -498,6 +522,36 @@ synchronized clocks. There is no foreign key: a key need not name a stored
 account. The rows are disposable; a restore or failover that loses them re-opens
 each budget once. The table arrives through the additive object pass, and the TS
 importer does not read or write it.
+
+## Social flags document
+
+Social's DAPPS flags are one row of `explore_api.feature_flags` (`app = 'dapps'`),
+the document as the flags service answered Social's audience. Workload: the
+leased `social-dapps-flags` job fetches it when it takes the lease and then every
+`FEATURE_FLAG_REFRESH_INTERVAL_IN_MS` (240 s), and replaces the row in a
+transaction that checks the lease's fence ("Fleet job leases"); a failed fetch or
+an invalid document writes nothing. Every process reads the row and the `dapps`
+rows of `explore_api.feature_flags_local` by primary key every 30 s
+(`social-dapps-flags-reload`: one statement, and one more for `fetched_at`), and
+once at start. At start it also fetches the document itself, only when the row
+is absent or older than the interval, and stores it in one statement that
+writes only while the row still has the `fetched_at` it read. So the flags
+service gets one request per interval from the node, one more per lease
+takeover, and one per process start that finds no fresh document.
+
+Invariants:
+
+- A process that does not hold the lease serves the stored document within one
+  reload interval of its store. A failed reload keeps the held snapshot.
+- A fetch that lost its lease, or a start fetch that another store overtook,
+  does not replace the row.
+- While a process holds the lease and the flags service answers, the stored
+  document is at most one interval old, plus the time a takeover takes.
+- The four booleans and the moderator variant a process answers with come from
+  one stored document.
+- `social_dapps_flags_last_refresh_timestamp_seconds` is the row's `fetched_at`
+  as the process last read it, in the process that fetched it too, so it shows
+  the document's age in every process; it is absent while no document is stored.
 
 ## Worlds, persistent storage and scene hosting
 
