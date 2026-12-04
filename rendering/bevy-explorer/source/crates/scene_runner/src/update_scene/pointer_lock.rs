@@ -112,7 +112,8 @@ impl CameraInteractionState<'_, '_> {
                 if self.input_manager.just_up(action) {
                     // timed by how long the button was seen down. The frame that brings the
                     // release is left out: a slow frame before it delays it, and that must not
-                    // turn a click into a hold
+                    // turn a click into a hold. A hold that no frame after the press saw down
+                    // is a click too: the camera could not turn in it
                     if self.state.held_until - self.state.pressed_at > CLICK_MAX_SECS {
                         self.state.state = ClickState::Released;
                     } else {
@@ -656,10 +657,7 @@ mod tests {
     #[test]
     fn a_locked_cursor_does_not_pan() {
         let mut rig = Rig::new(true);
-        rig.press(MouseButton::Right);
-        rig.frame();
-        rig.release(MouseButton::Right);
-        rig.frame();
+        rig.right_click();
         assert!(rig.camera_locked(), "a right click toggles the lock on");
         rig.drag();
         assert_eq!(rig.phase(), Phase::Spent);
@@ -675,10 +673,7 @@ mod tests {
         rig.press(MouseButton::Right);
         rig.frame();
         // held longer than a click, so releasing it does not toggle the lock
-        rig.app
-            .world_mut()
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_millis(300));
+        rig.advance(300);
         rig.release(MouseButton::Left);
         rig.frame();
         assert!(rig.camera_locked(), "the right button still holds it");
