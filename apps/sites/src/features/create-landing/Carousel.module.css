@@ -40,24 +40,8 @@
 .dots {
   position: relative;
   z-index: 3;
-  display: flex;
-  justify-content: center;
-  gap: var(--dcl-space-8);
   padding-top: var(--dcl-space-24);
 }
-.dot {
-  width: 8px;
-  height: 8px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background-color: var(--dcl-transparencies-white-40);
-  cursor: pointer;
-  transition: background-color 0.3s ease;
-}
-.dotActive { background-color: var(--dcl-neutrals-white); }
-.dot:focus-visible { outline: 2px solid var(--dcl-primary-primary); outline-offset: 2px; }
-
 .nav {
   position: absolute;
   top: 45%;

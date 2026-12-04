@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type TouchEvent, type TransitionEvent } from "react";
 
 import styles from "./Carousel.module.css";
-import { useMediaQuery } from "@dcl/one-ui";
+import { PaginationDots, useMediaQuery } from "@dcl/one-ui";
 
 // The sizes, thresholds and the two breakpoints are the reference's own (decentraland.org:
 // src/components/Carousel/Carousel.tsx), so the slider measures as it does there.
@@ -277,20 +277,15 @@ export function Carousel<T>({ label, items, renderItem, keyOf, autoplayDelay = 4
           </div>
         ))}
       </div>
-      <div className={styles.dots}>
-        {items.map((item, i) => (
-          <button
-            key={keyOf(item)}
-            type="button"
-            className={styles.dot + (i === realIndex ? ` ${styles.dotActive}` : "")}
-            aria-label={`Go to slide ${i + 1}`}
-            aria-current={i === realIndex ? true : undefined}
-            onClick={() => {
-              if (i !== realIndex) control(() => moveTo(() => total + i));
-            }}
-          />
-        ))}
-      </div>
+      <PaginationDots
+        appearance="lobby"
+        className={styles.dots}
+        count={total}
+        current={realIndex}
+        onSelect={(index) => {
+          if (index !== realIndex) control(() => moveTo(() => total + index));
+        }}
+      />
       <button type="button" className={`${styles.nav} ${styles.navPrev}`} aria-label="Previous slide" onClick={() => control(() => step(-1))}>
         &#8249;
       </button>
