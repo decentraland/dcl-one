@@ -419,6 +419,10 @@ pub async fn audit_list(
         Ok((rows, next_before)) => {
             AdminEnvelope::success(json!({ "rows": rows, "nextBefore": next_before }))
         }
+        Err(sqlx::Error::RowNotFound) => AdminEnvelope::error(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid-audit-cursor" }),
+        ),
         Err(e) => internal(e),
     }
 }
