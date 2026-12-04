@@ -18,6 +18,8 @@ SOURCE = 'rendering/bevy-explorer/source/'
 # dependencies: Cargo.lock, under SOURCE, names their revisions.
 VENDOR = 'rendering/bevy-explorer/vendor/'
 PROTO = 'library/protocol/proto/'
+# Both the shell and the compiled engine read the commerce receipt contract.
+COMMERCE_WIRE = 'library/explorer-core/features/shop/commerceWire.json'
 # The avatar preview: its own workspace, compiled from the engine's crates (tools/package.py lays
 # it out under content-hashed names). Its modules depend on the engine's inputs and its crate; the
 # page and its packaging change only the assembled artifact. Its build outputs are never inputs.
@@ -56,7 +58,7 @@ PARTS = ('engine', 'bridge-scene', 'movement-scene', 'service_worker.js', 'previ
 # Source is maintained here. Hash its tracked files directly, alongside the build tools and
 # configuration (the flake lock and package set pin the protoc and wasm-pack the web job
 # builds with); generated outputs and local overrides are excluded.
-INPUTS = ('apps/bevy-explorer/build-web.py',
+INPUTS = (COMMERCE_WIRE, 'apps/bevy-explorer/build-web.py',
           'apps/bevy-explorer/install-web-tools.py',
           'apps/bevy-explorer/install-linux-deps.py', 'apps/bevy-explorer/install-tools.sh',
           '.github/actions/bevy-explorer-tools/action.yml', 'flake.lock', 'infra/packages/default.nix', 'infra/packages/tools.nix',

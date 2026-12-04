@@ -41,6 +41,7 @@ class KeyTest(unittest.TestCase):
                            '.cargo/config.toml': '[env]\nDCL_ONE_ROOT = { value = "", relative = true }\n',
                            'rendering/bevy-explorer/source/crates/common/Cargo.toml': '[package]\nname = "common"\n',
                            'rendering/bevy-explorer/source/src/lib.rs': 'fn main() {}\n',
+                           'library/explorer-core/features/shop/commerceWire.json': '{}',
                            'library/protocol/proto/decentraland/common/vectors.proto': 'syntax = "proto3";\n'}.items():
             self.write(name, text)
         self.commit()
@@ -124,7 +125,8 @@ class KeyTest(unittest.TestCase):
         # and a pull request finds the newest of them under the unchanged first fallback.
         exact, fallbacks = self.key()
         for name, text in (('rendering/bevy-explorer/source/src/lib.rs', 'fn main() { }\n'),
-                           ('library/protocol/proto/decentraland/common/vectors.proto', 'syntax = "proto3";\npackage common;\n')):
+                           ('library/protocol/proto/decentraland/common/vectors.proto', 'syntax = "proto3";\npackage common;\n'),
+                           ('library/explorer-core/features/shop/commerceWire.json', '{"events":{}}')):
             with self.subTest(name=name):
                 self.write(name, text)
                 self.commit()

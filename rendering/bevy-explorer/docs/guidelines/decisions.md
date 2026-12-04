@@ -286,6 +286,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     release closes it. In a call, a press shorter than 0.5 s leaves the mic open and a longer one
     is push-to-talk. A press while the mic is open closes it on release. A community listener's
     `T` does nothing, since a listener can't speak.
+  - With Hear others off in the nearby voice popover, nearby voice is off by the player's choice:
+    the `Microphone` key and Speak open nothing, nothing tells the player so, and a mic that was
+    open closes without the mic off sound. In a scene that turns nearby voice off, the press is
+    still the scene's refusal, with its toast. The call mic is unaffected. The choice is the
+    engine's `Hear Nearby Voice` audio setting, saved with the rest and also listed in Settings;
+    the popover switch writes it. Don't keep a copy in the HUD or mute by zeroing Voice Volume.
+  - A nearby mic the `Microphone` key opened plays the mic on/off sounds at 0.2 of the System
+    volume, so quick presses stay quiet; one Speak opened, and a call's, play them in full.
+  - While the nearby mic is open the popover says "Release [T] to stop speaking" during a key
+    press and "Press [T] to stop speaking" otherwise, with the bound key's label. It follows
+    the mic state poll, so it can trail the key by up to 1 s.
   - Don't start a call's mic from a stored setting. It goes up on the call's first connect for
     whoever may speak (both sides of a private call, a stream's speakers). Don't turn it back on
     after a re-dial: what the user chose since then stands.
@@ -355,6 +366,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     unaffected.
   - Don't offer Speak there: the nearby voice popover still opens, with Speak disabled and the same
     hint, so hearing and volume stay adjustable; the minimap header lists "Nearby voice disabled".
+    A ban that turns it off is marked there too ("The minimap marks a scene or world ban").
   - A scene room that refuses the player as banned (a platform, world or scene ban, as
     `SceneAdmission` reads the refusal) turns nearby voice off the same way. The room asks again
     every 15 s, since an unban reaches only the players inside it; an admission, or a new scene,
@@ -585,7 +597,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   social reconnect until the next snapshot (unity-explorer also resets only on the next
   `GetBlockingStatus`). The platform ban is read from the gatekeeper's public, unsigned
   `GET /users/{address}/bans` (unity-explorer signs the same request, which the endpoint does
-  not need), on sign-in, on a realm change, on `/ban_block_refresh` and, as a periodic chance to
+  not need), on sign-in, on a realm change, on `/ban_block_refresh`, when the HUD asks
+  (`SystemApi::CheckPlatformBan`, answered with the status once a check started after the
+  request ends; that check waits out any `Retry-After`, and the HUD takes a wait past its 30 s
+  call timeout as no answer) and, as a periodic chance to
   notice a ban while the client idles, every 300 s (unity-explorer checks at start-up only; no
   push reaches an idle client here, and the period promises no freshness, as a failed check
   fails open, as there, and the state says so instead of guessing; a failed check keeps a ban
@@ -634,10 +649,45 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   requests fresh admission; other room types retain their existing denial behavior. Preview,
   local and headless scene lifecycles are exempt from local-player unloading. Teleport arrival
   onto a refused parcel completes without waiting for the deliberately absent scene root.
-  Unloading is a deliberate divergence from Unity Explorer's minimap ban mark: it prevents
-  refused scene scripts from running while the player is nearby. A later platform refusal is
+  A ban here takes from both clients: Unity Explorer's minimap mark and closed scene room, and
+  an unloaded scene, which Unity Explorer keeps on screen. Unloading is the deliberate
+  divergence: an owner who bans a player keeps the place from them, and refused scene scripts
+  do not run while the player is nearby. The place goes whole: a refused scene has no near or
+  far stand-in (`scene_lod`), which would otherwise show its models and block the player for as
+  long as the ban stands, and the avatars of the remote players standing on its parcels are
+  hidden, nametag included (`PlayerModifiers::hide`, set in the per-player walk of
+  `update_avatar_modifier_area`), since they reach the client through the island and not
+  through the room that refused it; Unity Explorer shows both. A player who walks out of the
+  scene shows again. Only the avatar is hidden: those players still show on the map's People
+  layer, and their avatar still answers the pointer for scenes, though it offers no passport.
+  The gatekeeper keeps the banned player out of the scene room, and the island still carries
+  them both ways. Standing in the scene, the banned player hears no one, since the refusal
+  turns nearby voice off ("A scene can turn nearby voice off"), and still reads the Nearby
+  chat of the players in it; from a neighbouring parcel, where nearby voice is on again, they
+  hear the scene's players without seeing them. The clients in the scene drop the banned
+  player's voice and chat by the room's ban list (`is_addr_banned_in_scene`,
+  `BlockedOrBanned`). Imposter tiles, drawn from 100 m, still include a refused
+  scene: they are baked across scenes. The ban is learnt only from the refusal of the scene
+  the player stands on, so a banned player still sees the scene from a neighbouring parcel until
+  they first step onto it in each wallet and realm session. A later platform refusal is
   reported independently of the retained scene/world ban, so device bans reach platform status
   even while the user stays on a scene that already refused them.
+- **The minimap marks a scene or world ban.** While `SceneAdmission` reads the current scene's
+  refusal as a scene or world ban, `ban_block` streams its scope to the HUD
+  (`GetSceneBanStream`) and the minimap header shows a mark named "Banned from this scene" (or
+  "world") beside the scene restrictions, so a ban reads apart from a scene that turns nearby
+  voice off. The mark follows the current scene: it goes on a neighbouring parcel, returns with
+  the retained refusal and leaves on a fresh admission. Once the world shows, a notice says why
+  for 10 s each time the mark appears, as unity-explorer's tooltip does
+  (`SHOW_BANNED_TOOLTIP_DELAY_SEC`), and not again while it stands. The scene room the
+  refusal keeps selected reads as denied, which the multiplayer status leaves out while the
+  ban stands, so the notice is not covered by a second, vaguer one.
+  Differences: the notice is a toast, since the minimap here can be hidden and unity-explorer's
+  cannot; its text says the scene stays unloaded, which unity-explorer's does not ("You will not
+  be visible to others in this scene or be able to participate in the Nearby chat"); a world ban
+  has its own wording; the mark needs no `alfa-banned-users-from-scene` flag. A platform ban
+  shows no mark: it has its blocking notice. The text is not adapted for preview and local
+  scenes, which are exempt from unloading.
 - **Realm entry refused during a platform ban.** The realm change reads `PlatformBanStatus`
   (`common::platform_ban`) and, while a platform ban is known, refuses every request ("You are
   banned from Decentraland"), so the lobby's pick, a link held for the
@@ -648,8 +698,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   picker or loader with a blocking notice that a sign-out or a "not banned" answer closes, and a
   ban answered during the first entry keeps it open over the world (B1); a refused in-world
   travel shows the same notice, dismissible, and the player stays put (B5). A ban learnt after the
-  first world entry opens nothing until a travel is refused, and an open notice words the period
-  again each minute. Differences from
+  first world entry opens nothing until a travel is refused or the player clicks the ban's
+  notification: the click has the engine check again, and the blocking notice opens only while
+  the ban still stands, so a notification kept after the ban was lifted opens nothing. A ban
+  warning's notification opens Support, and a lifted ban's leads nowhere. An open notice words
+  the period again each minute. Differences from
   unity-explorer, which checks once in its login flow and ends on a terminal blocked screen with
   Exit and Support:
   - Entering does not wait for the first check: an unknown or failed check lets the player in,
@@ -659,6 +712,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     refusal of the scene adapter then applies.
   - In-world realm changes are refused too, which unity-explorer does not check.
   - Sign Out instead of Exit: the web has no application to exit.
+  - A notification's re-check that fails keeps a ban already known and opens the notice;
+    unity-explorer takes a failed request as not banned and opens nothing.
   - The notice words the period as unity-explorer does (hours under a day, else days, rounded
     up) and adds the ban's custom message.
 - **Pulse only.** unity-explorer falls back to LiveKit-only after five failed start-up attempts,
@@ -1016,8 +1071,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   a minute, then every 10 s for ten more), and closing the dialog stops nothing: a payment made
   after is still granted, and the balance is read again. Two differences: an unknown pack says to
   reload the page, not to restart the client, and an order the watch never saw paid says no
-  payment was seen yet, where unity-explorer keeps its waiting step. Its analytics events are not
-  reported.
+  payment was seen yet, where unity-explorer keeps its waiting step. The signed-in HUD reports
+  aggregate top-up stages from the shell through the consent-gated engine. A poll timeout
+  leaves the outcome unknown. A grant requires provider evidence. Closing the waiting dialog
+  records a background handoff, and a later confirmed grant can still count. See the
+  [Explorer analytics event map](../../source/crates/analytics/parity.md).
 - **The Shop's header shows MANA only to a buyer who can pay in it.** Beside the Credits, the
   header shows the MANA the buyer holds on the chain the Shop settles on, to two decimals and
   never rounded up, and none under 0.01 MANA or when the read fails, as unity-explorer's does.
@@ -1167,10 +1225,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Events page: analytics.** unity-explorer reports `event_card_clicked` from calendar cards
   only and nothing for an open from the sidebar; here a day view's cards report it too, and the
   sidebar reports `events_section_opened` with `source: sidebar`.
-- **Place detail: no analytics for home or navigation.** unity-explorer reports
-  `place_set_as_home` and `place_navigation_started` from its place detail, and
-  `home_position_set` whenever home changes; this explorer reports none of them, from the place
-  detail or the map.
+- **Place detail analytics.** The HUD emits `place_set_as_home` after dispatching a valid pin
+  request. This count includes requests the engine subsequently refuses. Use the engine's
+  `home_position_set` to count confirmed changes to the signed-in account's saved pin from either
+  the place detail or the map. `place_navigation_started` counts navigation to a resolved parcel.
 - **Events page: no "error loading friends" or "My Communities" toast.** The friends list and
   the member-of list reach the HUD as snapshots with no failure signal, so there is nothing to
   report; cards show friends and community marks once the lists are there.
@@ -1572,6 +1630,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
+- **Rich text draws part of TextMeshPro's tags.** `TextShape` and `UiText` read them in
+  `update_world/rich_text.rs`, and `TextShape`'s `lineSpacing` is applied in
+  `update_world/text_shape.rs`, in hundredths of its font size between lines, as TextMeshPro
+  does. `<link=label>` labels a `UiText` span: the label reaches the scene as the pointer
+  event's `meshName`. Differences:
+  - A tag hides only when the explorer draws it with the value given; any other tag stays in
+    the text as written. That includes the tags TextMeshPro knows but the explorer doesn't
+    draw yet (`<align>`, `<sup>`, `<font-weight>`, `<sprite>` and the rest), `<link>` with no
+    label, `<mark>` with a refused colour, and `<link>` on a `TextShape`, which has no pointer
+    label. TextMeshPro hides all of these. Showing them tells a creator what this explorer
+    draws, and keeps a tag from changing deployed content later when it starts to be drawn.
+  - A `<size>` of zero or less draws at 1/100 of the text's font size, and one that isn't a
+    finite number shows as text. On a `UiText`, which rasters each size it draws, a `<size>`
+    draws at whole units of the font size. A `TextShape` rasters its glyphs at one size and
+    scales them to the span's, as TextMeshPro does.
+  - A `lineSpacing` or `fontSize` that isn't a finite number is ignored, as there is no size to
+    draw it at.
+  - `<cr>` is stripped like every carriage return: drawing a line over itself, as TextMeshPro
+    does, isn't supported by the layout.
+  - An absolute `<size>` on an auto-sized `TextShape` is taken against its `fontSize`, not the
+    size the fit chose, because the spans are built before the fit.
 
 ## Deliberate choices that look like mistakes
 

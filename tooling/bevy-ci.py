@@ -50,7 +50,7 @@ SCENE_RUNTIME_INPUTS = tuple(path for path in _artifact.SCENE_RUNTIME
                              if not path.startswith((_artifact.RUNTIME, _artifact.SOURCE, _artifact.PROTO, 'apps/')))
 INPUTS = ('rendering/bevy-explorer/source', PATCHES + '/bevy', 'rendering/bevy-explorer/vendor', 'library/vendor/rusty_enet', 'tooling/dev-regressions*', 'library/protocol/proto', 'apps/bevy-explorer',
           SCENE_RUNTIME, *SCENE_RUNTIME_INPUTS,
-          'infra/gateway', *GATEWAY_HUD_INPUTS, *TOOLS_INPUTS,
+          _artifact.COMMERCE_WIRE, 'infra/gateway', *GATEWAY_HUD_INPUTS, *TOOLS_INPUTS,
           'tooling/bevy-ci.py', 'tooling/bevy-dead-code-check.py', 'tooling/hud_shared_inputs.py', 'tooling/ci_paths.py', 'tooling/bevy-mtimes.py', 'tooling/bevy-target-cache.py', PATCH_TOOL, 'tooling/play-artifact.py', 'tooling/tests/test_play_*.py',
           'library/hashing', 'tooling/check-local-hashing.mjs', 'apps/creator-hub/packages/zip-extract',
           'rendering/avatar-preview',
@@ -301,7 +301,8 @@ def ensure_commit(sha):
 
 
 def full_selection(reason):
-    return {**dict.fromkeys((*LANES, 'native-matrix', 'scenes', 'relay-wake', 'movement-scene'), True), 'reason': reason}
+    return {**dict.fromkeys((*LANES, 'native-matrix', 'scenes', 'relay-wake', 'movement-scene'), True),
+            'benchmark': False, 'reason': reason}
 
 
 def platform_input(path):
@@ -347,6 +348,7 @@ def select(base, head):
     shared_paths = set(shared) | set(previous)
     paths = changed_inputs(base, head, (*INPUTS, *(':(literal)' + path for path in sorted(shared_paths | set(HARNESS_WEB_READS)))))
     selected = dict.fromkeys((*LANES, 'native-matrix', 'scenes', 'relay-wake', 'movement-scene'), False)
+    benchmark = False
     if bootstrap:
         selected['web'] = True
     for path in paths:
@@ -394,6 +396,8 @@ def select(base, head):
             # which read them (the sender the benchmark runner's receiver must accept, the guest's
             # root-key name its reset page keeps, the HUD commands the web driver gives real input).
             affected = ('web', 'test')
+        elif path == _artifact.COMMERCE_WIRE:
+            affected = (*LANES, 'scenes')
         elif path in shared_paths and not path.startswith(SOURCE):
             # Shared library inputs are web-only; owned source keeps its existing lane rules.
             affected = ('web',)
@@ -436,12 +440,15 @@ def select(base, head):
             affected = (*LANES, 'native-matrix', 'scenes')
         for lane in affected:
             selected[lane] = True
+        # A fallback web build or removal of prose can validate CI without using a laptop.
+        if 'web' in affected and not path.lower().endswith('.md'):
+            benchmark = True
         if path.startswith(RELAY_WAKE_INPUTS):
             selected['relay-wake'] = True
         if path.startswith(MOVEMENT_SCENE_INPUTS):
             selected['movement-scene'] = True
     names = [name for name, enabled in selected.items() if enabled]
-    return {**selected, 'base': base,
+    return {**selected, 'benchmark': benchmark, 'base': base,
             'reason': 'Selected: ' + ', '.join(names) if names else 'Inputs unchanged; integrity checks only'}
 
 

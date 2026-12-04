@@ -161,6 +161,9 @@ const ANSWERED_LATER: &[&str] = &[
     "op_read_shop_request_stream",
     "op_get_platform_ban_stream",
     "op_read_platform_ban_stream",
+    "op_check_platform_ban",
+    "op_get_scene_ban_stream",
+    "op_read_scene_ban_stream",
 ];
 
 #[derive(Serialize)]
@@ -332,9 +335,16 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
             answered(system_api::op_read_chat_reaction_stream(state, rid).await)
         }
         "op_send_chat_reaction" => {
-            let (channel, message_id, emoji, remove) = given(args, 4)?;
+            let (channel, message_id, emoji, remove, participation) = given(args, 5)?;
             {
-                system_api::op_send_chat_reaction(state, channel, message_id, emoji, remove);
+                system_api::op_send_chat_reaction(
+                    state,
+                    channel,
+                    message_id,
+                    emoji,
+                    remove,
+                    participation,
+                );
                 done()
             }
         }
@@ -685,6 +695,57 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
             let (rid,) = given(args, 1)?;
             answered(system_api::op_read_platform_ban_stream(state, rid).await)
         }
+        "op_check_platform_ban" => answered(system_api::op_check_platform_ban(state).await),
+        "op_get_scene_ban_stream" => answer(system_api::op_get_scene_ban_stream(state).await),
+        "op_read_scene_ban_stream" => {
+            let (rid,) = given(args, 1)?;
+            answered(system_api::op_read_scene_ban_stream(state, rid).await)
+        }
         _ => Err(format!("{name} is not an op of BevyExplorerApi")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{ANSWERED_AT_ONCE, ANSWERED_LATER};
+
+    // The guest runs `SystemApi.js` over the ops listed here, and an op the module calls that
+    // is not listed is one the system scene does not have in a guest.
+    #[test]
+    fn every_op_the_module_calls_is_listed_and_answered() {
+        let module = include_str!("../modules/SystemApi.js");
+        let called: BTreeSet<&str> = module
+            .split("Deno.core.ops.")
+            .skip(1)
+            .map(|rest| {
+                let end = rest
+                    .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .unwrap_or(rest.len());
+                &rest[..end]
+            })
+            // what the module's `getPermissionTypes` calls is an op in no engine
+            .filter(|name| *name != "getPermissionTypes")
+            .collect();
+        let at_once: BTreeSet<&str> = ANSWERED_AT_ONCE.iter().copied().collect();
+        let later: BTreeSet<&str> = ANSWERED_LATER.iter().copied().collect();
+        assert_eq!(
+            at_once.intersection(&later).collect::<Vec<_>>(),
+            Vec::<&&str>::new(),
+            "listed twice"
+        );
+        let listed: BTreeSet<&str> = at_once.union(&later).copied().collect();
+        assert_eq!(
+            called.difference(&listed).collect::<Vec<_>>(),
+            Vec::<&&str>::new(),
+            "called by the module and not listed"
+        );
+        let dispatcher = include_str!("bevy_explorer_api.rs");
+        let unanswered: Vec<&&str> = listed
+            .iter()
+            .filter(|name| !dispatcher.contains(&format!("\"{name}\" =>")))
+            .collect();
+        assert_eq!(unanswered, Vec::<&&str>::new(), "listed with no arm in `op`");
     }
 }

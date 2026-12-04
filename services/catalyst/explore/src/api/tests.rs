@@ -2015,6 +2015,166 @@ async fn dapps_flags_refresh_preserves_the_audience_and_last_good_document() {
     db.teardown().await;
 }
 
+/// A leased fetch that lost its lease stores nothing: the fence check refuses
+/// the transaction and the row stays as the new holder left it.
+#[tokio::test]
+async fn a_fenced_flags_store_is_refused_once_the_lease_is_claimed_again() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let leases = Arc::new(crate::jobs::Leases::new(
+        db.pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    ));
+    let held = leases
+        .try_acquire("social-dapps-flags")
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = held.fence().clone();
+    let stored = |pool: sqlx::PgPool| async move {
+        sqlx::query_as::<_, (Value, chrono::NaiveDateTime)>(
+            "SELECT document, fetched_at FROM explore_api.feature_flags WHERE app = 'dapps'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+
+    let current = json!({"flags": {"dapps-a": true}, "variants": {}});
+    feature_flags::store_fenced(&db.pool, "dapps", &current, None, Some(&fence))
+        .await
+        .unwrap();
+    let before = stored(db.pool.clone()).await;
+    assert_eq!(before.0, current, "the holder stores");
+
+    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
+        .bind(&namespace)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let stale = json!({"flags": {"dapps-a": false}, "variants": {}});
+    let refused = feature_flags::store_fenced(&db.pool, "dapps", &stale, None, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .downcast_ref::<crate::jobs::FenceError>()
+            .is_some_and(crate::jobs::FenceError::is_fenced),
+        "{refused:#}"
+    );
+    assert_eq!(
+        stored(db.pool.clone()).await,
+        before,
+        "the row is unchanged"
+    );
+
+    held.release().await;
+    db.teardown().await;
+}
+
+/// The fetch a process makes at its start: none while the stored document is
+/// fresh, and what it fetched is not stored over a document another process
+/// stored after this one read the row.
+#[tokio::test]
+async fn a_start_fetch_keeps_a_fresh_document_and_one_stored_meanwhile() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = fetches.clone();
+    let server = Router::new().route(
+        "/dapps.json",
+        get(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { Json(json!({"flags": {"dapps-a": true}, "variants": {}})) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(axum::serve(listener, server).into_future());
+    let node = node_with_db(Settings::for_tests(sources_at(addr)), db.pool.clone()).await;
+    let url = format!("http://{addr}/dapps.json");
+    let snapshot = feature_flags::Snapshot::empty();
+    let hour = Duration::from_secs(3600);
+    let start = || {
+        feature_flags::refresh_app_at_start(
+            &node.state,
+            &snapshot,
+            "dapps",
+            &url,
+            "https://social.example.invalid",
+            Duration::from_secs(1),
+            hour,
+        )
+    };
+    let made = || fetches.load(std::sync::atomic::Ordering::SeqCst);
+
+    start().await.unwrap();
+    assert_eq!(made(), 1, "no document is stored: the process fetches");
+    assert!(snapshot.enabled("dapps", "a"));
+
+    start().await.unwrap();
+    assert_eq!(made(), 1, "a fresh stored document is not fetched again");
+
+    sqlx::query(
+        "UPDATE explore_api.feature_flags SET fetched_at = fetched_at - interval '2 hours'
+         WHERE app = 'dapps'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    start().await.unwrap();
+    assert_eq!(made(), 2, "an old stored document is fetched again");
+
+    // The row as a slow start fetch read it, replaced before that fetch stores.
+    let (seen, _) = feature_flags::stored_age(&db.pool, "dapps", hour)
+        .await
+        .unwrap();
+    let newer = json!({"flags": {"dapps-a": false}, "variants": {}});
+    sqlx::query(
+        "UPDATE explore_api.feature_flags
+         SET document = $1, fetched_at = fetched_at + interval '1 second' WHERE app = 'dapps'",
+    )
+    .bind(&newer)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let older = json!({"flags": {"dapps-a": true}, "variants": {}});
+    assert!(
+        !feature_flags::store_unless_replaced(&db.pool, "dapps", &older, seen)
+            .await
+            .unwrap(),
+        "the document stored meanwhile stays"
+    );
+    assert!(
+        !feature_flags::store_unless_replaced(&db.pool, "dapps", &older, None)
+            .await
+            .unwrap(),
+        "a process that read no row does not replace one inserted meanwhile"
+    );
+    feature_flags::reload(&snapshot, &db.pool, "dapps")
+        .await
+        .unwrap();
+    assert!(!snapshot.enabled("dapps", "a"));
+    let (seen, _) = feature_flags::stored_age(&db.pool, "dapps", hour)
+        .await
+        .unwrap();
+    assert!(
+        feature_flags::store_unless_replaced(&db.pool, "dapps", &older, seen)
+            .await
+            .unwrap(),
+        "an unchanged row is replaced"
+    );
+
+    task.abort();
+    db.teardown().await;
+}
+
 /// Shop's side of the map build as `serve` hands it over: a fixed snapshot,
 /// or the source it is waiting for.
 struct FixedLandMarket(Mutex<Result<map::LandMarketSnapshot, crate::chain_index::source::Source>>);

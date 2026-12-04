@@ -386,7 +386,8 @@ class WorkflowTest(unittest.TestCase):
             block = workflow.split('  ' + event + ':', 1)[1].split('  ' + end + ':', 1)[0]
             patterns = [line.strip()[2:] for line in block.splitlines() if line.strip().startswith('- ')]
             for name in ('tooling/hud_shared_inputs.py', 'tooling/tests/test_hud_shared_inputs.py',
-                         'tooling/tests/hud_manifest_fixture.py', 'tooling/tests/hud_manifest_invalid_cases.json', 'tooling/tests/check_hud_manifest_nix.py'):
+                         'tooling/tests/hud_manifest_fixture.py', 'tooling/tests/hud_manifest_invalid_cases.json',
+                         'tooling/tests/check_hud_manifest_nix.py'):
                 with self.subTest(event=event, path=name):
                     self.assertTrue(any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns))
         self.assertIn("-p 'test_hud_shared_inputs.py' -v", workflow)
@@ -597,8 +598,10 @@ class WorkflowTest(unittest.TestCase):
                       '          echo "key=$key" >> "$GITHUB_OUTPUT"\n', job)
         self.assertIn("      - name: Save tested compiled engine\n"
                       "        if: steps.engine-cache.outputs.cache-matched-key == ''\n", job)
-        self.assertIn("      BEVY_WEB_OPT: ${{ github.event_name == 'pull_request' && "
-                      "vars.BENCHMARK_ENABLED_RUNNERS == 'none' && 'unoptimized' || 'optimized' }}\n", job)
+        opt = ' '.join(re.search(r'(?m)^      BEVY_WEB_OPT: (?:>-\n)?(.*(?:\n        .*)*)', job)[1].split())
+        self.assertEqual(opt, "${{ github.event_name == 'pull_request' && !(vars.BEVY_PERF_REMOTE_ENABLED == 'true' && "
+                         "contains(github.event.pull_request.labels.*.name, 'performance-suite')) && "
+                         "'unoptimized' || 'optimized' }}")
         self.assertIn('          key: bevy-engine-v1-${{ env.BEVY_WEB_OPT }}-${{ steps.engine-inputs.outputs.key }}\n'
                       '          restore-keys: bevy-engine-v1-optimized-${{ steps.engine-inputs.outputs.key }}\n',
                       job)
@@ -709,9 +712,10 @@ class WorkflowTest(unittest.TestCase):
         # Main fills the cache in a job that no job waits for, as the web job would compile it. Only a
         # first attempt runs: the cleanup keeps the newest entry, and a later attempt of an older run
         # would save a newer one.
-        self.assertIn("    if: >-\n      needs.changes.outputs.web == 'true' && github.event_name == 'push' && "
-                      "github.ref == 'refs/heads/main' &&\n      vars.BENCHMARK_ENABLED_RUNNERS == 'none' && "
-                      "github.run_attempt == '1'\n", main)
+        condition = ' '.join(re.search(r'(?m)^    if: >-\n((?:^      .*\n)+)', main)[1].split())
+        # Not behind the remote benchmark flag: a PR without the benchmark label builds this way either way.
+        self.assertEqual(condition, "needs.changes.outputs.web == 'true' && github.event_name == 'push' && "
+                         "github.ref == 'refs/heads/main' && github.run_attempt == '1'")
         self.assertTrue(main.rstrip().endswith('    timeout-minutes: 45\n    needs:\n      - changes'))
         self.assertFalse([name for name, body in jobs.items() if re.search(r'^\s+- web-pr-target$', body, re.M)])
         for line in ('runs-on', 'BEVY_SEGMENT_WRITE_KEY', 'toolchain', 'targets', 'components', 'working-directory: rendering'):
@@ -844,7 +848,8 @@ class SelectionTest(unittest.TestCase):
                      'rendering/bevy-explorer/source/crates/example/Cargo.toml',
                      'rendering/bevy-explorer/source/crates/platform/src/wasm.rs',
                      'rendering/bevy-explorer/source/crates/platform/src/native_util.rs',
-                     'library/protocol/proto/decentraland/common/vectors.proto'):
+                     'library/protocol/proto/decentraland/common/vectors.proto',
+                     ci._artifact.COMMERCE_WIRE):
             with self.subTest(path=name):
                 before = self.git('rev-parse', 'HEAD')
                 self.write(name, 'changed')
@@ -1392,6 +1397,26 @@ class SelectionTest(unittest.TestCase):
         with patch.object(ci, 'main_baselines', return_value=dict.fromkeys(ci.LANES, self.base)):
             self.assertTrue(ci.plan('push', canceled, self.commit(), 'example/project')['test'])
 
+    def test_benchmark_requires_a_changed_bevy_web_input(self):
+        for path, eligible in (
+                ('docs/development.md', False),
+                ('services/catalyst/src/main.rs', False),
+                ('apps/sites/src/routes/home.tsx', False),
+                ('rendering/bevy-explorer/source/deploy/headless/package.json', False),
+                ('rendering/bevy-explorer/source/src/lib.rs', True),
+                ('rendering/bevy-explorer/source/react-web/src/App.tsx', True),
+                ('library/shop/model/money.ts', True)):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                self.write(path, 'change for selection test')
+                result = ci.plan('pull_request', before, self.commit(), '')
+                self.assertIs(result['benchmark'], eligible)
+
+        before = self.git('rev-parse', 'HEAD')
+        self.write('services/catalyst/src/main.rs', 'mixed PR')
+        self.write('rendering/bevy-explorer/source/src/lib.rs', 'mixed PR')
+        self.assertTrue(ci.select(before, self.commit())['benchmark'])
+
     def test_manual_missing_history_and_api_errors_run_full(self):
         with patch.object(ci, 'api', side_effect=OSError('unavailable')):
             for event, base in (('workflow_dispatch', self.base), ('push', self.base),
@@ -1400,6 +1425,7 @@ class SelectionTest(unittest.TestCase):
                     result = ci.plan(event, base, self.base, 'example/project')
                     self.assertTrue(all(result[lane] for lane in ci.LANES))
                     self.assertTrue(result['native-matrix'])
+                    self.assertFalse(result['benchmark'])
 
     def test_known_integration_inputs_select_only_their_consumers(self):
         cases = {
@@ -1945,7 +1971,8 @@ class PathListTest(unittest.TestCase):
                 found[path.relative_to(ci.ROOT).as_posix()] = patterns
         artifact, local = load_tool('play-artifact'), load_tool('ci-local')
         found['tooling/bevy-ci.py'] = {*ci.INPUTS, *ci.IMAGES_INPUTS, *ci.TOOLS_INPUTS, *ci.GATEWAY_HUD_INPUTS,
-                                       *ci.HARNESS_WEB_READS, *ci.PROVENANCE_INPUTS, ci.PATCHES, ci.SOURCE,
+                                       *ci.HARNESS_WEB_READS,
+                                       *ci.PROVENANCE_INPUTS, ci.PATCHES, ci.SOURCE,
                                        *('apps/bevy-explorer/' + name for name in ci.APP_INPUTS)}
         found['tooling/play-artifact.py'] = {*artifact.INPUTS, artifact.SOURCE, artifact.VENDOR,
                                              artifact.PROTO, artifact.HUD, artifact.BINDINGS,

@@ -11,6 +11,7 @@ on:
       - library/js-sdk-toolchain/packages/@dcl/ecs/**
       - library/js-sdk-toolchain/packages/@dcl/react-ecs/**
       - .github/actions/bevy-explorer-scene-runtime/**
+      - library/explorer-core/features/shop/commerceWire.json
       - apps/bevy-explorer/**
       - '!apps/bevy-explorer/src/play/**'
       - library/vendor/rusty_enet/**
