@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem_PlaybackState,
+  AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem, PBParticleSystem_PlaybackState,
   PBParticleSystem_SimulationSpace, Transform,
 } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
-  BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, FootDust, Glide, GLIDER_WING_HEIGHT, GliderWind, LocomotionVfx,
-  MovementEventDetector, MovementEvents, MovementTick, movementTick, PublishedAnimation, RING, Wind,
+  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_WING_HEIGHT,
+  GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents, MovementTick, movementTick, PublishedAnimation,
+  RING, Wind,
 } from '../src/locomotion-vfx'
 import { LOCOMOTION } from '../src/character-animator'
 import { DT, Player } from './player'
@@ -150,6 +151,46 @@ test('the pool plays as many bursts at once as it has slots and drops the rest',
   assert.equal(pool.dropped, 2)
 })
 
+// The highest and lowest particle counts of a burst effect: its bursts that always play, and all of them.
+function counts(particles: PBParticleSystem): [number, number] {
+  const bursts = particles.bursts?.values ?? []
+  const always = bursts.filter((b) => (b.probability ?? 1) >= 1).reduce((n, b) => n + b.count, 0)
+  return [always, bursts.reduce((n, b) => n + b.count, 0)]
+}
+
+test('a puff of dust: 2 to 5 particles of 0.06 to 0.22 m that rise 0.3 to 0.7 m and drift back about 1.5 to 2 m/s', () => {
+  const { particles, rotation } = DUST
+  assert.deepEqual(counts(particles), [2, 5])
+  assert.equal(particles.maxParticles, 5)
+  assert.deepEqual(particles.initialSize, { start: 0.06, end: 0.22 })
+  const lifetime = particles.lifetime!
+  assert.equal(lifetime, 0.2)
+  // along the cone's axis, the emitter's forward turned from the avatar's
+  const axis = Vector3.rotate(Vector3.Forward(), rotation)
+  const { start, end } = particles.initialVelocitySpeed!
+  for (const speed of [start, end]) {
+    const rise: number = axis.y * speed * lifetime
+    assert.ok(rise >= 0.3 && rise <= 0.7, `rises ${rise} m at ${speed} m/s`)
+  }
+  const back: number = -axis.z * (start + end) / 2
+  assert.ok(back >= 1.5 && back <= 2, `drifts back at ${back} m/s`)
+  assert.ok(Math.abs(axis.x) < 1e-6, 'straight back')
+  assert.deepEqual(FOOT_DUST.particles, particles, "a footstep's puff is the jump's")
+})
+
+test("an air jump's ring: 20 particles thrown out level at 2 m/s for 0.2 s, about 1.2 m across at 0.18 s", () => {
+  const { particles, rotation } = RING
+  assert.deepEqual(counts(particles), [20, 20])
+  assert.deepEqual(particles.initialVelocitySpeed, { start: 2, end: 2 })
+  assert.equal(particles.lifetime, 0.2)
+  assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Up()) < 1e-6, 'a cone turned up')
+  assert.ok(particles.shape?.$case === 'cone')
+  const { angle, radius } = particles.shape.cone
+  assert.equal(angle, 90, 'its rim particles leave level')
+  const across = (t: number) => 2 * (radius! + 2 * t)
+  assert.ok(Math.abs(across(0.18) - 1.2) <= 0.1, `${across(0.18)} m across`)
+})
+
 test('the emitters ride on the player: children of its entity at its feet, and a burst plays them where they are', () => {
   const emitters = new BurstEmitters(RING)
   emitters.init(engine.PlayerEntity)
@@ -219,7 +260,7 @@ function writeBack(foot: Entity, y: number, rotation: Quaternion.ReadonlyQuatern
   Transform.createOrReplace(foot, { position: Vector3.create(0.1, y, 0.2), rotation })
 }
 
-test("a footstep puffs at the lower foot's bone, from its emitter turned up whatever the foot's rotation", () => {
+test("a footstep puffs under the lower foot's bone, at its sole, up and back from the avatar whatever the foot's turn", () => {
   const footDust = new FootDust()
   footDust.init()
   const [left, right] = footDust.feet
@@ -231,27 +272,33 @@ test("a footstep puffs at the lower foot's bone, from its emitter turned up what
     return children[0][0]
   }
   const playing = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
-  const throwsUp = (foot: Quaternion.ReadonlyQuaternion, emitter: Entity) => {
-    // the emitter's cone axis is its forward, turned by the foot's rotation and then its own
-    const axis = Vector3.rotate(Vector3.Forward(), Quaternion.multiply(foot, Transform.get(emitter).rotation))
-    assert.ok(Vector3.distance(axis, Vector3.Up()) < 1e-6, `throws along ${JSON.stringify(axis)}`)
+  // the emitter's place from the player: its own, turned and moved by the foot's
+  const puffs = (foot: Entity, emitter: Entity, at: Vector3.ReadonlyVector3) => {
+    const bone = Transform.get(foot)
+    const { position, rotation } = Transform.get(emitter)
+    const axis = Vector3.rotate(Vector3.Forward(), Quaternion.multiply(bone.rotation, rotation))
+    const upAndBack = Vector3.create(0, Math.sin(50 * Math.PI / 180), -Math.cos(50 * Math.PI / 180))
+    assert.ok(Vector3.distance(axis, upAndBack) < 1e-6, `throws along ${JSON.stringify(axis)}`)
+    const start = Vector3.add(bone.position, Vector3.rotate(position, bone.rotation))
+    assert.ok(Vector3.distance(start, at) < 1e-6, `starts at ${JSON.stringify(start)}`)
   }
 
   const leftTurn = Quaternion.fromEulerDegrees(20, 70, -100)
   const rightTurn = Quaternion.fromEulerDegrees(-35, 10, 80)
   writeBack(left, 0.3, leftTurn)
-  writeBack(right, 0.1, rightTurn)
+  writeBack(right, 0.08, rightTurn)
   footDust.tick(1)
   assert.ok(footDust.burst(1))
   assert.ok(playing(emitterOf(right)) && !playing(emitterOf(left)), 'the right foot is lower')
-  throwsUp(rightTurn, emitterOf(right))
+  puffs(right, emitterOf(right), Vector3.create(0.1, 0, 0.2)) // planted: on the ground under the foot
 
-  writeBack(left, 0.1, leftTurn)
-  writeBack(right, 0.3, rightTurn)
+  // on stairs: the lower foot stands a step above the player's feet
+  writeBack(left, 0.3, leftTurn)
+  writeBack(right, 0.5, rightTurn)
   footDust.tick(1.5)
   assert.ok(footDust.burst(1.5))
   assert.ok(playing(emitterOf(left)), 'the left foot is lower')
-  throwsUp(leftTurn, emitterOf(left))
+  puffs(left, emitterOf(left), Vector3.create(0.1, 0.3 - ANKLE_HEIGHT, 0.2))
 })
 
 test("a foot's emitter plays one puff at a time: a step on a busy foot is dropped, the other foot's is free", () => {

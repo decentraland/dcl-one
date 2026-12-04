@@ -6,7 +6,7 @@ import {
   AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem, PBParticleSystem_BlendMode,
   PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform,
 } from '@dcl/sdk/ecs'
-import { Color4, Quaternion } from '@dcl/sdk/math'
+import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import type { AnimationTick } from './animation-parameters'
 import { LOCOMOTION } from './character-animator'
 
@@ -116,6 +116,9 @@ export type Emitter = {
   burst(now: number): boolean;
 };
 
+// An emitter's position and rotation from its parent.
+export type Place = { position: Vector3.ReadonlyVector3; rotation: Quaternion.ReadonlyQuaternion };
+
 export type BurstEffect = {
   particles: PBParticleSystem; // a one-shot burst, simulated in world space
   rotation: Quaternion.ReadonlyQuaternion; // of the emitter
@@ -150,12 +153,16 @@ export class BurstEmitters implements Emitter {
     }
   }
 
-  // `rotation`, when given, turns the emitter from its parent for this burst.
-  burst(now: number, rotation?: Quaternion.ReadonlyQuaternion): boolean {
+  // `place`, when given, sets the emitter from its parent for this burst.
+  burst(now: number, place?: Place): boolean {
     const i = this.pool.claim(now);
     if (i === undefined) return false;
     const entity = this.entities[i];
-    if (rotation !== undefined) Transform.getMutable(entity).rotation = Quaternion.create(rotation.x, rotation.y, rotation.z, rotation.w);
+    if (place !== undefined) {
+      const transform = Transform.getMutable(entity);
+      transform.position = Vector3.clone(place.position);
+      transform.rotation = Quaternion.create(place.rotation.x, place.rotation.y, place.rotation.z, place.rotation.w);
+    }
     ParticleSystem.getMutable(entity).playbackState = PBParticleSystem_PlaybackState.PS_PLAYING;
     return true;
   }
@@ -163,28 +170,42 @@ export class BurstEmitters implements Emitter {
 
 // ---------------------------------------------------------------- the effects
 
-// The cone's axis is the emitter's forward: turned up, it throws the particles up and out from the feet.
+// The cone's axis is the emitter's forward. Turned up, it throws the particles up and out from the feet; the dust's
+// leans back, 50 degrees above the avatar's back, so the dust rises and trails behind it.
 const UP = Quaternion.fromEulerDegrees(-90, 0, 0);
+export const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
 const SOFT_DOT = { src: 'assets/textures/dust.png' };
+// white, fading to a light blue and out over the particles' lifetime
+const DUST_COLOR = { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0) };
 
-// `count` particles of 0.1 m at `speed` m/s from a cone of half-angle `angle` degrees and radius `radius` m, white
-// fading to a light blue and out over `lifetime` s.
-function burst(count: number, lifetime: number, speed: number, angle: number, radius: number): PBParticleSystem {
-  return {
-    rate: 0,
-    loop: false,
-    maxParticles: count,
-    lifetime,
-    initialSize: { start: 0.1, end: 0.1 },
-    initialVelocitySpeed: { start: speed, end: speed },
-    colorOverTime: { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0) },
-    texture: SOFT_DOT,
-    blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
-    simulationSpace: PBParticleSystem_SimulationSpace.PSS_WORLD,
-    shape: { $case: 'cone', cone: { angle, radius } },
-    bursts: { values: [{ time: 0, count }] },
-  };
-}
+// A puff of dust: two particles, and three more at even odds each, of 0.06 to 0.22 m. They leave at 2 to 3.5 m/s within
+// 20 degrees of the cone's axis, from a disc of 0.1 m, and live 0.2 s: along UP_AND_BACK they rise 0.3 to 0.55 m and
+// drift back at about 1.8 m/s, left where they were thrown.
+const DUST_PARTICLES: PBParticleSystem = {
+  rate: 0,
+  loop: false,
+  maxParticles: 5,
+  lifetime: 0.2,
+  initialSize: { start: 0.06, end: 0.22 },
+  initialVelocitySpeed: { start: 2, end: 3.5 },
+  colorOverTime: DUST_COLOR,
+  texture: SOFT_DOT,
+  blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
+  simulationSpace: PBParticleSystem_SimulationSpace.PSS_WORLD,
+  shape: { $case: 'cone', cone: { angle: 20, radius: 0.1 } },
+  bursts: { values: [{ time: 0, count: 2 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
+};
+
+// An air jump's ring: 20 particles of 0.1 m thrown out at 2 m/s from a disc of 0.2 m, the outer ones level, living
+// 0.2 s: the ring is 1.2 m across when it fades.
+const RING_PARTICLES: PBParticleSystem = {
+  ...DUST_PARTICLES,
+  maxParticles: 20,
+  initialSize: { start: 0.1, end: 0.1 },
+  initialVelocitySpeed: { start: 2, end: 2 },
+  shape: { $case: 'cone', cone: { angle: 90, radius: 0.2 } },
+  bursts: { values: [{ time: 0, count: 20 }] },
+};
 
 // A burst holds its slot from its play to the first tick its particles are gone, then STOPPED_TICKS ticks more: its
 // lifetime rounded up to whole ticks, plus two ticks.
@@ -192,21 +213,23 @@ function burst(count: number, lifetime: number, speed: number, angle: number, ra
 // A jump's and a landing's puff. Jumps come at most once a DUST_INTERVAL, as do landings, so while a puff holds its slot
 // less than two intervals (0.5 s) each holds at most two slots: 0.2 s plus two ticks is about 0.27 s at 30 fps, and
 // stays under 0.5 s for ticks up to 0.1 s. Longer ticks may drop a puff.
-export const DUST: BurstEffect = { particles: burst(5, 0.2, 2, 75, 0.15), rotation: UP, poolSize: 4 };
-// An air jump's ring: 20 particles thrown out from a disc of 0.2 m, the outer ones level. Air jumps come at least
-// AIR_JUMP_COOLDOWN (0.32 s) apart, so three slots hold every ring while a ring holds its slot less than 0.96 s: 0.75 s
-// plus two ticks is about 0.82 s at 30 fps, and stays under 0.96 s for ticks up to 1/15 s. Longer ticks may drop a ring.
-export const RING: BurstEffect = { particles: burst(20, 0.75, 0.5, 90, 0.2), rotation: UP, poolSize: 3 };
+export const DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_BACK, poolSize: 4 };
+// Air jumps come at least AIR_JUMP_COOLDOWN (0.32 s) apart, so three slots hold every ring while a ring holds its slot
+// less than 0.96 s: 0.2 s plus at most three ticks stays under that for ticks up to 0.25 s, the longest the scene runs.
+export const RING: BurstEffect = { particles: RING_PARTICLES, rotation: UP, poolSize: 3 };
 // A footstep's puff, the jump's. One emitter on each foot. While the scene picks the feet in turn, a foot's puffs come
 // at least two STEP_INTERVALs (0.5 s) apart, longer than a puff holds its slot for ticks up to 0.1 s. It may pick the
 // same foot twice (on stairs the lower foot is the back one; at a run either may be the lower on the step's frame): a
 // puff that finds its foot's emitter busy is dropped.
 export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 1 };
+// m: a footstep's puff starts at most this far below the foot's bone, at the sole: on the ground under a planted foot.
+export const ANKLE_HEIGHT = 0.1;
 
 // The footstep dust: an emitter on each foot, on an entity the engine attaches to the foot's bone. A step puffs at the
-// foot the scene takes for the stepping one: the lower one, by the pose the engine writes back to the attached entities (the foot's position
-// and rotation from the player's, from its last frame). An emitter on a bone turns with it, so each burst turns its
-// emitter back up from the foot's rotation.
+// foot the scene takes for the stepping one: the lower one, by the pose the engine writes back to the attached entities
+// (the foot's position and rotation from the player's, from its last frame). An emitter on a bone moves and turns with
+// it, so each burst sets its emitter down to the sole and turns it from the foot's rotation to UP_AND_BACK from the
+// player's.
 export class FootDust implements Emitter {
   // the attached entities, left and right
   readonly feet: Entity[] = [];
@@ -230,14 +253,21 @@ export class FootDust implements Emitter {
     // the left foot until the engine has written a pose back
     const i = (right?.position.y ?? Infinity) < (left?.position.y ?? Infinity) ? 1 : 0;
     const pose = i === 1 ? right : left;
-    return this.emitters[i].burst(now, pose ? upFrom(pose.rotation) : FOOT_DUST.rotation);
+    return this.emitters[i].burst(now, pose ? underFoot(pose) : undefined);
   }
 }
 
-// The rotation from a bone turned by `bone` (from the player, whose rotation is a heading) that turns the emitter's
-// cone up: the inverse of the bone's, then UP.
-function upFrom(bone: Quaternion.ReadonlyQuaternion): Quaternion.MutableQuaternion {
-  return Quaternion.multiply(Quaternion.create(-bone.x, -bone.y, -bone.z, bone.w), FOOT_DUST.rotation);
+// The emitter's place on a foot's bone posed at `bone` (from the player, whose rotation is a heading): down to the sole,
+// at most ANKLE_HEIGHT below the bone and not below the player's feet, and turned from the bone's rotation to
+// UP_AND_BACK.
+function underFoot(bone: Place): Place {
+  const r = bone.rotation;
+  const inverse = Quaternion.create(-r.x, -r.y, -r.z, r.w);
+  const drop = Math.min(Math.max(bone.position.y, 0), ANKLE_HEIGHT);
+  return {
+    position: Vector3.rotate(Vector3.create(0, -drop, 0), inverse),
+    rotation: Quaternion.multiply(inverse, FOOT_DUST.rotation),
+  };
 }
 
 export type Wind = {

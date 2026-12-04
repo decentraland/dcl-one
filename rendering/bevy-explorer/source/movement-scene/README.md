@@ -78,13 +78,19 @@ movement model:
   most once every 0.37 s walking, 0.31 s jogging and 0.25 s running. Each foot has an emitter on an
   entity attached to its bone (`AvatarAttach`), so the dust follows the foot. The scene takes the
   lower foot in the pose the engine writes back to those entities for the stepping one, and each
-  burst turns its emitter up from the foot's rotation in that pose. That is usually the foot that
+  burst sets its emitter down to the foot's sole (at most 0.1 m below the bone, and not below the
+  player's feet) and turns it from the foot's rotation in that pose. That is usually the foot that
   steps; on stairs the lower foot is the back one, and a step that picks the foot that puffed last
   while its emitter still plays is dropped.
 - wind 2 m above the feet while the avatar glides faster than 1 m/s across the ground: one looping
   emitter on an entity attached to the avatar's position throws points back from a 2 m line across
-  the avatar. Once the wind stops, the emitter plays on until its last
-  particles are gone (1.6 s), then stops.
+  the avatar. Once the wind stops, the emitter plays on until its last particles are gone (1.6 s),
+  then stops.
+
+A puff of dust is two particles and three more at even odds each, of 0.06 to 0.22 m, thrown at 2
+to 3.5 m/s along a cone 50 degrees above the avatar's back: over their 0.2 s they rise 0.3 to
+0.55 m and drift back at about 1.8 m/s. The ring is 20 particles of 0.1 m thrown out level at 2 m/s
+from a disc of 0.2 m: it is 1.2 m across when it fades, 0.2 s later.
 
 Each burst effect has a fixed pool of emitters (dust 4, ring 3, one on each foot). The jump,
 landing and ring emitters are children of the player's entity at its feet, so the engine plays each

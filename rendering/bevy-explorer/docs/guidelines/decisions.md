@@ -1526,8 +1526,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   (`movement-scene/src/locomotion-vfx.ts`), so only the local player has them; unity-explorer
   draws them over every visible avatar from each avatar's animation events. The scene cannot see
   when other players jump or land. Other differences:
-  - A particle system has one lifetime: the dust lives 0.2 s and the ring 0.75 s, where
-    unity-explorer gives each particle between 0.1 and 0.3 s, and 0.5 and 1 s.
+  - A particle system has one lifetime: the dust and the ring live 0.2 s, where unity-explorer
+    gives each particle between 0.1 and 0.3 s.
+  - A puff throws two particles and three more at even odds each, the 2 to 5 seen at once in
+    unity-explorer, whose burst of 5 lives 0.1 to 0.3 s a particle. They leave at 2 to 3.5 m/s
+    within 20 degrees of a line 50 degrees above the avatar's back, not at unity-explorer's 2 m/s,
+    so they rise 0.3 to 0.55 m and drift back at about 1.8 m/s, as unity-explorer's are seen to.
+  - The jump's dust plays at the ground on the launch's tick, and the landing's on the touchdown's;
+    unity-explorer's play on the jump and landing clips' events, up to about 0.08 s later, a jump's
+    by then 0.35 to 0.77 m up in the air.
   - The ring's 20 particles are thrown from a disc of 0.2 m, the outer ones level, not set on its
     circle, and fade out without fading in. The dust is a soft dot, not a dust mesh.
   - A landing puffs when the fall started more than 0.5 m above it, the landing sound's rule, so a
@@ -1541,6 +1548,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     lower foot is the back one, and at a run the same foot may be the lower on two steps in a row;
     a step on the foot whose puff still plays is dropped.
   - The puff is the jump's: one lifetime of 0.2 s and a soft dot, not a dust mesh.
+  - The puff starts under the foot's bone, at most 0.1 m below it and not below the player's
+    feet, where unity-explorer's starts at the ground a cast finds under the animated foot.
 - **The glider's wind is points without trails.** The movement scene throws the local player's
   glider wind with the SDK `ParticleSystem` (`movement-scene/src/locomotion-vfx.ts`), unity-explorer's
   rate, speed, size and lifetime (10 a second, 5 m/s, 0.09 m, 1.6 s) along a 2 m line across the
