@@ -11,6 +11,7 @@
 //   { "query": "<appended to the url>", "steps": [...], "expect": [{ "step": <index>, ... }] }
 // with these steps, each of which has a result that the expectations read:
 //   { "update": { } }                  posts an `update` message; no result
+//   { "update": { }, "blob": "<repo path>" }  the same, its `blob` option a wearable of that file
 //   { "blobFrom": "<repo path>" }      a `blob:` url in the page for that file's bytes
 //   { "call": [ns, method, ...args] }  a controller request: its result, or the error it rejects with
 //   { "probe": "<expression>" }        the expression's value in the page (it may return a promise)
@@ -143,6 +144,21 @@ async function evaluateStrict(expression) {
 
 // the result of one step: `{ value }`, or `{ error }` for a controller call that rejected
 async function runStep(step) {
+  if (step.update && step.blob) {
+    // the update's `blob` option: a wearable whose one file is that repository file, in the shape
+    // Sites' creators pages build for a draft (toWearableWithBlobs)
+    const name = step.blob.split('/').pop();
+    const bytes = readFileSync(resolve(repoRoot, step.blob)).toString('base64');
+    await evaluateStrict(`fetch('data:application/octet-stream;base64,${bytes}').then((r) => r.blob()).then((blob) => {
+      const definition = { id: 'preview-item', name: '', description: '', image: '', thumbnail: '', i18n: [],
+        data: { category: 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+          representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'],
+            mainFile: ${JSON.stringify(name)}, contents: [{ key: ${JSON.stringify(name)}, blob }], overrideHides: [], overrideReplaces: [] }],
+          blockVrmExport: false, outlineCompatible: true } };
+      window.postMessage({ type: 'update', payload: { options: { ...${JSON.stringify(step.update)}, blob: definition } } }, '*');
+    })`);
+    return {};
+  }
   if (step.update) {
     await evaluateStrict(`window.postMessage({ type: 'update', payload: { options: ${JSON.stringify(step.update)} } }, '*')`);
     return {};

@@ -37,7 +37,8 @@ for avatars, wearables and emotes, replacing the Unity renderer slot of
   evaluates an expression in the page at the end, or from the start with `PROBE_EARLY=1`;
   `INIT_JS` runs before the page's own scripts (hiding `navigator.gpu` tests the WebGL2
   fallback); `TIMELINE` captures the page at set seconds after it opens.
-  `--scenario <file>` drives the page through a scenario file instead (`tools/scenarios/`: `update`,
+  `--scenario <file>` drives the page through a scenario file instead (`tools/scenarios/`: `update`
+  (with `blob`, a repository file sent as a wearable the way Sites' creators pages send a draft),
   `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals` and `rejects` expectations on their
   results) and exits 0 only when every expectation holds.
   The `update-replaces` scenario reads the page's debug log, so it runs with `debug=1` (its `query` sets it).
@@ -98,7 +99,7 @@ Commands, as JSON objects with an `op`:
 | `light` | `illuminance` (lux), `ambient`, `exposure` (stops), `yaw`, `pitch` (radians, relative to the camera), `shadow` (0..1), `shadowReach` (metres) | the light rig; unset fields keep their value. The toon shading ignores ambient light: `exposure` is what brightens or darkens the avatar |
 | `collectible` | `kind` (`wearable` or `emote`), `urn`, `definition` (an entity definition json, by url), `files` (name to url) | an item not on the catalyst; send it before the outfit or emote naming the urn |
 | `screenshot` | `id`, `width`, `height` (optional) | a PNG: with a size, rendered off screen at exactly that size (up to 4096 a side) by a camera copying the live one, its vertical framing kept and the requested aspect setting the width; without, the canvas as it is. Fails with `requestFailed` while a load is under way |
-| `metrics` | `id` | triangle, material, texture and mesh counts |
+| `metrics` | `id` | the item view's wearable alone: its triangles, distinct materials and textures, its meshes (`meshes` and `bodies`) and `entities` 1. Fails with `requestFailed` `No requested item is loaded` when there is no such item or its model has not loaded |
 
 Events reach `onEvent` as JSON strings with a `type`: `load` (the avatar is dressed and
 visible), `error {message}`, `emote {event, urn, time, length, sound}` (`event` is `play`,
@@ -182,6 +183,10 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
 - its screenshots: `getScreenshot(width, height)` renders the view off screen at exactly that size
   with the live look and vertical framing, no controls; without a size, the canvas as it is; an
   invalid size, one over 4096, or a request while loading fails as the renderer's does.
+- its metrics: `getMetrics()` counts the previewed wearable's own model, not the avatar, the
+  item's hidden body or the stage, and rejects with `No requested item is loaded` when there is
+  none, the text hosts read as "the model is not in yet". Only the item view's wearable counts: an
+  emote item, several items or builder mode have none (`tools/scenarios/metrics.json`).
 
 - its builder mode (the publishing tool, which takes its thumbnails from it): not the profile's outfit, but the
   page's own items and the requested urns (the page's win a category), dressed with the renderer's
