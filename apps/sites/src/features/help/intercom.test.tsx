@@ -14,7 +14,7 @@ vi.hoisted(() =>
 );
 
 const APP_ID = "app-example123";
-const BOOT_SETTINGS = { app_id: APP_ID, alignment: "right" };
+const BOOT_SETTINGS = { app_id: APP_ID, alignment: "right", vertical_padding: 20 };
 const READY_CALL = ["ready", expect.any(Function)];
 const WALLET = "0x" + "ab".repeat(20);
 const OTHER_WALLET = "0x" + "cd".repeat(20);
@@ -69,7 +69,7 @@ describe("useIntercom", () => {
 
     it("should leave launcher visibility to the workspace in the widget settings", () => {
       render(<Widget />);
-      expect(win.intercomSettings).toEqual({ alignment: "right" });
+      expect(win.intercomSettings).toEqual({ alignment: "right", vertical_padding: 20 });
     });
   });
 
@@ -150,6 +150,18 @@ describe("useIntercom", () => {
       render(<Widget padding={84} />);
       await afterHandOff();
       expect(intercom.mock.calls).toEqual([["update", { alignment: "right", vertical_padding: 84 }]]);
+    });
+
+    it("should reset a raised launcher when the next page sets no padding", async () => {
+      const first = render(<Widget padding={84} />);
+      loadScript(intercom);
+      await waitFor(() => expect(intercom).toHaveBeenCalledWith("boot", expect.objectContaining({ vertical_padding: 84 })));
+      intercom.mockClear();
+
+      first.unmount();
+      render(<Widget />);
+      await afterHandOff();
+      expect(intercom.mock.calls).toEqual([["update", { alignment: "right", vertical_padding: 20 }]]);
     });
 
     it("should offer the chat at once when the session was already ready", async () => {

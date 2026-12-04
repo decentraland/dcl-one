@@ -115,8 +115,9 @@ export function useIntercom(appId: string, settings: IntercomSettings, wallet?: 
   const [readyKey, setReadyKey] = useState<string | null>(null);
 
   // Declared first, so a page taking over a running session moves its launcher before the session is claimed.
+  // Intercom merges updates, so an unset padding sends its 20px default instead of keeping the previous page's.
   useEffect(() => {
-    placement.current = { alignment, ...(vertical_padding === undefined ? {} : { vertical_padding }) };
+    placement.current = { alignment, vertical_padding: vertical_padding ?? 20 };
     if (live && live.key === key) client()?.("update", placement.current);
   }, [key, alignment, vertical_padding]);
 
