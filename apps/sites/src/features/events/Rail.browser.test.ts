@@ -6,59 +6,81 @@ const page = browserPage("/src/features/events/rail.browser.tsx", { aliases: tru
 beforeAll(page.open, 120_000);
 afterAll(page.close);
 
-type Arrow = { width: number; height: number; display: string; onTop: boolean } | null;
+type Arrow = { width: number; height: number; visible: boolean; onTop: boolean } | null;
 
 const arrow = (name: string) =>
   page.evaluate<Arrow>(`(() => {
     const button = [...document.querySelectorAll("button[aria-label]")].find((b) => b.getAttribute("aria-label") === ${JSON.stringify(name)});
     if (!button) return null;
     const box = button.getBoundingClientRect();
-    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-    return { width: box.width, height: box.height, display: getComputedStyle(button.parentElement).display, onTop: button === hit || button.contains(hit) };
+    const hit = box.width > 0 ? document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) : null;
+    return { width: box.width, height: box.height, visible: box.width > 0 && box.height > 0, onTop: button === hit || button.contains(hit) };
   })()`);
 
-const scrollLeft = () => page.evaluate<number>(`document.querySelector("[data-card]").parentElement.scrollLeft`);
+const track = `document.querySelector("[data-card]").parentElement`;
+const scrollLeft = () => page.evaluate<number>(`${track}.scrollLeft`);
+const trackWidth = () => page.evaluate<number>(`${track}.clientWidth`);
 const overflow = () => page.evaluate<number>(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+const secondPageCurrent = `document.querySelector('[aria-label="Page 2 of 4"]').getAttribute("aria-current") === "true"`;
 
-describe.each([
-  [390, 40, "rgba(255, 255, 255, 0.1)"],
-  [1440, 28, "rgba(255, 255, 255, 0.2)"],
-])("an Events rail at %i px", (width, size, hovered) => {
+async function show(width: number) {
+  await page.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
+  await page.load();
+  await page.until(`document.querySelector('[aria-label="Page 1 of 4"]')`);
+}
+
+describe("an Events rail at 390 px", () => {
+  beforeAll(() => show(390), 30_000);
+
+  it("draws no arrows, keeps the dots and has no page overflow", async () => {
+    expect(await arrow("Show next live scenes")).toMatchObject({ visible: false });
+    expect(await arrow("Show previous live scenes")).toBeNull();
+    expect(await page.evaluate<number>(`document.querySelectorAll('[aria-label^="Page "]').length`)).toBe(4);
+    expect(await overflow()).toBe(0);
+  });
+
+  it("pages with a swipe of the track and with the dots", async () => {
+    expect(await page.evaluate<string>(`getComputedStyle(${track}).overflowX`)).toBe("auto");
+    const width = await trackWidth();
+    await page.evaluate(`${track}.scrollTo({ left: ${width}, behavior: "instant" })`);
+    await page.until(secondPageCurrent);
+    await page.press(await page.center('[aria-label="Page 1 of 4"]'));
+    await page.until(`${track}.scrollLeft < 2`);
+    expect(await scrollLeft()).toBeLessThan(2);
+    expect(await overflow()).toBe(0);
+  }, 30_000);
+});
+
+describe("an Events rail at 1440 px", () => {
   beforeAll(async () => {
-    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false });
-    await page.load();
+    await show(1440);
     await page.until(`document.querySelector('[aria-label="Show next live scenes"]')`);
   }, 30_000);
 
-  it(`shows a ${size}px next arrow over the cards, on top of them, with no page overflow`, async () => {
-    const next = await arrow("Show next live scenes");
-    expect(next).toEqual({ width: size, height: size, display: "flex", onTop: true });
+  it("shows a 28px next arrow over the cards, on top of them, with no page overflow", async () => {
+    expect(await arrow("Show next live scenes")).toEqual({ width: 28, height: 28, visible: true, onTop: true });
     expect(await arrow("Show previous live scenes")).toBeNull();
     expect(await overflow()).toBe(0);
-    // Touch keeps scrolling the track, and the dots stay under it.
-    expect(await page.evaluate<string>(`getComputedStyle(document.querySelector("[data-card]").parentElement).overflowX`)).toBe("auto");
-    expect(await page.evaluate<number>(`document.querySelectorAll('[aria-label^="Page "]').length`)).toBe(4);
   });
 
-  it("takes the hover background only from 768px up", async () => {
+  it("takes the hover background", async () => {
     const point = await page.center('[aria-label="Show next live scenes"]');
     await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
-    await page.until(`getComputedStyle(document.querySelector('[aria-label="Show next live scenes"]')).backgroundColor === ${JSON.stringify(hovered)}`);
+    await page.until(
+      `getComputedStyle(document.querySelector('[aria-label="Show next live scenes"]')).backgroundColor === "rgba(255, 255, 255, 0.2)"`,
+    );
     await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
   });
 
   it("pages forward with the next arrow and back with the previous one", async () => {
     await page.press(await page.center('[aria-label="Show next live scenes"]'));
-    await page.until(`document.querySelector("[data-card]").parentElement.scrollLeft > 0`);
+    const width = await trackWidth();
+    await page.until(`Math.abs(${track}.scrollLeft - ${width}) < 2`);
+    await page.until(secondPageCurrent);
     await page.until(`document.querySelector('[aria-label="Show previous live scenes"]')`);
-    const trackWidth = await page.evaluate<number>(`document.querySelector("[data-card]").parentElement.clientWidth`);
-    await page.until(`Math.abs(document.querySelector("[data-card]").parentElement.scrollLeft - ${trackWidth}) < 2`);
-    expect(Math.round(await scrollLeft())).toBe(Math.round(trackWidth));
-    await page.until(`document.querySelector('[aria-label="Page 2 of 4"]').getAttribute("aria-current") === "true"`);
-    const previous = await arrow("Show previous live scenes");
-    expect(previous).toEqual({ width: size, height: size, display: "flex", onTop: true });
+    expect(await arrow("Show previous live scenes")).toEqual({ width: 28, height: 28, visible: true, onTop: true });
     await page.press(await page.center('[aria-label="Show previous live scenes"]'));
-    await page.until(`document.querySelector("[data-card]").parentElement.scrollLeft < 2`);
+    await page.until(`${track}.scrollLeft < 2`);
     expect(await scrollLeft()).toBeLessThan(2);
     expect(await overflow()).toBe(0);
   }, 30_000);

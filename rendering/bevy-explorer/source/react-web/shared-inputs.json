@@ -18651,11 +18651,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/Rail.module.css",
-      "sha256": "13764e91e54ffe1a4ace685d42aae6556e156140d8cd172b3ad20dbe47b81f11"
+      "sha256": "9ac516b7896fde55d19b24347211c747d60096cecdeba762826f2d2e54b61c44"
     },
     {
       "path": "library/ui/apps/sites/events/Rail.tsx",
-      "sha256": "f5dab4c8965d9d6137fee90b2f9c132c897c708d032ca8680216869d4e038e22"
+      "sha256": "0647782a44eb8d544bc8866228a9d50032127cd72cff3a4c268f9d93a6daf243"
     },
     {
       "path": "library/ui/apps/sites/events/RejectEventModal.tsx",
