@@ -398,7 +398,7 @@ pub async fn project_in(
         .execute(&mut *conn)
         .await?;
     let written_from = crate::shared::now_utc();
-    super::collections_projection::write(conn, net, &folded, None).await?;
+    super::collections_projection::write(conn, net, net.chain_id(), &folded, None).await?;
     // The v1 royalty catalogue follows the rows the projection wrote, as it
     // follows a completed mirror pass (`shop.publish_v1_royalty_catalogue`,
     // which the mirror's pass marker triggers): the rows of this write, and
@@ -581,8 +581,13 @@ impl ChainIndex for CollectionsV1Index {
                 // cleared, only the rebuilt rows.
                 super::collections_projection::invalidate(conn, ChainNet::Ethereum).await?;
             }
-            let out =
-                super::collections_projection::project_in(conn, ChainNet::Ethereum, upto).await?;
+            let out = super::collections_projection::project_in(
+                conn,
+                ChainNet::Ethereum,
+                ChainNet::Ethereum.chain_id(),
+                upto,
+            )
+            .await?;
             if out.rebuilt {
                 tracing::info!(
                     upto,
@@ -850,10 +855,14 @@ mod tests {
 
     async fn project(pool: &PgPool, upto: i64) -> Projected {
         let mut tx = pool.begin().await.unwrap();
-        let out =
-            super::super::collections_projection::project_in(&mut tx, ChainNet::Ethereum, upto)
-                .await
-                .unwrap();
+        let out = super::super::collections_projection::project_in(
+            &mut tx,
+            ChainNet::Ethereum,
+            ChainNet::Ethereum.chain_id(),
+            upto,
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         out
     }

@@ -859,7 +859,13 @@ impl ChainIndex for CollectionsIndex {
         if !self.project {
             return Ok(None);
         }
-        let out = super::collections_projection::project_in(conn, ChainNet::Matic, upto).await?;
+        let out = super::collections_projection::project_in(
+            conn,
+            ChainNet::Matic,
+            self.factories.chain,
+            upto,
+        )
+        .await?;
         if out.waiting > 0 {
             return Ok(Some(format!(
                 "{} walked matic collections wait for their creation read",
@@ -4634,6 +4640,7 @@ mod tests {
                 &pool,
                 &owner,
                 ChainNet::Matic,
+                POLYGON.chain,
                 97_895_000,
             )
             .await
