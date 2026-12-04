@@ -99,6 +99,40 @@ MLS payload with its owner before assigning it to a restricted tree.
   authority requires a separate design.
   [Journal](../../services/catalyst/comms/src/pulse/hardening.rs)
 
+### Garbage collection and active use
+
+Blob GC may unlink only from registered CID trees. Each tree declares the
+rows, embedded references and pins that keep its own copy alive. This applies
+to scheduled and operator-triggered collection and to immediate reclaim paths.
+Badge art belongs to the badge writer, cache eviction and scratch cleanup to
+their local owners, and replay compaction to Pulse.
+
+Before a writer can publish a new kind of reference, upgrade or disable every
+deletion path that can touch its tree. Keep destructive collection disabled
+for the affected trees through the migration until a dry run against verified
+mounts and the complete reference catalog agrees with known live and orphan
+fixtures. Fail closed if a required mount, reference source or pin set cannot
+be verified. Recheck reachability under the writer/collector lock on the
+actual deletion pass even after a successful dry run.
+
+A download may outlive the last database reference. Serve an active response
+from an opened handle whose lifetime covers the transfer. If a consumer must
+open the path later, as with a gateway handoff or a promised resume window,
+retain a reference or bounded pin through that window. An ordinary CID lookup
+after the last reference is collected may return 404. For in-flight uploads
+and renders, the sweeper must check ownership or use an enforced maximum
+lifetime shorter than its stale threshold, including processing after receipt.
+
+The current collector enumerates the content and item-files trees and tests
+both against the same set of CIDs. A private reference can therefore keep a
+public copy alive. A new evidence tree would be skipped. The periodic staging
+sweep currently visits only the primary content root. The CLI and admin GC,
+immediate reclaim and staging sweep must all use the namespace bindings before
+enabling the corresponding cleanup in the new layout.
+[Collector](../../services/catalyst/storage/src/gc.rs) ·
+[Staging sweep](../../services/catalyst/src/serve.rs) ·
+[Upload spool cleanup](../../services/catalyst/storage/src/upload_spool.rs)
+
 ## Rollout and recovery
 
 1. Inventory actual mounts and directory overrides on each writer. Preserve
@@ -139,6 +173,14 @@ MLS payload with its owner before assigning it to a restricted tree.
 - Exercise interrupted publication, concurrent same-CID writes and GC on each
   tree. Verify authorized private reads, independent lifetimes for identical
   public and private bytes, and cleanup on both local and shared volumes.
+- Run the dry run and destructive pass in a disposable two-pod environment.
+  Start with an aged orphan, a referenced blob and a CID present in two trees
+  with a reference in only one. Race publication against deletion, remove the
+  last reference during a download, and delay the gateway open. Verify the
+  transfer and any promised reopen succeed, the orphan is collected, and each
+  copy follows its own references. Run cleanup during a slow upload and render
+  and verify both finish. Include a missing mount and an unavailable reference
+  source and verify deletion is refused for the affected tree.
 - Upload and replace a badge at one URL, read it on another pod, and restore
   the earlier file version alongside the database. Account for the URL's HTTP
   cache lifetime when checking a replacement.
