@@ -178,6 +178,13 @@ async fn queue(
         .bind(MAX_REVIEW_ROWS)
         .fetch_all(&mut *tx)
         .await?;
+    if rows.len() == usize::try_from(MAX_REVIEW_ROWS).unwrap_or(usize::MAX) {
+        tracing::warn!(
+            bound = MAX_REVIEW_ROWS,
+            "builder curation queue: the backlog fills the listing bound; the collections waiting \
+             longest are left out"
+        );
+    }
     let asked: Vec<String> = rows.iter().map(|r| r.contract_address.clone()).collect();
     let mut latest = curations::latest_curations(&mut tx, chain_id, &asked, through).await?;
     let mut unsettled: Vec<String> = Vec::new();
