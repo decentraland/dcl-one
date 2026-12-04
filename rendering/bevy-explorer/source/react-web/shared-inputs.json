@@ -1184,6 +1184,10 @@
           "kind": "regular"
         },
         {
+          "name": "intl.test.ts",
+          "kind": "regular"
+        },
+        {
           "name": "intl.ts",
           "kind": "regular"
         },
@@ -6915,6 +6919,10 @@
         {
           "name": "shopProtocol.ts",
           "kind": "regular"
+        },
+        {
+          "name": "store",
+          "kind": "directory"
         },
         {
           "name": "ui",
@@ -13116,7 +13124,7 @@
     },
     {
       "path": "library/shop/discovery/intl.ts",
-      "sha256": "72b44512de0435071fc33caa295d4520cfa3deb158cadcbbe837727fac5d3fda"
+      "sha256": "d6b3c666be09b68e77ab329869226fd515125a52e8b6670f6a8ed0179bcfe1c0"
     },
     {
       "path": "library/shop/discovery/lib/categories.ts",
