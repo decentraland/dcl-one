@@ -137,6 +137,8 @@ export type VState = {
   slideH: number;
   slideEndT: number; // model time at the end of the last tick down a steep face
   ground: number; // height of the ground the casts find under the avatar this tick (-Infinity: none in range)
+  // height of the walkable ground the ray finds straight under the centre this tick (-Infinity: none in range)
+  rayGround: number;
 };
 const NEVER = -1e9;
 // tolerance of time comparisons (s)
@@ -148,7 +150,7 @@ export function initialVState(): VState {
     jumpCount: 0, glideWanted: false, prop: GlideProp.CLOSED, propT: NEVER, glideOpenT: NEVER, glideClosedT: NEVER,
     launched: false, y: 0, airPressT: NEVER, airLaunchT: NEVER, airLaunched: false,
     topY: -Infinity, stunEndT: NEVER, pressBack: 0, slid: NaN, sx: 0, sz: 0, press: 0, slideH: 0, slideEndT: NEVER,
-    ground: -Infinity,
+    ground: -Infinity, rayGround: -Infinity,
   };
 }
 const vstate: VState = initialVState();
@@ -209,8 +211,8 @@ function vstep(
   }
   s.groundedLast = onGround || sliding;
   // the ground for an air jump: a steep face the casts find under the feet is none (stuck there, the avatar is on the
-  // ground)
-  const floor = slope.angle > 0 ? -Infinity : s.ground;
+  // ground), so on a face it is the walkable ground under the centre, the floor at its foot
+  const floor = slope.angle > 0 ? s.rayGround : s.ground;
   // an air jump holds the height until its launch step; no other jump starts meanwhile
   const hover = s.airLaunchT !== NEVER && t0 < s.airLaunchT - EPS;
   let airLaunch = false;
@@ -469,6 +471,8 @@ function applyJumpAndGravity(noGravity: boolean) {
   if (horizontalResync) resyncVertical(vstate, prevActualVelocity.y);
 
   vstate.ground = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
+  vstate.rayGround = groundRayDistance < Infinity && groundRayNormal.y >= GROUNDED_ANGLE_Y_LEN
+    ? playerPosition.y - groundRayDistance : -Infinity;
   // While the model hovers above the ground in an air jump, the avatar reaching the ground on a late reply is not a
   // landing.
   if (grounded && vstate.airLaunchT !== NEVER && vstate.t < vstate.airLaunchT - EPS && vstate.y > vstate.ground
