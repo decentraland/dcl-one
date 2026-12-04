@@ -13,6 +13,7 @@ import {
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { Foot, Footstep, STEPS } from '../src/sounds'
+import { initialVState, setGroundHeight } from '../src/vertical'
 import { linearToSrgb, lumpAlpha, srgbToLinear } from '../tools/textures'
 import { DT, Player } from './player'
 import { model, name, Scene, STEP } from './scene'
@@ -62,6 +63,42 @@ test("from the model: dust at a ground jump's launch, the ring at an air jump's 
   while (player.s.y > ground) player.tick(false)
   player.tick(true) // the touchdown
   assert.deepEqual(player.ticksOf('landing'), [player.events.length - 1])
+})
+
+// A short ground jump, `air` ticks in the air, a press of the jump key on the next tick, then the fall to the ground at
+// the feet's height before the jump, and the ground. Returns the player and whether its press step started above the
+// ground, reached it, and spent the press.
+function airPressAfter(air: number): { player: EventPlayer; reachedGround: boolean } {
+  const player = new EventPlayer()
+  player.ticks(30, true)
+  const ground = player.s.y
+  setGroundHeight(ground)
+  try {
+    player.press()
+    player.tick(true)
+    player.release()
+    player.ticks(air, false)
+    const above = player.s.y > ground
+    player.press()
+    player.tick(false)
+    player.release()
+    const reachedGround = above && player.s.y <= ground && player.s.triggerT === initialVState().triggerT
+    while (player.s.y > ground) player.tick(false)
+    player.ticks(5, true)
+    return { player, reachedGround }
+  } finally {
+    setGroundHeight(-Infinity)
+  }
+}
+
+test('an air jump whose press step reaches the ground never launches, and starts no ring', () => {
+  const late = Array.from({ length: 120 }, (_, air) => air).find((air) => airPressAfter(air).reachedGround)
+  assert.ok(late !== undefined, 'a press late enough that its step reaches the ground')
+  const earlier = airPressAfter(late - 1).player
+  assert.deepEqual(earlier.ticksOf('airJump'), [31 + late - 1], 'a tick earlier the press step stays above the ground')
+  const { player } = airPressAfter(late)
+  assert.deepEqual(player.ticksOf('airJump'), [], 'no ring for the press the ground cancels')
+  assert.deepEqual(player.ticksOf('jump'), [30])
 })
 
 // The ticks of a fall: airborne from `top` down to `ground`, then on the ground.

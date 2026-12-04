@@ -142,6 +142,7 @@ var prevRunning = false;
 
 // Ground height under the avatar this tick (-Infinity: none in range).
 var groundY = -Infinity;
+export function setGroundHeight(y: number) { groundY = y; }
 function airJumpAllowed(s: VState): boolean {
   return maxAirJumps > 0 && s.jumpCount >= 1 && Math.max(s.jumpCount, 1) <= maxAirJumps
     && s.t0 - s.consumedT >= AIR_JUMP_COOLDOWN - EPS && s.y > groundY;
@@ -301,9 +302,11 @@ function vstep(
   s.ye += push;
 
   if (airPress && s.y <= groundY) {
-    // the press step reaches the ground: the landing cancels the air jump and spends the press
+    // the press step reaches the ground: the landing cancels the air jump and spends the press, which counts no jump, so
+    // the animation starts no air jump and the effects play no ring for it
     s.airLaunchT = NEVER;
     s.airPressT = NEVER;
+    s.jumpCount -= 1;
   }
 }
 
@@ -432,7 +435,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     vstate.ve = 0;
   }
 
-  groundY = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
+  setGroundHeight(groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity);
   // While the model hovers above the ground in an air jump, the avatar reaching the ground on a late reply is not a
   // landing.
   if (grounded && vstate.airLaunchT !== NEVER && vstate.t < vstate.airLaunchT - EPS && vstate.y > groundY && !pushLaunched) {
