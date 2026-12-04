@@ -1,0 +1,76 @@
+{
+  "query": "mode=builder&disableBackground=true&disableAutoRotate=true&debug=1",
+  "steps": [
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { if (window.__messages.some((m) => m.type === 'load' || m.type === 'error') || Date.now() - start > 60000) done(true); else setTimeout(tick, 200); }; tick(); })"
+    },
+    {
+      "probe": "(() => { window.__mark = window.__messages.length; return true; })()"
+    },
+    {
+      "probe": "(() => { const blob = new Blob(['glTF this is not a model'], { type: 'model/gltf-binary' }); window.postMessage({ type: 'update', payload: { options: { blob: { id: 'broken-wearable', name: '', description: '', image: '', thumbnail: '', i18n: [], data: { category: 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [], representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'broken.glb', contents: [{ key: 'broken.glb', blob }], overrideHides: [], overrideReplaces: [] }] } } } } }, '*'); return true; })()"
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const after = window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error'); if (after.length || Date.now() - start > 60000) setTimeout(() => { const all = window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error'); done({ types: all.map((m) => m.type), message: all.some((m) => m.type === 'error' && /requested item's model could not be loaded/.test(m.payload.message)) }); }, 3000); else setTimeout(tick, 200); }; tick(); })"
+    },
+    {
+      "probe": "(() => { window.__mark = window.__messages.length; return true; })()"
+    },
+    {
+      "update": {},
+      "blob": "tooling/creators-e2e/fixtures/files/hat.glb",
+      "id": "broken-wearable"
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const got = window.__messages.slice(window.__mark).find((m) => m.type === 'load' || m.type === 'error'); if (got) done({ type: got.type, within3s: performance.now() - window.__sentAt < 3000 }); else if (Date.now() - start > 30000) done({ type: null, within3s: false }); else setTimeout(tick, 50); }; tick(); })"
+    },
+    {
+      "probe": "(() => { window.__mark = window.__messages.length; return true; })()"
+    },
+    {
+      "probe": "(() => { const blob = new Blob(['glTF this is not a model'], { type: 'model/gltf-binary' }); window.postMessage({ type: 'update', payload: { options: { blob: { id: 'broken-emote', name: '', description: '', image: '', thumbnail: '', i18n: [], emoteDataADR74: { category: 'dance', tags: [], loop: false, representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'broken.glb', contents: [{ key: 'broken.glb', blob }] }] } } } } }, '*'); return true; })()"
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const after = window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error'); if (after.length || Date.now() - start > 60000) setTimeout(() => { const all = window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error'); done({ types: all.map((m) => m.type), message: all.some((m) => m.type === 'error' && /requested emote's model could not be loaded/.test(m.payload.message)) }); }, 3000); else setTimeout(tick, 200); }; tick(); })"
+    }
+  ],
+  "expect": [
+    {
+      "step": 3,
+      "equals": {
+        "types": [
+          "error"
+        ],
+        "message": true
+      }
+    },
+    {
+      "step": 6,
+      "equals": {
+        "type": "load",
+        "within3s": true
+      }
+    },
+    {
+      "step": 9,
+      "equals": {
+        "types": [
+          "error"
+        ],
+        "message": true
+      }
+    }
+  ],
+  "results": {
+    "production": {
+      "renderer": "wearable-preview.decentraland.org with unity=true and mode=builder",
+      "wearable": "error about 0.04 s after the update, no load; a good model sent next loads",
+      "emote": "error about 0.03 s after the update"
+    },
+    "before": {
+      "renderer": "this page at aad36ddba8",
+      "wearable": "load and no error (the draft is worn on the avatar, which leaves the failed model out)",
+      "emote": "error (the draft's emote is marked as the item)"
+    }
+  }
+}

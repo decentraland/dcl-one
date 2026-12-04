@@ -1081,3 +1081,27 @@ test('an emote the page names is not the item', async () => {
   assert.equal(played.length, 1);
   assert.equal(played[0].item, false);
 });
+
+test("the outfit names the page's own items as requested, not a profile's wearables or the builder's defaults", async () => {
+  const draft = { id: 'draft-hat', name: '', description: '', image: '', thumbnail: '', i18n: [],
+    data: { category: 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+      representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'hat.glb',
+        contents: [{ key: 'hat.glb', url: 'https://files.invalid/hat.glb' }], overrideHides: [], overrideReplaces: [] }] } };
+  // builder: the draft is worn among the default wearables; only the draft is requested
+  const builder = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&mode=builder');
+  await builder.boot();
+  await builder.update({ blob: draft });
+  const worn = outfitOf(builder.commands).at(-1);
+  assert.equal(worn.requested.length, 1);
+  assert.ok(worn.wearables.length > 1);
+  assert.equal(worn.wearables[0], worn.requested[0]);
+  // the shop's avatar page: its urn is requested, the profile's wearables are not
+  const fetchFor = async (url) => (/\/lambdas\/profiles\//.test(String(url)) ? { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) } : hatFetch(url));
+  const shop = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}&type=avatar&profile=default1`, fetchFor, {});
+  await shop.boot();
+  assert.deepEqual(outfitOf(shop.commands).at(-1).requested, [HAT]);
+  // a profile mode shows the profile as it is: nothing requested
+  const profile = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&mode=profile&profile=default1', fetchFor, {});
+  await profile.boot();
+  assert.deepEqual(outfitOf(profile.commands).at(-1).requested, []);
+});

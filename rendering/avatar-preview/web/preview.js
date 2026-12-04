@@ -489,6 +489,8 @@ async function resolveBuilder(o, peer) {
     outfit: {
       op: 'outfit', bodyShape,
       wearables: [...wearables.map((i) => i.urn), ...defaults],
+      // the page's own items: a model of one of them that fails is an `error`, not a `load`
+      requested: wearables.map((i) => i.urn),
       skin: hexOf(o.skin, BUILDER_SKIN), hair: hexOf(o.hair, '#000000'), eyes: hexOf(o.eyes, '#000000'),
       hideFace: !!o.disableFace,
     },
@@ -508,6 +510,7 @@ async function resolveProfile(o, peer) {
       op: 'outfit',
       bodyShape: avatar.bodyShape || BODY.female,
       wearables: [...(avatar.wearables || [])],
+      requested: [],
       skin: color(avatar.skin), hair: color(avatar.hair), eyes: color(avatar.eyes),
       hideFace: !!o.disableFace,
     },
@@ -554,6 +557,8 @@ async function resolveOutfit(o) {
   const locked = !!solo && !fits(solo);
   const worn = wearables.filter(fits);
   outfit.wearables = [...worn.map((i) => i.urn), ...outfit.wearables];
+  // the page's own items, not the profile's: a model of one of them that fails is an `error`
+  outfit.requested = worn.map((i) => i.urn);
   // shown even where another wearable would hide it: the item is what the page is about
   outfit.forceRender = [...new Set(worn.map((i) => i.category).filter(Boolean))];
   outfit.hideFace = !!o.disableFace;

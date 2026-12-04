@@ -95,6 +95,10 @@ pub enum Command {
         /// no eyes, eyebrows or mouth on the face (`disableFace`)
         #[serde(default)]
         hide_face: bool,
+        /// the page's own items among `wearables` (not a profile's or the builder's defaults): a
+        /// model of one of them that fails to load is an `error` in place of `load`
+        #[serde(default)]
+        requested: Vec<String>,
     },
     /// The wearable shown on its own in the item view, or none: a second avatar that wears only
     /// it, its body hidden (but the head, with `keepHead`, for a facial feature).
@@ -644,6 +648,8 @@ pub struct LoadGate {
     /// the emote that is the previewed item, and its urn once its model failed to load
     item_emote: Option<String>,
     emote_failed: Option<String>,
+    /// the outfit's own items (`Outfit::requested`)
+    requested: Vec<String>,
     /// a worn item was registered again with other files: the avatar is rebuilt and reports, even
     /// when its outfit is as it was
     rebuild_expected: bool,
@@ -805,14 +811,17 @@ fn apply_commands(
                 eyes,
                 force_render,
                 hide_face,
+                requested,
             } => {
                 face.0 = hide_face;
+                gate.requested = requested;
                 // `load` follows once this outfit (and the item, if one comes) is framed
                 gate.armed = true;
                 gate.avatar_framed = false;
                 gate.avatar_failed = false;
                 gate.item_emote = None;
                 gate.emote_failed = None;
+                gate.item_failed = None;
                 let next = |current: Option<&PbAvatarShape>| PbAvatarShape {
                     id: "preview".to_owned(),
                     body_shape: body_shape
@@ -1545,7 +1554,11 @@ fn fit_to_bounds(
         EventReader<EmoteLifecycleEvent>,
     ),
     (mut sound, mut gate): (ResMut<crate::audio::PreviewSound>, ResMut<LoadGate>),
-    (mut state, mut built): (Local<FitState>, Local<AvatarBuilt>),
+    (mut state, mut built, failures): (
+        Local<FitState>,
+        Local<AvatarBuilt>,
+        Query<&avatar::AvatarLoadFailures>,
+    ),
 ) {
     let Ok((root, selection, emote, mut control)) = avatars.single_mut() else {
         return;
@@ -1572,6 +1585,18 @@ fn fit_to_bounds(
                     built.building = false;
                     built.shape = Some(selection.shape.0.clone());
                     gate.rebuild_expected = false;
+                    // a requested item whose model failed was left out of the build, which then
+                    // finished without it
+                    if gate.item_failed.is_none() {
+                        if let Ok(failures) = failures.get(root) {
+                            let failed = failures.sorted();
+                            gate.item_failed = gate
+                                .requested
+                                .iter()
+                                .find(|urn| model_failed(&failed, urn))
+                                .cloned();
+                        }
+                    }
                 }
                 LoadingState::Loading => {
                     // a build is under way after all: wait for its report

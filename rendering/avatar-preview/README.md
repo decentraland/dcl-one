@@ -129,7 +129,8 @@ the content is resolved while the engine starts, and its errors wait for `starte
 before `started` is a start failure: the module did not load, `start()` threw, or the render device
 could not be created, and `started` never follows. An `error` after `started` is a content or
 runtime error (a model that fails, a failed profile lookup). When the previewed item's own model
-(a wearable shown on its own, or the emote being previewed) fails to load, `error` ("the requested
+(a wearable shown on its own or worn as one of the page's own items, as a builder-mode draft is,
+or the emote being previewed) fails to load, `error` ("the requested
 item's model could not be loaded: <urn>", or "the requested emote's ...") comes in place of that
 update's `load`; `getMetrics` then rejects as with no item, `getScreenshot` still answers, and a
 later `update` with a good model loads as usual. A model that is still loading is waited for. A worn
