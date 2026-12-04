@@ -313,18 +313,15 @@ function seeded(seed: number): () => number {
 // Ticks of 1/30 s that vary by up to 33 ms either way.
 const TICK = 1 / 30, JITTER = 0.033
 
-// `seconds` of steady stepping at `gait` and `speed` on ticks of `dt()` s: the scene's animation and sounds (scene.ts),
-// and the effects fed each tick's step as index.ts feeds them. The ticks that sound a step, and the feet's puffs.
+// `seconds` of steady stepping at `gait` and `speed` on ticks of `dt()` s: the scene's animation, sounds and effects
+// (scene.ts), wired as index.ts wires them. The ticks that sound a step, and the feet's puffs.
 function stepDust(gait: ModelState['gait'], speed: number, dt: () => number, seconds = 20) {
-  const scene = new Scene()
   const feet = new Recorder()
-  const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
+  const scene = new Scene(new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder()))
   for (let t = 0; t < seconds;) {
     const d = dt()
     scene.tick(model({ gait, horizontalSpeed: speed }), 0, d)
     t += d
-    const tick = scene.heard[scene.heard.length - 1]
-    vfx.update(tick.time, NONE, tick.step, GROUND)
   }
   const sounded = scene.heard.filter((h) => h.sounds.some((s) => STEP.test(s)))
   return { heard: scene.heard, sounded, feet }
@@ -350,7 +347,7 @@ test("walking, jogging and running puff at every step sound, on its tick, at 60 
       const at = `${gait} ${ticks}`
       assert.ok(heard.every((h) => (h.step !== undefined) === h.sounds.some((s) => STEP.test(s))),
         `${at}: the sounds hand a step on each tick that sounds one, and on no other`)
-      assert.deepEqual(feet.bursts, sounded.map((h) => h.time), `${at}: a puff on each step sound's tick`)
+      assert.deepEqual(feet.bursts, sounded.map((h) => h.clock), `${at}: a puff on each step sound's tick`)
       assert.deepEqual(feet.feet, sounded.map((h) => h.step?.foot), `${at}: at the foot of each step`)
       // after a second to reach the gait
       const steady = sounded.filter((h) => h.time > 1)
@@ -369,8 +366,30 @@ test("walking, jogging and running puff at every step sound, on its tick, at 60 
   for (const [gait, speed] of [['walk', 7.5], ['jog', 40], ['run', 50]] as const) {
     const { heard, sounded, feet } = stepDust(gait, speed, () => DT, 5)
     assert.ok(heard.every((h) => (h.step !== undefined) === h.sounds.some((s) => STEP.test(s))), `${gait} at ${speed} m/s`)
-    assert.deepEqual(feet.bursts, sounded.map((h) => h.time), `${gait} at ${speed} m/s: a puff on each step sound's tick`)
+    assert.deepEqual(feet.bursts, sounded.map((h) => h.clock), `${gait} at ${speed} m/s: a puff on each step sound's tick`)
   }
+})
+
+// The effects of each tick as the scene's tick hands them: its time, events, step and glide.
+class TickRecorder {
+  ticks: { now: number; events: MovementEvents; step: Footstep | undefined; glide: Glide }[] = []
+  update(now: number, events: MovementEvents, step: Footstep | undefined, glide: Glide) {
+    this.ticks.push({ now, events, step, glide })
+  }
+}
+
+// The scene's tick (soundsThenEffects, which index.ts and scene.ts both call) updates the sounds and then the effects,
+// handing the effects the step the sounds heard on that tick: a step handed a tick late, or not at all, fails here.
+test("each tick hands the effects the step its sounds heard on that tick, at the sounds' clock", () => {
+  const vfx = new TickRecorder()
+  const scene = new Scene(vfx)
+  for (let i = 0; i < 4 * 60; i++) scene.tick(model({ gait: 'walk', horizontalSpeed: 1.5 }))
+  assert.equal(vfx.ticks.length, scene.heard.length)
+  assert.ok(scene.steps().length >= 4, `${scene.steps().length} steps in 4 s of walking`)
+  scene.heard.forEach((h, i) => {
+    assert.equal(vfx.ticks[i].step, h.step, `tick ${i}: the step its sounds heard`)
+    assert.equal(vfx.ticks[i].now, h.clock, `tick ${i}: at the sounds' clock`)
+  })
 })
 
 test("a footstep puff the foot's emitter drops does not hold the next step's back", () => {

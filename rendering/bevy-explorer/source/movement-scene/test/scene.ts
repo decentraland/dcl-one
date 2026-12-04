@@ -1,9 +1,10 @@
-// The scene's animation and its sounds driven tick by tick as index.ts drives them, with the engine playing the clip
-// the scene publishes: the steps the sounds hear and the footstep each hands the effects.
+// The scene's animation, its sounds and its effects driven tick by tick as index.ts drives them, with the engine playing
+// the clip the scene publishes: the steps the sounds hear and the footstep each hands the effects.
 import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
+import { LocomotionVfx, MovementEventDetector, movementTick, soundsThenEffects } from '../src/locomotion-vfx'
 import { AvatarSounds, Footstep } from '../src/sounds'
 import { DT } from './player'
 
@@ -23,16 +24,19 @@ export type Heard = {
   step: Footstep | undefined;
 }
 
-// The scene's animation and sounds over ticks of 1/60 s, with the engine in the loop: each tick the parameters, the base
-// layer and the sounds update as index.ts updates them, reading the engine's report of the last frame, and the engine
-// then plays the published clip for a frame.
+// The scene's animation, sounds and effects over ticks of 1/60 s, with the engine in the loop: each tick the
+// parameters, the base layer, the sounds and the effects (`vfx`, none by default) update as index.ts updates them,
+// reading the engine's report of the last frame, and the engine then plays the published clip for a frame.
 export class Scene {
   readonly parameters = new AnimationParameters(() => 0)
   readonly animator = new Animator(CHARACTER_ANIMATOR)
   readonly sounds = new AvatarSounds()
+  readonly events = new MovementEventDetector()
   played: PlayedClip | undefined = undefined
   time = 0
   heard: Heard[] = []
+
+  constructor(readonly vfx: Pick<LocomotionVfx, 'update'> = { update() {} }) {}
 
   tick(m: ModelState, height = 0, dt = DT) {
     this.time += dt
@@ -42,11 +46,12 @@ export class Scene {
     // the start the scene publishes for the clip, as index.ts does
     const start = src !== undefined && pose.entered && pose.seek !== undefined ? pose.seek * CHARACTER_ANIMATOR.clips[src].length
       : pose.scene === 'locomotion' ? tick.locomotion.playbackTime : undefined
+    const events = this.events.update(movementTick(tick, m.isDoubleJump, height))
     // the sounds' clock is that of the engine's report they read, as the scene's is: the time before this tick
-    const sounds = this.sounds.update({
+    const sounds = soundsThenEffects(this.sounds, this.vfx, {
       time: this.time - dt, pose, locomotion: tick.locomotion, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
-    })
+    }, events, { gliding: m.glideProp === GlideProp.GLIDING, horizontalSpeed: m.horizontalSpeed })
     this.heard.push({
       time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, start,
       step: this.sounds.heardStep,

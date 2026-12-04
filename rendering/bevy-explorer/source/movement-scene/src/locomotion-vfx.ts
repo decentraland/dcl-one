@@ -10,7 +10,7 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import type { AnimationTick } from './animation-parameters'
 import { LOCOMOTION } from './character-animator'
-import { type Foot, type Footstep, LAND_DROP } from './sounds'
+import { type AvatarSounds, type Foot, type Footstep, LAND_DROP, type SoundTick } from './sounds'
 
 // m: a landing makes its dust only when its fall started more than this above it, so a step off a curb stays quiet:
 // the landing sound's drop (sounds.ts).
@@ -333,6 +333,16 @@ export class LocomotionVfx {
     }
     if (events.airJump) this.ring.burst(now);
   }
+}
+
+// A tick's sounds, then its effects, both at the sounds' clock: the footstep's dust takes the step the sounds heard on
+// this tick, so it plays with that step's sound. The clips the sounds play on the tick.
+export function soundsThenEffects(
+  sounds: AvatarSounds, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick, events: MovementEvents, glide: Glide,
+): string[] {
+  const clips = sounds.update(t);
+  vfx.update(t.time, events, sounds.heardStep, glide);
+  return clips;
 }
 
 // ---------------------------------------------------------------- glider wind

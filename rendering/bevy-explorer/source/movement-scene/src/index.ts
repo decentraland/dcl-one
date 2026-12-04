@@ -14,7 +14,9 @@ import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 import { AvatarSounds } from './sounds';
-import { BurstEmitters, DUST, FootDust, GliderRibbons, LocomotionVfx, MovementEventDetector, movementTick, RING } from './locomotion-vfx';
+import {
+  BurstEmitters, DUST, FootDust, GliderRibbons, LocomotionVfx, MovementEventDetector, movementTick, RING, soundsThenEffects,
+} from './locomotion-vfx';
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
 // clip hitches while its GLB streams in (most visible on the first jump/glide of a session).
@@ -192,12 +194,10 @@ function selectAnimation(): MovementAnimation {
   }
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
-  animation.sounds = avatarSounds.update({
+  animation.sounds = soundsThenEffects(avatarSounds, vfx, {
     time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y,
-  });
-  // the footstep's dust plays with its sound
-  vfx.update(time, events, avatarSounds.heardStep, { gliding: isGliding, horizontalSpeed });
+  }, events, { gliding: isGliding, horizontalSpeed });
   return animation;
 }
 
