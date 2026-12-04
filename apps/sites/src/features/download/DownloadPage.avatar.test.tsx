@@ -8,12 +8,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import DownloadPage from "./DownloadPage";
 
-const ACCOUNT = "0x0000000000000000000000000000000000000001";
+const ACCOUNT = vi.hoisted(() => "0x0000000000000000000000000000000000000001");
 
 vi.mock("../components/chrome/SitesLayout", () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock("@dcl/one-ui", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@dcl/one-ui")>()),
-  useChromeAuth: () => ({ signedIn: true, account: "0x0000000000000000000000000000000000000001", name: null, onSignIn: () => {} }),
+  useChromeAuth: () => ({ signedIn: true, account: ACCOUNT, name: null, onSignIn: () => {} }),
 }));
 vi.mock("@/core/lib/telemetry/track", () => ({
   track: vi.fn(),
