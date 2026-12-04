@@ -2590,8 +2590,9 @@ fn emote_console_command(
 // backend despawns them once they finish. A clip the scene's `AssetLoad` holds
 // (`PreloadedAudio`) plays from there; any other clip is loaded for the play and held
 // only by its emitter, so a clip that loads goes when its sound ends and the next play
-// loads it again. A clip whose load fails never plays: the audio backend keeps retrying
-// its emitter and never despawns it, so that emitter keeps holding the clip.
+// loads it again. A clip whose load fails does not play then: the audio backend keeps
+// retrying its emitter, which holds the clip and plays it late if a later load of the
+// clip succeeds.
 fn play_scene_driven_sounds(
     mut commands: Commands,
     avatars: Query<(Entity, &SceneDrivenAnim)>,
