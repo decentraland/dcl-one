@@ -86,6 +86,8 @@ pub(super) struct Routes<'a> {
     pub(super) camera_reel: camera_reel::SharedState,
     pub(super) scene_proxy: crate::scene_proxy::Shared,
     pub(super) ops_admin: ops::admin::SharedState,
+    /// `GET /abgen-conversion/status` (`abgen::status_router`).
+    pub(super) abgen_status: axum::Router,
     pub(super) snapshot_gen: Option<Arc<content::snapshot_gen::SnapshotGenerator>>,
 }
 
@@ -120,6 +122,7 @@ pub(super) fn build_routes(
         camera_reel,
         scene_proxy,
         ops_admin,
+        abgen_status,
         snapshot_gen,
     } = routes;
     // The old gateway's location table (catalyrst/nixos/web-gateway.nix): the
@@ -327,7 +330,8 @@ pub(super) fn build_routes(
         .merge(component(
             shared::writes::status_router(write_switches(config)),
             "shared",
-        ));
+        ))
+        .merge(component(abgen_status, "ops"));
     // A request a gate, an auth check or a handler answers before reading
     // its body is drained, not reset: nginx is still writing the upload
     // after the answer, and a reset fails that write, answers 502 and counts
