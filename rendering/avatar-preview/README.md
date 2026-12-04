@@ -122,8 +122,13 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `background`, `disableBackground`, `disableDefaultEmotes`, `peerUrl`, `marketplaceServerUrl`,
 `env`, `type`, `mode`, `lockAlpha`, `lockBeta`, `lockRadius`, `disableSwitcher`, `disableFace`,
 `disableDefaultWearables`, `showSceneBoundaries`, `showAnimationReference`) and from
-`update` messages; `ready` at boot, `load {renderer: "bevy"}`, `error`, `emote_event`
-(`animation_play`, `animation_end`); `controller_request` dispatched to `scene`
+`update` messages; `ready` at boot, `started` once per page when the engine is up (its render
+device exists and its frames run), `load {renderer: "bevy"}`, `error`, `emote_event`
+(`animation_play`, `animation_end`). A host sees `ready`, then `started`, then the first `load`;
+the content is resolved while the engine starts, and its errors wait for `started`. An `error`
+before `started` is a start failure: the module did not load, `start()` threw, or the render device
+could not be created, and `started` never follows. An `error` after `started` is a content or
+runtime error (a model that fails, a failed profile lookup). `controller_request` dispatched to `scene`
 (`getScreenshot`, `getMetrics`, `changeZoom`, `panCamera`, `changeCameraPosition`,
 `setUsername`, `cleanup`), `emote` (`play`, `stop`, `isPlaying`, sound getters) and
 `physics`, with `controller_response` back. Profiles resolve on the page through

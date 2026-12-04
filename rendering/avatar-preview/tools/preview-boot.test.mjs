@@ -10,7 +10,10 @@ const cacheSource = await readFile(new URL('../../bevy-explorer/source/deploy/we
 // tools/package.py writes the published build's content-hashed names into FILES.
 const PACKAGED = { 'pkg/': './pkg.0123456789abcdef/', 'pkg-gl/': './pkg-gl.fedcba9876543210/' };
 
-async function preview(backend, missingCache = false, files = null, initialise = async () => {}, query = '&disableDefaultEmotes=true', fetchFor = null, stored = {}) {
+// `engine.starts` false: the engine never reports that it is up (its render device was not
+// created); `engine.throws`: `start()` itself throws
+async function preview(backend, missingCache = false, files = null, initialise = async () => {}, query = '&disableDefaultEmotes=true', fetchFor = null, stored = {}, engine = {}) {
+  const { starts = true, throws = null } = engine;
   const messages = [];
   const imports = [];
   const trims = [];
@@ -60,7 +63,10 @@ async function preview(backend, missingCache = false, files = null, initialise =
         dependency = new SyntheticModule(['default', 'start', 'preview_command'], function () {
           this.setExport('default', initialise);
           this.setExport('start', (canvas, baseDomain, onEvent) => {
+            if (throws) throw throws;
             onEngineEvent = onEvent;
+            // the engine reports `started` from its first frame, after `start()` has returned
+            if (starts) queueMicrotask(() => onEvent(JSON.stringify({ type: 'started' })));
             assert.equal(typeof window.__contentCacheTrim, 'function');
             assert.equal(typeof window.__contentCacheTouch, 'function');
             trims.push(window.__contentCacheTrim(1024, false, []));
@@ -92,9 +98,11 @@ async function preview(backend, missingCache = false, files = null, initialise =
     const reply = messages.find((message) => message.type === 'controller_response' && message.payload.id === id);
     return reply && JSON.parse(JSON.stringify(reply.payload));
   };
-  const engine = (event) => onEngineEvent(JSON.stringify(event));
+  const send = (event) => onEngineEvent(JSON.stringify(event));
   const click = (id) => elements[id].clicks.forEach((listener) => listener());
-  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine, click, stored, imports, trims, fetches, started: () => started };
+  // a panic unwinding out of the module reaches the page as a window error
+  const fatal = (message) => listeners.error({ message, filename: 'dcl_avatar_preview.js', lineno: 1 });
+  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine: send, fatal, click, stored, imports, trims, fetches, started: () => started };
 }
 
 for (const backend of ['webgpu', 'webgl2']) {
@@ -952,3 +960,98 @@ test("disableDefaultWearables leaves a profile's wearables off, keeping its body
   assert.equal(bare.skin, '#000000');
   assert.equal(bare.hideFace, true);
 });
+
+// --- `started`: the engine is up ---
+
+// the host messages that tell a start from a failure, in order
+const lifecycle = (page) => page.messages.map((message) => message.type).filter((type) => ['ready', 'started', 'load', 'error'].includes(type));
+
+test('started comes once, after ready and before the first load, and never on an update', async () => {
+  const page = await hatPage('&type=wearable');
+  page.engine({ type: 'load' });
+  assert.deepEqual(lifecycle(page), ['ready', 'started', 'load']);
+  await page.update({ zoom: 50 });
+  page.engine({ type: 'load' });
+  // an engine that reported twice still makes one `started`
+  page.engine({ type: 'started' });
+  assert.deepEqual(lifecycle(page), ['ready', 'started', 'load', 'load']);
+  assert.equal(page.messages.find((message) => message.type === 'started').payload, null);
+});
+
+test('a module that fails to load posts error and no started', async () => {
+  const page = await preview('webgpu', false, null, async () => { throw new TypeError('WebAssembly compilation aborted'); });
+  await assert.rejects(page.boot(), /WebAssembly compilation aborted/);
+  assert.deepEqual(lifecycle(page), ['ready', 'error']);
+});
+
+test('a start() that throws posts error and no started', async () => {
+  const page = await preview('webgl2', false, null, async () => {}, '&disableDefaultEmotes=true', null, {}, { throws: new Error('canvas not found') });
+  await assert.rejects(page.boot(), /canvas not found/);
+  assert.deepEqual(lifecycle(page), ['ready', 'error']);
+  assert.match(page.messages.find((message) => message.type === 'error').payload.message, /^renderer failed to start: canvas not found/);
+});
+
+for (const backend of ['webgpu', 'webgl2']) {
+  test(`${backend}: an engine whose device is never created posts its panic as the only error, and no started`, async () => {
+    // the profile lookup fails meanwhile: a content error before the engine is up is not posted
+    const page = await preview(backend, false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, profileFetch(() => ({ ok: false, status: 500 })), {}, { starts: false });
+    await page.boot();
+    assert.deepEqual(lifecycle(page), ['ready']);
+    page.fatal('panicked at bevy_render: Unable to find a GPU!');
+    assert.deepEqual(lifecycle(page), ['ready', 'error']);
+    assert.match(page.messages.find((message) => message.type === 'error').payload.message, /Unable to find a GPU/);
+    // nothing after the start failure turns it into a start
+    page.engine({ type: 'started' });
+    assert.deepEqual(lifecycle(page), ['ready', 'error']);
+  });
+}
+
+test('a failed profile lookup is posted after started, even when the engine comes up later', async () => {
+  const late = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, profileFetch(() => ({ ok: false, status: 500 })), {}, { starts: false });
+  await late.boot();
+  assert.deepEqual(lifecycle(late), ['ready']);
+  late.engine({ type: 'started' });
+  assert.deepEqual(lifecycle(late), ['ready', 'started', 'error']);
+  const early = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, profileFetch(() => ({ ok: false, status: 500 })));
+  await early.boot();
+  assert.deepEqual(lifecycle(early), ['ready', 'started', 'error']);
+});
+
+test('a model that fails is posted after started', async () => {
+  const page = await hatPage('&type=wearable');
+  page.engine({ type: 'error', message: 'model failed to load' });
+  assert.deepEqual(lifecycle(page), ['ready', 'started', 'error']);
+});
+
+// --- panCamera after a sized capture, in the item view ---
+
+for (const [name, open] of [
+  ['a draft with no type', async () => {
+    const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true', null, { PreviewAvatarShown: '1' });
+    await page.boot();
+    await page.update({ blob: { id: 'draft-hat', name: '', description: '', image: '', thumbnail: '', i18n: [],
+      data: { category: 'hat', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+        representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'hat.glb',
+          contents: [{ key: 'hat.glb', url: 'https://files.invalid/hat.glb' }], overrideHides: [], overrideReplaces: [] }] } } });
+    return page;
+  }],
+  ['a urn with type=wearable', () => hatPage('&type=wearable')],
+]) {
+  test(`panCamera after a sized capture of ${name} moves the item view at once`, async () => {
+    const page = await open();
+    assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+    const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+    await tick();
+    const asked = page.commands.find((command) => command.op === 'screenshot');
+    page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+    await tick();
+    assert.equal(page.response(id).ok, true);
+    const from = page.commands.length;
+    page.request('scene', 'panCamera', [{ y: -1 }]);
+    await tick();
+    const after = page.commands.slice(from);
+    assert.deepEqual(after.filter((command) => command.op === 'camera' && 'offset' in command).map((command) => command.offset), [[0, -1, 0]]);
+    // the item view stays: no switch away from it
+    assert.equal(after.some((command) => command.op === 'view'), false);
+  });
+}

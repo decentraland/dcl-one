@@ -31,6 +31,10 @@ thread_local! {
     static ON_EVENT: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
 }
 
+/// The events emitted in native tests, from whichever thread ran the system.
+#[cfg(test)]
+static EMITTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// Queues a command from the page; the next frame applies it.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -68,6 +72,8 @@ pub fn emit(event: &Event) {
     });
     #[cfg(not(target_arch = "wasm32"))]
     info!("event {json}");
+    #[cfg(test)]
+    EMITTED.lock().unwrap().push(json);
 }
 
 /// What the page can ask for.
@@ -274,6 +280,9 @@ pub enum Command {
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
+    /// The engine is up: its render device exists and its frames run. Sent once, from the first
+    /// frame, before any other event.
+    Started,
     /// The avatar is dressed and visible.
     Load,
     Error {
@@ -681,6 +690,7 @@ impl Plugin for HostPlugin {
         app.init_resource::<crate::spring_bones::SpringBonesHost>();
         app.init_resource::<crate::spring_bones::SpringBonePoseRequests>();
         app.init_resource::<crate::spring_bones::SpringBonesSettling>();
+        app.add_systems(Startup, report_started);
         app.add_systems(
             Update,
             (
@@ -704,6 +714,14 @@ impl Plugin for HostPlugin {
                 .chain(),
         );
     }
+}
+
+/// `Startup` runs in the app's first frame, and the runner starts frames only once every plugin is
+/// ready: on wasm the render plugin is ready when its render device has been created (the
+/// adapter and device requested asynchronously after `start` returns). A device that cannot be
+/// created panics there instead, and this never runs.
+fn report_started() {
+    emit(&Event::Started);
 }
 
 fn parse_hex(color: &str) -> Option<Color3> {
@@ -2507,6 +2525,25 @@ mod tests {
                 bodies: 3,
                 entities: 1,
             })
+        );
+    }
+
+    #[test]
+    fn started_is_reported_once_from_the_first_frame_before_any_other_event() {
+        EMITTED.lock().unwrap().clear();
+        let mut app = App::new();
+        app.add_systems(Startup, report_started);
+        app.add_systems(Update, || emit(&Event::Load));
+        app.update();
+        app.update();
+        let events = EMITTED.lock().unwrap().clone();
+        assert_eq!(
+            events,
+            [
+                r#"{"type":"started"}"#,
+                r#"{"type":"load"}"#,
+                r#"{"type":"load"}"#
+            ]
         );
     }
 }

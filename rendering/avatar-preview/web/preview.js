@@ -132,6 +132,10 @@ const state = {
   options: parseOptions(location.search),
   overrides: {},
   engineReady: false,
+  // the engine has reported `started` (its render device exists and its frames run), and the
+  // content errors that came before it, posted right after `started`
+  started: false,
+  heldErrors: [],
   applying: null,
   // `apply` runs not yet settled: until they have sent their commands the engine still shows the
   // earlier options, so a metrics read would count the earlier item
@@ -191,6 +195,13 @@ function onEngineEvent(json) {
   const event = JSON.parse(json);
   state.log(`<- ${json.length > 200 ? json.slice(0, 200) + '…' : json}`);
   switch (event.type) {
+    case 'started':
+      // once per page; never after a start failure was posted
+      if (state.started || reportedFatal) break;
+      state.started = true;
+      send('started', null);
+      for (const message of state.heldErrors.splice(0)) send('error', { message });
+      break;
     case 'load':
       ui.loading(false);
       send('load', { renderer: RENDERER });
@@ -198,7 +209,7 @@ function onEngineEvent(json) {
       for (const held of state.heldEvents.splice(0)) send('emote_event', held);
       break;
     case 'error':
-      send('error', { message: event.message });
+      contentError(event.message);
       break;
     case 'emote': {
       const e = state.emote;
@@ -773,7 +784,7 @@ async function apply() {
   })();
   state.applying = run;
   state.runs.add(run);
-  try { await run; } catch (e) { console.error(e); send('error', { message: String(e?.message ?? e) }); } finally { state.applyRuns -= 1; state.runs.delete(run); }
+  try { await run; } catch (e) { console.error(e); contentError(String(e?.message ?? e)); } finally { state.applyRuns -= 1; state.runs.delete(run); }
 }
 
 // --- controller ---
@@ -1050,12 +1061,22 @@ function baseDomainFor(o) {
 }
 
 // a page-level failure (a panic unwinding out of the module, a script error) reaches the host as
-// `error`, once, so an embedding page can show its error state instead of waiting for `load`
+// `error`, once, so an embedding page can show its error state instead of waiting for `load`.
+// Before `started` it is a start failure (the module did not load, `start()` threw, the render
+// device could not be created): the content errors held until then are dropped with it
 let reportedFatal = false;
 function reportFatal(message) {
   if (reportedFatal) return;
   reportedFatal = true;
+  state.heldErrors.length = 0;
   send('error', { message });
+}
+
+// a content error (a model that fails, a failed profile lookup, a failed apply) reaches the host
+// after `started`: until then it waits, so an `error` before `started` is always a start failure
+function contentError(message) {
+  if (state.started) send('error', { message });
+  else if (!reportedFatal) state.heldErrors.push(message);
 }
 window.addEventListener('error', (e) => reportFatal(`${e.message} (${e.filename}:${e.lineno})`));
 window.addEventListener('unhandledrejection', (e) => reportFatal(String(e.reason?.message ?? e.reason)));
@@ -1070,6 +1091,8 @@ export async function boot({ canvas, baseDomain = null, log = () => {} } = {}) {
     reportFatal(`renderer failed to start: ${e?.message ?? e}`);
     throw e;
   }
+  // the content is resolved and its commands queued while the engine creates its render device:
+  // the engine runs them from its first frame, after it has reported `started`
   state.engineReady = true;
   await apply();
 }
