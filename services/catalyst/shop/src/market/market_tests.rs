@@ -2750,10 +2750,16 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
 
     // A private list without ACL rows rejects a non-owner (upstream lists-authorization.spec.ts).
     let victim = insert_list(&pool, "victim private list", &wallet_a).await;
-    let flagged = lists::check_non_editable_lists(&pool, std::slice::from_ref(&victim), &wallet_b)
-        .await
-        .unwrap();
-    assert_eq!(flagged, vec![victim.clone()]);
+    let denied = lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_x,
+        &wallet_b,
+        std::slice::from_ref(&victim),
+        &[],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(denied, lists::PicksError::ListsNotFound(ids) if ids == [victim.clone()]));
 
     // The default list, own lists and edit-granted lists are editable; a view grant is not.
     let own = insert_list(&pool, "attacker own list", &wallet_b).await;
@@ -2767,12 +2773,6 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
         shared.clone(),
         public.clone(),
     ];
-    assert!(
-        lists::check_non_editable_lists(&pool, &targets, &wallet_b)
-            .await
-            .unwrap()
-            .is_empty()
-    );
     lists::pick_and_unpick_in_bulk(&pool, &item_y, &wallet_b, &targets, &[])
         .await
         .unwrap();
@@ -2789,11 +2789,31 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
     }
     let viewable = insert_list(&pool, "view only", &wallet_a).await;
     grant(&pool, &viewable, "view", &wallet_b).await;
+    let denied = lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_x,
+        &wallet_b,
+        std::slice::from_ref(&viewable),
+        &[],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(denied, lists::PicksError::ListsNotFound(ids) if ids == [viewable.clone()]));
+    let missing = uuid::Uuid::new_v4().to_string();
+    let denied = lists::pick_and_unpick_in_bulk(
+        &pool,
+        &item_y,
+        &wallet_b,
+        std::slice::from_ref(&missing),
+        std::slice::from_ref(&shared),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(denied, lists::PicksError::ListsNotFound(ids) if ids == [missing]));
     assert_eq!(
-        lists::check_non_editable_lists(&pool, std::slice::from_ref(&viewable), &wallet_b)
-            .await
-            .unwrap(),
-        vec![viewable.clone()]
+        picks_in(&pool, &shared).await,
+        1,
+        "a missing pick target suppresses the valid unpick"
     );
 
     // A foreign pick does not move the owner's counts or preview; isItemInList is the caller's.
@@ -2868,6 +2888,21 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
         "a '*' grant reads public"
     );
 
+    // The wire counts joined grants even though each distinct pick appears once.
+    grant(&pool, &shared, "view", &wallet_a).await;
+    grant(&pool, &shared, "view", "*").await;
+    for (viewer, expected) in [(Some(wallet_b.as_str()), 5), (None, 2)] {
+        let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 0)
+            .await
+            .unwrap();
+        assert_eq!((picks.len(), total), (2, expected));
+        let (picks, total) = lists::get_picks_by_list_id(&pool, &shared, viewer, 10, 2)
+            .await
+            .unwrap();
+        assert!(picks.is_empty());
+        assert_eq!(total, 0);
+    }
+
     // The routes: signed picks and lists.
     let signer = sf::address();
     let (status, body) = call(
@@ -2898,6 +2933,22 @@ async fn favorites_lists_and_picks_keep_the_old_authorization_and_counting_rules
     )
     .await
     .unwrap();
+    let missing = uuid::Uuid::new_v4().to_string();
+    let (status, body) = call(
+        market_router(state.clone()),
+        "POST",
+        &format!("/v1/picks/{item_x}"),
+        signed_headers("post", &format!("/v1/picks/{item_x}"), "{}", true).await,
+        Some(json!({ "pickedFor": [lists::DEFAULT_LIST_ID, missing] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["data"]["listIds"], json!([missing]));
+    assert!(
+        !lists::is_picked_by_user(&pool, &item_x, &signer)
+            .await
+            .unwrap()
+    );
     let (status, body) = call(
         market_router(state.clone()),
         "POST",

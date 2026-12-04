@@ -65,36 +65,45 @@ pub fn is_uuid(s: &str) -> bool {
     })
 }
 
-/// Binds: $1 list ids, $2 caller, $3 default-list owner, $4 grantee wildcard.
-const NON_EDITABLE_LISTS_SQL: &str = "SELECT l.id::text AS id FROM shop.lists l \
-     WHERE l.id = ANY($1::uuid[]) AND l.user_address != $2 AND l.user_address != $3 \
-     AND NOT EXISTS (SELECT 1 FROM shop.list_acl a WHERE a.list_id = l.id AND a.permission = 'edit' AND a.grantee IN ($2, $4))";
+/// Lock each editable target in UUID order. A missing or inaccessible target
+/// suppresses all three writes. Every requested pick in `touched` is either
+/// inserted or already present under the unique key (including conflict waits).
+const PICK_AND_UNPICK_IN_BULK_SQL: &str = "WITH requested AS (
+       SELECT DISTINCT id FROM unnest($3::uuid[] || $6::uuid[]) AS requests(id)
+     ), editable AS MATERIALIZED (
+       SELECT l.id FROM shop.lists l JOIN requested r USING (id)
+       WHERE l.user_address IN ($2, $4) OR EXISTS (
+         SELECT 1 FROM shop.list_acl a WHERE a.list_id = l.id AND a.permission = 'edit' AND a.grantee IN ($2, $5))
+       ORDER BY l.id FOR UPDATE OF l
+     ), missing AS (
+       SELECT r.id FROM requested r WHERE NOT EXISTS (SELECT 1 FROM editable e WHERE e.id = r.id)
+     ), touched AS (
+       UPDATE shop.lists l SET updated_at = timezone('UTC', now())
+       FROM editable e WHERE l.id = e.id AND NOT EXISTS (SELECT 1 FROM missing) RETURNING l.id
+     ), picked AS (
+       INSERT INTO shop.picks (item_id, user_address, list_id)
+       SELECT $1, $2, id FROM touched WHERE id = ANY($3::uuid[])
+       ON CONFLICT (item_id, user_address, list_id) DO NOTHING
+     ), unpicked AS (
+       DELETE FROM shop.picks p USING touched t
+       WHERE p.item_id = $1 AND p.user_address = $2 AND p.list_id = t.id AND t.id = ANY($6::uuid[])
+     )
+     SELECT ARRAY(SELECT id::text FROM missing ORDER BY id) AS missing_ids,
+            EXISTS (SELECT 1 FROM touched WHERE id = ANY($3::uuid[]))
+            OR EXISTS (SELECT 1 FROM shop.picks WHERE item_id = $1 AND user_address = $2
+                       AND NOT (list_id = ANY($6::uuid[]))) AS picked_by_user";
 
-/// Binds: $1 item id, $2 caller, $3 pick list ids, $4 default-list owner,
-/// $5 grantee wildcard, $6 unpick list ids. One statement: the INSERT and
-/// the DELETE share a snapshot, so the remaining-pick check excludes the
-/// unpicked lists itself.
-const PICK_AND_UNPICK_IN_BULK_SQL: &str = "WITH picked AS (\
-       INSERT INTO shop.picks (item_id, user_address, list_id) \
-       SELECT $1, $2, l.id FROM shop.lists l \
-       WHERE l.id = ANY($3::uuid[]) AND (l.user_address = $2 OR l.user_address = $4 \
-         OR EXISTS (SELECT 1 FROM shop.list_acl a WHERE a.list_id = l.id AND a.permission = 'edit' AND a.grantee IN ($2, $5))) \
-       ON CONFLICT (item_id, user_address, list_id) DO NOTHING\
-     ), unpicked AS (\
-       DELETE FROM shop.picks WHERE item_id = $1 AND user_address = $2 AND list_id = ANY($6::uuid[])\
-     ), touched AS (\
-       UPDATE shop.lists SET updated_at = timezone('UTC', now()) WHERE id = ANY($3::uuid[]) OR id = ANY($6::uuid[])\
-     ) \
-     SELECT (cardinality($3::uuid[]) > 0 \
-             OR EXISTS (SELECT 1 FROM shop.picks WHERE item_id = $1 AND user_address = $2 AND NOT (list_id = ANY($6::uuid[])))) AS picked_by_user";
-
-/// Upstream's row-level DISTINCT: two users' picks of one item in a shared
-/// list are two rows; the window carries the pre-DISTINCT total.
-const PICKS_BY_LIST_SQL: &str = "SELECT DISTINCT p.item_id, p.user_address, p.list_id, \
-       (EXTRACT(EPOCH FROM p.created_at) * 1000)::int8 AS created_at, COUNT(*) OVER() AS picks_count \
-     FROM shop.picks p LEFT JOIN shop.list_acl a ON p.list_id = a.list_id \
-     WHERE p.list_id = $1::uuid AND (p.user_address = $2 OR a.grantee = $2 OR a.grantee = $3) \
-     ORDER BY created_at DESC LIMIT $4 OFFSET $5";
+/// Each pick is unique by item, user and list. Preserve the legacy joined
+/// count: own picks count every grant (once on a private list without grants),
+/// other picks count matching grants. Only visible picks enter the page.
+const PICKS_BY_LIST_SQL: &str = "WITH acl AS (
+       SELECT count(*) AS all_grants, count(*) FILTER (WHERE grantee IN ($2, $3)) AS matching
+       FROM shop.list_acl WHERE list_id = $1::uuid
+     )
+     SELECT p.item_id, (EXTRACT(EPOCH FROM p.created_at) * 1000)::int8 AS created_at,
+            (sum(CASE WHEN p.user_address = $2 THEN greatest(all_grants, 1) ELSE matching END) OVER ())::bigint AS picks_count
+     FROM shop.picks p CROSS JOIN acl WHERE p.list_id = $1::uuid AND (p.user_address = $2 OR matching > 0)
+     ORDER BY created_at DESC, p.item_id, p.user_address LIMIT $4 OFFSET $5";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListSortBy {
@@ -330,24 +339,6 @@ pub async fn picks_stats(
         .collect())
 }
 
-pub async fn check_non_editable_lists(
-    pool: &PgPool,
-    list_ids: &[String],
-    user_address: &str,
-) -> Result<Vec<String>, ApiError> {
-    if list_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows = sqlx::query(NON_EDITABLE_LISTS_SQL)
-        .bind(list_ids)
-        .bind(user_address.to_lowercase())
-        .bind(DEFAULT_LIST_USER_ADDRESS)
-        .bind(GRANTED_TO_ALL)
-        .fetch_all(pool)
-        .await?;
-    Ok(rows.iter().map(|r| r.get::<String, _>("id")).collect())
-}
-
 /// The old `squid.item` probe over the `items` mirror.
 pub async fn item_exists(state: &MarketplaceState, item_id: &str) -> Result<bool, ApiError> {
     let Some((contract, id)) = super::wire::split_item_wire_id(item_id) else {
@@ -394,9 +385,9 @@ pub async fn pick_and_unpick_in_bulk(
     user_address: &str,
     pick_ids: &[String],
     unpick_ids: &[String],
-) -> Result<bool, ApiError> {
+) -> Result<bool, PicksError> {
     if pick_ids.is_empty() && unpick_ids.is_empty() {
-        return is_picked_by_user(pool, item_id, user_address).await;
+        return Ok(is_picked_by_user(pool, item_id, user_address).await?);
     }
     let row = sqlx::query(PICK_AND_UNPICK_IN_BULK_SQL)
         .bind(item_id)
@@ -406,7 +397,12 @@ pub async fn pick_and_unpick_in_bulk(
         .bind(GRANTED_TO_ALL)
         .bind(unpick_ids)
         .fetch_one(pool)
-        .await?;
+        .await
+        .map_err(ApiError::from)?;
+    let missing: Vec<String> = row.get("missing_ids");
+    if !missing.is_empty() {
+        return Err(PicksError::ListsNotFound(missing));
+    }
     Ok(row.get("picked_by_user"))
 }
 
@@ -730,14 +726,21 @@ async fn pick_inner(
     let body = body.unwrap_or_default();
     let picked_for = body.picked_for.unwrap_or_default();
     let unpicked_from = body.unpicked_from.unwrap_or_default();
-    if picked_for.iter().any(|id| unpicked_from.contains(id)) {
+    validate_list_ids(&picked_for)?;
+    validate_list_ids(&unpicked_from)?;
+    let unpick_set: std::collections::HashSet<_> = unpicked_from
+        .iter()
+        .map(|id| id.to_ascii_lowercase())
+        .collect();
+    if picked_for
+        .iter()
+        .any(|id| unpick_set.contains(&id.to_ascii_lowercase()))
+    {
         return Err(ApiError::bad_request(
             "The item cannot be be picked and unpicked from a list at the same time.",
         )
         .into());
     }
-    validate_list_ids(&picked_for)?;
-    validate_list_ids(&unpicked_from)?;
     // A named list is the Marketplace's; the plain favorite stays the Shop's, by the shared default id or by the
     // caller's own Favorites row's real id.
     let named: Vec<&String> = picked_for
@@ -754,29 +757,15 @@ async fn pick_inner(
             state.require_marketplace()?;
         }
     }
+    if !item_exists(state, item_id).await? {
+        return Err(PicksError::ItemNotFound(item_id.to_string()));
+    }
     let (pick_ids, unpick_ids) = if picked_for.is_empty() && unpicked_from.is_empty() {
-        if !item_exists(state, item_id).await? {
-            return Err(PicksError::ItemNotFound(item_id.to_string()));
-        }
         (
             vec![get_or_create_default_list(&state.pool, &user).await?],
             Vec::new(),
         )
     } else {
-        let mut all = picked_for.clone();
-        all.extend(unpicked_from.iter().cloned());
-        all.sort();
-        all.dedup();
-        let (found, non_editable) = tokio::try_join!(
-            item_exists(state, item_id),
-            check_non_editable_lists(&state.pool, &all, &user)
-        )?;
-        if !found {
-            return Err(PicksError::ItemNotFound(item_id.to_string()));
-        }
-        if !non_editable.is_empty() {
-            return Err(PicksError::ListsNotFound(non_editable));
-        }
         (picked_for, unpicked_from)
     };
     let picked_by_user =
@@ -1882,16 +1871,10 @@ mod tests {
         );
         assert!(count_sql.contains("$2"));
         assert!(
-            NON_EDITABLE_LISTS_SQL.contains("NOT EXISTS")
-                && !NON_EDITABLE_LISTS_SQL.contains("LEFT JOIN")
-        );
-        assert!(
             PICK_AND_UNPICK_IN_BULK_SQL
                 .contains("ON CONFLICT (item_id, user_address, list_id) DO NOTHING")
         );
-        assert!(
-            PICKS_BY_LIST_SQL.contains("SELECT DISTINCT p.item_id, p.user_address, p.list_id,")
-        );
+        assert!(PICKS_BY_LIST_SQL.contains("FROM shop.picks p CROSS JOIN acl"));
     }
 
     #[test]

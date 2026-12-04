@@ -694,6 +694,51 @@ async fn seed_paid_purchase(pool: &PgPool, addr: &str, pi: &str, credits: &str, 
     .unwrap();
 }
 
+/// With one reader connection, its first release is the boundary between
+/// autocommit statements. The count and page must both precede the purchase.
+#[tokio::test]
+async fn credit_order_history_counts_the_snapshot_that_supplies_its_page() {
+    let Some(db) = crate::test_db::OwnDatabase::create("order_history_snapshot").await else {
+        return;
+    };
+    let address = scratch_wallet().address;
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_release({
+            let armed = armed.clone();
+            let writer = db.pool.clone();
+            let address = address.clone();
+            move |_, _| {
+                let (armed, writer, address) = (armed.clone(), writer.clone(), address.clone());
+                Box::pin(async move {
+                    if armed.swap(false, Ordering::SeqCst) {
+                        seed_paid_purchase(&writer, &address, "pi_history_snapshot", "10", 100)
+                            .await;
+                    }
+                    Ok(true)
+                })
+            }
+        })
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    armed.store(true, Ordering::SeqCst);
+    let credits = Credits::new(reader.clone());
+    let before = credits
+        .credit_orders_history(&address, 10, 0, 10, 0)
+        .await
+        .unwrap();
+    assert_eq!((before.total, before.orders.len()), (0, 0));
+    let after = credits
+        .credit_orders_history(&address, 10, 0, 10, 0)
+        .await
+        .unwrap();
+    assert_eq!((after.total, after.orders.len()), (1, 1));
+    reader.close().await;
+    db.drop().await;
+}
+
 async fn purchase_revoked(pool: &PgPool, pi: &str) -> String {
     sqlx::query_scalar::<_, String>(
         "SELECT revoked_credits::text FROM credits.purchases WHERE stripe_payment_intent = $1",
