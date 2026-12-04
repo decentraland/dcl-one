@@ -4,9 +4,9 @@
 //! here they are one query over `explore.event` (`EventsComponent`).
 //!
 //! Live occupancy and connected wallets (`places::live`): `user_count` is
-//! the larger of the mirrored figure and the presence collector's latest
-//! headcount (the mirrored figure alone while no fresh snapshot exists),
-//! `most_active` orders by that same number, and
+//! the presence collector's latest headcount (0 while no fresh snapshot
+//! exists, never the mirrored figure), `most_active` orders by that same
+//! number, and
 //! `with_connected_users` lists the wallets in the room from the comms
 //! module (`null`, "unknown", without it; an empty array is an empty room).
 

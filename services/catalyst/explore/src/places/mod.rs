@@ -1162,21 +1162,22 @@ mod list_sql_tests {
     }
 
     /// The order clause of every `most_active` list reads the headcount the
-    /// rows answer (`live::fill_user_counts`): the mirrored figure merged
-    /// with this node's own, in the requested direction, and the mirrored
-    /// column alone while this node has no headcounts.
+    /// rows answer (`live::fill_user_counts`): the presence snapshot's, in
+    /// the requested direction, and a constant without a fresh one. No list
+    /// reads the mirrored `user_count_num`, to order or to project.
     #[test]
     fn list_sql_orders_most_active_on_the_headcount() {
         let tail = |f: &PlaceListFilters| {
             let (sql, _, live_binds) = list_sql(f, false);
+            assert!(!sql.contains("user_count_num"), "{sql}");
             (
                 sql[sql.rfind("ORDER BY").unwrap()..].trim().to_string(),
                 live_binds.len(),
             )
         };
-        let merged = "GREATEST(COALESCE(user_count_num, 0), CASE WHEN world \
+        let counts = "COALESCE(CASE WHEN world \
                       THEN CASE lower(COALESCE(world_name, id)) WHEN $3 THEN $4::int END \
-                      ELSE CASE base_position WHEN $1 THEN $2::int END END)";
+                      ELSE CASE base_position WHEN $1 THEN $2::int END END, 0)";
         let counted = |f: PlaceListFilters| PlaceListFilters {
             place_user_counts: vec![("1,1".into(), 5)],
             world_user_counts: vec![("w.dcl.eth".into(), 2)],
@@ -1190,7 +1191,7 @@ mod list_sql_tests {
         assert_eq!(
             tail(&counted(most_active.clone())),
             (
-                format!("ORDER BY {merged} DESC NULLS LAST, deployed_at DESC, id ASC"),
+                format!("ORDER BY {counts} DESC NULLS LAST, deployed_at DESC, id ASC"),
                 4
             )
         );
@@ -1201,23 +1202,21 @@ mod list_sql_tests {
         assert_eq!(
             tail(&counted(asc.clone())),
             (
-                format!("ORDER BY {merged} ASC NULLS LAST, deployed_at DESC, id ASC"),
+                format!("ORDER BY {counts} ASC NULLS LAST, deployed_at DESC, id ASC"),
                 4
             )
         );
         assert_eq!(
             tail(&most_active),
             (
-                "ORDER BY COALESCE(user_count_num, 0) DESC NULLS LAST, deployed_at DESC, id ASC"
-                    .to_string(),
+                "ORDER BY 0::int DESC NULLS LAST, deployed_at DESC, id ASC".to_string(),
                 0
             )
         );
         assert_eq!(
             tail(&asc),
             (
-                "ORDER BY COALESCE(user_count_num, 0) ASC NULLS LAST, deployed_at DESC, id ASC"
-                    .to_string(),
+                "ORDER BY 0::int ASC NULLS LAST, deployed_at DESC, id ASC".to_string(),
                 0
             )
         );
@@ -1230,8 +1229,8 @@ mod list_sql_tests {
             tail(&counted(destinations.clone())),
             (
                 format!(
-                    "ORDER BY {merged} DESC, highlighted DESC, COALESCE(ranking_num, 0) DESC, \
-                     {merged} DESC NULLS LAST, COALESCE(updated_at_ts, deployed_at) DESC, id ASC"
+                    "ORDER BY {counts} DESC, highlighted DESC, COALESCE(ranking_num, 0) DESC, \
+                     {counts} DESC NULLS LAST, COALESCE(updated_at_ts, deployed_at) DESC, id ASC"
                 ),
                 4
             )
@@ -1239,8 +1238,8 @@ mod list_sql_tests {
         assert_eq!(
             tail(&destinations),
             (
-                "ORDER BY COALESCE(user_count_num, 0) DESC, highlighted DESC, \
-                 COALESCE(ranking_num, 0) DESC, COALESCE(user_count_num, 0) DESC NULLS LAST, \
+                "ORDER BY 0::int DESC, highlighted DESC, \
+                 COALESCE(ranking_num, 0) DESC, 0::int DESC NULLS LAST, \
                  COALESCE(updated_at_ts, deployed_at) DESC, id ASC"
                     .to_string(),
                 0
@@ -1255,21 +1254,24 @@ mod list_sql_tests {
         assert!(sql.contains("WITH cand AS ("), "{sql}");
         assert_eq!(
             sql.matches(&format!(
-                "ORDER BY {merged} DESC, CASE WHEN recount.imported"
+                "ORDER BY {counts} DESC, CASE WHEN recount.imported"
             ))
             .count(),
             5,
             "{sql}"
         );
         assert_eq!(live_binds.len(), 4);
+        assert!(!sql.contains("user_count_num"), "{sql}");
         let (sql, _, live_binds) = list_sql(&busiest, false);
         assert_eq!(
-            sql.matches("ORDER BY COALESCE(user_count_num, 0) DESC, CASE WHEN recount.imported")
+            sql.matches("ORDER BY 0::int DESC, CASE WHEN recount.imported")
                 .count(),
             5,
             "{sql}"
         );
         assert!(live_binds.is_empty());
+        assert!(!sql.contains("user_count_num"), "{sql}");
+        assert!(!place_columns().contains("user_count"));
     }
 
     #[test]

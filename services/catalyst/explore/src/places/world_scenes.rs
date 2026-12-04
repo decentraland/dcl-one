@@ -355,7 +355,7 @@ pub async fn get_world_scene_places(
         }
     };
     let viewer = state.viewer(&headers, method.as_str(), uri.path()).await;
-    let (places, total) = state
+    let (mut places, total) = state
         .places
         .world_scene_places(
             &world,
@@ -364,6 +364,8 @@ pub async fn get_world_scene_places(
             get("offset", 0)?,
         )
         .await?;
+    // Each scene answers its world's headcount, as `GET /api/places/{id}` does.
+    super::live::fill_user_counts(&mut places, &*state.live.live_user_counts().await);
     Ok(Json(ApiDataTotal::ok(places, total)))
 }
 
@@ -1080,6 +1082,64 @@ mod tests {
             .unwrap();
         admin.close().await;
     }
+
+    /// A world's scenes answer the world's headcount from the presence
+    /// snapshot, on the scenes list and on the scene's own place, and 0 for
+    /// a world the snapshot does not name.
+    #[tokio::test]
+    async fn a_world_scene_answers_its_worlds_snapshot_headcount() {
+        let Ok(url) = std::env::var("CATALYST_TEST_DATABASE_URL") else {
+            return;
+        };
+        let (admin, pool, database) = fixture(&url).await;
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let (busy, quiet) = (
+            format!("busy-{token}.dcl.eth"),
+            format!("quiet-{token}.dcl.eth"),
+        );
+        let mut scenes = Vec::new();
+        for world in [&busy, &quiet] {
+            sqlx::query("INSERT INTO worlds.worlds (name, title) VALUES ($1, 'World')")
+                .bind(world)
+                .execute(&pool)
+                .await
+                .unwrap();
+            scenes.push(deploy(&pool, world, &format!("scene-{world}"), &["0,0"]).await);
+        }
+        sqlx::query(
+            "WITH snapshot AS (INSERT INTO presence.snapshots (taken_at) VALUES (timezone('UTC', now())) RETURNING id, taken_at) \
+             INSERT INTO presence.world_membership (snapshot_id, taken_at, world_name, addresses, count, live_users) \
+             SELECT id, taken_at, $1, '[]', 0, 4 FROM snapshot",
+        )
+        .bind(&busy)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let app = crate::router(Arc::new(crate::ExploreState::new(
+            pool.clone(),
+            crate::Settings {
+                content_public_url: "https://content.example".into(),
+                ..crate::Settings::for_tests()
+            },
+            None,
+        )));
+        for (world, scene, players) in [(&busy, &scenes[0], 4), (&quiet, &scenes[1], 0)] {
+            let (status, page) = get(&app, &format!("/api/worlds/{world}/scenes")).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            assert_eq!(page["data"][0]["id"], json!(scene), "{page}");
+            assert_eq!(page["data"][0]["user_count"], players, "{page}");
+            let (status, detail) = get(&app, &format!("/api/places/{scene}")).await;
+            assert_eq!(status, StatusCode::OK, "{detail}");
+            assert_eq!(detail["data"]["user_count"], players, "{detail}");
+        }
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP DATABASE \"{database}\"")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+    }
+
     #[tokio::test]
     #[ignore = "disposable 10,000-scene EXPLAIN measurement; run explicitly with --ignored --nocapture"]
     async fn scene_candidate_query_profile() {

@@ -752,6 +752,40 @@ fn user_writes_without_a_score_api_are_warned_about() {
     }
 }
 
+/// Live player counts come from the presence collector alone, so a node
+/// that leaves it off (a stock mirror or island, or the switch set false) is
+/// warned about at startup; one that runs it is not.
+#[test]
+fn a_node_without_the_presence_collector_is_warned_its_player_counts_read_zero() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let writes = ("DATA_WRITES_ENABLED", "true");
+    let on = ("PRESENCE_COLLECTOR_ENABLED", "true");
+    let off = ("PRESENCE_COLLECTOR_ENABLED", "false");
+    let run = |pairs: &[(&str, &str)]| uncounted_players(&parsed(pairs));
+
+    for pairs in [
+        &[db][..],
+        &[db, (ENV, "mirror")][..],
+        &[db, (ENV, "island")][..],
+        &[db, writes, off][..],
+        &[db, (ENV, "journey"), off][..],
+    ] {
+        let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
+        assert!(
+            warning.contains("PRESENCE_COLLECTOR_ENABLED") && warning.contains("user_count 0"),
+            "{warning}"
+        );
+    }
+    for pairs in [
+        &[db, on][..],
+        &[db, (ENV, "mirror"), on][..],
+        &[db, writes][..],
+        &[db, (ENV, "journey")][..],
+    ] {
+        assert_eq!(run(pairs), None, "{pairs:?}");
+    }
+}
+
 /// LI-9: a mirror's third-party routes are public, so it may not fall back
 /// to the chain path; island and journey keep it without a worker.
 #[test]

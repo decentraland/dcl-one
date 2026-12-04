@@ -12,18 +12,26 @@ The `creator_address` filter of `/api/places`, `/api/map/places` and `/api/desti
 
 ## Player counts
 
-A row's `user_count` is the larger of two figures:
+A row's `user_count` is the number of players this deployment sees there, and nothing else. A mirrored row keeps the `user_count` the old places service reported in its stored document, but that figure is never shown, ordered on or filtered on. This is a stated difference from the old service, which shows the players of its own network.
 
-- This node's own count: for a Genesis City place, the players recorded for the hot scene at its base parcel; for a world, the recorded world population. Both come from the latest presence snapshot, which the collector takes every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (300 s by default) and Places caches for 30 seconds. The snapshot covers the rooms of this node's comms and nothing else.
-- The mirrored count: the `user_count` the upstream places catalogue reported for the row at the mirror's last pass. A place derived from this node's content and a world this node hosts carry none.
+The count comes from the latest presence snapshot. A Genesis City place answers the players recorded for the hot scene at its base parcel, a world answers the recorded world population, and a world scene answers its world's. A row the snapshot does not name answers 0.
 
-A row with one figure answers it, and a row with neither answers 0. The figures are never added, because the upstream count may already include this node's players. The counts therefore cover this node's own comms plus, on a mirror, what upstream last reported. They are not a network-wide sum: players on another operator's comms show only through the mirrored count, and a node that mirrors nothing shows its own players alone.
+The snapshot covers the whole deployment, whichever replica a player connects to and whichever replica answers the request. One replica at a time runs the collector, as a leased job, and it reads what every replica shares: the database, the message bus that carries the Pulse server's statistics, and LiveKit. Players of another deployment, or of the old places service, are not counted.
 
-A snapshot older than two collector intervals counts as none. When the collector is off, has stopped, or keeps failing (a failed pass doubles the wait, up to an hour), every row answers its mirrored count until a pass succeeds.
+The collector must be on, or every count reads 0. It runs with `PRESENCE_COLLECTOR_ENABLED=true`, or with `DATA_WRITES_ENABLED` while that variable is unset; the mirror and island postures leave both off. A node whose collector is off logs a warning at startup. Replicas share the snapshot, so one replica that runs fleet jobs with the collector on is enough, and a replica with its own collector off still logs the warning.
 
-`order_by=most_active` sorts on the same number the row shows, on `/api/places`, `/api/worlds`, `/api/map`, `/api/map/places` and `/api/destinations`. The destinations list the busiest first, ahead of the featured shelf; the other lists follow `order`.
+The collector takes a snapshot every `PRESENCE_SNAPSHOT_INTERVAL_SECS` (300 s by default) and Places caches it for 30 seconds. A snapshot older than two collector intervals counts as none: when the collector has stopped or keeps failing (a failed pass doubles the wait, up to an hour), every row answers 0 until a pass succeeds.
 
-The optional connected-wallet list comes from the scene or world room; a room with more wallets than the row's count raises the count shown on that row. The catalogue's `as_of` marks the catalogue mirror's last pass.
+Some players are not counted:
+
+- Genesis City records the 100 busiest scenes of each pass. A place outside them answers 0.
+- A player whose only connection is the Pulse server's native transport is not in the statistics the collector reads.
+- World populations come from a LiveKit read that is refreshed every 30 seconds. A pass that finds that read older than 90 seconds records no world, so every world answers 0 until the next pass.
+- A LiveKit room of a world with no catalogue row is left out of the counts.
+
+`order_by=most_active` sorts on the same number the row shows, on `/api/places`, `/api/worlds`, `/api/map`, `/api/map/places` and `/api/destinations`. The destinations list the busiest first, ahead of the featured shelf; the other lists follow `order`. Without a fresh snapshot every row ties at 0 and each list falls to its tie order; `/api/places?order_by=most_active` then answers its first page in like-score order and an empty list, `total` 0, for any `offset` above 0, as the old service does when it knows no hot scene.
+
+The optional connected-wallet list comes from this deployment's scene or world room; a room with more wallets than the row's count raises the count shown on that row. The catalogue's `as_of` marks the catalogue mirror's last pass.
 
 ## Like rates
 
@@ -57,7 +65,7 @@ The old places service computed `user_visits` differently:
 - It took a single scene-statistics entry per place: the entry for the base position, else the first of the place's positions that had one. This node merges the wallets of every pointer that maps to the place, so a wallet seen at two parcels of a place counts once.
 - It answered 0 for a place without a statistics entry. This node answers the mirrored figure when the place carries one.
 
-The local half of the live counts (`user_count`, `most_active`) reads the latest collector pass in the same way and describes the same population; [Player counts](#player-counts) covers how it combines with the mirrored figure.
+The live counts (`user_count`, `most_active`) read the latest collector pass too. Unlike `user_visits`, they never fall back to a mirrored figure; see [Player counts](#player-counts).
 
 ## Moderation notices
 
@@ -114,4 +122,4 @@ Place and world records carry their dates as node's `Date#toJSON` writes them (`
 
 ## Stored read columns
 
-Both catalogue legs (`explore.place`, `explore.place_world_local`) store the guarded reads of the raw document that the lists order, filter and project: `like_score_num`, `like_rate_num`, `ranking_num`, `skybox_time_num`, `user_count_num`, `user_visits_num`, `settings_version_num`, `created_at_ts`, `updated_at_ts`, `disabled_at_ts` and the `textsearch` vector. They are generated columns, so the mirror and the local writers do not write them; a row pays the parse once at write time and a page comes from an index (`place_like_score_*_idx`, `place_textsearch_gin`, `place_owner_idx` and their local-leg twins) instead of parsing every row. the hash-named `utc_timestamp` function holds the date guard; `query.rs` pins every expression against the schema. A canonical world scene, which is not a table row, computes the same columns in its SELECT (`typed_columns_sql`). A list sorts, counts and cuts its keys in a `page` CTE and reads the columns of the page alone; the `like_score` order sorts each leg on the score the row answers, the recount's over the mirrored one, reading the sort keys from the leg's partial index.
+Both catalogue legs (`explore.place`, `explore.place_world_local`) store the guarded reads of the raw document that the lists order, filter and project: `like_score_num`, `like_rate_num`, `ranking_num`, `skybox_time_num`, `user_count_num`, `user_visits_num`, `settings_version_num`, `created_at_ts`, `updated_at_ts`, `disabled_at_ts` and the `textsearch` vector. `user_count_num` is stored but not read: player counts come from the presence snapshot ([Player counts](#player-counts)). They are generated columns, so the mirror and the local writers do not write them; a row pays the parse once at write time and a page comes from an index (`place_like_score_*_idx`, `place_textsearch_gin`, `place_owner_idx` and their local-leg twins) instead of parsing every row. the hash-named `utc_timestamp` function holds the date guard; `query.rs` pins every expression against the schema. A canonical world scene, which is not a table row, computes the same columns in its SELECT (`typed_columns_sql`). A list sorts, counts and cuts its keys in a `page` CTE and reads the columns of the page alone; the `like_score` order sorts each leg on the score the row answers, the recount's over the mirrored one, reading the sort keys from the leg's partial index.

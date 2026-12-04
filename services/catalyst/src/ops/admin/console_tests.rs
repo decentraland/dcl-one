@@ -1812,10 +1812,10 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
         raw,
     };
     let rows = vec![
-        mirrored(&place, json!({ "id": place })),
+        mirrored(&place, json!({ "id": place, "user_count": 12 })),
         mirrored(
             &world,
-            json!({ "id": world, "world": true, "world_name": world_name }),
+            json!({ "id": world, "world": true, "world_name": world_name, "user_count": 12 }),
         ),
     ];
     crate::explore::places::mirror::upsert_rows(&pool, &rows)
@@ -1875,6 +1875,10 @@ async fn place_world_and_event_moderation_record_the_operator_and_survive_the_mi
         (status, body["body"]["data"]["content_rating"].as_str()),
         (StatusCode::OK, Some("A")),
         "{body}"
+    );
+    assert_eq!(
+        body["body"]["data"]["user_count"], 0,
+        "the mirrored headcount is no part of the answer: {body}"
     );
     let (status, body) = post(
         &app,

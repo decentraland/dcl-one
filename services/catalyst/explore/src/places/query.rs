@@ -487,21 +487,19 @@ pub(super) fn sorts_on_user_count(f: &PlaceListFilters) -> bool {
 }
 
 /// The headcount a row answers (`live::fill_user_counts`), for the lists
-/// that sort on it: the larger of the mirrored figure and this node's own
-/// from the filters' count lists, a world by its lowercase name (its id
-/// without one) and a place by its base position; never their sum. A row
-/// the lists do not name reads NULL there, which GREATEST skips, so it keeps
-/// the mirrored figure, and with no list at all the expression is the
-/// mirrored column. Two binds per listed key from `start_idx`, places first.
+/// that sort on it: the presence snapshot's figure from the filters' count
+/// lists, a world by its lowercase name (its id without one) and a place by
+/// its base position, 0 for a row the lists do not name. The mirrored
+/// `user_count_num` is no part of it. Two binds per listed key from
+/// `start_idx`, places first.
 pub(super) fn user_count_sql(f: &PlaceListFilters, start_idx: usize) -> (String, Vec<Bind>) {
-    let mirrored = PlaceOrderBy::MostActive.column();
     if f.place_user_counts.is_empty() && f.world_user_counts.is_empty() {
-        return (mirrored.to_string(), Vec::new());
+        return (PlaceOrderBy::MostActive.column().to_string(), Vec::new());
     }
     let mut binds: Vec<Bind> = Vec::new();
     let mut local = |key: &str, counts: &[(String, i32)], lower: bool| {
         if counts.is_empty() {
-            return "NULL".to_string();
+            return "NULL::int".to_string();
         }
         let mut whens = String::new();
         for (name, count) in counts {
@@ -523,7 +521,7 @@ pub(super) fn user_count_sql(f: &PlaceListFilters, start_idx: usize) -> (String,
         true,
     );
     (
-        format!("GREATEST({mirrored}, CASE WHEN world THEN {worlds} ELSE {places} END)"),
+        format!("COALESCE(CASE WHEN world THEN {worlds} ELSE {places} END, 0)"),
         binds,
     )
 }
@@ -1315,7 +1313,7 @@ mod tests {
         let (user_count, binds) = user_count_sql(&busiest, 3);
         assert_eq!(
             user_count,
-            "GREATEST(COALESCE(user_count_num, 0), CASE WHEN world THEN NULL ELSE CASE base_position WHEN $3 THEN $4::int END END)"
+            "COALESCE(CASE WHEN world THEN NULL::int ELSE CASE base_position WHEN $3 THEN $4::int END END, 0)"
         );
         assert!(matches!(&binds[0], Bind::Text(p) if p == "10,10"));
         assert!(matches!(&binds[1], Bind::Int(3)));
@@ -1325,16 +1323,13 @@ mod tests {
         );
         assert_eq!(build_live_user_count_order(&busiest, &user_count), "");
 
-        // No snapshot of this node's own: the mirrored headcount alone.
-        let mirrored = PlaceListFilters {
+        // No fresh snapshot: nobody leads, and the mirrored column does not.
+        let unseen = PlaceListFilters {
             active: ActiveRows::Busiest,
             ..Default::default()
         };
-        let (user_count, binds) = user_count_sql(&mirrored, 1);
-        assert_eq!(
-            build_active_lead(&mirrored, &user_count),
-            "COALESCE(user_count_num, 0) DESC, "
-        );
+        let (user_count, binds) = user_count_sql(&unseen, 1);
+        assert_eq!(build_active_lead(&unseen, &user_count), "0::int DESC, ");
         assert!(binds.is_empty());
 
         let plain = PlaceListFilters::default();
@@ -1343,7 +1338,7 @@ mod tests {
     }
 
     #[test]
-    fn most_active_orders_by_the_larger_of_the_mirrored_and_the_local_headcount() {
+    fn most_active_orders_by_the_snapshot_headcount_alone() {
         let f = PlaceListFilters {
             order_by: PlaceOrderBy::MostActive,
             place_user_counts: vec![("10,20".to_string(), 42), ("0,0".to_string(), 7)],
@@ -1354,9 +1349,9 @@ mod tests {
         let (user_count, binds) = user_count_sql(&f, 5);
         assert_eq!(
             user_count,
-            "GREATEST(COALESCE(user_count_num, 0), CASE WHEN world \
+            "COALESCE(CASE WHEN world \
              THEN CASE lower(COALESCE(world_name, id)) WHEN $9 THEN $10::int END \
-             ELSE CASE base_position WHEN $5 THEN $6::int WHEN $7 THEN $8::int END END)"
+             ELSE CASE base_position WHEN $5 THEN $6::int WHEN $7 THEN $8::int END END, 0)"
         );
         assert_eq!(binds.len(), 6);
         match &binds[4] {
@@ -1375,7 +1370,7 @@ mod tests {
             format!("{user_count} DESC, ")
         );
 
-        // Worlds alone: a place keeps the mirrored figure.
+        // Worlds alone: every place reads 0.
         let worlds = PlaceListFilters {
             order_by: PlaceOrderBy::MostActive,
             world_user_counts: vec![("w.dcl.eth".to_string(), 2)],
@@ -1383,17 +1378,18 @@ mod tests {
         };
         assert_eq!(
             user_count_sql(&worlds, 1).0,
-            "GREATEST(COALESCE(user_count_num, 0), CASE WHEN world \
-             THEN CASE lower(COALESCE(world_name, id)) WHEN $1 THEN $2::int END ELSE NULL END)"
+            "COALESCE(CASE WHEN world \
+             THEN CASE lower(COALESCE(world_name, id)) WHEN $1 THEN $2::int END ELSE NULL::int END, 0)"
         );
 
-        // No headcounts of this node's own: the stored, mirrored order.
+        // No fresh snapshot: a constant, never the mirrored column, and a
+        // cast because ORDER BY reads a bare `0` as a position.
         let f = PlaceListFilters {
             order_by: PlaceOrderBy::MostActive,
             ..Default::default()
         };
         let (user_count, binds) = user_count_sql(&f, 1);
-        assert_eq!(user_count, "COALESCE(user_count_num, 0)");
+        assert_eq!(user_count, "0::int");
         assert!(binds.is_empty());
         assert_eq!(f.order_by.column(), user_count);
         assert_eq!(f.order_by.order_expr(), f.order_by.column());

@@ -3,16 +3,17 @@
 //! lists. The old service asked two services of its fleet over HTTP; here
 //! both are in the process. Headcounts are the presence collector's latest
 //! snapshot (`presence.hot_scene_snapshots` by base parcel,
-//! `presence.world_membership`
-//! by world name, `live_users` when known), read once per 30 s and only
-//! while it is fresh ([`STALE_AFTER_INTERVALS`]). They count this node's
-//! comms alone, so a row answers the larger of that figure and the mirrored
-//! one the catalogue carries ([`fill_user_counts`]): never the sum, since
-//! the upstream figure may already hold this node's players. Connected
-//! wallets come from the comms module's LiveKit rooms through
-//! [`Participants`], attached once comms is up (`main`), cached 30 s (15 s
-//! for an unknown answer), at most 16 lookups in flight; without comms the
-//! answer is `null` ("unknown"), never an empty room.
+//! `presence.world_membership` by world name, `live_users` when known), read
+//! once per 30 s and only while it is fresh ([`STALE_AFTER_INTERVALS`]). They
+//! count the players of this deployment, whichever replica serves them (one
+//! leased collector over shared sources), and are the only figure a row
+//! answers ([`fill_user_counts`]): the `user_count` the catalogue mirrors
+//! from the old places service is never shown or ordered on, and without a
+//! fresh snapshot every row answers 0. Connected wallets come from the comms
+//! module's LiveKit rooms through [`Participants`], attached once comms is up
+//! (`main`), cached 30 s (15 s for an unknown answer), at most 16 lookups in
+//! flight; without comms the answer is `null` ("unknown"), never an empty
+//! room.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -45,7 +46,7 @@ pub trait Participants: Send + Sync {
     fn participants<'a>(&'a self, world: bool, key: &'a str) -> BoxFuture<'a, Option<Vec<String>>>;
 }
 
-/// This node's own headcounts: the rooms of its comms, nobody else's.
+/// The headcounts of the latest fresh presence snapshot; empty without one.
 #[derive(Debug, Clone, Default)]
 pub struct LiveUserCounts {
     /// Players by base position; only positions with players.
@@ -58,7 +59,7 @@ pub struct LiveUserCounts {
 }
 
 impl LiveUserCounts {
-    /// One entry per key (world names lowercased, the larger count where two
+    /// One entry per key (world names lowercased, the higher count where two
     /// spellings meet) and none without players, so the SQL order built from
     /// the lists (`query::user_count_sql`) and `fill_user_counts` read the
     /// same figure for every row.
@@ -250,7 +251,7 @@ pub async fn inject_live_user_counts(
     Some(counts)
 }
 
-/// Hands a `most_active` list this node's headcounts, so its SQL orders on
+/// Hands a `most_active` list the snapshot's headcounts, so its SQL orders on
 /// the figure `fill_user_counts` then shows (`query::user_count_sql`): every
 /// route that lists under that order calls both with the same counts.
 pub fn apply_count_order(filters: &mut PlaceListFilters, counts: &LiveUserCounts) {
@@ -261,18 +262,13 @@ pub fn apply_count_order(filters: &mut PlaceListFilters, counts: &LiveUserCounts
     filters.world_user_counts = counts.worlds.clone();
 }
 
-/// Every row's `user_count`: the larger of the mirrored figure it carries
-/// (none on a row derived here) and this node's own (a world by its
-/// lowercase name, a place by its base position), 0 with neither. Never the
-/// sum: the upstream figure may already count this node's players.
+/// Every row's `user_count`: the snapshot's figure for it (a world by its
+/// lowercase name, a place by its base position), else 0. Whatever the row
+/// held is replaced, so no route answers a mirrored figure.
 pub fn fill_user_counts(rows: &mut [PlaceRow], counts: &LiveUserCounts) {
     let mut lower = String::new();
     for row in rows.iter_mut() {
-        let mirrored = row.user_count.unwrap_or(0);
-        row.user_count = Some(match counts.local(row, &mut lower) {
-            Some(local) => mirrored.max(local),
-            None => mirrored,
-        });
+        row.user_count = Some(counts.local(row, &mut lower).unwrap_or(0));
     }
 }
 
@@ -397,9 +393,9 @@ mod tests {
         db.drop().await;
     }
 
-    /// A collector that ran and then stopped: its last headcounts are not
-    /// this node's population any more, so the rows fall back to the
-    /// mirrored figure instead of keeping them.
+    /// A collector that ran and then stopped: its last headcounts are
+    /// nobody's population any more, so every row answers 0, the one a
+    /// mirrored figure came with included.
     #[tokio::test]
     async fn a_snapshot_older_than_two_collector_intervals_reads_as_none() {
         let Some(db) = presence_db("places_stale_counts").await else {
@@ -425,8 +421,8 @@ mod tests {
         fill_user_counts(&mut rows, &stale);
         assert_eq!(
             rows.iter().map(|r| r.user_count).collect::<Vec<_>>(),
-            [Some(12), Some(0)],
-            "the mirrored figure, not the stale headcount"
+            [Some(0), Some(0)],
+            "neither the stale headcount nor the mirrored figure"
         );
 
         // The bound follows the collector's interval: the same snapshot is
@@ -438,24 +434,25 @@ mod tests {
         db.drop().await;
     }
 
+    /// The fill replaces whatever a row holds: a figure the old places
+    /// service reported never survives it, larger or not.
     #[test]
-    fn a_row_answers_the_larger_of_the_mirrored_and_the_local_headcount() {
+    fn a_row_answers_the_snapshot_headcount_and_never_a_mirrored_one() {
         let counts = LiveUserCounts::new(
             vec![("1,2".into(), 7), ("5,5".into(), 2)],
             vec![("MyWorld.dcl.eth".into(), 3), ("busy.dcl.eth".into(), 8)],
         );
         let mut rows = vec![
-            // Derived here: no mirrored figure, this node's own.
+            // In the snapshot, no figure of its own.
             row(false, "p", "1,2", None, None),
             row(true, "w", "0,0", Some("myworld.DCL.eth"), None),
-            // Mirrored and absent from this node's snapshot: its players are
-            // on other operators' comms, and the mirrored figure stays.
+            // Holding a mirrored figure and absent from the snapshot.
             row(false, "q", "9,9", None, Some(40)),
             row(true, "x", "0,0", Some("elsewhere.dcl.eth"), Some(6)),
-            // In both: the larger, never the sum.
+            // In both: the snapshot's, even when the mirrored one is larger.
             row(false, "r", "5,5", None, Some(9)),
             row(false, "s", "1,2", None, Some(4)),
-            row(true, "busy.dcl.eth", "0,0", None, Some(5)),
+            row(true, "busy.dcl.eth", "0,0", None, Some(50)),
             // In neither.
             row(false, "t", "8,8", None, None),
         ];
@@ -465,28 +462,28 @@ mod tests {
             [
                 Some(7),
                 Some(3),
-                Some(40),
-                Some(6),
-                Some(9),
+                Some(0),
+                Some(0),
+                Some(2),
                 Some(7),
                 Some(8),
                 Some(0)
             ]
         );
-        let mut mirrored = vec![
+        let mut unseen = vec![
             row(false, "q", "9,9", None, Some(40)),
             row(false, "r", "8,8", None, None),
         ];
-        fill_user_counts(&mut mirrored, &LiveUserCounts::default());
+        fill_user_counts(&mut unseen, &LiveUserCounts::default());
         assert_eq!(
-            mirrored.iter().map(|r| r.user_count).collect::<Vec<_>>(),
-            [Some(40), Some(0)],
-            "no snapshot: the mirrored figure"
+            unseen.iter().map(|r| r.user_count).collect::<Vec<_>>(),
+            [Some(0), Some(0)],
+            "no snapshot: nobody is counted"
         );
     }
 
     /// The SQL order and `fill_user_counts` read one list: a key appears
-    /// once, a world under its lowercase name with the larger of two
+    /// once, a world under its lowercase name with the higher of two
     /// spellings' counts, and an entry without players is no entry.
     #[test]
     fn the_headcounts_hold_one_entry_per_key_and_only_players() {
