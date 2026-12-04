@@ -33,7 +33,7 @@ function slide(deg: number, x: number, z: number, seconds = 2, fps = 60) {
     beginTick(dt, dt)
     s.launched = false
     s.airLaunched = false
-    nextSlope(slope, gap <= GROUNDED_HEIGHT ? deg : 0, Vector3.length(actual), n)
+    nextSlope(slope, gap <= GROUNDED_HEIGHT ? deg : 0, Vector3.length(actual), n, 0, dt)
     slideResync(s, slope, actual.y)
     v.y = verticalTick(s, 0, false, false, false, false, false, dt, dt, slope)
     // the horizontal reply, as the scene's tick sends it (updateHorizontalVelocity)
@@ -79,13 +79,13 @@ test('a move down or along a steep face does not speed the slide up', () => {
 })
 
 // The avatar on flat ground 0.5 m from the foot of a plane face `deg` degrees from the horizontal that rises toward -x,
-// moving into it at `u` m/s and pressing the jump on every tick, the key held or not, for `seconds` at 60 fps, with the
+// moving into it at `u` m/s and pressing the jump on every tick, the key held or not, for `seconds` at `fps`, with the
 // collide-and-slide of slide() against the face and the ground. On the ground the reply cuts the move into the face
 // ahead (steepAhead) and the model's jump starts from the ground's height. Returns the highest a ground jump launched
-// from, the highest point reached in the first second and over the whole run.
-function jumpAtFace(deg: number, u: number, held: boolean, seconds = 5) {
+// from, the highest point reached in the first two seconds (the first jump and its air jump, at 10 fps too) and over the
+// whole run.
+function jumpAtFace(deg: number, u: number, held: boolean, fps: number, seconds = 5) {
   initParameters(undefined, undefined)
-  const fps = 60
   const dt = 1 / fps
   const n = Vector3.create(Math.sin(rad(deg)), Math.cos(rad(deg)), 0)
   const up = Vector3.create(0, 1, 0)
@@ -101,7 +101,7 @@ function jumpAtFace(deg: number, u: number, held: boolean, seconds = 5) {
     s.airLaunched = false
     const gap = Vector3.dot(p, n)
     const onGround = p.y <= GROUNDED_HEIGHT && p.x >= 0
-    nextSlope(slope, !onGround && gap <= GROUNDED_HEIGHT ? deg : 0, Vector3.length(actual), n, actual.y)
+    nextSlope(slope, !onGround && gap <= GROUNDED_HEIGHT ? deg : 0, Vector3.length(actual), n, actual.y, dt)
     if ((onGround || slope.angle > 0) && s.vy <= 0) s.y = p.y
     slideResync(s, slope, actual.y)
     s.triggerT = s.t
@@ -124,20 +124,104 @@ function jumpAtFace(deg: number, u: number, held: boolean, seconds = 5) {
     Vector3.addToRef(p, d, p)
     actual = Vector3.scale(d, 1 / dt)
     top = Math.max(top, p.y)
-    if (i < fps) first = top
+    if (i < 2 * fps) first = top
   }
   return { launch, first, top }
 }
 
-test('jumps into a steep face, pressed at every chance, do not climb it', () => {
-  for (const deg of [47, 60, 85]) {
-    for (const u of [1.5, 3, 6, 10]) {
-      for (const held of [false, true]) {
-        const r = jumpAtFace(deg, u, held)
-        const at = `${deg} degrees, ${u} m/s into the face, key ${held ? 'held' : 'released'}`
-        // the top of a jump, or of an air jump, against the face is no ground to jump from
-        assert.ok(r.launch < 0.1, `${at}: a jump launched ${r.launch} m up the face`)
-        assert.ok(r.top < r.first + 0.5, `${at}: ${r.top} m over 5 s, ${r.first} m in the first second`)
+test('jumps into a steep face, pressed at every chance, do not climb it, at any frame rate', () => {
+  for (const fps of [10, 30, 60, 90, 120, 144, 240]) {
+    for (const deg of [47, 60, 85]) {
+      for (const u of [1.5, 3, 6, 10]) {
+        for (const held of [false, true]) {
+          const r = jumpAtFace(deg, u, held, fps)
+          const at = `${fps} fps, ${deg} degrees, ${u} m/s into the face, key ${held ? 'held' : 'released'}`
+          // the top of a jump, or of an air jump, against the face is no ground to jump from
+          assert.ok(r.launch < 0.1, `${at}: a jump launched ${r.launch} m up the face`)
+          assert.ok(r.top < r.first + 0.5, `${at}: ${r.top} m over 5 s, ${r.first} m in the first 2 s`)
+        }
+      }
+    }
+  }
+})
+
+// The avatar falling into a groove between a face `a` degrees from the horizontal that rises toward -x and one `b`
+// degrees that rises toward +x, their foot along the z axis, with no move of its own, ticked `fps` times a second with
+// the collide-and-slide of jumpAtFace() against both faces. It rests on the steeper face within GROUNDED_HEIGHT of it.
+// `until(seconds, done, press, held)` runs ticks until `done` or `seconds` pass, the jump pressed on the first or not and
+// the key held or not, and tells whether `done` came.
+function groove(a: number, b: number, fps: number) {
+  initParameters(undefined, undefined)
+  const dt = 1 / fps
+  const faces = [
+    { deg: a, n: Vector3.create(Math.sin(rad(a)), Math.cos(rad(a)), 0) },
+    { deg: b, n: Vector3.create(-Math.sin(rad(b)), Math.cos(rad(b)), 0) },
+  ]
+  const s = initialVState()
+  const slope = noSlope()
+  const v = Vector3.create(0, 0, 0)
+  // 2 m over the foot and 1 m over the second face, to fall onto it and slide down it first
+  const p = Vector3.create(1 / Math.tan(rad(b)), 2, 0)
+  let actual = Vector3.create(0, 0, 0)
+  const tick = (press: boolean, held: boolean) => {
+    beginTick(dt, dt)
+    s.launched = false
+    s.airLaunched = false
+    const on = faces.filter((f) => Vector3.dot(p, f.n) <= GROUNDED_HEIGHT).sort((f, g) => g.deg - f.deg)[0]
+    nextSlope(slope, on?.deg ?? 0, Vector3.length(actual), on?.n, actual.y, dt)
+    if (slope.angle > 0 && s.vy <= 0) s.y = p.y
+    slideResync(s, slope, actual.y)
+    if (press) s.triggerT = s.t
+    v.y = verticalTick(s, 0, false, false, held, false, false, dt, dt, slope)
+    const h = replyVelocity(0, 0, 0, 0, null, null, slope.angle > 0 && v.y <= 0 ? slope.normal : null)
+    v.x = h.x + s.sx
+    v.z = h.z + s.sz
+    capSpeed(v)
+    expectSlide(s, slope, v.x, v.y, v.z)
+    const d = Vector3.scale(v, dt)
+    const entered = () => faces.filter((f) => Vector3.dot(p, f.n) + Vector3.dot(d, f.n) < -1e-12)
+    for (let k = 0; k < 4; k++) {
+      for (const f of entered()) {
+        Vector3.subtractToRef(d, Vector3.scale(f.n, Vector3.dot(p, f.n) + Vector3.dot(d, f.n)), d)
+      }
+    }
+    // still into both: the move ends on the line where they meet, the z axis
+    if (entered().length > 0) Vector3.copyFromFloats(-p.x, -p.y, d.z, d)
+    Vector3.addToRef(p, d, p)
+    actual = Vector3.scale(d, 1 / dt)
+  }
+  const until = (seconds: number, done: () => boolean, press = false, held = false) => {
+    for (let i = 0; i < Math.round(seconds * fps); i++) {
+      tick(press && i === 0, held)
+      if (done()) return true
+    }
+    return false
+  }
+  return { s, slope, p, until }
+}
+
+test('a fall into a groove of steep faces sticks there, and a jump and an air jump leave it, at any frame rate', () => {
+  for (const fps of [10, 30, 60, 90, 120, 144, 240]) {
+    for (const [a, b] of [[60, 60], [50, 80], [85, 85], [47, 47]]) {
+      const at = `${fps} fps, a groove of ${a} and ${b} degrees`
+      const g = groove(a, b, fps)
+      for (const fall of ['the fall', 'the fall after a jump and an air jump']) {
+        // sticks at the foot of the faces and, once the slide into the corner settles, stays stuck
+        assert.ok(g.until(3, () => g.slope.stuck), `${at}, ${fall}: never stuck`)
+        g.until(1, () => false)
+        assert.ok(g.slope.stuck, `${at}, ${fall}: not stuck once settled`)
+        assert.ok(g.p.y < 0.1, `${at}, ${fall}: stuck ${g.p.y} m over the foot`)
+        assert.ok(!g.until(0.5, () => !g.slope.stuck), `${at}, ${fall}: slides again`)
+        assert.equal(g.s.jumpCount, 0, `${at}, ${fall}: stuck counts as the ground`)
+        if (fall !== 'the fall') break
+        // a press jumps from the ground, out of the groove; at the top a press jumps in the air
+        assert.ok(g.until(0.2, () => g.s.launched, true, true), `${at}: no jump from the groove`)
+        assert.equal(g.s.jumpCount, 1, `${at}: a jump from the ground`)
+        assert.ok(g.until(2, () => g.s.vy <= 0), `${at}: the jump does not top`)
+        assert.ok(g.p.y > 1, `${at}: the jump tops ${g.p.y} m over the foot`)
+        assert.ok(g.until(1, () => g.s.airLaunched, true, true), `${at}: no air jump`)
+        assert.equal(g.s.jumpCount, 2, `${at}: an air jump`)
+        assert.ok(g.until(2, () => g.s.vy < 0), `${at}: the air jump does not top`)
       }
     }
   }

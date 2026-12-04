@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Vector3 } from '@dcl/sdk/math'
 import { beginTick } from '../src/clock'
-import { GRAVITY, JUMP_COYOTE_TIME, MAX_SPEED, STUCK_PRESS_SPEED } from '../src/constants'
+import { GRAVITY, JUMP_COYOTE_TIME, MAX_SPEED, STUCK_PRESS_SPEED, STUCK_REST_TIME } from '../src/constants'
 import { GroundHit, steepContactAngle } from '../src/ground'
 import { initParameters } from '../src/parameters'
 import { nextSlope, noSlope, Slope } from '../src/slope'
@@ -68,9 +68,9 @@ test('the avatar is stuck on a steep face it stays on without moving, and the sl
   const s = noSlope()
   const n = Vector3.create(0, Math.cos(rad(85)), -Math.sin(rad(85)))
   nextSlope(s, 85, 0, n)
-  assert.deepEqual(s, { angle: 85, normal: n, entered: true, resting: true, stuck: false, slidePose: true }, 'the tick it reaches the face')
+  assert.deepEqual(s, { angle: 85, normal: n, entered: true, rest: 1 / 60, stuck: false, slidePose: true }, 'the tick it reaches the face')
   nextSlope(s, 85, 0.1)
-  assert.deepEqual(s, { angle: 85, normal: face(85), entered: false, resting: true, stuck: true, slidePose: true }, 'facing +x unless given')
+  assert.deepEqual(s, { angle: 85, normal: face(85), entered: false, rest: 2 / 60, stuck: true, slidePose: true }, 'facing +x unless given')
   nextSlope(s, 85, STUCK_PRESS_SPEED)
   assert.equal(s.stuck, false, 'the press down the face moves it fast enough to slide again')
   nextSlope(s, 85, 0)
@@ -83,9 +83,25 @@ test('the avatar is stuck on a steep face it stays on without moving, and the sl
   nextSlope(s, 85, 0)
   assert.equal(s.stuck, true, 'the second tick that does not rise')
   nextSlope(s, 79, 5)
-  assert.deepEqual(s, { angle: 79, normal: face(79), entered: false, resting: true, stuck: false, slidePose: false })
+  assert.deepEqual(s, { angle: 79, normal: face(79), entered: false, rest: 3 / 60, stuck: false, slidePose: false })
   nextSlope(s, 0, 0)
-  assert.deepEqual(s, { angle: 0, normal: Vector3.Zero(), entered: false, resting: false, stuck: false, slidePose: false })
+  assert.deepEqual(s, { angle: 0, normal: Vector3.Zero(), entered: false, rest: 0, stuck: false, slidePose: false })
+})
+
+test('after a rise up a steep face, the avatar is stuck once it has rested there for a time, over two ticks or more', () => {
+  for (const fps of [10, 30, 60, 90, 120, 144, 240]) {
+    const dt = 1 / fps
+    const ticks = Math.max(2, Math.ceil(STUCK_REST_TIME * fps - 1e-9))
+    const s = noSlope()
+    nextSlope(s, 85, 5, undefined, 0, dt)
+    nextSlope(s, 85, 1, undefined, 1, dt)
+    for (let i = 1; i < ticks; i++) {
+      nextSlope(s, 85, 0, undefined, 0, dt)
+      assert.equal(s.stuck, false, `${fps} fps: tick ${i} after the rise`)
+    }
+    nextSlope(s, 85, 0, undefined, 0, dt)
+    assert.equal(s.stuck, true, `${fps} fps: tick ${ticks} after the rise`)
+  }
 })
 
 // The avatar off the ground, from rest, ticked as the scene ticks it `fps` times a second: each tick the scene takes
