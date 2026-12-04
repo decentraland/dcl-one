@@ -230,7 +230,63 @@ test('a profile that does not exist draws the default avatar', async () => {
     assert.deepEqual(outfitOf(page.commands), outfitOf(reference.commands));
     assert.equal(page.messages.some((message) => message.type === 'error'), false);
     assert.equal(page.messages.some((message) => message.type === 'ready'), true);
+    // the address was asked for first, then a stock profile
+    const asked = stockRequests(page);
+    assert.equal(asked.length, 1);
+    const urls = page.fetches.map(([url]) => String(url));
+    assert.ok(urls.findIndex((url) => url.includes(MISSING_ADDRESS)) < urls.findIndex((url) => /\/lambdas\/profiles\/default\d+$/.test(url)));
   }
+});
+
+// the stock profiles a page asked the catalyst for
+const stockRequests = (page) => page.fetches.map(([url]) => String(url)).filter((url) => /\/lambdas\/profiles\/default\d+$/.test(url));
+const notFound = () => ({ ok: false, status: 404 });
+const stockFor = async (address) => {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${address}`, async (url) => {
+    const text = String(url);
+    if (text.includes(`/lambdas/profiles/${address}`)) return notFound();
+    if (/\/lambdas\/profiles\/default\d+$/.test(text)) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
+    return null;
+  });
+  await page.boot();
+  return stockRequests(page);
+};
+
+test('the same missing address always draws the same stock profile', async () => {
+  const first = await stockFor(MISSING_ADDRESS);
+  assert.equal(first.length, 1);
+  assert.deepEqual(await stockFor(MISSING_ADDRESS), first);
+  assert.deepEqual(await stockFor(MISSING_ADDRESS.toUpperCase().replace('0X', '0x')), first);
+  const others = new Set();
+  for (let n = 2; n < 8; n += 1) others.add((await stockFor(`0x${String(n).padStart(40, '0')}`))[0]);
+  assert.ok(others.size > 1, 'different addresses can draw different stock profiles');
+});
+
+test('a profile entity that does not exist draws a stock profile too', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&profile=bafyexample', async (url) => {
+    const text = String(url);
+    if (text.includes('/content/contents/bafyexample')) return notFound();
+    if (/\/lambdas\/profiles\/default\d+$/.test(text)) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
+    return null;
+  });
+  await page.boot();
+  assert.equal(stockRequests(page).length, 1);
+  assert.equal(outfitOf(page.commands).length, 1);
+  assert.equal(page.messages.some((message) => message.type === 'error'), false);
+});
+
+test("the builder's body stays male when the profile does not exist", async () => {
+  const female = { ...STOCK_AVATAR, bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseFemale' };
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&mode=builder&profile=${MISSING_ADDRESS}`, async (url) => {
+    const text = String(url);
+    if (text.includes(`/lambdas/profiles/${MISSING_ADDRESS}`)) return notFound();
+    if (/\/lambdas\/profiles\/default\d+$/.test(text)) return { ok: true, json: async () => ({ avatars: [{ avatar: female }] }) };
+    return null;
+  });
+  await page.boot();
+  assert.equal(stockRequests(page).length, 0);
+  assert.equal(outfitOf(page.commands).length, 1);
+  assert.equal(outfitOf(page.commands)[0].bodyShape, 'urn:decentraland:off-chain:base-avatars:BaseMale');
 });
 
 for (const [name, answer] of [['rejects', () => { throw new TypeError('network down'); }], ['answers 500', () => ({ ok: false, status: 500 })]]) {

@@ -125,7 +125,10 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `/lambdas/profiles/{id}`, so the engine only receives urns.
 
 A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or has no avatar for the
-address) draws what `profile=default` draws and posts `load`, as wearable-preview does; any other
+address; a profile entity hash whose content answers 404 likewise) draws a stock profile and posts
+`load`, so a host that shows a person's avatar always has one to show. The stock profile is picked
+from the lower-cased id, so the same id always draws the same avatar (`profile=default` stays
+random). Builder mode, which takes only a body shape from a profile, keeps its male body. Any other
 failed lookup (network error, a 5xx answer) posts `error`.
 
 Emote names map to the catalyst's base emotes (`clap`, `dab`, `dance`, `money`, `wave`,

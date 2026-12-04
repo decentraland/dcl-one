@@ -246,14 +246,24 @@ const getJson = async (url) => {
   return response.json();
 };
 
-// `default` picks one of the stock profiles, as wearable-preview does; a content hash is a profile
-// entity; anything else is an address the lambdas resolve. A profile the catalyst does not have (a
-// 404, or an answer with no avatar) draws a stock profile instead, as wearable-preview does: hosts
-// ask for any address, and a person without a profile still has a default avatar. A lookup that
-// fails any other way is an error.
-async function fetchProfile(peer, profile) {
-  const stock = profile === 'default';
-  if (stock) profile = `default${Math.floor(Math.random() * 159) + 1}`;
+const STOCK_PROFILES = 159; // default1 .. default159
+
+// a stable pick of a stock profile for a profile that does not exist: the same id always gets the
+// same avatar (FNV-1a over the lower-cased id)
+function stockFor(id) {
+  let h = 0x811c9dc5;
+  for (const ch of id.toLowerCase()) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
+  return `default${(h % STOCK_PROFILES) + 1}`;
+}
+
+// `default` picks one of the stock profiles at random; a content hash is a profile entity; anything
+// else is an address the lambdas resolve. A profile that does not exist (a 404, or an answer with
+// no avatar), an address or a hash alike, draws the stock profile `stockFor` picks for it: a host
+// showing a person's avatar still has one to show, and always the same one. A lookup that fails any
+// other way is an error. With `fallback: false` a missing profile gives null instead.
+async function fetchProfile(peer, profile, { fallback = true } = {}) {
+  const stock = /^default\d*$/.test(profile);
+  if (profile === 'default') profile = `default${Math.floor(Math.random() * STOCK_PROFILES) + 1}`;
   let avatar;
   try {
     const json = /^(bafy|Qm)/.test(profile)
@@ -264,14 +274,16 @@ async function fetchProfile(peer, profile) {
     if (!(error instanceof NotFound)) throw error;
   }
   if (avatar) return avatar;
-  if (stock || /^default\d+$/.test(profile)) throw new Error(`profile ${profile}: no avatar`);
-  return fetchProfile(peer, 'default');
+  if (stock) throw new Error(`profile ${profile}: no avatar`);
+  if (!fallback) return null;
+  return fetchProfile(peer, stockFor(profile));
 }
 
-// a profile's body shape urn, or null when the profile does not resolve or names another shape
+// a profile's body shape urn, or null when the profile does not exist, does not resolve or names
+// another shape (the builder then keeps its male body, not a stock avatar's)
 async function profileBodyShape(peer, profile) {
   try {
-    const shape = String((await fetchProfile(peer, profile)).bodyShape || '').toLowerCase();
+    const shape = String((await fetchProfile(peer, profile, { fallback: false }))?.bodyShape || '').toLowerCase();
     return Object.values(BODY).find((urn) => urn.toLowerCase() === shape) ?? null;
   } catch {
     return null;
@@ -398,8 +410,8 @@ const BUILDER_SKIN = '#cc9b76';
 // page's win a category), dressed with base wearables where nothing covers it (and the face's
 // unless `disableFace`), a male body unless one is asked for, the builder's skin and black hair
 // and eyes. Only an emote of the page's own plays; a urn emote is not worn. A profile gives only
-// its body shape, when the page names none, as wearable-preview hands the renderer the profile's
-// body shape (`options.bodyShape || profile.avatar.bodyShape`); its wearables and colours stay out.
+// its body shape, when the page names none (`options.bodyShape || profile.avatar.bodyShape`); its
+// wearables and colours stay out.
 async function resolveBuilder(o, peer) {
   const bodyShape = o.bodyShape || (o.profile ? await profileBodyShape(peer, o.profile) : null) || BODY.male;
   const male = bodyShape === BODY.male;
