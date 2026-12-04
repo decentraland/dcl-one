@@ -4,7 +4,7 @@ import {
   AvatarAnchorPointType, AvatarAttach, AvatarMovementInfo, engine, Entity, Material, MeshRenderer, MoveRotateScale, ParticleSystem,
   PBParticleSystem, PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform, Tween, VisibilityComponent,
 } from '@dcl/sdk/ecs'
-import { Quaternion, Vector3 } from '@dcl/sdk/math'
+import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
@@ -13,7 +13,7 @@ import {
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { FOOTSTEPS, stepTriggered } from '../src/index'
-import { lumpAlpha } from '../tools/textures'
+import { linearToSrgb, lumpAlpha, srgbToLinear } from '../tools/textures'
 import { DT, Player } from './player'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
@@ -197,14 +197,40 @@ test('a puff of dust: 2 to 5 lumps of 0.12 to 0.26 m that rise 0.3 to 0.7 m and 
   assert.deepEqual(FOOT_DUST.particles, particles, "a footstep's puff is the jump's")
 })
 
-test('dust and ring lumps stay mostly opaque, then shrink away: 0.6 opaque at 0.4 of their size, 3/4 into their life', () => {
-  for (const { particles } of [DUST, RING]) {
-    assert.deepEqual(over(particles, 0), { alpha: 1, size: 1 })
-    const late = over(particles, 0.75)
-    assert.ok(late.alpha >= 0.6, `${late.alpha} opaque`)
-    assert.ok(Math.abs(late.size - 0.4) <= 0.1, `${late.size} of its size`)
-    assert.ok(over(particles, 1).size <= 0.25, 'shrunk away at its end')
-  }
+test("the ring's lumps stay mostly opaque, then shrink away: 0.6 opaque at 0.4 of their size, 3/4 into their life", () => {
+  const { particles } = RING
+  assert.deepEqual(over(particles, 0), { alpha: 1, size: 1 })
+  const late = over(particles, 0.75)
+  assert.ok(late.alpha >= 0.6, `${late.alpha} opaque`)
+  assert.ok(Math.abs(late.size - 0.4) <= 0.1, `${late.size} of its size`)
+  assert.ok(over(particles, 1).size <= 0.25, 'shrunk away at its end')
+  assert.deepEqual(particles.colorOverTime?.start, Color4.White(), 'white')
+})
+
+// The on-screen colour (sRGB, 0 to 1) of a particle of `color` over a ground of sRGB `ground`: the engine blends in
+// linear light.
+function shown(color: Color4.ReadonlyColor4, ground: number): [number, number, number] {
+  const mix = (c: number) => linearToSrgb(color.a * srgbToLinear(c) + (1 - color.a) * srgbToLinear(ground))
+  return [mix(color.r), mix(color.g), mix(color.b)]
+}
+
+// sRGB: the walking track's grey ground, and the shaded mesh lumps of the reference client's dust over it: their mean
+// and median colours in side views of runs and jumps, 0.69 to 0.81
+const GROUND_GREY = 0.36
+const REFERENCE_LUMPS = [0.68, 0.82]
+
+test('a puff of dust shows as grey shaded lumps over the ground, not white, and turns light blue as it fades', () => {
+  const { particles } = DUST
+  const { start, end } = particles.colorOverTime!
+  const seen = shown(start!, GROUND_GREY)
+  for (const c of seen) assert.ok(c >= REFERENCE_LUMPS[0] && c <= REFERENCE_LUMPS[1], `shows as ${seen.map((v) => Math.round(255 * v))}`)
+  assert.ok(seen[2] > seen[0], 'a cool grey')
+  assert.ok(start!.a < 1, 'not quite opaque')
+  assert.deepEqual([end!.r, end!.g, end!.b], [0.43, 0.83, 1], 'light blue at its end')
+  const late = over(particles, 0.75)
+  assert.ok(late.alpha >= 0.5 && late.alpha < start!.a, `${late.alpha} opaque three quarters into its life`)
+  assert.ok(Math.abs(late.size - 0.4) <= 0.1, `${late.size} of its size`)
+  assert.ok(over(particles, 1).size <= 0.25, 'shrunk away at its end')
 })
 
 test("an air jump's ring: 20 particles thrown out level for 0.2 s, 1.15 m across while still 0.6 opaque", () => {

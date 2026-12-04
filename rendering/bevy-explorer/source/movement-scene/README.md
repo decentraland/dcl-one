@@ -99,18 +99,20 @@ events of its own movement model:
 
 A puff of dust is two lumps and three more at even odds each, half opaque across 0.12 to 0.26 m,
 thrown at 2 to 3.5 m/s along a cone 50 degrees above the avatar's back: over their 0.2 s they rise
-0.3 to 0.55 m and drift back at about 1.8 m/s. The ring is 20 lumps half opaque across 0.12 m thrown
-out level at 2.5 m/s from a disc of 0.2 m: it is 1.15 m across three quarters into their 0.2 s, while
-they are still 0.6 opaque. The SDK's
-colour over a particle's life is linear, so the lumps fade only to half opaque and shrink to a fifth
-of their size instead: three quarters into their life they are still 0.6 opaque.
+0.3 to 0.55 m and drift back at about 1.8 m/s. They start a light grey, 0.85 opaque, which over the
+ground shows as the grey of a shaded lump rather than a white disc, and turn a light blue as they
+fade. The ring is 20 white lumps half opaque across 0.12 m thrown out level at 2.5 m/s from a disc
+of 0.2 m: it is 1.15 m across three quarters into their 0.2 s, while they are still 0.6 opaque. The
+SDK's colour over a particle's life is linear, so the lumps fade only to 0.4 opaque (the dust) or
+half opaque (the ring) and shrink to a fifth of their size instead: three quarters into their life
+the dust is still half opaque and the ring 0.6.
 
 Each burst effect has a fixed pool of emitters (dust 4, ring 3, two on each foot). The jump,
 landing and ring emitters are children of the player's entity at its feet, so the engine plays each
 burst where the avatar is on that frame, not where the scene last saw it. An emitter waits stopped,
 which costs the engine nothing; an event plays its one burst. Once the particles are gone it stops,
 and it stays stopped for two ticks so the engine sees the stop before the next play. An event that
-finds every emitter of its pool busy is dropped. The particles are a white lump,
+finds every emitter of its pool busy is dropped. The particles are a lump,
 `assets/textures/lump.png` (a solid core half its size and a soft edge, still half opaque across
 three quarters of it, drawn by `tools/textures.ts`), and stay where they were thrown (world space).
 
