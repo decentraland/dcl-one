@@ -10392,6 +10392,55 @@ index. A failed concurrent build leaves an invalid index of that name: drop it
 before retrying. Each nft fold maintains the index beside `nft_owner_idx` and
 `nft_item_idx`.
 
+### The LAND rank: the LAND page's "all" reads
+
+The LAND page's default reads have no order status and no owner. Ranking every owned token by its first `Transfer` read the whole LAND history per request: 2,411,664 buffers for a 24-row page on the dev database, 522,722 for its total. Instead, the land-authz folds keep a rank, and the page reads its own keys.
+
+**What the folds keep:**
+- On `land_authz.token_right`:
+  - `minted_block` and `minted_log`: the first `Transfer`'s position. The token fold computes them with the owner. The page reads the time through `authz_event_pkey`, because the block-time repair rewrites times, never positions.
+  - `estate_size`: an estate's member count, 0 with none, NULL on parcels.
+- `land_authz.token_rank`, one row per network:
+  - the registries and `rewrites` of the history it describes, and the folded block (`ranked_through`);
+  - the owned parcels, and the owned estates with members.
+
+**When they change:**
+- Each fold that changes rights or memberships recomputes every active estate's size and both counts in its transaction. A fold with nothing to fold only moves `ranked_through`.
+- A fold whose row doesn't name the cursor's registries, its `rewrites` and its own `since` recomputes every right's first transfer as well. That happens after an older writer folded, a rewind, or a fold left unpublished.
+- The fold reads the cursor's `rewrites` and `last_block` once, under its advisory lock, and stamps those. A rewind or a walk can move the cursor while the fold runs; the row then names the history the fold started from, and readers don't match it.
+- Nothing is ranked until the history's block times are repaired.
+- The fold never writes `index_cursor`, whose writers don't wait on a fold.
+
+**When a read ranks.** Only when, on its snapshot:
+- `token_rank` names the cursor's registries, its `rewrites` and its published `folded_block`;
+- `history_timestamps_ready` is set.
+
+The first transfer's block then orders as its time, and a block's tokens order by address and numeric id, as the page's `created_at` ties do. Otherwise the read is the one above, page and total alike.
+
+**The shapes ranked**, each "all" status, newest first, no owner, and no filter but a minimum estate size of at most one (the page's defaults):
+
+| Shape | Rows |
+| --- | --- |
+| `isLand` | owned parcels and owned estates with members |
+| `category=parcel` | owned parcels |
+| `category=estate` | owned estates with members |
+
+**The read.** Each registry's owned keys come from `token_right_owned_rank_idx` or `token_right_estate_rank_idx` (`(token_address, minted_block DESC NULLS LAST, token_id)`, partial on the owner, and for the estates on `estate_size > 0`), `first + skip` at most. They are merged and paged before any detail attaches. The total is the rank row's counts.
+
+**Measured** on 20,000 parcels and 400 estates (`the_ranked_land_page_reads_its_own_keys`):
+
+| Read | Buffers |
+| --- | ---: |
+| the first page of 24 | 448 |
+| a page at 1,000 | 469 |
+| the total | 3 |
+
+The route also reads each returned estate's parcels (`estate_parcels`), by size. `the_ranked_land_page_pages_like_the_whole_set` compares every ranked shape with the read without the rank, page and total, through rebuilds, a removal, a move, an unpublished fold, an older writer's forward fold and same-height rewind, a quiet advance, and the block-time gate.
+
+**Migration.** Step `0117_land_authz_token_rank` adds the columns and backfills them. The object pass creates `token_rank` and seeds it from the cursor, so a published installation ranks without a new event. The object pass builds the two indexes in the same migrate transaction. They cover columns the step adds, so they cannot be built concurrently beforehand. `token_right` holds about 99,000 rows on the dev database, so the build is short, but it holds the land-authz fold's writes to `token_right` until the migration commits.
+
+Writers are stopped for the release. A land-authz writer older than the rank doesn't maintain it. Once it publishes, readers stop ranking until a rank-aware fold re-initialises the rank. Between its fold and its publication, though, readers would rank rights the rank doesn't describe, so no older writer may run after the migration.
+
 The recently sold walk's indexes come the same way: the object pass builds
 them in the migrate transaction, which blocks writes to `shop.nft` and
 `shop.nft_last_sale` while they build. They took 1.4 s and 1.2 s on the
