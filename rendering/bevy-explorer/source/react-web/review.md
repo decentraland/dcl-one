@@ -311,9 +311,10 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       shows in the world view. Mock has no engine, so there is no tag.
 - [ ] **Shop Lands without the avatar** (`avatarPreview.tsx`, the Shop's `EngineViewport`): with the
       Marketplace's rollout on and a self-custody wallet, the Shop's Lands page draws no avatar and
-      no cutout in the backdrop, and its LAND grid takes the avatar's column. Going back to another
-      section brings the avatar back at the catalogue's framing, not the Backpack's, also after a
-      round trip through the lobby. Mock has no engine, so there is no avatar either way.
+      no cutout in the backdrop, and its LAND grid takes the avatar's column. Going back to Wearables
+      or Emotes brings the avatar back at the catalogue's framing, and to NAMEs at the NAMEs framing,
+      not the Backpack's, also after a round trip through the lobby. Mock has no engine, so there is
+      no avatar either way.
 - [ ] **Full-screen view entrance** (`features/menu/MainMenuShell`): opening Map, Backpack or any other
       menu page from the world darkens the world to black, then reveals the page, in 0.2 s; the
       Backpack's engine-drawn avatar appears only after the black frame. Switching between menu pages

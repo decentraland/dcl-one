@@ -109,16 +109,18 @@ export interface ShopCapabilities {
 }
 
 /**
- * `shop.balance`'s params. `mana`: the Shop's header asks for the MANA too (ShopBalance's `mana` and `ethereumMana`), read
- * from the chain; without it only the Credits are read (the HUD's Credits counter, the lobby).
+ * `shop.balance`'s params. `mana: true`: the Shop's header, which shows the MANA (ShopBalance's `mana` and `ethereumMana`,
+ * read from the chain); the shell loads the Shop's code to answer it. `mana: false`: the Credits alone (the HUD's Credits
+ * counter, the lobby), never waiting on the chain. No params: a HUD from before them, answered as it was, the MANA too
+ * once the Shop's code is loaded.
  */
 export interface ShopBalanceParams {
   mana?: boolean
 }
 
-/** Whether a `shop.balance` request asks for the MANA too (ShopBalanceParams). */
+/** Whether a `shop.balance` request wants the MANA too (ShopBalanceParams): any but one that says `mana: false`. */
 export const balanceAsksMana = (params: unknown): boolean =>
-  typeof params === 'object' && params !== null && (params as ShopBalanceParams).mana === true
+  !(typeof params === 'object' && params !== null && (params as ShopBalanceParams).mana === false)
 
 export interface ShopBalance {
   v: typeof SHOP_PROTOCOL
@@ -126,14 +128,14 @@ export interface ShopBalance {
   credits: number
   /**
    * The MANA the buyer holds on the chain the Shop settles on, in wei as a decimal string, for a buyer signed in with a
-   * self-custody wallet, whether or not MANA pays here (capabilities' `mana`). Sent only when the request asks for it
+   * self-custody wallet, whether or not MANA pays here (capabilities' `mana`). Not sent to a request for the Credits alone
    * (ShopBalanceParams); absent for any other buyer, and when it couldn't be read in time.
    */
   mana?: string
   /**
    * The MANA the buyer holds on Ethereum (a NAME's currency), in wei as a decimal string, for a buyer signed in with a
-   * self-custody wallet. Sent only when the request asks for it (ShopBalanceParams); absent for any other buyer, and
-   * when it couldn't be read in time.
+   * self-custody wallet. Not sent to a request for the Credits alone (ShopBalanceParams); absent for any other buyer,
+   * and when it couldn't be read in time.
    */
   ethereumMana?: string
 }

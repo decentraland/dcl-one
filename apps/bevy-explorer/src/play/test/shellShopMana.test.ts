@@ -364,11 +364,18 @@ describe('the in-world purchase with MANA', () => {
       expect(unread.answer.credits).toEqual(expect.any(Number))
     })
 
-    it('reads no MANA for a balance that doesn’t ask for it: the Credits counter never waits on the chain', async () => {
-      for (const params of [undefined, {}, { mana: false }, { mana: 'true' }]) {
+    it('reads no MANA for the Credits alone: the Credits counter never waits on the chain', async () => {
+      const p = page(world(), {})
+      expect(await p.shell.request('shop.balance', { mana: false })).toEqual({ v: 1, credits: expect.any(Number) })
+      expect(p.manaReads).toEqual([])
+    })
+
+    it('answers a Shop header from before the balance params as it was: capabilities with MANA, then the MANA held', async () => {
+      for (const params of [undefined, {}]) {
         const p = page(world(), {})
-        expect(await p.shell.request('shop.balance', params)).toEqual({ v: 1, credits: expect.any(Number) })
-        expect(p.manaReads).toEqual([])
+        expect(await p.shell.request('shop.capabilities', undefined)).toMatchObject({ mana: true })
+        expect(await p.shell.request('shop.balance', params)).toMatchObject({ credits: expect.any(Number), mana: (40n * WEI).toString() })
+        expect(p.manaReads).toContain(CHAIN.ETHEREUM)
       }
     })
 

@@ -8,9 +8,9 @@ import { SHOP_METHODS, SHOP_PROTOCOL, type ShopBalance, type ShopBalanceParams }
 const BALANCE_TIMEOUT_MS = 15_000
 
 /**
- * The shell's balance answer: null where there is no account to read for (signed out, a guest). `params.mana`: the MANA
- * too, as the Shop's header shows it (ShopBalanceParams). Throws when the shell fails or answers in another protocol
- * version, which is no answer this app can read.
+ * The shell's balance answer: null where there is no account to read for (signed out, a guest). `params.mana`: true for
+ * the MANA too, as the Shop's header shows it, false for the Credits alone (ShopBalanceParams). Throws when the shell
+ * fails or answers in another protocol version, which is no answer this app can read.
  */
 export async function readBalance(params?: ShopBalanceParams): Promise<ShopBalance | null> {
   const answer = await shellRequest<ShopBalance | null>(SHOP_METHODS.balance, params, BALANCE_TIMEOUT_MS)

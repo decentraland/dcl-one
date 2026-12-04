@@ -15,7 +15,8 @@ export const credits: HostCredits | null = inShell
         try {
           // The Shop's own read, loaded when first asked for: none of the Shop's reads load with the host.
           const { readBalance } = await import('@dcl/one-ui/apps/shop/balance')
-          const answer = await readBalance()
+          // The Credits alone: the counter never waits on the MANA reads the Shop's header asks for.
+          const answer = await readBalance({ mana: false })
           return answer != null && Number.isFinite(answer.credits) ? answer.credits : null
         } catch {
           return null
