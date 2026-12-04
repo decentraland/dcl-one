@@ -37,6 +37,7 @@ pub mod notifications;
 pub mod nul_guard;
 pub mod openapi;
 pub mod parcel;
+pub mod postgres;
 pub mod query_params;
 pub mod routing;
 pub mod rpc;
