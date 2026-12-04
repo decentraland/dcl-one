@@ -131,3 +131,20 @@ it("updates the card's viewer on a detail write and invalidates the profile and 
   await waitFor(() => expect(client.getQueryData(key)).toEqual({ liked: null, favorite: false }));
   for (const list of lists) expect(client.getQueryState(list)?.isInvalidated).toBe(true);
 });
+
+it("shows the saved-actions spinner during a retry after a failed read", async () => {
+  const user = userEvent.setup();
+  signIn();
+  vi.mocked(signedGetJSON)
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockImplementationOnce(() => new Promise(() => {}));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  mount(0, client);
+  const group = screen.getByRole("group", { name: "Rate and save this place" });
+  await waitFor(() => expect(client.getQueryState(placesKeys.viewer(IDENTITY.signer, PLACE_ID))?.status).toBe("error"));
+  expect(group.getAttribute("aria-busy")).toBeNull();
+  await user.click(button("Like"));
+  expect(await screen.findByRole("progressbar", { name: "Loading saved place actions" })).toBeTruthy();
+  expect(group.getAttribute("aria-busy")).toBe("true");
+  expect(postJSON).not.toHaveBeenCalled();
+});

@@ -11,7 +11,7 @@ use bevy::{
     asset::{LoadState, RenderAssetTransferPriority},
     ecs::system::SystemParam,
     gltf::{Gltf, GltfExtras, GltfLoaderSettings},
-    pbr::{ExtendedMaterial, NotShadowCaster},
+    pbr::NotShadowCaster,
     platform::{
         collections::{HashMap, HashSet},
         time::Instant,
@@ -65,7 +65,9 @@ use dcl_component::{
 };
 use dcl_types::interface::{ComponentPosition, CrdtType};
 use ipfs::{EntityDefinition, IpfsAssetServer};
-use scene_material::{SceneBound, SceneBounds, SceneMaterial};
+use scene_material::{
+    gltf_scene_material, insert_gltf_scene_material, SceneBound, SceneBounds, SceneMaterial,
+};
 
 use super::{
     animation::{Clips, PlaysOnce},
@@ -1310,18 +1312,10 @@ impl NodeProcessing<'_, '_> {
                             return Err(MissingMaterial);
                         };
 
-                        // materials with anisotropy were causing issues
-                        // see https://github.com/decentraland/bevy-explorer/issues/424
-                        let mut base_clone = base.clone();
-                        base_clone.anisotropy_strength = 0.;
-                        // a glTF occlusion texture does not darken the ambient light:
-                        // scene materials take it at full strength (see decisions.md)
-                        base_clone.occlusion_texture = None;
-
-                        let h_scene_material = bound_mats.add(ExtendedMaterial {
-                            base: base_clone,
-                            extension: SceneBound::new(scene_bounds, config.graphics.oob),
-                        });
+                        let h_scene_material = bound_mats.add(gltf_scene_material(
+                            base,
+                            SceneBound::new(scene_bounds, config.graphics.oob),
+                        ));
                         resource_lookup
                             .materials
                             .insert(h_material.0.clone(), h_scene_material.clone());
@@ -1329,16 +1323,9 @@ impl NodeProcessing<'_, '_> {
                         *tracker.0.entry("Unique Materials").or_default() += 1;
                         h_scene_material
                     };
-                if bound_mats
-                    .get(&h_scene_material)
-                    .is_some_and(|mat| mat.base.unlit)
-                {
-                    commands.entity(spawned_ent).try_insert(NotShadowCaster);
-                }
-                commands
-                    .entity(spawned_ent)
-                    .try_insert(MeshMaterial3d(h_scene_material))
-                    .try_insert(GltfMaterialName(material_name));
+                let mut mesh = commands.entity(spawned_ent);
+                insert_gltf_scene_material(&mut mesh, h_scene_material, bound_mats);
+                mesh.try_insert(GltfMaterialName(material_name));
             }
             *tracker.0.entry("Materials").or_default() += 1;
 

@@ -78,6 +78,7 @@ const ANSWERED_LATER: &[&str] = &[
     "op_get_welcome",
     "op_accept_terms",
     "op_get_official_wallets",
+    "op_get_feature_flags",
     "op_get_satellite_view",
     "op_get_satellite_tile",
     "op_get_world_access",
@@ -278,6 +279,10 @@ async fn op(state: Rc<RefCell<impl State>>, name: &str, args: Vec<Value>) -> Rep
         "op_get_welcome" => answered(system_api::op_get_welcome(state).await),
         "op_accept_terms" => answered(system_api::op_accept_terms(state).await),
         "op_get_official_wallets" => answered(system_api::op_get_official_wallets(state).await),
+        "op_get_feature_flags" => {
+            let (names,) = given(args, 1)?;
+            answered(system_api::op_get_feature_flags(state, names).await)
+        }
         "op_get_satellite_view" => answered(system_api::op_get_satellite_view(state).await),
         "op_get_satellite_tile" => {
             let (path,) = given(args, 1)?;
@@ -725,8 +730,6 @@ mod tests {
                     .unwrap_or(rest.len());
                 &rest[..end]
             })
-            // what the module's `getPermissionTypes` calls is an op in no engine
-            .filter(|name| *name != "getPermissionTypes")
             .collect();
         let at_once: BTreeSet<&str> = ANSWERED_AT_ONCE.iter().copied().collect();
         let later: BTreeSet<&str> = ANSWERED_LATER.iter().copied().collect();
