@@ -10,6 +10,7 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import type { AnimationTick } from './animation-parameters'
 import { LOCOMOTION } from './character-animator'
+import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from './constants'
 import { type AvatarSounds, type Foot, type Footstep, LAND_DROP, type SoundTick } from './sounds'
 
 // m: a landing makes its dust only when its fall started more than this above it, so a step off a curb stays quiet:
@@ -218,16 +219,28 @@ const RING_PARTICLES: PBParticleSystem = {
   bursts: { values: [{ time: 0, count: 20 }] },
 };
 
-// A burst holds its slot from its play to the first tick its particles are gone, then STOPPED_TICKS ticks more: its
-// lifetime rounded up to whole ticks, plus two ticks.
-//
-// A jump's and a landing's puff. Jumps come at most once a DUST_INTERVAL, as do landings, so while a puff holds its slot
-// less than two intervals (0.5 s) each holds at most two slots: 0.2 s plus two ticks is about 0.27 s at 30 fps, and
-// stays under 0.5 s for ticks up to 0.1 s. Longer ticks may drop a puff.
-export const DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_BACK, poolSize: 4 };
-// Air jumps come at least AIR_JUMP_COOLDOWN (0.32 s) apart, so three slots hold every ring while a ring holds its slot
-// less than 0.96 s: 0.2 s plus at most three ticks stays under that for ticks up to 0.25 s, the longest the scene runs.
-export const RING: BurstEffect = { particles: RING_PARTICLES, rotation: UP, poolSize: 3 };
+// The slots that hold every burst of `lifetime` s for events at least `interval` s apart, on ticks of any length up to
+// `tick` s. A burst holds its slot from its play to the first tick its particles are gone, less than a tick after their
+// lifetime, then STOPPED_TICKS ticks more: less than its lifetime and STOPPED_TICKS + 1 ticks. An event finds the slot
+// of the one that many slots before it armed again once that hold is at most that many intervals.
+export function slotsFor(lifetime: number, interval: number, tick: number): number {
+  return Math.ceil((lifetime + (STOPPED_TICKS + 1) * tick) / interval);
+}
+
+// s: the longest tick on which no jump's or landing's puff is dropped. Longer ticks may drop one.
+export const DUST_TICK = 0.1;
+// A jump's and a landing's puff. Jumps come at most once a DUST_INTERVAL, as do landings, each with slots of its own.
+export const DUST: BurstEffect = {
+  particles: DUST_PARTICLES,
+  rotation: UP_AND_BACK,
+  poolSize: 2 * slotsFor(DUST_PARTICLES.lifetime!, DUST_INTERVAL, DUST_TICK),
+};
+// Air jumps come at least AIR_JUMP_COOLDOWN apart, on ticks up to MAX_TICK_TIME, the longest the scene runs.
+export const RING: BurstEffect = {
+  particles: RING_PARTICLES,
+  rotation: UP,
+  poolSize: slotsFor(RING_PARTICLES.lifetime!, AIR_JUMP_COOLDOWN, MAX_TICK_TIME),
+};
 // A walking or jogging step's puff, the jump's, from two emitters on each foot; a running step's, from two more. A step
 // puffs as its sound plays (sounds.ts), so the steps' marks come at least a gait's interval apart (0.25 s running) and
 // are heard up to a tick closer, and the feet take turns, but a step the interval holds back may leave the same foot on

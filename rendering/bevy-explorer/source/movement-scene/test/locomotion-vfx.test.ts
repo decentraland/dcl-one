@@ -7,12 +7,13 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters, ModelState } from '../src/animation-parameters'
 import {
-  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
-  GliderRibbons, LocomotionVfx, MovementEventDetector, MovementEvents, MovementTick, movementTick, playerInWorld,
-  RING, RUN_DUST, UNSEEN_SIZE, WARM_UP_TIME, warmUpEffects, Wind,
+  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, DUST_TICK, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust,
+  Glide, GLIDER_RIBBONS, GliderRibbons, LocomotionVfx, MovementEventDetector, MovementEvents, MovementTick,
+  movementTick, playerInWorld, RING, RUN_DUST, slotsFor, UNSEEN_SIZE, WARM_UP_TIME, warmUpEffects, Wind,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { Foot, Footstep, STEPS } from '../src/sounds'
+import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { initialVState, setGroundHeight } from '../src/vertical'
 import { linearToSrgb, lumpAlpha, srgbToLinear } from '../tools/textures'
 import { DT, Player } from './player'
@@ -191,6 +192,49 @@ test('the pool plays as many bursts at once as it has slots and drops the rest',
   pool.tick(0)
   const claimed = Array.from({ length: DUST.poolSize + 2 }, () => pool.claim(0))
   assert.deepEqual(claimed, [...Array.from({ length: DUST.poolSize }, (_, i) => i), undefined, undefined])
+})
+
+// The bursts a pool of `size` slots drops over 20 s for events as often as `interval` allows, on ticks of `tick()` s.
+function droppedBy(size: number, lifetime: number, interval: number, tick: () => number): number {
+  const pool = new BurstPool(size, lifetime)
+  let last = -Infinity
+  let dropped = 0
+  for (let now = 0; now < 20; now += tick()) {
+    pool.tick(now)
+    if (now - last < interval) continue
+    last = now
+    if (pool.claim(now) === undefined) dropped += 1
+  }
+  return dropped
+}
+
+test('slotsFor holds every burst of events as often as their interval allows, on any ticks up to its longest', () => {
+  const effects: [number, number, number][] = [
+    [RING.particles.lifetime!, AIR_JUMP_COOLDOWN, MAX_TICK_TIME],
+    [DUST.particles.lifetime!, DUST_INTERVAL, DUST_TICK],
+    // a longer lifetime, a shorter interval, a lifetime past a whole tick
+    [0.6, AIR_JUMP_COOLDOWN, MAX_TICK_TIME],
+    [DUST.particles.lifetime!, 0.1, DUST_TICK],
+    [0.3, 0.4, MAX_TICK_TIME],
+  ]
+  for (const [lifetime, interval, longest] of effects) {
+    const slots = slotsFor(lifetime, interval, longest)
+    const even = [1 / 60, 1 / 30, longest / 2, longest].map((t) => () => t)
+    // short ticks up to the end of a burst's lifetime, then the longest ones: its slot is held the longest
+    const uneven = Array.from({ length: 20 }, (_, seed) => {
+      const random = seeded(seed + 1)
+      return () => (random() < 0.5 ? 0.001 : longest * (0.5 + random() / 2))
+    })
+    for (const tick of [...even, ...uneven]) {
+      assert.equal(droppedBy(slots, lifetime, interval, tick), 0, `${slots} slots: ${lifetime} s every ${interval} s`)
+    }
+  }
+  assert.equal(slotsFor(0.6, AIR_JUMP_COOLDOWN, MAX_TICK_TIME), 5, 'a longer lifetime takes more slots')
+  assert.equal(RING.poolSize, slotsFor(RING.particles.lifetime!, AIR_JUMP_COOLDOWN, MAX_TICK_TIME))
+  assert.equal(RING.poolSize, 3)
+  // jumps and landings each have slots of their own
+  assert.equal(DUST.poolSize, 2 * slotsFor(DUST.particles.lifetime!, DUST_INTERVAL, DUST_TICK))
+  assert.equal(DUST.poolSize, 4)
 })
 
 // The highest and lowest particle counts of a burst effect: its bursts that always play, and all of them.
