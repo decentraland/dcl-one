@@ -244,6 +244,8 @@ function selectAnimation(): MovementAnimation {
   const pose = animator.update(params, tickTime);
   const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(locomotion)
     : pose.scene === 'glidePose' ? glidePoseAnimation(horizontalSpeed, pose.entered)
+    : pose.scene === 'fall'
+      ? fallAnimation(animationParameters.fallClip(pose.state, pose.entered, params, activeAnimationState, stepTime), pose.speed)
     : { src: pose.clip!, speed: pose.speed, loop: pose.loop, idle: true, transitionSeconds: pose.blend, sounds: [] };
   if (pose.entered) {
     animation.transitionSeconds = pose.blend;
@@ -257,6 +259,11 @@ function selectAnimation(): MovementAnimation {
   ];
   if (sounds.length > 0) animation.sounds = [...(animation.sounds ?? []), ...sounds];
   return animation;
+}
+
+// A fall state's loop or the slide (animation-parameters.ts), at the state's speed.
+function fallAnimation({ src, speed, playbackTime, transitionSeconds }: LocomotionClip, stateSpeed: number): MovementAnimation {
+  return { src, speed: speed * stateSpeed, loop: true, idle: true, transitionSeconds, playbackTime, sounds: [] };
 }
 
 // The clip, its speed, its start and its cross-fade come from the animation parameters, so the ground and the jump

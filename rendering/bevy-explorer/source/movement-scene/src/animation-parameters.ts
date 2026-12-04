@@ -1,7 +1,7 @@
 // The avatar animator's parameters (character-animator.ts) from the movement model, updated once per tick, and the
 // rules that read them. index.ts feeds it the model's state and plays the animator; the tests drive the same wiring.
-import { Animator, dominant, Params, treeLength } from './animator';
-import { CHARACTER_ANIMATOR, LOCOMOTION, MOVEMENT_TREE } from './character-animator';
+import { Animator, dominant, Params, Tree, treeLength } from './animator';
+import { CHARACTER_ANIMATOR, LOCOMOTION, MOVEMENT_TREE, SLIDE } from './character-animator';
 import { GlideProp } from './glide-prop';
 import { settings } from './settings';
 
@@ -21,6 +21,8 @@ export const EMOTE_MOVE_BLEND = 0.1; // movement blend above which a requested e
 // The slide blend eases toward 1 while the avatar slides, and back to 0, at SLIDE_BLEND_RATE per second. The avatar
 // slides on a face at least SLIDE_ANGLE degrees steep; it is stuck there while it moves at most STUCK_MOVE in a tick.
 const SLIDE_BLEND_RATE = 7;
+// The cross-fade (s) between a fall state's loop and the slide: the time the slide blend takes over its whole range.
+export const SLIDE_FADE = 1 / SLIDE_BLEND_RATE;
 export const SLIDE_ANGLE = 80;
 const STUCK_MOVE = Math.sqrt(1e-5); // m
 
@@ -46,8 +48,9 @@ export type AnimationTick = {
   locomotion: LocomotionClip; // the clip the Movement state plays on this tick
 };
 
-// playbackTime (s of the clip): where the clip starts, set only on the tick it takes over from another gait's clip.
-// transitionSeconds: the cross-fade into the clip when it takes over from the last tick's (settings.ts).
+// The clip that a state whose clip the scene picks (Movement, the fall states) plays on this tick.
+// playbackTime (s of the clip): where the clip starts, set only on the tick it takes over from another clip of the
+// state's tree. transitionSeconds: the cross-fade into the clip when it takes over from the last tick's.
 export type LocomotionClip = { src: string; speed: number; playbackTime?: number; transitionSeconds: number };
 
 // The clip the engine plays, as it last reported it (AvatarMovementInfo.activeAnimationState).
@@ -67,6 +70,9 @@ export class AnimationParameters {
   private prevLocomotion: string | undefined = undefined;
   // Slide blend: 0 the fall, 1 the slide.
   slideBlend = 0;
+  // The fall loop the current fall state started on, and the clip it played last tick.
+  private fall: string | undefined = undefined;
+  private prevFall: string | undefined = undefined;
 
   constructor(private readonly random: () => number = () => Math.random()) {}
 
@@ -108,6 +114,26 @@ export class AnimationParameters {
     };
     this.prevLocomotion = src;
     return { params, jumpingOrFalling, newJump, locomotion };
+  }
+
+  // The clip a fall state (Down, Long Fall) plays on this tick, after the animator's update with these parameters;
+  // `entered`: the state started on it. The state's tree has the slide at SlideBlend 1, and the scene plays its
+  // dominant child, as the renderer plays one clip at a time. The fall loop is the child the state starts on with no
+  // slide (Down's tier is picked when the state starts). The slide takes over while the slide blend is 0.5 or more and
+  // gives way below it, each cross-fading over SLIDE_FADE from the normalized time of the clip it replaces, as the
+  // tree's children share their normalized time. On the tick the state starts, its transition sets the start and the
+  // cross-fade (index.ts).
+  fallClip(state: string, entered: boolean, p: Params, played?: PlayedClip, stepTime = 0): LocomotionClip {
+    if (entered || this.fall === undefined) {
+      const { tree } = CHARACTER_ANIMATOR.states[state].motion as { tree: Tree };
+      this.fall = dominant(tree, { ...p, SlideBlend: 0 }).clip;
+      this.prevFall = undefined;
+    }
+    const src = Number(p.SlideBlend ?? 0) >= 0.5 ? SLIDE : this.fall;
+    const prev = this.prevFall;
+    this.prevFall = src;
+    const playbackTime = prev !== undefined && src !== prev ? sharedPhaseSeek(src, prev, played, stepTime) : undefined;
+    return { src, speed: 1, playbackTime, transitionSeconds: SLIDE_FADE };
   }
 
   // The movement blend over this tick, on the ground and in the air alike. With no movement input its target is 0
@@ -161,6 +187,12 @@ const GAIT_CLIPS: string[] = [LOCOMOTION.walk, LOCOMOTION.jog, LOCOMOTION.run];
 // starts the clip at its first frame; the tick the Movement state starts takes its transition's start (index.ts).
 function gaitClipSeek(src: string, prev: string | undefined, played: PlayedClip | undefined, stepTime: number): number | undefined {
   if (src === prev || !GAIT_CLIPS.includes(src) || prev === undefined || !GAIT_CLIPS.includes(prev)) return undefined;
+  return sharedPhaseSeek(src, prev, played, stepTime);
+}
+
+// Where `src` starts when it takes over from `prev`, a clip of the same tree: at the normalized time the engine plays
+// `prev`, this frame's step included. Undefined unless the engine's last report is of `prev`.
+function sharedPhaseSeek(src: string, prev: string, played: PlayedClip | undefined, stepTime: number): number | undefined {
   if (played === undefined || played.src !== prev || !(played.duration > 0)) return undefined;
   const phase = ((played.playbackTime + stepTime * played.speed) / played.duration) % 1;
   return phase * CHARACTER_ANIMATOR.clips[src].length;

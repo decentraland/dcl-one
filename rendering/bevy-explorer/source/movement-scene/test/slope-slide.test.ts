@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { animationGrounded, AnimationParameters, nextSlideBlend, SLIDE_ANGLE, slopeContact } from '../src/animation-parameters'
+import {
+  animationGrounded, AnimationParameters, LocomotionClip, nextSlideBlend, PlayedClip, SLIDE_ANGLE, SLIDE_FADE, slopeContact,
+} from '../src/animation-parameters'
 import { Animator, Pose } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
@@ -12,19 +14,23 @@ const DT = 1 / 60
 // the model stands on the ground, the distance moved over the tick (m) and the vertical speed (m/s).
 type Tick = { steepAngle: number; grounded: boolean; moved: number; vy: number }
 
-// The animation parameters and the base layer fed the slope as the scene feeds them each tick, jogging.
+// The animation parameters and the base layer fed the slope as the scene feeds them each tick, jogging. `fall`: the
+// clip a fall state plays on the tick, as the scene picks it; `played`, the engine's last report.
 class SlopeAnimation {
   readonly parameters = new AnimationParameters()
   readonly animator = new Animator(CHARACTER_ANIMATOR)
   isGrounded = true
+  fall: LocomotionClip | undefined = undefined
 
-  update(t: Tick): Pose {
+  update(t: Tick, played?: PlayedClip): Pose {
     const { params } = this.parameters.update({
       gait: 'jog', horizontalSpeed: 8, verticalSpeed: t.vy, grounded: t.grounded, jumpCount: 0, isDoubleJump: false,
       jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, steepAngle: t.steepAngle, moved: t.moved,
     }, DT)
     this.isGrounded = params.IsGrounded === true
-    return this.animator.update(params, DT)
+    const pose = this.animator.update(params, DT)
+    this.fall = pose.scene === 'fall' ? this.parameters.fallClip(pose.state, pose.entered, params, played, DT) : undefined
+    return pose
   }
 }
 
@@ -36,7 +42,7 @@ function slideDown(angle: number, seconds: number): [string, string][] {
   const entered: [string, string][] = []
   for (let i = 1; i <= seconds * 60; i++) {
     const pose = a.update({ steepAngle: angle, grounded: false, moved: 0.1, vy: -10 * i * DT })
-    if (pose.entered) entered.push([pose.state, pose.clip ?? pose.scene!])
+    if (pose.entered) entered.push([pose.state, a.fall?.src ?? pose.clip ?? pose.scene!])
   }
   return entered
 }
@@ -100,4 +106,48 @@ test('Down goes on to Long Fall only while the slide blend is below 0.5', () => 
   const held = inDown()
   for (let i = 0; i < 60; i++) assert.equal(held.update(longFall(0.5), DT).state, 'Down')
   assert.equal(inDown().update(longFall(0.49), DT).state, 'Long Fall')
+})
+
+test('a slide that starts in Down takes over from the fall loop at half the slide blend and gives way at half', () => {
+  const a = new SlopeAnimation()
+  for (let i = 0; i < 30; i++) a.update({ steepAngle: 0, grounded: true, moved: 0.13, vy: 0 })
+  for (let i = 0; i < 30; i++) a.update({ steepAngle: 0, grounded: false, moved: 0.1, vy: -4 })
+  assert.equal(a.animator.state, 'Down')
+  assert.equal(a.fall?.src, ANIM + 'Jog_Jump_Fall_Loop.glb')
+  // the engine plays the fall loop a quarter of a second in
+  const fallLoop: PlayedClip = { src: ANIM + 'Jog_Jump_Fall_Loop.glb', speed: 1, playbackTime: 0.25, duration: 40 / 60 }
+  const slide = { steepAngle: 85, grounded: false, moved: 0.1, vy: -4 }
+  const clips: string[] = []
+  for (let i = 0; i < 4; i++) {
+    a.update(slide, fallLoop)
+    clips.push(a.fall!.src)
+    assert.equal(a.fall!.playbackTime, undefined)
+  }
+  assert.deepEqual(clips, Array(4).fill(ANIM + 'Jog_Jump_Fall_Loop.glb'), 'the slide blend is below 0.5 for 4 ticks')
+  a.update(slide, fallLoop)
+  assert.equal(a.animator.state, 'Down')
+  assert.equal(a.fall!.src, ANIM + 'Slide.glb')
+  assert.equal(a.fall!.transitionSeconds, SLIDE_FADE)
+  assert.ok(Math.abs(a.fall!.playbackTime! - (0.25 + DT)) < 1e-9, 'it starts at the fall loop\'s normalized time')
+  a.update(slide)
+  assert.equal(a.fall!.playbackTime, undefined, 'set only on the tick it takes over')
+  // off the face, the fall loop the state started on comes back once the slide blend drops below 0.5: 0.7, 0.58, 0.47
+  const off = { steepAngle: 0, grounded: false, moved: 0.1, vy: -4 }
+  a.update(off)
+  assert.equal(a.fall!.src, ANIM + 'Slide.glb')
+  a.update(off)
+  assert.equal(a.animator.state, 'Down')
+  assert.equal(a.fall!.src, ANIM + 'Jog_Jump_Fall_Loop.glb')
+  assert.equal(a.fall!.transitionSeconds, SLIDE_FADE)
+})
+
+test('a slide that starts in a long fall takes over from the long fall loop', () => {
+  const a = new SlopeAnimation()
+  for (let i = 0; i < 30; i++) a.update({ steepAngle: 0, grounded: true, moved: 0.13, vy: 0 })
+  for (let i = 0; i < 60; i++) a.update({ steepAngle: 0, grounded: false, moved: 0.1, vy: -10 })
+  assert.equal(a.animator.state, 'Long Fall')
+  assert.equal(a.fall?.src, ANIM + 'Long_Fall_Loop.glb')
+  for (let i = 0; i < 5; i++) a.update({ steepAngle: 85, grounded: false, moved: 0.1, vy: -10 })
+  assert.equal(a.animator.state, 'Long Fall')
+  assert.equal(a.fall?.src, ANIM + 'Slide.glb')
 })
