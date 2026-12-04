@@ -401,8 +401,9 @@ below the limit that the step names: the delete takes one to two minutes.
 
 `BEVY_E2E_WINDOWS_RUNNER` stays the separate switch for the GPU scenarios job, the one
 privileged job on a variable because GitHub hosts no such machine; its runner must serve no
-`RUNNER_*` label. The benchmark legs keep their laptop labels from
-`tooling/benchmark-inputs.py`. The job that holds the UI library's Figma file key (`key-scan`
+`RUNNER_*` label. Benchmark laptop registration and job scheduling belong to
+`decentraland/performance-testing`. When remote benchmarking is enabled, dcl-one automatically submits eligible builds of PRs labelled `performance-suite` (a temporary limit, until the laptops can take every Explorer PR) through the
+[GitHub App dispatcher](../.github/workflows/bevy-explorer-benchmark-dispatch.yml). The job that holds the UI library's Figma file key (`key-scan`
 in `ui-library-key-scan.yml`) follows the same rule under its own check, the key reader
 policy (`library/ui/figma/test/workflows.test.ts`).
 
@@ -410,9 +411,9 @@ policy (`library/ui/figma/test/workflows.test.ts`).
 | --- | --- | ---: | --- |
 | `RUNNER_LINUX_X86_UBUNTU_22_04` | `ubuntu-22.04` | 1 | bevy-explorer-headless-build |
 | `RUNNER_LINUX_X86_UBUNTU_22_04_16CORE` | `ubuntu-22.04-16core` | 1 | bevy-explorer-ci |
-| `RUNNER_LINUX_X86_UBUNTU_24_04` | `ubuntu-24.04` | 3 | bevy-explorer-ci, bevy-explorer-scenes, creator-hub-e2e |
+| `RUNNER_LINUX_X86_UBUNTU_24_04` | `ubuntu-24.04` | 4 | bevy-explorer-ci (2), bevy-explorer-scenes, creator-hub-e2e |
 | `RUNNER_LINUX_X86_UBUNTU_24_04_16CORE` | `ubuntu-24.04-16core` | 3 | bevy-explorer-ci (3) |
-| `RUNNER_LINUX_X86` | `ubuntu-26.04` | 47 | apis-sites-compile (2), apis-sites-images (4), bevy-explorer-benchmark (2), bevy-explorer-ci (4), bevy-explorer-ci-status (3), bevy-explorer-e2e, bevy-explorer-headless, bevy-explorer-images (2), bevy-explorer-scenes, creator-hub-asset-packs (2), creator-hub-build, creator-hub-ci (2), creator-hub-inspector, creator-hub-lint, creator-hub-tests, creator-hub-typechecking, development (6), gateway-images, protocol, sdk (2), sdk-release (1), social-captures, social-voice-release, structure (2), ui-library (2), uuav |
+| `RUNNER_LINUX_X86` | `ubuntu-26.04` | 53 | apis-sites-compile (2), apis-sites-images (4), bevy-explorer-ci (6), bevy-explorer-ci-status (3), bevy-explorer-e2e, bevy-explorer-headless, bevy-explorer-images (2), bevy-explorer-scenes, cast-presenter, creator-hub-asset-packs (2), creator-hub-build, creator-hub-ci (2), creator-hub-inspector, creator-hub-lint, creator-hub-tests, creator-hub-typechecking, development (7), gateway-images, message-router, protocol, rust-deps, sdk (3), sdk-release, social-captures, social-voice-release, structure (2), ui-library (3), uuav |
 | `RUNNER_LINUX_ARM` | `ubuntu-26.04-arm` | 4 | apis-sites-compile, apis-sites-images, bevy-explorer-images, gateway-images |
 | `RUNNER_WINDOWS` | `windows-2025` | 2 | bevy-explorer-e2e, uuav |
 | `RUNNER_WINDOWS_16CORE` | `windows-2025-16core` | 2 | bevy-explorer-ci, bevy-explorer-headless-build |
