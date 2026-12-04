@@ -10,19 +10,21 @@ const cacheSource = await readFile(new URL('../../bevy-explorer/source/deploy/we
 // tools/package.py writes the published build's content-hashed names into FILES.
 const PACKAGED = { 'pkg/': './pkg.0123456789abcdef/', 'pkg-gl/': './pkg-gl.fedcba9876543210/' };
 
-async function preview(backend, missingCache = false, files = null, initialise = async () => {}) {
+async function preview(backend, missingCache = false, files = null, initialise = async () => {}, query = '&disableDefaultEmotes=true') {
   const messages = [];
   const imports = [];
   const trims = [];
   const fetches = [];
+  const commands = [];
+  const listeners = {};
   let started = false;
   const window = {
     innerWidth: 700, innerHeight: 700,
-    addEventListener() {},
+    addEventListener(type, listener) { listeners[type] = listener; },
     postMessage(message) { messages.push(message); },
   };
   window.parent = window;
-  const location = new URL(`https://preview.invalid/?backend=${backend}&disableDefaultEmotes=true`);
+  const location = new URL(`https://preview.invalid/?backend=${backend}${query}`);
   const context = createContext({
     window, location, navigator: {}, URL, URLSearchParams, setTimeout, performance,
     fetch: async (...args) => { fetches.push(args); return { fetched: args }; },
@@ -54,7 +56,7 @@ async function preview(backend, missingCache = false, files = null, initialise =
             trims.push(window.__contentCacheTrim(1024, false, []));
             started = true;
           });
-          this.setExport('preview_command', () => {});
+          this.setExport('preview_command', (json) => { commands.push(JSON.parse(json)); });
         }, { context });
       }
       await dependency.link(() => assert.fail('unexpected static import'));
@@ -64,7 +66,12 @@ async function preview(backend, missingCache = false, files = null, initialise =
   });
   await module.link(() => assert.fail('unexpected static import'));
   await module.evaluate();
-  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, imports, trims, fetches, started: () => started };
+  // a host's `update` message; the page's listener is async, so wait for the apply it starts
+  const update = async (options) => {
+    await listeners.message({ data: { type: 'update', payload: { options } } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, imports, trims, fetches, started: () => started };
 }
 
 for (const backend of ['webgpu', 'webgl2']) {
@@ -126,4 +133,27 @@ test('the second failure is reported', async () => {
   const errors = page.messages.filter(message => message.type === 'error');
   assert.equal(errors.length, 1);
   assert.match(errors[0].payload.message, /^renderer failed to start/);
+});
+
+// the emote commands the page sent to the engine, in order
+const emoteCommands = (commands) => commands.filter(command => command.op === 'emote' || command.op === 'stopEmote');
+
+test('an update replaces the one before it', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&emote=dance');
+  await page.boot();
+  await page.update({ emote: 'wave' });
+  await page.update({});
+  const emotes = emoteCommands(page.commands).filter(command => command.op === 'emote');
+  assert.equal(emotes.length, 3);
+  assert.match(emotes.at(-1).urn, /dance/);
+});
+
+test("an undefined key in an update clears the URL's value", async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&emote=dance');
+  await page.boot();
+  const before = page.commands.length;
+  await page.update({ emote: undefined });
+  const after = page.commands.slice(before);
+  assert.equal(after.some(command => command.op === 'emote' && /dance/.test(command.urn)), false);
+  assert.equal(after.some(command => command.op === 'stopEmote' || (command.op === 'emote' && command.urn == null)), true);
 });
