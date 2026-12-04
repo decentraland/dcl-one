@@ -1,6 +1,6 @@
 ---
 name: beautify-release-changelog
-description: Transforms raw GitHub release notes (What's Changed with PR links and @mentions) into a verbose, user-friendly, product-ready changelog with emoji sections (✨ New & Improved, 🔧 Changes, 🐛 Fixes). By default fetches each merged PR body and writes short, well-redacted summaries suitable for release notes and product marketing. Can fetch the latest creator-hub pre-release (tag x.y.z) via curl. Use when drafting or editing a release changelog, beautifying release notes, or when the user asks for the latest pre-release changelog.
+description: Transforms raw GitHub release notes (What's Changed with PR links and @mentions), a draft changelog, or the dcl-one PRs merged for a release into a verbose, user-friendly, product-ready changelog with emoji sections (✨ New & Improved, 🔧 Changes, 🐛 Fixes). By default fetches each merged PR body and writes short, well-redacted summaries suitable for release notes and product marketing. Can fetch the latest creator-hub pre-release (tag x.y.z) via curl and update its body with gh. Use when drafting, improving or rewording a release changelog, beautifying release notes, or when the user asks for the latest pre-release changelog.
 ---
 
 # Beautify Release Changelog
@@ -11,11 +11,14 @@ Apply this skill when the user:
 
 - Pastes "What's Changed" or raw release notes and asks to beautify or format them
 - Asks to beautify the release changelog
+- Pastes a draft changelog and asks to improve it or reword some items
 - Asks for the latest creator-hub pre-release changelog (and does not paste content)
 
 ## Getting the source
 
-1. **If the user pastes release notes** — Use that content as the input and proceed to parse and beautify. You do not need a release tag in the output unless they ask.
+`decentraland/creator-hub` hosts releases only. The app's code and PRs live in `decentraland/dcl-one` under `apps/creator-hub`, which also holds the inspector and asset packs.
+
+1. **If the user pastes release notes or a draft** — Use that content as the input and proceed to parse and beautify. You do not need a release tag in the output unless they ask. Keep the items the user did not ask to change, and check each item you rewrite against its PR body (step 3).
 
 2. **If the user did not paste content** — Fetch the latest creator-hub pre-release from GitHub and use its release body:
    - Use **curl** (no dependency on `gh`): `curl -s "https://api.github.com/repos/decentraland/creator-hub/releases"`
@@ -23,6 +26,11 @@ Apply this skill when the user:
    - Further filter: keep only releases whose `tag_name` matches **x.y.z** (e.g. `0.33.4`, `0.34.0`). Use regex `^\d+\.\d+\.\d+$` on `tag_name` so only the creator-hub app pre-release is used.
    - Sort the filtered list by `published_at` descending; take the first (most recent).
    - Use that release's `body` as the "What's Changed" input. Remember the release `tag_name` and include it in the final output (e.g. "Source: release 0.34.0").
+
+3. **If the release body is empty or has no PR list** — Build the list from dcl-one:
+   - Take the window from the previous app release's `published_at` to this release's `published_at`.
+   - List the PRs: `git -C <dcl-one checkout> log origin/main --since=<previous published_at> --until=<this published_at> --format='%h %cI %s' -- apps/creator-hub` (run `git fetch origin main` first).
+   - Fetch each PR from `https://api.github.com/repos/decentraland/dcl-one/pulls/<number>`. A PR belongs to the release only if its `merged_at` is before the release's `published_at`. A PR merged later goes in the next release, even when the user calls it a fix for this one.
 
 No token is required for reading. Fetching uses curl only.
 
@@ -62,7 +70,8 @@ Use this template. Omit empty sections.
 
 ### [Feature name]
 
-[...]
+- **[Point]:** [A feature with several points takes one bullet per point.]
+- [...]
 
 ## 🔧 Changes
 
@@ -96,6 +105,10 @@ Optionally keep the "New Contributors" section and the "Full Changelog" compare 
    - **Well redacted**: Clear, welcoming language; avoid internal jargon, ticket refs, or raw technical terms unless helpful.
    - **Product-ready**: Suitable for release notes and product marketing; highlights benefits and is easy to read.
    - Bold the names of UI controls, keys and providers (**Preview**, **F**, **Cursor**).
+5. Keep it true:
+   - **One problem, one bullet.** When several PRs or draft bullets fix the same user-visible problem, merge them into one bullet. Say what went wrong and why, in user terms, then what Creator Hub does now. For example, a forced SDK update and a reload-loop fix become one bullet about scenes stuck reloading.
+   - **Only cases users can reach.** Leave out paths the release can no longer hit. For example, once `latest` has moved past a broken SDK version, new scenes cannot get that version, so the bullet covers only scenes that are already on it.
+   - **Every claim has a source.** Each statement must come from a PR body, the diff or the user. Drop anything without one, and tell the user what you dropped so they can confirm it.
 
 **Example:** If the PR title is "fix: Devtools" and the body mentions "fixes the devtools panel for inspecting scene web traffic", write the 🐛 Fixes bullet: "- **Devtools:** The panel for inspecting your scene's web traffic works again, so you can debug network requests with confidence."
 
@@ -114,15 +127,17 @@ Use only when the user asks for a short/concise changelog or when PR bodies cann
 
 ## After output: ask before updating
 
-Do **not** automatically update the GitHub release body.
+Do **not** update the GitHub release body unless the user asks.
 
 1. **Show the result** — Output the full beautified changelog. If you fetched from GitHub, include which release tag was used (e.g. "Source: release 0.34.0").
-2. **Ask the user** — Explicitly ask: "Do you want to update the release body on GitHub with this content?"
+2. **Ask the user** — Explicitly ask: "Do you want to update the release body on GitHub with this content?" Skip this question when the user's request already asked you to update the release.
 3. **If the user says yes** — Use the **`gh` CLI** for the update only. The release-body update step **requires `gh`** (installed and authenticated):
-   - Example: `gh release edit <tag> --repo decentraland/creator-hub --notes-file -` (pipe the beautified markdown), or `gh release edit <tag> --repo decentraland/creator-hub --notes "…"` with the content.
+   - Read the current body first (`gh release view <tag> --repo decentraland/creator-hub --json body`). If it is not empty, tell the user it will be replaced.
+   - Write the changelog to a file and run `gh release edit <tag> --repo decentraland/creator-hub --notes-file <file>`. Change only the notes, never the pre-release or draft flags.
+   - Read the body back and check that the new text is there, then give the user the release URL.
    - If `gh` is not available or not authenticated, tell the user to install the GitHub CLI and run `gh auth login`, then either re-run the update or run the `gh release edit` command manually with the beautified content.
 
-Fetching continues to use curl; only the update step uses `gh`.
+Fetching continues to use curl; only the update step uses `gh`. If you do read with `gh`, use `gh api` (REST), because GraphQL commands such as `gh pr list` have a separate rate limit that can run out on its own.
 
 ## Short example
 
