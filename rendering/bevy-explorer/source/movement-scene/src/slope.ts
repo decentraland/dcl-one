@@ -48,8 +48,8 @@ export const slope: Slope = noSlope();
 
 // `angle`: of the steep face the avatar rests on this tick (ground.ts, steepAngle and steepNormal; 0: none, or the
 // avatar is on the ground, climbing a step or pushed up). The move is the engine's report of the last frame, the
-// velocity it applied and the one the avatar moved at: the position the scene is sent changes only once the avatar has
-// moved 0.01 m from the last one sent, so a slow slide reads there as no move on most ticks.
+// velocity it applied and the one the avatar moved at: the transform the scene is sent changes only once the avatar has
+// moved 0.01 m, or turned over 0.0001 rad, from the last one sent, so a slow slide reads there as no move on most ticks.
 export function updateSlope(angle: number) {
   nextSlope(slope, angle, Vector3.length(prevActualVelocity), steepNormal,
     angle > 0 ? alongFace(prevRequestedVelocity, steepNormal) : 0);

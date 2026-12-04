@@ -73,13 +73,15 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
   stays closed. Faces that hold it still leave it stuck, which counts as ground: no fall speed
   builds up, a press jumps from the ground, and the reply presses down the face at 0.3m/s so the
   avatar slides again once they let it go. Stuck means that over the last frame the avatar moved
-  at most 0.19m/s and at most half the speed that frame asked of it along the face, as the
-  engine reports the frame: the position the scene is sent changes only after a 0.01m move. The
-  top of a jump against a face asks for little and the avatar makes it, so it is no stuck, and
-  jumps into the face do not climb it, at any frame rate. The edge of a step or a ledge is no
-  steep face, except the corner of a ledge over a drop deeper than the ground ray's 3.6m,
-  touched more than about 85.5 degrees from the vertical; the plane of the face the avatar
-  rested on the tick before stays a face down to its foot.
+  at most 0.19m/s and at most half the speed that frame asked of it along the face, if that was
+  at least 0.01m/s, as the engine reports the frame: the transform the scene is sent changes
+  only after a 0.01m move or a turn of over 0.0001 rad from the last one sent. The top of a jump
+  against a face asks for little and the avatar makes it, so it is no stuck, and jumps into the
+  face do not climb it, at any frame rate. The edge of a step or a ledge is no steep face, except
+  the corner of a ledge over a drop deeper than the ground ray's 3.6m, touched more than about
+  85.5 degrees from the vertical; a face with the same normal, within 1 degree, as the face the
+  avatar rested on the tick before stays a face down to its foot. Normals, not planes: near the
+  foot of a meshed slope, a seam of over 1 degree between its faces turns the slide into a fall.
 
 It reads the ground with four casts a tick: the avatar's capsule and a ray down from the feet,
 the capsule along the facing (1.3m) and a ray down onto the tread past the face that cast finds.

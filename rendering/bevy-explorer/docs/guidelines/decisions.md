@@ -1613,10 +1613,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     no steep face, and the avatar walks or falls off it. Don't copy the hang. The ray reaches
     3.6 m below the feet, and a face steeper than about 85.5° passes under the centre beyond
     that, so the corner of a ledge over a deeper drop, touched that steeply, reads as such a
-    face while the capsule touches it. A hit on the plane of the face the capsule rested on the
-    tick before stays that face whatever the ray finds: a steep face passes under the centre
-    0.3 m / cos of its angle below the bottom sphere's centre (3.4 m at 85°), so near its foot the
-    ray finds the floor in front of it, and the slide would otherwise turn into a fall there.
+    face while the capsule touches it. A hit on a face with the same normal, within 1°, as the
+    face the capsule rested on the tick before stays that face whatever the ray finds: a steep
+    face passes under the centre 0.3 m / cos of its angle below the bottom sphere's centre (3.4 m
+    at 85°), so near its foot the ray finds the floor in front of it, and the slide would
+    otherwise turn into a fall there. It compares normals, not planes, so near the foot of a
+    meshed slope a seam of over 1° between its faces still turns the slide into a fall.
   - unity-explorer keeps the slide's horizontal speed in its gravity speed once the avatar leaves
     the face, through a jump and the glider, until the ground: a slide off the end of a ramp flies
     on forward. Here only the tick past the edge moves along the face. The air move keeps none
@@ -1627,9 +1629,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     meanwhile, and a fall off the face starts at it.
   - Stuck means that over the last frame the avatar moved at most 0.19 m/s and at most half the
     speed that frame asked of it along the face (at least 0.01 m/s), as the engine reports the
-    frame: the velocity it applied and the one the avatar moved at. The position the engine
-    sends the scene changes only once the avatar has moved 0.01 m from the last one sent, so a
-    slow move reads there as none on most ticks. A stuck avatar presses down the face at 0.3 m/s,
+    frame: the velocity it applied and the one the avatar moved at. The transform the engine
+    sends the scene changes only once the avatar has moved 0.01 m, or turned over 0.0001 rad,
+    from the last one sent, so a slow move reads there as none on most ticks. A stuck avatar
+    presses down the face at 0.3 m/s,
     so it slides again once the faces let it go. unity-explorer counts a move of at most 3.2 mm
     in a frame, which depends on the frame rate, and its gravity always asks for a frame of
     speed down the face. Here a slide the faces hold asks for a frame's gravity each frame, since
