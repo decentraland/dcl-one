@@ -42,6 +42,12 @@
     animation: none;
   }
 }
+.empty {
+  margin: 0;
+  padding: 40px;
+  text-align: center;
+  color: var(--ink-45);
+}
 .options {
   display: flex;
   gap: 8px;

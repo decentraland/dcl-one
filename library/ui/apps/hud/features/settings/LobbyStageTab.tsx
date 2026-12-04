@@ -40,35 +40,41 @@ export function LobbyStageTab({ preset, offered, onPick }: { preset: string | nu
           )}
         </div>
       )}
-      <div
-        className={styles.options}
-        role="radiogroup"
-        aria-label="Lobby background"
-        onKeyDown={(e) => {
-          const next = moveFocus(e, 'radio')
-          if (next != null && looks[next] != null) onPick(looks[next].id)
-        }}
-      >
-        {looks.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            role="radio"
-            aria-checked={p.id === chosen}
-            tabIndex={p.id === chosen ? 0 : -1}
-            title={p.name}
-            className={`${styles.option} ${p.id === chosen ? styles.selected : ''}`.trim()}
-            onClick={() => onPick(p.id)}
-            onMouseEnter={() => setHovered(p.id)}
-            onMouseLeave={() => setHovered(null)}
-            onFocus={() => setHovered(p.id)}
-            onBlur={() => setHovered(null)}
-          >
-            <img className={styles.thumb} src={STAGE_BACKDROPS[p.id]} alt={p.name} />
-            {p.id === chosen && <img className={styles.check} src={checkmark} alt="" width={20} height={20} />}
-          </button>
-        ))}
-      </div>
+      {looks.length === 0 ? (
+        <p className={styles.empty} role="status">
+          Loading backgrounds…
+        </p>
+      ) : (
+        <div
+          className={styles.options}
+          role="radiogroup"
+          aria-label="Lobby background"
+          onKeyDown={(e) => {
+            const next = moveFocus(e, 'radio')
+            if (next != null && looks[next] != null) onPick(looks[next].id)
+          }}
+        >
+          {looks.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              role="radio"
+              aria-checked={p.id === chosen}
+              tabIndex={p.id === chosen ? 0 : -1}
+              title={p.name}
+              className={`${styles.option} ${p.id === chosen ? styles.selected : ''}`.trim()}
+              onClick={() => onPick(p.id)}
+              onMouseEnter={() => setHovered(p.id)}
+              onMouseLeave={() => setHovered(null)}
+              onFocus={() => setHovered(p.id)}
+              onBlur={() => setHovered(null)}
+            >
+              <img className={styles.thumb} src={STAGE_BACKDROPS[p.id]} alt={p.name} />
+              {p.id === chosen && <img className={styles.check} src={checkmark} alt="" width={20} height={20} />}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

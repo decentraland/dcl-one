@@ -786,6 +786,8 @@ export function deliverNametag(
 
 export function registerAvatarPreview(ctx: Ctx): void {
   loadOfferedPresets(ctx)
+  // a page that starts listening late missed the answer, and may never report a lobby region
+  ctx.on('hello', () => tellOfferedPresets(ctx))
   // The lobby page under the Backpack keeps reporting its region: its latest report, for when the
   // Backpack closes and the lobby had no stage to set aside (it opened under the Backpack).
   let lobbyUnder: EngineViewportRequest | null = null

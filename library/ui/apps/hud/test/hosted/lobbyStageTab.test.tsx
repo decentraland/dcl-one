@@ -42,8 +42,10 @@ describe('Settings → Lobby', () => {
     expect(screen.getByRole('radio', { name: 'Holidays 2026' })).toHaveAttribute('aria-checked', 'true')
   })
 
-  it('shows no look and no preview while none is known to be on offer', () => {
+  it('says the backgrounds are loading, with no look and no preview, while none is known to be on offer', () => {
     render(<LobbyStageTab preset={null} offered={[]} onPick={vi.fn()} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Loading backgrounds…')
+    expect(screen.queryByRole('radiogroup')).toBeNull()
     expect(screen.queryAllByRole('radio')).toHaveLength(0)
     expect(screen.queryByRole('img')).toBeNull()
   })

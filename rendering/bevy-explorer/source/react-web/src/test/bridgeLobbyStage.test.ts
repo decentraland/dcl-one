@@ -89,10 +89,11 @@ async function openLobby(offer: (() => Promise<string[]>) | undefined) {
     push: () => undefined
   } as unknown as Ctx
   registerAvatarPreview(ctx)
+  const hello = (): void => handlers.get('hello')!({ kind: 'hello' } as PageToScene)
   const report = (stagePreset?: string): void => handlers.get('engineViewport')!({ kind: 'engineViewport', region: 'lobby', rect: LOBBY, dpr: 1, stagePreset } as PageToScene)
   const shown = (): unknown[] => setLobbyStage.mock.calls.map(([stage]) => (stage as { preset: string } | null)?.preset ?? null)
   const told = (): string[][] => sent.filter((m) => m.kind === 'lobbyStagePresets').map((m) => (m as { ids: string[] }).ids)
-  return { report, shown, told }
+  return { hello, report, shown, told }
 }
 
 const settled = async (): Promise<void> => {
@@ -119,6 +120,19 @@ describe('the lobby stage and the looks on offer', () => {
     expect(h.shown()).toEqual(['holidays-2026', 'game-world', 'holidays-2026'])
     // the page is told again with every report
     expect(h.told()).toHaveLength(3)
+  })
+
+  it('tells a page that says hello what is on offer, once the engine has said', async () => {
+    let answer: (ids: string[]) => void = () => undefined
+    const h = await openLobby(() => new Promise<string[]>((resolve) => (answer = resolve)))
+    h.hello()
+    expect(h.told()).toEqual([])
+
+    answer(['holidays-2026', 'game-world'])
+    await settled()
+    h.hello()
+    expect(h.told()).toEqual([['holidays-2026', 'game-world'], ['holidays-2026', 'game-world']])
+    expect(h.shown()).toEqual([])
   })
 
   it('shows the stored choice at once when it is on offer, and the default one with no choice', async () => {
