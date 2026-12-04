@@ -34,9 +34,10 @@ exist only inside the engine, so the bundle replaces them with empty modules. A 
 scene's logic through its exported functions: the vertical model's state and step
 (`src/vertical.ts`), the gait each key moves at under an input modifier (`src/parameters.ts`), the
 reply's horizontal velocity and the move speed the animation reads (`src/horizontal.ts`), the
-animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), and the
+animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), the
 animator's parameters as the scene derives them from the movement model, with the jump, glide and
-emote rules (`src/animation-parameters.ts`).
+emote rules (`src/animation-parameters.ts`), and the locomotion effects' events, intervals and
+emitter pool (`src/locomotion-vfx.ts`).
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
@@ -63,6 +64,23 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
 
 It reads the ground with four casts a tick: the avatar's capsule and a ray down from the feet,
 the capsule along the facing (1.3m) and a ray down onto the tread past the face that cast finds.
+
+## Locomotion effects
+
+The scene draws the local player's jump and landing dust and the air jump's ring with the SDK's
+`ParticleSystem` (`src/locomotion-vfx.ts`), from the events of its own movement model:
+
+- dust where a jump leaves the ground, and where the avatar lands from 0.5 m or more (the landing
+  sound's event), each at most once every 0.25 s;
+- a ring where an air jump starts, on its press, as its clip starts.
+
+Each effect has a fixed pool of emitters (dust 4, ring 3). An emitter waits stopped, which costs
+the engine nothing; an event moves it to the player's feet and plays its one burst, and once the
+particles are gone it stops and is ready again from the next tick. An event that finds every
+emitter of its pool playing is dropped. The particles are a soft dot,
+`assets/textures/dust.png`, and stay where they were thrown (world space).
+
+Other players get no effects: the scene does not see when they jump or land.
 
 ## Publication
 

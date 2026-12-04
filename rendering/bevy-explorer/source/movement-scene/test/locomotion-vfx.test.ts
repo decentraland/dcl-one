@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { engine, ParticleSystem, PBParticleSystem_PlaybackState, Transform } from '@dcl/sdk/ecs'
+import { Vector3 } from '@dcl/sdk/math'
+import { AnimationParameters } from '../src/animation-parameters'
+import {
+  BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, LocomotionVfx, MovementEventDetector, MovementEvents,
+  MovementTick, RING,
+} from '../src/locomotion-vfx'
+import { DT, Player } from './player'
+
+const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
+const AT = Vector3.create(3, 1, 4)
+
+// The player with the events as the scene finds them each tick: the model steps, the animation parameters update from
+// its state, and the detector reads both. Records the events of every tick.
+class EventPlayer extends Player {
+  readonly parameters = new AnimationParameters()
+  readonly detector = new MovementEventDetector()
+  readonly events: MovementEvents[] = []
+
+  override tick(onGround: boolean, frames = 1) {
+    super.tick(onGround, frames)
+    const model = this.model(onGround)
+    const { params, newJump, jumpingOrFalling } = this.parameters.update(model, frames * DT)
+    this.events.push(this.detector.update({
+      newJump, isDoubleJump: model.isDoubleJump, airJumpStart: params.Jump === true && Number(params.JumpCount) > 1,
+      airborne: jumpingOrFalling, y: this.s.y,
+    }))
+  }
+
+  // the ticks, counted from 0, on which `kind` happened
+  ticksOf(kind: keyof MovementEvents): number[] {
+    return this.events.flatMap((events, i) => (events[kind] ? [i] : []))
+  }
+}
+
+test('a ground jump puffs dust on its launch tick; an air jump starts the ring on its press tick and puffs no dust', () => {
+  const player = new EventPlayer()
+  player.ticks(30, true)
+  player.press()
+  player.tick(true) // tick 30: the jump launches
+  player.ticks(5, false)
+  player.release()
+  player.ticks(18, false)
+  player.press()
+  player.tick(false) // tick 54: the air jump's press
+  player.release()
+  player.ticks(30, false) // its launch, after the hover, comes in here
+  assert.deepEqual(player.ticksOf('jump'), [30])
+  assert.deepEqual(player.ticksOf('airJump'), [54])
+  assert.ok(player.s.airLaunchT < player.s.t, 'the air jump has launched')
+})
+
+// The ticks of a fall: airborne from `top` down to `ground`, then on the ground.
+function fall(top: number, ground: number): MovementTick[] {
+  const air = (y: number): MovementTick => ({ newJump: false, isDoubleJump: false, airJumpStart: false, airborne: true, y })
+  return [
+    { newJump: false, isDoubleJump: false, airJumpStart: false, airborne: false, y: ground },
+    air(top), air((top + ground) / 2), air(ground),
+    { newJump: false, isDoubleJump: false, airJumpStart: false, airborne: false, y: ground },
+  ]
+}
+
+test('a landing from 0.5 m or more is an event on its touchdown tick; a smaller drop is none', () => {
+  const detector = new MovementEventDetector()
+  assert.deepEqual(fall(2.6, 2).map((t) => detector.update(t).landing), [false, false, false, false, true])
+  assert.deepEqual(fall(2.4, 2).map((t) => detector.update(t).landing), [false, false, false, false, false])
+})
+
+// An emitter that records its bursts and accepts them while `accepting`.
+class Recorder implements Emitter {
+  bursts: number[] = []
+  ticks = 0
+  accepting = true
+  tick() { this.ticks += 1 }
+  burst(now: number) {
+    if (this.accepting) this.bursts.push(now)
+    return this.accepting
+  }
+}
+
+test('dust puffs at most once a DUST_INTERVAL for jumps and for landings apart; the ring every air jump', () => {
+  const dust = new Recorder()
+  const ring = new Recorder()
+  const vfx = new LocomotionVfx(dust, ring)
+  vfx.update(1, { ...NONE, jump: true }, AT)
+  vfx.update(1.1, { ...NONE, landing: true }, AT) // a landing does not wait for the jump's puff
+  vfx.update(1.2, { ...NONE, jump: true }, AT) // too soon after the last jump puff
+  vfx.update(1.25, { ...NONE, jump: true }, AT)
+  vfx.update(1.3, { ...NONE, landing: true }, AT) // too soon after the last landing puff
+  vfx.update(1.3, { ...NONE, airJump: true }, AT)
+  vfx.update(1.31, { ...NONE, airJump: true }, AT)
+  assert.deepEqual(dust.bursts, [1, 1.1, 1 + DUST_INTERVAL])
+  assert.deepEqual(ring.bursts, [1.3, 1.31])
+  assert.equal(dust.ticks, 7, 'the pools advance on every tick, with or without an event')
+})
+
+test('a puff the pool drops does not hold the next one back', () => {
+  const dust = new Recorder()
+  const vfx = new LocomotionVfx(dust, new Recorder())
+  dust.accepting = false
+  vfx.update(1, { ...NONE, jump: true }, AT)
+  dust.accepting = true
+  vfx.update(1.1, { ...NONE, jump: true }, AT)
+  assert.deepEqual(dust.bursts, [1.1])
+})
+
+test('a pool slot plays until its particles are gone, stops, and is armed again on the next tick', () => {
+  const pool = new BurstPool(1, 0.2)
+  assert.deepEqual(pool.tick(0), [])
+  assert.equal(pool.claim(0), 0)
+  assert.deepEqual(pool.tick(0.1), [])
+  assert.equal(pool.claim(0.1), undefined, 'still playing')
+  assert.deepEqual(pool.tick(0.2), [0], 'its particles are gone: it stops')
+  assert.equal(pool.claim(0.2), undefined, 'stopped on this tick: playing again now would reach the engine with the stop')
+  assert.deepEqual(pool.tick(0.25), [])
+  assert.equal(pool.claim(0.25), 0)
+  assert.equal(pool.dropped, 2)
+})
+
+test('the pool plays as many bursts at once as it has slots and drops the rest', () => {
+  const pool = new BurstPool(DUST.poolSize, 0.2)
+  pool.tick(0)
+  const claimed = Array.from({ length: DUST.poolSize + 2 }, () => pool.claim(0))
+  assert.deepEqual(claimed, [...Array.from({ length: DUST.poolSize }, (_, i) => i), undefined, undefined])
+  assert.equal(pool.dropped, 2)
+})
+
+test('a burst moves a stopped emitter to the event and plays it; the emitter stops once its particles are gone', () => {
+  const emitters = new BurstEmitters(RING)
+  emitters.init()
+  const entities = [...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity)
+  assert.equal(entities.length, RING.poolSize)
+  const playing = () => entities.filter((e) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING)
+  assert.deepEqual(playing(), [], 'the pool waits stopped')
+
+  emitters.tick(5)
+  assert.ok(emitters.burst(5, AT))
+  const [entity] = playing()
+  assert.deepEqual(playing(), [entity])
+  assert.deepEqual(Transform.get(entity).position, AT)
+  assert.equal(ParticleSystem.get(entity).bursts?.values[0].count, 20)
+
+  const lifetime = RING.particles.lifetime!
+  emitters.tick(5 + lifetime - 0.01)
+  assert.deepEqual(playing(), [entity])
+  emitters.tick(5 + lifetime)
+  assert.deepEqual(playing(), [])
+  assert.equal(ParticleSystem.get(entity).playbackState, PBParticleSystem_PlaybackState.PS_STOPPED)
+})

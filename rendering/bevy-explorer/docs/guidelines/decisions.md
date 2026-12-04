@@ -1521,6 +1521,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **Jump and landing dust and the air jump ring are the movement scene's.** The scene draws
+  them with the SDK `ParticleSystem` from its own movement model
+  (`movement-scene/src/locomotion-vfx.ts`), so only the local player has them; unity-explorer
+  draws them over every visible avatar from each avatar's animation events. The scene cannot see
+  when other players jump or land. Other differences:
+  - A particle system has one lifetime: the dust lives 0.2 s and the ring 0.75 s, where
+    unity-explorer gives each particle between 0.1 and 0.3 s, and 0.5 and 1 s.
+  - The ring's 20 particles are thrown from a disc of 0.2 m, the outer ones level, not set on its
+    circle, and fade out without fading in. The dust is a soft dot, not a dust mesh.
+  - A landing puffs when the fall started 0.5 m or more above it, the landing sound's rule, so a
+    jump onto a ledge near its top puffs nothing.
+  - The dust and the ring show where an avatar modifier area hides the local avatar.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left

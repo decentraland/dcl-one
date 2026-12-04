@@ -1,0 +1,184 @@
+// The local player's locomotion effects: dust where a jump leaves the ground and where a fall lands, and a ring where an
+// air jump starts. The scene finds the events in its own movement model and draws them with the SDK's ParticleSystem,
+// from a fixed pool of emitters that cost nothing while they wait.
+import {
+  engine, Entity, ParticleSystem, PBParticleSystem, PBParticleSystem_BlendMode, PBParticleSystem_PlaybackState,
+  PBParticleSystem_SimulationSpace, Transform,
+} from '@dcl/sdk/ecs'
+import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
+
+// m: a landing whose fall started less than this above it makes no sound and no dust, so a step off a curb stays quiet.
+export const LANDING_EFFECT_DROP = 0.5
+// s: the least time between two jump puffs, and between two landing puffs. The ring has none.
+export const DUST_INTERVAL = 0.25
+
+// ---------------------------------------------------------------- events
+
+// The movement model's state at the end of a tick, as the effects read it.
+export type MovementTick = {
+  newJump: boolean; // a jump launched on this tick, from the ground or in the air
+  isDoubleJump: boolean; // from an air jump's press until the landing or a glide
+  airJumpStart: boolean; // the animator starts an air jump on this tick: at the press, as its clip starts
+  airborne: boolean; // a jump rises or the avatar is off the ground
+  y: number; // feet height
+};
+
+export type MovementEvents = {
+  jump: boolean; // a jump leaves the ground
+  airJump: boolean; // an air jump starts
+  landing: boolean; // the avatar lands from at least LANDING_EFFECT_DROP; the landing sound plays on it too
+};
+
+export class MovementEventDetector {
+  private wasAirborne = false;
+  // the highest feet height since the avatar left the ground
+  private top = -Infinity;
+
+  update(t: MovementTick): MovementEvents {
+    if (t.airborne) this.top = Math.max(this.top, t.y);
+    const landed = this.wasAirborne && !t.airborne;
+    this.wasAirborne = t.airborne;
+    const drop = this.top - t.y;
+    if (landed) this.top = -Infinity;
+    return { jump: t.newJump && !t.isDoubleJump, airJump: t.airJumpStart, landing: landed && drop > LANDING_EFFECT_DROP };
+  }
+}
+
+// ---------------------------------------------------------------- emitter pool
+
+// One pool slot: armed (stopped, ready to play), playing until its particles are gone, then stopped for a tick. The
+// engine restarts an emitter's bursts when it goes from stopped to playing, and it applies each tick's writes apart
+// (a scene has one tick in flight), so a slot stopped on one tick can play again from the next.
+type Slot = { state: 'armed' | 'playing' | 'stopped'; until: number };
+
+export class BurstPool {
+  readonly slots: Slot[];
+  // events that found every slot busy
+  dropped = 0;
+
+  constructor(size: number, private readonly lifetime: number) {
+    this.slots = Array.from({ length: size }, () => ({ state: 'armed', until: 0 }));
+  }
+
+  // The start of a tick at `now` s: the slots stopped last tick are armed, and the playing slots whose particles are
+  // gone stop. Returns the slots to stop.
+  tick(now: number): number[] {
+    const stop: number[] = [];
+    this.slots.forEach((slot, i) => {
+      if (slot.state === 'stopped') slot.state = 'armed';
+      else if (slot.state === 'playing' && now >= slot.until) {
+        slot.state = 'stopped';
+        stop.push(i);
+      }
+    });
+    return stop;
+  }
+
+  // An armed slot to play a burst at `now`, or undefined (counted in `dropped`) when none is.
+  claim(now: number): number | undefined {
+    const i = this.slots.findIndex((slot) => slot.state === 'armed');
+    if (i < 0) {
+      this.dropped += 1;
+      return undefined;
+    }
+    this.slots[i] = { state: 'playing', until: now + this.lifetime };
+    return i;
+  }
+}
+
+export type Emitter = {
+  tick(now: number): void;
+  burst(now: number, position: Vector3): boolean;
+};
+
+export type BurstEffect = {
+  particles: PBParticleSystem; // a one-shot burst, simulated in world space
+  rotation: Quaternion.ReadonlyQuaternion; // of the emitter
+  poolSize: number;
+};
+
+// A pool of entities that play one burst effect, each where an event puts it.
+export class BurstEmitters implements Emitter {
+  readonly pool: BurstPool;
+  private readonly entities: Entity[] = [];
+
+  constructor(private readonly effect: BurstEffect) {
+    this.pool = new BurstPool(effect.poolSize, effect.particles.lifetime ?? 0);
+  }
+
+  init() {
+    for (let i = 0; i < this.effect.poolSize; i++) {
+      const entity = engine.addEntity();
+      Transform.create(entity, { rotation: this.effect.rotation });
+      ParticleSystem.create(entity, { ...this.effect.particles, playbackState: PBParticleSystem_PlaybackState.PS_STOPPED });
+      this.entities.push(entity);
+    }
+  }
+
+  tick(now: number) {
+    for (const i of this.pool.tick(now)) {
+      ParticleSystem.getMutable(this.entities[i]).playbackState = PBParticleSystem_PlaybackState.PS_STOPPED;
+    }
+  }
+
+  burst(now: number, position: Vector3): boolean {
+    const i = this.pool.claim(now);
+    if (i === undefined) return false;
+    const entity = this.entities[i];
+    Transform.createOrReplace(entity, { position: Vector3.clone(position), rotation: this.effect.rotation });
+    ParticleSystem.getMutable(entity).playbackState = PBParticleSystem_PlaybackState.PS_PLAYING;
+    return true;
+  }
+}
+
+// ---------------------------------------------------------------- the effects
+
+// The cone's axis is the emitter's forward: turned up, it throws the particles up and out from the feet.
+const UP = Quaternion.fromEulerDegrees(-90, 0, 0);
+const SOFT_DOT = { src: 'assets/textures/dust.png' };
+
+// `count` particles of 0.1 m at `speed` m/s from a cone of half-angle `angle` degrees and radius `radius` m, white
+// fading to a light blue and out over `lifetime` s.
+function burst(count: number, lifetime: number, speed: number, angle: number, radius: number): PBParticleSystem {
+  return {
+    rate: 0,
+    loop: false,
+    maxParticles: count,
+    lifetime,
+    initialSize: { start: 0.1, end: 0.1 },
+    initialVelocitySpeed: { start: speed, end: speed },
+    colorOverTime: { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0) },
+    texture: SOFT_DOT,
+    blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
+    simulationSpace: PBParticleSystem_SimulationSpace.PSS_WORLD,
+    shape: { $case: 'cone', cone: { angle, radius } },
+    bursts: { values: [{ time: 0, count }] },
+  };
+}
+
+// A jump's and a landing's puff. Each comes at most once a DUST_INTERVAL and lives less, so two jump puffs and two
+// landing puffs at once fill the pool.
+export const DUST: BurstEffect = { particles: burst(5, 0.2, 2, 75, 0.15), rotation: UP, poolSize: 4 };
+// An air jump's ring: 20 particles thrown out from a disc of 0.2 m, the outer ones level. Air jumps come at least
+// AIR_JUMP_COOLDOWN (0.32 s) apart, so three rings at once fill the pool.
+export const RING: BurstEffect = { particles: burst(20, 0.75, 0.5, 90, 0.2), rotation: UP, poolSize: 3 };
+
+export class LocomotionVfx {
+  private lastJumpDust = -Infinity;
+  private lastLandingDust = -Infinity;
+
+  constructor(private readonly dust: Emitter, private readonly ring: Emitter) {}
+
+  // A tick at `now` s with its events, the player's feet at `position`.
+  update(now: number, events: MovementEvents, position: Vector3) {
+    this.dust.tick(now);
+    this.ring.tick(now);
+    if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now, position)) {
+      this.lastJumpDust = now;
+    }
+    if (events.landing && now - this.lastLandingDust >= DUST_INTERVAL && this.dust.burst(now, position)) {
+      this.lastLandingDust = now;
+    }
+    if (events.airJump) this.ring.burst(now, position);
+  }
+}

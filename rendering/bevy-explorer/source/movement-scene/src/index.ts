@@ -12,6 +12,7 @@ import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
+import { BurstEmitters, DUST, LocomotionVfx, MovementEventDetector, RING } from './locomotion-vfx';
 
 // Avatar-bus audio clip pools published via MovementAnimation.sounds. Engine
 // plays each listed clip once per frame on the avatar's local audio bus — the
@@ -78,6 +79,8 @@ export function main() {
   initGroundRaycast();
   initStepCasts();
   initWalkSystem();
+  dust.init();
+  ring.init();
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
@@ -148,10 +151,11 @@ function initFrame() {
     && Vector3.distanceSquared(prevPlayerPosition, playerPosition) > 1e-8;
 }
 
-// Max Y reached while airborne; reset on landing. Used to gate the landing
-// sound to drops of >0.5m so stepping off a small curb stays silent.
-var maxUngroundedY = -Infinity;
-var wasJumpingOrFalling = false;
+// The jumps, air jumps and landings the sounds and the effects play on (locomotion-vfx.ts).
+const movementEvents = new MovementEventDetector();
+const dust = new BurstEmitters(DUST);
+const ring = new BurstEmitters(RING);
+const vfx = new LocomotionVfx(dust, ring);
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.
 var activeAnimationState: AvatarAnimationState | undefined = undefined;
@@ -231,14 +235,11 @@ function selectAnimation(): MovementAnimation {
     stunned: stunned() || landingStuns(),
   }, tickTime, activeAnimationState, stepTime);
 
-  if (jumpingOrFalling) {
-    maxUngroundedY = Math.max(maxUngroundedY, playerPosition.y);
-  }
-  // Ungrounded -> grounded transition: the frame the landing sound may fire.
-  const justLanded = wasJumpingOrFalling && !jumpingOrFalling;
-  wasJumpingOrFalling = jumpingOrFalling;
-  const drop = maxUngroundedY - playerPosition.y;
-  if (justLanded) maxUngroundedY = -Infinity;
+  const events = movementEvents.update({
+    newJump, isDoubleJump, airJumpStart: params.Jump === true && Number(params.JumpCount) > 1, airborne: jumpingOrFalling,
+    y: playerPosition.y,
+  });
+  vfx.update(time, events, playerPosition);
 
   const pose = animator.update(params, tickTime);
   const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(locomotion)
@@ -252,7 +253,7 @@ function selectAnimation(): MovementAnimation {
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
   const sounds = [
     ...(newJump ? [pickRandom(JUMP_SOUNDS)] : []),
-    ...(justLanded && drop > 0.5 ? [pickRandom(LAND_SOUNDS)] : []),
+    ...(events.landing ? [pickRandom(LAND_SOUNDS)] : []),
   ];
   if (sounds.length > 0) animation.sounds = [...(animation.sounds ?? []), ...sounds];
   return animation;
