@@ -455,24 +455,11 @@ pub(crate) fn parent_position_sync<T: ParentPositionSyncStage>(
 
         // scene descendants without their own VisibilityComponent follow the sync target, not
         // the scene root
-        match (maybe_override_visibility, maybe_explicit_visibility) {
-            (Some(override_visibility), _) => {
-                let source = Propagate(AncestorVisibility(override_visibility));
-                if maybe_visibility_source != Some(&source) {
-                    commands.entity(ent).try_insert(source);
-                }
+        if let Some(override_visibility) = maybe_override_visibility {
+            let source = Propagate(AncestorVisibility(override_visibility));
+            if maybe_visibility_source != Some(&source) {
+                commands.entity(ent).try_insert(source);
             }
-            // a VisibilityComponent without propagation leaves the last override in place:
-            // drop it, so the descendants inherit from the parent again
-            (None, Some(explicit))
-                if maybe_visibility_source.is_some() && !explicit.propagate_to_children() =>
-            {
-                commands
-                    .entity(ent)
-                    .try_remove::<Propagate<AncestorVisibility>>()
-                    .try_insert(parent.clone());
-            }
-            _ => {}
         }
 
         commands
@@ -751,6 +738,38 @@ mod tests {
         assert!(shown(&app, scene.attachment_child));
     }
 
+    /// Runs one frame and returns whether the synced entities show, then whether their scene
+    /// children do.
+    fn update_once(app: &mut App, scene: &Scene) -> (bool, bool) {
+        app.update();
+        let synced = shown(app, scene.proxy);
+        let children = shown(app, scene.proxy_child);
+        assert_eq!(shown(app, scene.attachment), synced);
+        assert_eq!(shown(app, scene.attachment_child), children);
+        (synced, children)
+    }
+
+    #[test]
+    fn scene_children_follow_a_synced_entity_one_frame_later() {
+        let (mut app, scene) = app();
+
+        // the sync in `PostUpdate` reads the avatar's visibility from the previous frame, and
+        // passes it to the children through the propagation in the next frame's `Update`
+        app.world_mut()
+            .entity_mut(scene.avatar)
+            .insert(Visibility::Hidden);
+        assert_eq!(update_once(&mut app, &scene), (true, true));
+        assert_eq!(update_once(&mut app, &scene), (false, true));
+        assert_eq!(update_once(&mut app, &scene), (false, false));
+
+        app.world_mut()
+            .entity_mut(scene.avatar)
+            .insert(Visibility::Visible);
+        assert_eq!(update_once(&mut app, &scene), (false, false));
+        assert_eq!(update_once(&mut app, &scene), (true, false));
+        assert_eq!(update_once(&mut app, &scene), (true, true));
+    }
+
     /// Hides the avatar by the avatar modifier areas of `area_scenes` alone.
     fn hide_by_areas_of(app: &mut App, scene: &Scene, area_scenes: &[Entity]) {
         app.world_mut().entity_mut(scene.avatar).insert((
@@ -856,6 +875,7 @@ mod tests {
             .remove::<ParentPositionSync<AvatarAttachStage>>();
         settle(&mut app);
 
+        assert!(shown(&app, scene.attachment));
         assert!(shown(&app, scene.attachment_child));
         assert!(!shown(&app, scene.proxy_child));
     }
@@ -872,8 +892,13 @@ mod tests {
                 visible: Some(false),
                 propagate_to_children: Some(false),
             }));
-        settle(&mut app);
+        // the component hands them back as it arrives, so the scene root's value reaches them in
+        // the next frame's propagation
+        app.update();
+        assert!(!shown(&app, scene.attachment));
+        assert!(shown(&app, scene.attachment_child));
 
+        settle(&mut app);
         assert!(!shown(&app, scene.attachment));
         assert!(shown(&app, scene.attachment_child));
     }
