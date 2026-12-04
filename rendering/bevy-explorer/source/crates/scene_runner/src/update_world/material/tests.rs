@@ -474,16 +474,64 @@ fn an_avatar_material_takes_the_face_its_profile_gains() {
         1,
         "https://cdn.example/entities/bafy/face.png",
     );
-    // the same material on another entity is made for it, not taken from the scene's cache
+    // the same material on another entity is not the faceless one the scene's cache held
     let second = app
         .world_mut()
         .spawn((container(root), avatar_material(OWNER)))
         .id();
     app.update();
 
-    let face = drawn(&app, first).1;
+    let (material, face) = drawn(&app, first);
     assert!(face.is_some());
-    assert_eq!(drawn(&app, second).1, face);
+    assert_eq!(drawn(&app, second), (material, face));
+}
+
+fn cached(app: &App, root: Entity) -> usize {
+    app.world().get::<CachedMaterials>(root).unwrap().0.len()
+}
+
+#[test]
+fn entities_that_show_one_face_share_its_material_and_the_next_faces() {
+    let (mut app, root) = material_app_with(false);
+    publish(
+        &mut app,
+        OWNER,
+        1,
+        "https://cdn.example/entities/bafy1/face.png",
+    );
+    let entities: Vec<_> = (0..3)
+        .map(|_| {
+            app.world_mut()
+                .spawn((container(root), avatar_material(OWNER)))
+                .id()
+        })
+        .collect();
+    app.update();
+    let (before, old_face) = drawn(&app, entities[0]);
+    assert!(old_face.is_some());
+    for entity in &entities {
+        assert_eq!(drawn(&app, *entity).0, before);
+    }
+    assert_eq!(cached(&app, root), 1);
+
+    publish(
+        &mut app,
+        OWNER,
+        2,
+        "https://cdn.example/entities/bafy2/face.png",
+    );
+    app.update();
+    let (after, new_face) = drawn(&app, entities[0]);
+    assert_ne!(after, before);
+    assert_ne!(new_face, old_face);
+    for entity in &entities {
+        assert_eq!(drawn(&app, *entity).0, after);
+    }
+
+    // the previous face's material is freed with its last entity, and leaves the cache
+    app.update();
+    app.update();
+    assert_eq!(cached(&app, root), 1);
 }
 
 #[test]

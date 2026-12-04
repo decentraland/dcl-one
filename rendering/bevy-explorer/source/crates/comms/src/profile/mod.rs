@@ -186,18 +186,11 @@ impl ProfileEntry {
         self.data.as_ref().map(|(profile, _)| profile.as_ref())
     }
 
-    /// the face url of the held data, as `CompactProfile::from` reads it: empty when the
-    /// profile has none, None while nothing is held
+    /// the face url of the held data: empty when the profile has none, None while nothing is
+    /// held
     fn face_url(&self) -> Option<&str> {
         match self.profile() {
-            Some(profile) => Some(
-                profile
-                    .content
-                    .avatar
-                    .snapshots
-                    .as_ref()
-                    .map_or("", |snapshots| snapshots.face256.as_str()),
-            ),
+            Some(profile) => Some(profile.content.face_url()),
             None => self
                 .compact
                 .as_ref()
@@ -286,18 +279,21 @@ impl ProfileEntry {
 
     /// a compact POST holding this address has landed; full data, once held, is never
     /// replaced by it. A reader that asked for the full profile meanwhile gets that fetch
-    /// at once, anything else unsatisfied waits out the retry.
-    fn apply_compact(&mut self, compact: Option<CompactProfile>, now: web_time::Instant) {
+    /// at once, anything else unsatisfied waits out the retry. True when the row was recorded.
+    fn apply_compact(&mut self, compact: Option<CompactProfile>, now: web_time::Instant) -> bool {
         self.fetching = None;
-        if self.data.is_none() {
-            if let Some(compact) = compact {
+        let recorded = match compact {
+            Some(compact) if self.data.is_none() => {
                 self.compact = Some(compact);
+                true
             }
-        }
+            _ => false,
+        };
         if !self.satisfied() {
             self.next_fetch =
                 (self.wanted == ProfileTier::Compact).then(|| now + PROFILE_FETCH_RETRY);
         }
+        recorded
     }
 
     /// hold the data one version behind the announcement so the fetch cascade comes due:
@@ -485,6 +481,56 @@ impl ProfileCache {
             .apply(profile, ProfileSource::Peer)
         {
             self.revision = self.revision.wrapping_add(1);
+        }
+        true
+    }
+
+    /// A compact POST's answer for `address` has landed. False, with nothing done, when the
+    /// entry is no longer held.
+    fn land_compact(
+        &mut self,
+        address: Address,
+        compact: Option<CompactProfile>,
+        now: web_time::Instant,
+    ) -> bool {
+        let Some(entry) = self.entries.get_mut(&address) else {
+            return false;
+        };
+        if entry.apply_compact(compact, now) {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        true
+    }
+
+    /// A full batch's answer for `address` has landed, which concludes its cascade either way.
+    /// False, with nothing done, when the entry is no longer held.
+    fn land(
+        &mut self,
+        address: Address,
+        result: Result<Option<UserProfile>, anyhow::Error>,
+        now: web_time::Instant,
+    ) -> bool {
+        let Some(entry) = self.entries.get_mut(&address) else {
+            return false;
+        };
+        entry.fetching = None;
+        match result {
+            Ok(Some(profile)) => {
+                if entry.apply(profile, ProfileSource::Catalyst) {
+                    self.revision = self.revision.wrapping_add(1);
+                }
+            }
+            Ok(None) => debug!("catalyst has no profile for {address:#x}"),
+            Err(e) => {
+                if entry.data.is_none() {
+                    warn!("profile fetch failed for {address:#x}: {e}");
+                } else {
+                    debug!("profile re-fetch failed for {address:#x}: {e}");
+                }
+            }
+        }
+        if !entry.satisfied() {
+            entry.next_fetch = Some(now + PROFILE_FETCH_RETRY);
         }
         true
     }
@@ -1142,16 +1188,10 @@ fn drive_profile_fetches(
         match result {
             Ok(found) => {
                 for (address, compact) in found {
-                    if let Some(entry) = cache.entries.get_mut(&address) {
-                        analytics.write_batch(local_profile_fetch(
-                            local,
-                            address,
-                            true,
-                            elapsed,
-                            compact.is_some(),
-                        ));
-                        entry.apply_compact(compact, now);
-                        cache.revision = cache.revision.wrapping_add(1);
+                    let found = compact.is_some();
+                    if cache.land_compact(address, compact, now) {
+                        analytics
+                            .write_batch(local_profile_fetch(local, address, true, elapsed, found));
                     }
                 }
             }
@@ -1163,52 +1203,23 @@ fn drive_profile_fetches(
         }
     }
 
-    let ProfileCache {
-        entries,
-        batches,
-        revision,
-        ..
-    } = &mut **cache;
-
     // apply landed batches; the cascade concludes here either way
-    batches.retain_mut(|(started, batch)| {
+    let mut landed = Vec::new();
+    cache.batches.retain_mut(|(started, batch)| {
         let Some(results) = batch.complete() else {
             return true;
         };
-        let elapsed = started.elapsed();
-        for (address, result) in results {
-            let Some(entry) = entries.get_mut(&address) else {
-                continue;
-            };
-            entry.fetching = None;
-            analytics.write_batch(local_profile_fetch(
-                local,
-                address,
-                false,
-                elapsed,
-                matches!(&result, Ok(Some(_))),
-            ));
-            match result {
-                Ok(Some(profile)) => {
-                    if entry.apply(profile, ProfileSource::Catalyst) {
-                        *revision = revision.wrapping_add(1);
-                    }
-                }
-                Ok(None) => debug!("catalyst has no profile for {address:#x}"),
-                Err(e) => {
-                    if entry.data.is_none() {
-                        warn!("profile fetch failed for {address:#x}: {e}");
-                    } else {
-                        debug!("profile re-fetch failed for {address:#x}: {e}");
-                    }
-                }
-            }
-            if !entry.satisfied() {
-                entry.next_fetch = Some(web_time::Instant::now() + PROFILE_FETCH_RETRY);
-            }
-        }
+        landed.push((results, started.elapsed()));
         false
     });
+    for (results, elapsed) in landed {
+        for (address, result) in results {
+            let found = matches!(&result, Ok(Some(_)));
+            if cache.land(address, result, now) {
+                analytics.write_batch(local_profile_fetch(local, address, false, elapsed, found));
+            }
+        }
+    }
 
     // evict stale entries, except the local player's (so a same-version local edit isn't
     // replaced by a lagging catalyst answer), and collect due entries into batches
@@ -3474,5 +3485,63 @@ mod tests {
         cache.entries.get_mut(&own).unwrap().refetch_deployed(1);
         cache.update(profile_of(own, 1, "own"));
         assert_eq!(cache.revision, 2);
+    }
+
+    #[test]
+    fn a_read_back_that_lands_with_the_face_is_counted() {
+        let own = Address::repeat_byte(0xa1);
+        let now = web_time::Instant::now();
+        let mut cache = ProfileCache::default();
+
+        // a profile made here is published without a face, and its deploy is then read back
+        cache.update(profile_of(own, 5, "own"));
+        cache.entries.get_mut(&own).unwrap().refetch_deployed(5);
+        assert_eq!(cache.entries[&own].face_url(), Some(""));
+        let published = cache.revision;
+
+        // the version before, no profile and a failed fetch record nothing
+        assert!(cache.land(own, Ok(Some(profile_of(own, 4, "lagging"))), now));
+        assert!(cache.land(own, Ok(None), now));
+        assert!(cache.land(own, Err(anyhow::anyhow!("unreachable")), now));
+        assert_eq!(cache.revision, published);
+
+        let mut deployed = profile_of(own, 5, "own");
+        deployed.content.avatar.snapshots = Some(AvatarSnapshots {
+            face256: "face".to_owned(),
+            body: String::new(),
+        });
+        assert!(cache.land(own, Ok(Some(deployed.clone())), now));
+        assert_eq!(cache.revision, published + 1);
+        assert_eq!(cache.entries[&own].face_url(), Some("face"));
+
+        // the same answer again records nothing, and neither does one for an address not held
+        assert!(cache.land(own, Ok(Some(deployed.clone())), now));
+        assert!(!cache.land(Address::repeat_byte(0xb2), Ok(Some(deployed)), now));
+        assert_eq!(cache.revision, published + 1);
+    }
+
+    #[test]
+    fn a_compact_row_is_counted_only_when_it_is_recorded() {
+        let (listed, whole) = (Address::repeat_byte(0xa1), Address::repeat_byte(0xb2));
+        let now = web_time::Instant::now();
+        let mut cache = ProfileCache::default();
+        cache.touch(listed, ProfileTier::Compact);
+
+        // the catalyst has no row for the address
+        assert!(cache.land_compact(listed, None, now));
+        assert_eq!(cache.revision, 0);
+
+        let mut row = compact("row");
+        row.thumbnail_url = "row-face".to_owned();
+        assert!(cache.land_compact(listed, Some(row.clone()), now));
+        assert_eq!(cache.revision, 1);
+        assert_eq!(cache.entries[&listed].face_url(), Some("row-face"));
+
+        // a row never replaces a whole profile, and one for an address not held is dropped
+        cache.update(profile_of(whole, 1, "whole"));
+        assert!(cache.land_compact(whole, Some(row.clone()), now));
+        assert!(!cache.land_compact(Address::repeat_byte(0xc3), Some(row), now));
+        assert_eq!(cache.revision, 2);
+        assert_eq!(cache.entries[&whole].face_url(), Some(""));
     }
 }

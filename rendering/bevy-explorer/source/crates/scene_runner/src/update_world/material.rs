@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use alloy_core::primitives::Address;
 use bevy::{
     asset::RenderAssetUsages,
     ecs::system::SystemParam,
@@ -17,10 +18,7 @@ use bevy::{
     prelude::*,
     render::primitives::Aabb,
 };
-use common::{
-    structs::{AppConfig, PlayerAddress},
-    util::AsH160,
-};
+use common::{structs::AppConfig, util::AsH160};
 use comms::profile::ProfileManager;
 use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer};
 
@@ -345,10 +343,27 @@ pub struct RetryMaterial(pub Vec<Handle<Image>>);
 pub struct MaterialSource(pub Entity);
 
 /// The avatar textures of the entity's material, each with the face url it was made with
-/// (empty for none). A scene's cache never holds such a material, so it can be made again
-/// when the profile's face is another.
+/// (empty for none), so it can be made again when the profile's face is another.
 #[derive(Component)]
-pub struct AvatarMaterialSource(pub Vec<(PlayerAddress, String)>);
+struct AvatarMaterialSource(Vec<(Address, String)>);
+
+/// The addresses of the avatar textures a material names, in the texture fields a
+/// [`MaterialDefinition`] can take one from.
+fn avatar_addresses(material: &PbMaterial) -> impl Iterator<Item = Address> + '_ {
+    let textures = match &material.material {
+        Some(pb_material::Material::Unlit(unlit)) => [&unlit.texture, &unlit.alpha_texture, &None],
+        Some(pb_material::Material::Pbr(pbr)) => {
+            [&pbr.texture, &pbr.emissive_texture, &pbr.bump_texture]
+        }
+        None => [&None; 3],
+    };
+    textures
+        .into_iter()
+        .filter_map(|texture| match texture.as_ref()?.tex.as_ref()? {
+            Tex::AvatarTexture(avatar) => avatar.user_id.as_h160(),
+            _ => None,
+        })
+}
 
 #[derive(Component)]
 pub struct VideoTextureOutput(pub Handle<Image>);
@@ -530,7 +545,7 @@ pub struct MeshMaterial3dLoading(Handle<SceneMaterial>);
 #[derive(Component)]
 pub struct ShadowCasterOverride(pub bool);
 
-// material hash -> (material id, shadow caster)
+// hash of the material and of its avatars' face urls -> (material id, shadow caster)
 #[derive(Component, Default)]
 pub struct CachedMaterials(HashMap<u64, (AssetId<SceneMaterial>, bool)>);
 
@@ -582,11 +597,10 @@ fn follow_avatar_faces(
         return;
     }
     for (ent, source) in &sourced {
-        let stale = source.0.iter().any(|(address, face)| {
-            profiles
-                .face_url(address.0)
-                .is_some_and(|held| held != face)
-        });
+        let stale = source
+            .0
+            .iter()
+            .any(|(address, face)| profiles.face_url(*address).is_some_and(|held| held != face));
         if stale {
             commands
                 .entity(ent)
@@ -701,6 +715,17 @@ pub fn update_materials(
 
         let hasher = &mut std::hash::DefaultHasher::new();
         mat.0.hash(hasher);
+        // an avatar texture is the face its profile holds now: with the url in the key, a new
+        // face is one new material for every entity that shows it, and the one made for the
+        // previous face leaves the cache when its last entity lets go of it
+        let mut faces = Vec::new();
+        let mut faces_held = true;
+        for address in avatar_addresses(&mat.0) {
+            let face = resolver.profiles.face_url(address);
+            face.hash(hasher);
+            faces_held &= face.is_some();
+            faces.push((address, face.unwrap_or_default().to_owned()));
+        }
         let hash = hasher.finish();
 
         let cached_data = cache
@@ -712,7 +737,6 @@ pub fn update_materials(
                     .map(|h| (h, *shadow_caster))
             });
 
-        let mut faces = Vec::new();
         let (material, shadow_caster) = match cached_data {
             Some(data) => {
                 if gated && !gate.admit(MATERIAL_COST) {
@@ -818,24 +842,8 @@ pub fn update_materials(
                 let cursor = base_color_texture
                     .as_mut()
                     .and_then(|bct| bct.camera_target.take());
-                faces.extend(
-                    [
-                        &defn.base_color_texture,
-                        &defn.emmissive_texture,
-                        &defn.normal_map,
-                        &defn.alpha_texture,
-                    ]
-                    .into_iter()
-                    .filter_map(|texture| match texture.as_ref()?.tex.as_ref()? {
-                        Tex::AvatarTexture(avatar) => avatar.user_id.as_h160(),
-                        _ => None,
-                    })
-                    .map(|address| {
-                        let face = resolver.profiles.face_url(address).unwrap_or_default();
-                        (PlayerAddress(address), face.to_owned())
-                    }),
-                );
-                let can_cache = source.is_none() && cursor.is_none() && faces.is_empty();
+                // a profile that is not held has no url to key on
+                let can_cache = source.is_none() && cursor.is_none() && faces_held;
 
                 if gated && !gate.admit(NEW_MATERIAL_COST) {
                     mark_waiting(&mut commands, ent, PendingMaterial, pending);

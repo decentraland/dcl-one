@@ -27,6 +27,7 @@ boimp = { workspace = true }
 world_ui = { workspace = true }
 platform = { workspace = true }
 
+alloy-core = { workspace = true }
 bevy = { workspace = true }
 prost = { workspace = true }
 tokio = { workspace = true }

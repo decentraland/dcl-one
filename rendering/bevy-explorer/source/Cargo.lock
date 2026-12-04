@@ -11045,6 +11045,7 @@ dependencies = [
 name = "scene_runner"
 version = "0.1.0"
 dependencies = [
+ "alloy-core",
  "analytics",
  "anyhow",
  "async-std",
