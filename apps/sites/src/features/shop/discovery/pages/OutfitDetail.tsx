@@ -220,7 +220,7 @@ function OutfitRow({ row, loading }: { row: ItemRow; loading: boolean }) {
         <span className="shop-outfit__name">{item.name}</span>
         {item.creator ? <ItemAuthor address={item.creator} /> : null}
         <span className="shop-outfit__pricerow">
-          {row.state !== "unavailable" ? <PriceTag price={cardPrice(item, session)} network={network} compactView /> : null}
+          {row.state !== "unavailable" ? <PriceTag price={cardPrice(item, session)} network={network} /> : null}
           {row.state === "unavailable" ? (
             <span className="shop-outfit__badge">{COPY.unavailable}</span>
           ) : row.state === "own_listing" ? (
