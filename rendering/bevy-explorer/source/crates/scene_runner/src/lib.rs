@@ -28,7 +28,7 @@ use common::{
     sets::{SceneLoopSets, SceneSets},
     structs::{
         AppConfig, AppError, CurrentRealm, DebugInfo, EditorMode, NoRenderApp, PreviewMode,
-        PrimaryCamera, PrimaryUser, SessionGraphics, TimeOfDay,
+        PrimaryCamera, PrimaryUser, TimeOfDay,
     },
     util::{dcl_assert, TryPushChildrenEx},
 };
@@ -94,6 +94,7 @@ pub mod scene_lod;
 pub mod scene_partition;
 pub mod scene_spawn_slice;
 mod scene_traffic;
+mod sdk6_adapter;
 mod stage;
 #[cfg(test)]
 pub mod test;
@@ -112,7 +113,7 @@ pub struct SceneUpdates {
     pub eligible_jobs: usize,
     pub loop_end_time: Instant,
     /// The frame length `run_scene_loop` last targeted (vsync refresh rate or the fps target,
-    /// with the session override); None when the target is uncapped (fps 0).
+    /// a run's override included); None when the target is uncapped (fps 0).
     pub frame_target: Option<Duration>,
     pub scene_queue: VecDeque<(Entity, FloatOrd)>,
     /// Engine frames since startup (one per `update_scene_priority` run).
@@ -276,7 +277,7 @@ pub struct SceneLoopTiming {
     /// Scenes still eligible for a tick when the loop ended.
     pub eligible_scene_jobs_left_count: u32,
     /// The monitor's refresh rate in whole hertz, rounded up past it (60 Hz gives 61), when winit
-    /// reports one (native only). See [`SessionGraphics::paced_fps`].
+    /// reports one (native only). See [`AppConfig::paced_fps`].
     pub refresh_hz: Option<usize>,
 }
 
@@ -535,11 +536,7 @@ fn run_scene_loop(world: &mut World) {
         .and_then(|monitor| monitor.refresh_rate_millihertz());
     // TODO this should use video mode if we add fullscreen video modes
     let refresh_hz = refresh_rate.map(|rr| ((rr as f64 + 999.0) / 1000.0).ceil() as usize);
-    let fps = SessionGraphics::paced_fps(
-        world.get_resource::<SessionGraphics>(),
-        world.resource::<AppConfig>(),
-        refresh_hz,
-    ) as f64;
+    let fps = world.resource::<AppConfig>().paced_fps(refresh_hz) as f64;
     let scene_threads = world.resource::<AppConfig>().scene_threads;
     let mut loop_schedule = world.resource_mut::<SceneLoopSchedule>();
     let mut schedule = std::mem::take(&mut loop_schedule.schedule);
@@ -1862,7 +1859,7 @@ fn send_scene_updates(
             .0
             .iter()
             .map(|(hash, (addr, _))| {
-                realm_info.room = Some(common::util::redact_access_token(addr));
+                realm_info.room = Some(common::scrub::credentials(addr).into_owned());
                 realm_info.is_connected_scene_room = Some(true);
                 // the realm this scene is in, which an orchestrated engine is told per scene —
                 // it is in none itself, so its own name is no answer for any of them

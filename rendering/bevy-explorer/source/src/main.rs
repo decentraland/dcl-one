@@ -17,6 +17,7 @@ use bevy::{
     prelude::*,
 };
 use clap::Parser;
+use console::log_ring::LogRingLayer;
 use dcl_deno_ipc::init_runtime;
 use mimalloc::MiMalloc;
 use perf_output::{
@@ -69,9 +70,13 @@ fn main() {
                     .to_owned()
             }),
         record_layer: {
-            let layer = PerfLogLayer::new(&BENCHMARK_LOG);
-            #[cfg(feature = "performance-profiler")]
+            // the benchmark log, then the ring `/scene_logs` reads
             let layer = <PerfLogLayer as Layer<Registry>>::and_then(
+                PerfLogLayer::new(&BENCHMARK_LOG),
+                LogRingLayer::new(),
+            );
+            #[cfg(feature = "performance-profiler")]
+            let layer = Layer::<Registry>::and_then(
                 layer,
                 webgpu_build::perf::profiled_scopes::profiled_scopes_layer(),
             );

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use bevy::{
     asset::io::memory::{Dir, MemoryAssetReader},
-    gltf::{Gltf, GltfMesh},
+    gltf::{Gltf, GltfMesh, GltfNode},
     transform::TransformSystem,
 };
 use dcl_types::SceneId;
@@ -92,6 +92,7 @@ fn first_input_uses_propagated_transforms_for_new_and_replaced_shapes() {
         .init_asset::<Mesh>()
         .init_asset::<Gltf>()
         .init_asset::<GltfMesh>()
+        .init_asset::<GltfNode>()
         .init_resource::<FrameCount>()
         .init_resource::<InputIntersections>()
         .insert_resource(IpfsResource {

@@ -1,6 +1,9 @@
 use bevy::{
     asset::WasmLoaderHandle,
-    log::BoxedLayer,
+    log::{
+        tracing_subscriber::{Layer, Registry},
+        BoxedLayer,
+    },
     prelude::*,
     render::{render_resource::PipelineCompilationHandler, renderer::RenderDevice},
     tasks::BoxedFuture,
@@ -13,11 +16,11 @@ use common::{
     perf::{HudMainThreadCostDataPoint, LongAnimationFrameSums, ReactCommitSums},
     rpc::RpcResultSender,
     structs::{
-        AppConfig, CurrentRealm, EditorMode, PreviewMode, PrimaryUser, SessionGraphics,
-        StartupScenes, WorldHold,
+        AppConfig, CurrentRealm, EditorMode, PreviewMode, PrimaryUser, StartupScenes, WorldHold,
     },
     util::JsThread,
 };
+use console::log_ring::LogRingLayer;
 use dcl_wasm::init_runtime;
 use futures_lite::io::{AsyncReadExt, AsyncWriteExt};
 use input_manager::InputPriorities;
@@ -607,21 +610,16 @@ pub fn engine_run(options: JsValue) -> Result<(), JsValue> {
     let decentraland_app = DecentralandApp::new(crate::logging::Logging {
         filter,
         record_layer: {
-            // the benchmark log when the page streams it
+            // the benchmark log when the page streams it, then the ring `/scene_logs` reads
             let benchmark_log = perf_output::stream::log_sink().map(PerfLogLayer::new);
+            let layer = <Option<PerfLogLayer> as Layer<Registry>>::and_then(
+                benchmark_log,
+                LogRingLayer::new(),
+            );
             // and in a `performance-profiler` build the scope profiler's layer
             #[cfg(feature = "performance-profiler")]
-            {
-                use bevy::log::tracing_subscriber::{Layer, Registry};
-                Some(
-                    Box::new(<Option<PerfLogLayer> as Layer<Registry>>::and_then(
-                        benchmark_log,
-                        crate::perf::profiled_scopes::profiled_scopes_layer(),
-                    )) as BoxedLayer,
-                )
-            }
-            #[cfg(not(feature = "performance-profiler"))]
-            benchmark_log.map(|layer| Box::new(layer) as BoxedLayer)
+            let layer = layer.and_then(crate::perf::profiled_scopes::profiled_scopes_layer());
+            Some(Box::new(layer) as BoxedLayer)
         },
     });
 
@@ -857,11 +855,10 @@ fn update_text_focus(priorities: Res<InputPriorities>, mut prev: Local<bool>, _j
 
 pub fn update_winit_fps(
     config: Res<AppConfig>,
-    session: Res<SessionGraphics>,
     mut winit: ResMut<WinitSettings>,
     mut last_target: Local<Option<usize>>,
 ) {
-    let fps_target = session.fps_target(&config);
+    let fps_target = config.graphics.fps_target;
     let target = if VIEWPORT_ACTIVE.load(Ordering::Relaxed) {
         fps_target.max(1)
     } else {

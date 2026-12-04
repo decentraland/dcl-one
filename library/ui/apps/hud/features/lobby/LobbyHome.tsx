@@ -38,6 +38,7 @@ import { modalHole } from '../backpack/BackpackModal'
 import { EngineViewport } from '../engine/EngineViewport'
 import { createAvatarTurner, type AvatarTurner } from '../engine/avatarTurner'
 import { openCommunityModal } from '../communities/CommunityModal'
+import { trackCommunityProfileClick } from '@explorer-core/features/communities/analytics'
 import { useBuyCredits, useCredits, wholeCredits } from '../credits/useCredits'
 import { openEventDetail } from '../events/EventDetail'
 import { eventCalendarUrl, eventCopyLink, eventShareUrl } from '../events/eventFormat'
@@ -79,7 +80,7 @@ const FRIEND_UNKNOWN = 'Your friend’s location could not be found. Please try 
 // The Backpack's preview runs past its modal's edge; only the part inside the modal is a hole.
 function clipToModal(rect: Rect | null): ReturnType<typeof modalHole> {
   if (rect == null) return null
-  const frame = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Backpack"]')
+  const frame = document.querySelector<HTMLElement>('[role="dialog"][data-lobby-modal]')
   const whole = { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
   return frame == null ? { rect: whole, round: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 } } : modalHole(whole, frame)
 }
@@ -307,7 +308,6 @@ export function LobbyHome({
   )
 
   const openSection = (section: ExploreSection): void => {
-    if (section === 'places' || section === 'events') lobbyAnalytics.sectionOpened(section)
     moveOn()
     openExploreSection(section)
   }
@@ -317,7 +317,7 @@ export function LobbyHome({
   const openShop = (): void => {
     clickButton('SHOP', 'LOBBY')
     moveOn()
-    if (inWorldShop) session.shop.toggle()
+    if (inWorldShop) session.shop.toggle('lobby')
     else openWebShop()
   }
 
@@ -413,13 +413,14 @@ export function LobbyHome({
           if (where.kind === 'genesis') {
             if (pick({ kind: 'parcel', x: where.parcel.x, y: where.parcel.y })) lobbyAnalytics.friendJoined(f.address, where.parcel)
           } else if (where.kind === 'world') {
-            if (pick({ kind: 'world', realm: where.world })) lobbyAnalytics.friendJoined(f.address, where.parcel ?? { x: 0, y: 0 })
+            if (pick({ kind: 'world', realm: where.world })) lobbyAnalytics.friendJoined(f.address, where.parcel)
           } else showToast(FRIEND_UNKNOWN)
         })
         .catch(() => showToast(FRIEND_UNKNOWN))
     },
     viewCommunity: (c: Community) => {
       moveOn()
+      trackCommunityProfileClick(c.id)
       openCommunityModal(c.id, () => undefined)
     },
     openPhoto: (index) => {
@@ -466,8 +467,8 @@ export function LobbyHome({
     }
   }
 
-  // Under the Backpack modal the lobby shows, with a hole where the engine draws the Backpack's avatar, once drawn.
-  const hole = session.backpack.open && session.avatarPreviewReady ? clipToModal(session.avatarPreviewRect) : null
+  // Under the Backpack's or the Shop's modal the lobby shows, with a hole where the engine draws the page's avatar, once drawn.
+  const hole = (session.backpack.open || session.shop.open) && session.avatarPreviewReady ? clipToModal(session.avatarPreviewRect) : null
   const canvasScale = (): number => {
     const el = rootRef.current
     return el != null ? el.getBoundingClientRect().width / (el.offsetWidth || 1) || 1 : 1
@@ -573,7 +574,7 @@ export function LobbyHome({
   return (
     // Under the full-screen Shop the lobby paints nothing: the Shop's avatar window is the engine's, and the lobby's widgets
     // and gradient would show through it. Its stage stays where it is, measured, and the lobby comes back as it was.
-    <div ref={rootRef} className={cx(styles.root, editing && styles.editing, session.shop.open && styles.underShop)} style={backpackHole}>
+    <div ref={rootRef} className={cx(styles.root, editing && styles.editing)} style={backpackHole}>
       {/* the Backpack opens over the lobby: the engine sets the lobby's stage aside, as it is, until it closes */}
       <div className={styles.stage}>
         <EngineViewport region="lobby" report={setEngineViewport} />
