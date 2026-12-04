@@ -77,7 +77,9 @@ describe('when opening an overlay inside a native modal', () => {
       await browser.session.navigate(browser.origin + '?kind=' + kind)
       await clickControl('Open overlay')
       await clickControl('Select')
-      expect(await browser.evaluate('document.querySelector("output").value')).toBe('Selected')
+      await expect
+        .poll(() => browser.evaluate('document.querySelector("output").value'))
+        .toBe('Selected')
     }
   )
 

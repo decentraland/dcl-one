@@ -20275,7 +20275,7 @@
     },
     {
       "path": "library/ui/components/Tooltip/Tooltip.tsx",
-      "sha256": "22f19b470eb6ca6c19b326dd913c184e90d83a082ec2c5459807d8d812d753c5"
+      "sha256": "f0681ec128c1be176e3c4356db13260c8cff15b39017b88e53b172ea06a40917"
     },
     {
       "path": "library/ui/components/VoiceBars/VoiceBars.module.css",

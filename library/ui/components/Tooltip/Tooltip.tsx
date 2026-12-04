@@ -374,7 +374,7 @@ export function Tooltip({
         )
         return
       }
-      setPosition(
+      const point =
         side === 'right'
           ? { left: rect.right + gap, top: rect.top + rect.height / 2 }
           : side === 'left'
@@ -383,7 +383,7 @@ export function Tooltip({
                 left: rect.left + rect.width / 2,
                 top: side === 'top' ? rect.top - gap : rect.bottom + gap
               }
-      )
+      setPosition({ ...point, ready: true })
     }
     measure()
     window.addEventListener('scroll', measure, true)
@@ -397,7 +397,7 @@ export function Tooltip({
       window.removeEventListener('scroll', measure, true)
       window.removeEventListener('resize', measure)
       resize?.disconnect()
-      if (keepInViewport) setPosition(UNPLACED)
+      setPosition(UNPLACED)
     }
   }, [floating, open, side, align, anchored, anchor, keepInViewport, snap, gap])
 
@@ -430,7 +430,8 @@ export function Tooltip({
           right: 'auto',
           bottom: 'auto',
           transform,
-          opacity: 1
+          opacity: 1,
+          visibility: position.ready ? undefined : 'hidden'
         }
   // The tip in the page (not floating) is placed by the stylesheet, which reads the gap from `--tt-gap`.
   const style =
