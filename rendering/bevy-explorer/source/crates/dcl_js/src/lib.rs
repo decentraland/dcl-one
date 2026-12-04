@@ -68,22 +68,6 @@ pub struct FilteredCrdtStore(pub CrdtStore);
 // the main entity_map never sees. Allocation only; its census is discarded.
 pub struct AllocatorContext(pub CrdtContext);
 
-impl AllocatorContext {
-    /// An empty context for the scene `scene_context` describes, with its kind of live table.
-    fn like(scene_context: &CrdtContext) -> Self {
-        let mut context = CrdtContext::new(
-            scene_context.scene_id,
-            scene_context.hash.clone(),
-            scene_context.title.clone(),
-            scene_context.testing,
-            scene_context.preview,
-            scene_context.is_server,
-        );
-        context.lazy_live_table = scene_context.lazy_live_table;
-        Self(context)
-    }
-}
-
 pub struct SuperUserScene(pub tokio::sync::mpsc::UnboundedSender<SystemApi>);
 impl std::ops::Deref for SuperUserScene {
     type Target = tokio::sync::mpsc::UnboundedSender<SystemApi>;
@@ -210,7 +194,14 @@ pub fn init_state(
     // with every entity (recognized + filtered) on the send path, but the scene's authored entities
     // load from main.crdt — the scene receives them as initial state and never re-sends them — so
     // seed those here, otherwise new_in_range would hand back ids that already exist.
-    let mut allocator = AllocatorContext::like(&scene_context);
+    let mut allocator = AllocatorContext(CrdtContext::new(
+        scene_context.scene_id,
+        scene_context.hash.clone(),
+        scene_context.title.clone(),
+        scene_context.testing,
+        scene_context.preview,
+        scene_context.is_server,
+    ));
     for lww in initial_crdt_store.lww.values() {
         for entity in lww.last_write.keys() {
             allocator.0.init(*entity);
@@ -644,27 +635,6 @@ mod scene_log_budget_tests {
             _ => None,
         });
         assert_eq!(set, (5, 64));
-    }
-
-    // the allocator's table is lazy where the scene's is: a server builds neither whole
-    #[test]
-    fn the_allocator_context_takes_the_scene_contexts_kind_of_live_table() {
-        use dcl_types::interface::crdt_context::CrdtContext;
-        for lazy in [false, true] {
-            let mut scene = CrdtContext::new(
-                dcl_types::SceneId::DUMMY,
-                "h".into(),
-                "t".into(),
-                false,
-                true,
-                true,
-            );
-            scene.lazy_live_table = lazy;
-            let allocator = AllocatorContext::like(&scene).0;
-            assert_eq!(allocator.lazy_live_table, lazy);
-            assert_eq!(allocator.hash, "h");
-            assert!(allocator.preview && allocator.is_server && !allocator.testing);
-        }
     }
 
     // full op-state for driving `crdt_send_to_renderer`.
