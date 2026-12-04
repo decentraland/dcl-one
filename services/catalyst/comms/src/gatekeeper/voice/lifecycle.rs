@@ -70,22 +70,21 @@ impl DisconnectReason {
     }
 }
 
-async fn delete_livekit_rooms(state: &CommsState, room_names: &[String], what: &'static str) {
-    use futures::StreamExt;
-    if !state.livekit.configured || room_names.is_empty() {
-        return;
-    }
-    let room_service = state.room_service();
-    futures::stream::iter(room_names)
-        .for_each_concurrent(KICK_CONCURRENCY, |room_name| {
-            let room_service = &room_service;
-            async move {
-                if let Err(e) = room_service.delete_room(room_name).await {
-                    tracing::warn!(error = %e, room = %room_name, "failed to delete {what}");
-                }
-            }
-        })
-        .await;
+#[path = "teardown.rs"]
+mod teardown;
+
+pub(in crate::gatekeeper) async fn drain_voice_teardowns(
+    state: &CommsState,
+    kind: &str,
+) -> Result<(), ApiError> {
+    teardown::drain(state, kind).await
+}
+
+pub(in crate::gatekeeper) async fn finish_retired_room(
+    state: &CommsState,
+    name: &str,
+) -> Result<(), ApiError> {
+    teardown::finish_one(state, name).await
 }
 
 // Bound webhook media operations independently of the client's other call
@@ -96,49 +95,60 @@ pub(in crate::gatekeeper) async fn delete_webhook_room(
 ) -> Result<(), ApiError> {
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        state.room_service().delete_room(room),
+        if room.contains('.') {
+            state.voice_room_service()?
+        } else {
+            state.room_service()
+        }
+        .delete_room(room),
     )
     .await
     .map_err(|_| ApiError::internal("webhook room deletion timed out"))?
     .map_err(|_| ApiError::internal("webhook room deletion failed"))
 }
 
-// Record the ended stream before deleting its source rows, using the provider
-// event ID as a stable ranking key. Failed DB work retains the participant
-// count and moderator state for a complete retry.
 async fn finish_webhook_community(
     state: &CommsState,
-    community_id: CommunityId,
-    event_id: &str,
-    delete_media: bool,
+    id: CommunityId,
+    _event_id: &str,
+    _delete_media: bool,
 ) -> Result<(), ApiError> {
-    let users = state.voice_db.community_users_in_room(community_id).await?;
-    if delete_media {
-        delete_webhook_room(
-            state,
-            &crate::rooms::community_voice_chat_room_name(&community_id),
-        )
-        .await?;
+    state.voice_db.delete_community_voice_chat(id).await?;
+    drain_voice_teardowns(state, "community").await
+}
+
+/// A finished notification is useful evidence only for its own provider room.
+/// Retire and persist the SID in one transaction. Retry deletion even when the
+/// event arrived first, so clearing the admission block has one owner.
+pub(in crate::gatekeeper) async fn finish_provider_room(
+    state: &CommsState,
+    name: &str,
+    sid: &str,
+) -> Result<(), ApiError> {
+    let community = crate::rooms::community_id_from_room_name(name);
+    let Some(id) = community
+        .map(|v| v.as_uuid())
+        .or_else(|| crate::rooms::private_call_id_from_room_name(name))
+    else {
+        return Ok(());
+    };
+    let mut tx = state.pool.begin().await?;
+    let parent = if community.is_some() {
+        "SELECT id FROM social.communities WHERE id=$1 FOR UPDATE"
+    } else {
+        "SELECT id FROM social.private_voice_chats WHERE id=$1 FOR UPDATE"
+    };
+    sqlx::query(parent).bind(id).execute(&mut *tx).await?;
+    let active: Option<bool> = sqlx::query_scalar("UPDATE social.voice_rooms SET room_sid=$2,provision_started=true WHERE room_name=$1 AND NOT media_closed AND (room_sid IS NULL OR room_sid=$2) RETURNING retired_at IS NULL")
+        .bind(name).bind(sid).fetch_optional(&mut *tx).await?;
+    if active == Some(true) {
+        if let Some(community) = community {
+            db::VoiceDb::retire_community_on(&mut tx, community, now_utc()).await?;
+        } else {
+            db::VoiceDb::retire_private_on(&mut tx, id, now_utc()).await?;
+        }
     }
-    if !users.is_empty() {
-        let now = now_utc();
-        let key = format!("community-streaming-ended-{event_id}");
-        let event = community_streaming_ended_event(
-            &community_id.to_string(),
-            crate::casts::len_i64(users.len()),
-            &key,
-            now.and_utc().timestamp_millis(),
-        );
-        state
-            .social
-            .record_community_voice_ended(community_id, &key, &event, now)
-            .await?;
-    }
-    state
-        .voice_db
-        .delete_community_voice_chat(community_id)
-        .await?;
-    state.social.community_voice_room_closed(community_id).await;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -147,21 +157,25 @@ pub async fn handle_private_participant_joined(
     user_address: &str,
     call_id: Uuid,
 ) -> Result<(), ApiError> {
-    let prepared = state
+    let mut prepared = state
         .voice_db
         .prepare_private_join(user_address, call_id)
         .await?;
-    match &prepared.outcome {
+    match prepared.outcome.clone() {
         PrivateJoin::Inactive => {
-            delete_webhook_room(state, &private_voice_chat_room_name(&call_id)).await?;
+            if let Some(name) = prepared.media_target(call_id).await? {
+                delete_webhook_room(state, &name).await?;
+            }
         }
         PrivateJoin::NotInRoom => {
             return Err(
                 sqlx::Error::Protocol(format!("User {user_address} is not in a room")).into(),
             );
         }
-        PrivateJoin::Joined { old_call } if *old_call != call_id => {
-            delete_webhook_room(state, &private_voice_chat_room_name(old_call)).await?;
+        PrivateJoin::Joined { old_call } if old_call != call_id => {
+            if let Some(name) = prepared.media_target(old_call).await? {
+                delete_webhook_room(state, &name).await?;
+            }
         }
         PrivateJoin::Joined { .. } => {}
     }
@@ -175,18 +189,14 @@ pub async fn handle_private_participant_left(
     call_id: Uuid,
     reason: DisconnectReason,
 ) -> Result<(), ApiError> {
-    let room_name = private_voice_chat_room_name(&call_id);
     match reason {
         DisconnectReason::DuplicateIdentity => Ok(()),
-        DisconnectReason::ClientInitiated => {
-            tracing::debug!(user = user_address, room = %room_name, "user left a private room willingly, destroying it");
-            delete_webhook_room(state, &room_name).await?;
-            Ok(state
-                .voice_db
-                .mark_participant_disconnected(call_id, user_address)
-                .await?)
+        DisconnectReason::ClientInitiated | DisconnectReason::RoomDeleted => {
+            if let Some(name) = state.voice_db.retire_current_private(call_id).await? {
+                finish_retired_room(state, &name).await?;
+            }
+            Ok(())
         }
-        DisconnectReason::RoomDeleted => Ok(state.voice_db.delete_private_call(call_id).await?),
         _ => Ok(state
             .voice_db
             .mark_participant_interrupted(call_id, user_address)
@@ -195,13 +205,8 @@ pub async fn handle_private_participant_left(
 }
 
 pub async fn expire_private_voice_chats(state: &CommsState) -> Result<(), ApiError> {
-    let expired = state.voice_db.delete_expired_private_calls().await?;
-    let rooms: Vec<String> = expired.iter().map(private_voice_chat_room_name).collect();
-    delete_livekit_rooms(state, &rooms, "expired private voice room").await;
-    if !rooms.is_empty() {
-        tracing::info!(count = rooms.len(), "deleted expired private voice chats");
-    }
-    Ok(())
+    state.voice_db.delete_expired_private_calls().await?;
+    drain_voice_teardowns(state, "private").await
 }
 
 const EVENT_TYPE_STREAMING: &str = "streaming";
@@ -224,66 +229,15 @@ pub(super) fn community_streaming_ended_event(
     })
 }
 
-/// Hands the ended stream to social's community ranking, idempotent on the
-/// event key; upstream's notification processor ignored this event, so no
-/// member notice is written. Rooms already deleted (count 0) are skipped.
-async fn notify_community_streaming_ended(state: &CommsState, rooms: &[(CommunityId, i64)]) {
-    let now = now_utc();
-    let now_ms = now.and_utc().timestamp_millis();
-    let mut count = 0usize;
-    for (community_id, participant_count) in rooms {
-        if *participant_count == 0 {
-            tracing::debug!(%community_id, "skipping CommunityStreamingEnded since voice chat was already deleted");
-            continue;
-        }
-        let key = format!("community-streaming-ended-{community_id}-{now_ms}");
-        let event = community_streaming_ended_event(
-            &community_id.to_string(),
-            *participant_count,
-            &key,
-            now_ms,
-        );
-        let res = state
-            .social
-            .record_community_voice_ended(*community_id, &key, &event, now)
-            .await;
-        match res {
-            Ok(_) => count += 1,
-            Err(e) => {
-                tracing::error!(error = %e, %community_id, "failed to record CommunityStreamingEnded")
-            }
-        }
-    }
-    if count > 0 {
-        tracing::info!(rooms = count, "recorded CommunityStreamingEnded");
-    }
-}
-
-/// Drops the LiveKit room and the presence rows together; the row count is
-/// the participant count the ended notification reports.
 pub(in crate::gatekeeper) async fn destroy_community_voice_chat(
     state: &CommsState,
     community_id: CommunityId,
-    what: &'static str,
+    _what: &'static str,
 ) -> Result<(), ApiError> {
-    let room_name = crate::rooms::community_voice_chat_room_name(&community_id);
-    let room_service = state.room_service();
-    let (livekit, deleted) = tokio::join!(
-        async {
-            if state.livekit.configured {
-                room_service.delete_room(&room_name).await
-            } else {
-                Ok(())
-            }
-        },
-        state.voice_db.delete_community_voice_chat(community_id),
-    );
-    if let Err(e) = livekit {
-        tracing::warn!(error = %e, room = %room_name, "failed to delete {what}");
+    let (_, room) = state.voice_db.retire_community(community_id).await?;
+    if let Some(room) = room {
+        finish_retired_room(state, &room).await?;
     }
-    let participant_count = deleted?;
-    notify_community_streaming_ended(state, &[(community_id, participant_count)]).await;
-    state.social.community_voice_room_closed(community_id).await;
     Ok(())
 }
 
@@ -394,39 +348,20 @@ pub async fn handle_community_participant_left(
 }
 
 pub async fn expire_community_voice_chats(state: &CommsState) -> Result<(), ApiError> {
-    let room_counts = state.voice_db.active_community_participant_counts().await?;
-    let expired = state
+    state
         .voice_db
         .delete_expired_community_voice_chats()
         .await?;
-    let ended: Vec<(CommunityId, i64)> = expired
-        .iter()
-        .map(|id| {
-            tracing::info!(community = %id, "expiring community voice chat room");
-            (*id, room_counts.get(id).copied().unwrap_or(0))
-        })
-        .collect();
-    let rooms: Vec<String> = expired
-        .iter()
-        .map(crate::rooms::community_voice_chat_room_name)
-        .collect();
-    let ((), ()) = tokio::join!(
-        delete_livekit_rooms(state, &rooms, "expired community voice room"),
-        notify_community_streaming_ended(state, &ended)
-    );
-    for id in &expired {
-        state.social.community_voice_room_closed(*id).await;
-    }
-    Ok(())
+    drain_voice_teardowns(state, "community").await
 }
 
 /// One sweep of both presence tables (the `comms-voice-expiration` job).
 pub async fn expire_voice_chats(state: &CommsState) -> anyhow::Result<()> {
-    expire_private_voice_chats(state)
-        .await
-        .map_err(|e| anyhow::anyhow!("private voice chat expiration: {e}"))?;
-    expire_community_voice_chats(state)
-        .await
-        .map_err(|e| anyhow::anyhow!("community voice chat expiration: {e}"))?;
+    let (private, community) = tokio::join!(
+        expire_private_voice_chats(state),
+        expire_community_voice_chats(state)
+    );
+    private.map_err(|e| anyhow::anyhow!("private voice expiration: {e}"))?;
+    community.map_err(|e| anyhow::anyhow!("community voice expiration: {e}"))?;
     Ok(())
 }

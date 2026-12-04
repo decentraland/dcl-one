@@ -15,6 +15,9 @@ use crate::comms::gatekeeper::{self as gatekeeper, CommsState};
 use crate::comms::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
 use crate::http::Outbound;
 
+#[path = "voice_teardown_recovery.rs"]
+mod teardown_recovery;
+
 struct Rig {
     db: Db,
     ctx: Context,
@@ -31,26 +34,62 @@ impl Rig {
         let deleted_rooms = Arc::new(StdMutex::new(Vec::new()));
         let refuse_deletes = Arc::new(AtomicBool::new(false));
         let (seen, refuse) = (deleted_rooms.clone(), refuse_deletes.clone());
-        let stub = axum::Router::new().route(
-            "/twirp/livekit.RoomService/DeleteRoom",
-            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
-                let (seen, refuse) = (seen.clone(), refuse.clone());
-                async move {
-                    seen.lock()
+        let rooms = Arc::new(StdMutex::new(
+            std::collections::BTreeMap::<String, String>::new(),
+        ));
+        let created = rooms.clone();
+        let listed = rooms.clone();
+        let stub = axum::Router::new()
+            .route(
+                "/twirp/livekit.RoomService/CreateRoom",
+                axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                    let name = body["name"].as_str().unwrap();
+                    let sid = created
+                        .lock()
                         .unwrap()
-                        .push(body["room"].as_str().unwrap_or_default().to_string());
-                    let status = if refuse.load(Ordering::SeqCst) {
-                        axum::http::StatusCode::INTERNAL_SERVER_ERROR
-                    } else {
-                        axum::http::StatusCode::OK
-                    };
-                    (status, axum::Json(serde_json::json!({})))
-                }
-            }),
-        );
+                        .entry(name.to_owned())
+                        .or_insert_with(|| format!("RM_{}", Uuid::new_v4()))
+                        .clone();
+                    let reply = serde_json::json!({"name": name, "sid": sid});
+                    async move { axum::Json(reply) }
+                }),
+            )
+            .route(
+                "/twirp/livekit.RoomService/ListRooms",
+                axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                    let name = body["names"][0].as_str().unwrap();
+                    let rows = listed
+                        .lock()
+                        .unwrap()
+                        .get(name)
+                        .map(|sid| serde_json::json!({"name": name, "sid": sid}))
+                        .into_iter()
+                        .collect::<Vec<_>>();
+                    async move { axum::Json(serde_json::json!({"rooms": rows})) }
+                }),
+            )
+            .route(
+                "/twirp/livekit.RoomService/DeleteRoom",
+                axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                    let (seen, refuse, rooms) = (seen.clone(), refuse.clone(), rooms.clone());
+                    async move {
+                        seen.lock()
+                            .unwrap()
+                            .push(body["room"].as_str().unwrap_or_default().to_string());
+                        let status = if refuse.load(Ordering::SeqCst) {
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR
+                        } else {
+                            rooms.lock().unwrap().remove(body["room"].as_str().unwrap());
+                            axum::http::StatusCode::OK
+                        };
+                        (status, axum::Json(serde_json::json!({})))
+                    }
+                }),
+            );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut settings = gatekeeper::Settings::for_tests();
         settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
+        settings.voice_livekit = Some(settings.livekit.clone());
         let livekit = tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
         let runtime = Arc::new(CommsState::new(
             pool.clone(),
@@ -128,8 +167,10 @@ impl Rig {
     }
 
     fn room_deleted(&self, call_id: Uuid) -> bool {
-        let room = crate::comms::rooms::private_voice_chat_room_name(&call_id);
-        self.deleted_rooms.lock().unwrap().contains(&room)
+        self.deleted_rooms.lock().unwrap().iter().any(|room| {
+            crate::comms::rooms::is_voice_media_room(room)
+                && crate::comms::rooms::private_call_id_from_room_name(room) == Some(call_id)
+        })
     }
 
     async fn finish(self, wallets: &[&str]) {
@@ -343,9 +384,8 @@ async fn a_stranger_cannot_end_an_accepted_call() {
     assert_eq!(heard, 0, "a stranger's end told a party");
 }
 
-/// Regression guard: a failed LiveKit room delete is logged, never leaves the
-/// call row behind, and the other party still hears ENDED (the ender, as
-/// upstream, does not).
+/// Retiring the call releases the presence rows. Until media confirms closure,
+/// retain the obligation and do not announce a completed end.
 #[tokio::test]
 async fn a_failed_room_delete_still_removes_the_call() {
     let Some(rig) = Rig::new().await else {
@@ -363,17 +403,20 @@ async fn a_failed_room_delete_still_removes_the_call() {
     let (kept, asked) = (call_exists(&rig.db, call).await, rig.room_deleted(call));
     let ended = PrivateVoiceChatStatus::VoiceChatEnded as i32;
     let heard = (statuses(&mut to_caller), statuses(&mut to_callee));
+    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.voice_rooms WHERE kind='private' AND logical_id=$1 AND retired_at IS NOT NULL AND NOT media_closed)")
+        .bind(call).fetch_one(rig.db.pool()).await.unwrap();
     rig.finish(&[&caller, &callee]).await;
     assert!(
         matches!(
             answer,
-            Some(end_private_voice_chat_response::Response::Ok(_))
+            Some(end_private_voice_chat_response::Response::InternalServerError(_))
         ),
         "{answer:?}"
     );
+    assert!(pending);
     assert!(!kept, "the refused room delete left the call row");
     assert!(asked, "the room delete was never asked for");
-    assert!(heard.0.contains(&ended) && heard.1.is_empty(), "{heard:?}");
+    assert!(!heard.0.contains(&ended) && heard.1.is_empty(), "{heard:?}");
 }
 
 /// Unlike the gatekeeper's direct create endpoint, social acceptance must not recreate a
@@ -759,4 +802,48 @@ async fn starts_acceptance_media_expiry_and_explicit_ends_keep_their_call_identi
         "SQL transitions do not invent media teardown"
     );
     rig.finish(&[]).await;
+}
+
+#[tokio::test]
+async fn frontend_can_start_and_accept_a_new_call_after_media_cleanup_recovers() {
+    let Some(rig) = Rig::new().await else { return };
+    let _turn = VOICE_TABLE.lock().await;
+    let (caller, callee) = (addr("teardown-caller"), addr("teardown-callee"));
+    let first = rig.accepted_call(&caller, &callee).await;
+    rig.refuse_deletes.store(true, Ordering::SeqCst);
+    rig.end(&caller, first).await;
+    let blocked = SocialServiceImpl
+        .start_private_voice_chat(
+            StartPrivateVoiceChatPayload {
+                callee: Some(User {
+                    address: callee.clone(),
+                }),
+            },
+            procedure_ctx(&rig.ctx, &caller, 91),
+        )
+        .await
+        .unwrap()
+        .response;
+    assert!(
+        matches!(
+            blocked,
+            Some(start_private_voice_chat_response::Response::ConflictingError(_))
+        ),
+        "{blocked:?}"
+    );
+
+    rig.refuse_deletes.store(false, Ordering::SeqCst);
+    let due = sqlx::query("UPDATE social.voice_rooms SET retry_at=now() WHERE kind='private' AND logical_id=$1 AND retired_at IS NOT NULL AND NOT media_closed")
+        .bind(first).execute(rig.db.pool()).await.unwrap();
+    assert_eq!(due.rows_affected(), 1);
+    gatekeeper::voice::expire_voice_chats(&rig.runtime)
+        .await
+        .unwrap();
+    let next = rig.accepted_call(&caller, &callee).await;
+    assert_ne!(first, next);
+    assert!(matches!(
+        rig.end(&caller, next).await,
+        Some(end_private_voice_chat_response::Response::Ok(_))
+    ));
+    rig.finish(&[&caller, &callee]).await;
 }

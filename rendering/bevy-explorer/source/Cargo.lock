@@ -6414,6 +6414,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dcl_component",
+ "futures-lite",
  "livekit",
  "livekit-api",
  "pico-args",

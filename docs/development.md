@@ -15,7 +15,7 @@ proposes the current tip on the first of each month; `python3
 tooling/nixpkgs-update.py` does the same locally.
 
 `nix develop` starts a per-checkout PostgreSQL 18, API, Sites, LiveKit with its
-RTMP Ingress and Valkey, NATS and Pulse that outlive the shell and reload on edits.
+RTMP Ingress and Valkey, a dedicated voice LiveKit, NATS and Pulse that outlive the shell and reload on edits.
 
 Ports, from base 5210 (`FOUNDATION_DEV_PORT` on first use; saved in
 `.cache/dev/settings.json`): API and `/ws` +0, its metrics +1, Sites and Pulse WebTransport +2,
@@ -23,7 +23,12 @@ PostgreSQL +3, LiveKit +4..+6, index metrics on TCP +6, Pulse ENet and `/metrics
 monitor +9. Behind a [public origin](#serving-over-https) Pulse's ENet is UDP 7777 instead.
 The ingress takes the first free block 10000 above the base (`ingress_port`):
 Valkey +0, RTMP +1 (every interface), the ingress relay +2, health +3 and the message
-router's `/metrics` and `/health` +4. An occupied saved port fails startup.
+router's `/metrics` and `/health` +4. The voice server reserves three free ports
+starting at `ingress_port + 5`, or the next available block. Its saved `voice_port`
+serves signalling, with ICE TCP on +1 and ICE UDP on +2. It generates its own
+credentials and keeps rooms in memory with automatic creation disabled. Existing checkouts
+acquire these settings on upgrade. Restart a running stack with `foundation-dev down`
+and `foundation-dev up`. An occupied saved port fails startup.
 
 A stream key from `/scene-stream-access` streams to the `rtmp://…/x` URL it comes with
 (`foundation-dev status` prints it). Behind a public origin that URL names the origin's
@@ -247,7 +252,9 @@ foundation-dev up        # first startup; later: foundation-dev origin … while
 ```
 
 The front terminates TLS on the origin's port and forwards, with WebSocket
-upgrades: `/ws` to the API (+0), `/rtc` to LiveKit (+4), everything else to
+upgrades: `/ws` to the API (+0), `/rtc` to LiveKit (+4), and `/voice-media/rtc`
+and its subpaths to the voice server (`voice_port`), stripping only `/voice-media`
+and preserving the query string. Send everything else to
 Sites (+2), whose dev server proxies the API routes and serves `/play`. The
 realm then advertises the origin (`PUBLIC_URL`, the comms adapter, LiveKit's
 client URL), and Vite accepts the origin's host and its subdomains. Pulse's WebTransport is UDP,

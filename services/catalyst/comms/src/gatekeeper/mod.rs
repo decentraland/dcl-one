@@ -116,6 +116,10 @@ pub struct RawSettings {
     pub livekit_ws_url: Option<String>,
     pub livekit_api_key: String,
     pub livekit_api_secret: String,
+    pub voice_livekit_api_host: Option<String>,
+    pub voice_livekit_ws_url: Option<String>,
+    pub voice_livekit_api_key: Option<String>,
+    pub voice_livekit_api_secret: Option<String>,
     /// `LIVEKIT_ALLOW_DEV_CREDS`: boot on devkey/devsecret (tokens parse
     /// locally, no real SFU accepts them).
     pub livekit_allow_dev_creds: bool,
@@ -202,6 +206,7 @@ pub use crate::shared::livekit::LiveKit;
 #[derive(Clone)]
 pub struct Settings {
     pub livekit: LiveKit,
+    pub voice_livekit: Option<LiveKit>,
     /// Resolved endpoint-specific live-reader capability; never inferred from a hostname.
     pub livekit_live_participants_api_url: Option<String>,
     pub private_messages_room_id: String,
@@ -348,6 +353,51 @@ impl Settings {
             raw.livekit_api_host.as_deref(),
             raw.livekit_ws_url.as_deref(),
         );
+        let voice_livekit = match (
+            raw.voice_livekit_api_host,
+            raw.voice_livekit_ws_url,
+            raw.voice_livekit_api_key,
+            raw.voice_livekit_api_secret,
+        ) {
+            (None, None, None, None) => None,
+            (Some(admin), Some(signal), Some(key), Some(secret)) => {
+                let admin = url::Url::parse(&admin).context("invalid VOICE_LIVEKIT_API_HOST")?;
+                let signal = url::Url::parse(&signal).context("invalid VOICE_LIVEKIT_WS_URL")?;
+                anyhow::ensure!(
+                    matches!(admin.scheme(), "http" | "https")
+                        && matches!(signal.scheme(), "ws" | "wss")
+                        && [&admin, &signal].iter().all(|u| u.host().is_some()
+                            && u.username().is_empty()
+                            && u.password().is_none()
+                            && u.query().is_none()
+                            && u.fragment().is_none()),
+                    "voice LiveKit requires HTTP(S) admin and WS(S) signalling endpoints"
+                );
+                let admin = admin.as_str().trim_end_matches('/');
+                let signal = signal.as_str().trim_end_matches('/');
+                anyhow::ensure!(
+                    admin != endpoints.api_url.trim_end_matches('/')
+                        && signal != endpoints.client_url.trim_end_matches('/')
+                        && key != api_key
+                        && secret != api_secret
+                        && !livekit::is_placeholder_cred(&key)
+                        && !livekit::is_placeholder_cred(&secret)
+                        && !key.trim().is_empty()
+                        && !secret.trim().is_empty(),
+                    "voice LiveKit requires a separate deployment with independent credentials"
+                );
+                Some(LiveKit {
+                    api_key: key,
+                    api_secret: secret,
+                    api_url: admin.to_owned(),
+                    client_url: signal.to_owned(),
+                    configured: true,
+                })
+            }
+            _ => anyhow::bail!(
+                "configure all four VOICE_LIVEKIT endpoint and credential settings together"
+            ),
+        };
         let authoritative_server_address = match raw
             .authoritative_server_address
             .as_deref()
@@ -391,6 +441,7 @@ impl Settings {
         )?;
         Ok(Self {
             livekit_live_participants_api_url,
+            voice_livekit,
             livekit: LiveKit {
                 api_key,
                 api_secret,
@@ -434,6 +485,7 @@ impl Settings {
     pub fn for_tests() -> Self {
         Self {
             livekit_live_participants_api_url: None,
+            voice_livekit: None,
             livekit: LiveKit {
                 api_key: livekit::DEV_API_KEY.to_string(),
                 api_secret: livekit::DEV_API_SECRET.to_string(),
@@ -915,6 +967,23 @@ impl CommsState {
         Ok(())
     }
 
+    pub fn voice_livekit(&self) -> Result<&LiveKit, errors::ApiError> {
+        self.settings
+            .voice_livekit
+            .as_ref()
+            .ok_or_else(|| errors::service_unavailable("Dedicated voice media is unavailable"))
+    }
+
+    pub fn voice_room_service(&self) -> Result<livekit::RoomServiceClient<'_>, errors::ApiError> {
+        let voice = self.voice_livekit()?;
+        Ok(livekit::RoomServiceClient::new(
+            self.http.raw(),
+            &voice.api_url,
+            &voice.api_key,
+            &voice.api_secret,
+        ))
+    }
+
     /// RoomService uses the shared unguarded client for the operator's LiveKit API host.
     pub fn room_service(&self) -> livekit::RoomServiceClient<'_> {
         livekit::RoomServiceClient::new(
@@ -988,9 +1057,14 @@ impl CommsState {
             VOICE_EXPIRATION_JOB,
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
-            move |_ctx| {
+            move |ctx| {
                 let state = state.clone();
-                async move { voice::expire_voice_chats(&state).await }
+                async move {
+                    tokio::select! { biased;
+                        () = ctx.cancel.cancelled() => Ok(()),
+                        result = voice::expire_voice_chats(&state) => result,
+                    }
+                }
             },
         );
     }
@@ -1129,6 +1203,10 @@ pub fn router(state: SharedState) -> Router {
         )
         .route("/bans", get(moderation::handlers::list_all_bans))
         .route("/livekit-webhook", post(webhook::livekit_webhook))
+        .route(
+            "/voice-livekit-webhook",
+            post(webhook::voice_livekit_webhook),
+        )
         .route(
             "/private-messages/token",
             get(voice::private_messages_token),

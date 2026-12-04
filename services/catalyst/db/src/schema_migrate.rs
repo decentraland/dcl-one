@@ -2277,6 +2277,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn voice_teardown_upgrade_preserves_actual_legacy_targets() {
+        use crate::scratch::{OwnedDatabase, Schema};
+
+        let Some(db) = OwnedDatabase::new("legacy_voice_targets", Schema::Full, 4).await else {
+            return;
+        };
+        let pool = &db.pool;
+        let call = uuid::Uuid::new_v4();
+        let community = uuid::Uuid::new_v4();
+        let pending = uuid::Uuid::new_v4();
+        let a = "0x0000000000000000000000000000000000000001";
+        let b = "0x0000000000000000000000000000000000000002";
+        sqlx::query("DROP TABLE social.voice_rooms")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO social.private_voice_chats(id,caller_address,callee_address) VALUES($1,$2,$3),($4,$2,$3)")
+            .bind(call).bind(a).bind(b).bind(pending).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO social.private_voice_chat_participants(call_id,address,status) VALUES($1,$2,'connected'),($1,$3,'connected')")
+            .bind(call).bind(a).bind(b).execute(pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO social.communities(id,name,owner_address) VALUES($1,'legacy voice',$2)",
+        )
+        .bind(community)
+        .bind(a)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO social.community_voice_chat_users(community_id,address,is_moderator,status) VALUES($1,$2,true,'connected')")
+            .bind(community).bind(a).execute(pool).await.unwrap();
+        let upgrade = migrate(pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        assert!(upgrade.steps.is_empty());
+        let targets: Vec<(String, Vec<String>)> =
+            sqlx::query_as("SELECT room_name,participants FROM social.voice_rooms ORDER BY kind")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            targets,
+            [
+                (format!("voice-chat-community-{community}"), Vec::new()),
+                (
+                    format!("voice-chat-private-{call}"),
+                    vec![a.to_owned(), b.to_owned()]
+                ),
+            ]
+        );
+        assert!(
+            migrate(pool, crate::SCHEMA_SQL, crate::MIGRATIONS_SQL)
+                .await
+                .unwrap()
+                .steps
+                .is_empty()
+        );
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn sale_accounting_records_the_step_when_the_bid_fee_check_already_exists() {
         use crate::scratch::{OwnedDatabase, Schema};
 

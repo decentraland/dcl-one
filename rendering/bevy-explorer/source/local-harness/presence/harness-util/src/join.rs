@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
+use futures_lite::StreamExt;
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::*;
 use livekit::webrtc::audio_frame::AudioFrame;
@@ -160,6 +161,26 @@ fn snapshot(room: &Room) -> Value {
     json!({ "event": "status", "state": state_name(room.connection_state()), "participants": participants })
 }
 
+// The provider must explicitly reject this still-authentic grant for its missing room.
+// A timeout, an invalid signature, or an unreachable server would also fail to connect.
+async fn rejects_closed_room(url: &str, grant: &str) -> bool {
+    match tokio::time::timeout(
+        Duration::from_secs(12),
+        Room::connect(url, grant, RoomOptions::default()),
+    )
+    .await
+    {
+        Ok(Err(err)) => err
+            .to_string()
+            .contains("404 Not Found - requested room does not exist"),
+        Ok(Ok((unexpected, _))) => {
+            unexpected.close().await.ok();
+            false
+        }
+        Err(_) => false,
+    }
+}
+
 /// Returns the process exit code.
 pub async fn run(arguments: JoinArguments) -> i32 {
     let JoinArguments {
@@ -221,11 +242,22 @@ pub async fn run(arguments: JoinArguments) -> i32 {
         let _ = line_sender.send("leave".to_owned());
     });
 
+    let mut watch_closure = false;
+    let mut watch_audio = false;
+    let mut refreshed = None;
     loop {
         tokio::select! {
             line = lines.recv() => {
                 match line.as_deref().map(str::trim) {
                     Some("status") => emit(snapshot(&room)),
+                    Some("watch-audio") => {
+                        watch_audio = true;
+                        emit(json!({ "event": "watching_audio" }));
+                    }
+                    Some("watch-closure") => {
+                        watch_closure = true;
+                        emit(json!({ "event": "watching_closure", "refreshed": refreshed.is_some() }));
+                    }
                     Some("leave") | None => {
                         room.close().await.ok();
                         emit(json!({ "event": "disconnected", "reason": DisconnectReason::ClientInitiated.as_str_name() }));
@@ -257,16 +289,48 @@ pub async fn run(arguments: JoinArguments) -> i32 {
                     RoomEvent::TrackUnpublished { publication, participant } => {
                         emit(track_event("track_unpublished", participant.identity().as_str(), &publication));
                     }
-                    RoomEvent::TrackSubscribed { publication, participant, .. } => {
+                    RoomEvent::TrackSubscribed { publication, participant, track } => {
                         emit(track_event("track_subscribed", participant.identity().as_str(), &publication));
+                        if watch_audio {
+                            if let RemoteTrack::Audio(audio) = track {
+                                let mut frames = livekit::webrtc::audio_stream::native::NativeAudioStream::new(
+                                    audio.rtc_track(), SAMPLE_RATE as i32, 1,
+                                );
+                                let identity = participant.identity().to_string();
+                                tokio::spawn(async move {
+                                    if let Ok(Some(frame)) = tokio::time::timeout(Duration::from_secs(10), frames.next()).await {
+                                        emit(json!({"event": "audio_frame", "identity": identity, "samples": frame.data.len()}));
+                                    }
+                                });
+                            }
+                        }
                     }
                     RoomEvent::ConnectionStateChanged(state) => {
                         emit(json!({ "event": "connection_state", "state": state_name(state) }));
                     }
                     RoomEvent::Reconnecting => emit(json!({ "event": "reconnecting" })),
                     RoomEvent::Reconnected => emit(json!({ "event": "reconnected" })),
+                    RoomEvent::TokenRefreshed { token: next } if next != token => {
+                        refreshed = Some(next);
+                        if watch_closure {
+                            emit(json!({ "event": "token_refreshed" }));
+                        }
+                    }
                     RoomEvent::Disconnected { reason } => {
                         emit(json!({ "event": "disconnected", "reason": reason.as_str_name() }));
+                        if watch_closure && reason == DisconnectReason::RoomDeleted {
+                            // Wait until the controller independently observes confirmed closure.
+                            if lines.recv().await.as_deref().map(str::trim) == Some("verify-closed") {
+                                let original_rejected = rejects_closed_room(&url, &token).await;
+                                let refreshed_rejected = match refreshed {
+                                    Some(grant) => rejects_closed_room(&url, &grant).await,
+                                    None => false,
+                                };
+                                emit(json!({ "event": "closure_checked", "original_rejected": original_rejected,
+                                    "refreshed_rejected": refreshed_rejected }));
+                                return i32::from(!(original_rejected && refreshed_rejected));
+                            }
+                        }
                         return if reason == DisconnectReason::ClientInitiated { 0 } else { 2 };
                     }
                     _ => {}

@@ -24,6 +24,7 @@ const PAGE: i64 = 16;
 const IDENTITIES: usize = 64;
 const QUANTUM: Duration = Duration::from_secs(20);
 const CLAIM_SECONDS: i64 = 60;
+const VOICE_ROOT_PREFIX: &str = "voice:";
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 struct Intent {
@@ -123,16 +124,27 @@ async fn root(
     version: Option<NaiveDateTime>,
     rooms: &[String],
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO social.livekit_removal_intents (root_key,target_key,generation,cause_kind,wallet,actor,ban_id,place_id,scene_version,scope,next_attempt_at) VALUES ($1,'',COALESCE((SELECT generation FROM social.livekit_removal_intents WHERE root_key=$1 LIMIT 1),$2),$3,$4,$4,$5,$6,$7,$8,$9) ON CONFLICT (root_key,target_key) DO UPDATE SET next_attempt_at=LEAST(social.livekit_removal_intents.next_attempt_at,EXCLUDED.next_attempt_at)")
-        .bind(root_key).bind(Uuid::new_v4()).bind(cause).bind(wallet).bind(ban_id).bind(place).bind(version)
+    // Independent discovery cursors prevent either provider's outage from
+    // delaying the other. Insert both in one statement, including in autocommit.
+    let mut roots = vec![root_key.to_owned()];
+    if matches!(cause, "platform" | "block") {
+        roots.push(format!("{VOICE_ROOT_PREFIX}{root_key}"));
+    }
+    sqlx::query("INSERT INTO social.livekit_removal_intents (root_key,target_key,generation,cause_kind,wallet,actor,ban_id,place_id,scene_version,scope,next_attempt_at)
+        SELECT r.id,'',COALESCE((SELECT generation FROM social.livekit_removal_intents WHERE root_key=r.id LIMIT 1),$2),$3,$4,$4,$5,$6,$7,$8,$9
+        FROM unnest($1::text[]) AS r(id) ON CONFLICT (root_key,target_key) DO UPDATE SET next_attempt_at=LEAST(social.livekit_removal_intents.next_attempt_at,EXCLUDED.next_attempt_at)")
+        .bind(roots).bind(Uuid::new_v4()).bind(cause).bind(wallet).bind(ban_id).bind(place).bind(version)
         .bind(serde_json::json!(rooms)).bind(now_utc()).execute(tx).await?;
     Ok(())
 }
 
 pub(super) async fn cancel_platform(tx: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
-    lock_root(tx, &key(&["platform", &id.to_string()])).await?;
-    sqlx::query("DELETE FROM social.livekit_removal_intents WHERE root_key=$1 AND ban_id=$2")
-        .bind(key(&["platform", &id.to_string()]))
+    let main = key(&["platform", &id.to_string()]);
+    let voice = format!("{VOICE_ROOT_PREFIX}{main}");
+    lock_root(tx, &main).await?;
+    lock_root(tx, &voice).await?;
+    sqlx::query("DELETE FROM social.livekit_removal_intents WHERE root_key=ANY($1) AND ban_id=$2")
+        .bind([main, voice].as_slice())
         .bind(id)
         .execute(tx)
         .await?;
@@ -415,9 +427,25 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
     if !authorized(state, row, &actor).await? {
         return finish(&state.pool, row).await.map_err(Into::into);
     }
-    let service = state.room_service();
+    let voice_root = row.root_key.starts_with(VOICE_ROOT_PREFIX);
     let mut rooms: Vec<String> = if matches!(row.cause_kind.as_str(), "platform" | "block") {
-        service.list_rooms().await.map_err(sfu)?
+        if voice_root && state.settings.voice_livekit.is_none() {
+            // Dedicated voice is optional. Retain the obligation if this
+            // replica is missing credentials for a known media deployment.
+            let has_media: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM social.voice_rooms WHERE NOT media_closed AND provision_started AND position('.' IN room_name)>0)")
+                .fetch_one(&state.pool).await?;
+            if has_media {
+                return Err(anyhow!("dedicated voice provider unavailable"));
+            }
+            return finish(&state.pool, row).await.map_err(Into::into);
+        }
+        removal_service(state, voice_root)?
+            .list_rooms()
+            .await
+            .map_err(sfu)?
+            .into_iter()
+            .filter(|name| crate::rooms::is_voice_media_room(name) == voice_root)
+            .collect()
     } else {
         serde_json::from_value(row.scope.clone())?
     };
@@ -440,6 +468,7 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
     let Some(room) = room else {
         return finish(&state.pool, row).await.map_err(Into::into);
     };
+    let service = removal_service(state, crate::rooms::is_voice_media_room(room))?;
     let info = service.get_room_info(room).await.map_err(sfu)?;
     let Some(info) = info else {
         return progress(&state.pool, row, room, "", "").await;
@@ -500,6 +529,19 @@ async fn discover(state: &CommsState, row: &Intent) -> Result<()> {
     }
 }
 
+fn removal_service(
+    state: &CommsState,
+    dedicated_voice: bool,
+) -> Result<super::livekit::RoomServiceClient<'_>> {
+    if dedicated_voice {
+        return state.voice_room_service().map_err(|e| anyhow!(e.message));
+    }
+    if !state.livekit.configured {
+        return Err(anyhow!("main LiveKit provider unavailable"));
+    }
+    Ok(state.room_service())
+}
+
 async fn remove(state: &CommsState, row: &Intent) -> Result<()> {
     let actor = Address::parse(&row.actor).map_err(|_| anyhow!("invalid target wallet"))?;
     let room = row
@@ -535,7 +577,9 @@ async fn remove(state: &CommsState, row: &Intent) -> Result<()> {
         }
         return remove_island(state, row, &actor, room, identity).await;
     }
-    let service = state.room_service();
+    // Dedicated voice names never use island cutoff provisioning. Absence of
+    // this captured room finishes the removal without any media mutation.
+    let service = removal_service(state, crate::rooms::is_voice_media_room(room))?;
     let info = service.get_room_info(room).await.map_err(sfu)?;
     if let Some(info) = info {
         let current_sid = info
@@ -584,7 +628,7 @@ async fn run_one(state: &CommsState, row: &Intent) -> Result<()> {
 }
 
 async fn run_batch(state: &CommsState) -> Result<()> {
-    if !state.livekit.configured {
+    if !state.livekit.configured && state.settings.voice_livekit.is_none() {
         return Ok(());
     }
     let compaction = state.island_safety.compact_settled().await;
@@ -1183,6 +1227,81 @@ mod tests {
             .await
             .unwrap();
         server.abort();
+    }
+    #[tokio::test]
+    async fn global_removal_retries_voice_separately_and_never_recreates_a_closed_voice_room() {
+        let Some(pool) = crate::db::scratch::pool(8).await else {
+            return;
+        };
+        let (mut state, main, main_server) = sfu_fixture(pool.clone()).await;
+        let (dedicated, voice, voice_server) = sfu_fixture(pool.clone()).await;
+        state.settings.voice_livekit = Some(dedicated.livekit.clone());
+        let actor = wallet();
+        let main_room = format!("main-{}", Uuid::new_v4());
+        let voice_room = format!("voice-chat-private-{}.{}", Uuid::new_v4(), Uuid::new_v4());
+        let roster = serde_json::json!({"participants":[{"identity":actor.as_str()}]});
+        {
+            let mut f = main.lock();
+            f.rooms = serde_json::json!({"rooms":[{"name":main_room,"sid":"MAIN"}]});
+            f.rosters.insert(main_room, roster.clone());
+        }
+        let ban = Uuid::new_v4();
+        let main_root = key(&["platform", &ban.to_string()]);
+        let voice_root = format!("voice:{main_root}");
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO social.user_bans(id,banned_address,banned_by,reason) VALUES ($1,$2,$2,'fixture')")
+            .bind(ban).bind(&actor).execute(&mut *tx).await.unwrap();
+        platform(&mut tx, ban, actor.as_str()).await.unwrap();
+        tx.commit().await.unwrap();
+        voice.lock().rooms = serde_json::json!({"rooms":"unavailable"});
+        assert_eq!(step(&state, &voice_root).await, 1);
+        for _ in 0..3 {
+            assert_eq!(step(&state, &main_root).await, 0);
+        }
+        assert_eq!(main.lock().removed, [actor.as_str()]);
+        {
+            let mut f = voice.lock();
+            f.rooms = serde_json::json!({"rooms":[{"name":voice_room,"sid":"VOICE"}]});
+            f.rosters.insert(voice_room.clone(), roster);
+        }
+        force_due(&pool, &voice_root).await;
+        for _ in 0..3 {
+            assert_eq!(step(&state, &voice_root).await, 0);
+        }
+        assert_eq!(voice.lock().removed, [actor.as_str()]);
+        operator_block(&pool, &actor).await.unwrap();
+        let block = format!("voice:{}", key(&["block", actor.as_str()]));
+        assert_eq!(step(&state, &block).await, 0);
+        voice.lock().rooms = serde_json::json!({});
+        assert_eq!(step(&state, &block).await, 0);
+        assert_eq!(voice.lock().remove_calls, 1);
+        assert_eq!(voice.lock().create_calls, 0);
+        for _ in 0..3 {
+            assert_eq!(step(&state, &key(&["block", actor.as_str()])).await, 0);
+        }
+        let mut tx = pool.begin().await.unwrap();
+        platform(&mut tx, ban, actor.as_str()).await.unwrap();
+        let queues = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM social.livekit_removal_intents WHERE ban_id=$1",
+        );
+        assert_eq!(queues.bind(ban).fetch_one(&mut *tx).await.unwrap(), 2);
+        cancel_platform(&mut tx, ban).await.unwrap();
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM social.livekit_removal_intents WHERE ban_id=$1)",
+        )
+        .bind(ban)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(!pending);
+        sqlx::query("DELETE FROM social.user_bans WHERE id=$1")
+            .bind(ban)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        main_server.abort();
+        voice_server.abort();
     }
     #[tokio::test]
     async fn due_pages_keep_other_roots_and_captured_targets_moving_past_failing_discovery() {
@@ -2197,6 +2316,13 @@ async fn drive_island_dispatch(
     use crate::gatekeeper::admission::cluster::safety::{
         QuarantinePolicy, RemovalOutcome, Settlement, classify_removal,
     };
+    anyhow::ensure!(
+        matches!(
+            crate::rooms::room_scope(room),
+            Some(crate::rooms::RoomScope::Island(_))
+        ),
+        "island cutoff repair requires an island room"
+    );
     let mut dispatch = dispatch.clone();
     let service = state.room_service();
     for repair in 0..2 {

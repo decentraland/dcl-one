@@ -41,7 +41,7 @@ impl VoiceRooms for Faulty {
         expiration_ms: i64,
     ) -> Result<StartOutcome, VoiceUnavailable> {
         if self.lose_reservations.load(Ordering::SeqCst) {
-            return Ok(StartOutcome { started: None });
+            return Ok(StartOutcome::default());
         }
         self.inner
             .create_pending_private_call(caller, callee, expiration_ms)
