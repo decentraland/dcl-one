@@ -10,7 +10,7 @@ pub use crate::shared::audit::{Entry, record, record_after};
 /// `GET /admin/api/audit`: newest first, each filter one of the table's
 /// indexes (`admin_audit_at_idx`, `_domain_action_idx`, `_actor_idx`, the
 /// partial `_target_idx`); `before` is the id of the oldest row already
-/// seen, the keyset for the next page.
+/// seen. A missing cursor row falls back to the numeric ID boundary.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct Filter {
     pub domain: Option<String>,
@@ -52,7 +52,9 @@ pub async fn list(pool: &PgPool, filter: &Filter) -> sqlx::Result<(Vec<Row>, Opt
            AND ($2::text IS NULL OR action = $2)
            AND ($3::text IS NULL OR actor = $3)
            AND ($4::text IS NULL OR target = $4)
-           AND ($5::bigint IS NULL OR (at, id) < (SELECT a.at, a.id FROM ops.admin_audit a WHERE a.id = $5))
+           AND ($5::bigint IS NULL OR COALESCE(
+               (at, id) < (SELECT a.at, a.id FROM ops.admin_audit a WHERE a.id = $5),
+               id < $5))
          ORDER BY at DESC, id DESC
          LIMIT $6",
     )

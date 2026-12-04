@@ -874,6 +874,26 @@ async fn the_reports_read_the_registry_the_caches_the_cursors_and_the_mirror_row
     .await;
     assert_eq!(body["body"]["rows"].as_array().unwrap().len(), 0);
 
+    sqlx::query("DELETE FROM ops.admin_audit WHERE id = $1 AND actor = $2")
+        .bind(before)
+        .bind(&actor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _, body) = send(
+        &app,
+        "GET",
+        &format!("/admin/api/audit?actor={actor}&before={before}"),
+        &h,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows = body["body"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["action"], "one");
+    assert!(body["body"]["nextBefore"].is_null());
+
     let err = audit::record(&pool, &audit::Entry::new(&actor, "nope", "x"))
         .await
         .unwrap_err();
