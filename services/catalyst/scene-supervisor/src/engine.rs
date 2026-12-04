@@ -272,7 +272,7 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
                 return;
             }
         }
-        let (stdout, stdin) = match open_pair(paths) {
+        let (stdout, stdin) = match open_pair(paths, created) {
             Ok(pair) => pair,
             Err(e) => {
                 tracing::error!(error = %e, "opening the engine's control FIFOs; retrying");
@@ -325,9 +325,8 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
 /// counterpart without blocking, so a failure leaves no thread parked on a FIFO that is still at
 /// its path. A path that stops being a FIFO, or becomes another FIFO, while an open is parked is
 /// an error at once: that open stays parked on the old inode, and the bridge ends.
-fn open_pair(paths: &Paths) -> std::io::Result<(File, File)> {
-    // a missing or wrong path is left to its open to report
-    let ids = paths.fifo_ids().ok();
+/// `created` is the pair the supervisor made; without it only a non-FIFO is noticed.
+fn open_pair(paths: &Paths, created: Option<[(u64, u64); 2]>) -> std::io::Result<(File, File)> {
     let (tx, rx) = std::sync::mpsc::channel();
     let spawn_open = |path: PathBuf, write: bool, tx: std::sync::mpsc::Sender<_>| {
         std::thread::spawn(move || {
@@ -352,7 +351,7 @@ fn open_pair(paths: &Paths) -> std::io::Result<(File, File)> {
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     // a FIFO re-created at the path is still a FIFO: only its inode tells
-                    let replaced = match (paths.fifo_ids(), ids) {
+                    let replaced = match (paths.fifo_ids(), created) {
                         (Ok(now), Some(before)) if now != before => {
                             Some(std::io::Error::other("a control FIFO was re-created"))
                         }
@@ -709,7 +708,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let p = paths.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(open_pair(&p).map(|_| ()));
+            let _ = tx.send(open_pair(&p, p.fifo_ids().ok()).map(|_| ()));
         });
         let result = rx
             .recv_timeout(Duration::from_secs(5))
@@ -731,7 +730,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let p = paths.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(open_pair(&p).map(|_| ()));
+            let _ = tx.send(open_pair(&p, p.fifo_ids().ok()).map(|_| ()));
         });
         // no engine yet: both opens park on the FIFOs
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
@@ -756,7 +755,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let p = paths.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(open_pair(&p).map(|_| ()));
+            let _ = tx.send(open_pair(&p, p.fifo_ids().ok()).map(|_| ()));
         });
         // no engine yet: both opens park on the FIFOs
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
