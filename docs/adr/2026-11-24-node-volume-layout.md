@@ -92,9 +92,11 @@ Four problems follow:
   | `tmp/avatar-renders` | Local | Profile-image render work | `PROFILE_IMAGES_CACHE_DIR`, `PROFILE_IMAGES_RENDER_WORKDIR` |
   | `files/replay-journal` | Local | Pulse's handshake replay journal | `PULSE_REPLAY_STATE_PATH` |
 
-  An upload spool is in the shared root because storing a received file is
-  a hard link into the blob tree, which needs one filesystem. Its entries
-  carry a random name, so replicas never collide. The imposter store is
+  An upload spool is in the shared root so that storing a received file is
+  a hard link into the blob tree. On another filesystem the store copies
+  the file instead, which is slower and holds the bytes twice until the
+  spool entry is removed. Its entries carry a random name, so replicas
+  never collide. The imposter store is
   three namespaces so that dropping the cache, which an operator may do at
   any time, loses neither the quarantine nor a bake in flight.
 
