@@ -108,7 +108,7 @@ Optionally keep the "New Contributors" section and the "Full Changelog" compare 
 5. Keep it true:
    - **One problem, one bullet.** When several PRs or draft bullets fix the same user-visible problem, merge them into one bullet. Say what went wrong and why, in user terms, then what Creator Hub does now. For example, a forced SDK update and a reload-loop fix become one bullet about scenes stuck reloading.
    - **Only cases users can reach.** Leave out paths the release can no longer hit. For example, once `latest` has moved past a broken SDK version, new scenes cannot get that version, so the bullet covers only scenes that are already on it.
-   - **Every claim has a source.** Each statement must come from a PR body, the diff or the user. Drop anything without one, and tell the user what you dropped so they can confirm it.
+   - **Every claim has a source.** Each statement must come from a PR body, the diff or the user. In what you write, drop anything without one and tell the user what you dropped so they can confirm it. In draft items the user asked you to keep, flag unsourced claims instead of dropping them.
 
 **Example:** If the PR title is "fix: Devtools" and the body mentions "fixes the devtools panel for inspecting scene web traffic", write the 🐛 Fixes bullet: "- **Devtools:** The panel for inspecting your scene's web traffic works again, so you can debug network requests with confidence."
 
