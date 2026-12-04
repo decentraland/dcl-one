@@ -242,8 +242,11 @@ describe('PlaceDetail rating and saving', () => {
       ;({ rerender } = mount({ account: '0xa' }))
     })
 
-    it('should press nothing before it arrives', () => {
-      expect(pressed()).toEqual(['false', 'false', 'false'])
+    it('should mark all toggles unavailable before their states arrive', () => {
+      expect(pressed()).toEqual([null, null, null])
+      for (const name of ['Like', 'Dislike', 'Favorite']) {
+        expect(button(name)).toHaveAttribute('aria-disabled', 'true')
+      }
     })
 
     describe('and the account liked and saved the place', () => {
@@ -270,13 +273,17 @@ describe('PlaceDetail rating and saving', () => {
   describe('when the visitor pressed a button before the saved state arrived', () => {
     beforeEach(async () => {
       onLike = vi.fn(saved)
-      ;({ rerender } = mount({ account: '0xa', onLike }))
+      onFavorite = vi.fn(saved)
+      ;({ rerender } = mount({ account: '0xa', onLike, onFavorite }))
       await user.click(button('Favorite'))
-      rerender(page({ account: '0xa', onLike, viewer: { liked: true, favorite: false } }))
+      rerender(
+        page({ account: '0xa', onLike, onFavorite, viewer: { liked: true, favorite: false } })
+      )
     })
 
-    it("should keep the visitor's choice and let the others follow the account", () => {
-      expect(pressed()).toEqual(['true', 'false', 'true'])
+    it("should show the account's saved state and ignore the early press", () => {
+      expect(pressed()).toEqual(['true', 'false', 'false'])
+      expect(onFavorite).not.toHaveBeenCalled()
     })
 
     it('should not write the buttons that followed the account', () => {

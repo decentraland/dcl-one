@@ -55,7 +55,7 @@ export function PlacesPage({
   }
   const open = (place: DiscoverPlace, origin?: PlaceCardOrigin): void => openPlaceDetail({ place, onJumpIn: (picked) => jumpIn(picked, origin) })
 
-  if (compact != null) return <PlacesBrowser account={account} columns={COMPACT_PLACES_COLUMNS} analyticsSource="lobby" isStartup={isStartup} onPick={open} />
+  if (compact != null) return <PlacesBrowser account={account} columns={COMPACT_PLACES_COLUMNS} analyticsSource="lobby" isStartup={isStartup} onPick={open} onTravel={jumpIn} />
 
   const p = profile.data
   return (
@@ -71,7 +71,7 @@ export function PlacesPage({
     >
       <div className={styles.page}>
         <MenuBackdrop />
-        <PlacesBrowser account={account} analyticsSource="explore" isStartup={isStartup} onPick={open} />
+        <PlacesBrowser account={account} analyticsSource="explore" isStartup={isStartup} onPick={open} onTravel={jumpIn} />
       </div>
     </MainMenuShell>
   )
