@@ -14,7 +14,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, FakeOracle, OWNER_KEY, address, blocked_by, call, committee_index, contents_of,
+    FakeCommittee, FakeOracle, OWNER_KEY, address, blocked_by, call, rarities_index, contents_of,
     own_pool, request, save_collection, saved_item, unique, upload,
 };
 
@@ -96,7 +96,7 @@ async fn node_over(pool: PgPool, options: Options) -> Node {
     .await
     .unwrap();
     let market = match &options.committee {
-        Some(committee) => Some(committee_index(committee).await),
+        Some(committee) => Some(rarities_index(committee).await),
         None => Some(super::support::registry_only_index().await),
     };
     let committee = options.committee.clone();

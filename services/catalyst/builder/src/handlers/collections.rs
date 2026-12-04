@@ -231,7 +231,7 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::tests::support::{
-        FakeCommittee, OWNER_KEY, address, cleanup, committee_index, request,
+        FakeCommittee, OWNER_KEY, address, cleanup, rarities_index, request,
     };
 
     const STRANGER_KEY: &str = "0x2222222222222222222222222222222222222222222222222222222222222222";
@@ -242,7 +242,7 @@ mod tests {
         let pool = crate::tests::support::own_pool(4).await?;
         let fake = FakeCommittee::with(&[committee]);
         fake.publish(&pool).await;
-        let market = committee_index(&fake).await;
+        let market = rarities_index(&fake).await;
         Some(Arc::new(
             crate::tests::support::state(pool, Some(market), crate::Settings::default()).await,
         ))

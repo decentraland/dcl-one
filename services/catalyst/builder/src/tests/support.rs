@@ -635,7 +635,7 @@ pub async fn state_without_db(
 /// index ([`FakeCommittee::published`] writes what it holds into
 /// `shop.committee_event` and its cursor before each request, `down`
 /// publishes nothing so the index can't tell), and the loopback Polygon
-/// collections subgraph the rarities read uses ([`committee_index`]): to a
+/// collections subgraph the rarities read uses ([`rarities_index`]): to a
 /// query of `rarities` it answers the rarities it holds (`None` answers a
 /// GraphQL error) and counts its reads.
 ///
@@ -828,11 +828,13 @@ pub async fn member_set(
     .unwrap();
 }
 
-/// A chain index whose Polygon collections subgraph answers `fake`'s
+/// A chain index whose Polygon collections subgraph answers `rarities`'s
 /// rarities and whose third-party registry lists no provider, so a
-/// third-party collection's managers are its virtual third party's.
-pub async fn committee_index(fake: &FakeCommittee) -> Arc<crate::chain_index::ChainIndex> {
-    registry_index(fake, &FakeRegistry::up()).await
+/// third-party collection's managers are its virtual third party's. It
+/// serves no committee: that is the shop's index in the node's database
+/// ([`FakeCommittee::published`]).
+pub async fn rarities_index(rarities: &FakeCommittee) -> Arc<crate::chain_index::ChainIndex> {
+    registry_index(rarities, &FakeRegistry::up()).await
 }
 
 /// The third-party registry a test holds, served both ways the node reads
@@ -1114,16 +1116,16 @@ impl FakeRegistry {
     }
 }
 
-/// A chain index whose Polygon collections subgraph is `committee` and whose
-/// third-party registry is `registry`.
+/// A chain index whose Polygon collections subgraph answers `rarities`'s
+/// rarities and whose third-party registry is `registry`.
 pub async fn registry_index(
-    committee: &FakeCommittee,
+    rarities: &FakeCommittee,
     registry: &FakeRegistry,
 ) -> Arc<crate::chain_index::ChainIndex> {
     let app = axum::Router::new()
         .route(
             "/subgraph",
-            axum::routing::post(FakeCommittee::answer).with_state(committee.clone()),
+            axum::routing::post(FakeCommittee::answer).with_state(rarities.clone()),
         )
         .route(
             "/registry",

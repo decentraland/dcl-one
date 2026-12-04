@@ -30,7 +30,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use super::support::{FakeCommittee, FakeOracle, address, committee_index, fresh_pass, request};
+use super::support::{FakeCommittee, FakeOracle, address, rarities_index, fresh_pass, request};
 use super::upstream_routes::{Route, UPSTREAM};
 use crate::shared::validator_signature::{SIGNATURE_HEADER, TIMESTAMP_HEADER};
 
@@ -1700,7 +1700,7 @@ async fn matrix_with(committee: &FakeCommittee, connections: u32, rpc: bool) -> 
     let forum = crate::curation::forum::fake::FakeForum::default();
     let mut state = super::support::state(
         pool.clone(),
-        Some(committee_index(committee).await),
+        Some(rarities_index(committee).await),
         crate::Settings {
             writes_enabled: true,
             polygon_rpc_url: if rpc { Some(oracle.url().await) } else { None },

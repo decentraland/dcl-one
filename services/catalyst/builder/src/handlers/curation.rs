@@ -492,7 +492,7 @@ mod tests {
     /// Creator Hub curator seat.
     #[tokio::test]
     async fn a_queue_it_cannot_list_answers_the_committee_with_collections_null() {
-        use crate::tests::support::{FakeCommittee, committee_index, own_pool, state_over_with};
+        use crate::tests::support::{FakeCommittee, rarities_index, own_pool, state_over_with};
 
         const MEMBER: &str = "0x00000000000000000000000000000000000000bb";
         let Some(pool) = own_pool(2).await else {
@@ -500,7 +500,7 @@ mod tests {
         };
         let fake = FakeCommittee::with(&[MEMBER]);
         fake.publish(&pool).await;
-        let one = committee_index(&fake).await;
+        let one = rarities_index(&fake).await;
         let both = crate::tests::support::market_without_db(crate::chain_index::IndexSettings {
             eth_collections_subgraph_url: one.settings.matic_collections_subgraph_url.clone(),
             ..one.settings.clone()

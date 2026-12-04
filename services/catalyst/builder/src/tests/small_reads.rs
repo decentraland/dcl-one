@@ -19,7 +19,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use super::support::{FakeCommittee, FakeOracle, committee_index, temp_storage};
+use super::support::{FakeCommittee, FakeOracle, rarities_index, temp_storage};
 use crate::storage::Storage;
 
 const MOUNTS: [&str; 2] = ["", "/builder-api"];
@@ -72,7 +72,7 @@ async fn rarities_app_on(
             Arc::default(),
             dcl_http::Outbound::for_tests(),
             dcl_http::Outbound::for_tests(),
-            Some(committee_index(subgraph).await),
+            Some(rarities_index(subgraph).await),
             None,
             std::sync::Arc::default(),
             crate::Settings {
@@ -190,6 +190,58 @@ async fn an_amoy_node_quotes_amoys_oracle_and_no_other_chains() {
     ] {
         let (status, _, _) = get(&app, "/v1/rarities/common").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{case}");
+    }
+}
+
+/// A deployment that sets no subgraph of its own reads its network's: the
+/// rarities answer from `MATIC_COLLECTIONS_SUBGRAPH_URL` when it is set and
+/// from the network's subgraph when it is not, and the Amoy third-party
+/// registry reads `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` the same way.
+#[tokio::test]
+async fn an_unset_subgraph_reads_the_networks() {
+    use super::support::{lazy_pool, market_without_db, state_over_with};
+    let subgraph = FakeCommittee::with(&[]);
+    subgraph.set_rarities(Some(&[("common", USD, "100000")]));
+    let oracle = FakeOracle::with(&[("common", "7")]);
+    let networks = rarities_index(&subgraph).await;
+    let unset = market_without_db(crate::chain_index::IndexSettings::for_tests());
+    unset.allow_loopback_for_tests();
+    let state = state_over_with(
+        lazy_pool(),
+        Some(unset),
+        crate::Settings {
+            default_collections_subgraph: networks.settings.matic_collections_subgraph_url.clone(),
+            polygon_rpc_url: Some(oracle.url().await),
+            ..crate::Settings::default()
+        },
+    )
+    .await;
+    let (status, _, body) = get(&app_over(state), "/v1/rarities/common").await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::OK,
+            json!({ "ok": true, "data": rarity("common", "100000", "7") })
+        ),
+        "an unset collections subgraph reads the network's"
+    );
+    for (set, read) in [
+        (Some("https://tpr.example/set"), "https://tpr.example/set"),
+        (None, "https://tpr.example/network"),
+    ] {
+        let state = state_over_with(
+            lazy_pool(),
+            Some(market_without_db(crate::chain_index::IndexSettings {
+                third_party_registry_subgraph_url: set.map(str::to_string),
+                ..crate::chain_index::IndexSettings::for_tests()
+            })),
+            crate::Settings {
+                default_registry_subgraph: Some("https://tpr.example/network".into()),
+                ..crate::Settings::default()
+            },
+        )
+        .await;
+        assert_eq!(state.registry_subgraph().as_deref(), Some(read));
     }
 }
 

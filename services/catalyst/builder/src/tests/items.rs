@@ -56,7 +56,7 @@ async fn over(pool: PgPool) -> App {
             Arc::default(),
             dcl_http::Outbound::for_tests(),
             dcl_http::Outbound::for_tests(),
-            Some(super::support::committee_index(&committee).await),
+            Some(super::support::rarities_index(&committee).await),
             None,
             std::sync::Arc::default(),
             crate::Settings {

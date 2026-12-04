@@ -1450,15 +1450,25 @@ async fn an_index_that_stops_answering_under_a_write_refuses_it() {
     );
 }
 
-/// A curation write never waits for a connection of its own: the committee
-/// it decides again inside its transaction is read on that transaction's
-/// connection, so the write goes through on a pool of one.
+/// A curation write never waits for a connection of its own: every
+/// committee read it makes again inside its transaction is read on that
+/// transaction's connection, so the write goes through on a pool of one.
+/// The owner signs, so the move the committee alone makes reads the signer
+/// there (`access::as_committee`), and the body names an assignee, so the
+/// assignee is read there too (`unassignable_on`).
 #[tokio::test]
 async fn a_curation_write_goes_through_on_a_pool_of_one() {
     let Some(pool) = own_pool(1).await else {
         return;
     };
-    let n = node_over(pool, Options::default()).await;
+    let n = node_over(
+        pool,
+        Options {
+            committee: FakeCommittee::with(&[&address(COMMITTEE_KEY), &address(OWNER_KEY)]),
+            ..Options::default()
+        },
+    )
+    .await;
     let id = standard(&n.pool, "Alone").await;
     collection_curation(&n.pool, id, "pending").await;
     let path = format!("/v1/collections/{id}/curation");
@@ -1466,10 +1476,12 @@ async fn a_curation_write_goes_through_on_a_pool_of_one() {
         std::time::Duration::from_secs(30),
         call(
             &n.app,
-            Some(COMMITTEE_KEY),
+            Some(OWNER_KEY),
             "PATCH",
             &path,
-            Some(json!({ "curation": { "status": "approved" } })),
+            Some(
+                json!({ "curation": { "status": "approved", "assignee": address(COMMITTEE_KEY) } }),
+            ),
         ),
     )
     .await
