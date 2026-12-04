@@ -244,6 +244,10 @@ We follow **semantic commit messages** to automatically generate changelogs and 
 - **test**: Adding or updating tests
 - **chore**: Build process, tooling, dependencies
 - **breaking**: Breaking changes (triggers major version bump)
+- **major**: A new major version, such as `major: release Creator Hub 1.0` (triggers major version bump)
+- **minor**: Triggers a minor version bump without a new feature
+
+A message triggers a bump when its subject or its body starts with the lowercase type, so `feat!:` triggers a minor bump and a `BREAKING CHANGE:` footer triggers none. See [Versioning](README.md#versioning).
 
 ### Examples
 

@@ -1364,13 +1364,13 @@ jobs:
           name: bevy-explorer-web-${{ github.sha }}
           path: ${{ runner.temp }}/web-app
       - name: Place the compiled engine, its bindings and the movement scene
-        # What build-web.py generated: the two WASM packages into deploy/web/engine, the
+        # What build-web.py generated: the four engine packages into deploy/web/engine, the
         # TypeScript bindings the HUD imports, which play-artifact.py packed as bindings/, and the
         # movement scene's export, whose content url is relative and so holds on the CDN as well.
         run: |
           bindings="$GITHUB_WORKSPACE/library/explorer-core/engine/generated"
-          rm -rf deploy/web/engine/pkg deploy/web/engine/pkg-scene deploy/web/movement-scene "$bindings"
-          cp -R "$RUNNER_TEMP/web-app/engine/pkg" "$RUNNER_TEMP/web-app/engine/pkg-scene" deploy/web/engine/
+          rm -rf deploy/web/engine/pkg deploy/web/engine/pkg-scene deploy/web/engine/pkg-guest deploy/web/engine/pkg-rewrite deploy/web/movement-scene "$bindings"
+          cp -R "$RUNNER_TEMP/web-app/engine/pkg" "$RUNNER_TEMP/web-app/engine/pkg-scene" "$RUNNER_TEMP/web-app/engine/pkg-guest" "$RUNNER_TEMP/web-app/engine/pkg-rewrite" deploy/web/engine/
           cp -R "$RUNNER_TEMP/web-app/movement-scene" deploy/web/
           cp -R "$RUNNER_TEMP/web-app/bindings" "$bindings"
       - name: Restore the pnpm store
@@ -1586,6 +1586,7 @@ jobs:
         {"include":[
           {"platform": "macos-arm64", "npm_platform": "darwin-arm64", "runner": "macos-15", "target": "aarch64-apple-darwin"},
           {"platform": "macos-amd64", "npm_platform": "darwin-x64", "runner": "macos-15", "target": "x86_64-apple-darwin"},
+          {"platform": "linux-arm64", "npm_platform": "linux-arm64", "runner": "ubuntu-22.04-arm", "target": "aarch64-unknown-linux-gnu"},
           {"platform": "windows-amd64", "npm_platform": "win32-x64", "runner": "windows-2025", "target": "x86_64-pc-windows-msvc"}
         ]}
   images-compile:

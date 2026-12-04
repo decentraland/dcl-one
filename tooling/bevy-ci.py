@@ -131,11 +131,16 @@ IMAGES_PACKAGING = (
 )
 IMAGES_JOBS = {'APIs + Sites / build (amd64, ubuntu-26.04)',
                'APIs + Sites / build (arm64, ubuntu-26.04-arm)'}
+# Main's packaging matrix builds the Linux ARM64 engine; the headless image takes it from there.
+HEADLESS_ARM64_JOB = 'Headless packages / build (linux-arm64, linux-arm64, ubuntu-22.04-arm, aarch64-unknown-linux-gnu)'
 HEADLESS_JOBS = {
     'Headless packages / build (macos-arm64, darwin-arm64, macos-15, aarch64-apple-darwin)',
     'Headless packages / build (macos-amd64, darwin-x64, macos-15, x86_64-apple-darwin)',
     'Headless packages / build (windows-amd64, win32-x64, windows-2025, x86_64-pc-windows-msvc)',
 }
+# Not required until it has passed on main once (then move it into HEADLESS_JOBS): its failure
+# blocks neither the npm release nor the AMD64 headless image.
+HEADLESS_OPTIONAL_JOBS = {HEADLESS_ARM64_JOB}
 # What the browser test of the relay wake (job "Relay wake in the browser") compiles and runs with:
 # its crate and every path dependency it reaches, in the workspace or vendored (the selection tests
 # derive this list from Cargo.lock), the protocol that dcl_component's build script compiles, the
@@ -250,6 +255,14 @@ def produced_artifacts(jobs):
         if job['conclusion'] == 'success':
             products.append(product)
     return products
+
+
+def headless_arm64(jobs):
+    """The headless image gets its ARM64 variant only from a passed ARM64 package job."""
+    arm64 = [job for job in jobs if job['name'] == HEADLESS_ARM64_JOB]
+    if len(arm64) > 1:
+        raise ValueError('Duplicate Linux ARM64 headless package job')
+    return bool(arm64) and arm64[0]['status'] == 'completed' and arm64[0]['conclusion'] == 'success'
 
 
 def run_jobs(repo, run_id):
@@ -417,7 +430,7 @@ def select(base, head):
             affected = ('web',)
         elif path.startswith('rendering/bevy-explorer/source/deploy/headless/'):
             # Launcher/package assembly cannot affect web or graphical/native tests.
-            # Keep the headless build/smoke; main also packages all four platforms.
+            # Keep the headless build/smoke; main also packages all five platforms.
             affected = ('headless',)
         elif path.startswith('apps/bevy-explorer/e2e/'):
             # The end-to-end suite drives a built client; its own workflow (bevy-explorer-e2e.yml)
@@ -592,20 +605,26 @@ def scene_summary(suite, outcome, log):
     return text + '. Only the full suite establishes graphical acceptance; see the scene-test log artifact.\n'
 
 
-def image_matrix(products):
+def image_matrix(products, with_headless_arm64=False):
     return {'include': [
         {'product': product, 'arch': arch, 'runner': 'ubuntu-26.04' + ('-arm' if arch == 'arm64' else '')}
-        for product in products for arch in (('amd64', 'arm64') if product == 'web' else ('amd64',))]}
+        for product in products
+        for arch in (('amd64', 'arm64') if product == 'web' or (product == 'headless' and with_headless_arm64)
+                     else ('amd64',))]}
 
 
 def consumer_ready(jobs, consumer):
     expected = IMAGES_JOBS if consumer == 'images' else HEADLESS_JOBS
+    optional = set() if consumer == 'images' else HEADLESS_OPTIONAL_JOBS
     prefix = 'APIs + Sites / build (' if consumer == 'images' else 'Headless packages / build ('
     selected = [job for job in jobs if job['name'].startswith(prefix)]
     if not selected or all(job['conclusion'] == 'skipped' for job in selected):
         return False
-    if {job['name'] for job in selected} != expected or len(selected) != len(expected):
+    names = [job['name'] for job in selected]
+    if len(set(names)) != len(names) or not expected <= set(names) <= expected | optional:
         raise ValueError(f'Incomplete or duplicate {consumer} build matrix')
+    # an optional platform's result never decides publication
+    selected = [job for job in selected if job['name'] in expected]
     if consumer == 'headless':
         selected += [job for job in jobs if job['name'] == PRODUCERS['headless']]
         if len(selected) != len(expected) + 1:
@@ -659,9 +678,13 @@ def consumer_source(run, repo, consumer):
         else:
             names = {f'bevy-headless-{platform}-{run["head_sha"]}' for platform in
                      ('linux-x64', 'darwin-x64', 'darwin-arm64', 'win32-x64')}
+        # the optional ARM64 package ships when it was built, never holds the others back
+        optional = set() if consumer == 'images' else {f'bevy-headless-linux-arm64-{run["head_sha"]}'}
         data = api(f'repos/{repo}/actions/runs/{run["id"]}/artifacts?per_page=100')
-        found = [row['name'] for row in data['artifacts'] if row['name'] in names and not row['expired']]
-        if data['total_count'] != len(data['artifacts']) or set(found) != names or len(found) != len(names):
+        found = [row['name'] for row in data['artifacts']
+                 if row['name'] in names | optional and not row['expired']]
+        if (data['total_count'] != len(data['artifacts']) or not names <= set(found)
+                or len(found) != len(set(found))):
             raise ValueError(f'Missing, expired or duplicate {consumer} artifacts')
     return {'sha': run['head_sha'], 'run_id': str(run['id']), 'attempt': str(run['run_attempt']), 'build': ready,
             'reason': f'{consumer} builds passed' if ready else f'{consumer} builds were not selected'}
@@ -725,9 +748,11 @@ def main():
         if args.consumer:
             write_outputs(consumer_source(run, repo, args.consumer))
             return
-        products = produced_artifacts(run_jobs(repo, run_id))
-        write_outputs({'sha': run['head_sha'], 'run_id': run_id, 'build': bool(products),
-                       'products': products, 'build-matrix': image_matrix(products),
+        jobs = run_jobs(repo, run_id)
+        products = produced_artifacts(jobs)
+        values = {'sha': run['head_sha'], 'run_id': run_id, 'build': bool(products), 'products': products,
+                  'headless-arm64': 'headless' in products and headless_arm64(jobs)}
+        write_outputs({**values, 'build-matrix': image_matrix(products, values['headless-arm64']),
                        'reason': 'Build images from successful producers: ' + ', '.join(products) if products else
                        'Both producers explicitly skipped; image tags stay unchanged'})
 
