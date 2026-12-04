@@ -74,7 +74,7 @@ export type ShopCardProps = {
   rarityDescription?: string
   /** The glyph in the rarity's corner flap, e.g. the wearable category's. */
   categoryIcon?: ReactNode
-  /** A tag over the thumbnail, e.g. "-20%". */
+  /** A sale's tag over the thumbnail, e.g. "-20%", drawn as the design system's discount-badge. */
   discount?: string
   creator?: ShopCardCreator
   /** Glyphs after the rarity label, e.g. body shape or smart wearable badges. */
@@ -243,7 +243,12 @@ export function ShopCard({
             <span className={styles.flapIcon}>{categoryIcon}</span>
           </span>
         )}
-        {discount != null && <span className={styles.discount}>{discount}</span>}
+        {discount != null && (
+          <span className={styles.discount}>
+            <span aria-hidden="true">🔥</span>
+            <span>{discount}</span>
+          </span>
+        )}
       </span>
       <div className={styles.info}>
         {headingLevel ? (

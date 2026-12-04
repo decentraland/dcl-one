@@ -5,12 +5,55 @@
   height: 100%;
   object-fit: cover;
 }
+/* Over the map's bottom left, clear of the pin flap in the top left corner. */
 .rental {
   position: absolute;
-  top: 0.5rem;
-  left: 0.5rem;
+  z-index: 3;
+  bottom: var(--dcl-space-8);
+  left: var(--dcl-space-8);
   padding: 0.25rem 0.5rem;
   border-radius: 1rem;
   color: var(--dcl-neutrals-white);
   background: var(--dcl-neutrals-onix);
+}
+
+/* The shop-card's land type: the network in body/xs, Text/Secondary. */
+.network {
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-xs);
+  line-height: 1.5;
+}
+
+/* The coordinates or estate size: the design system's tag (light container, secondary tone), a 14px pin before a
+   parcel's coordinates. */
+.tag {
+  display: inline-flex;
+  box-sizing: border-box;
+  align-items: center;
+  gap: var(--dcl-space-4);
+  height: 26px;
+  padding: 2px var(--dcl-space-8) 2px var(--dcl-space-4);
+  border-radius: var(--dcl-radius-xs);
+  background: var(--dcl-transparencies-white-10);
+  color: var(--dcl-text-secondary);
+  font-size: var(--dcl-font-size-body-xs);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.tag[data-kind='estate'] {
+  padding-left: var(--dcl-space-8);
+}
+
+/* The LAND category chip: the shop/land icon on a 26px square at radius/xs on White/10. */
+.category {
+  display: inline-flex;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--dcl-radius-xs);
+  background: var(--dcl-transparencies-white-10);
+  color: var(--dcl-text-primary);
 }

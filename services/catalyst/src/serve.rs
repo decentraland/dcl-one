@@ -15,6 +15,8 @@ use crate::{
 
 #[path = "serve_adapters.rs"]
 mod adapters;
+#[path = "serve_authority.rs"]
+mod authority;
 #[path = "serve_health.rs"]
 mod health;
 #[path = "serve_lifecycle.rs"]
@@ -66,6 +68,52 @@ mod worlds_comms_tests {
             "dev credentials"
         );
         assert!(!worlds_comms_online(&livekit(true, "")), "no signaling URL");
+    }
+}
+
+#[cfg(test)]
+mod webhook_startup_tests {
+    #[tokio::test]
+    async fn serve_refuses_an_unknown_live_reader_before_database_connection() {
+        // Serve installs process-global tracing and metrics. Isolate its real
+        // startup path from the other tests' registries.
+        const CHILD: &str = "CATALYST_WEBHOOK_STARTUP_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "serve::webhook_startup_tests::serve_refuses_an_unknown_live_reader_before_database_connection",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = listener.local_addr().unwrap().to_string();
+        drop(listener);
+        let config = crate::config::Config::parse_env_for_tests([
+            ("DATABASE_URL", "not-a-postgres-url"),
+            ("SERVE_METRICS_BIND", bind.as_str()),
+            ("LIVEKIT_API_KEY", "APItest"),
+            ("LIVEKIT_API_SECRET", "test-secret"),
+            ("SOCIAL_WRITES_ENABLED", "true"),
+        ])
+        .unwrap();
+        let error = format!("{:#}", super::serve(config).await.unwrap_err());
+        assert!(
+            error.contains("LIVEKIT_LIVE_PARTICIPANTS_API_URL"),
+            "{error}"
+        );
+        assert!(!error.contains("DATABASE_URL"), "{error}");
     }
 }
 
@@ -176,6 +224,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         tracing::warn!("{warning}");
     }
     config.resolve_secret_files()?;
+    let comms_settings = comms_settings(&config)?;
     config.content.eth_rpc_url()?;
     let sync_settings = SyncSettings::from_config(&config)?;
     let pool = db::connect_pool(
@@ -390,6 +439,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             "PUBLIC_URL is unset: place report upload URLs and asset links use the bind address"
         );
     }
+    if let Some(warning) = catalyst_config::posture::unscored_votes(&config) {
+        tracing::warn!("{warning}");
+    }
     let explore_settings = explore::Settings {
         content_public_url: content.settings.content_public_url.clone(),
         asset_rewrite_base: explore::Settings::asset_rewrite_base_for(
@@ -440,6 +492,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             .collect(),
         places_base_url: config.explore.places_base_url.trim().to_string(),
         places_moderation_webhook: config.explore.places_moderation_webhook.clone(),
+        places_ingestion_webhook: config.explore.places_ingestion_webhook.clone(),
         snapshot_score_url: Some(config.explore.snapshot_score_url.trim().to_string())
             .filter(|u| !u.is_empty()),
         events_base_url: config
@@ -539,7 +592,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     let about_comms =
         about_comms.map(|settings| Arc::new(content::about_comms::AboutCommsState::new(settings)));
 
-    let comms_settings = comms_settings(&config)?;
     let mut worlds_settings = worlds::Settings::from_config(&config)
         .with_global_scenes_urn(config.worlds_content.global_scenes_urn.as_deref());
     worlds_settings.realm_name_strip_ens = config.worlds_content.worlds_realm_name_strip_ens;
@@ -1115,6 +1167,18 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     } else {
         presence_badge_store
     };
+    // One referral state: comms credits `/ws` logins to it, social serves it.
+    let referral = Arc::new(communities::referral::Referral::new(
+        pool.clone(),
+        http_client.clone(),
+        referral_settings(&config),
+    ));
+    // `client-login` sits behind the social writes switch; so does this credit.
+    let logins: Arc<dyn comms::interfaces::LoginRecorder> = if config.writes.social_writes_enabled {
+        referral.clone()
+    } else {
+        Arc::new(comms::interfaces::NoLoginRecorder)
+    };
     let comms_stage = comms_states(
         &config,
         &pool,
@@ -1130,6 +1194,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         live_presence.clone(),
         eip1654.clone(),
         content.denylist.clone(),
+        logins,
         primary,
         &jobs,
     )
@@ -1215,6 +1280,7 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         &explore,
         explorer_api.onboarding.clone(),
         analytics,
+        referral,
     )?;
     social
         .rpc
@@ -1303,6 +1369,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .add_revocation_sink(Arc::new(worlds::core::CommsRoomRevocations(
             comms_stage.gatekeeper.clone(),
         )));
+    // The Registry's world manifest of a world held here comes from the worlds core.
+    explorer_api.attach_world_layouts(Arc::new(adapters::WorldsLayouts(stage5.core.clone())));
     // A community exit re-decides admission to the worlds listing it.
     social
         .communities
@@ -1343,6 +1411,12 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         }
     });
     comms_stage.gatekeeper.spawn_jobs(&jobs);
+    authority::spawn(
+        &jobs,
+        &pool,
+        &comms_stage.gatekeeper,
+        stage5.scene_host.clone(),
+    );
     social.media.spawn_jobs(&jobs);
     social.rpc.spawn_jobs(&jobs);
     social.segment_webhooks.spawn_jobs(&jobs);

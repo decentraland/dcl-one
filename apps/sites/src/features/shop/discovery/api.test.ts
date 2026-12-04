@@ -27,7 +27,7 @@ import {
   unifiedListingToItem,
   withoutSale,
 } from "@shop/discovery/api";
-import { catalogClient, catalogTransport, COLLECTION, CREATOR, ITEM_ID, PRIMARY_WEARABLE, RESALE_WEARABLE, RESELLER, saleWearable, STORE_EMOTE, TOKEN_ID } from "./fixtures";
+import { catalogClient, catalogRow, catalogTransport, COLLECTION, CREATOR, ITEM_ID, PRIMARY_WEARABLE, RESALE_WEARABLE, RESELLER, saleWearable, STORE_EMOTE, TOKEN_ID } from "./fixtures";
 import { needsNotice } from "@shop/discovery/freshnessState";
 import { indexUnavailable, readFreshness, readMirrorFreshness } from "@shop/discovery/freshness";
 import { catalogNetwork } from "@shop/discovery/lib/catalogItem";
@@ -115,6 +115,21 @@ describe("the browse feed", () => {
 });
 
 describe("the catalogue and collections", () => {
+  it("a creator's running sale shows on its own network's card only: Ethereum and Polygon contracts can share an address", async () => {
+    // Item 7 on Polygon and the Ethereum item at the same address and ID; only the Ethereum one is on sale.
+    const polygon = catalogRow(PRIMARY_WEARABLE);
+    const ethereum = catalogRow({ ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", name: "Ethereum Twin" });
+    const sale = { ...PRIMARY_WEARABLE, chainId: 1, network: "ETHEREUM", listingType: "primary", priceCredits: 9, compareAtCredits: 12 };
+    const client = catalogClient("ok", {
+      "/v3/catalog/items": { data: [polygon, ethereum], total: 2 },
+      "/v3/catalog/shop": { data: [sale], total: 1 },
+    });
+    const { items } = await fetchCatalogItems({ creator: CREATOR }, { client, creatorSales: () => true });
+    expect(items.find((i) => i.chainId === 1)).toMatchObject({ priceCredits: 9, compareAtCredits: 12 });
+    expect(items.find((i) => i.chainId === 137)).toMatchObject({ priceCredits: PRIMARY_WEARABLE.priceCredits });
+    expect(items.find((i) => i.chainId === 137)?.compareAtCredits ?? null).toBeNull();
+  });
+
   it("asks /v3/catalog/items with repeated rarities and an empty set as the zero address", async () => {
     const client = catalogClient();
     await fetchCatalogItems({ contractAddresses: [], rarities: ["epic", "rare"], isOnSale: false }, { client, creatorSales: OFF });
@@ -168,6 +183,97 @@ describe("the catalogue and collections", () => {
 
   it("compacts equipped collections-v2 urns and drops the rest", () => {
     expect(compactEquipped([`urn:decentraland:matic:collections-v2:${COLLECTION.toUpperCase().replace("0X", "0x")}:7`, "urn:decentraland:off-chain:base-avatars:BaseMale"])).toEqual([`${COLLECTION}-7`]);
+  });
+});
+
+describe("a catalogue page's running sales", () => {
+  const ON = () => true;
+  const key = `${COLLECTION.toLowerCase()}-${ITEM_ID}`;
+  /** The listings feed with a running sale on the fixture's primary wearable. */
+  const saleFeed = (url: URL) => ({
+    data: url.searchParams.get("items")?.split(",").includes(key) ? [{ ...PRIMARY_WEARABLE, priceCredits: 14, compareAtCredits: 20, saleEndsAt: 1_900_000_000 }] : [],
+    total: 1,
+  });
+
+  it("asks the listings feed for exactly the items of an unscoped page and lays each one's sale on its row", async () => {
+    const client = catalogClient("ok", { "/v3/catalog/unified": saleFeed });
+    const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: ON });
+    expect(client.calls).toHaveLength(2);
+    const lookup = new URL(client.calls[1]!.url);
+    expect(lookup.pathname).toBe("/shop-api/v3/catalog/unified");
+    expect(lookup.searchParams.get("listingType")).toBe("primary");
+    expect(lookup.searchParams.get("first")).toBe("1000");
+    expect(lookup.searchParams.get("items")?.split(",")).toContain(key);
+    expect(page.items.find((i) => i.itemId === ITEM_ID)).toMatchObject({ priceCredits: 14, compareAtCredits: 20, saleEndsAt: 1_900_000_000_000 });
+  });
+
+  it("asks nothing more with creator sales off, whose mapping strips every sale", async () => {
+    const client = catalogClient("ok", { "/v3/catalog/unified": saleFeed });
+    const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: OFF });
+    expect(client.calls).toHaveLength(1);
+    expect(page.items.find((i) => i.itemId === ITEM_ID)?.compareAtCredits).toBeUndefined();
+  });
+
+  it("asks nothing more for rows not for sale, which have no listing to carry a sale", async () => {
+    const client = catalogClient("ok", { "/v3/catalog/unified": saleFeed });
+    await fetchCatalogItems({ isOnSale: false }, { client, creatorSales: ON });
+    expect(client.calls).toHaveLength(1);
+  });
+
+  it("keeps the page as it was when the lookup fails", async () => {
+    const client = catalogClient("ok", { "/v3/catalog/unified": () => Promise.reject(new Error("down")) });
+    const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: ON });
+    expect(page.items.find((i) => i.itemId === ITEM_ID)?.compareAtCredits).toBeUndefined();
+  });
+
+  it("keeps a row's price when the listings feed now names another trade for the item", async () => {
+    // The creator replaced the listing between the two reads: the sale is the new trade's, not the row's.
+    const replaced = (url: URL) => ({ ...saleFeed(url), data: saleFeed(url).data.map((l) => ({ ...l, tradeId: "trade-replacement" })) });
+    const client = catalogClient("ok", { "/v3/catalog/unified": replaced });
+    const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: ON });
+    const row = page.items.find((i) => i.itemId === ITEM_ID);
+    expect(row).toMatchObject({ tradeId: PRIMARY_WEARABLE.tradeId, priceCredits: PRIMARY_WEARABLE.priceCredits });
+    expect(row?.compareAtCredits).toBeUndefined();
+  });
+
+  it("prices only the row on the sale's chain when an Ethereum and a Polygon item share an address and an id", async () => {
+    const polygon = catalogRow(PRIMARY_WEARABLE);
+    const ethereum = { ...catalogRow({ ...PRIMARY_WEARABLE, tradeId: "trade-l1-7", network: "ETHEREUM", chainId: 1 }), id: "l1" };
+    // The same trade id on the other chain is still not that row's listing.
+    const sameTradeOtherChain = { ...catalogRow({ ...PRIMARY_WEARABLE, network: "ETHEREUM", chainId: 1 }), id: "l1-same-trade" };
+    const client = catalogClient("ok", {
+      "/v3/catalog/items": () => ({ data: [polygon, ethereum, sameTradeOtherChain], total: 3 }),
+      "/v3/catalog/unified": saleFeed,
+    });
+    const page = await fetchCatalogItems({ search: "hat" }, { client, creatorSales: ON });
+    expect(page.items.map((i) => [i.chainId, i.tradeId, i.priceCredits, i.compareAtCredits])).toEqual([
+      [137, PRIMARY_WEARABLE.tradeId, 14, 20],
+      [1, "trade-l1-7", PRIMARY_WEARABLE.priceCredits, undefined],
+      [1, PRIMARY_WEARABLE.tradeId, PRIMARY_WEARABLE.priceCredits, undefined],
+    ]);
+  });
+
+  it.each([
+    ["an unscoped page", {}],
+    ["a creator's page", { creator: CREATOR }],
+  ])("lays no sale on %s when creator sales are switched off while the listings are read", async (_, scope) => {
+    let on = true;
+    const feed = (url: URL) => {
+      on = false;
+      return saleFeed(url);
+    };
+    const client = catalogClient("ok", { "/v3/catalog/unified": feed, "/v3/catalog/shop": (url: URL) => feed(new URL(`${url.href}&items=${key}`)) });
+    const page = await fetchCatalogItems({ search: "hat", ...scope }, { client, creatorSales: () => on });
+    expect(client.calls).toHaveLength(2);
+    expect(page.items.find((i) => i.itemId === ITEM_ID)?.compareAtCredits).toBeUndefined();
+  });
+
+  it("still reads a creator's page from that creator's listings", async () => {
+    const client = catalogClient();
+    await fetchCatalogItems({ creator: CREATOR }, { client, creatorSales: ON });
+    const lookup = new URL(client.calls[1]!.url);
+    expect(lookup.pathname).toBe("/shop-api/v3/catalog/shop");
+    expect(lookup.searchParams.get("creator")).toBe(CREATOR);
   });
 });
 

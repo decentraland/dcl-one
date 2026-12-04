@@ -3,6 +3,7 @@ use common::{
     debug_panic,
     inputs::SystemAction,
     rpc::{RpcCall, RpcCallEvent, RpcOrigin},
+    runtime_analytics::RuntimeAnalytics,
     structs::{AudioSettings, MicState},
 };
 use dcl_component::proto_components::kernel::apis::{
@@ -45,6 +46,7 @@ pub struct LivekitPlugin;
 
 impl Plugin for LivekitPlugin {
     fn build(&self, app: &mut App) {
+        app.add_event::<RuntimeAnalytics>();
         #[cfg(not(target_arch = "wasm32"))]
         app.init_resource::<PlayerUpdateTasks>();
         #[cfg(target_arch = "wasm32")]
@@ -339,6 +341,7 @@ fn handle_input(
     mut press: Local<Option<MicKeyPress>>,
     call_mic: Option<Res<CallMic>>,
     mut voice_inputs: Option<ResMut<VoiceInputs>>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
 ) {
     let now = time.elapsed_secs_f64();
     let call_mic_open = match (&call_mic, &voice_inputs) {
@@ -379,6 +382,9 @@ fn handle_input(
         // hearing is off: no refusal is counted, so nothing tells the player
         None if !audio.hear_nearby_voice => MicKeyPress::Refused,
         None => {
+            if mic_state.available && !mic_state.enabled && !release_pending {
+                analytics.write(RuntimeAnalytics::NearbyVoicePtt);
+            }
             mic_state.key_down();
             MicKeyPress::Nearby
         }
@@ -515,6 +521,7 @@ mod mic_key_tests {
             .init_resource::<AudioSettings>()
             .init_resource::<CallMic>()
             .init_resource::<VoiceInputs>()
+            .add_event::<RuntimeAnalytics>()
             .add_systems(Update, handle_input);
         app
     }
