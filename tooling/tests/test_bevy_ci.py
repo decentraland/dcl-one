@@ -586,8 +586,10 @@ class WorkflowTest(unittest.TestCase):
                       '          echo "key=$key" >> "$GITHUB_OUTPUT"\n', job)
         self.assertIn("      - name: Save tested compiled engine\n"
                       "        if: steps.engine-cache.outputs.cache-matched-key == ''\n", job)
-        self.assertIn("      BEVY_WEB_OPT: ${{ github.event_name == 'pull_request' && "
-                      "vars.BENCHMARK_ENABLED_RUNNERS == 'none' && 'unoptimized' || 'optimized' }}\n", job)
+        opt = ' '.join(re.search(r'(?m)^      BEVY_WEB_OPT: (?:>-\n)?(.*(?:\n        .*)*)', job)[1].split())
+        self.assertEqual(opt, "${{ github.event_name == 'pull_request' && !(vars.BEVY_PERF_REMOTE_ENABLED == 'true' && "
+                         "contains(github.event.pull_request.labels.*.name, 'performance-suite')) && "
+                         "'unoptimized' || 'optimized' }}")
         self.assertIn('          key: bevy-engine-v1-${{ env.BEVY_WEB_OPT }}-${{ steps.engine-inputs.outputs.key }}\n'
                       '          restore-keys: bevy-engine-v1-optimized-${{ steps.engine-inputs.outputs.key }}\n',
                       job)
@@ -697,9 +699,10 @@ class WorkflowTest(unittest.TestCase):
         # Main fills the cache in a job that no job waits for, as the web job would compile it. Only a
         # first attempt runs: the cleanup keeps the newest entry, and a later attempt of an older run
         # would save a newer one.
-        self.assertIn("    if: >-\n      needs.changes.outputs.web == 'true' && github.event_name == 'push' && "
-                      "github.ref == 'refs/heads/main' &&\n      vars.BENCHMARK_ENABLED_RUNNERS == 'none' && "
-                      "github.run_attempt == '1'\n", main)
+        condition = ' '.join(re.search(r'(?m)^    if: >-\n((?:^      .*\n)+)', main)[1].split())
+        # Not behind the remote benchmark flag: a PR without the benchmark label builds this way either way.
+        self.assertEqual(condition, "needs.changes.outputs.web == 'true' && github.event_name == 'push' && "
+                         "github.ref == 'refs/heads/main' && github.run_attempt == '1'")
         self.assertTrue(main.rstrip().endswith('    timeout-minutes: 45\n    needs:\n      - changes'))
         self.assertFalse([name for name, body in jobs.items() if re.search(r'^\s+- web-pr-target$', body, re.M)])
         for line in ('runs-on', 'BEVY_SEGMENT_WRITE_KEY', 'toolchain', 'targets', 'components', 'working-directory: rendering'):
@@ -739,6 +742,32 @@ class WorkflowTest(unittest.TestCase):
             ' "$RUNNER_TEMP/explorer-gateway-routes.log"',
             step,
         )
+
+    def test_the_avatar_renderer_binary_is_tested_and_linted_with_the_feature_the_node_build_ships(self):
+        workflow = (ci.ROOT / ci.WORKFLOW).read_text(encoding='utf-8')
+        # The bin needs its feature, so neither `cargo test --all` nor `cargo clippy --workspace` builds it.
+        manifest = tomllib.loads((ci.ROOT / 'rendering/bevy-explorer/source/Cargo.toml').read_text(encoding='utf-8'))
+        binary = next(bin for bin in manifest['bin'] if bin['name'] == 'avatar_render')
+        self.assertEqual(binary['required-features'], ['avatar_render'])
+        self.assertNotIn('avatar_render', manifest['features']['default'])
+        build = (ci.ROOT / 'apps/bevy-explorer/build-avatar-render.py').read_text(encoding='utf-8')
+        self.assertIn("FEATURES = 'avatar_render'", build)
+        self.assertIn("'--no-default-features', f'--features={FEATURES}'", build)
+        flags = '-p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render'
+        _, _, after = workflow.partition('      - name: Test the avatar renderer binary\n')
+        step = after.split('      - name:', 1)[0]
+        self.assertIn("if: runner.os == 'Linux'", step)
+        self.assertIn(f'cargo test {flags} --profile ci-test --locked --no-run --message-format=json-render-diagnostics', step)
+        self.assertIn('> target/cargo-messages/avatar-render.jsonl', step)
+        self.assertIn(f'cargo test {flags} --profile ci-test --locked\n', step)
+        _, _, after = workflow.partition('      - name: Avatar renderer binary with its feature\n')
+        step = after.split('      - ', 1)[0]
+        self.assertIn(f'cargo clippy --locked {flags} --message-format=json-render-diagnostics -- -D warnings'
+                      ' > target/cargo-messages/avatar-render.jsonl', step)
+        # The tests are in the job and the lint in the job that the gate requires.
+        jobs = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)', workflow.split('\njobs:\n', 1)[1]))
+        self.assertIn('Test the avatar renderer binary', jobs['test'])
+        self.assertIn('Avatar renderer binary with its feature', jobs['clippy'])
 
 
 class SelectionTest(unittest.TestCase):
@@ -1360,6 +1389,26 @@ class SelectionTest(unittest.TestCase):
         with patch.object(ci, 'main_baselines', return_value=dict.fromkeys(ci.LANES, self.base)):
             self.assertTrue(ci.plan('push', canceled, self.commit(), 'example/project')['test'])
 
+    def test_benchmark_requires_a_changed_bevy_web_input(self):
+        for path, eligible in (
+                ('docs/development.md', False),
+                ('services/catalyst/src/main.rs', False),
+                ('apps/sites/src/routes/home.tsx', False),
+                ('rendering/bevy-explorer/source/deploy/headless/package.json', False),
+                ('rendering/bevy-explorer/source/src/lib.rs', True),
+                ('rendering/bevy-explorer/source/react-web/src/App.tsx', True),
+                ('library/shop/model/money.ts', True)):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                self.write(path, 'change for selection test')
+                result = ci.plan('pull_request', before, self.commit(), '')
+                self.assertIs(result['benchmark'], eligible)
+
+        before = self.git('rev-parse', 'HEAD')
+        self.write('services/catalyst/src/main.rs', 'mixed PR')
+        self.write('rendering/bevy-explorer/source/src/lib.rs', 'mixed PR')
+        self.assertTrue(ci.select(before, self.commit())['benchmark'])
+
     def test_manual_missing_history_and_api_errors_run_full(self):
         with patch.object(ci, 'api', side_effect=OSError('unavailable')):
             for event, base in (('workflow_dispatch', self.base), ('push', self.base),
@@ -1368,6 +1417,7 @@ class SelectionTest(unittest.TestCase):
                     result = ci.plan(event, base, self.base, 'example/project')
                     self.assertTrue(all(result[lane] for lane in ci.LANES))
                     self.assertTrue(result['native-matrix'])
+                    self.assertFalse(result['benchmark'])
 
     def test_known_integration_inputs_select_only_their_consumers(self):
         cases = {
