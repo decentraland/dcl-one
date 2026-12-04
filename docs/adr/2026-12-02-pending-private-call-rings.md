@@ -14,7 +14,7 @@ RPC and JSON deliver the original call ID and caller. Live delivery uses the ord
 
 After the recipient answers, the caller receives its room credentials in the existing accepted update and the recipient receives theirs in the RPC response. The catch-up hint carries no credentials. Broker outages after initial readiness leave sockets open.
 
-The RPC writer allows a queued recovery up to the configured private-call lifetime. Its final database check uses the call's original creation time. The subscription remembers the call ID when that check succeeds. An interruption between the check and the socket write can still cost the ring. A fresh subscription has its own delivery history.
+`PRIVATE_VOICE_CHAT_EXPIRATION_TIME` sets the lifetime of an unanswered call in milliseconds. The default is 60,000. Zero expires the call immediately, and startup rejects negative values. The RPC writer allows a queued recovery up to this lifetime. Its final database check uses the call's original creation time. The subscription remembers the call ID when that check succeeds. An interruption between the check and the socket write can still cost the ring. A fresh subscription has its own delivery history.
 
 ## Consequences
 

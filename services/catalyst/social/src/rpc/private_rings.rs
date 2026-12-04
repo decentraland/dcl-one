@@ -111,8 +111,9 @@ async fn recover_subscriptions(ctx: &Context, bus: &dyn NatsBus, budget: &Semaph
     }
 }
 
-/// A failed or busy SQL read suppresses this attempt. Once the writer drops the
-/// reservation, a later pass can offer the same still-pending call again.
+/// A busy or failed SQL check skips this ring without scheduling a retry.
+/// After the writer releases its reservation, a local broker restore or a
+/// peer's catch-up hint can offer the call again while it is still pending.
 pub(super) fn delivery_guard(
     ctx: &Context,
     callee: &str,
