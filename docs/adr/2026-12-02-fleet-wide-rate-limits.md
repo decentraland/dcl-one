@@ -64,8 +64,8 @@ node's budget.
   is unlogged: logged, a spend waited for the write-ahead log flush, which was
   most of its cost and made spends on one busy key queue past the store's deadline
   (`DATABASE.md`, "Shared rate limit buckets", has the measurement). The table is
-  empty after a database crash or a failover, which re-opens every budget once,
-  and it is not on a physical replica, so every spend goes to the primary.
+  empty after a database crash or a failover, which re-opens every budget once:
+  a promoted replica starts with no buckets.
 - A refused spend still locks its row, so it costs a statement and a small
   write even though the bucket does not move. The process's own tier refuses
   most repeats before they reach the database.

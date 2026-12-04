@@ -478,15 +478,14 @@ conditional upsert by primary key that moves `full_at` only when the spend fits,
 decided on the row version it locked, plus one keyed read of the same row for the
 wait a refusal names. A refused spend leaves the row as it was but still locks it,
 and a request the process's own bucket refuses reaches no statement, so one
-identity can cause at most its budget of writes per refill window per process. A refund is one keyed update.
-Rows live from a key's first spend until its bucket refills: one window at most,
+identity can cause at most its budget of writes per refill window per process.
+A refund is one keyed update. Rows live from a key's first spend until its bucket refills: one window at most,
 between a minute and a day by limit. The row count is the number of identities
 that spent within their limit's window.
 
 The table is unlogged. Rows are disposable, and logged, a spend waited for the
-write-ahead log flush. It is empty after a database crash or a failover (every
-budget re-opens once) and is not on a physical replica, so every spend goes to
-the primary.
+write-ahead log flush. It is empty after a database crash or a failover, so
+every budget re-opens once: a promoted replica starts with no buckets.
 
 Measured on one machine (PostgreSQL 18.6, Apple M3 Pro, a local server whose
 log flush waits for the drive, 16 clients for 15 seconds a case, 100,000 keys
@@ -553,8 +552,8 @@ at most 1,000 full buckets a pass in `full_at` order through
 `rate_limit_buckets_full_at_idx`, skipping rows a spend holds locked. The database
 clock supplies every time the statements compare, so processes need no
 synchronized clocks. There is no foreign key: a key need not name a stored
-account. The rows are disposable; a restore or failover that loses them re-opens
-each budget once. The table arrives through the additive object pass, and the TS
+account. The rows are disposable; a database crash, a failover or a restore
+empties the table and re-opens each budget once. The table arrives through the additive object pass, and the TS
 importer does not read or write it.
 
 ## Social flags document

@@ -72,8 +72,8 @@ CREATE TABLE ops.job_lease_fence (
 -- database clock supplies the time, so processes share it. No FK: a key is
 -- a wallet, a client address or a pair the limit's owner names.
 -- Unlogged: a spend then waits for no write-ahead log flush, which was most
--- of its cost. The table is empty after a crash or a failover and is not on
--- a physical replica; every spend goes to the primary.
+-- of its cost. The table is empty after a crash or a failover: a promoted
+-- replica starts with no buckets.
 CREATE UNLOGGED TABLE ops.rate_limit_buckets (
     scope text NOT NULL,
     key text NOT NULL,
