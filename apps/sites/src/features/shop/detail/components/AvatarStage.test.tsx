@@ -162,6 +162,18 @@ describe("when Bevy fails", () => {
     expect(params().getAll("urn")).toEqual([HOODIE, HAT]);
   });
 
+  test("an error for a change of options on a frame that drew before fails those options only", () => {
+    env.device = "lite";
+    const { change } = stage();
+    bevyDraws();
+    change({ ...OUTFIT, urns: [HOODIE, HAT] });
+    bevyFails();
+    expect(frame()).toBeNull();
+    change(OUTFIT);
+    mountsBevy();
+    expect(params().getAll("urn")).toEqual([HOODIE]);
+  });
+
   test("a Bevy that never started stays failed across a change of options", () => {
     env.device = "lite";
     const { change } = stage();
