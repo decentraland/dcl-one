@@ -18,7 +18,7 @@ import CreatorSales from "../components/CreatorSales";
 import ImportListings from "../components/ImportListings";
 import { IssueForm } from "../components/IssueModal";
 import { PrimaryListForm } from "../components/PrimaryListModal";
-import { useStore, useStoreStats, type StorePeriod } from "../hooks";
+import { periodRange, useStore, useStoreStats, type StorePeriod } from "../hooks";
 import { ShopSignInPanel } from "./SellerSignIn";
 import StoreDashboard from "./StoreDashboard";
 import type { PublishableItem } from "@shop/market/collections";
@@ -250,7 +250,8 @@ export function MyStoreView({ address }: { address: string }) {
   const caps = useShopCapabilities();
   const [period, setPeriod] = useState<StorePeriod>("30d");
   const store = useStore(address);
-  const data = useStoreStats(address, period);
+  const range = useMemo(() => periodRange(period), [period]);
+  const data = useStoreStats(address, range);
   const names = useMemo(() => Object.fromEntries((data.catalogue ?? []).map((i) => [i.contractAddress.toLowerCase(), i.collectionName])), [data.catalogue]);
   const items = data.catalogue?.length ?? 0;
   // A public store (the account page) is the Marketplace's (market/access.tsx).
@@ -344,10 +345,26 @@ function OrderFromLink({ address }: { address: string }) {
   );
 }
 
+/**
+ * `?mock=1` on a development build: the invented store, for looking at states no real account shows at once. There is
+ * deliberately no way to open another creator's store: the page shows who bought from them and what each spent.
+ */
+function usePreview(): boolean {
+  const [params] = useSearchParams();
+  return import.meta.env.DEV && params.get("mock") === "1";
+}
+
 export default function MyStore() {
   const { account, resolving } = useShopWallet();
+  const preview = usePreview();
   // As upstream's MyStore: only an answer of "off" sends the visitor away; while it is pending the page renders.
   if (useMyStoreAccess(account, resolving) === "off") return <Navigate to={shopPath("overview")} replace />;
+  if (preview)
+    return (
+      <EnsureQueryClient>
+        <StoreDashboard address={account} preview />
+      </EnsureQueryClient>
+    );
   if (!account) return <ShopSignInPanel page="My Store" title="Sign in to view your store" body="See how your collections are selling, what needs attention, and the discounts you have running." />;
   return (
     <EnsureQueryClient>

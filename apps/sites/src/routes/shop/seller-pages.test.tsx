@@ -128,34 +128,52 @@ describe("My store", () => {
         { method: "POST", path: /^\/v1\/trades$/, reply: ({ body }) => (posted.push(body), { status: 201, body: { ok: true, data: { ...(body as object), id: "p-1", contract: MARKET } } }) },
       ]),
     });
+    // The overview: the tiles and the period's latest sales.
     expect(await screen.findByTestId("store-tile-sold")).toHaveTextContent("3");
     expect(screen.getByTestId("store-tile-earnings")).toHaveTextContent("10");
-    expect(screen.getByTestId("store-tile-earnings")).toHaveTextContent("Paid to you this period");
-    expect(screen.getByTestId("store-tile-royalties")).toHaveTextContent(/3(?:[.]00)?\s*MANA/);
+    // The previous period's summary is the same, so the tile reads the movement rather than its standing line.
+    expect(screen.getByTestId("store-tile-earnings")).toHaveTextContent("no change");
     expect(builderCalls[0]).toBe(`/builder-api/v1/${wallet.address}/collections`);
-    fireEvent.click(screen.getByRole("button", { name: "Neon Nights" }));
+    expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
+
+    // The audience: what resales of the creator's items paid them.
+    fireEvent.click(screen.getByTestId("store-tab-audience"));
+    expect(await screen.findByTestId("store-tile-royalties")).toHaveTextContent(/3(?:[.]00)?\s*MANA/);
+
+    // The collections: each item's Shop state, and an unlisted one put on sale for credits.
+    fireEvent.click(screen.getByTestId("store-tab-collections"));
+    fireEvent.click(await screen.findByRole("button", { name: "Show the items in Neon Nights" }));
     const items = await screen.findAllByTestId("store-item");
-    expect(within(items.find((i) => i.textContent?.includes("Neon Jacket"))!).getByTestId("store-item-state")).toHaveTextContent("On sale for 25 credits");
+    expect(items.find((i) => i.textContent?.includes("Neon Jacket"))).toHaveTextContent(/On sale for\s*25/);
     const boots = items.find((i) => i.textContent?.includes("Cyber Boots"))!;
-    expect(within(boots).getByTestId("store-item-state")).toHaveTextContent("Not listed");
-    fireEvent.click(within(boots).getByRole("button", { name: "Put on sale" }));
+    expect(boots).toHaveTextContent("Not listed");
+    fireEvent.click(within(boots).getByTestId("store-item-list"));
     fireEvent.change(await screen.findByPlaceholderText("10"), { target: { value: "15" } });
     expect(screen.getByText(/\$1\.50/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Put on sale" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Put on sale" }));
     expect(await screen.findByTestId("shop-primary-listed")).toHaveTextContent("15 credits");
     expect(posted[0]).toMatchObject({ type: "public_item_order", sent: [{ assetType: 4, itemId: "8" }], received: [{ assetType: 2, amount: "1500000000000000000", beneficiary: wallet.address }] });
     expect((posted[0] as { checks: { uses: number } }).checks.uses).toBe(990);
-    expect(await screen.findByTestId("shop-outage")).toHaveTextContent("the coupons index is still catching up");
-    expect(await screen.findAllByTestId("store-sale-row")).toHaveLength(2);
   });
 
-  it("says it is loading while the catalogue and the sales are in flight, and the store settings too", async () => {
+  it("the discounts tab says when the creator's discounts cannot be read, and the tab follows the URL", async () => {
+    mountShop({
+      path: "/shop/my-store?tab=discounts",
+      who: "web3",
+      routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ status: 503, body: { error: "Service Unavailable", message: "coupons index", source: "coupons" } }) }]),
+    });
+    expect(await screen.findByTestId("store-discounts-error")).toBeInTheDocument();
+    expect(screen.getByTestId("store-tab-discounts")).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByTestId("store-period-trigger")?.closest("[data-hidden]")).not.toBeNull();
+  });
+
+  it("draws its skeleton while the catalogue and the sales are in flight, and the store settings say they are loading", async () => {
     const before = globalThis.fetch;
     globalThis.fetch = ((url: string, init?: RequestInit) =>
       String(url).includes("/builder-api/") || String(url).includes("/content/entities/active") ? new Promise<Response>(() => {}) : before(url, init)) as typeof fetch;
     const { PENDING } = await import("@/features/shop/market/testing");
     const view = mountShop({ path: "/shop/my-store", who: "web3", routes: [{ method: "GET", path: /^\/v1\/sales/, reply: PENDING }, { method: "GET", path: /./, reply: PENDING }] });
-    expect(await screen.findByText("Loading your store…")).toBeInTheDocument();
+    expect(await screen.findByTestId("store-skeleton")).toBeInTheDocument();
     view.unmount();
     mountShop({ path: "/shop/store-settings", who: "web3" });
     expect(await screen.findByText("Loading your store…")).toBeInTheDocument();
