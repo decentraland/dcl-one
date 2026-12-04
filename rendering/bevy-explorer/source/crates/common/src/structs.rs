@@ -2632,6 +2632,13 @@ pub struct EngineMovementControl {
     pub penetration_bounds: (DVec3, DVec3),
 }
 
+impl EngineMovementControl {
+    /// Whether anything holds `suppress_avatar_physics`: the engine is moving the avatar itself.
+    pub fn avatar_physics_suppressed(&self) -> bool {
+        !self.suppress_avatar_physics.is_empty()
+    }
+}
+
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoveKind {
     #[default]

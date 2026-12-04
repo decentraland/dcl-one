@@ -99,7 +99,7 @@ fn grounded_speed(dynamics: &AvatarDynamicState, out_of_world: bool, carried: bo
 
 pub fn report_in_world(
     player: Query<(&AvatarDynamicState, Has<OutOfWorld>), With<PrimaryUser>>,
-    movement_control: Option<Res<EngineMovementControl>>,
+    movement_control: Res<EngineMovementControl>,
     time: Res<Time>,
     config: Option<Res<SegmentConfig>>,
     metrics: Option<ResMut<SegmentMetricsEvents>>,
@@ -118,7 +118,7 @@ pub fn report_in_world(
         metrics.add_event(SegmentEvent::TimeSpentInWorld(event), common);
     }
 
-    let carried = movement_control.is_some_and(|c| !c.suppress_avatar_physics.is_empty());
+    let carried = movement_control.avatar_physics_suppressed();
     let grounded_speed = player.map_or(0.0, |(dynamics, out_of_world)| {
         grounded_speed(dynamics, out_of_world, carried)
     });

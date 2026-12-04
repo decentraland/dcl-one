@@ -11,8 +11,6 @@ pub mod portables;
 mod scene_credits;
 pub mod smart_wearables;
 pub mod teleport;
-#[cfg(test)]
-mod timed_player_move_tests;
 pub mod world_access;
 
 use std::{path::PathBuf, sync::Arc};
@@ -82,7 +80,9 @@ use serde_json::{json, Value};
 use system_bridge::SystemApi;
 use teleport::handle_out_of_world;
 use ui_core::button::DuiButton;
-use user_input::avatar_movement::{ActivePlayerComponent, AvatarMovement, AvatarMovementInfo};
+use user_input::avatar_movement::{
+    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, MAX_SCENE_SPEED,
+};
 use wallet::{browser_auth::remote_send_async, sign_request, Wallet};
 
 pub struct RestrictedActionsPlugin;
@@ -599,8 +599,11 @@ pub fn update_player_move(
             } else {
                 // The suppression leaves the avatar's velocity to this move: its horizontal
                 // travel, which animates the avatar and is what other clients are sent. A
-                // rise is no jump, so it adds nothing.
-                dynamics.velocity = (active.target - *from) * Vec3::new(1.0, 0.0, 1.0) / *duration;
+                // rise is no jump, so it adds nothing. A move faster than a scene's own velocity
+                // may move the player still arrives on time, and reports that cap.
+                let travel = (active.target - *from) * Vec3::new(1.0, 0.0, 1.0);
+                let speed = (travel.length() / *duration).min(MAX_SCENE_SPEED);
+                dynamics.velocity = travel.normalize_or_zero() * speed;
             }
         }
 
@@ -3653,20 +3656,32 @@ mod signed_fetch_body_tests {
 
 #[cfg(test)]
 mod player_move_tests {
-    use std::f32::consts::FRAC_PI_2;
+    use std::{f32::consts::FRAC_PI_2, time::Duration};
 
+    use bevy::time::{TimePlugin, TimeUpdateStrategy};
     use common::structs::{AppConfig, PermissionUsed, PrimaryPlayerRes};
     use scene_runner::{
         initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
         permissions::PermissionManager,
     };
+    use user_input::avatar_movement::FromConfig;
 
     use super::*;
 
-    /// The move and the camera turn it asks for, with a player at the origin and its camera.
+    mod timed;
+
+    /// The length of a frame, in seconds.
+    const FRAME: f32 = 0.02;
+
+    /// The move, its steps and the camera turn it asks for, in the plugin's order, with a player
+    /// at the origin and its camera. Frames last [`FRAME`]; the first has no elapsed time.
     fn app() -> (App, Entity, Entity) {
         let mut app = App::new();
-        app.add_event::<RpcCallEvent>()
+        app.add_plugins(TimePlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                FRAME,
+            )))
+            .add_event::<RpcCallEvent>()
             .add_event::<PlayerTeleported>()
             .add_event::<PermissionUsed>()
             .init_resource::<AppConfig>()
@@ -3677,8 +3692,14 @@ mod player_move_tests {
             .init_resource::<PortableScenes>()
             .init_resource::<EngineMovementControl>()
             .init_resource::<AvatarMovementInfo>()
-            .init_resource::<Time>()
-            .add_systems(Update, (handle_player_move_requests, move_camera).chain());
+            .add_systems(
+                Update,
+                (
+                    handle_player_move_requests,
+                    update_player_move.after(handle_player_move_requests),
+                    move_camera.after(handle_player_move_requests),
+                ),
+            );
         let player = app
             .world_mut()
             .spawn((
@@ -3686,6 +3707,7 @@ mod player_move_tests {
                 Transform::default(),
                 GlobalTransform::default(),
                 AvatarDynamicState::default(),
+                ActivePlayerComponent::<AvatarMovement>::from_config(&default()),
             ))
             .id();
         app.insert_resource(PrimaryPlayerRes(player));

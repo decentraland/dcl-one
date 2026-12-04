@@ -1932,6 +1932,7 @@ fn play_scene_walk(request: common::structs::SceneDrivenAnimationRequest) -> (Ap
     let (mut app, player, body) = app_with_emote_player();
     // `animate` runs before the play systems, as in the plugin
     app.add_event::<common::structs::EmoteLifecycleEvent>()
+        .init_resource::<common::structs::EngineMovementControl>()
         .add_systems(PreUpdate, animate::animate);
     let world = app.world_mut();
     let gltf = plain_emote_gltf(world);

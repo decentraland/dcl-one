@@ -1,66 +1,26 @@
-//! `movePlayerTo` as the engine asks for it, the way the console's `/move_player_to` does: its
-//! target is a world position and needs no permission.
+//! Moves over time: `movePlayerTo` as the engine asks for it, the way the console's
+//! `/move_player_to` does, so its target is a world position and needs no permission.
 
-use std::{f32::consts::PI, time::Duration};
+use std::f32::consts::PI;
 
-use bevy::time::{TimePlugin, TimeUpdateStrategy};
-use common::{
-    rpc::RpcResultReceiver,
-    structs::{AppConfig, PermissionUsed, PrimaryPlayerRes},
-};
-use scene_runner::{initialize_scene::ScenePointers, permissions::PermissionManager};
+use common::rpc::RpcResultReceiver;
 use tokio::sync::oneshot::error::TryRecvError;
-use user_input::avatar_movement::FromConfig;
 
 use super::*;
 
-/// The length of a frame, in seconds.
-const FRAME: f32 = 0.02;
 const START: Vec3 = Vec3::new(8.0, 0.0, -8.0);
 /// 10 m from [`START`] along +x.
 const TARGET: Vec3 = Vec3::new(18.0, 0.0, -8.0);
 /// From [`TARGET`], straight along -z.
 const LOOK_AT: Vec3 = Vec3::new(18.0, 0.0, -30.0);
 
-/// An app running this crate's two move systems in the plugin's order, with a player at
-/// [`START`] facing +z. The movement step (`apply_movement`, in `user_input`) is not part of it,
-/// so a velocity read here is the one the move left. Its frames last [`FRAME`], and the first,
-/// which has no elapsed time, has run.
+/// The module's app with the player at [`START`] facing +z, after its first frame. The movement
+/// step (`apply_movement`, in `user_input`) is not part of it, so a velocity read here is the one
+/// the move left.
 fn moves() -> (App, Entity) {
-    let mut app = App::new();
-    app.add_plugins(TimePlugin)
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
-            FRAME,
-        )))
-        .add_event::<RpcCallEvent>()
-        .add_event::<PermissionUsed>()
-        .add_event::<PlayerTeleported>()
-        .init_resource::<PermissionManager>()
-        .init_resource::<AppConfig>()
-        .init_resource::<CurrentRealm>()
-        .init_resource::<ScenePointers>()
-        .init_resource::<LiveScenes>()
-        .init_resource::<PortableScenes>()
-        .init_resource::<EngineMovementControl>()
-        .init_resource::<AvatarMovementInfo>()
-        .add_systems(
-            Update,
-            (
-                handle_player_move_requests,
-                update_player_move.after(handle_player_move_requests),
-            ),
-        );
-    let player = app
-        .world_mut()
-        .spawn((
-            PrimaryUser::default(),
-            Transform::from_translation(START).with_rotation(Quat::from_rotation_y(PI)),
-            GlobalTransform::default(),
-            AvatarDynamicState::default(),
-            ActivePlayerComponent::<AvatarMovement>::from_config(&default()),
-        ))
-        .id();
-    app.insert_resource(PrimaryPlayerRes(player));
+    let (mut app, player, _camera) = app();
+    *app.world_mut().get_mut::<Transform>(player).unwrap() =
+        Transform::from_translation(START).with_rotation(Quat::from_rotation_y(PI));
     app.update();
     (app, player)
 }
@@ -111,10 +71,9 @@ fn velocity(app: &App, player: Entity) -> Vec3 {
 }
 
 fn physics_suppressed(app: &App) -> bool {
-    !app.world()
+    app.world()
         .resource::<EngineMovementControl>()
-        .suppress_avatar_physics
-        .is_empty()
+        .avatar_physics_suppressed()
 }
 
 fn moving(app: &App, player: Entity) -> bool {
@@ -190,6 +149,19 @@ fn a_rise_adds_no_velocity_and_a_move_straight_up_keeps_the_facing() {
     assert_close(position(&app, player), START + Vec3::Y * 2.5);
     assert_close(facing(&app, player), Vec3::Z);
     assert_eq!(velocity(&app, player), Vec3::ZERO);
+}
+
+#[test]
+fn a_move_faster_than_a_scene_may_move_the_player_reports_that_cap() {
+    let (mut app, player) = moves();
+    // 50 m in 0.1 s
+    let far = START + Vec3::X * 50.0;
+    let _answer = request(&mut app, far, None, Some(0.1));
+    run(&mut app, 1);
+
+    // two frames of five: the position keeps the move's own pace
+    assert_close(position(&app, player), START.lerp(far, 0.4));
+    assert_close(velocity(&app, player), Vec3::X * MAX_SCENE_SPEED);
 }
 
 #[test]

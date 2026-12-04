@@ -1487,21 +1487,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **A timed `movePlayerTo` is the engine's move, animation included (#3353).** With a
   `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
-  move and turns to `avatarTarget` on arrival; a cancelled move never turns to it, and a move
-  straight up or down keeps the facing it had. While the move holds `suppress_avatar_physics`
-  the controller scene's velocity, orientation and animation are all ignored: the move writes
-  the avatar's horizontal velocity, and the avatar animates from it (walk up to 2.6 m/s, run
-  above), which is also the velocity other clients are sent. The move sets that velocity to
-  zero when it arrives, is cancelled or is replaced. It stops a full-body emote, whether the
-  emote was playing when the move started or is triggered during it, as a walk does and as
-  unity-explorer does for the length of the move; an upper-body emote plays on over the walk.
-  So a scene that wants a pose for the ride cannot get it from `triggerSceneEmote` on either
-  client. The move is the scene's, not the player's: it does not count toward the "First Move
-  In World" event (`crates/analytics/src/in_world.rs`). Kept differences from
-  unity-explorer, which eases the position with a smoothstep, holds the avatar grounded and
-  picks walk, jog or run from each frame's speed: the speed here is constant, the engine's two
-  clips play instead of the movement scene's table, and a move that lifts the avatar above the
-  landed height plays the fall pose.
+  move and turns to `avatarTarget` on arrival, each at once and not at the pace of "The local
+  player turns toward its heading at the same pace at every frame rate"; a cancelled move never
+  turns to it, and a move straight up or down keeps the facing it had. While the move holds
+  `suppress_avatar_physics` the controller scene's velocity, orientation and animation are all
+  ignored: the move writes the avatar's horizontal velocity, and the avatar animates from it
+  with the engine's own clips (walk up to 2.6 m/s, run above), not the table of "The local
+  player's animation states (#2576)". That velocity is also what other clients are sent. It is
+  at most 50 m/s, the cap on a scene's own velocity (`MAX_SCENE_SPEED`); a faster move still
+  arrives on time. The move sets the velocity to zero when it arrives, is cancelled or is
+  replaced. It stops a full-body emote as a walk does, whether the emote was playing when the
+  move started or is triggered during it; an upper-body emote plays on over the walk. The move
+  is the scene's, not the player's: it does not count toward the "First Move In World" event
+  (`crates/analytics/src/in_world.rs`). Compatibility with unity-explorer: on either client a
+  scene cannot hold a full-body pose for the ride with `triggerSceneEmote`. Kept differences
+  from unity-explorer, which eases the position with a smoothstep, holds the avatar grounded
+  and picks walk, jog or run from each frame's speed: the speed here is constant, the engine's
+  two clips play, and a move that lifts the avatar above the landed height plays the fall
+  pose.
 - **Scene pushes and gravity make one vertical speed.** In the movement scene
   (`movement-scene/src/vertical.ts`) impulses, forces and gravity add into one ballistic speed.
   While it rises it fades with a 0.55 s time constant; a fall does not fade. The pushes' part is

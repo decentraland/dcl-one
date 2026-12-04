@@ -162,6 +162,8 @@ pub struct AvatarAnimationPlugin;
 impl Plugin for AvatarAnimationPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<PlayerEmoteTriggered>();
+        // read by `animate`; the Explorer's input crate initialises it too
+        app.init_resource::<EngineMovementControl>();
         app.add_systems(
             Update,
             (
@@ -707,12 +709,12 @@ pub(crate) fn animate(
     )>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
-    movement_control: Option<Res<EngineMovementControl>>,
+    movement_control: Res<EngineMovementControl>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,
 ) {
     // The engine is carrying the player (a timed `movePlayerTo`): the avatar animates from the
     // velocity the move writes.
-    let player_carried = movement_control.is_some_and(|c| !c.suppress_avatar_physics.is_empty());
+    let player_carried = movement_control.avatar_physics_suppressed();
 
     let (gravity, jump_height) = player
         .single()
@@ -853,7 +855,7 @@ pub(crate) fn animate(
             // A non-idle scene-driven animation takes precedence over a triggered emote, and so
             // does the engine carrying the player: that is a walk too, whenever the emote started
             // and whatever speed it started at.
-            let scene_cancels =
+            let overridden =
                 scene_anim.is_some_and(|req| !req.idle) || (is_player && player_carried);
             // Scene-driven animations handle their own motion semantics; don't cancel on move. Only
             // the local player's emotes cancel on motion — foreign emotes persist under movement
@@ -862,8 +864,8 @@ pub(crate) fn animate(
             let velocity_cancels = maybe_foreign.is_none()
                 && scene_anim.is_none()
                 && active_emote.source != ActiveEmoteSource::SceneMovementAnim;
-            if scene_cancels {
-                debug!("clear on scene anim {:?}", active_emote.urn);
+            if overridden {
+                debug!("clear on scene anim or engine move {:?}", active_emote.urn);
                 requested_emote = None;
                 anim_state.current_emote_min_velocity = 0.0;
             } else if velocity_cancels && damped_velocity_len * 0.9 > playing_min_vel {

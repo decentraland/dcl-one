@@ -185,7 +185,7 @@ fn update_scene_driven_animation(
         return;
     };
     let request = (|| {
-        if !movement_control.suppress_avatar_physics.is_empty() {
+        if movement_control.avatar_physics_suppressed() {
             return None;
         }
         let anim = active.component.animation.as_ref()?;
@@ -276,8 +276,8 @@ pub struct AvatarMovement {
 
 /// m/s, the fastest a scene's velocity moves the player horizontally, and separately vertically.
 /// The movement scene caps the velocity it sends at the same 50 m/s (`MAX_SPEED` in
-/// `movement-scene/src/constants.ts`).
-const MAX_SCENE_SPEED: f32 = 50.0;
+/// `movement-scene/src/constants.ts`). A timed `movePlayerTo` reports at most this speed too.
+pub const MAX_SCENE_SPEED: f32 = 50.0;
 
 impl AvatarMovement {
     /// The velocity a movement step applies: the scene's, with its horizontal part at most
@@ -649,7 +649,7 @@ fn movement_suppressed(
     movement_control: &EngineMovementControl,
     movement: &ActivePlayerComponent<AvatarMovement>,
 ) -> bool {
-    !movement_control.suppress_avatar_physics.is_empty()
+    movement_control.avatar_physics_suppressed()
         || movement.initiated_at <= movement_control.accept_movement_after
 }
 
@@ -711,7 +711,7 @@ pub(crate) fn apply_movement(
 
     if suppress || requested == Vec3::ZERO {
         // Whoever holds the physics suppression moves the avatar and reports its velocity.
-        if movement_control.suppress_avatar_physics.is_empty() {
+        if !movement_control.avatar_physics_suppressed() {
             dynamic_state.velocity = Vec3::ZERO;
         }
         (dynamic_state.ground_height, *ground) =
@@ -939,7 +939,7 @@ fn apply_ground_collider_movement(
     // time: Res<Time>,
     movement_control: Res<EngineMovementControl>,
 ) {
-    if !movement_control.suppress_avatar_physics.is_empty() {
+    if movement_control.avatar_physics_suppressed() {
         return;
     }
 
@@ -1011,7 +1011,7 @@ fn resolve_collisions(
     mut resolved_frames: Local<u32>,
 ) {
     if !movement_control.suppress_clipping.is_empty()
-        || !movement_control.suppress_avatar_physics.is_empty()
+        || movement_control.avatar_physics_suppressed()
     {
         return;
     }
