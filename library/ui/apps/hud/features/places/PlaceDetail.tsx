@@ -5,7 +5,6 @@ import { useMemo, useState, useSyncExternalStore, type CSSProperties } from 'rea
 import { Avatar, openPopup } from '../../design'
 import closeIcon from '../../assets/events/close-icn-thin.png'
 import defaultPlace from '../../assets/map/panel/default-place.png'
-import jumpInIcon from '../../assets/map/panel/jump-in.png'
 import navigationIcon from '../../assets/map/panel/navigation.png'
 import parcelsIcon from '../../assets/map/panel/parcels.png'
 import playersIcon from '../../assets/map/panel/players.png'
@@ -149,7 +148,7 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
         <div className={styles.row}>
           <PlaceActionButtons actions={actions} toggle={styles.toggle} share={styles.share} />
         </div>
-        <div className={styles.row}>
+        <div className={`${styles.row} ${styles.travel}`}>
           {routable &&
             (navigating ? (
               <Button appearance="hud" size="bare" radius="md" variant="navigateExit" className={`${styles.wide} ${styles.navigation}`} onClick={navigation.stop}>
@@ -163,12 +162,9 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
             ))}
           {canJumpToPlace(access) && (
             <JumpInCTA
-              appearance="hud"
               size="xl"
-              className={styles.wide}
               label="JUMP IN"
               aria-label={`Jump in to ${place.title}`}
-              icon={<MaskIcon src={jumpInIcon} size={24} />}
               disabled={actions.signingIn}
               onClick={jumpIn}
             />
