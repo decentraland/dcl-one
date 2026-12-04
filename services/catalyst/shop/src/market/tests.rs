@@ -2383,14 +2383,21 @@ async fn the_committee_is_walked_only_where_its_job_can_run() {
     assert!(
         monitored
             .iter()
-            .any(|(index, url)| index.indexer() == INDEXER_COMMITTEE && url.is_none()),
-        "the committee cursor is monitored with no URL"
+            .all(|(index, _)| index.indexer() != INDEXER_COMMITTEE),
+        "the index is on by default: a node with no Polygon endpoint expects no committee cursor, \
+         so its absence raises no standing gap"
     );
     let walked = state("mainnet", true, rpc);
     assert!(
         super::chain_jobs::projections(&walked, ChainNet::Matic, Some(false))
             .iter()
             .any(|job| job.lease.starts_with("committee-index"))
+    );
+    assert!(
+        super::chain_jobs::expected_cursors(&walked, ChainNet::Matic, Some(false))
+            .iter()
+            .any(|(index, url)| index.indexer() == INDEXER_COMMITTEE && url.is_some()),
+        "with an endpoint the committee cursor is monitored"
     );
 }
 
