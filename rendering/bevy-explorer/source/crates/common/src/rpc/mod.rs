@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, sync::Arc};
 pub use tokio_util::sync::CancellationToken;
 
-pub use result_sender::{RpcResultReceiver, RpcResultSender};
+pub use result_sender::{RpcReceiveError, RpcResultReceiver, RpcResultSender};
 pub use stream_sender::{RpcStreamReceiver, RpcStreamSender};
 
 /// Requests without a body retain the original compact wire layout.
@@ -50,7 +50,30 @@ impl Serialize for SignRequest {
 
 pub trait IpcEndpoint: Send {
     fn send(&mut self, raw_bytes: Vec<u8>);
+
+    fn caller_cancelled(&self) -> bool {
+        false
+    }
+
+    fn take_admission(&mut self) -> Option<RpcAdmissionSender> {
+        None
+    }
+
+    fn reject_overload(&mut self) {}
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RpcOverloaded;
+
+pub type RpcAdmissionSender = tokio::sync::oneshot::Sender<Result<(), RpcOverloaded>>;
+
+impl std::fmt::Display for RpcOverloaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("scene host RPC capacity exhausted; retry later")
+    }
+}
+
+impl std::error::Error for RpcOverloaded {}
 
 pub(crate) fn ipc_register<T: IpcEndpoint + 'static>(
     endpoint: T,
@@ -391,6 +414,59 @@ pub enum RpcCall {
         response: RpcResultSender<VideoTracksActiveStreamsResponse>,
     },
     GrantCredits(GrantCreditsRequest),
+}
+
+impl RpcCall {
+    /// Whether this call occupies one IPC reply channel when written by a native host.
+    pub fn carries_reply(&self) -> bool {
+        match self {
+            Self::MovePlayer { response, .. } => response.is_some(),
+            Self::MoveCamera { .. }
+            | Self::SendMessageBus { .. }
+            | Self::PublishSceneTopic { .. }
+            | Self::TestPlan { .. }
+            | Self::TestResult { .. }
+            | Self::TriggerEmote { .. }
+            | Self::StopEmote => false,
+            Self::ChangeRealm { .. }
+            | Self::ExternalUrl { .. }
+            | Self::WalkPlayer { .. }
+            | Self::TeleportPlayer { .. }
+            | Self::SpawnPortable { .. }
+            | Self::KillPortable { .. }
+            | Self::ListPortables { .. }
+            | Self::ExitPortable { .. }
+            | Self::GetUserData { .. }
+            | Self::GetCompactProfiles { .. }
+            | Self::GetConnectedPlayers { .. }
+            | Self::GetPlayersInScene { .. }
+            | Self::OpenNftDialog { .. }
+            | Self::OpenExplorerUi { .. }
+            | Self::SubscribePlayerConnected { .. }
+            | Self::SubscribePlayerDisconnected { .. }
+            | Self::SubscribePlayerEnteredScene { .. }
+            | Self::SubscribePlayerLeftScene { .. }
+            | Self::SubscribeSceneReady { .. }
+            | Self::SubscribePlayerExpression { .. }
+            | Self::SubscribeProfileChanged { .. }
+            | Self::SubscribeRealmChanged { .. }
+            | Self::SubscribePlayerClicked { .. }
+            | Self::SubscribeMessageBus { .. }
+            | Self::SubscribeBinaryBus { .. }
+            | Self::SubscribeSceneTopics { .. }
+            | Self::TestSnapshot(_)
+            | Self::SendAsync { .. }
+            | Self::GetTextureSize { .. }
+            | Self::RequestGenericPermission { .. }
+            | Self::UiFocus { .. }
+            | Self::CopyToClipboard { .. }
+            | Self::SignRequest(_)
+            | Self::ReadFile { .. }
+            | Self::EntityDefinition { .. }
+            | Self::ActiveVideoStreams { .. }
+            | Self::GrantCredits(_) => true,
+        }
+    }
 }
 
 /// A scene asks its authoritative server to pay `recipient` Credits from the Credits program
