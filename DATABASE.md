@@ -7169,6 +7169,12 @@ correctly indexed view of the same Polygon deployment.
   below all 0). That refusal counts live (`repair_counts`), or reads the
   status summary below only while it is fresh and counted on the current
   walk: a stale, foreign or absent summary never satisfies it.
+- **Which blocks are candidates.** The repair's window is the rescue start of
+  the chain the collections walk is bound to (`shop.chain_cursor.chain_id` of
+  the `collections` cursor on `matic`, mainnet's while none is bound), the
+  same block the native read uses. So an Amoy walk, whose own history starts
+  below mainnet's rescue start, owes no pre-upgrade debt for the blocks
+  between the two.
 - **Counts.** `/v1/indexes` reports `curations`, counted in one snapshot:
   - `rowless`: candidates with no row;
   - `unresolved`: candidates with a row not resolved;

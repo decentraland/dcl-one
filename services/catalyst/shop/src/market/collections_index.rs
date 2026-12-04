@@ -8037,6 +8037,48 @@ mod tests {
         );
     }
 
+    /// The pre-upgrade window follows the chain the walk is bound to: a
+    /// block below mainnet's rescue start is debt on 137, and none on Amoy,
+    /// whose own walk starts below it and wrote the row itself.
+    #[tokio::test]
+    async fn the_repair_window_follows_the_walked_chain() {
+        use super::super::curation_attestation::warn_without_source;
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO shop.collection_event \
+                 (network, block_number, log_index, block_time, kind, contract_address, flag) \
+             VALUES ('matic', 10000000, 0, 1, 'set_approved', $1, true)",
+        )
+        .bind(CREATED)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let bound_to = |chain: i64| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO shop.chain_cursor \
+                         (indexer, network, start_block, last_block, full_history, chain_id) \
+                     VALUES ('collections', 'matic', 1, 10000000, true, $1) \
+                     ON CONFLICT (indexer, network) DO UPDATE SET chain_id = EXCLUDED.chain_id",
+                )
+                .bind(chain)
+                .execute(&pool)
+                .await
+                .unwrap();
+                warn_without_source(&pool).await
+            }
+        };
+        assert_eq!(bound_to(137).await.map(|c| c.rowless), Some(1));
+        assert_eq!(
+            bound_to(80_002).await,
+            None,
+            "Amoy's walk starts below that block and wrote its row"
+        );
+    }
+
     /// A curation the repair cannot read is never taken for an absent one.
     /// One whose id still names an event disputes that event, so a
     /// well-formed curation of it on another page publishes nothing. A page
