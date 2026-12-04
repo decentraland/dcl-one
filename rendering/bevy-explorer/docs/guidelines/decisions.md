@@ -1586,6 +1586,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     noise and fade by colour over the particle's life.
   - The wind blows above 1 m/s across the ground, not 1 m/s in any direction, so a glider sinking
     straight down throws none.
+  - When the glider closes, its streaks thin out over 0.12 s from where they are; unity-explorer's
+    trails go with the glider prop as it closes.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left

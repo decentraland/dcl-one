@@ -576,9 +576,9 @@ test("the glider's ribbons: three streaks a second while the avatar glides faste
   assert.equal(started(), 1, 'the first starts with the wind')
   for (let t = 2.05; t < 2.9; t += 0.05) ribbons.update(t, true, 6)
   assert.equal(started(), 3, 'three a second')
-  ribbons.update(2.95, false, 6)
+  ribbons.update(2.95, true, 0.5)
   ribbons.update(3, true, 0.5)
-  assert.equal(started(), 3, 'the glide ended: no more start, those started live on')
+  assert.equal(started(), 3, 'too slow for the wind: no more start, those started live on')
 })
 
 test('a steady glide starts three streaks a second, none dropped, and shows three or four at once, never more than the pool', () => {
@@ -653,9 +653,10 @@ test("a ribbon streak starts behind the wing's line, grows back over half its li
   assert.deepEqual(grow.tween?.scaleStart, Vector3.create(width, width, 0))
   assert.deepEqual(grow.tween?.scaleEnd, Vector3.create(width, width, length[1]))
 
-  ribbons.update(5 + life[1] / 2 - 0.01, false, 0)
+  // gliding too slowly for the wind: the streak lives on
+  ribbons.update(5 + life[1] / 2 - 0.01, true, 0)
   assert.deepEqual(streakOf(entity), grow, 'still growing')
-  ribbons.update(5 + life[1] / 2, false, 0)
+  ribbons.update(5 + life[1] / 2, true, 0)
   const thin = streakOf(entity)
   assert.deepEqual(thin.tween?.positionStart, grow.tween?.positionEnd)
   assert.deepEqual(thin.tween?.positionEnd, grow.tween?.positionEnd)
@@ -664,7 +665,7 @@ test("a ribbon streak starts behind the wing's line, grows back over half its li
   assert.deepEqual([thin.tween?.rotationStart, thin.tween?.rotationEnd], [turn, turn], 'it keeps its turn')
   assert.equal(thin.duration, life[1] / 2 * 1000)
 
-  ribbons.update(5 + life[1], false, 0)
+  ribbons.update(5 + life[1], true, 0)
   assert.deepEqual(streakOf(entity), { visible: false }, 'hidden, without a Tween')
   assert.equal(ribbons.streaks[0].phase, 'waiting')
 })
@@ -693,6 +694,50 @@ test('ribbon streaks start within their ranges: 2 m across, 0.5 to 1 m behind, 3
     assert.ok(within(long, length), `length ${long}`)
     assert.ok(within(duration! * 2 / 1000, life), `life ${duration! * 2 / 1000}`)
   }
+})
+
+test("when the glider closes, each streak thins out from where it is in 0.12 s, keeping its turn, then waits", () => {
+  // the draws of two streaks: across, height, behind, length, life (1.6 s), tilt, turn out
+  const ribbons = new GliderRibbons(cycle([1, 0.5, 0, 0, 1, 1, 0.5]))
+  ribbons.init()
+  ribbons.update(5, true, 6)
+  ribbons.update(5.34, true, 6) // a second streak
+  ribbons.update(6, true, 6) // the first, grown at 5.8 s, thins out from this tick; the second grows until 6.14 s
+  const [first, second] = ribbons.streaks.map((s) => s.entity)
+  const before = [first, second].map((e) => streakOf(e).tween!)
+  assert.equal(GLIDER_RIBBONS.close, 0.12)
+  ribbons.update(6.1, false, 6) // the glider closes
+  const along = (tween: MoveRotateScale, t: number) => ({
+    position: Vector3.lerp(tween.positionStart!, tween.positionEnd!, t), scale: Vector3.lerp(tween.scaleStart!, tween.scaleEnd!, t),
+  })
+  // where each was: the first 0.1 s into its 0.8 s thinning, the second 0.76 s into its 0.8 s growth
+  for (const [entity, tween, t] of [[first, before[0], 0.1 / 0.8], [second, before[1], 0.76 / 0.8]] as const) {
+    const was = along(tween, t)
+    const close = streakOf(entity)
+    assert.equal(close.duration, 120)
+    assert.ok(Vector3.distance(close.tween!.positionStart!, was.position) < 1e-9, 'from where it is')
+    assert.deepEqual(close.tween?.positionEnd, close.tween?.positionStart)
+    assert.ok(Vector3.distance(close.tween!.scaleStart!, was.scale) < 1e-9, 'at the size it is')
+    assert.deepEqual(close.tween?.scaleEnd, Vector3.create(0, 0, was.scale.z))
+    assert.deepEqual([close.tween?.rotationStart, close.tween?.rotationEnd], [tween.rotationEnd, tween.rotationEnd])
+  }
+  ribbons.update(6.21, false, 6)
+  assert.deepEqual([first, second].map((e) => streakOf(e).visible), [true, true])
+  ribbons.update(6.22, false, 6)
+  assert.deepEqual([first, second].map((e) => streakOf(e)), [{ visible: false }, { visible: false }], 'gone')
+})
+
+test('a streak due to end within 0.12 s of the glider closing ends on its own time', () => {
+  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.4 s, thinning from 5.7 s to 6.4 s
+  ribbons.init()
+  ribbons.update(5, true, 6)
+  ribbons.update(5.7, true, 6)
+  ribbons.update(6.3, true, 6)
+  const thinning = streakOf(ribbons.streaks[0].entity)
+  ribbons.update(6.3, false, 6)
+  assert.deepEqual(streakOf(ribbons.streaks[0].entity), thinning)
+  ribbons.update(6.4, false, 6)
+  assert.deepEqual(streakOf(ribbons.streaks[0].entity), { visible: false })
 })
 
 // degrees: a streak's turn out from the wing's forward (to its right, +x, above 0) and its tilt up or down

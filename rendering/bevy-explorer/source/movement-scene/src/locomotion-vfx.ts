@@ -342,7 +342,8 @@ const BACK = Quaternion.fromEulerDegrees(0, 180, 0);
 // ground, three or four at once. Each starts 0.5 to 1 m behind a line 2 m across the avatar at the glider's wing, 2.6 m
 // above its feet, within 0.2 m of that height, grows back to 3 to 5 m over half its life and thins out over the rest,
 // and lives 1.2 to 1.6 s. It moves with the avatar. The streaks fan out: each turns 10 to 20 degrees out to the side of
-// the line it starts on, and up or down by up to 2.5 degrees.
+// the line it starts on, and up or down by up to 2.5 degrees. When the glider closes, each streak thins out from where
+// it is in 0.12 s; a glide too slow for the wind starts none but lets those started live on.
 export const GLIDER_RIBBONS = {
   rate: 3,
   // m: the wing's height above the feet in the glide clips
@@ -357,6 +358,8 @@ export const GLIDER_RIBBONS = {
   // degrees: a streak's turn out to its side, and up or down
   out: [10, 20],
   tilt: 2.5,
+  // s: a streak's thinning out once the glider closes
+  close: 0.12,
   // the most streaks at once: three a second, living up to 1.6 s
   count: 5,
 } as const;
@@ -365,15 +368,16 @@ export const GLIDER_RIBBONS = {
 const RIBBON_ALPHA = 'assets/textures/ribbon.png';
 const ribbonMaterial = () => ({ diffuseColor: Color4.White(), alphaTexture: Material.Texture.Common({ src: RIBBON_ALPHA }) });
 
-// A streak's `turn` is its rotation under the wing, for all of its life.
+// A streak's Tween runs from `since` to `until` s; its `turn` is its rotation under the wing, for all of its life.
 type Streak = {
-  entity: Entity; phase: 'waiting' | 'growing' | 'thinning'; until: number; half: number; turn: Quaternion.MutableQuaternion;
+  entity: Entity; phase: 'waiting' | 'growing' | 'thinning'; since: number; until: number; half: number;
+  turn: Quaternion.MutableQuaternion;
 };
 
 // A streak is a box on an entity under the wing, with an unlit material and the alpha texture; a waiting streak is
 // hidden and has no Tween, so it costs the engine nothing. The engine grows and thins it with a Tween, and writes its
 // Transform and the Tween's state back to the scene every frame while it tweens; the scene writes only when a streak
-// starts (its Tween and visibility), turns to thinning and ends.
+// starts (its Tween and visibility), turns to thinning, thins out as the glider closes, and ends.
 export class GliderRibbons implements Wind {
   wing: Entity | undefined;
   readonly streaks: Streak[] = [];
@@ -394,15 +398,18 @@ export class GliderRibbons implements Wind {
       MeshRenderer.setBox(entity);
       Material.setBasicMaterial(entity, ribbonMaterial());
       VisibilityComponent.create(entity, { visible: false });
-      this.streaks.push({ entity, phase: 'waiting', until: 0, half: 0, turn: Quaternion.Identity() });
+      this.streaks.push({ entity, phase: 'waiting', since: 0, until: 0, half: 0, turn: Quaternion.Identity() });
     }
   }
 
   update(now: number, gliding: boolean, horizontalSpeed: number) {
     if (this.wing === undefined) return;
     for (const streak of this.streaks) {
-      if (streak.phase === 'growing' && now >= streak.until) this.thin(streak, now);
+      if (streak.phase === 'growing' && now >= streak.until) this.thin(streak, now, streak.half);
       else if (streak.phase === 'thinning' && now >= streak.until) this.end(streak);
+      // the glider closes: a streak that would outlive the close thins out now, from where it is
+      const ends = streak.phase === 'growing' ? streak.until + streak.half : streak.until;
+      if (!gliding && streak.phase !== 'waiting' && ends - now > GLIDER_RIBBONS.close) this.thin(streak, now, GLIDER_RIBBONS.close);
     }
     if (!(gliding && horizontalSpeed > GLIDER_WIND_SPEED)) {
       this.due = 0;
@@ -431,6 +438,7 @@ export class GliderRibbons implements Wind {
     const long = this.between(length);
     streak.half = this.between(life) / 2;
     streak.phase = 'growing';
+    streak.since = now;
     streak.until = now + streak.half;
     // a turn about the wing's up turns its forward to the side the streak starts on
     const side = front.x < 0 ? -1 : 1;
@@ -440,15 +448,17 @@ export class GliderRibbons implements Wind {
     // the Tween places it; until then it keeps the last scale a Tween gave it, or its first, both without width
     VisibilityComponent.getMutable(streak.entity).visible = true;
     const thin = Vector3.create(width, width, 0);
-    this.tween(streak, { start: front, end: middle }, { start: thin, end: Vector3.create(width, width, long) });
+    this.tween(streak, streak.half, { start: front, end: middle }, { start: thin, end: Vector3.create(width, width, long) });
   }
 
-  private thin(streak: Streak, now: number) {
-    const { position, scale } = this.tweenEnd(streak);
+  // Thins the streak out over `seconds` from where its Tween has it at `now`.
+  private thin(streak: Streak, now: number, seconds: number) {
+    const { position, scale } = this.tweenAt(streak, now);
     streak.phase = 'thinning';
-    streak.until = now + streak.half;
-    const middle = Vector3.clone(position);
-    this.tween(streak, { start: middle, end: middle }, { start: Vector3.clone(scale), end: Vector3.create(0, 0, scale.z) });
+    streak.since = now;
+    streak.until = now + seconds;
+    const end = Vector3.create(0, 0, scale.z);
+    this.tween(streak, seconds, { start: position, end: Vector3.clone(position) }, { start: scale, end });
   }
 
   private end(streak: Streak) {
@@ -457,17 +467,20 @@ export class GliderRibbons implements Wind {
     Tween.deleteFrom(streak.entity);
   }
 
-  private tweenEnd(streak: Streak): { position: Vector3.ReadonlyVector3; scale: Vector3.ReadonlyVector3 } {
+  // The streak's position and scale at `now` s by its linear Tween, from its start at `since` to its end at `until`.
+  private tweenAt(streak: Streak, now: number): { position: Vector3.MutableVector3; scale: Vector3.MutableVector3 } {
     const mode = Tween.get(streak.entity).mode;
     if (mode?.$case !== 'moveRotateScale') throw new Error('a streak tweens its position and scale');
-    return { position: mode.moveRotateScale.positionEnd!, scale: mode.moveRotateScale.scaleEnd! };
+    const { positionStart, positionEnd, scaleStart, scaleEnd } = mode.moveRotateScale;
+    const t = Math.min(Math.max((now - streak.since) / (streak.until - streak.since), 0), 1);
+    return { position: Vector3.lerp(positionStart!, positionEnd!, t), scale: Vector3.lerp(scaleStart!, scaleEnd!, t) };
   }
 
   private tween(
-    streak: Streak, position: { start: Vector3; end: Vector3 }, scale: { start: Vector3; end: Vector3 },
+    streak: Streak, seconds: number, position: { start: Vector3; end: Vector3 }, scale: { start: Vector3; end: Vector3 },
   ) {
     Tween.createOrReplace(streak.entity, {
-      duration: streak.half * 1000,
+      duration: seconds * 1000,
       easingFunction: EasingFunction.EF_LINEAR,
       mode: Tween.Mode.MoveRotateScale({
         position, scale, rotation: { start: { ...streak.turn }, end: { ...streak.turn } },
