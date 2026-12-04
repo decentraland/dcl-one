@@ -53,8 +53,10 @@ const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
 /// Allocations of this size and over are mapped on their own and unmapped when freed.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const LARGE_ALLOC_BYTES: libc::c_int = 128 * 1024;
-const SCENE_HOST_ARENAS: &str = "2";
-const SCENE_HOST_TRIM_SECS: &str = "10";
+/// Malloc arenas, in the engine and in the scene host.
+const MALLOC_ARENAS: u8 = 2;
+/// Seconds between returning freed memory to the OS, in the engine and in the scene host.
+const MALLOC_TRIM_SECS: u64 = 10;
 
 // The shared launch params (realm, position, preview, base domain, pulse server, content
 // server, and whatever gets added later — accepted here automatically) plus the headless-only
@@ -394,7 +396,7 @@ fn disable_transparent_huge_pages() {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn configure_allocators() {
     // SAFETY: called before any thread starts, as mallopt requires
-    if unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) } != 1 {
+    if unsafe { libc::mallopt(libc::M_ARENA_MAX, libc::c_int::from(MALLOC_ARENAS)) } != 1 {
         eprintln!("[headless] could not limit malloc arenas");
     }
     // a fixed threshold: glibc otherwise raises it as large blocks are freed, and a scene's
@@ -420,7 +422,7 @@ fn scene_threads(args: &Args) -> usize {
 /// leaves its peak behind until it is trimmed back to the OS.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn trim_freed_memory(time: Res<Time<Real>>, mut last: Local<Option<Duration>>) {
-    const INTERVAL: Duration = Duration::from_secs(10);
+    const INTERVAL: Duration = Duration::from_secs(MALLOC_TRIM_SECS);
     let now = time.elapsed();
     if last.is_some_and(|last| now.saturating_sub(last) < INTERVAL) {
         return;
@@ -475,13 +477,13 @@ fn main() -> AppExit {
     }
     // V8's native allocations: capped arenas, freed memory returned as the engine's own is
     if common::util::headless_switch("SCENE_HOST_ALLOCATOR") {
-        if std::env::var_os(dcl_deno_ipc::SCENE_MALLOC_ARENAS_ENV).is_none() {
-            std::env::set_var(dcl_deno_ipc::SCENE_MALLOC_ARENAS_ENV, SCENE_HOST_ARENAS);
+        if std::env::var_os(dcl_deno::SCENE_MALLOC_ARENAS_ENV).is_none() {
+            std::env::set_var(dcl_deno::SCENE_MALLOC_ARENAS_ENV, MALLOC_ARENAS.to_string());
         }
-        if std::env::var_os(dcl_deno_ipc::SCENE_MALLOC_TRIM_SECS_ENV).is_none() {
+        if std::env::var_os(dcl_deno::SCENE_MALLOC_TRIM_SECS_ENV).is_none() {
             std::env::set_var(
-                dcl_deno_ipc::SCENE_MALLOC_TRIM_SECS_ENV,
-                SCENE_HOST_TRIM_SECS,
+                dcl_deno::SCENE_MALLOC_TRIM_SECS_ENV,
+                MALLOC_TRIM_SECS.to_string(),
             );
         }
     }

@@ -75,8 +75,6 @@ pub struct NewSceneCommand {
     system_api_sender: Option<tokio::sync::mpsc::UnboundedSender<SystemApi>>,
 }
 
-pub use dcl_deno::{SCENE_MALLOC_ARENAS_ENV, SCENE_MALLOC_TRIM_SECS_ENV};
-
 pub static NEW_SCENE_SENDER: Lazy<
     RwLock<Option<tokio::sync::mpsc::UnboundedSender<NewSceneCommand>>>,
 > = Lazy::new(Default::default);
