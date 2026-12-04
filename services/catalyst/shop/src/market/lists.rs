@@ -412,7 +412,10 @@ pub async fn unpick_everywhere_rows(
     user_address: &str,
 ) -> Result<u64, ApiError> {
     let rows: Vec<(String,)> = sqlx::query_as(
-        "WITH gone AS (DELETE FROM shop.picks WHERE item_id = $1 AND user_address = $2 RETURNING list_id), \
+        "WITH locked AS MATERIALIZED (SELECT l.id FROM shop.lists l
+                JOIN shop.picks p ON p.list_id=l.id WHERE p.item_id=$1 AND p.user_address=$2
+                ORDER BY l.id FOR UPDATE OF l),
+              gone AS (DELETE FROM shop.picks p USING locked WHERE p.list_id=locked.id AND p.item_id=$1 AND p.user_address=$2 RETURNING p.list_id), \
               touched AS (UPDATE shop.lists SET updated_at = timezone('UTC', now()) WHERE id IN (SELECT list_id FROM gone)) \
          SELECT list_id::text FROM gone",
     )
@@ -1058,7 +1061,7 @@ pub async fn update_list(
     let user = user.to_lowercase();
     let mut tx = pool.begin().await.map_err(ApiError::from)?;
     let owned: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM shop.lists WHERE id = $1::uuid AND user_address = $2)",
+        "SELECT EXISTS (SELECT 1 FROM shop.lists WHERE id = $1::uuid AND user_address = $2 FOR UPDATE)",
     )
     .bind(list_id)
     .bind(&user)
@@ -1160,7 +1163,8 @@ pub async fn add_pick_to_list(
         return Err(ListsError::ItemNotFound(item_id.to_string()));
     }
     let row = sqlx::query(
-        "WITH p AS (INSERT INTO shop.picks (item_id, user_address, list_id) VALUES ($1, $2, $3::uuid) ON CONFLICT DO NOTHING RETURNING *), \
+        "WITH locked AS MATERIALIZED (SELECT id FROM shop.lists WHERE id=$3::uuid FOR UPDATE),
+              p AS (INSERT INTO shop.picks (item_id, user_address, list_id) SELECT $1,$2,id FROM locked ON CONFLICT DO NOTHING RETURNING *), \
               touched AS (UPDATE shop.lists SET updated_at = timezone('UTC', now()) WHERE id = $3::uuid AND EXISTS (SELECT 1 FROM p)) \
          SELECT p.item_id, p.user_address, p.list_id::text AS list_id, (EXTRACT(EPOCH FROM p.created_at) * 1000)::int8 AS created_at FROM p",
     )
@@ -1197,7 +1201,8 @@ pub async fn delete_pick_in_list(
         });
     }
     let rows: Vec<(String,)> = sqlx::query_as(
-        "WITH gone AS (DELETE FROM shop.picks WHERE list_id = $1::uuid AND item_id = $2 AND user_address = $3 RETURNING list_id), \
+        "WITH locked AS MATERIALIZED (SELECT id FROM shop.lists WHERE id=$1::uuid FOR UPDATE),
+              gone AS (DELETE FROM shop.picks p USING locked WHERE p.list_id=locked.id AND p.item_id=$2 AND p.user_address=$3 RETURNING p.list_id), \
               touched AS (UPDATE shop.lists SET updated_at = timezone('UTC', now()) WHERE id IN (SELECT list_id FROM gone)) \
          SELECT list_id::text FROM gone",
     )
@@ -1234,7 +1239,8 @@ pub async fn create_access(
         return Err(ListsError::ListNotFound(list_id.to_string()));
     }
     sqlx::query(
-        "WITH granted AS (INSERT INTO shop.list_acl (list_id, permission, grantee) VALUES ($1::uuid, $2, $3) ON CONFLICT DO NOTHING RETURNING list_id) \
+        "WITH locked AS MATERIALIZED (SELECT id FROM shop.lists WHERE id=$1::uuid FOR UPDATE),
+             granted AS (INSERT INTO shop.list_acl (list_id, permission, grantee) SELECT id,$2,$3 FROM locked ON CONFLICT DO NOTHING RETURNING list_id) \
          UPDATE shop.lists SET updated_at = timezone('UTC', now()) WHERE id IN (SELECT list_id FROM granted)",
     )
     .bind(list_id)
@@ -1262,8 +1268,9 @@ pub async fn delete_access(
         return Err(not_found());
     }
     let rows: Vec<(String,)> = sqlx::query_as(
-        "WITH gone AS (DELETE FROM shop.list_acl a USING shop.lists l \
-              WHERE a.list_id = l.id AND a.list_id = $1::uuid AND l.user_address = $4 AND a.permission = $2 AND a.grantee = $3 RETURNING a.list_id), \
+        "WITH locked AS MATERIALIZED (SELECT id FROM shop.lists WHERE id=$1::uuid AND user_address=$4 FOR UPDATE),
+              gone AS (DELETE FROM shop.list_acl a USING locked l \
+              WHERE a.list_id = l.id AND a.permission = $2 AND a.grantee = $3 RETURNING a.list_id), \
               touched AS (UPDATE shop.lists SET updated_at = timezone('UTC', now()) WHERE id IN (SELECT list_id FROM gone)) \
          SELECT list_id::text FROM gone",
     )
@@ -1827,6 +1834,64 @@ pub async fn get_item_pick_stats(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn favorite_deletes_wait_for_list_before_locking_pick() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let user = "0x0000000000000000000000000000000000000001";
+        let id: String = sqlx::query_scalar(
+            "INSERT INTO shop.lists(name,user_address) VALUES('Lock order',$1) RETURNING id::text",
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for everywhere in [true, false] {
+            sqlx::query(
+                "INSERT INTO shop.picks(item_id,user_address,list_id) VALUES ('item',$1,$2::uuid)",
+            )
+            .bind(user)
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let mut holder = pool.begin().await.unwrap();
+            let pid: i32 = sqlx::query_scalar(
+                "SELECT pg_backend_pid() FROM shop.lists WHERE id=$1::uuid FOR UPDATE",
+            )
+            .bind(&id)
+            .fetch_one(&mut *holder)
+            .await
+            .unwrap();
+            let (other, list) = (pool.clone(), id.clone());
+            let writer = tokio::spawn(async move {
+                if everywhere {
+                    assert_eq!(
+                        unpick_everywhere_rows(&other, "item", user).await.unwrap(),
+                        1
+                    );
+                } else {
+                    delete_pick_in_list(&other, &list, "item", user)
+                        .await
+                        .unwrap();
+                }
+            });
+            assert!(crate::shared::test_wait::until(async || {
+                sqlx::query_scalar("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))")
+                    .bind(pid).fetch_one(&pool).await.unwrap()
+            }).await);
+            // A bulk edit already holding the list must still be able to take the pick.
+            sqlx::query("SELECT 1 FROM shop.picks WHERE list_id=$1::uuid FOR UPDATE NOWAIT")
+                .bind(&id)
+                .fetch_one(&mut *holder)
+                .await
+                .unwrap();
+            holder.commit().await.unwrap();
+            writer.await.unwrap();
+        }
+    }
 
     fn opts<'a>(item_id: Option<&'a str>, q: Option<&'a str>) -> GetListsOptions<'a> {
         GetListsOptions {

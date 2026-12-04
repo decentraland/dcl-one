@@ -103,23 +103,29 @@ async fn next_batch(
     queue: Queue,
     attempts: i32,
 ) -> sqlx::Result<Vec<(i64, String)>> {
-    let (name, ceiling_sql) = match queue {
-        Queue::Purchases => (
-            "fulfillment_purchases",
-            "SELECT COALESCE(max(id),0) FROM credits.fulfillment_outbox WHERE status='pending'",
-        ),
-        Queue::LocalReversals => (
-            "fulfillment_local_reversals",
-            "SELECT COALESCE(max(id),0) FROM credits.checkouts WHERE status='reversing'",
-        ),
-        Queue::BrokerReversals => (
-            "fulfillment_broker_reversals",
-            "SELECT COALESCE(max(id),0) FROM credits.checkouts WHERE status='reversing'",
-        ),
+    const PURCHASES: &str = "FROM credits.fulfillment_outbox o JOIN credits.checkouts c ON c.id=o.checkout_id
+        WHERE o.status='pending' AND o.attempts<$1 AND (c.status='fulfilling' OR (c.status='reversing' AND EXISTS (
+            SELECT 1 FROM shop.broker_purchases b WHERE b.idempotency_key='checkout:'||o.checkout_id||':'||o.id
+            AND b.status IN ('sent','bought','forwarding','confirmed'))))";
+    const REVERSALS: &str = "FROM credits.checkouts c WHERE c.status='reversing' AND $1=EXISTS (
+        SELECT 1 FROM credits.fulfillment_outbox o JOIN shop.broker_purchases b ON b.idempotency_key='checkout:'||o.checkout_id||':'||o.id
+        WHERE o.checkout_id=c.id AND o.status<>'confirmed' AND b.status IN ('pending','error') AND cardinality(b.released_tx_hashes)>0)";
+    let (name, id, eligible) = match queue {
+        Queue::Purchases => ("fulfillment_purchases", "o.id", PURCHASES),
+        Queue::LocalReversals => ("fulfillment_local_reversals", "c.id", REVERSALS),
+        Queue::BrokerReversals => ("fulfillment_broker_reversals", "c.id", REVERSALS),
     };
-    // Empty queues are the normal case. The partial indexes answer this probe
-    // without a write to worker_progress or a transaction per idle tick.
-    let current_max: i64 = sqlx::query_scalar(ceiling_sql).fetch_one(pool).await?;
+    // The idle probe uses exactly the same eligibility rules as the page.
+    // Unsent lines can remain pending after their checkout has been reversed.
+    let ceiling = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COALESCE(max({id}),0) {eligible}"
+    )));
+    let current_max: i64 = match queue {
+        Queue::Purchases => ceiling.bind(attempts),
+        _ => ceiling.bind(matches!(queue, Queue::BrokerReversals)),
+    }
+    .fetch_one(pool)
+    .await?;
     if current_max == 0 {
         return Ok(Vec::new());
     }
@@ -130,21 +136,17 @@ async fn next_batch(
             sweep.position = 0;
             sweep.ceiling = current_max;
         }
+        let page = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {id},c.address {eligible} AND {id}>$2 AND {id}<=$3 ORDER BY {id} LIMIT 50"
+        )));
         batch = match queue {
-            Queue::Purchases => sqlx::query_as("SELECT o.id,c.address FROM credits.fulfillment_outbox o
-                JOIN credits.checkouts c ON c.id=o.checkout_id WHERE o.id>$1 AND o.id<=$2 AND o.status='pending' AND o.attempts<$3
-                AND (c.status='fulfilling' OR (c.status='reversing' AND EXISTS (
-                    SELECT 1 FROM shop.broker_purchases b WHERE b.idempotency_key='checkout:'||o.checkout_id||':'||o.id
-                    AND b.status IN ('sent','bought','forwarding','confirmed'))))
-                ORDER BY o.id LIMIT 50")
-                .bind(sweep.position).bind(sweep.ceiling).bind(attempts).fetch_all(&mut *sweep.tx).await?,
-            Queue::LocalReversals | Queue::BrokerReversals => sqlx::query_as("SELECT c.id,c.address FROM credits.checkouts c WHERE c.status='reversing'
-                AND c.id>$1 AND c.id<=$2 AND $3=EXISTS (
-                    SELECT 1 FROM credits.fulfillment_outbox o JOIN shop.broker_purchases b ON b.idempotency_key='checkout:'||o.checkout_id||':'||o.id
-                    WHERE o.checkout_id=c.id AND o.status<>'confirmed' AND b.status IN ('pending','error') AND cardinality(b.released_tx_hashes)>0)
-                ORDER BY c.id LIMIT 50")
-                .bind(sweep.position).bind(sweep.ceiling).bind(matches!(queue, Queue::BrokerReversals)).fetch_all(&mut *sweep.tx).await?,
-        };
+            Queue::Purchases => page.bind(attempts),
+            _ => page.bind(matches!(queue, Queue::BrokerReversals)),
+        }
+        .bind(sweep.position)
+        .bind(sweep.ceiling)
+        .fetch_all(&mut *sweep.tx)
+        .await?;
         if let Some((id, _)) = batch.last() {
             sweep.position = *id;
             break;
@@ -1057,6 +1059,33 @@ mod tests {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fulfillment_idle_lines_do_not_write_sweep_progress() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO credits.checkouts(idempotency_key,address,status)
+            SELECT s,'0x'||repeat('a',40),s FROM unnest(ARRAY['failed','reversed','reversing','fulfilling']) s").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO credits.fulfillment_outbox(checkout_id,item_id,collection,urn,unit_price_credits,mode,attempts)
+            SELECT id,'1','0x'||repeat('b',40),'test',1,'primary',CASE WHEN status='fulfilling' THEN 3 ELSE 0 END FROM credits.checkouts").execute(&pool).await.unwrap();
+        for _ in 0..2 {
+            assert!(
+                next_batch(&pool, Queue::Purchases, 3)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                next_batch(&pool, Queue::BrokerReversals, 3)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM shop.worker_progress WHERE worker IN ('fulfillment_purchases','fulfillment_broker_reversals')")
+            .fetch_one(&pool).await.unwrap(),0);
+    }
 
     #[tokio::test]
     async fn fulfillment_pages_reach_later_obligations_and_repeat_the_first_batch() {
