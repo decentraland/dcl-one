@@ -195,7 +195,8 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   none, the text hosts read as "the model is not in yet". From an `update` until its `load` it
   rejects with `The preview is reloading`, the text hosts ask again on: the page while it applies
   the update, the module from the outfit command on. Only the item view's wearable counts: an
-  emote item, several items or builder mode have none (`tools/scenarios/metrics.json`, and
+  emote item, several items, builder mode or a facial feature (eyes, eyebrows, mouth: drawn as
+  masks on the body's head, not as a model of its own) have none (`tools/scenarios/metrics.json`, and
   `metrics-creators.json` with the creators pages' options).
 
 - its builder mode (the publishing tool, which takes its thumbnails from it): not the profile's outfit, but the

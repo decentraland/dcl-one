@@ -30,7 +30,8 @@ async function loadModule() {
   try {
     await module.default(wasm);
   } catch (first) {
-    console.warn('avatar preview: module download failed, retrying without the cache', first);
+    // any failure is retried once: an aborted download can also surface as a compile error
+    console.warn('avatar preview: module failed to load, retrying once without the cache', first);
     // Two frames downloading the same module at once can make the browser fail one of them
     // (net::ERR_CACHE_WRITE_FAILURE with an in-memory cache). The glue keeps its instance only
     // after a success, so a second call starts clean; bypassing the cache avoids the failed write.
