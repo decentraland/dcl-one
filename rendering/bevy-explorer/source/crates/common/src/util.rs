@@ -461,7 +461,7 @@ impl VolumePanning<'_, '_> {
         self.volume_and_panning_with(translation, layers, Rolloff::Quadratic)
     }
 
-    pub fn volume_and_panning_with(
+    fn volume_and_panning_with(
         &self,
         translation: Vec3,
         layers: Option<&RenderLayers>,
@@ -492,17 +492,6 @@ impl VolumePanning<'_, '_> {
 
         (volume, panning)
     }
-}
-
-/// The left and right output gains of a mono sound at `volume` and `panning` (0 left, 0.5
-/// centre, 1 right): the native mixer's constant-power law, gain 1 on both channels at the centre.
-/// The web applies these directly, so it plays a sound as loud as native.
-pub fn channel_gains(volume: f32, panning: f32) -> (f32, f32) {
-    let panning = panning.clamp(0., 1.);
-    (
-        volume * (2. * (1. - panning)).sqrt(),
-        volume * (2. * panning).sqrt(),
-    )
 }
 
 pub fn camera_to_render_layers<'a>(
@@ -1020,24 +1009,6 @@ mod tests {
                 emitter.rolloff,
                 emitter.global
             );
-        }
-    }
-
-    /// The web plays a mono buffer through per-channel gains; native kira pans each channel.
-    /// The same volume and panning must give the same output on both.
-    #[test]
-    fn the_web_channel_gains_match_the_native_mixer() {
-        for volume in [1.0, 0.19, 0.0] {
-            for panning in [0.5, 0.0, 0.1, 0.25, 0.75, 0.9, 1.0] {
-                let native = kira::Frame::from_mono(1.0).panned(panning) * volume;
-                let (left, right) = channel_gains(volume, panning);
-                assert!(
-                    (left - native.left).abs() < 1e-5 && (right - native.right).abs() < 1e-5,
-                    "volume {volume}, panning {panning}: web ({left}, {right}), native ({}, {})",
-                    native.left,
-                    native.right
-                );
-            }
         }
     }
 

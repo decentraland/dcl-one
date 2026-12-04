@@ -13,7 +13,44 @@ use web_sys::{
     AudioScheduledSourceNode, GainNode,
 };
 
-use crate::audio_command::{AudioCommand, InstanceId};
+pub type InstanceId = u32;
+
+/// Engine → page.
+#[derive(Debug)]
+pub enum AudioCommand {
+    /// Decoded mono samples for a sound the engine may start later.
+    LoadBuffer {
+        id: AssetId<bevy_kira_audio::AudioSource>,
+        sample_rate: f32,
+        frames: Vec<f32>,
+    },
+    DropBuffer {
+        id: AssetId<bevy_kira_audio::AudioSource>,
+    },
+    /// Plays a loaded sound with each output channel at its gain from the first sample: a page
+    /// gain node starts at 1, and the frame's `Set` can reach the page after the sound has begun.
+    Start {
+        instance: InstanceId,
+        buffer: AssetId<bevy_kira_audio::AudioSource>,
+        offset: Option<f32>,
+        left: f32,
+        right: f32,
+    },
+    /// Per-frame gain of each output channel.
+    Set {
+        instance: InstanceId,
+        left: f32,
+        right: f32,
+    },
+    SetPlayback {
+        instance: InstanceId,
+        looping: bool,
+        rate: f32,
+    },
+    Stop {
+        instance: InstanceId,
+    },
+}
 
 static HOST: OnceCell<UnboundedSender<AudioCommand>> = OnceCell::new();
 

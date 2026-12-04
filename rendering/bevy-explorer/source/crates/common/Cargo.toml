@@ -42,5 +42,4 @@ url = { workspace = true }
 
 [dev-dependencies]
 itertools = { workspace = true }
-kira = { workspace = true }
 rand = { workspace = true }

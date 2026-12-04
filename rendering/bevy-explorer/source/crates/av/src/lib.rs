@@ -11,10 +11,6 @@ pub mod audio_sink;
 pub mod video_stream;
 
 // audio source (non-streaming audio)
-// Built natively only for its tests, which leave the web host's other commands unused.
-#[cfg(any(feature = "html", test))]
-#[cfg_attr(not(feature = "html"), allow(dead_code))]
-mod audio_command;
 #[cfg(feature = "html")]
 pub mod audio_host_wasm;
 pub mod audio_loader;

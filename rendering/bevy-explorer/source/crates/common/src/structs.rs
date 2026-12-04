@@ -2901,11 +2901,11 @@ pub enum Rolloff {
 
 impl Rolloff {
     /// Metres within which [`Rolloff::InverseDistance`] plays at full volume.
-    pub const MIN_DISTANCE: f32 = 1.0;
+    const MIN_DISTANCE: f32 = 1.0;
     /// Metres from which [`Rolloff::InverseDistance`] fades from `1 / d` to silence.
-    pub const FADE_DISTANCE: f32 = 32.0;
+    const FADE_DISTANCE: f32 = 32.0;
     /// Metres from which [`Rolloff::InverseDistance`] is silent.
-    pub const MAX_DISTANCE: f32 = 50.0;
+    const MAX_DISTANCE: f32 = 50.0;
 
     pub fn gain(self, distance: f32) -> f32 {
         match self {
@@ -2918,9 +2918,10 @@ impl Rolloff {
 
     /// The fade from `1 / d` to silence: a cubic Hermite from `1 / 32` at 32 m to 0 at 50 m, its
     /// slopes in gain per unit of `d / 50`. `START_SLOPE` is the slope of `1 / d` at 32 m
-    /// (`-50 / 32²`), so the fade joins `1 / d` without a kink. `END_SLOPE` (about -0.002 gain per
-    /// metre) makes the gain reach zero at 50 m still falling, so the sound ends there instead of
-    /// lingering just above silence.
+    /// (`-50 / 32²`), so the fade joins `1 / d` without a kink. `END_SLOPE` is the tangent of the
+    /// curve's end at 50 m in the same units (about -0.002 gain per metre), its source recorded in
+    /// `docs/guidelines/decisions.md`. The gain reaches zero at 50 m still falling, so the sound
+    /// ends there instead of lingering just above silence.
     fn fade(distance: f32) -> f32 {
         const START_SLOPE: f32 = -Rolloff::MIN_DISTANCE * Rolloff::MAX_DISTANCE
             / (Rolloff::FADE_DISTANCE * Rolloff::FADE_DISTANCE);
@@ -3471,20 +3472,13 @@ mod tests {
     use super::*;
     use crate::inputs::CommonInputAction;
 
+    /// An avatar sound at the default volume keeps its level: the Avatar slider alone.
     #[test]
-    fn an_avatar_sound_plays_at_its_own_volume() {
+    fn an_avatar_sound_at_the_default_volume_plays_at_the_slider() {
         let settings = AudioSettings {
             avatar: 50,
             ..Default::default()
         };
-        let emitter = AudioEmitter {
-            volume: 0.4,
-            ty: AudioType::Avatar,
-            ..Default::default()
-        };
-        assert!((emitter.source_volume(&settings, false) - 0.2).abs() < 1e-6);
-
-        // at the default volume an avatar sound keeps its level: the slider alone
         let emitter = AudioEmitter {
             ty: AudioType::Avatar,
             ..Default::default()

@@ -6,10 +6,7 @@ use common::{
 use ipfs::IpfsAssetServer;
 use scene_runner::{ContainingScene, SceneEntity};
 
-use crate::{
-    audio_command::{AudioCommand, InstanceId},
-    audio_host_wasm::send,
-};
+use crate::audio_host_wasm::{send, AudioCommand, InstanceId};
 
 pub struct AudioSourcePluginImpl;
 
@@ -92,13 +89,26 @@ impl WebAudio {
         let duration = *self.buffers.get(&id)?;
         let instance = self.next_instance;
         self.next_instance += 1;
-        send(AudioCommand::start(instance, id, offset, volume, panning));
+        let gains = channel_gains(volume, panning);
+        send(AudioCommand::Start {
+            instance,
+            buffer: id,
+            offset,
+            left: gains.left,
+            right: gains.right,
+        });
         Some(AudioGraph {
             instance,
             elapsed_time: 0.0,
             duration,
         })
     }
+}
+
+/// The page's per-channel gains for a mono sound at `volume` and `panning`: kira's own pan law,
+/// so a web sound plays as loud and as far to one side as the native mixer plays it.
+fn channel_gains(volume: f32, panning: f32) -> kira::Frame {
+    kira::Frame::from_mono(volume).panned(panning)
 }
 
 pub struct AudioGraph {
@@ -230,7 +240,12 @@ fn manage_audio_sources(
             });
         }
 
-        send(AudioCommand::set(instance.instance, volume, panning));
+        let gains = channel_gains(volume, panning);
+        send(AudioCommand::Set {
+            instance: instance.instance,
+            left: gains.left,
+            right: gains.right,
+        });
     }
 
     for (_, (_, instance)) in prev_instances.drain() {

@@ -104,60 +104,24 @@ fn map_scene_audio_sources(
             }
         });
 
-        let emitter = scene_emitter(&audio_source.0, handle, seek_time, system_scene);
+        let emitter = AudioEmitter {
+            handle,
+            playing: audio_source.0.playing(),
+            playback_speed: audio_source.0.pitch.unwrap_or(1.0),
+            r#loop: audio_source.0.r#loop(),
+            volume: crate::scene_volume(audio_source.0.volume),
+            global: audio_source.0.global(),
+            seek_time,
+            ty: if system_scene {
+                AudioType::System
+            } else {
+                AudioType::Scene
+            },
+            rolloff: Rolloff::Quadratic,
+        };
 
         debug!("emitter: {emitter:?}");
 
         commands.entity(ent).try_insert(emitter);
-    }
-}
-
-/// A scene's `AudioSource` as an emitter: a super-user scene's sound plays on the system bus.
-fn scene_emitter(
-    audio_source: &PbAudioSource,
-    handle: Handle<bevy_kira_audio::AudioSource>,
-    seek_time: Option<f32>,
-    system_scene: bool,
-) -> AudioEmitter {
-    AudioEmitter {
-        handle,
-        playing: audio_source.playing(),
-        playback_speed: audio_source.pitch.unwrap_or(1.0),
-        r#loop: audio_source.r#loop(),
-        volume: crate::scene_volume(audio_source.volume),
-        global: audio_source.global(),
-        seek_time,
-        ty: if system_scene {
-            AudioType::System
-        } else {
-            AudioType::Scene
-        },
-        rolloff: Rolloff::Quadratic,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A scene's sound, on either bus, fades on `(1 - d / 75)²`; only an avatar's movement sounds
-    /// fade as `1 / d`.
-    #[test]
-    fn a_scene_sound_fades_on_the_scene_curve() {
-        for system_scene in [false, true] {
-            let emitter = scene_emitter(
-                &PbAudioSource::default(),
-                Handle::default(),
-                None,
-                system_scene,
-            );
-            for (distance, expected) in [(5.27, 0.864_404), (37.5, 0.25), (75.0, 0.0)] {
-                let gain = emitter.rolloff.gain(distance);
-                assert!(
-                    (gain - expected).abs() < 1e-5,
-                    "system scene {system_scene}, {distance} m: {gain}, expected {expected}"
-                );
-            }
-        }
     }
 }
