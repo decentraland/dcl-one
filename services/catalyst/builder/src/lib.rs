@@ -694,7 +694,9 @@ impl State {
     }
 
     /// Whether the node reads the third-party registry from the shop's
-    /// published index: on Polygon, the only chain it indexes. The index is
+    /// published index: on Polygon mainnet. On Amoy the builder reads the
+    /// registry subgraph ([`State::registry_subgraph`]), while the shop's own
+    /// routes read the index there too. The index is
     /// the shop's `third_party_registry` cursor on `matic`, which runs only
     /// where `MARKETPLACE_THIRD_PARTY_REGISTRY_INDEX_ENABLED` is on, as the
     /// shop's own provider routes need it; until it has published, every
