@@ -67,8 +67,9 @@
 //!
 //! Every write is behind `OPS_WRITES_ENABLED` (`writes.rs`, the social
 //! switch's twin; `POST /prices/quote` stays open, a read). Jobs:
-//! `credits-fulfillment` (the outbox, every `CHECKOUT_WORKER_INTERVAL_SECS`
-//! and on every checkout write), `credits-escrow-release` (leases past
+//! `credits-fulfillment-maintenance` (expiry, captcha cleanup and local refunds),
+//! `credits-fulfillment` (broker or mock outbox execution, every
+//! `CHECKOUT_WORKER_INTERVAL_SECS` and on local checkout writes), `credits-escrow-release` (leases past
 //! their unlock, when the broker is configured) and `credits-usage-index`
 //! (with `CREDITS_USAGE_INDEX_ENABLED`, `RPC_ENDPOINT_POLYGON` and
 //! `CREDITS_MANAGER_CONTRACT`; it debits the ledger it folds, as the old
@@ -1046,17 +1047,14 @@ impl State {
         self
     }
 
-    /// The fulfilment worker (always: it idles without a broker), the
-    /// escrow release worker (only with one), the settlement job, the
-    /// wallet flags listener and the CreditUsed index, all under the shared
-    /// lifecycle. `serve` runs them: the usage index's fold debits the
-    /// ledger, so it runs beside the other credits writers.
     /// Where the revenue events go (`events.rs`), handed in by the node:
     /// attached before the jobs start, so no settlement goes unreported.
     pub fn attach_revenue_events(&self, events: Arc<dyn events::RevenueEvents>) -> bool {
         self.credits.attach_revenue_events(events)
     }
 
+    /// Every node can run expiry, captcha cleanup and local compensation.
+    /// Purchase execution requires a broker or mock fulfillment.
     pub fn spawn_jobs(self: &Arc<Self>, jobs: &Jobs) {
         // The balance streams end with the node, so its graceful shutdown
         // never waits on them.

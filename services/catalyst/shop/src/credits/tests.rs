@@ -14666,3 +14666,38 @@ async fn pack_authority_lock_timeout_releases_backend_and_restores_pool_limits()
     reader.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn fulfillment_attaches_common_maintenance_and_only_capable_purchase_workers() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    for (broker, capable) in [
+        (MockBroker::unconfigured(), false),
+        (MockBroker::configured(), true),
+    ] {
+        let state = state_with(
+            pool.clone(),
+            StateCfg::default(),
+            FakeMarket::default(),
+            broker,
+        );
+        let jobs = crate::jobs::Jobs::new();
+        state
+            .outbox_worker()
+            .spawn(&jobs, std::time::Duration::from_secs(60));
+        let reports = jobs.report();
+        assert!(
+            reports
+                .iter()
+                .any(|j| j.name == "credits-fulfillment-maintenance")
+        );
+        assert_eq!(
+            reports
+                .iter()
+                .any(|j| j.name == super::fulfillment::FULFILLMENT_JOB_NAME),
+            capable
+        );
+        jobs.shutdown(std::time::Duration::from_secs(5)).await;
+    }
+}
