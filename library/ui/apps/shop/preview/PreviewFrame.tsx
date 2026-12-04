@@ -32,7 +32,7 @@ export type PreviewFrameOptions = {
   hideControls?: boolean;
   /** The avatar stays facing the camera instead of turning slowly. */
   disableAutoRotate?: boolean;
-  /** The camera's distance, as a percentage of the framed view (Babylon). */
+  /** The camera's distance, as a percentage of the framed view (Bevy and Babylon). */
   zoom?: number;
   wheelZoom?: number;
   wheelStart?: number;

@@ -8,8 +8,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import DownloadPage from "./DownloadPage";
 
-vi.hoisted(() => Object.assign(window, { __vite_plugin_react_preamble_installed__: true }));
-
 const ACCOUNT = "0x0000000000000000000000000000000000000001";
 
 vi.mock("../components/chrome/SitesLayout", () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));

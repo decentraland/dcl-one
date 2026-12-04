@@ -26,7 +26,6 @@ import styles from "./DownloadPage.module.css";
 
 const AvatarStage = lazy(() => import("../shop/detail/components/AvatarStage"));
 
-
 // The Explorer's download page. Signed out it shows only the
 // logo and Sign In; signed in, the site nav, the account's ready line and its avatar. The reference renders the
 // desktop or the phone layout by useDesktopMediaQuery (991px); both render here and CSS shows one.
