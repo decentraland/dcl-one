@@ -7,6 +7,7 @@ import { Entity, PBAudioSource } from '@dcl/sdk/ecs'
 import { Pose } from './animator'
 import { GLIDER_CLOSE_CLIPS } from './character-animator'
 import { GlideProp } from './glide-prop'
+import { moveTowards } from './math'
 
 export const GLIDER_SOUNDS = {
   open: 'assets/sounds/glider/Glider_Open.mp3',
@@ -41,10 +42,6 @@ export type GliderSoundFrame = { oneShots: string[]; idle: GliderLoop; moving: G
 // Whether the base layer's pose of this tick starts a clip with the glider closing.
 export function gliderCloseClipStarts(pose: Pose): boolean {
   return pose.entered && pose.clip !== undefined && GLIDER_CLOSE_CLIPS.has(pose.clip);
-}
-
-function moveTowards(value: number, target: number, maxDelta: number): number {
-  return Math.abs(target - value) <= maxDelta ? target : value + Math.sign(target - value) * maxDelta;
 }
 
 export class GliderSound {
