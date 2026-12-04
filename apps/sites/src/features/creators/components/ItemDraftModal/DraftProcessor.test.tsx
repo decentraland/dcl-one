@@ -344,6 +344,34 @@ describe('DraftProcessor', () => {
     expect(onError).not.toHaveBeenCalled()
   })
 
+  it('fails a draft whose content errs after the engine started with its usual reason, and goes on under Bevy', async () => {
+    // The model cannot be read: the page reports it as an error, and the preview has nothing to measure.
+    getMetrics.mockRejectedValue(new Error('the model could not be read'))
+    const onResult = vi.fn()
+    const onError = vi.fn()
+    const { rerender } = render(
+      <DraftProcessor draft={wearableDraft('draft-1')} flow="add_items" batchSize={2} onResult={onResult} onError={onError} />
+    )
+    // The Bevy frame reports a content error (WearablePreview reports no failed start for it): each one is an attempt.
+    for (let i = 0; i < 6 && onError.mock.calls.length === 0; i++) {
+      await act(async () => previewProps[previewProps.length - 1].onError?.(new Error('the model could not be read')))
+      await elapse(2000)
+    }
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith('draft-1', 'error')
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+
+    getMetrics.mockResolvedValue(REAL_METRICS)
+    rerender(
+      <DraftProcessor draft={wearableDraft('draft-2')} flow="add_items" batchSize={2} onResult={onResult} onError={onError} />
+    )
+    await iframeLoads()
+    expect(onResult).toHaveBeenCalledTimes(1)
+    expect(onResult.mock.calls[0][0]).toBe('draft-2')
+    expect(mounts.every(renderer => renderer === 'bevy')).toBe(true)
+    expect(previewProps[previewProps.length - 1].renderer).toBe('bevy')
+  })
+
   it('fails the draft at once, without a frame, when no renderer can draw', async () => {
     rendererStore.next = 'none'
     const onResult = vi.fn()

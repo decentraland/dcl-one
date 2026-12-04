@@ -155,6 +155,18 @@ describe('ThumbnailModal', () => {
     expect(reportBevyFailed).not.toHaveBeenCalled()
   })
 
+  it('shows the load-failed state for content that fails before anything is drawn, and stays on Bevy', () => {
+    renderer = 'bevy'
+    renderModal({ 'hat.glb': new Blob(['glb']) })
+
+    // A model that fails after the engine started: WearablePreview reports the error, and no failed start.
+    act(() => previewProps?.onError?.(new Error('the model could not be read')))
+
+    expect(screen.getByTestId('thumbnail-load-error')).toBeInTheDocument()
+    expect(document.getElementById('thumbnail-editor')).toBeNull()
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+  })
+
   it('shows the load-failed state and mounts no frame when no renderer can draw, leaving the upload', () => {
     renderer = 'none'
     renderModal({ 'hat.glb': new Blob(['glb']) })

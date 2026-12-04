@@ -8,13 +8,17 @@ import type { WearablePreviewProps } from './types'
 const UPDATE_DEBOUNCE_MS = 500
 
 /**
- * How long a mounted preview may go without its first `load` or `error`, while the page is visible, before it counts as
- * failed to start: a renderer that cannot start does not always say so.
+ * How long a mounted preview may go, while the page is visible, without coming up before it counts as failed to start:
+ * a renderer that cannot start does not always say so. The Bevy page comes up when it posts `started` (its engine is
+ * running; `ready` comes before the engine download); Unity, which never posts `started`, at its first `load` or `error`.
  */
 export const START_TIMEOUT_MS = 45_000
 
 // The option each prop travels as in the iframe's URL, where its name differs.
 const PARAM_NAMES: Record<string, string> = { urns: 'urn', unityMode: 'mode' }
+
+/** Posted by the Bevy page once its engine has started; not part of the `@dcl/schemas` message types. */
+const STARTED = 'started'
 
 /** The page each renderer is served from: the Bevy preview by this site, Unity by wearable-preview. */
 function baseUrlFor(renderer: WearablePreviewProps['renderer']): string {
@@ -70,7 +74,8 @@ export function WearablePreview({
   const ready = useRef(false)
   // What the iframe already has. The mount URL carries everything but a blob.
   const delivered = useRef(options.blob ? null : serialized)
-  // Whether the preview has answered (drawn or failed) once, and whether its start was reported as failed.
+  // Whether the renderer has come up (Bevy: `started`; Unity: its first `load` or `error`), and whether its start was
+  // reported as failed. An `error` before Bevy's `started` is a start failure; after it, an error of this mount only.
   const start = useRef({ answered: false, failed: false })
   const failStart = useRef(() => undefined as void)
   failStart.current = () => {
@@ -96,20 +101,24 @@ export function WearablePreview({
       if (type === PreviewMessageType.READY) {
         ready.current = true
         push.current()
-      } else if (type === PreviewMessageType.LOAD) {
+      } else if (type === STARTED && renderer === 'bevy') {
         start.current.answered = true
+        stopClock.current()
+      } else if (type === PreviewMessageType.LOAD) {
+        if (renderer === 'unity') start.current.answered = true
         callbacks.current.onLoad?.(payload?.renderer)
       } else if (type === PreviewMessageType.ERROR) {
-        // Before the first `load`, the renderer could not start; after it, the error is about a scene.
+        // Before the renderer came up, it could not start; after, the error is about this mount's content.
         failStart.current()
-        start.current.answered = true
+        if (renderer === 'unity') start.current.answered = true
         callbacks.current.onError?.(new Error(payload?.message))
       }
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [origin])
+  }, [origin, renderer])
 
+  const stopClock = useRef(() => undefined as void)
   useEffect(() => {
     // Only visible time counts: a hidden tab runs no animation frames, so the preview cannot draw there.
     let left = START_TIMEOUT_MS
@@ -129,12 +138,14 @@ export function WearablePreview({
         if (timer !== undefined) pause()
       } else if (timer === undefined) run()
     }
+    const stop = () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+    stopClock.current = stop
     if (!document.hidden) run()
     document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility)
-      window.clearTimeout(timer)
-    }
+    return stop
   }, [])
 
   useEffect(() => {

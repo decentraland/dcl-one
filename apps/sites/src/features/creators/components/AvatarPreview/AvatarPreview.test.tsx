@@ -7,7 +7,12 @@ import mitt from 'mitt'
 import type { AvatarAttributes } from '@/data/lib/creators/avatar'
 import { useAvatarPreview } from '../../store/avatarPreview'
 
-type PreviewProps = Record<string, unknown> & { id: string; onLoad?: () => void; onRendererFailed?: () => void }
+type PreviewProps = Record<string, unknown> & {
+  id: string
+  onLoad?: () => void
+  onRendererFailed?: () => void
+  onError?: (error: Error) => void
+}
 const previewProps: PreviewProps[] = []
 const events = mitt()
 const controller = {
@@ -124,6 +129,20 @@ describe('AvatarPreview', () => {
     expect(iframe()).not.toBe(bevyFrame)
     expect(previewProps[previewProps.length - 1]).toMatchObject({ renderer: 'unity', skin: '123456' })
     expect(previewProps[previewProps.length - 1].onRendererFailed).toBeUndefined()
+  })
+
+  it('keeps its Bevy frame and the page on Bevy when the content fails before anything is drawn', () => {
+    const onError = vi.fn()
+    render(<AvatarPreview id="preview" source={source} avatar={avatar} onError={onError} />)
+    const bevyFrame = iframe()
+
+    // A model that fails after the engine started: WearablePreview reports the error, and no failed start.
+    act(() => previewProps[previewProps.length - 1].onError?.(new Error('the model could not be read')))
+
+    expect(onError).toHaveBeenCalledWith(new Error('the model could not be read'))
+    expect(reportBevyFailed).not.toHaveBeenCalled()
+    expect(iframe()).toBe(bevyFrame)
+    expect(screen.queryByTestId('avatar-preview-loading')).not.toBeInTheDocument()
   })
 
   it('says the preview cannot be shown, and mounts no frame, when no renderer can draw', () => {

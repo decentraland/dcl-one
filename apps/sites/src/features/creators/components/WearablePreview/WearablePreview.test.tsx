@@ -130,16 +130,30 @@ describe('WearablePreview', () => {
     expect(onError).toHaveBeenCalledWith(new Error('no model'))
   })
 
-  it('reports a renderer that failed to start once, when it errs before its first load', () => {
+  it('reports a Bevy renderer that failed to start once, when it errs before it says it started', () => {
     const onError = vi.fn()
     const onRendererFailed = vi.fn()
     render(<WearablePreview id="preview" renderer="bevy" onError={onError} onRendererFailed={onRendererFailed} />)
 
-    fromFrame(PreviewMessageType.ERROR, { message: 'no WebGL' })
-    fromFrame(PreviewMessageType.ERROR, { message: 'no WebGL' })
+    fromFrame(PreviewMessageType.READY)
+    fromFrame(PreviewMessageType.ERROR, { message: 'renderer failed to start: no adapter' })
+    fromFrame(PreviewMessageType.ERROR, { message: 'renderer failed to start: no adapter' })
 
     expect(onRendererFailed).toHaveBeenCalledTimes(1)
-    expect(onError).toHaveBeenCalledWith(new Error('no WebGL'))
+    expect(onError).toHaveBeenCalledWith(new Error('renderer failed to start: no adapter'))
+  })
+
+  it('fails only the mount, keeping the Bevy renderer, for an error after the engine started and before any load', () => {
+    const onError = vi.fn()
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="bevy" onError={onError} onRendererFailed={onRendererFailed} />)
+
+    fromFrame(PreviewMessageType.READY)
+    fromFrame('started')
+    fromFrame(PreviewMessageType.ERROR, { message: 'the model could not be read' })
+
+    expect(onError).toHaveBeenCalledWith(new Error('the model could not be read'))
+    expect(onRendererFailed).not.toHaveBeenCalled()
   })
 
   it('does not count an error after the preview has drawn as a failed start', () => {
@@ -147,6 +161,7 @@ describe('WearablePreview', () => {
     const onRendererFailed = vi.fn()
     render(<WearablePreview id="preview" renderer="bevy" onError={onError} onRendererFailed={onRendererFailed} />)
 
+    fromFrame('started')
     fromFrame(PreviewMessageType.LOAD, { renderer: 'bevy' })
     fromFrame(PreviewMessageType.ERROR, { message: 'the wearable could not load' })
 
@@ -154,11 +169,13 @@ describe('WearablePreview', () => {
     expect(onRendererFailed).not.toHaveBeenCalled()
   })
 
-  it('reports a renderer that has not drawn after 45 seconds of visible time, once', () => {
+  it('reports a Bevy renderer that has not started after 45 seconds of visible time, once', () => {
     vi.useFakeTimers()
     const onRendererFailed = vi.fn()
     render(<WearablePreview id="preview" renderer="bevy" onRendererFailed={onRendererFailed} />)
 
+    // `ready` comes before the engine download: it does not stop the clock.
+    fromFrame(PreviewMessageType.READY)
     act(() => vi.advanceTimersByTime(30_000))
     // A hidden tab runs no animation frames: the preview cannot draw there, so that time does not count.
     setHidden(true)
@@ -175,16 +192,50 @@ describe('WearablePreview', () => {
     expect(onRendererFailed).toHaveBeenCalledTimes(1)
   })
 
-  it('stops the start deadline once the preview has drawn', () => {
+  it('stops the Bevy start deadline once the engine has started, whether or not it has drawn', () => {
     vi.useFakeTimers()
     const onRendererFailed = vi.fn()
     render(<WearablePreview id="preview" renderer="bevy" onRendererFailed={onRendererFailed} />)
 
     act(() => vi.advanceTimersByTime(40_000))
-    fromFrame(PreviewMessageType.LOAD, { renderer: 'bevy' })
+    fromFrame('started')
     act(() => vi.advanceTimersByTime(60_000))
 
     expect(onRendererFailed).not.toHaveBeenCalled()
+  })
+
+  it('keeps the Unity rule, which never sees `started`: an error before the first load fails the start', () => {
+    const onError = vi.fn()
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="unity" onError={onError} onRendererFailed={onRendererFailed} />)
+
+    fromFrame(PreviewMessageType.READY, {}, frame().contentWindow, UNITY_ORIGIN)
+    fromFrame(PreviewMessageType.ERROR, { message: 'no WebGL' }, frame().contentWindow, UNITY_ORIGIN)
+    fromFrame(PreviewMessageType.ERROR, { message: 'no WebGL' }, frame().contentWindow, UNITY_ORIGIN)
+
+    expect(onRendererFailed).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith(new Error('no WebGL'))
+  })
+
+  it('keeps the Unity deadline at its first load', () => {
+    vi.useFakeTimers()
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="unity" onRendererFailed={onRendererFailed} />)
+
+    act(() => vi.advanceTimersByTime(40_000))
+    fromFrame(PreviewMessageType.LOAD, { renderer: 'unity' }, frame().contentWindow, UNITY_ORIGIN)
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(onRendererFailed).not.toHaveBeenCalled()
+  })
+
+  it('fails a Unity start that has not drawn after 45 seconds of visible time', () => {
+    vi.useFakeTimers()
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="unity" onRendererFailed={onRendererFailed} />)
+
+    fromFrame(PreviewMessageType.READY, {}, frame().contentWindow, UNITY_ORIGIN)
+    act(() => vi.advanceTimersByTime(45_000))
+    expect(onRendererFailed).toHaveBeenCalledTimes(1)
   })
 
   it('ignores messages from another origin', () => {
