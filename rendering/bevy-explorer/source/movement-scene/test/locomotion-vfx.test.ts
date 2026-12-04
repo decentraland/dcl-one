@@ -207,19 +207,23 @@ test('dust and ring lumps stay mostly opaque, then shrink away: 0.6 opaque at 0.
   }
 })
 
-test("an air jump's ring: 20 particles thrown out level at 2 m/s for 0.2 s, about 1.2 m across at 0.18 s", () => {
+test("an air jump's ring: 20 particles thrown out level for 0.2 s, about 1.2 m across while still 0.6 opaque", () => {
   const { particles, rotation } = RING
   assert.deepEqual(counts(particles), [20, 20])
   assert.deepEqual(particles.initialSize, { start: 0.16, end: 0.16 })
   assert.ok(Math.abs(opaqueAcross(0.16) - 0.12) < 0.01, 'lumps opaque across 0.12 m')
-  assert.deepEqual(particles.initialVelocitySpeed, { start: 2, end: 2 })
-  assert.equal(particles.lifetime, 0.2)
+  const { start: speed, end } = particles.initialVelocitySpeed!
+  assert.equal(end, speed, 'all at one speed')
+  const lifetime = particles.lifetime!
+  assert.equal(lifetime, 0.2)
   assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Up()) < 1e-6, 'a cone turned up')
   assert.ok(particles.shape?.$case === 'cone')
   const { angle, radius } = particles.shape.cone
   assert.equal(angle, 90, 'its rim particles leave level')
-  const across = (t: number) => 2 * (radius! + 2 * t)
-  assert.ok(Math.abs(across(0.18) - 1.2) <= 0.1, `${across(0.18)} m across`)
+  const across = (t: number) => 2 * (radius! + speed * t)
+  // three quarters into their life the lumps are last seen well (0.6 opaque, at 0.4 of their size)
+  assert.ok(over(particles, 0.75).alpha >= 0.6)
+  assert.ok(Math.abs(across(0.75 * lifetime) - 1.2) <= 0.06, `${across(0.75 * lifetime)} m across`)
 })
 
 test('the emitters ride on the player: children of its entity at its feet, and a burst plays them where they are', () => {

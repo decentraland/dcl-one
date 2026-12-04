@@ -99,7 +99,8 @@ movement model:
 A puff of dust is two lumps and three more at even odds each, half opaque across 0.12 to 0.26 m,
 thrown at 2 to 3.5 m/s along a cone 50 degrees above the avatar's back: over their 0.2 s they rise
 0.3 to 0.55 m and drift back at about 1.8 m/s. The ring is 20 lumps half opaque across 0.12 m thrown
-out level at 2 m/s from a disc of 0.2 m: it is 1.2 m across when it fades, 0.2 s later. The SDK's
+out level at 2.5 m/s from a disc of 0.2 m: it is 1.15 m across three quarters into their 0.2 s, while
+they are still 0.6 opaque. The SDK's
 colour over a particle's life is linear, so the lumps fade only to half opaque and shrink to a fifth
 of their size instead: three quarters into their life they are still 0.6 opaque.
 

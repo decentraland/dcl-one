@@ -1536,7 +1536,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     unity-explorer's play on the jump and landing clips' events, up to about 0.08 s later, a jump's
     by then 0.35 to 0.77 m up in the air.
   - The ring's 20 particles are thrown from a disc of 0.2 m, the outer ones level, not set on its
-    circle.
+    circle, and at 2.5 m/s, not unity-explorer's 2 m/s: they shrink and fade from their start, so
+    at 2 m/s the ring was last seen 0.8 to 1 m across, where unity-explorer's is seen 1.21 m across
+    0.18 s after the jump. At 2.5 m/s it is 1.15 m across three quarters into its 0.2 s.
   - The dust and the ring are flat white lumps, not dust meshes. The SDK's colour over a
     particle's life is linear, so they cannot stay opaque and then fade: they fade to half opaque
     and shrink to a fifth, and three quarters into their life are 0.6 opaque at 0.4 of their size.
