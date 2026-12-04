@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   CardActionButton,
@@ -8,6 +9,7 @@ import {
   GeneralLike,
   GeneralLikeFilled,
   MenusShare,
+  Spinner,
   type PlaceCardData,
 } from "@dcl/one-ui";
 
@@ -39,6 +41,7 @@ export function PlaceCardActions({
 }) {
   const { query, write } = usePlaceViewer(identity, card.id, reached);
   const client = useQueryClient();
+  const [waitingAction, setWaitingAction] = useState<Action | null>(null);
   const mutationKey = ["place-actions", identity?.signer.toLowerCase(), card.id];
   const saving = useIsMutating({ mutationKey }) > 0;
   const save = useMutation({
@@ -50,7 +53,11 @@ export function PlaceCardActions({
     if (!identity) return openSignIn();
     if (client.isMutating({ mutationKey })) return;
     if (!query.data) {
-      void query.refetch().then((result) => {
+      if (waitingAction) return;
+      setWaitingAction(action);
+      onNotice({ message: "Loading your saved place actions. Try again in a moment." });
+      void query.refetch({ cancelRefetch: false }).then((result) => {
+        setWaitingAction(null);
         if (result.isError) onNotice({ message: "Could not load your saved place actions. Try again.", error: true });
       });
       return;
@@ -84,14 +91,16 @@ export function PlaceCardActions({
     <>
       {(["Like", "Dislike", "Favorite"] as const).map((label) => {
         const Icon = icons[label][pressed[label] ? 1 : 0];
+        const loading = waitingAction === label && !data;
         return (
           <CardActionButton
             key={label}
             aria-label={`${label} ${card.title}`}
             aria-pressed={pressed[label]}
+            aria-busy={loading || undefined}
             aria-disabled={(Boolean(identity) && !data) || saving || undefined}
             onClick={() => toggle(label)}
-            icon={<Icon size={24} aria-hidden="true" />}
+            icon={loading ? <Spinner variant="light" size={24} aria-hidden="true" /> : <Icon size={24} aria-hidden="true" />}
           />
         );
       })}

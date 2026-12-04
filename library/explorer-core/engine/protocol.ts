@@ -942,6 +942,8 @@ export interface MicMessage {
   sceneBlocked?: boolean
   /** Counts the mic opens the scene refused. */
   refusals?: number
+  /** A press of the mic key is holding the nearby mic open. */
+  keyHeld?: boolean
 }
 
 export interface SetMicRequest {
