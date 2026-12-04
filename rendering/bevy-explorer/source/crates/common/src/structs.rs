@@ -2947,8 +2947,6 @@ impl Rolloff {
     /// (`-50 / 32²`), so the fade joins `1 / d` without a kink. `END_SLOPE` is the tangent of the
     /// curve's end at 50 m in the same units (about -0.002 gain per metre): the gain reaches zero
     /// at 50 m still falling, so the sound ends there instead of lingering just above silence.
-    /// It is the incoming tangent of the last key, at time 1, of the reference client's rolloff
-    /// curve for avatar sounds, whose time is `d / 50` (the source's maximum distance, 50 m).
     fn fade(distance: f32) -> f32 {
         const START_SLOPE: f32 = -Rolloff::MIN_DISTANCE * Rolloff::MAX_DISTANCE
             / (Rolloff::FADE_DISTANCE * Rolloff::FADE_DISTANCE);
