@@ -548,6 +548,15 @@ describe("the Bevy avatar preview", () => {
     expect(frame().contentWindow).toBe(win);
   });
 
+  test("an error after a load is reported to the page as one before it is", () => {
+    const { onLoad, onError } = mount({ urns: [HOODIE], bevy: true });
+    fromBevy({ type: "ready" });
+    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    expect(onLoad).toHaveBeenCalledWith("bevy");
+    fromBevy({ type: "error", payload: { message: "the renderer panicked" } });
+    expect(onError).toHaveBeenCalledWith("the renderer panicked");
+  });
+
   test("a start that fails is reported whatever the page changed meanwhile, and nothing more is sent to it", () => {
     const { onError, change } = mount({ urns: [HOODIE], bevy: true });
     const posted = vi.spyOn(frame().contentWindow!, "postMessage");

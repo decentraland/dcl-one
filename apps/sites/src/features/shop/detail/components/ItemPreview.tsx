@@ -12,7 +12,7 @@ import type { CatalogItem } from "@shop/discovery/lib/catalogItem";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { avatarShape as profileShape, BASE_MALE, itemShapes, type BodyShapeUrn } from "@shop/detail/lib/bodyShape";
 import { pickRenderer } from "../lib/pickRenderer";
-import { decidePreviewDevice } from "../lib/previewDevice";
+import { usePreviewDeviceState } from "../lib/previewDevice";
 import { itemUrn } from "@shop/detail/lib/urn";
 import { keepEquipped } from "@shop/detail/lib/wearableRules";
 import { fetchWearableRules, sharedEntityBase } from "../lib/wearable-rules";
@@ -128,36 +128,30 @@ function ExplorerItemPreview({ item, avatarShape = null, renderer }: ItemPreview
 function WebPreviewHost({ item, avatarShape = null, renderer }: ItemPreviewProps) {
   const urn = item.urn ?? itemUrn(item);
   const canPreview = !!urn && item.category !== "ens";
-  const [show3d, setShow3d] = useState(renderer === "full");
-  // Read on the client only: the device decides between Unity and Babylon, and whether to mount at all without WebGL.
-  // An item with no preview (a NAME) never asks, so it never pays for the link probe.
-  const [fullDevice, setFullDevice] = useState<boolean | null>(renderer ? renderer === "full" : null);
-  useEffect(() => {
-    if (renderer || !canPreview) return;
-    return decidePreviewDevice((decision) => {
-      setFullDevice(decision.renderer === "full");
-      if (decision.reason !== "no-webgl") setShow3d(true);
-    });
-  }, [renderer, canPreview]);
+  // Read on the client only. An item with no preview (a NAME) never asks, so it never pays for the link probe.
+  const measured = usePreviewDeviceState(!renderer && canPreview);
+  const device = renderer ? { webgl: true, full: renderer === "full" } : measured;
+  const [shown, setShown] = useState(false);
+  // A lighter device that the page was told to treat as such keeps the thumbnail until asked; any other draws at once.
+  const show3d = renderer === "full" || shown || (!renderer && device?.webgl === true);
   const { account } = useShopWallet();
   const wanted = canPreview && show3d;
   const profile = useWearerProfile(account, wanted);
-  const unityFlag = useRemoteFlagState(REMOTE_FLAG.unityWearablePreview, wanted);
-  const bevyFlag = useRemoteFlagState(REMOTE_FLAG.bevyAvatarPreview, wanted);
+  // Only the Unity fallback reads its flag, and only on a full device.
+  const unityFlag = useRemoteFlagState(REMOTE_FLAG.unityWearablePreview, wanted && device?.full === true);
   const ownBody = account ? profile.data?.avatar?.bodyShape : null;
   return (
     <WebItemPreview
       item={item}
       urn={urn}
       avatarShape={avatarShape}
-      fullDevice={fullDevice}
+      device={device}
       show3d={show3d}
-      onShow={() => setShow3d(true)}
+      onShow={() => setShown(true)}
       account={account}
       ownBody={ownBody}
       profileLoading={profile.isLoading}
       unityFlag={unityFlag}
-      bevyFlag={bevyFlag}
     />
   );
 }

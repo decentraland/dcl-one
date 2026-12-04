@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import "../../test-setup";
+import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const probe = vi.hoisted(() => ({ measure: vi.fn<() => Promise<number | null>>() }));
 vi.mock("@web-core/connection-speed", () => ({ measureDownlinkMbps: probe.measure }));
 
-import { decidePreviewDevice, resetMeasuredLinkForTests } from "./previewDevice";
+import { decidePreviewDevice, resetMeasuredLinkForTests, usePreviewDeviceState } from "./previewDevice";
 import type { RendererDecision } from "./pickRenderer";
 
 function wide(width: "desktop" | "phone") {
@@ -110,5 +111,40 @@ describe("decidePreviewDevice", () => {
       await Promise.resolve();
       expect(seen).toEqual([]);
     });
+  });
+});
+
+describe("usePreviewDeviceState", () => {
+  it("is null until the client has read the device, and stays null while disabled with no probe download", () => {
+    const { result } = renderHook(() => usePreviewDeviceState(false));
+    expect(result.current).toBeNull();
+    expect(probe.measure).not.toHaveBeenCalled();
+  });
+
+  it("knows WebGL at once and the full class after the probe, on a device only the link can decide", async () => {
+    probe.measure.mockResolvedValue(80);
+    const { result } = renderHook(() => usePreviewDeviceState());
+    expect(result.current).toEqual({ webgl: true, full: null });
+    await vi.waitFor(() => expect(result.current).toEqual({ webgl: true, full: true }));
+  });
+
+  it("reads a slow link as a light device that still has WebGL", async () => {
+    probe.measure.mockResolvedValue(4);
+    const { result } = renderHook(() => usePreviewDeviceState());
+    await vi.waitFor(() => expect(result.current).toEqual({ webgl: true, full: false }));
+  });
+
+  it("settles a phone at once, without the probe download", () => {
+    wide("phone");
+    const { result } = renderHook(() => usePreviewDeviceState());
+    expect(result.current).toEqual({ webgl: true, full: false });
+    expect(probe.measure).not.toHaveBeenCalled();
+  });
+
+  it("reports no WebGL at once", () => {
+    vi.stubGlobal("WebGLRenderingContext", undefined);
+    const { result } = renderHook(() => usePreviewDeviceState());
+    expect(result.current).toEqual({ webgl: false, full: false });
+    expect(probe.measure).not.toHaveBeenCalled();
   });
 });

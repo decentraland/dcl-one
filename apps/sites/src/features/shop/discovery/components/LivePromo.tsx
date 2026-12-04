@@ -6,7 +6,6 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { LivePromo as Promo, type LivePromoProps } from "@dcl/one-ui/apps/shop/preview";
 import { decidePreviewDevice } from "../../detail/lib/previewDevice";
-import { REMOTE_FLAG, useRemoteFlagState } from "@dcl/one-ui/apps/shop/remote-flags";
 
 // The module path, not the "@dcl/one-ui" barrel: import() of the barrel keeps its whole namespace, which loses this
 // lazy chunk and pulls every icon into the chunk the root route loads.
@@ -14,11 +13,11 @@ const AnimatedBackground = lazy(() =>
   import("@dcl/one-ui/components/AnimatedBackground/AnimatedBackground").then((m) => ({ default: m.AnimatedBackground })),
 );
 
-export default function LivePromo(props: Omit<LivePromoProps, "Link" | "backdrop" | "allowed" | "bevyFlag" | "linkRef" | "onScreen">) {
+export default function LivePromo(props: Omit<LivePromoProps, "Link" | "backdrop" | "allowed" | "linkRef" | "onScreen">) {
   const ref = useRef<HTMLAnchorElement>(null);
   const [onScreen, setOnScreen] = useState(false);
   const [allowed, setAllowed] = useState(false);
-  const bevyFlag = useRemoteFlagState(REMOTE_FLAG.bevyAvatarPreview, allowed);
+  // The tile draws on a full device only, and never with reduced motion: Bevy is its one renderer, with no Unity fallback.
   // Decided the first time the tile nears the screen: a visitor who never scrolls to it does not pay for the link probe.
   const [near, setNear] = useState(false);
   if (onScreen && !near) setNear(true);
@@ -58,7 +57,6 @@ export default function LivePromo(props: Omit<LivePromoProps, "Link" | "backdrop
       allowed={allowed}
       linkRef={ref}
       onScreen={onScreen}
-      bevyFlag={bevyFlag}
       backdrop={<Suspense fallback={null}><AnimatedBackground patternTiling={1} /></Suspense>}
     />
   );
