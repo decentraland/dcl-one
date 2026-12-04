@@ -752,7 +752,6 @@ pub(crate) struct CachedMeshData {
     /// the collision shape, which only colliders read: built for a part that may make colliders,
     /// and left `None` by a visuals part until a part that may make colliders reuses the mesh
     pub shape: Option<SharedShape>,
-    pub maybe_collider: Option<Handle<Mesh>>,
 }
 
 /// The meshes and materials a scene uses: its view of [`SharedMeshes`], and the scene materials
@@ -852,13 +851,10 @@ impl SharedMeshes {
                 let mesh_data = meshes.get(source)?;
                 // a visuals part makes no colliders, so it builds no shape for them
                 let shape = colliders.then(|| collider_shape(mesh_data));
-                let collider_copy = is_skinned.then(|| skinned_collider(mesh_data));
-                let maybe_collider = collider_copy.map(|copy| meshes.add(copy));
                 let data = CachedMeshData {
                     mesh: SharedMesh::Processed(ProcessedMesh(mesh.0.clone_weak())),
                     is_skinned,
                     shape,
-                    maybe_collider,
                 };
                 if let Some(hash) = maybe_hash {
                     self.by_hash.insert((hash, visuals), data.clone());
@@ -912,33 +908,6 @@ fn mesh_hash(hash_salt: Option<[u8; 16]>, mesh: &Mesh, is_skinned: bool) -> u64 
     }
 
     hasher.finish()
-}
-
-/// A copy of a skinned mesh without its joints and weights, for colliders.
-fn skinned_collider(mesh_data: &Mesh) -> Mesh {
-    let mut new_mesh = Mesh::new(
-        mesh_data.primitive_topology(),
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    if let Some(indices) = mesh_data.indices().cloned() {
-        new_mesh.insert_indices(indices);
-    }
-    for (attribute, data) in mesh_data.attributes() {
-        let attribute = match attribute.id {
-            id if id == Mesh::ATTRIBUTE_JOINT_INDEX.id => continue,
-            id if id == Mesh::ATTRIBUTE_JOINT_WEIGHT.id => continue,
-            id if id == Mesh::ATTRIBUTE_POSITION.id => Mesh::ATTRIBUTE_POSITION,
-            id if id == Mesh::ATTRIBUTE_NORMAL.id => Mesh::ATTRIBUTE_NORMAL,
-            id if id == Mesh::ATTRIBUTE_UV_0.id => Mesh::ATTRIBUTE_UV_0,
-            id if id == Mesh::ATTRIBUTE_UV_1.id => Mesh::ATTRIBUTE_UV_1,
-            id if id == Mesh::ATTRIBUTE_TANGENT.id => Mesh::ATTRIBUTE_TANGENT,
-            id if id == Mesh::ATTRIBUTE_COLOR.id => Mesh::ATTRIBUTE_COLOR,
-            _ => continue,
-        };
-
-        new_mesh.insert_attribute(attribute, data.clone());
-    }
-    new_mesh
 }
 
 /// Forgets the meshes whose asset is gone, and converts again a cached mesh that loads again.
@@ -1414,16 +1383,10 @@ impl NodeProcessing<'_, '_> {
                     .or_default();
                 *index += 1u32;
 
-                let h_collider = if data.is_skinned {
-                    data.maybe_collider.clone().unwrap()
-                } else {
-                    h_mesh.clone()
-                };
-
                 commands
                     .entity(spawned_ent)
                     .try_insert(MeshCollider::<CtCollider> {
-                        shape: MeshColliderShape::Shape(shape.clone(), h_collider),
+                        shape: MeshColliderShape::Shape(shape.clone(), h_mesh.clone()),
                         collision_mask: collider_bits,
                         mesh_name: collider_base_name.map(ToOwned::to_owned),
                         index: *index,
@@ -1442,16 +1405,10 @@ impl NodeProcessing<'_, '_> {
                     .or_default();
                 *index += 1u32;
 
-                let h_collider = if data.is_skinned {
-                    data.maybe_collider.clone().unwrap()
-                } else {
-                    h_mesh.clone()
-                };
-
                 commands
                     .entity(spawned_ent)
                     .try_insert(MeshCollider::<CtTrigger> {
-                        shape: MeshColliderShape::Shape(shape.clone(), h_collider),
+                        shape: MeshColliderShape::Shape(shape.clone(), h_mesh.clone()),
                         collision_mask: collider_bits,
                         mesh_name: collider_base_name.map(ToOwned::to_owned),
                         index: *index,

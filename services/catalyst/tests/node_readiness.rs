@@ -9,7 +9,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::process::{Child, Command};
 
-fn serve_command(db: &OwnedDatabase, root: &std::path::Path) -> (Command, String) {
+pub(crate) fn serve_command(db: &OwnedDatabase, root: &std::path::Path) -> (Command, String) {
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
         .local_addr()
@@ -41,7 +41,7 @@ fn serve_command(db: &OwnedDatabase, root: &std::path::Path) -> (Command, String
     (cmd, format!("http://127.0.0.1:{port}"))
 }
 
-async fn wait_for(
+pub(crate) async fn wait_for(
     child: &mut Child,
     client: &reqwest::Client,
     url: &str,
@@ -84,6 +84,7 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
         let (mut cmd, base) = serve_command(&db, &root);
         let url = format!("{base}/health");
         cmd.env("SERVE_STANDALONE", "true")
+            .env("FLEET_API_PROCESSES", "3")
             .env("SERVE_UNSYNCED", standalone.to_string());
         if !standalone {
             cmd.env("COMMS_FIXED_ADAPTER", "archipelago:ws://127.0.0.1/ws");
@@ -91,6 +92,7 @@ async fn node_readiness_uses_the_configured_services_on_a_real_replica() {
         let mut child = cmd.spawn().unwrap();
         let mut expected = json!({
             "status": "pass",
+            "apiProcesses": 3,
             "details": {
                 "server": {"required": true, "status": "pass"},
                 "postgres": {"required": false, "status": "pass"},

@@ -490,3 +490,51 @@ async fn hundred_thousand_completed_events_use_bounded_pages_and_finish_a_cycle_
     );
     database.drop().await;
 }
+
+#[tokio::test]
+async fn hourly_ranking_retry_only_visits_failed_ids_and_daily_refresh_still_runs() {
+    let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+        return;
+    };
+    let now = Utc::now().naive_utc();
+    sqlx::query("INSERT INTO social.communities(id,name,owner_address,ranking_score)
+       SELECT lpad(to_hex(i),32,'0')::uuid,'test', '0x'||repeat('a',40),-1 FROM generate_series(1,101) i").execute(&pool).await.unwrap();
+    sqlx::raw_sql("CREATE FUNCTION social.fail_one_rank() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.id='00000000-0000-0000-0000-000000000001' THEN RAISE EXCEPTION 'busy'; END IF; RETURN NEW; END; $$;
+        CREATE TRIGGER reject_one BEFORE UPDATE OF ranking_score ON social.communities FOR EACH ROW EXECUTE FUNCTION social.fail_one_rank()").execute(&pool).await.unwrap();
+    let mut schedule = RankingSchedule::default();
+    assert!(schedule.run(&pool, now).await.is_err());
+    assert_eq!(schedule.failed.len(), 100);
+    let last = Uuid::from_u128(101);
+    sqlx::query("UPDATE social.communities SET ranking_score=-2 WHERE id=$1")
+        .bind(last)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(schedule.run(&pool, now + Duration::hours(1)).await.is_err());
+    assert_eq!(schedule.failed, [Uuid::from_u128(1)].into_iter().collect());
+    assert_eq!(
+        sqlx::query_scalar::<_, f32>("SELECT ranking_score FROM social.communities WHERE id=$1")
+            .bind(last)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        -2.0
+    );
+    sqlx::query("DROP TRIGGER reject_one ON social.communities")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        schedule.run(&pool, now + Duration::hours(2)).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        schedule.run(&pool, now + Duration::hours(3)).await.unwrap(),
+        0
+    );
+    assert_eq!(
+        schedule.run(&pool, now + Duration::days(1)).await.unwrap(),
+        101
+    );
+}

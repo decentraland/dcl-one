@@ -1,6 +1,7 @@
 //! Retained process observations for the operator console. Neither a heartbeat nor
 //! the observed advisory lock grants permission to run a job.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,13 +75,19 @@ pub fn spawn(jobs: &Arc<Jobs>, pool: PgPool) {
     let process_id = Uuid::new_v4();
     let label = crate::content::sync::status_mirror::holder_id();
     let registry = jobs.clone();
+    let mut cleanup_due = tokio::time::Instant::now();
     jobs.spawn_periodic(
         "process-jobs-publish",
         PeriodicCfg::every(Duration::from_secs(5)),
         move |_| {
             let (registry, pool, label) = (registry.clone(), pool.clone(), label.clone());
+            let now = tokio::time::Instant::now();
+            let prune = now >= cleanup_due;
+            if prune {
+                cleanup_due = now + Duration::from_secs(300);
+            }
             async move {
-                publish(&pool, &registry, process_id, &label)
+                publish_sample(&pool, &registry, process_id, &label, prune)
                     .await
                     .map_err(Into::into)
             }
@@ -88,31 +95,47 @@ pub fn spawn(jobs: &Arc<Jobs>, pool: PgPool) {
     );
 }
 
-pub async fn publish(
+#[cfg(test)]
+pub(super) async fn publish(
     pool: &PgPool,
     jobs: &Jobs,
     process_id: Uuid,
     label: &str,
 ) -> sqlx::Result<()> {
+    publish_sample(pool, jobs, process_id, label, true).await
+}
+
+async fn publish_sample(
+    pool: &PgPool,
+    jobs: &Jobs,
+    process_id: Uuid,
+    label: &str,
+    prune: bool,
+) -> sqlx::Result<()> {
     let leases = jobs.leases();
     let held = leases.map(|l| l.observations()).unwrap_or_default();
+    let by_name: HashMap<_, _> = held.iter().map(|h| (h.name.as_str(), h)).collect();
+    let mut matched = HashSet::new();
     let reports = jobs.report();
     let mut samples: Vec<_> = reports
         .into_iter()
         .map(|j| {
-            let lease = held.iter().find(|h| h.name == j.name).map(|h| LeaseSample {
-                namespace: bounded_text(
-                    &leases
-                        .expect("a held lease has a registry")
-                        .settings()
-                        .namespace,
-                    128,
-                ),
-                backend_pid: h.backend_pid,
-                backend_started_at: h.backend_started_at.clone(),
-                acquisition: h.acquisition,
-                namespace_hash: h.namespace_hash,
-                name_hash: h.name_hash,
+            let lease = by_name.get(j.name.as_str()).map(|h| {
+                matched.insert(h.acquisition);
+                LeaseSample {
+                    namespace: bounded_text(
+                        &leases
+                            .expect("a held lease has a registry")
+                            .settings()
+                            .namespace,
+                        128,
+                    ),
+                    backend_pid: h.backend_pid,
+                    backend_started_at: h.backend_started_at.clone(),
+                    acquisition: h.acquisition,
+                    namespace_hash: h.namespace_hash,
+                    name_hash: h.name_hash,
+                }
             });
             JobSample {
                 name: bounded_text(&j.name, 128),
@@ -135,11 +158,7 @@ pub async fn publish(
         })
         .collect();
     for lease in &held {
-        if !samples.iter().any(|j| {
-            j.lease
-                .as_ref()
-                .is_some_and(|sample| sample.acquisition == lease.acquisition)
-        }) {
+        if !matched.contains(&lease.acquisition) {
             samples.push(JobSample {
                 name: bounded_text(&lease.name, 128),
                 state: "unregistered".into(),
@@ -177,9 +196,11 @@ pub async fn publish(
             sampled_at=EXCLUDED.sampled_at, jobs=EXCLUDED.jobs, truncated=EXCLUDED.truncated")
             .bind(process_id).bind(bounded_text(label, 256)).bind(sqlx::types::Json(samples)).bind(truncated)
             .execute(&mut *tx).await?;
+        if prune {
         sqlx::query("DELETE FROM ops.process_jobs WHERE process_id IN \
             (SELECT process_id FROM ops.process_jobs WHERE sampled_at < timezone('UTC', clock_timestamp()) - interval '24 hours' \
              ORDER BY sampled_at LIMIT 128)").execute(&mut *tx).await?;
+        }
         tx.commit().await
     }).await.unwrap_or(Err(sqlx::Error::PoolTimedOut))
 }
