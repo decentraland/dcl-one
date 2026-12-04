@@ -1,6 +1,6 @@
 //! One collection pass: read the sources, write the snapshot and its five
 //! child relations in ONE transaction, refresh the `/current*` memo, roll
-//! yesterday up into `daily_stats` once a day, and, when a retention is
+//! completed UTC days up into `daily_stats`, and, when a retention is
 //! configured, delete a bounded batch of expired snapshots. The clock is a
 //! parameter throughout (`taken_at`, the rollup date, the retention cutoff):
 //! nothing here reads `now()` in SQL.
@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Timelike, Utc};
 use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use tokio_util::sync::CancellationToken;
 
 use super::model::{self, HotScene, Island, Peer};
@@ -327,7 +327,7 @@ pub async fn store_snapshot_fenced(
 
 /// The per-UTC-day rollup, upserted from the day's snapshots (derived:
 /// re-running it rebuilds the row).
-pub async fn aggregate_day(pool: &PgPool, date: NaiveDate) -> Result<()> {
+pub async fn aggregate_day<'a>(db: impl PgExecutor<'a>, date: NaiveDate) -> Result<()> {
     sqlx::query(
         "INSERT INTO presence.daily_stats \
             (date, snapshots_taken, peak_peers, avg_peers, \
@@ -356,27 +356,79 @@ pub async fn aggregate_day(pool: &PgPool, date: NaiveDate) -> Result<()> {
             peak_world_users = EXCLUDED.peak_world_users",
     )
     .bind(date)
-    .execute(pool)
+    .execute(db)
     .await
     .context("aggregate daily_stats")?;
     Ok(())
+}
+
+/// Use the archived summary rows as durable completion records. Only days with
+/// complete retained ranges are eligible, including an empty yesterday.
+pub(super) async fn backfill_days(
+    pool: &PgPool,
+    yesterday: NaiveDate,
+    fence: Option<&Fence>,
+) -> Result<bool> {
+    const BATCH: usize = 4;
+    let mut tx = pool.begin().await?;
+    let incomplete_through: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT incomplete_through FROM presence.retention_progress WHERE singleton FOR SHARE",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let days: Vec<NaiveDate> = sqlx::query_scalar(
+        "WITH oldest AS (SELECT LEAST(min(taken_at)::date, $1::date) AS day FROM presence.snapshots)
+         SELECT oldest.day + n AS day FROM oldest, generate_series(0, $1::date - oldest.day) n
+         WHERE ($3::date IS NULL OR oldest.day + n > $3)
+           AND NOT EXISTS (SELECT 1 FROM presence.daily_stats d WHERE d.date = oldest.day + n)
+           AND (oldest.day + n = $1 OR EXISTS (
+             SELECT 1 FROM presence.snapshots s
+             WHERE s.taken_at >= oldest.day + n AND s.taken_at < oldest.day + n + 1))
+         ORDER BY day LIMIT $2",
+    )
+    .bind(yesterday)
+    .bind(crate::shared::casts::len_i64(BATCH + 1))
+    .bind(incomplete_through)
+    .fetch_all(&mut *tx)
+    .await?;
+    let complete = days.len() <= BATCH;
+    for day in days.into_iter().take(BATCH) {
+        aggregate_day(&mut *tx, day).await?;
+    }
+    crate::jobs::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(complete)
 }
 
 /// Deletes at most `limit` of the oldest snapshots taken before `cutoff`
 /// (the children go with them by `ON DELETE CASCADE`); returns how many.
 /// Bounded so a pass that first enables a retention pays for one day's
 /// worth of snapshots, never a year's.
-pub async fn sweep_retention(pool: &PgPool, cutoff: NaiveDateTime, limit: i64) -> Result<u64> {
-    let done = sqlx::query(
-        "WITH due AS (SELECT id FROM presence.snapshots WHERE taken_at < $1 ORDER BY taken_at, id LIMIT $2) \
-         DELETE FROM presence.snapshots s USING due WHERE s.id = due.id",
+pub async fn sweep_retention<'a>(
+    db: impl PgExecutor<'a>,
+    cutoff: NaiveDateTime,
+    limit: i64,
+) -> Result<u64> {
+    let deleted: i64 = sqlx::query_scalar(
+        "WITH due AS (
+             SELECT id FROM presence.snapshots WHERE taken_at < $1 ORDER BY taken_at, id LIMIT $2
+         ), removed AS (
+             DELETE FROM presence.snapshots s USING due WHERE s.id = due.id RETURNING s.taken_at
+         ), summary AS (
+             SELECT count(*) AS deleted, max(taken_at)::date AS last_day FROM removed
+         ), advanced AS (
+             UPDATE presence.retention_progress p SET incomplete_through = s.last_day
+             FROM summary s WHERE p.singleton AND s.last_day IS NOT NULL
+               AND (p.incomplete_through IS NULL OR p.incomplete_through < s.last_day)
+         )
+         SELECT deleted FROM summary",
     )
     .bind(cutoff)
     .bind(limit)
-    .execute(pool)
+    .fetch_one(db)
     .await
     .context("retention sweep")?;
-    Ok(done.rows_affected())
+    Ok(u64::try_from(deleted)?)
 }
 
 /// The collector job's body at `now`. Refuses on a node whose data-plane
@@ -431,17 +483,26 @@ pub async fn run_leased_pass(
     }
     let yesterday = (now - chrono::Duration::days(1)).date_naive();
     if *state.last_aggregated.lock() != Some(yesterday) {
-        match aggregate_day(&state.pool, yesterday).await {
-            Ok(()) => *state.last_aggregated.lock() = Some(yesterday),
+        match backfill_days(&state.pool, yesterday, fence).await {
+            Ok(false) => return Ok(summary),
+            Ok(true) => *state.last_aggregated.lock() = Some(yesterday),
             Err(e) => {
-                tracing::error!(error = %e, date = %yesterday, "presence: daily aggregation failed")
+                tracing::error!(error = %e, date = %yesterday, "presence: daily aggregation failed");
+                return Ok(summary);
             }
         }
     }
 
     if let Some(days) = state.settings.retention_days {
         let cutoff = (now - chrono::Duration::days(i64::from(days))).naive_utc();
-        match sweep_retention(&state.pool, cutoff, RETENTION_SWEEP_LIMIT).await {
+        let sweep = async {
+            let mut tx = state.pool.begin().await?;
+            let count = sweep_retention(&mut *tx, cutoff, RETENTION_SWEEP_LIMIT).await?;
+            crate::jobs::check_fence(fence, &mut tx).await?;
+            tx.commit().await?;
+            anyhow::Ok(count)
+        };
+        match sweep.await {
             Ok(0) => {}
             Ok(n) => tracing::info!(
                 deleted = n,

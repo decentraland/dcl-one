@@ -11,7 +11,7 @@ use bevy::{
     asset::{LoadState, RenderAssetTransferPriority},
     ecs::system::SystemParam,
     gltf::{Gltf, GltfExtras, GltfLoaderSettings},
-    pbr::{ExtendedMaterial, NotShadowCaster},
+    pbr::NotShadowCaster,
     platform::{
         collections::{HashMap, HashSet},
         time::Instant,
@@ -65,7 +65,9 @@ use dcl_component::{
 };
 use dcl_types::interface::{ComponentPosition, CrdtType};
 use ipfs::{EntityDefinition, IpfsAssetServer};
-use scene_material::{SceneBound, SceneBounds, SceneMaterial};
+use scene_material::{
+    gltf_scene_material, insert_gltf_scene_material, SceneBound, SceneBounds, SceneMaterial,
+};
 
 use super::{
     animation::{Clips, PlaysOnce},
@@ -750,7 +752,6 @@ pub(crate) struct CachedMeshData {
     /// the collision shape, which only colliders read: built for a part that may make colliders,
     /// and left `None` by a visuals part until a part that may make colliders reuses the mesh
     pub shape: Option<SharedShape>,
-    pub maybe_collider: Option<Handle<Mesh>>,
 }
 
 /// The meshes and materials a scene uses: its view of [`SharedMeshes`], and the scene materials
@@ -850,13 +851,10 @@ impl SharedMeshes {
                 let mesh_data = meshes.get(source)?;
                 // a visuals part makes no colliders, so it builds no shape for them
                 let shape = colliders.then(|| collider_shape(mesh_data));
-                let collider_copy = is_skinned.then(|| skinned_collider(mesh_data));
-                let maybe_collider = collider_copy.map(|copy| meshes.add(copy));
                 let data = CachedMeshData {
                     mesh: SharedMesh::Processed(ProcessedMesh(mesh.0.clone_weak())),
                     is_skinned,
                     shape,
-                    maybe_collider,
                 };
                 if let Some(hash) = maybe_hash {
                     self.by_hash.insert((hash, visuals), data.clone());
@@ -910,33 +908,6 @@ fn mesh_hash(hash_salt: Option<[u8; 16]>, mesh: &Mesh, is_skinned: bool) -> u64 
     }
 
     hasher.finish()
-}
-
-/// A copy of a skinned mesh without its joints and weights, for colliders.
-fn skinned_collider(mesh_data: &Mesh) -> Mesh {
-    let mut new_mesh = Mesh::new(
-        mesh_data.primitive_topology(),
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    if let Some(indices) = mesh_data.indices().cloned() {
-        new_mesh.insert_indices(indices);
-    }
-    for (attribute, data) in mesh_data.attributes() {
-        let attribute = match attribute.id {
-            id if id == Mesh::ATTRIBUTE_JOINT_INDEX.id => continue,
-            id if id == Mesh::ATTRIBUTE_JOINT_WEIGHT.id => continue,
-            id if id == Mesh::ATTRIBUTE_POSITION.id => Mesh::ATTRIBUTE_POSITION,
-            id if id == Mesh::ATTRIBUTE_NORMAL.id => Mesh::ATTRIBUTE_NORMAL,
-            id if id == Mesh::ATTRIBUTE_UV_0.id => Mesh::ATTRIBUTE_UV_0,
-            id if id == Mesh::ATTRIBUTE_UV_1.id => Mesh::ATTRIBUTE_UV_1,
-            id if id == Mesh::ATTRIBUTE_TANGENT.id => Mesh::ATTRIBUTE_TANGENT,
-            id if id == Mesh::ATTRIBUTE_COLOR.id => Mesh::ATTRIBUTE_COLOR,
-            _ => continue,
-        };
-
-        new_mesh.insert_attribute(attribute, data.clone());
-    }
-    new_mesh
 }
 
 /// Forgets the meshes whose asset is gone, and converts again a cached mesh that loads again.
@@ -1310,18 +1281,10 @@ impl NodeProcessing<'_, '_> {
                             return Err(MissingMaterial);
                         };
 
-                        // materials with anisotropy were causing issues
-                        // see https://github.com/decentraland/bevy-explorer/issues/424
-                        let mut base_clone = base.clone();
-                        base_clone.anisotropy_strength = 0.;
-                        // a glTF occlusion texture does not darken the ambient light:
-                        // scene materials take it at full strength (see decisions.md)
-                        base_clone.occlusion_texture = None;
-
-                        let h_scene_material = bound_mats.add(ExtendedMaterial {
-                            base: base_clone,
-                            extension: SceneBound::new(scene_bounds, config.graphics.oob),
-                        });
+                        let h_scene_material = bound_mats.add(gltf_scene_material(
+                            base,
+                            SceneBound::new(scene_bounds, config.graphics.oob),
+                        ));
                         resource_lookup
                             .materials
                             .insert(h_material.0.clone(), h_scene_material.clone());
@@ -1329,16 +1292,9 @@ impl NodeProcessing<'_, '_> {
                         *tracker.0.entry("Unique Materials").or_default() += 1;
                         h_scene_material
                     };
-                if bound_mats
-                    .get(&h_scene_material)
-                    .is_some_and(|mat| mat.base.unlit)
-                {
-                    commands.entity(spawned_ent).try_insert(NotShadowCaster);
-                }
-                commands
-                    .entity(spawned_ent)
-                    .try_insert(MeshMaterial3d(h_scene_material))
-                    .try_insert(GltfMaterialName(material_name));
+                let mut mesh = commands.entity(spawned_ent);
+                insert_gltf_scene_material(&mut mesh, h_scene_material, bound_mats);
+                mesh.try_insert(GltfMaterialName(material_name));
             }
             *tracker.0.entry("Materials").or_default() += 1;
 
@@ -1427,16 +1383,10 @@ impl NodeProcessing<'_, '_> {
                     .or_default();
                 *index += 1u32;
 
-                let h_collider = if data.is_skinned {
-                    data.maybe_collider.clone().unwrap()
-                } else {
-                    h_mesh.clone()
-                };
-
                 commands
                     .entity(spawned_ent)
                     .try_insert(MeshCollider::<CtCollider> {
-                        shape: MeshColliderShape::Shape(shape.clone(), h_collider),
+                        shape: MeshColliderShape::Shape(shape.clone(), h_mesh.clone()),
                         collision_mask: collider_bits,
                         mesh_name: collider_base_name.map(ToOwned::to_owned),
                         index: *index,
@@ -1455,16 +1405,10 @@ impl NodeProcessing<'_, '_> {
                     .or_default();
                 *index += 1u32;
 
-                let h_collider = if data.is_skinned {
-                    data.maybe_collider.clone().unwrap()
-                } else {
-                    h_mesh.clone()
-                };
-
                 commands
                     .entity(spawned_ent)
                     .try_insert(MeshCollider::<CtTrigger> {
-                        shape: MeshColliderShape::Shape(shape.clone(), h_collider),
+                        shape: MeshColliderShape::Shape(shape.clone(), h_mesh.clone()),
                         collision_mask: collider_bits,
                         mesh_name: collider_base_name.map(ToOwned::to_owned),
                         index: *index,

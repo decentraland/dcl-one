@@ -38,9 +38,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   line never covers a mesh's emission, so a glowing mesh glows to its edge.
 - **A hovered avatar glows through the shared highlight pass.** Unity's colour, opacity, width
   and 0.1 s fade, through the pass scene entities use, so the glow shows through what stands in
-  front and ignores the camera dither and the ghost reveal. Kept differences: every opaque or
-  alpha-tested mesh under the player glows, an emote's props included, where Unity lists the
-  wearables only; an avatar shown with `ShowOnlyWearables` glows like any other.
+  front and ignores the camera dither and the ghost reveal. The avatar's opaque and alpha-tested
+  meshes glow, except those of a wearable with `outlineCompatible: false`; as in Unity, an
+  emote's props do not. Kept difference: an avatar shown with `ShowOnlyWearables` glows like any
+  other.
+- **An emote's props fade with the avatar's body.** A prop is drawn with scene materials that
+  carry its avatar's camera dither, so it fades under the same switch as the body (each mesh's
+  dither centres on that mesh's own origin): a remote player's or a scene-placed avatar's prop
+  fades when the camera comes close, and the player's own prop, like the player's own body,
+  never does. A scene-placed avatar's prop is clipped by its scene as the body is. Unity fades
+  the wearables only and leaves a prop opaque. As in Unity, a prop takes no toon shading, no
+  outline and no hover glow. The stop that keeps the avatar's hover glow off a prop also keeps
+  off a scene's own pointer-hover highlight, so a scene-placed `AvatarShape` the scene highlights
+  glows without its prop.
 - **Day and night (#1467).** The time of the scene the player stands in holds the sky: over
   the running clock, over a time set from the HUD and over `/time`, which still move the clock
   and show once no scene sets the time. The HUD's Skybox menu is locked meanwhile and says
@@ -1543,6 +1553,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
+  on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
+  0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)
+  are those of the gait the keys ask for, as in unity-explorer, or during a timed
+  `movePlayerTo` the gait of its speed (see "A timed `movePlayerTo` is the engine's move"
+  below), so right after a gait change the clip still playing steps at the new gait's interval.
+  The interval counts between the marks, not the frames that hear them, so every foot that lands
+  steps at 20 to 60 fps and on uneven 8 and 45 ms frames, the rates its tests cover. Kept
+  differences:
+  - It reads the marks of the one clip it plays; unity-explorer fires the step events of every
+    clip in the blend and its interval collapses them, so both hear one step per foot.
+  - The jump and landing sounds have no interval; unity-explorer gives them 0.25 s.
+  - An avatar the engine animates itself, with no scene animation, keeps the engine's marks
+    (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s of its 1 s clip, run 0.21 and
+    0.54 s of its 0.667 s clip), so such an avatar steps at other times than the local player.
 - **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
   With a `duration` the engine carries the avatar along a straight line at a constant speed
   (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
@@ -1567,7 +1592,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - No key is held during the move, so its horizontal speed picks the gait (`engineMoveGait`,
     `movement-scene/src/animation-parameters.ts`): walk up to 4 m/s, jog above 4 m/s, run above
     9.5 m/s, and idle for a move with no horizontal speed. The gait and the speed then pick the
-    clip as they do under the keys, so a jog short of 6 m/s shows Walk.
+    clip as they do under the keys, so a jog short of 6 m/s shows Walk, and the gait picks the
+    footsteps' sounds and least interval as the keys' gait does.
   - The scene reports its animation as not idle for the whole move, whatever its speed, a move
     straight up or down and one to where the avatar stands included
     (`movement-scene/src/emote.ts`). A full-body emote ends when the move starts, and one
@@ -1687,6 +1713,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     does, isn't supported by the layout.
   - An absolute `<size>` on an auto-sized `TextShape` is taken against its `fontSize`, not the
     size the fit chose, because the spans are built before the fit.
+- **Loading screen tips follow `alfa-audience-loading-screen-tips` only.** The flag's `tips`
+  variant lists the tips for new players and for players on their third launch or later. The HUD
+  asks the engine for the flag and reads the payload as the engine reads one (the enabled `tips`
+  variant); keys match in any case, and keys this client has no tip for are left out. When an
+  audience's list has none left, the HUD shows its own list for that audience, which mirrors the
+  flag's value; unity-explorer falls back to its older tips there, filtered by `alfa-loading-screen-tips` or
+  `alfa-temporal-loading-screen-tip`. Neither of those flags is read, and the older tips are not
+  ported. The tips are asked once the bridge scene is up and answered once the flags are read, so
+  a loading screen that opens before then shows the built-in tips.
 
 ## Deliberate choices that look like mistakes
 
@@ -1717,6 +1752,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.
+- **A player walks out through a collider it was placed inside.** A collider the player
+  overlaps when `movePlayerTo` completes or is cancelled part way (a chair's seat), and one that
+  is put in place, or switched back on by the size and bounds checks, around the player (a level
+  built after the player was moved to its spawn), is left out of the player's collision while the
+  overlap needs correcting: it crosses the capsule's centre line or would push the player more
+  than 1 mm. The
+  player is not pushed out of it sideways, walks through it, and cannot move further into it
+  where it only partly overlaps the capsule. Once the scene moves the player, the player is
+  lifted out of one whose way out is up (a floor it was placed slightly inside), and the collider
+  is solid again. Getting out is never reported as a collision push in `AvatarMovementInfo`,
+  because the movement scene adds a push to its velocity and a 0.3 m push-out in one frame would
+  launch the player. Every other collider stays solid meanwhile. A collider that moves onto the
+  player does not join: it pushes, and the push is reported. That includes one whose scene puts
+  its `MeshCollider` again as it moves: a collider that replaces one of the same entity that was
+  in place, on and in the player's collision has moved, not appeared. One that was pointer-only
+  and becomes physical (a seat as the player sits) has appeared, and so has one of another
+  entity under the same id (a replacement glTF's). The colliders the player overlaps at
+  `movePlayerTo` are taken after the tick's collider moves, so a piece the scene brings to the
+  destination in the same tick joins. Two consequences: a collider a scene spawns on the player
+  to hold it (a cage, a door closing on it) does not hold it, and a collider switched back on by
+  removing `DisableCollisions` does not count as appeared, so it pushes and the push is reported.
 - **Colliders are bounded by the scene's rectangle, meshes by its parcels.** A scene collider is
   off as a whole while its box reaches outside the rectangle around the scene's parcels or above
   the scene's height limit; the shaders clip meshes to the parcels themselves. One large collider
