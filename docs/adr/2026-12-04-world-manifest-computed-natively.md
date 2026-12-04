@@ -1,6 +1,6 @@
 # A node computes the Genesis City manifest from its own rows
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context
