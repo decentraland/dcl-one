@@ -162,22 +162,28 @@ test('Down goes on to Long Fall only while the slide blend is below 0.5', () => 
   assert.equal(inDown().update(longFall(0.49), DT).state, 'Long Fall')
 })
 
-test('a slide that starts in Down takes over from the fall loop at half the slide blend and gives way at half', () => {
+// Jogging on the ground, then falling at 4 m/s for half a second: in Down.
+function inDown(): SlopeAnimation {
   const a = new SlopeAnimation()
   for (let i = 0; i < 30; i++) a.update({ angle: 0, grounded: true, vy: 0 })
   for (let i = 0; i < 30; i++) a.update({ angle: 0, grounded: false, vy: -4 })
   assert.equal(a.animator.state, 'Down')
+  return a
+}
+
+test('a slide that starts in Down takes over from the fall loop at 0.6 of the slide blend and gives way below 0.4', () => {
+  const a = inDown()
   assert.equal(a.fall?.src, ANIM + 'Jog_Jump_Fall_Loop.glb')
   // the engine plays the fall loop a quarter of a second in
   const fallLoop: PlayedClip = { src: ANIM + 'Jog_Jump_Fall_Loop.glb', speed: 1, playbackTime: 0.25, duration: 40 / 60 }
   const slide = { angle: 85, grounded: false, vy: -4 }
   const clips: string[] = []
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     a.update(slide, fallLoop)
     clips.push(a.fall!.src)
     assert.equal(a.fall!.playbackTime, undefined)
   }
-  assert.deepEqual(clips, Array(4).fill(ANIM + 'Jog_Jump_Fall_Loop.glb'), 'the slide blend is below 0.5 for 4 ticks')
+  assert.deepEqual(clips, Array(5).fill(ANIM + 'Jog_Jump_Fall_Loop.glb'), 'the slide blend is below 0.6 for 5 ticks')
   a.update(slide, fallLoop)
   assert.equal(a.animator.state, 'Down')
   assert.equal(a.fall!.src, ANIM + 'Slide.glb')
@@ -185,10 +191,13 @@ test('a slide that starts in Down takes over from the fall loop at half the slid
   assert.ok(Math.abs(a.fall!.playbackTime! - (0.25 + DT)) < 1e-9, 'it starts at the fall loop\'s normalized time')
   a.update(slide)
   assert.equal(a.fall!.playbackTime, undefined, 'set only on the tick it takes over')
-  // off the face, the fall loop the state started on comes back once the slide blend drops below 0.5: 0.7, 0.58, 0.47
+  // off the face, the fall loop the state started on comes back once the slide blend drops below 0.4: from 0.82, 0.7,
+  // 0.58, 0.47, then 0.35
   const off = { angle: 0, grounded: false, vy: -4 }
-  a.update(off)
-  assert.equal(a.fall!.src, ANIM + 'Slide.glb')
+  for (let i = 0; i < 3; i++) {
+    a.update(off)
+    assert.equal(a.fall!.src, ANIM + 'Slide.glb', `${a.parameters.slideBlend}`)
+  }
   a.update(off)
   assert.equal(a.animator.state, 'Down')
   assert.equal(a.fall!.src, ANIM + 'Jog_Jump_Fall_Loop.glb')
@@ -201,7 +210,42 @@ test('a slide that starts in a long fall takes over from the long fall loop', ()
   for (let i = 0; i < 60; i++) a.update({ angle: 0, grounded: false, vy: -10 })
   assert.equal(a.animator.state, 'Long Fall')
   assert.equal(a.fall?.src, ANIM + 'Long_Fall_Loop.glb')
-  for (let i = 0; i < 5; i++) a.update({ angle: 85, grounded: false, vy: -10 })
+  for (let i = 0; i < 6; i++) a.update({ angle: 85, grounded: false, vy: -10 })
   assert.equal(a.animator.state, 'Long Fall')
   assert.equal(a.fall?.src, ANIM + 'Slide.glb')
+})
+
+test('a contact with the face that comes and goes each tick keeps the clip a fall state plays', () => {
+  const slide = { angle: 85, grounded: false, vy: -4 }
+  const off = { angle: 0, grounded: false, vy: -4 }
+  // the slide blend from 0.47 moves to 0.58 and back each tick, across 0.5
+  const flicker = (a: SlopeAnimation) => {
+    const clips = new Set<string>()
+    for (let i = 0; i < 20; i++) {
+      a.update(i % 2 === 0 ? slide : off)
+      assert.ok(a.parameters.slideBlend > 0.45 && a.parameters.slideBlend < 0.6, `${a.parameters.slideBlend}`)
+      clips.add(a.fall!.src)
+    }
+    return [...clips]
+  }
+  const falling = inDown()
+  for (let i = 0; i < 4; i++) falling.update(slide)
+  assert.deepEqual(flicker(falling), [ANIM + 'Jog_Jump_Fall_Loop.glb'])
+  const sliding = inDown()
+  for (let i = 0; i < 6; i++) sliding.update(slide)
+  assert.equal(sliding.fall!.src, ANIM + 'Slide.glb')
+  for (let i = 0; i < 2; i++) sliding.update(off)
+  assert.deepEqual(flicker(sliding), [ANIM + 'Slide.glb'])
+})
+
+test('a fall state starts on the clip the slide blend leads', () => {
+  for (const [ticks, clip] of [[4, 'Jog_Jump_Fall_Loop'], [5, 'Slide']] as const) {
+    const a = new SlopeAnimation()
+    for (let i = 0; i < 30; i++) a.update({ angle: 0, grounded: true, vy: 0 })
+    // on the face, the slide blend moves 0.12 a tick before the fall starts
+    for (let i = 0; i < ticks - 1; i++) a.update({ angle: 85, grounded: false, vy: 0 })
+    const pose = a.update({ angle: 85, grounded: false, vy: -4 })
+    assert.equal(pose.entered && pose.state, 'Down')
+    assert.equal(a.fall!.src, ANIM + clip + '.glb', `slide blend ${a.parameters.slideBlend}`)
+  }
 })
