@@ -39,9 +39,10 @@ for avatars, wearables and emotes, replacing the Unity renderer slot of
   fallback); `TIMELINE` captures the page at set seconds after it opens.
   `--scenario <file>` drives the page through a scenario file instead (`tools/scenarios/`: `update`
   (with `blob`, a repository file sent as a wearable the way Sites' creators pages send a draft),
-  `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals`, `rejects`, `sameAs` (two results
-  are equal: two screenshots are the same bytes) and `alphaZero` (a screenshot's corners, bottom row
-  or edges are fully transparent) expectations on their results), saves each screenshot a step
+  `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals`, `rejects`, `sameAs` and
+  `differsFrom` (two results are, or are not, equal: two screenshots are the same bytes),
+  `alphaZero` (a screenshot's corners, bottom row, edges or top fifth are fully transparent) and
+  `alphaSome` (something is drawn there) expectations on their results), saves each screenshot a step
   returns as `<outPrefix>-step<index>.png`, and exits 0 only when every expectation holds.
   The `update-replaces` scenario reads the page's debug log, so it runs with `debug=1` (its `query` sets it).
 - `tools/package.py`: lays a build out for publication (below): the page, and every file it loads
@@ -89,7 +90,7 @@ Commands, as JSON objects with an `op`:
 | `outfit` | `bodyShape`, `wearables[]`, `skin`, `hair`, `eyes` (`#rrggbb`), `forceRender[]` (categories no other wearable hides), `hideFace` (no eyes, eyebrows or mouth) | the avatar; the first one spawns it |
 | `item` | `urn` (or null), `bodyShape`, `skin`, `hair`, `eyes`, `keepHead` | the wearable shown on its own: a second avatar wearing only it, its body hidden (but the head, for a facial feature), framed once before `load` |
 | `boundaries` | `shown` | the scene boundaries: a cylinder 1 m round and 3 m tall on a grid floor, framed with the avatar |
-| `view` | `item`, `instant` | the item on its own, or the avatar wearing it; a switch glides the camera across (`instant`: at once) and starts the view over |
+| `view` | `item`, `instant` | the item on its own, or the avatar wearing it; a switch glides the camera across and starts the view over. `instant` switches at once, keeping the turn, zoom and pan it leaves, and an instant switch back to that view puts them back |
 | `camera` | `alpha`, `beta` (radians), `radius` (m), `fov` (degrees), `orthographic`, `target[3]`, `autoRotate`, `autoRotateSpeed`, `interactive`, `lockAlpha`, `lockBeta` (the item view's vertical drag), `lockRadius`, `zoomMin`, `zoomMax`, `zoomStart` (factors over the framed view, closer is larger; a reset starts at `zoomStart`), `autoCenter` (bring a fitted subject's middle onto the view axis), `fitSubject` (fit the avatar whatever its size, the builder view) | the orbit camera; unset fields keep their value |
 | `zoomBy` | `radius` (m) | a step in the Babylon preview's metres (its orbit stands 3.5 m off), positive pulls back, within the zoom range |
 | `background` | `color` (`#rrggbb` or null for transparent) | the clear colour |
@@ -185,7 +186,10 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   margin, and turning on both axes (the tilt eases back upright). A switch glides the camera from
   one subject to the other in 0.3 s, eased, as the renderer blends its cameras. The view switcher
   (`disableSwitcher` hides it) and the view it opens on: `type`, else the one last picked (kept in
-  the page's storage, as the renderer keeps it), else the item. An item with no representation for
+  the page's storage, as the renderer keeps it), else the item. A page with neither `mode` nor
+  `type` that offers no switcher (`disableSwitcher`, or controls hidden by `hideControls`, `zoom`,
+  `wheelZoom`, `showThumbnailBoundaries` or a static camera, as the creators' thumbnail editor
+  mounts it) opens on the item, since its visitor cannot pick a view. An item with no representation for
   the avatar's body shape locks the view to it, shown in the body shape it was made for, with the
   renderer's tooltip. The previewed items' categories are force-rendered on the avatar.
 
@@ -194,7 +198,9 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   shadow or glow, no scene boundaries; the live view keeps them): the subject alone on a
   transparent background, as the renderer's. On a page that names neither `mode` nor `type`, a
   sized screenshot of a wearable that has an item view captures the item view, whichever view the
-  visitor last picked: the view switches at once for the capture and back after it. Without a size,
+  visitor last picked. When the page shows the avatar, the visitor sees the item view for the few
+  frames of the capture, then the avatar again with its turn, zoom and pan as they were;
+  overlapping screenshots share one switch. Without a size,
   the canvas as it is; an invalid size, one over 4096, or a request while loading fails as the
   renderer's does.
 - its metrics: `getMetrics()` counts the previewed wearable's own model, not the avatar, the

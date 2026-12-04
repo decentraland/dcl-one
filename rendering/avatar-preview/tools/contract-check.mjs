@@ -21,8 +21,9 @@
 //   { "waitMs": <ms> }                 pauses; no result
 // and these expectations: `equals` (deep equality with the result), `rejects` (the call's error
 // message contains the text), `sameAs` (the result equals another step's: two screenshots are the
-// same bytes) and `alphaZero` (the result is a PNG data url whose listed pixels, any of `corners`,
-// `bottomRow` and `edges` (all four borders), are fully transparent).
+// same bytes), `differsFrom` (the result is not another step's) and `alphaZero` (the result is a PNG data url whose listed pixels, any of `corners`,
+// `bottomRow`, `edges` (all four borders) and `topFifth` (the top fifth of the rows), are fully
+// transparent) and `alphaSome` (some of the listed pixels are not: something is drawn there).
 //
 // `CHROME_PATH` names the browser (default: Windows Chrome from WSL). Each console line that
 // mentions a panic, an exception, an error or a command is printed at the end.
@@ -193,7 +194,7 @@ async function runStep(step) {
   throw new Error(`unknown step ${JSON.stringify(step)}`);
 }
 
-// the alpha of a PNG data url's `corners`, `bottomRow` and `edges` pixels, decoded in the page: the
+// the alpha of a PNG data url's `corners`, `bottomRow`, `edges` and `topFifth` pixels, decoded in the page: the
 // highest, and how many of those checked are not fully transparent
 async function alphaOf(dataUrl, which) {
   if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png')) throw new Error('not a PNG data url');
@@ -210,6 +211,7 @@ async function alphaOf(dataUrl, which) {
       const points = [];
       if (which.includes('corners')) points.push([0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]);
       if (which.includes('bottomRow')) for (let x = 0; x < w; x++) points.push([x, h - 1]);
+      if (which.includes('topFifth')) for (let y = 0; y < Math.floor(h / 5); y++) for (let x = 0; x < w; x++) points.push([x, y]);
       if (which.includes('edges')) {
         for (let x = 0; x < w; x++) points.push([x, 0], [x, h - 1]);
         for (let y = 0; y < h; y++) points.push([0, y], [w - 1, y]);
@@ -249,9 +251,16 @@ if (scenario) {
         const other = (results[want.sameAs] || {}).value;
         throw new Error(`differs from step ${want.sameAs} (${String(got.value).length} and ${String(other).length} characters)`);
       }
+      if ('differsFrom' in want && (got.value === undefined || got.value === (results[want.differsFrom] || {}).value)) {
+        throw new Error(`the same as step ${want.differsFrom}`);
+      }
       if ('alphaZero' in want) {
         const seen = await alphaOf(got.value, want.alphaZero);
         if (seen.max !== 0) throw new Error(`alpha up to ${seen.max} at ${seen.count} of ${seen.checked} pixels`);
+      }
+      if ('alphaSome' in want) {
+        const seen = await alphaOf(got.value, want.alphaSome);
+        if (seen.count === 0) throw new Error(`all ${seen.checked} pixels are transparent`);
       }
       console.log('PASS step', want.step, JSON.stringify(want));
     } catch (e) {

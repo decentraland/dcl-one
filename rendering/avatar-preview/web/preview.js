@@ -134,6 +134,8 @@ const state = {
   // `apply` runs not yet settled: until they have sent their commands the engine still shows the
   // earlier options, so a metrics read would count the earlier item
   applyRuns: 0,
+  // sized screenshots in flight that hold the item view for their capture
+  itemShots: 0,
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
   // emote events wait for `load`: a host expects the avatar before its animation
   loadSent: false,
@@ -648,6 +650,8 @@ const PROFILE_PITCH = Math.asin(0.1436);
 // the wrapper hid the Unity renderer's controls whenever the host frames the canvas itself
 const hidesControls = (o) => !!o.hideControls || o.zoom != null || o.wheelZoom != null
   || !!o.showThumbnailBoundaries || o.camera === 'static';
+// whether a visitor can pick the view: the switcher shows with the page's controls
+const switcherAvailable = (o) => !o.disableSwitcher && !hidesControls(o);
 
 function sendCamera() {
   const c = state.camera;
@@ -667,8 +671,11 @@ async function apply() {
     state.solo = solo;
     state.locked = locked;
     state.lastBodyShape = outfit.bodyShape;
-    // the view the page asks for (`type`), else the one last picked, else the item, as Unity opens
-    const itemView = !!solo && (locked || (o.type === 'wearable' ? true : o.type === 'avatar' ? false : !savedAvatarShown()));
+    // the view the page asks for (`type`), else the one last picked, else the item, as Unity opens;
+    // a page with neither `mode` nor `type` that offers no switcher (the creators' thumbnail
+    // editor frames the item under its own controls) opens on the item whatever was picked
+    const itemView = !!solo && (locked || (o.type === 'wearable' ? true : o.type === 'avatar' ? false
+      : !o.mode && !switcherAvailable(o) ? true : !savedAvatarShown()));
     state.view = itemView ? 'item' : 'avatar';
     ui.configure(o);
     command(cameraFrom(o));
@@ -719,10 +726,13 @@ const controller = {
       const sized = Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0;
       // a page that names neither `mode` nor `type` (the creators pages, which keep a sized
       // screenshot of each new item as its thumbnail) captures the item on its own, whichever view
-      // the visitor last picked: the view switches at once for the capture and back after it
+      // the visitor last picked: the view switches at once for the capture and back after it, the
+      // visitor's turn, zoom and pan put back. Overlapping captures share one switch: the view goes
+      // back when the last of them has answered
       const o = options();
-      const itemShot = sized && !o.mode && !o.type && !!state.solo && !state.locked && state.view !== 'item';
-      if (itemShot) {
+      const itemShot = sized && !o.mode && !o.type && !!state.solo && !state.locked
+        && (state.view !== 'item' || state.itemShots > 0);
+      if (itemShot && state.itemShots++ === 0) {
         command({ op: 'camera', autoRotate: false });
         command({ op: 'view', item: true, instant: true });
       }
@@ -731,7 +741,7 @@ const controller = {
         return `data:image/png;base64,${reply.png}`;
       } finally {
         // back to the page's view, as an update meanwhile may have set it
-        if (itemShot) {
+        if (itemShot && --state.itemShots === 0) {
           command({ op: 'view', item: state.view === 'item', instant: true });
           command({ op: 'camera', autoRotate: autoRotateFor(options()) });
         }
