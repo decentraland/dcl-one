@@ -109,8 +109,8 @@ jobs:
             unpublished+=(--unpublished "${1%@*}")
           }
           launcher=$(node -p 'const p = require("./deploy/headless/launcher/package.json"); `${p.name}@${p.version}`')
-          # empty until the launcher of this version is published
-          launcher_pins=$(corepack pnpm@12.21.0 view "$launcher" optionalDependencies --json 2>/dev/null || true)
+          # empty until the launcher of this version is published: a failed view prints its error as JSON
+          launcher_pins=$(corepack pnpm@12.21.0 view "$launcher" optionalDependencies --json 2>/dev/null) || launcher_pins=''
           pending=()
           optional=()
           for tgz in deploy/headless/artifacts/*.tgz; do

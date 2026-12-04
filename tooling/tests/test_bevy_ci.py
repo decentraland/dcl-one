@@ -1860,6 +1860,7 @@ class PublicationTest(unittest.TestCase):
         self.assertLess(optional, pin)
         self.assertIn('            elif [[ "$spec" != *-linux-arm64@* ]]; then\n              pending+=("$tgz")\n', publish)
         # a launcher published without the optional package never gains it, whether the package exists or not
+        self.assertIn(' optionalDependencies --json 2>/dev/null) || launcher_pins=\'\'\n', publish)
         self.assertIn('            elif [[ "$spec" == *-linux-arm64@* ]] && [ -n "$launcher_pins" ] && '
                       '! grep -qF "${spec%@*}" <<< "$launcher_pins"; then\n              leave_out ', publish)
         images = (workflows / 'bevy-explorer-images.yml').read_text()
