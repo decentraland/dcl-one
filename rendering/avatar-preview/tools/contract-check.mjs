@@ -143,15 +143,15 @@ async function evaluateStrict(expression) {
 
 // the result of one step: `{ value }`, or `{ error }` for a controller call that rejected
 async function runStep(step) {
-  if (step.update) {
+  if ('update' in step) {
     await evaluateStrict(`window.postMessage({ type: 'update', payload: { options: ${JSON.stringify(step.update)} } }, '*')`);
     return {};
   }
-  if (step.blobFrom) {
+  if ('blobFrom' in step) {
     const bytes = readFileSync(resolve(repoRoot, step.blobFrom)).toString('base64');
     return { value: await evaluateStrict(`fetch('data:application/octet-stream;base64,${bytes}').then((r) => r.blob()).then((b) => URL.createObjectURL(b))`) };
   }
-  if (step.call) {
+  if ('call' in step) {
     const [namespace, method, ...params] = step.call;
     const reply = await evaluateStrict(`new Promise((done) => {
       const id = 'scenario' + Math.random().toString(36).slice(2);
@@ -166,7 +166,7 @@ async function runStep(step) {
     })`);
     return reply.ok ? { value: reply.result } : { error: reply.error };
   }
-  if (step.probe) return { value: await evaluateStrict(step.probe) };
+  if ('probe' in step) return { value: await evaluateStrict(step.probe) };
   if ('waitMs' in step) { await sleep(step.waitMs); return {}; }
   throw new Error(`unknown step ${JSON.stringify(step)}`);
 }
