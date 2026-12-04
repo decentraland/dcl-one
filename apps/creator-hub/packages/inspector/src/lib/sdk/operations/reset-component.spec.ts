@@ -3,6 +3,7 @@ import { Engine } from '@dcl/ecs';
 
 import type { EditorComponents, SdkComponents } from '../components';
 import { createComponents, createEditorComponents } from '../components';
+import { PLAYER } from '../tree';
 import { addComponent } from './add-component';
 import { isResettable, resetComponent, resetScript } from './reset-component';
 
@@ -41,6 +42,21 @@ describe('resetComponent', () => {
 
     it('should hold the values a freshly added component has', () => {
       expect(components.Billboard.get(entity)).toEqual(fresh);
+    });
+  });
+
+  describe('when the Player has an edited AvatarShape', () => {
+    beforeEach(() => {
+      addComponent(engine)(PLAYER, components.AvatarShape.componentId);
+      components.AvatarShape.getMutable(PLAYER).name = 'Edited';
+      resetComponent(engine)(PLAYER, components.AvatarShape);
+    });
+
+    it('should return it to the Player starting value, not the NPC outfit', () => {
+      const value = components.AvatarShape.get(PLAYER);
+      expect(value.wearables).toEqual([]);
+      expect(value.name).not.toBe('Edited');
+      expect(value.name).not.toBe('NPC');
     });
   });
 

@@ -37,6 +37,7 @@
 import type { CartStorage } from "./storage";
 import { cardPrice } from "../discovery/cardPrice";
 import type { CatalogItem } from "../discovery/lib/catalogItem";
+import { isPolygon } from "../model/chain";
 import { SIGNED_OUT } from "../model/settlement";
 import { ADDRESS, CART_STAMP, MAX_PURCHASE_UNITS, sameItem, UINT, unitsOf, type ShopLine } from "./lines";
 
@@ -267,7 +268,7 @@ export interface InWorldCart {
   /** One more of the item (a new line, or one more of its line). False when the cart can't take it. */
   add(input: InWorldCartInput): Promise<boolean>;
   setQuantity(item: { contract: string; itemId: string }, quantity: number): Promise<void>;
-  remove(item: { contract: string; itemId: string }): Promise<void>;
+  remove(item: { contract: string; itemId: string }): Promise<boolean>;
   /**
    * What `operation`, a purchase from the cart by `buyer`, bought leaves that account's cart: as many of
    * each item as it bought. Once per operation; a repeat changes nothing.
@@ -938,8 +939,8 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
     async setQuantity(item, quantity) {
       await mutate(account, (record) => withQuantity(record, item, quantity));
     },
-    async remove(item) {
-      await mutate(account, (record) =>
+    remove(item) {
+      return mutate(account, (record) =>
         record.lines.some((l) => sameItem(l, item))
           ? { ...record, lines: record.lines.filter((l) => !sameItem(l, item)) }
           : null,
@@ -965,10 +966,14 @@ export function createInWorldCart(host: InWorldCartHost): InWorldCart {
   return cart;
 }
 
-/** What ADD TO CART keeps of a listing: a primary sale in Credits only (anything else is bought on the web). */
+/**
+ * What ADD TO CART keeps of a listing: a primary sale in Credits only (anything else is bought on the web). Credits settle
+ * on Polygon, so every line is a Polygon item: its line names it by contract and item ID, and the purchase reads it back
+ * on Polygon only (an Ethereum item at the same address is another item, never this line's).
+ */
 export function inWorldCartInputFor(item: CatalogItem): InWorldCartInput | null {
   const price = cardPrice(item, SIGNED_OUT);
-  if (price.kind !== "credits" || item.itemId == null || !isAddress(item.contractAddress.toLowerCase())) return null;
+  if (price.kind !== "credits" || !isPolygon(item.chainId) || item.itemId == null || !isAddress(item.contractAddress.toLowerCase())) return null;
   return {
     contract: item.contractAddress.toLowerCase(),
     itemId: String(item.itemId),
