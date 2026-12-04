@@ -1554,10 +1554,11 @@ fn fit_to_bounds(
         EventReader<EmoteLifecycleEvent>,
     ),
     (mut sound, mut gate): (ResMut<crate::audio::PreviewSound>, ResMut<LoadGate>),
-    (mut state, mut built, failures): (
+    (mut state, mut built, failures, retries): (
         Local<FitState>,
         Local<AvatarBuilt>,
         Query<&avatar::AvatarLoadFailures>,
+        Query<(), With<avatar::RetryRenderAvatar>>,
     ),
 ) {
     let Ok((root, selection, emote, mut control)) = avatars.single_mut() else {
@@ -1605,6 +1606,14 @@ fn fit_to_bounds(
                 }
                 _ => {}
             }
+        }
+    }
+    // a worn item registered again whose retry built nothing: the avatar code found the outfit
+    // as it is built and sends no report, so the avatar shows it now
+    if retry_ended_without_build(&mut built, &gate, retries.contains(root)) {
+        gate.rebuild_expected = false;
+        if state.loaded.is_none() && outfit_already_built(&built, &gate, &selection.shape.0) {
+            state.loaded = Some(now - 1.0);
         }
     }
     if state.done {
@@ -2222,12 +2231,30 @@ struct AvatarBuilt {
     shape: Option<PbAvatarShape>,
     /// a build has started and not reported
     building: bool,
+    /// the retry a registration of a worn item asks for has been seen on the avatar
+    retry_seen: bool,
 }
 
 /// Whether `shape` is what the avatar already shows: its last build reported, none is under way
 /// and no worn item was registered again since.
 fn outfit_already_built(built: &AvatarBuilt, gate: &LoadGate, shape: &PbAvatarShape) -> bool {
     !built.building && !gate.rebuild_expected && built.shape.as_ref() == Some(shape)
+}
+
+/// Follows the retry that a registration of a worn item asks for (`retrying`: the avatar still has
+/// `RetryRenderAvatar`). True once that retry is over with no build started: the avatar code found
+/// the definition equal to the one built (an item registered again with only its name changed,
+/// say) and reports nothing. A retry that starts a build is followed by that build's report.
+fn retry_ended_without_build(built: &mut AvatarBuilt, gate: &LoadGate, retrying: bool) -> bool {
+    if !gate.rebuild_expected || built.building {
+        built.retry_seen = false;
+        return false;
+    }
+    if retrying {
+        built.retry_seen = true;
+        return false;
+    }
+    std::mem::take(&mut built.retry_seen)
 }
 
 #[allow(clippy::type_complexity)]
@@ -2741,5 +2768,27 @@ mod tests {
         built.building = false;
         gate.rebuild_expected = true;
         assert!(!outfit_already_built(&built, &gate, &shape));
+    }
+
+    #[test]
+    fn a_registration_retry_that_builds_nothing_ends_the_wait() {
+        let mut built = AvatarBuilt::default();
+        let mut gate = LoadGate::default();
+        // no registration: nothing to follow
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        gate.rebuild_expected = true;
+        // the retry not yet on the avatar, then on it
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        assert!(!retry_ended_without_build(&mut built, &gate, true));
+        // over with no build started: the definition compared equal
+        assert!(retry_ended_without_build(&mut built, &gate, false));
+        // once only
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        // a retry that starts a build is followed by the build's report instead
+        assert!(!retry_ended_without_build(&mut built, &gate, true));
+        built.building = true;
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
+        built.building = false;
+        assert!(!retry_ended_without_build(&mut built, &gate, false));
     }
 }
