@@ -566,7 +566,8 @@ function stuckGround(s: VState, slope: Slope): boolean {
   return slope.stuck && !airJumpHolds(s);
 }
 
-// Before a tick's steps: an air jump holds the height over them, or launches on one of them.
+// Before a tick's steps, or before a step: an air jump has not launched by the last step run (s.t0), so it holds the
+// height over the steps to come up to the one it launches on.
 function airJumpHolds(s: VState): boolean {
   return s.airLaunchT !== NEVER && s.t0 < s.airLaunchT - EPS;
 }
