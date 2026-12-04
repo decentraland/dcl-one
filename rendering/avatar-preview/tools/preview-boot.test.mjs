@@ -27,7 +27,7 @@ async function preview(backend, missingCache = false, files = null, initialise =
   window.parent = window;
   const location = new URL(`https://preview.invalid/?backend=${backend}${query}`);
   const context = createContext({
-    window, location, navigator: {}, URL, URLSearchParams, setTimeout, performance,
+    window, location, navigator: {}, URL, URLSearchParams, setTimeout, clearTimeout, performance,
     fetch: async (...args) => { fetches.push(args); return (fetchFor && await fetchFor(...args)) || { fetched: args }; },
     document: {
       body: { classList: { toggle() {} } },
@@ -192,7 +192,10 @@ test('metrics refuse while an update is being applied, and are asked of the engi
   const fetchFor = async (url) => (String(url).includes('/lambdas/profiles/') ? profile : null);
   const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&profile=0x0000000000000000000000000000000000000001', fetchFor);
   const booted = page.boot();
-  while (!page.fetches.some(([url]) => String(url).includes('/lambdas/profiles/'))) await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let wait = 0; !page.fetches.some(([url]) => String(url).includes('/lambdas/profiles/')); wait += 1) {
+    if (wait > 100) assert.fail('the page never looked the profile up');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
 
   const during = page.request('scene', 'getMetrics');
   await new Promise((resolve) => setTimeout(resolve, 0));
