@@ -7344,9 +7344,12 @@ starve the pool. Either way an index with no current publication, an
 unreadable one, or more than 1,000 members answers 503, never an empty
 committee. Shop's walk stays optional for a node that serves no builder;
 a node that serves one needs it, so `MARKETPLACE_COMMITTEE_INDEX_ENABLED` is
-on unless turned off. `serve` warns at startup when the walk is off, has no
-JSON-RPC endpoint for its Polygon chain, or walks another chain than the
-builder reads: the three ways every committee decision answers 503.
+on unless turned off. The `island` and `journey` postures turn it off, so a
+node under one of them answers 503 on every committee decision until its
+operator turns it back on. `serve` warns at startup when the walk is off, has
+no JSON-RPC endpoint for its Polygon chain, or walks another chain than the
+builder reads: the three ways every committee decision answers 503. It reads
+that process's own settings; the walk runs under `catalyst index`.
 
 ## Third-party registry
 
