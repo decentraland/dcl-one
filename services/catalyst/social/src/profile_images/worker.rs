@@ -789,7 +789,7 @@ async fn next_message(listener: &mut Option<PgListener>) -> Result<(), sqlx::Err
 /// colours (to four decimals), with [`RENDER_VERSION`]. Names, emotes and the
 /// order of wearables do not change a picture. A wearable is named by its
 /// URN, not by its content: one redeployed under the same URN keeps the
-/// pictures drawn with its old content until they pass the cache lifetime.
+/// pictures drawn with its old content until the picture budget drops them.
 pub fn avatar_hash(avatar: &Value) -> String {
     fn lower(v: Option<&Value>) -> String {
         v.and_then(Value::as_str).unwrap_or_default().to_lowercase()

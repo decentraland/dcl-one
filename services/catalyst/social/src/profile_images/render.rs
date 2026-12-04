@@ -67,8 +67,8 @@ fn stale_workdir_age(longest_run: Duration) -> Duration {
     STALE_WORKDIR_AGE.max(longest_run.saturating_mul(2))
 }
 /// What every run's work directory is named with. The rest is unique per
-/// run: every pod runs as process 1, so a process id alone would let two
-/// workers on one volume share, and delete, one directory.
+/// run: a worker has the same process id in every pod, so a process id alone
+/// would let two workers on one volume share, and delete, one directory.
 const WORKDIR_PREFIX: &str = "run-";
 
 /// Which renderer `PROFILE_IMAGES_RENDERER` names.

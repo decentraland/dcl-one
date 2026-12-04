@@ -64,7 +64,7 @@ event bus and no separate service for social events.
   same avatar (the body shape, wearables, forced categories and the eye, hair and skin
   colours): that entity's pictures are stored for this one. A wearable counts by its URN,
   not its content, so one redeployed under the same URN keeps the pictures drawn with its
-  old content until they pass the cache lifetime.
+  old content until the picture budget drops them.
 - **A failure costs the avatar, not the batch.** The renderer writes nothing for a run that
   holds an avatar it refuses, and nothing when it crashes. Each entry of such a shared run
   runs again alone, uncounted. Alone, a job is retried after 60 s, then 120 s, and ends
@@ -111,7 +111,7 @@ event bus and no separate service for social events.
   with one avatar to a run (`PROFILE_IMAGES_RENDER_BATCH=1`; with the default of eight under
   half of that, and only with a raised run time limit), against about 190,000 with four workers
   on a laptop GPU (see "Measured throughput"). The `apis` image does
-  not carry `avatar_render`; packaging the renderer with the binary is separate work.
+  not carry `avatar_render`; the worker's own image does (`infra/containers/profile-images.nix`).
 - The worker loads no content denylist. It can draw a profile the store withholds; `serve`
   still refuses to serve it.
 - `PROFILE_IMAGES_RENDER_MAX_CONCURRENT` is gone: a worker runs one renderer, so its memory

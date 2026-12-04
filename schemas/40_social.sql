@@ -1410,7 +1410,10 @@ BEGIN
            OR (EXCLUDED.priority = 0 AND j.status = 'failed'
                AND j.updated_at < timezone('UTC', now())
                    - interval '1 hour' * power(2, LEAST(GREATEST(j.failures, 1) - 1, 8)));
-    PERFORM pg_notify('profile_image_jobs', '');
+    -- A call that queued or reopened nothing wakes no worker.
+    IF FOUND THEN
+        PERFORM pg_notify('profile_image_jobs', '');
+    END IF;
 END;
 $$;
 

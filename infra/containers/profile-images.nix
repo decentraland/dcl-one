@@ -11,7 +11,10 @@ let
   inherit (pkgs) lib;
   inherit (import ./layered.nix { inherit pkgs revision; }) image stream;
   profileImages = build: build "foundation-profile-images" [ catalyst avatar-render ] {
-    Entrypoint = [ "${lib.getExe catalyst}" ];
+    # tini is process 1 and reaps what the worker does not wait for: the renderer exits without
+    # waiting for its script sidecar, which is then an orphan of process 1, and `catalyst` waits
+    # only for the children it started.
+    Entrypoint = [ "${pkgs.tini}/bin/tini" "--" "${lib.getExe catalyst}" ];
     Cmd = [ "profile-images" ];
     Env = [
       "HOME=/data" "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt"

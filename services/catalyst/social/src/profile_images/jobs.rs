@@ -143,7 +143,9 @@ macro_rules! claim_statement {
         concat!(
             "UPDATE social.profile_image_jobs j \
              SET status = 'rendering', attempts = j.attempts + 1, claim = $4, \
-                 next_attempt_at = $1 + make_interval(secs => $2), updated_at = $1 \
+                 next_attempt_at = GREATEST($1, timezone('UTC', now())) \
+                     + make_interval(secs => $2), \
+                 updated_at = $1 \
              WHERE j.entity_id IN ( \
                  SELECT entity_id FROM social.profile_image_jobs \
                  WHERE status IN ('queued', 'rendering') \
@@ -162,7 +164,9 @@ macro_rules! claim_statement {
 /// first. Every job of the call carries one new token. A job is due by the
 /// later of `now` and the database's clock: a queued job is stamped by the
 /// database, and a worker whose clock runs behind it would otherwise find
-/// the job it was just woken for not due yet.
+/// the job it was just woken for not due yet. The lease, and the delay of a
+/// failed or returned job, count from that same later clock, so such a
+/// worker's leases are not cut short by its lag.
 pub async fn claim(
     pool: &PgPool,
     now: NaiveDateTime,
@@ -228,7 +232,7 @@ pub async fn fail(
          SET status = CASE WHEN attempts >= $3 THEN 'failed' ELSE 'queued' END, alone = true, \
              attempts = LEAST(attempts, $3), \
              failures = failures + CASE WHEN attempts >= $3 THEN 1 ELSE 0 END, \
-             next_attempt_at = $4 + make_interval( \
+             next_attempt_at = GREATEST($4, timezone('UTC', now())) + make_interval( \
                  secs => $6 * power(2, LEAST(GREATEST(attempts, 1) - 1, $7))), \
              last_error = $5, updated_at = $4 \
          WHERE entity_id = ANY($1) AND status = 'rendering' AND claim = $2",
@@ -262,7 +266,8 @@ pub async fn put_back(
     let back = sqlx::query(
         "UPDATE social.profile_image_jobs \
          SET status = 'queued', alone = alone OR $3, attempts = GREATEST(attempts - 1, 0), \
-             next_attempt_at = $4 + make_interval(secs => $5), last_error = $6, updated_at = $4 \
+             next_attempt_at = GREATEST($4, timezone('UTC', now())) + make_interval(secs => $5), \
+             last_error = $6, updated_at = $4 \
          WHERE entity_id = ANY($1) AND status = 'rendering' AND claim = $2",
     )
     .bind(entities)
@@ -540,6 +545,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_call_that_queues_nothing_announces_nothing() {
+        let Some(pool) = pool().await else { return };
+        let queued = entity("p");
+        deploy(&pool, &queued, "profile", "0xabc", 1_700_000_000).await;
+        let mut listener = sqlx::postgres::PgListener::connect_with(&pool)
+            .await
+            .unwrap();
+        listener.listen(CHANNEL).await.unwrap();
+        // Already queued at this priority: the call changes no row.
+        enqueue(&pool, &queued, "0xabc", now(), PRIORITY_DEPLOYMENT)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), listener.recv())
+                .await
+                .is_err(),
+            "a call that changed nothing woke the workers"
+        );
+        // A reader raises its priority: that one is announced.
+        enqueue(&pool, &queued, "0xabc", now(), PRIORITY_READER)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), listener.recv())
+            .await
+            .expect("a message within five seconds")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_worker_whose_clock_lags_keeps_its_whole_lease() {
+        let Some(pool) = pool().await else { return };
+        let lagging = entity("p");
+        deploy(&pool, &lagging, "profile", "0xabc", 1_700_000_000).await;
+        let behind = now() - chrono::Duration::hours(1);
+        let claimed = claim(&pool, behind, Duration::from_secs(120), Take::Shared, 1)
+            .await
+            .unwrap();
+        assert_eq!(claimed.len(), 1);
+        // By the database's clock, which every other worker's claim reads.
+        let (held,): (bool,) = sqlx::query_as(
+            "SELECT next_attempt_at > timezone('UTC', now()) + interval '100 seconds'              FROM social.profile_image_jobs WHERE entity_id = $1",
+        )
+        .bind(&lagging)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(held, "the lease ended early by the worker's lag");
+    }
+
+    #[tokio::test]
     async fn two_claims_never_hold_one_job_and_a_lease_gives_it_back() {
         let Some(pool) = pool().await else { return };
         for at in 0..6 {
@@ -757,7 +812,9 @@ mod tests {
         );
 
         // Alone, a failure waits 60 s, then 120 s, and the third ends the job.
-        let mut at = t;
+        // A delay counts from the later of the worker's clock and the
+        // database's: this worker's is a second ahead, so the waits are exact.
+        let mut at = t + chrono::Duration::seconds(1);
         for (attempt, wait) in [(1, 60), (2, 120)] {
             fail(&pool, std::slice::from_ref(&lonely), token, 3, "boom", at)
                 .await

@@ -47,7 +47,9 @@ are external. Explorer images: pipeline.
   so it needs no GPU. Run it from the same commit as the APIs image. It sets
   `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
   and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
-  mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its home directory is `/data`, as the APIs
+  mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its entrypoint is `tini`, which runs
+  `catalyst` and reaps the renderer's script sidecar: the renderer does not wait for it, so each run would
+  otherwise leave a zombie under `catalyst`. Its home directory is `/data`, as the APIs
   image's, and Mesa's shader cache defaults to a folder under the home directory, so the image sets
   `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep it off `serve`'s volume. It also needs `DATABASE_URL` (after
   `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the

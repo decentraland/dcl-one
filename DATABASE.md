@@ -3804,7 +3804,7 @@ Invariants:
   `entity_timestamp` there updates the trigger, this section and the root `AGENTS.md` ownership
   in the same change.
 
-The two tables, the three indexes, the two functions and the trigger are new objects: an
+The two tables, the four indexes, the two functions and the trigger are new objects: an
 existing database gains them from the object pass of `catalyst schema migrate`, so no step
 exists. Profiles deployed before a worker served the database have no job until the backfill
 command queues them or a reader asks.

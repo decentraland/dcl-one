@@ -222,6 +222,14 @@ def main():
         *names, cached = listing.stdout.split() or ['']
         worker_tmp = (f"{', '.join(names) or 'nothing'}; Mesa's cache folder holds {cached} files"
                       if listing.returncode == 0 else f'not readable ({listing.stderr.strip()[:200]})')
+        # Every renderer run leaves its script sidecar an orphan of the container's process 1, which
+        # has to reap it: no process of the worker may be a zombie after its runs.
+        states = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'sh', POSTGRES, '-c',
+                        'cat /proc/[0-9]*/status 2>/dev/null | grep "^State:"').stdout.splitlines()
+        zombies = sum('Z' in state.split()[1] for state in states)
+        first = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'cat', POSTGRES,
+                       '/proc/1/comm').stdout.strip()
+        assert not zombies, f'{zombies} zombie processes in the worker container (process 1 is {first})'
         # From each job's row: queued (by the trigger or by the route) to its pictures stored.
         seconds = dict(line.split('|') for line in sql(
             "SELECT entity_id, round(EXTRACT(EPOCH FROM updated_at - created_at)) "
@@ -233,7 +241,8 @@ def main():
                  '| --- | --- | ---: | ---: | ---: |',
                  *[f'| `{entity}` | {by} | {seconds[entity]} | {sizes[label, "face"]} | {sizes[label, "body"]} |'
                    for entity, label, by in ((asked, 'asked', 'reader'), (deployed, 'deployed', 'deployment'))], '',
-                 f'No Mesa cache on the shared volume. The worker\'s `/tmp` holds: {worker_tmp}.', '']
+                 f'No Mesa cache on the shared volume. The worker\'s `/tmp` holds: {worker_tmp}.', '',
+                 f'No zombie process in the worker container after its runs; its process 1 is `{first}`.', '']
         print('\n'.join(lines))
         if args.summary:
             with args.summary.open('a', encoding='utf-8') as summary:
