@@ -20,7 +20,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, FakeRegistry, OWNER_KEY, address, call, committee_index, on_chain, own_pool,
+    FakeCommittee, FakeRegistry, OWNER_KEY, address, call, on_chain, own_pool, rarities_index,
 };
 use crate::curation::transitions::{
     self, Actor, Change, Curation, Request as Asked, Status, TransitionRefusal,
@@ -146,7 +146,7 @@ async fn node_over(pool: PgPool, options: Options) -> Node {
     let super::support::Node { pool, app, state } = super::support::node_over(
         pool,
         super::support::temp_storage().await,
-        Some(committee_index(&options.committee).await),
+        Some(rarities_index(&options.committee).await),
         crate::Settings {
             writes_enabled: true,
             admin_addresses: vec![address(ADMIN_KEY)],

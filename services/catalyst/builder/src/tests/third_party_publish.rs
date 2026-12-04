@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::support::{FakeCommittee, FakeRegistry, address, committee_index, wallet};
+use super::support::{FakeCommittee, FakeRegistry, address, rarities_index, wallet};
 
 const MANAGER_KEY: &str = "0x8101010101010101010101010101010101010101010101010101010101010101";
 const OTHER_KEY: &str = "0x8202020202020202020202020202020202020202020202020202020202020202";
@@ -47,7 +47,7 @@ async fn world_with(settings: crate::Settings) -> Option<World> {
     let super::support::Node { pool, app, state } = super::support::node_over(
         pool,
         super::support::temp_storage().await,
-        Some(committee_index(&committee).await),
+        Some(rarities_index(&committee).await),
         crate::Settings {
             writes_enabled: true,
             ..settings
