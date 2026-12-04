@@ -67,7 +67,8 @@ The capped tier runs the phases one request at a time, so its budget can stop be
 `run_scene_loop` runs a separate `Schedule` (`SceneLoopSchedule`) repeatedly inside the frame
 budget. It is also the frame pacer on native: the budget is one frame at the configured fps
 target, capped at the monitor refresh rate under vsync, and after the loop the thread spin-sleeps
-to the deadline.
+to the deadline. Without a renderer it sleeps instead: no frame is presented, so a late wake
+costs nothing and spinning costs a core.
 
 The deadline is bounded below by 1 ms after the loop starts and above by one frame target
 (`crates/scene_runner/src/loop_pacing.rs`). Natively it stays on a grid of frame targets
@@ -116,7 +117,8 @@ Each pass of the loop runs four chained sets (`SceneLoopSets`):
 
 1. **`SendToScene`**: `send_scene_updates` takes the highest-priority eligible scene off the
    queue, sends it the frame's `RendererResponse` (input, realm info, time), and marks it in
-   flight. One scene per pass.
+   flight. One scene per pass; without a renderer, every scene a thread is free for
+   (`BatchDispatch`), since no frame waits on the pass.
 2. **`ReceiveFromScene`**: `receive_scene_updates` drains every reply that has arrived. A
    scene's `Ok` reply carries its entity census, CRDT deltas and RPC calls. Deltas go into the
    per-component `CrdtStateComponent` on the scene root, RPC calls become `RpcCallEvent`s
@@ -137,7 +139,9 @@ scene must wait for a thread: only priority scenes bypass the `scene_threads` li
 are outstanding, it sleeps so that the next pass starts `SCENE_REPLY_POLL` (250 µs) after this
 one started, or at the deadline if that is sooner. On native no sleep ends closer to the
 deadline than the spin sleeper's accuracy, because a native sleep can wake that late; the loop
-spins through that last stretch. On the web a timed wait can end a millisecond or more late, so
+spins through that last stretch. Without a renderer the native loop does not poll: it parks on
+the reply channel until a reply arrives or that same last moment (`PacedLoop::wait`,
+`loop_pacing/native.rs`), and the next pass receives the reply. On the web a timed wait can end a millisecond or more late, so
 in every `?sceneLoop=` mode but `legacy` a reply also ends the wait: each relay counts what it
 forwards to the engine and wakes the loop (`dcl_wasm::scene_replies`). A reply that arrives
 before the deadline is then received in the same frame. In those modes the loop also records
@@ -250,10 +254,18 @@ at scale 1 the compositor is inactive. Render-world ordering follows bevy's conv
 
 ## Headless
 
-The headless server uses the same `ScenePlugin`, so the `SceneSets` chain and the scene loop
-are identical. There is no render app and no window, so the frame budget comes from the fps
+The headless server uses the same `ScenePlugin`, so the `SceneSets` chain and the scene loop's
+sets are the same. There is no render app and no window, so the frame budget comes from the fps
 target, and the plugin set is narrower: see the security guide on what must not be scheduled
 there.
+
+Without a renderer (`NoRenderApp`) the scene loop differs in three ways, each described in
+[the scene loop](#the-scene-loop): a pass sends to every scene a thread is free for, the wait for
+replies ends on a reply instead of polling, and the frame limiter sleeps instead of spinning.
+In server mode the headless binary also runs every main schedule, `First` and `PostUpdate`
+included, on the single-threaded executor and sizes the task pools for the scenes it runs
+(`src/bin/headless.rs`). Each has a `DCL_HEADLESS_<name>=0` switch (`common::util::headless_switch`):
+`BATCH_DISPATCH`, `BLOCKING_REPLY_WAIT`, `PLAIN_SLEEP`, `SINGLE_THREADED`, `BOUNDED_POOLS`.
 
 ## Content request scheduling
 
