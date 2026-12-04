@@ -1686,11 +1686,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   beside `MovementAnimation.sounds`, which the scene sets per sound.
 - **Movement sounds fall as exact `1 / d` to 32 m, then fade to silence at 50 m.**
   unity-explorer keys the movement sounds' rolloff at each doubling of distance from 1 m to
-  32 m, gain halving from 1 to 1/32, and interpolates between the keys; here the gain between
-  them is `1 / d` itself. From 32 m both fade to 0 at 50 m on the same cubic Hermite, except its
-  starting slope: here it is the exact slope of `1 / d` at 32 m in gain per unit of `d / 50`,
-  -50 / 32² = -0.0488281, where unity-explorer's key carries -0.04884758 (0.04% apart), so the
-  fade leaves `1 / d` without a kink.
+  32 m, gain halving from 1 to 1/32, and interpolates between the keys. Those keys sample the
+  inverse-distance law (gain `1 / d`, halved by each doubling of distance), so here the gain is
+  `1 / d` itself: it matches the keys and needs no key table. From 32 m both fade to 0 at 50 m
+  on a cubic Hermite that starts on the slope of `1 / d`, so the fade leaves it without a kink
+  (the arithmetic is on `Rolloff::fade`).
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the
