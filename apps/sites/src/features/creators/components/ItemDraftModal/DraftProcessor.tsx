@@ -137,8 +137,11 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
   // Another renderer starts the current draft over on its fresh iframe, with its own remount: a fresh run object
   // orphans whatever the previous iframe still owes the old one.
   const rendererRef = useRef(renderer)
+  // Whether this renderer's frame reported a failed start.
+  const startFailedRef = useRef(false)
   if (rendererRef.current !== renderer) {
     rendererRef.current = renderer
+    startFailedRef.current = false
     const run = runRef.current
     window.clearTimeout(run.retryTimer)
     if (!run.done) runRef.current = { ...run, busy: false, loadPending: false, attempts: 0, retryTimer: 0, mounts: 1 }
@@ -298,9 +301,16 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
             attempt()
           }}
           onError={() => {
-            // Iframe-level errors also count as attempts so a broken preview can't hang forever.
             const run = runRef.current
-            if (run.done || run.busy) return
+            if (run.done || startFailedRef.current) return
+            // The Bevy page reports an error once it has come up only for content it was sent: once this draft's
+            // model is on its way, the draft cannot be previewed, and the queue moves on.
+            if (renderer === 'bevy') {
+              if (loadRef.current.phase !== 'idle') fail(run, 'error')
+              return
+            }
+            // Unity's iframe-level errors count as attempts so a broken preview can't hang forever.
+            if (run.busy) return
             run.attempts++
             if (run.attempts >= MAX_ATTEMPTS) {
               fail(run, 'error')
@@ -309,7 +319,15 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
               run.retryTimer = window.setTimeout(attempt, RETRY_DELAY_MS)
             }
           }}
-          onRendererFailed={renderer === 'bevy' ? reportBevyFailed : undefined}
+          onRendererFailed={
+            renderer === 'bevy'
+              ? () => {
+                  // The error that comes with it is the renderer's, not the draft's: the draft runs again elsewhere.
+                  startFailedRef.current = true
+                  reportBevyFailed()
+                }
+              : undefined
+          }
         />
       )}
     </div>
