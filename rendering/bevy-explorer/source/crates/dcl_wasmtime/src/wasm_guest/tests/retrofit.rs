@@ -39,11 +39,15 @@
 //!   branch which deployed scenes carry (`7.27.1-33533530571.commit-451d001`,
 //!   `7.26.1-32860802198.commit-dae48fb`, `7.26.1-31714079767.commit-96e9a29`), each with its
 //!   `.core.js`.
+//! - `ui-compare-7.34.1-456d0c1.prod.js` and `.core.js`, the same scene built with a newer build
+//!   of that branch (`7.34.1-45870774320.commit-456d0c1`), which has the pointer-event system
+//!   and the adapter of React of the releases from 7.34.0.
 //! - `ui-compare-rel-<release>.prod.js` and `.core.js`, the same scene built with a published
-//!   release of the SDK, 7.7.2 to 7.33.0.
-//! - `ui-compare-7.28.1c.prod.js` and `.core.js`, the scene built with one of the Explorer's own
-//!   SDK builds (`7.28.1-34901226656.commit-44656ea`), with the cases only those can bundle
-//!   laid over it (`rewrite-inputs/explorer`).
+//!   release of the SDK, 7.7.2 to 7.35.2.
+//! - `ui-compare-7.28.1c.prod.js`, `ui-compare-7.33.1-76c9960.prod.js` and their `.core.js`, the
+//!   scene built with two of the Explorer's own SDK builds (`7.28.1-34901226656.commit-44656ea`,
+//!   `7.33.1-45449076924.commit-76c9960`), with the cases only those can bundle laid over it
+//!   (`rewrite-inputs/explorer`).
 //!
 //! And Genesis Plaza's central scene (SDK 7.24.3 too), `central-plaza.prod.js` and
 //! `central-plaza.core.js` in the folder `DCL_RETROFIT_PLAZA` names, for where its entities are
@@ -890,9 +894,6 @@ fn differing_for_its_systems(sdk: Sdk, cases: &[Case]) -> Vec<String> {
         .collect()
 }
 
-/// Later than any release: for what no published SDK does.
-const NO_RELEASE: Sdk = (u32::MAX, 0, 0);
-
 /// The cases in which a rewritten bundle's user interface is not the original's on a core,
 /// which renders it as the adapter of React of the SDK in this repository does. As
 /// `SYSTEMS_DIFFER`, each is with the release whose adapter does the same; without a core the
@@ -905,15 +906,15 @@ const NO_RELEASE: Sdk = (u32::MAX, 0, 0);
 ///   time after it was made.
 /// - 7.29.0: the roots of the renderers a scene adds are laid out one after another, each
 ///   `rightOf` the one before; the older adapter gave no root an order.
-/// - no release: props that no published SDK's adapter has a field for and the core writes (a
+/// - 7.34.0: props that an older release's adapter has no field for and the core writes (a
 ///   `UiTransform`'s `elementId` and scroll position, a `UiText`'s outline, a `UiInput`'s
-///   `multiLine`), and for an older release those its adapter has not yet.
+///   `multiLine`), and for a release older still those its adapter has not yet.
 const INTERFACE_DIFFERS: &[(Sdk, &[&str])] = &[
     ((7, 22, 3), &["keyed", "hooks"]),
     ((7, 24, 2), &["props", "inputs", "sweep-background"]),
     ((7, 29, 0), &["renderers"]),
     (
-        NO_RELEASE,
+        (7, 34, 0),
         &["sweep-transform", "sweep-text", "sweep-inputs"],
     ),
 ];
@@ -2413,6 +2414,49 @@ fn an_older_bundle_for_an_authoritative_server_differs_only_where_its_sdk_was_si
     }
 }
 
+/// A newer build of the SDK for an authoritative server, which deployed scenes carry too.
+const NEWER_FOR_AN_AUTHORITATIVE_SERVER: &str = "7.34.1-456d0c1";
+
+/// Whether the rewrite gave a bundle the library's input system, pointer-event system and
+/// renderer of a user interface, which it does only where it knows the bundle's own.
+fn has_every_seam(rewritten: &str) -> bool {
+    [
+        "createInputSystem",
+        "createPointerEventsSystem",
+        "createReconciler",
+    ]
+    .iter()
+    .all(|seam| rewritten.contains(&format!("__dclCoreRetrofit.{seam}(")))
+}
+
+// A bundle of that build is known a function at a time: its engine by the table of the build
+// above, and its pointer-event system and its adapter of React by the table of the releases
+// from 7.34.0, which it shares them with. It is held to what the bundle above is: the original
+// in V8 and the rewritten in the guest send and log the same in every case, but those of
+// `INTERFACE_DIFFERS` for its release, which are none.
+#[test]
+#[ignore = "needs the guest built, and the rewrite inputs built"]
+fn a_newer_bundle_for_an_authoritative_server_sends_what_the_original_sends() {
+    let build = NEWER_FOR_AN_AUTHORITATIVE_SERVER;
+    let original = bundle(&format!("ui-compare-{build}.prod.js"));
+    let rewritten = bundle(&format!("ui-compare-{build}.core.js"));
+    assert!(has_every_seam(&rewritten), "{build}");
+    for cases in [AUTHORITATIVE, CASES, ENGINES_DIFFER, NEWER] {
+        let differing = compare(
+            &format!("the claim, for the build {build}"),
+            ("the original in V8", In::V8, &original),
+            ("the rewritten in the guest", In::Guest, &rewritten),
+            cases,
+        );
+        if std::env::var("DCL_RETROFIT_CASE").is_err() {
+            assert_eq!(
+                names(&differing),
+                differing_on_a_core(release(build), cases)
+            );
+        }
+    }
+}
+
 /// Published releases of the SDK, the first of each run of releases that the rewrite knows by
 /// one table and the newest, each with the source its scene was built from
 /// (`rewrite-inputs/flavours.tsv`): `new` has the cases of `NEWER`, and
@@ -2428,6 +2472,8 @@ const RELEASES: &[(&str, &str)] = &[
     ("7.27.0", "new"),
     ("7.28.0", "new"),
     ("7.33.0", "new"),
+    ("7.34.0", "new"),
+    ("7.35.2", "new"),
 ];
 
 /// A release's number, or that of the release a build was made towards (`7.27.1-451d001`).
@@ -2561,8 +2607,8 @@ fn a_bundle_of_a_published_release_differs_only_where_its_sdk_was_since_fixed() 
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// What the react-ecs of the Explorer's own SDK builds has that a published release has not
-/// (`rewrite-inputs/explorer`): drag listeners, listeners given the event, a video behind an
+/// What the react-ecs of the Explorer's own SDK builds has that a published release from before
+/// 7.34.0 has not (`rewrite-inputs/explorer`): drag listeners, listeners given the event, a video behind an
 /// element, a tree rendered to a texture, and where an element is scrolled to and which of its
 /// bars are shown, as a creator says them.
 const OF_THE_EXPLORERS_BUILDS: &[Case] = &[
@@ -2572,13 +2618,6 @@ const OF_THE_EXPLORERS_BUILDS: &[Case] = &[
     quiet("explorer-scroll", 16),
 ];
 
-fn of_the_explorers_build() -> (String, String) {
-    (
-        bundle("ui-compare-7.28.1c.prod.js"),
-        bundle("ui-compare-7.28.1c.core.js"),
-    )
-}
-
 // A bundle of one of the Explorer's own SDK builds has its user interface rendered by the core
 // too: the core's renderer registers the three drag listeners, gives every listener the event,
 // writes a video as a background, makes a tree rendered to a texture under its entity, and
@@ -2586,7 +2625,23 @@ fn of_the_explorers_build() -> (String, String) {
 #[test]
 #[ignore = "needs the guest built, and the rewrite inputs built"]
 fn a_bundle_of_the_explorers_own_sdk_has_its_interface_rendered_by_the_core() {
-    let (original, rewritten) = of_the_explorers_build();
+    rendered_by_the_core("7.28.1c", true);
+}
+
+// And one of the build the Explorer's own scenes are built with since, whose pointer-event
+// system and adapter of React are later ones. That adapter writes a `UiTransform` as the core
+// does (the older one gives every element a `rightOf` of 0, which the core leaves out), so
+// the bytes do not tell whose they are.
+#[test]
+#[ignore = "needs the guest built, and the rewrite inputs built"]
+fn a_bundle_of_a_later_build_of_the_explorers_own_sdk_has_too() {
+    rendered_by_the_core("7.33.1-76c9960", false);
+}
+
+fn rendered_by_the_core(build: &str, as_other_bytes: bool) {
+    let original = bundle(&format!("ui-compare-{build}.prod.js"));
+    let rewritten = bundle(&format!("ui-compare-{build}.core.js"));
+    assert!(has_every_seam(&rewritten), "{build}");
     let differing = compare(
         "the claim, for one of the Explorer's own sdk builds",
         ("the original in V8", In::V8, &original),
@@ -2595,11 +2650,11 @@ fn a_bundle_of_the_explorers_own_sdk_has_its_interface_rendered_by_the_core() {
     );
     assert!(differing.is_empty(), "{:#?}", names(&differing));
     // and it is the core that wrote it: the same values, and not the bytes the bundle's own
-    // adapter writes them as
+    // adapter writes them as, where that adapter's are not the core's
     let case = &OF_THE_EXPLORERS_BUILDS[1];
     let from_v8 = play_in(In::V8, &original, case.engine(), case.ticks).sent;
     let from_the_guest = play_in(In::Guest, &rewritten, case.engine(), case.ticks).sent;
-    assert_ne!(from_v8, from_the_guest);
+    assert_eq!(from_v8 != from_the_guest, as_other_bytes, "{build}");
     // a control: the original as it is, in the guest
     let differing = compare(
         "a control, for one of the Explorer's own sdk builds",
