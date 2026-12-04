@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import { Button } from '../../../components/Button/Button'
-import { LiveEventCardSlot } from './cards/LiveEventCardSlot'
+import { PlaceCardSlot } from './cards/PlaceCardSlot'
 import type { PlaceCardData, PlaceCardHandlers, PlaceCardLabels } from './cards/types'
 import styles from './LiveNow.module.css'
 
@@ -111,7 +111,15 @@ function useRailEdges(count: number) {
  * it overflows) and one card per swipe on phones (dots); it moves to the design system's
  * multi-item carousel once there is one.
  */
-function LiveNow({ title, cards, labels, cardLabels, onOpen, onJumpIn }: LiveNowProps) {
+function LiveNow({
+  title,
+  cards,
+  labels,
+  cardLabels,
+  onOpen,
+  onJumpIn,
+  renderActions
+}: LiveNowProps) {
   const titleId = useId()
   const { rail, edges, active } = useRailEdges(cards.length)
 
@@ -177,14 +185,15 @@ function LiveNow({ title, cards, labels, cardLabels, onOpen, onJumpIn }: LiveNow
         ) : null}
         <ul ref={rail} className={styles.rail}>
           {cards.map((card) => (
-            <li key={card.id} className={styles.slide}>
-              <LiveEventCardSlot
-                card={card}
-                labels={cardLabels}
-                onOpen={onOpen}
-                onJumpIn={onJumpIn}
-              />
-            </li>
+            <PlaceCardSlot
+              key={card.id}
+              listItemClassName={styles.slide}
+              card={card}
+              labels={cardLabels}
+              onOpen={onOpen}
+              onJumpIn={onJumpIn}
+              renderActions={renderActions}
+            />
           ))}
         </ul>
       </div>
