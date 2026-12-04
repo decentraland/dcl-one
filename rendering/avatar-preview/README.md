@@ -127,7 +127,8 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 (`getScreenshot`, `getMetrics`, `changeZoom`, `panCamera`, `changeCameraPosition`,
 `setUsername`, `cleanup`), `emote` (`play`, `stop`, `isPlaying`, sound getters) and
 `physics`, with `controller_response` back. Profiles resolve on the page through
-`/lambdas/profiles/{id}`, so the engine only receives urns.
+`/lambdas/profiles/{id}`, so the engine only receives urns. The avatar's body shape is the page's
+`bodyShape`, else the profile's, else the male body.
 
 A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or has no avatar for the
 address; a profile entity hash whose content answers 404 likewise) draws a stock profile and posts

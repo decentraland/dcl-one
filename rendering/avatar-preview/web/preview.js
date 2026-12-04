@@ -509,7 +509,8 @@ async function resolveOutfit(o) {
   items.push(...await inlineDefinitions(o));
   itemEmote = items.find((i) => i.isEmote)?.urn ?? null;
   const wearables = items.filter((i) => !i.isEmote);
-  outfit.bodyShape = outfit.bodyShape || BODY.female;
+  // the page's body shape, else the profile's, else male
+  outfit.bodyShape = outfit.bodyShape || BODY.male;
   const fits = (i) => !i.bodyShapes.length || i.bodyShapes.some((b) => b.toLowerCase() === outfit.bodyShape.toLowerCase());
   // the item view exists for one wearable on its own (an emote or several items only show worn),
   // locked to it when the item has no representation for the avatar's body shape

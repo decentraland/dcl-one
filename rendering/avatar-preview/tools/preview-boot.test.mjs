@@ -567,3 +567,11 @@ test('spring bone params reach an item sent with an unsaved model file, whose id
   await tick();
   assert.deepEqual(page.response(id), { id, ok: true });
 });
+
+test('an item shown without a profile is worn by the male body', async () => {
+  const page = await hatPage('&type=avatar');
+  assert.equal(outfitOf(page.commands).at(-1).bodyShape, 'urn:decentraland:off-chain:base-avatars:BaseMale');
+  // a page that asks for a body shape gets it
+  const female = await hatPage('&type=avatar&bodyShape=female');
+  assert.equal(outfitOf(female.commands).at(-1).bodyShape, 'urn:decentraland:off-chain:base-avatars:BaseFemale');
+});
