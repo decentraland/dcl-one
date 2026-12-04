@@ -1,7 +1,8 @@
-import { Button, CopyFeedback } from '@dcl/one-ui'
 import { useCallback, useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import helpGirl from '../assets/help/help_girl.webp'
 import { AnimatedBackground } from '../../../components/AnimatedBackground/AnimatedBackground'
+import { Button } from '../../../components/Button/Button'
+import { CopyFeedback } from '../../../components/CopyFeedback/CopyFeedback'
 import styles from './HelpChatBanner.module.css'
 
 type EmailAction = {
