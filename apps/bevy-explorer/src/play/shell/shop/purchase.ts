@@ -1236,6 +1236,16 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       return direct && direct === deps.wallet.provider(buyer) ? direct : null
     },
     enabled: () => productionNameManaBuild() && remoteFlag(REMOTE_FLAG.nameEthereumMana) === true,
+    credits: async buyer => {
+      const who = signedIn()
+      if (who?.buyer !== buyer) return { price: null, balance: null }
+      const client = confirmedClient(loginKey(who.login))
+      const [price, balance] = await Promise.allSettled([svc.namePrice(client), svc.balance(buyer, client)])
+      // The quote is in US cents; the dialog's prices and balance are whole Credits.
+      const cents = price.status === 'fulfilled' ? price.value : null
+      const have = balance.status === 'fulfilled' ? balance.value.credits : null
+      return { price: cents != null && Number.isFinite(cents) && cents > 0 ? creditsCeil(cents) : null, balance: Number.isSafeInteger(have) && have! >= 0 ? have : null }
+    },
     refresh: svc.primeFlags,
     balance: buyer => svc.manaBalance(buyer, CHAIN.ETHEREUM),
     code: buyer => svc.reader().code(CHAIN.ETHEREUM, buyer, AbortSignal.timeout(NAME_READ_TIMEOUT_MS)),
