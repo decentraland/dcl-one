@@ -10254,6 +10254,28 @@ CREATE INDEX CONCURRENTLY nft_ens_label_idx
 
 Its size and the lookup time on production data are unmeasured.
 
+Contract-keyed reads without a network filter (`/v1/items`, `/v1/catalog`,
+`/v3/catalog/related`, `/v3/catalog/suggested`, `/v1/collections?contractAddress=`,
+and credits item pricing) look up rows through `items_contract_item_idx` on
+`shop.items (contract_address, item_id)` and `collections_contract_idx` on
+`shop.collections (contract_address)`, paired with SARGable `item_id` and
+pair-exact `ids` predicates. On a 40k-item / 2k-collection seed, single-item
+lookup moved from 9,111 µs to 4 µs (379 to 4 shared buffer hits) and a
+10-item multi-contract `ids` batch from 4,446 µs to 48 µs (2,857 to 40 hits);
+production data and write-cost overhead during full catalogue projection
+rebuilds and mirror upserts are unmeasured. `catalyst schema migrate` builds
+both in its object pass inside the migrate transaction, taking a `SHARE` lock
+on `shop.items` and `shop.collections` while they build. To build them outside
+that window, run beforehand with the same definitions as `schemas/30_shop.sql`
+and verify `pg_index.indisvalid` and `pg_get_indexdef`:
+
+```sql
+CREATE INDEX CONCURRENTLY collections_contract_idx
+    ON shop.collections (contract_address);
+CREATE INDEX CONCURRENTLY items_contract_item_idx
+    ON shop.items (contract_address, item_id);
+```
+
 ## Legacy bids
 
 On a node that walks the nft and sales indexes, `/v1/bids` and the activity
