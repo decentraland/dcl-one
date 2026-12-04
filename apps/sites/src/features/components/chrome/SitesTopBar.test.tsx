@@ -155,6 +155,11 @@ describe("Sites native chrome integration", () => {
       fireEvent.click(screen.getByRole("button", { name: "Descubrir" }));
       expect(screen.getByRole("link", { name: "Eventos" }).getAttribute("aria-current")).toBe("page");
     });
+
+    it("should localize the creator documentation link under Create", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Crear" }));
+      expect(screen.getByRole("link", { name: "Documentación para creadores" }).getAttribute("href")).toBe("/docs/creator/");
+    });
   });
 
   describe("when the visitor is signed out", () => {
