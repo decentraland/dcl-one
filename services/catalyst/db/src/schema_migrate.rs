@@ -317,6 +317,10 @@ pub fn classify(stmt: &str) -> Option<Step> {
             object: Object::Relation(at(2)?),
             columns: table_columns(stmt),
         }),
+        [a, b, c, ..] if a == "CREATE" && b == "UNLOGGED" && c == "TABLE" => Some(Step::Create {
+            object: Object::Relation(at(3)?),
+            columns: table_columns(stmt),
+        }),
         [a, b, ..] if a == "CREATE" && (b == "SEQUENCE" || b == "VIEW") => {
             create(Object::Relation(at(2)?))
         }
@@ -444,7 +448,10 @@ pub enum StepStatement {
 /// NOT EXISTS`), a constraint, a default, an enum value, drops a constraint,
 /// a default or a NOT NULL (`IF EXISTS` where the syntax has it), creates a
 /// hash-named function (`name_<12 hex digits>`, skipped when present),
-/// replaces a function body, comments, or backfills with `UPDATE`. Dropping, renaming or
+/// replaces a function body, comments, backfills with `UPDATE`, or makes a
+/// table of disposable rows unlogged (`SET UNLOGGED`: the rows stay and a
+/// binary still running reads and writes it as before; the table is
+/// rewritten under its exclusive lock until the migration commits). Dropping, renaming or
 /// retyping a table, column, schema or type, `DELETE`, `TRUNCATE`, `SET NOT
 /// NULL` (fails on rows the step did not backfill) and `DO` blocks are
 /// refused with the reason: those are the explicit data-safe release
@@ -535,6 +542,7 @@ pub fn classify_step(stmt: &str) -> Result<StepStatement, String> {
                 ("RENAME", _) => refuse(
                     "a step never renames: the binary being replaced still runs against the old names",
                 ),
+                ("SET", "UNLOGGED") if k(i + 3).is_empty() => Ok(StepStatement::Plain),
                 _ => refuse("ALTER TABLE form the migration does not know"),
             }
         }
@@ -1561,6 +1569,20 @@ mod tests {
     }
 
     #[test]
+    fn an_unlogged_table_is_a_relation_with_its_columns() {
+        assert_eq!(
+            classify("CREATE UNLOGGED TABLE a.b (x text NOT NULL, y int, PRIMARY KEY (x))"),
+            Some(Step::Create {
+                object: Object::Relation("a.b".into()),
+                columns: vec!["x".into(), "y".into()],
+            })
+        );
+        // A step may not make a table logged again or name further actions.
+        assert!(classify_step("ALTER TABLE a.t SET LOGGED").is_err());
+        assert!(classify_step("ALTER TABLE a.t SET UNLOGGED, DROP COLUMN c").is_err());
+    }
+
+    #[test]
     fn a_table_declares_its_columns_not_its_constraints() {
         let cols = table_columns(
             "CREATE TABLE a.t (\n  id integer NOT NULL DEFAULT nextval('a.s'::regclass), -- the id (a, b\n  -- note, with (parens\n  name text CHECK (name <> ''),\n  n numeric(78, 0),\n  CONSTRAINT t_pkey PRIMARY KEY (id),\n  UNIQUE (name)\n)",
@@ -1977,6 +1999,7 @@ mod tests {
             "ALTER TABLE a.t DROP CONSTRAINT IF EXISTS t_check",
             "ALTER TABLE a.t ALTER COLUMN c SET DEFAULT 1",
             "ALTER TABLE a.t ALTER COLUMN c DROP NOT NULL",
+            "ALTER TABLE IF EXISTS a.t SET UNLOGGED",
             "ALTER TYPE a.kind ADD VALUE IF NOT EXISTS 'x'",
             "CREATE OR REPLACE FUNCTION a.f() RETURNS int LANGUAGE sql AS $f$ SELECT 1 $f$",
             "CREATE OR REPLACE TRIGGER a_t AFTER INSERT ON a.t FOR EACH ROW EXECUTE FUNCTION a.f()",

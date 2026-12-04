@@ -29,8 +29,8 @@ capacity and refill of the in-process limiter it replaces. It has two tiers:
 2. A spend the first tier admits is charged to `ops.rate_limit_buckets`, one row per
    limit and key holding the time the bucket is full again. One conditional upsert
    on the primary key charges it on the row version it locked, so concurrent
-   processes share the budget exactly. A refused spend writes nothing. The database
-   clock supplies the time.
+   processes share the budget exactly. A refused spend leaves the row as it was.
+   The database clock supplies the time.
 
 A caller may refund a spend whose work did not land; the refund returns only the
 part that has not refilled.
@@ -60,10 +60,15 @@ node's budget.
 
 ## Consequences
 
-- An admitted request on a limited route costs one upsert on a hot row. The rows
-  are write-ahead logged; an unlogged table would remove that cost and empty the
-  buckets on a crash or failover. Measure the write cost on the busiest limited
-  route before changing it.
+- An admitted request on a limited route costs one upsert on a hot row. The table
+  is unlogged: logged, a spend waited for the write-ahead log flush, which was
+  most of its cost and made spends on one busy key queue past the store's deadline
+  (`DATABASE.md`, "Shared rate limit buckets", has the measurement). The table is
+  empty after a database crash or a failover, which re-opens every budget once,
+  and it is not on a physical replica, so every spend goes to the primary.
+- A refused spend still locks its row, so it costs a statement and a small
+  write even though the bucket does not move. The process's own tier refuses
+  most repeats before they reach the database.
 - Buckets are disposable. Losing the table's rows re-opens every budget once.
 - With one process the two tiers hold the same bucket and the shared tier refuses
   nothing the local one admits, apart from clock differences of the refill.

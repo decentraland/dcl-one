@@ -476,13 +476,36 @@ the two tiers and the failure rule.
 Workload. One statement per spend the process's own bucket admitted: a
 conditional upsert by primary key that moves `full_at` only when the spend fits,
 decided on the row version it locked, plus one keyed read of the same row for the
-wait a refusal names. A refused spend writes nothing, and a request the process's
-own bucket refuses reaches no statement, so one identity can cause at most its
-budget of writes per refill window per process. A refund is one keyed update.
+wait a refusal names. A refused spend leaves the row as it was but still locks it,
+and a request the process's own bucket refuses reaches no statement, so one
+identity can cause at most its budget of writes per refill window per process. A refund is one keyed update.
 Rows live from a key's first spend until its bucket refills: one window at most,
 between a minute and a day by limit. The row count is the number of identities
-that spent within their limit's window. Production rates and latency are
-unmeasured.
+that spent within their limit's window.
+
+The table is unlogged. Rows are disposable, and logged, a spend waited for the
+write-ahead log flush. It is empty after a database crash or a failover (every
+budget re-opens once) and is not on a physical replica, so every spend goes to
+the primary.
+
+Measured on one machine (PostgreSQL 18.6, Apple M3 Pro, a local server whose
+log flush waits for the drive, 16 clients for 15 seconds a case, 100,000 keys
+unless said); production rates and latency are unmeasured:
+
+| Case | Logged, p50 / p99 | Unlogged, p50 / p99 |
+| --- | --- | --- |
+| An empty round trip (`SELECT 1`) | 0.33 ms / 0.38 ms | 0.34 ms / 0.38 ms |
+| An admitted spend | 4.4 ms / 10.5 ms | 0.34 ms / 0.43 ms |
+| A refused spend | 4.1 ms / 7.7 ms | 0.34 ms / 0.42 ms |
+| A key's first spend | 5.6 ms / 9.6 ms | 0.33 ms / 0.46 ms |
+| An admitted spend, every client on one key | 24 ms / 210 ms | 1.1 ms / 11 ms |
+
+Logged, 27 of about 6,100 spends on the one key waited past the store's 250 ms
+deadline; unlogged, none did. An admitted spend wrote about 450 bytes of
+write-ahead log logged and 40 unlogged. No update is a heap-only update,
+because `full_at` is indexed: without that index 95 to 99 % are, and the sweep's
+batch of 1,000 rows takes 178 ms in place of 9.5 ms on 700,000 rows, so the
+index stays.
 
 Limits that spend here, by scope (the key in parentheses):
 
