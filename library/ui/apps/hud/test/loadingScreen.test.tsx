@@ -39,30 +39,6 @@ describe('loading screen', () => {
     expect(screen.getAllByRole('tab').map((t) => t.getAttribute('aria-label'))).toEqual(['Hang Out', 'Your People', 'Earn Badges', 'Live Now'])
   })
 
-  it('shows the tips the flag lists for the audience, in its order and any case', () => {
-    const tips = { newUsers: ['MAKE_MOVE', 'say_hi'], returningUsers: ['earn_badges'] }
-    render(<SceneLoadingOverlay scene={loading()} progress={0} tips={tips} />)
-    expect(screen.getAllByRole('tab').map((t) => t.getAttribute('aria-label'))).toEqual(['Make a Move', 'Say Hi!'])
-  })
-
-  it('leaves out the keys it has no tip for, and keeps a key listed twice', () => {
-    const tips = { newUsers: ['take_shot', 'constructor', 'live_now', 'unknown', 'live_now'], returningUsers: [] }
-    render(<SceneLoadingOverlay scene={loading()} progress={0} tips={tips} />)
-    expect(screen.getAllByRole('tab').map((t) => t.getAttribute('aria-label'))).toEqual(['Live Now', 'Live Now'])
-  })
-
-  it('shows the built-in tips when the flag lists none this client has for the audience', () => {
-    const tips = { newUsers: ['take_shot'], returningUsers: ['hang_out'] }
-    render(<SceneLoadingOverlay scene={loading()} progress={0} tips={tips} />)
-    expect(screen.getAllByRole('tab').map((t) => t.getAttribute('aria-label'))).toEqual(['Say Hi!', 'Live Now', 'Add Friends', 'Make a Move'])
-  })
-
-  it('keeps the tips a loading screen opened with when the flag answers later', () => {
-    const { rerender } = render(<SceneLoadingOverlay scene={loading()} progress={0} />)
-    rerender(<SceneLoadingOverlay scene={loading()} progress={0} tips={{ newUsers: ['earn_badges'], returningUsers: [] }} />)
-    expect(screen.getAllByRole('tab')).toHaveLength(4)
-  })
-
   it('starts after the tip the last loading screen ended on', () => {
     localStorage.setItem('loadingLastTip', '1')
     render(<SceneLoadingOverlay scene={loading()} progress={0} />)

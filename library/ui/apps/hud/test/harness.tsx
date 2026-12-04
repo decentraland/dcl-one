@@ -221,7 +221,6 @@ export function fakeSession(): EngineSession {
     dismissTravelError: vi.fn(),
     platformBan: { notice: null, travelRefused: false, dismissTravelRefused: vi.fn() },
     travellingTo: null,
-    loadingTips: null,
     fatalError: null,
     reload: vi.fn(),
     dismissFatal: vi.fn(),
