@@ -149,7 +149,12 @@ async fn the_env_list_applies_until_the_first_dapps_document_then_the_flag_decid
     assert_eq!(listed(&gatekeeper), [ENV_WALLET], "a later refresh applies");
 
     let jobs = crate::jobs::Jobs::new();
-    follower.spawn_flags_job(&jobs, api.clone());
+    follower.spawn_flags_jobs_every(
+        &jobs,
+        api.clone(),
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_millis(20),
+    );
     assert!(
         !jobs
             .report()
@@ -164,6 +169,163 @@ async fn the_env_list_applies_until_the_first_dapps_document_then_the_flag_decid
     .await
     .expect("the reader should follow the published document");
     jobs.shutdown(std::time::Duration::from_secs(1)).await;
+    server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two processes over one database: the leased fetch runs in one of them, so
+/// the flags service gets one request per interval, and the other follows the
+/// stored document through its reload.
+#[tokio::test]
+async fn two_processes_fetch_the_dapps_document_once_per_interval_and_both_hold_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use crate::jobs::{JobState, Jobs, LeaseSettings};
+
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "catalyst-dapps-flags-fleet-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let storage = Arc::new(Storage::from_config(&dir).await.unwrap());
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let counted = fetches.clone();
+    let stub = axum::Router::new().route(
+        "/dapps.json",
+        get(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Json(json!({
+                    "flags": { "dapps-platform_user_moderators": true },
+                    "variants": {}
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, stub).await.unwrap() });
+
+    let content = Arc::new(ContentState::new(
+        pool.clone(),
+        ContentSettings::for_tests(),
+        storage.clone(),
+    ));
+    let mut api_settings =
+        crate::explore::api::Settings::for_tests(crate::explore::api::Sources::defaults());
+    api_settings.mirrors_enabled = false;
+    api_settings.ab_cdn_enabled = false;
+    api_settings.ab_cdn_cache_dir = dir.join("ab-cdn");
+    let api =
+        crate::explore::api::State::new(api_settings, pool.clone(), Outbound::for_tests(), content)
+            .await
+            .unwrap();
+
+    let leases = LeaseSettings {
+        namespace: format!("test-{}", uuid::Uuid::new_v4().simple()),
+        poll: Duration::from_millis(100),
+        // Beyond the test: no lease statement times out on a loaded runner.
+        keepalive: Duration::from_secs(300),
+    };
+    const FETCH_EVERY: Duration = Duration::from_millis(400);
+    let mut processes = Vec::new();
+    for _ in 0..2 {
+        let mut settings = crate::social::communities::Settings::for_tests();
+        settings.features.base_url = format!("http://{addr}");
+        let communities = Arc::new(crate::social::communities::State::new(
+            pool.clone(),
+            storage.clone(),
+            settings,
+            None,
+            &Outbound::for_tests(),
+            crate::social::communities::State::explore_for_tests(&pool),
+        ));
+        communities.load_flags().await.unwrap();
+        assert!(!communities.flags.is_sourced(), "no document is stored yet");
+        let jobs = Jobs::with_leases(pool.clone(), leases.clone());
+        communities.spawn_flags_jobs_every(
+            &jobs,
+            api.clone(),
+            FETCH_EVERY,
+            Duration::from_millis(100),
+        );
+        processes.push((communities, jobs));
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while fetches.load(Ordering::SeqCst) == 0
+        || processes.iter().any(|(c, _)| !c.flags.is_sourced())
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "both processes hold the fetched document"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for (communities, _) in &processes {
+        assert!(
+            communities
+                .flags
+                .enabled("dapps", "platform_user_moderators")
+        );
+    }
+    let before = fetches.load(Ordering::SeqCst);
+    let window = FETCH_EVERY * 5;
+    tokio::time::sleep(window).await;
+    let made = fetches.load(Ordering::SeqCst) - before;
+    assert!(
+        (2..=6).contains(&made),
+        "one process fetching every {FETCH_EVERY:?} makes about 5 requests in {window:?}, two would make about 10; made {made}"
+    );
+    let standing_by = processes
+        .iter()
+        .filter(|(_, jobs)| {
+            jobs.report()
+                .iter()
+                .any(|job| job.name == "social-dapps-flags" && job.state == JobState::Standby)
+        })
+        .count();
+    assert_eq!(standing_by, 1, "one process fetches, the other stands by");
+
+    // The holder stops; the other process takes the lease and fetches at once
+    // rather than a whole interval later.
+    let holder = processes
+        .iter()
+        .position(|(_, jobs)| {
+            jobs.report()
+                .iter()
+                .any(|job| job.name == "social-dapps-flags" && job.state != JobState::Standby)
+        })
+        .unwrap();
+    let (_, stopped) = processes.remove(holder);
+    stopped.shutdown(Duration::from_secs(5)).await;
+    drop(stopped);
+    let (communities, jobs) = processes.pop().unwrap();
+    jobs.shutdown(Duration::from_secs(5)).await;
+    let jobs = Jobs::with_leases(pool.clone(), leases.clone());
+    let before = fetches.load(Ordering::SeqCst);
+    communities.spawn_flags_jobs_every(
+        &jobs,
+        api.clone(),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while fetches.load(Ordering::SeqCst) == before {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the process that takes the lease fetches without waiting an interval"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let processes = [(communities, jobs)];
+
+    for (_, jobs) in &processes {
+        jobs.shutdown(Duration::from_secs(5)).await;
+    }
     server.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
