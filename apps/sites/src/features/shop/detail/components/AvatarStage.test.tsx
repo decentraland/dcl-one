@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../test-setup";
-// The stage the fitting room and the outfit pages draw their avatar on: which renderer it asks for, what covers it, and
-// where it goes when a renderer fails.
+// The stage the fitting room and the outfit pages draw their avatar on: Bevy on every device with WebGL, Unity only after
+// Bevy failed, what covers the stage, and the still image where neither can draw.
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -18,7 +18,7 @@ const MALE = "urn:decentraland:off-chain:base-avatars:BaseMale";
 const env = vi.hoisted(() => ({ device: "full" as "full" | "lite", reason: "connection-ok" }));
 vi.mock("../lib/pickRenderer", () => ({ pickRenderer: () => ({ renderer: env.device, reason: env.reason }) }));
 
-type StageOptions = Omit<PreviewFrameOptions, "unity" | "unityMode">;
+type StageOptions = Omit<PreviewFrameOptions, "unity" | "bevy" | "unityMode">;
 const OUTFIT: StageOptions = { urns: [HOODIE], profile: "default", bodyShape: MALE, type: "avatar", emote: "fashion", disableBackground: true };
 
 const frame = () => screen.queryByTitle("3D preview") as HTMLIFrameElement | null;
@@ -29,6 +29,25 @@ function fromPreview(data: unknown) {
   act(() => {
     window.dispatchEvent(new MessageEvent("message", { data, source: frame()!.contentWindow, origin: PREVIEW }));
   });
+}
+
+function fromBevy(data: unknown) {
+  act(() => {
+    window.dispatchEvent(new MessageEvent("message", { data, source: frame()!.contentWindow, origin: window.location.origin }));
+  });
+}
+
+const bevyFails = () => fromBevy({ type: "error", payload: { message: "renderer failed to start" } });
+const bevyDraws = () => fromBevy({ type: "load", payload: { renderer: "bevy" } });
+
+function mountsBevy() {
+  expect(new URL(frame()!.src).origin).toBe(window.location.origin);
+  expect(new URL(frame()!.src).pathname).toBe("/avatar-preview/");
+}
+
+function mountsUnity() {
+  expect(new URL(frame()!.src).origin).toBe(PREVIEW);
+  expect(params().get("unity")).toBe("true");
 }
 
 function stage(options: StageOptions = OUTFIT, extra: { unavailable?: React.ReactNode } = {}) {
@@ -49,29 +68,29 @@ afterEach(() => {
 });
 
 describe("the renderer", () => {
-  test("Unity in builder mode where the flag and the device allow it, covered until it draws", () => {
+  test("Bevy in builder mode on a full device, covered until it draws", () => {
     stage();
-    expect(params().get("unity")).toBe("true");
+    mountsBevy();
     expect(params().get("mode")).toBe("builder");
+    expect(params().has("unity")).toBe(false);
     expect(params().getAll("urn")).toEqual([HOODIE]);
     expect(params().get("profile")).toBe("default");
     expect(cover()).not.toBeNull();
-    fromPreview({ type: "load", payload: { renderer: "unity" } });
+    bevyDraws();
     expect(cover()).toBeNull();
   });
 
-  test("Babylon with the flag off, and on a lighter device without waiting for the flag", () => {
-    primeRemoteFlags({ "dapps-unity-wearable-preview": false });
-    stage();
-    expect(params().has("unity")).toBe(false);
-    cleanup();
-
-    primeRemoteFlags(null);
+  test("Bevy on a lighter device too", () => {
     env.device = "lite";
     env.reason = "mobile";
     stage();
-    expect(frame()).not.toBeNull();
-    expect(params().has("unity")).toBe(false);
+    mountsBevy();
+  });
+
+  test("Bevy without waiting for the flag", () => {
+    primeRemoteFlags(null);
+    stage();
+    mountsBevy();
   });
 
   test("without WebGL nothing mounts and the unavailable state shows", () => {
@@ -83,189 +102,188 @@ describe("the renderer", () => {
   });
 });
 
-describe("failures", () => {
-  test("Unity failing to start while the items change gives way to Babylon with the new items", () => {
-    const { change } = stage();
-    fromPreview({ type: "ready" });
-    change({ ...OUTFIT, urns: [HAT] });
-    fromPreview({ type: "error", payload: { message: "unity could not start" } });
-    expect(params().has("unity")).toBe(false);
-    expect(params().getAll("urn")).toEqual([HAT]);
+describe("when Bevy fails", () => {
+  test("a full device with the Unity flag on draws with Unity, covered until it draws", () => {
+    stage();
+    bevyFails();
+    mountsUnity();
+    expect(params().get("mode")).toBe("builder");
+    expect(cover()).not.toBeNull();
+    fromPreview({ type: "load", payload: { renderer: "unity" } });
+    expect(cover()).toBeNull();
+  });
+
+  test("an error after Bevy drew does the same as one before it", () => {
+    stage();
+    fromBevy({ type: "ready" });
+    bevyDraws();
+    expect(cover()).toBeNull();
+    bevyFails();
+    mountsUnity();
     expect(cover()).not.toBeNull();
   });
 
-  test("Unity failing gives way to Babylon, which stays for later changes", () => {
-    const { change } = stage();
-    fromPreview({ type: "error", payload: { message: "unity failed" } });
-    expect(params().has("unity")).toBe(false);
-    fromPreview({ type: "ready" });
-    change({ ...OUTFIT, urns: [HAT] });
-    expect(params().has("unity")).toBe(false);
-  });
-
-  test("Unity silent for 45 seconds gives way to Babylon, which has no timeout", () => {
+  test("silent for 45 seconds counts as a failure", () => {
     vi.useFakeTimers();
     stage();
     act(() => vi.advanceTimersByTime(45_000));
-    expect(params().has("unity")).toBe(false);
-    act(() => vi.advanceTimersByTime(10 * 60_000));
-    expect(frame()).not.toBeNull();
+    mountsUnity();
+  });
+
+  test("silent for 45 seconds on a light device shows the unavailable state and never mounts Unity", () => {
+    vi.useFakeTimers();
+    env.device = "lite";
+    env.reason = "mobile";
+    stage(OUTFIT, { unavailable: <span data-testid="unavailable" /> });
+    mountsBevy();
+    act(() => vi.advanceTimersByTime(45_000));
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+  });
+
+  test("with the Unity flag off the unavailable state shows and no frame is mounted", () => {
+    primeRemoteFlags({ "dapps-unity-wearable-preview": false });
+    stage(OUTFIT, { unavailable: <span data-testid="unavailable" /> });
+    bevyFails();
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+    expect(cover()).toBeNull();
+  });
+
+  test("an error after Bevy has drawn is that visit's alone: the next change of options mounts Bevy again", () => {
+    env.device = "lite";
+    const { change } = stage();
+    mountsBevy();
+    bevyDraws();
+    bevyFails();
+    expect(frame()).toBeNull();
+    change({ ...OUTFIT, urns: [HOODIE, HAT] });
+    mountsBevy();
+    expect(params().getAll("urn")).toEqual([HOODIE, HAT]);
+  });
+
+  test("an error for a change of options on a frame that drew before fails those options only", () => {
+    env.device = "lite";
+    const { change } = stage();
+    bevyDraws();
+    change({ ...OUTFIT, urns: [HOODIE, HAT] });
+    bevyFails();
+    expect(frame()).toBeNull();
+    change(OUTFIT);
+    mountsBevy();
+    expect(params().getAll("urn")).toEqual([HOODIE]);
+  });
+
+  test("a Bevy that never started stays failed across a change of options", () => {
+    env.device = "lite";
+    const { change } = stage();
+    bevyFails();
+    expect(frame()).toBeNull();
+    change({ ...OUTFIT, urns: [HOODIE, HAT] });
+    expect(frame()).toBeNull();
+  });
+
+  test("on a lighter device the unavailable state shows and no frame is mounted", () => {
+    env.device = "lite";
+    env.reason = "mobile";
+    stage(OUTFIT, { unavailable: <span data-testid="unavailable" /> });
+    bevyFails();
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+  });
+
+  test("the cover stands in for the unavailable state when none is given", () => {
+    primeRemoteFlags({ "dapps-unity-wearable-preview": false });
+    stage();
+    bevyFails();
+    expect(frame()).toBeNull();
     expect(cover()).not.toBeNull();
   });
 
-  test("Babylon failing takes the stage down for those items, and the next change tries again", () => {
-    primeRemoteFlags({ "dapps-unity-wearable-preview": false });
+  test("Unity failing too shows the unavailable state, for the rest of the stage's life", () => {
     const { change } = stage(OUTFIT, { unavailable: <span data-testid="unavailable" /> });
-    fromPreview({ type: "error", payload: { message: "not found" } });
+    bevyFails();
+    fromPreview({ type: "error", payload: { message: "unity failed" } });
     expect(frame()).toBeNull();
     expect(screen.queryByTestId("unavailable")).not.toBeNull();
-
     change({ ...OUTFIT, urns: [HAT] });
-    expect(frame()).not.toBeNull();
+    expect(frame()).toBeNull();
+  });
+
+  test("while the items change Unity gets the new items", () => {
+    const { change } = stage();
+    fromBevy({ type: "ready" });
+    change({ ...OUTFIT, urns: [HAT] });
+    bevyFails();
+    mountsUnity();
     expect(params().getAll("urn")).toEqual([HAT]);
     expect(cover()).not.toBeNull();
   });
-});
 
-describe("coming back to options seen before", () => {
-  test("drawn, then away to options that failed: back again it is covered until the new iframe draws", () => {
-    primeRemoteFlags({ "dapps-unity-wearable-preview": false });
-    const { change } = stage(OUTFIT, { unavailable: <span data-testid="unavailable" /> });
+  test("Unity stays for later changes: Bevy is not asked for again", () => {
+    const { change } = stage();
+    bevyFails();
     fromPreview({ type: "ready" });
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    expect(cover()).toBeNull();
-
     change({ ...OUTFIT, urns: [HAT] });
-    fromPreview({ type: "error", payload: { message: "not found" } });
-    expect(frame()).toBeNull();
-
-    change(OUTFIT);
-    expect(frame()).not.toBeNull();
-    expect(cover()).not.toBeNull();
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    expect(cover()).toBeNull();
-  });
-
-  test("failed, then away to options that drew: back again it mounts and tries them once more", () => {
-    primeRemoteFlags({ "dapps-unity-wearable-preview": false });
-    const { change } = stage({ ...OUTFIT, urns: [HAT] }, { unavailable: <span data-testid="unavailable" /> });
-    fromPreview({ type: "error", payload: { message: "not found" } });
-    expect(frame()).toBeNull();
-
-    change(OUTFIT);
-    fromPreview({ type: "ready" });
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    expect(cover()).toBeNull();
-
-    change({ ...OUTFIT, urns: [HAT] });
-    expect(frame()).not.toBeNull();
-    expect(screen.queryByTestId("unavailable")).toBeNull();
-    expect(cover()).not.toBeNull();
+    mountsUnity();
   });
 });
 
 describe("changes", () => {
-  test("under Unity a drawn frame that boots again is covered until its replacement draws, the items unchanged", () => {
-    stage();
-    fromPreview({ type: "ready" });
-    fromPreview({ type: "load", payload: { renderer: "unity" } });
-    expect(cover()).toBeNull();
-    const first = frame()!.contentWindow;
-
-    fromPreview({ type: "ready" });
-    expect(frame()!.contentWindow).not.toBe(first);
-    expect(cover()).not.toBeNull();
-    fromPreview({ type: "ready" });
-    fromPreview({ type: "load", payload: { renderer: "unity" } });
-    expect(cover()).toBeNull();
-  });
-
-  test("under Unity two quick changes: the first scene's answer does not uncover the second", () => {
-    const { change } = stage();
-    fromPreview({ type: "ready" });
-    fromPreview({ type: "load", payload: { renderer: "unity" } });
-    expect(cover()).toBeNull();
-
-    change({ ...OUTFIT, urns: [HAT] });
-    change({ ...OUTFIT, urns: [HOODIE, HAT] });
-    fromPreview({ type: "load", payload: { renderer: "unity" } });
-    expect(cover()).not.toBeNull();
-    fromPreview({ type: "load", payload: { renderer: "unity" } });
-    expect(cover()).toBeNull();
-  });
-
-  test("a new Unity mode is a new frame, covered until it draws", () => {
-    const view = render(<AvatarStage options={OUTFIT} unityMode="builder" cover={<span data-testid="cover" />} />);
-    const first = frame()!.contentWindow;
-    fromPreview({ type: "load", payload: { renderer: "unity" } });
-    expect(cover()).toBeNull();
-
-    view.rerender(<AvatarStage options={OUTFIT} unityMode="marketplace" cover={<span data-testid="cover" />} />);
-    expect(frame()!.contentWindow).not.toBe(first);
-    expect(params().get("mode")).toBe("marketplace");
-    expect(cover()).not.toBeNull();
-  });
-
   test("new items reload the scene in the same iframe, covered again until it draws", () => {
-    primeRemoteFlags({ "dapps-unity-wearable-preview": false });
     const { change } = stage();
     const win = frame()!.contentWindow!;
     const posted = vi.spyOn(win, "postMessage");
-    fromPreview({ type: "ready" });
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
+    fromBevy({ type: "ready" });
+    bevyDraws();
     expect(cover()).toBeNull();
 
     change({ ...OUTFIT, urns: [HOODIE, HAT] });
     expect(frame()!.contentWindow).toBe(win);
     expect(posted.mock.calls.at(-1)![0]).toMatchObject({ type: "update", payload: { options: { urns: [HOODIE, HAT] } } });
     expect(cover()).not.toBeNull();
-    fromPreview({ type: "load", payload: { renderer: "babylon" } });
-    expect(cover()).toBeNull();
-  });
-});
-
-describe("the Bevy avatar preview", () => {
-  const fromBevy = (data: unknown) =>
-    act(() => {
-      window.dispatchEvent(new MessageEvent("message", { data, source: frame()!.contentWindow, origin: window.location.origin }));
-    });
-
-  test("with its flag on, a full device draws with Bevy in the stage's mode, before Unity", () => {
-    primeRemoteFlags({ "dapps-unity-wearable-preview": true, "dapps-shop-bevy-avatar-preview": true });
-    stage();
-    expect(new URL(frame()!.src).pathname).toBe("/avatar-preview/");
-    expect(params().get("mode")).toBe("builder");
-    expect(params().has("unity")).toBe(false);
-    fromBevy({ type: "load", payload: { renderer: "bevy" } });
+    bevyDraws();
     expect(cover()).toBeNull();
   });
 
-  test("Bevy failing gives way to Unity, and Unity failing then to Babylon", () => {
-    primeRemoteFlags({ "dapps-unity-wearable-preview": true, "dapps-shop-bevy-avatar-preview": true });
-    stage();
-    fromBevy({ type: "error", payload: { message: "renderer failed to start" } });
-    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
-    expect(params().get("unity")).toBe("true");
+  test("two quick changes: the first scene's answer does not uncover the second", () => {
+    const { change } = stage();
+    fromBevy({ type: "ready" });
+    bevyDraws();
+    expect(cover()).toBeNull();
+
+    change({ ...OUTFIT, urns: [HAT] });
+    change({ ...OUTFIT, urns: [HOODIE, HAT] });
+    bevyDraws();
     expect(cover()).not.toBeNull();
-    fromPreview({ type: "error", payload: { message: "unity failed" } });
-    expect(params().has("unity")).toBe(false);
+    bevyDraws();
+    expect(cover()).toBeNull();
   });
 
-  test("Bevy silent for 45 seconds gives way too", () => {
-    vi.useFakeTimers();
-    primeRemoteFlags({ "dapps-unity-wearable-preview": false, "dapps-shop-bevy-avatar-preview": true });
+  test("a drawn frame that boots again is covered until its replacement draws, the items unchanged", () => {
     stage();
-    act(() => vi.advanceTimersByTime(45_000));
-    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
-    expect(params().has("unity")).toBe(false);
+    fromBevy({ type: "ready" });
+    bevyDraws();
+    expect(cover()).toBeNull();
+    const first = frame()!.contentWindow;
+
+    fromBevy({ type: "ready" });
+    expect(frame()!.contentWindow).not.toBe(first);
+    expect(cover()).not.toBeNull();
+    fromBevy({ type: "ready" });
+    bevyDraws();
+    expect(cover()).toBeNull();
   });
 
-  test("a lighter device draws with Babylon whatever the flag says", () => {
-    primeRemoteFlags({ "dapps-shop-bevy-avatar-preview": true });
-    env.device = "lite";
-    env.reason = "mobile";
-    stage();
-    expect(new URL(frame()!.src).origin).toBe(PREVIEW);
-    expect(params().has("unity")).toBe(false);
+  test("a new mode is a new frame, covered until it draws", () => {
+    const view = render(<AvatarStage options={OUTFIT} unityMode="builder" cover={<span data-testid="cover" />} />);
+    const first = frame()!.contentWindow;
+    bevyDraws();
+    expect(cover()).toBeNull();
+
+    view.rerender(<AvatarStage options={OUTFIT} unityMode="marketplace" cover={<span data-testid="cover" />} />);
+    expect(frame()!.contentWindow).not.toBe(first);
+    expect(params().get("mode")).toBe("marketplace");
+    expect(cover()).not.toBeNull();
   });
 });
