@@ -190,7 +190,7 @@ test('the loops fade out while the glider closes and keep their level for the ne
 })
 
 test('the loops play at the player, around the glider over its head, not at constant volume across the scene', () => {
-  const sources = gliderLoopSources(engine.PlayerEntity)
+  const sources = gliderLoopSources()
   assert.deepEqual(sources.map((s) => s.audioSource.audioClipUrl), [GLIDER_LOOPS.idle, GLIDER_LOOPS.moving])
   for (const { audioSource, transform } of sources) {
     assert.deepEqual(audioSource, { audioClipUrl: audioSource.audioClipUrl, loop: true, playing: false, volume: 0, global: false })

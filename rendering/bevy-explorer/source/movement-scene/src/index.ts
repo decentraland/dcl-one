@@ -194,7 +194,7 @@ const gliderLoops: { entity: Entity; written: GliderLoop }[] = [];
 
 // The loops' sources exist from the start, stopped, so their clips are loaded before the first glide.
 function initGliderLoops() {
-  for (const { audioSource, transform } of gliderLoopSources(engine.PlayerEntity)) {
+  for (const { audioSource, transform } of gliderLoopSources()) {
     const entity = engine.addEntity();
     Transform.create(entity, transform);
     AudioSource.create(entity, audioSource);
