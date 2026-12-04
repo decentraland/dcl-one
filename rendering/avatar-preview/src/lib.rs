@@ -201,12 +201,11 @@ fn setup_stage(mut commands: Commands, orbit: Res<OrbitCamera>, flags: Res<Stage
         // the subject and the stage (its floors and boundaries)
         stage::live_layers(),
         PreviewCamera,
+        // the simulation ranks avatars from this camera: the preview's camera is no
+        // `PrimaryCamera`, which would bring in the Explorer's highlight pass
+        avatar::spring_bones::SpringBonesCamera,
     ));
     dress_camera(&mut camera, &flags);
-    let camera = camera.id();
-    // the simulation ranks avatars from this camera: the preview's camera is no `PrimaryCamera`,
-    // which would bring in the Explorer's highlight pass
-    commands.insert_resource(avatar::spring_bones::SpringBonesCamera(camera));
 }
 
 /// The preview's look on a camera: the Explorer's camera components, the exposure, and the bloom,

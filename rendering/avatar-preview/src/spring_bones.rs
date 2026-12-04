@@ -9,7 +9,7 @@ use std::{
 };
 
 use avatar::{
-    spring_bones::{chains::DEFAULT_PARAMS, SpringChains, SpringSimulation},
+    spring_bones::{chains::DEFAULT_PARAMS, sim, SpringChains, SpringSimulation},
     AvatarShape,
 };
 use bevy::{
@@ -267,9 +267,12 @@ impl SpringBonesSettling {
         self.still_for >= SETTLE_TIME
     }
 
-    /// One frame, `dt` seconds after the one before.
+    /// One frame, `dt` seconds after the one before. A frame too long for the simulation to step
+    /// holds the pose, which says nothing about rest: it starts the count again.
     fn step(&mut self, tips: Vec<[f32; 3]>, simulated: bool, dt: f32) {
+        let stepped = dt <= sim::MAX_SUBSTEPS as f32 * sim::FIXED_STEP;
         let still = simulated
+            && stepped
             && tips.len() == self.last.len()
             && tips.iter().zip(&self.last).all(|(a, b)| {
                 Vec3::from_array(*a).distance(Vec3::from_array(*b)) <= STILL_SPEED * dt
@@ -415,8 +418,8 @@ mod tests {
     #[test]
     fn bones_count_as_settled_after_a_time_at_rest_while_simulated() {
         let at = |y: f32| vec![[0.0, y, 0.0]];
-        // the same rule at 144, 60 and 15 frames a second
-        for rate in [144.0_f32, 60.0, 15.0] {
+        // the same rule at 144, 60 and 20 frames a second (at 15 or fewer the simulation skips every frame)
+        for rate in [144.0_f32, 60.0, 20.0] {
             let dt = 1.0 / rate;
             let frames = (SETTLE_TIME * rate).ceil() as usize + 1;
             let mut settling = SpringBonesSettling::default();
@@ -446,6 +449,13 @@ mod tests {
             }
             assert!(!settling.settled(), "{rate} Hz");
         }
+        // one long frame the simulation skips, with the pose held, is no time at rest
+        let mut hitch = SpringBonesSettling::default();
+        hitch.step(at(0.0), true, 1.0 / 60.0);
+        hitch.step(at(0.0), true, 0.25);
+        assert!(!hitch.settled());
+        hitch.step(at(0.0), true, 0.25);
+        assert!(!hitch.settled());
         // nothing in view to wait for
         let mut empty = SpringBonesSettling::default();
         for _ in 0..20 {
