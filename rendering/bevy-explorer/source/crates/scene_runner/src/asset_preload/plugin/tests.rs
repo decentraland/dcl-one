@@ -55,6 +55,14 @@ fn app_with_preloaded_step() -> (App, Entity) {
 /// A scene whose content lists one step sound, and the entity of its `AssetLoad` of that file.
 /// The reader serves `step` as the file's bytes, or nothing (the file is missing) when `None`.
 fn app_with_asset_load_of_step(step: Option<Vec<u8>>) -> (App, Entity) {
+    let mut app = app_with_scene_listing_step(step);
+    let asset_load = spawn_asset_load_of_step(&mut app);
+    (app, asset_load)
+}
+
+/// An app with kira's audio assets whose scene content lists one step sound, before any
+/// `AssetLoad`. The reader serves `step` as the file's bytes, or nothing when `None`.
+fn app_with_scene_listing_step(step: Option<Vec<u8>>) -> App {
     let files = Dir::default();
     if let Some(step) = step {
         files.insert_asset(&step_path(), step);
@@ -94,7 +102,11 @@ fn app_with_asset_load_of_step(step: Option<Vec<u8>>) -> (App, Entity) {
         None,
         None,
     );
+    app
+}
 
+/// Spawns the scene and its `AssetLoad` of the step sound, and returns the `AssetLoad` entity.
+fn spawn_asset_load_of_step(app: &mut App) -> Entity {
     let world = app.world_mut();
     let root = world.spawn_empty().id();
     let context = RendererSceneContext::new(
@@ -117,7 +129,7 @@ fn app_with_asset_load_of_step(step: Option<Vec<u8>>) -> (App, Entity) {
         false,
     );
     world.entity_mut(root).insert(context);
-    let asset_load = world
+    world
         .spawn((
             ContainerEntity {
                 container: root,
@@ -131,8 +143,7 @@ fn app_with_asset_load_of_step(step: Option<Vec<u8>>) -> (App, Entity) {
                 assets: vec![STEP_FILE.to_owned()],
             },
         ))
-        .id();
-    (app, asset_load)
+        .id()
 }
 
 /// Runs the app until the step sound's load settles and its load state is reported.
@@ -218,4 +229,24 @@ fn an_asset_loaded_audio_file_that_fails_to_load_is_not_held() {
         "a failed load leaves no `PreloadedAudio`, so movement sounds load the file by itself"
     );
     assert!(held_step(&app).is_none(), "nothing holds the failed load");
+}
+
+#[test]
+fn an_app_without_a_render_app_loads_an_asset_loaded_audio_file_and_does_not_hold_it() {
+    let mut app = app_with_scene_listing_step(Some(silent_wav()));
+    // kira's assets are registered, so only `NoRenderApp` marks this app as the headless server
+    app.insert_resource(NoRenderApp);
+    spawn_asset_load_of_step(&mut app);
+    update_until_reported(&mut app);
+
+    let mut preloaded = app.world_mut().query::<&PreloadedAudio>();
+    assert_eq!(
+        preloaded.iter(app.world()).count(),
+        0,
+        "an app without a render app plays no sound, so it keeps no `PreloadedAudio`"
+    );
+    assert!(
+        held_step(&app).is_none(),
+        "the step sound is dropped once loaded"
+    );
 }
