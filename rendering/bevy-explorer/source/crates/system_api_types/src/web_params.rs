@@ -4,7 +4,7 @@
 //! from the `--help` text — joined with the web-only fact this module owns, how the value gets
 //! from the entry url to the engine ([`Delivery`]). Exported to the react page alongside the
 //! ts-rs types (scripts/gen-ts-bindings.sh writes `webParamTable.ts` into
-//! react-web/src/engine/generated), so the host page reads the same table the engine is built
+//! library/explorer-core/engine/generated), so the host page reads the same table the engine is built
 //! from. Whether a LINK may set a param is the front-end's policy, not the engine's (react-web
 //! lib/launchGate.ts — a different host, e.g. the editor, trusts different things).
 
@@ -64,8 +64,9 @@ pub struct WebParam {
     pub doc: String,
 }
 
-/// The portable scene set that runs when `--portables` / `?portables=` is absent.
-pub const DEFAULT_PORTABLES: &str = "basiccontroller.dcl.eth";
+/// The portable scene set that runs when `--portables` / `?portables=` is absent and the host
+/// ships no movement scene (`bundled_portables`): the movement scene's world.
+pub const DEFAULT_PORTABLES: &str = "movecontroller.dcl.eth";
 
 /// The web-only half of a parameter's declaration, keyed by the [`LaunchOptions`] field.
 fn delivery(field: &str) -> Delivery {
@@ -79,13 +80,19 @@ fn delivery(field: &str) -> Delivery {
         | "portables"
         | "preview"
         | "imposter_source"
+        | "bevy_variants"
         | "content_server"
         | "log_fps"
         | "gpu_bytes_per_frame"
         | "compute_threads"
-        | "autopilot" => Launch,
-        "editor" | "hold_world" | "session_id" | "campaign_anon_user_id" => Host,
-        "base_domain" => Resolved,
+        | "autopilot"
+        | "autopilot_walk_to"
+        | "autopilot_avatars"
+        | "ff" => Launch,
+        "editor" | "hold_world" | "session_id" | "campaign_anon_user_id" | "bundled_portables" => {
+            Host
+        }
+        "base_domain" | "gateway" => Resolved,
         other => {
             panic!("launch option `{other}` has no web delivery — add it to web_params::delivery")
         }

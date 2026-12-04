@@ -1,4 +1,5 @@
 pub mod name_color;
+pub mod outfits;
 
 use std::{io::Read, path::PathBuf, sync::Arc};
 
@@ -16,10 +17,7 @@ use multihash_codetable::MultihashDigest;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    global_crdt::GlobalCrdtState,
-    profile::name_color::{name_color_from_address, UNCLAIMED_NAME_COLOR},
-};
+use crate::{global_crdt::GlobalCrdtState, profile::name_color::name_color};
 
 use super::{
     broadcast,
@@ -28,10 +26,14 @@ use super::{
     TransportType,
 };
 use common::{
-    profile::{AvatarColor, AvatarEmote, AvatarSnapshots, LambdaProfiles, SerializedProfile},
+    profile::{
+        AvatarColor, AvatarEmote, AvatarSnapshots, CompactProfile, LambdaProfiles,
+        SerializedProfile,
+    },
     rpc::{RpcCallEvent, RpcEventSender, RpcResultSender, RpcStreamSender},
+    runtime_analytics::RuntimeAnalytics,
     sets::SceneSets,
-    structs::{AppConfig, PrimaryUser},
+    structs::{AppConfig, PlayerAddress, PrimaryUser},
     util::{TaskCompat, TaskExt},
 };
 use common::{rpc::RpcCall, util::AsH160};
@@ -41,7 +43,9 @@ use dcl_component::{
     },
     SceneComponentId, SceneEntityId,
 };
-use system_bridge::{ProfileChangedEvent, SystemApi};
+use system_bridge::{
+    ProfileChangedEvent, SetAvatarData, SetAvatarError, SetAvatarResult, SystemApi,
+};
 use wallet::Wallet;
 
 use bevy_console::ConsoleCommand;
@@ -51,22 +55,42 @@ pub struct UserProfilePlugin;
 
 impl Plugin for UserProfilePlugin {
     fn build(&self, app: &mut App) {
+        app.add_event::<RuntimeAnalytics>();
         app.add_systems(
             Update,
             (
-                (drive_profile_fetches, request_missing_profiles).chain(),
+                (
+                    drive_profile_fetches,
+                    request_missing_profiles,
+                    serve_compact_profiles,
+                )
+                    .chain(),
                 process_profile_events,
             )
                 .before(process_transport_updates), // .in_set(TODO)
         );
-        app.add_systems(Update, (pipe_profile_changes_to_scene, process_profile));
-
-        // a server has no real local player: never insert/announce/deploy the fake
-        // player's profile or write PLAYER identity into scene crdts
-        if !common::structs::server_mode() {
+        app.add_systems(Update, outfits::process_outfits)
+            .init_resource::<outfits::OutfitsState>();
+        if common::structs::server_mode() {
+            // A server never publishes or deploys a local player.
             app.add_systems(
                 Update,
-                setup_primary_profile.in_set(SceneSets::RestrictedActions), // in restricted actions so we get profile updates from login before a scene tick runs
+                (process_profile, pipe_profile_changes_to_scene)
+                    .chain()
+                    .in_set(SceneSets::RestrictedActions),
+            );
+        } else {
+            // Queue edits, settle the upload and refresh PLAYER before notifying scene readers.
+            app.add_systems(
+                Update,
+                (
+                    process_profile,
+                    drive_profile_deploys,
+                    setup_primary_profile,
+                    pipe_profile_changes_to_scene,
+                )
+                    .chain()
+                    .in_set(SceneSets::RestrictedActions),
             );
         }
 
@@ -75,31 +99,36 @@ impl Plugin for UserProfilePlugin {
                 title: "Entity requests / profiles",
                 query: "/profile_requests",
                 fields: &[
-                    ("Registry POSTs", "posts"),
+                    ("Catalyst POSTs", "posts"),
                     ("Single-profile POSTs", "single"),
                     ("Aggregated POSTs", "aggregated"),
                     ("Last batch size", "lastBatch"),
                     ("Mean batch size", "meanBatch"),
-                    ("Registry batches in flight", "inFlight"),
-                    ("Catalyst fallbacks in flight", "fallbacks"),
+                    ("Batches in flight", "inFlight"),
+                    ("Compact POSTs", "compact"),
+                    ("Compact source", "compactSource"),
+                    ("Compact route missing", "compactUnsupported"),
                     ("Unresolved cached profiles", "unresolved"),
+                    ("Own profile version", "ownVersion"),
+                    ("Version other players see", "peerVersion"),
+                    ("Own profile deploy pending", "deployPending"),
+                    ("Outfits deploys in flight", "outfitsInFlight"),
+                    ("Last outfits deploy", "lastOutfitsDeploy"),
                 ],
                 actions: &[],
                 inputs: &[],
             });
         app.insert_resource(CurrentUserProfile::default());
-        app.init_resource::<ProfileCache>()
-            .init_resource::<ProfileMetaCache>()
-            .add_event::<ProfileDeployedEvent>();
+        app.init_resource::<ProfileCache>();
     }
 }
 
 /// Pacing for the fetch cascade: how long an unsatisfied entry waits after its last
 /// cascade concluded before running another. Covers both failure retry (without it one
 /// transient error would leave an address unresolvable for the engine's whole uptime)
-/// and the convergence re-probe of data the registry hasn't confirmed yet.
+/// and the re-probe of data still behind the announced version.
 const PROFILE_FETCH_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
-/// The registry serves many ids per request; keep a batch well under any server-side cap
+/// The catalyst serves many ids per request; keep a batch well under any server-side cap
 /// and split anything longer across requests.
 const PROFILE_REQUEST_BATCH: usize = 100;
 /// An entry nobody has asked about for this long is dropped (and its fetch retries with
@@ -114,7 +143,17 @@ const PROFILE_EVICT_AFTER: std::time::Duration = std::time::Duration::from_secs(
 enum ProfileSource {
     Peer,
     Catalyst,
-    Registry,
+}
+
+/// How much of a profile a reader needs. Declared smallest first so the derived `Ord`
+/// keeps the larger of two asks.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+enum ProfileTier {
+    /// Name, claimed-name flag, name colour and face: a list row
+    #[default]
+    Compact,
+    /// The whole profile: an avatar to render, a passport
+    Full,
 }
 
 fn profile_is_guest(profile: &UserProfile) -> bool {
@@ -127,9 +166,13 @@ struct ProfileEntry {
     announced: u32,
     /// best data we hold and where it came from
     data: Option<(Box<UserProfile>, ProfileSource)>,
-    /// fetch strategy currently in flight (`Registry` = member of a batch POST,
-    /// `Catalyst` = a single GET); p2p is fire-and-forget, tracked by `last_p2p`
-    fetching: Option<ProfileSource>,
+    /// the most any reader has asked of this address
+    wanted: ProfileTier,
+    /// the compact tier's answer, held only while no full data is
+    compact: Option<CompactProfile>,
+    /// the tier of the catalyst POST holding this address, while one is in flight; p2p is
+    /// fire-and-forget, tracked by `last_p2p`
+    fetching: Option<ProfileTier>,
     /// when the next cascade may start; None = due now. Irrelevant once satisfied.
     next_fetch: Option<web_time::Instant>,
     /// `time.elapsed_secs_f64()` of the last `ProfileRequest` sent to the peer
@@ -143,13 +186,19 @@ impl ProfileEntry {
         self.data.as_ref().map(|(profile, _)| profile.as_ref())
     }
 
-    /// nothing better to look for: registry-confirmed data, or a guest peer's own
-    /// answer (which no registry will ever hold), at the announced version
+    /// nothing better to look for. A compact reader takes any data; a full reader takes
+    /// the catalyst's answer, or a throwaway guest's own answer, at the announced version: a
+    /// throwaway guest's profile is never on the catalyst, and says nothing about web3. A guest
+    /// account's is on the catalyst, so its own answer is only a stand-in, as any account's.
     fn satisfied(&self) -> bool {
+        if self.wanted == ProfileTier::Compact {
+            return self.data.is_some() || self.compact.is_some();
+        }
         self.data.as_ref().is_some_and(|(profile, source)| {
             profile.version >= self.announced
-                && (*source == ProfileSource::Registry
-                    || (*source == ProfileSource::Peer && profile_is_guest(profile)))
+                && (*source == ProfileSource::Catalyst
+                    || (*source == ProfileSource::Peer
+                        && profile.content.has_connected_web3.is_none()))
         })
     }
 
@@ -161,24 +210,40 @@ impl ProfileEntry {
         !self.satisfied() && self.fetching.is_none() && self.due(now)
     }
 
+    /// a cascade has concluded with nothing a reader of `tier` can use, and its retry isn't due
+    /// yet
+    fn missing(&self, tier: ProfileTier, now: web_time::Instant) -> bool {
+        let held = match tier {
+            ProfileTier::Compact => self.data.is_some() || self.compact.is_some(),
+            ProfileTier::Full => self.data.is_some(),
+        };
+        !held && self.fetching.is_none() && !self.due(now)
+    }
+
+    /// the POST this entry's next fetch goes in: full for everyone once the catalyst has
+    /// shown it serves no compact profiles
+    fn fetch_tier(&self, compact_unsupported: bool) -> ProfileTier {
+        if compact_unsupported {
+            ProfileTier::Full
+        } else {
+            self.wanted
+        }
+    }
+
+    /// raise what readers need; asking for more than was fetched makes the next fetch due
+    fn want(&mut self, tier: ProfileTier) {
+        if tier > self.wanted {
+            self.wanted = tier;
+            self.next_fetch = None;
+        }
+    }
+
     /// nobody has accessed it within `PROFILE_EVICT_AFTER`, and no fetch is in flight
     fn evictable(&self, now: web_time::Instant) -> bool {
         self.fetching.is_none()
             && self
                 .last_access
                 .is_none_or(|at| now.saturating_duration_since(at) >= PROFILE_EVICT_AFTER)
-    }
-
-    /// catalyst is worth asking when we hold nothing, hold only p2p data, or are behind
-    /// the announcement; catalyst-sourced data at the announced version re-probes the
-    /// registry alone
-    fn include_catalyst(&self) -> bool {
-        match &self.data {
-            None => true,
-            Some((profile, _)) if profile.version < self.announced => true,
-            Some((_, ProfileSource::Peer)) => true,
-            _ => false,
-        }
     }
 
     /// accept a newer version from anywhere, and an equal version only from a more
@@ -195,8 +260,25 @@ impl ProfileEntry {
         };
         if improvement {
             self.data = Some((Box::new(profile), source));
+            self.compact = None;
         }
         improvement
+    }
+
+    /// a compact POST holding this address has landed; full data, once held, is never
+    /// replaced by it. A reader that asked for the full profile meanwhile gets that fetch
+    /// at once, anything else unsatisfied waits out the retry.
+    fn apply_compact(&mut self, compact: Option<CompactProfile>, now: web_time::Instant) {
+        self.fetching = None;
+        if self.data.is_none() {
+            if let Some(compact) = compact {
+                self.compact = Some(compact);
+            }
+        }
+        if !self.satisfied() {
+            self.next_fetch =
+                (self.wanted == ProfileTier::Compact).then(|| now + PROFILE_FETCH_RETRY);
+        }
     }
 
     /// hold the data one version behind the announcement so the fetch cascade comes due:
@@ -238,15 +320,33 @@ impl ProfileEntry {
     }
 }
 
-type CatalystFetch = Task<Result<Option<UserProfile>, anyhow::Error>>;
-type RegistryBatch = Task<Vec<(Address, Result<Option<UserProfile>, anyhow::Error>)>>;
+type ProfileBatch = (
+    web_time::Instant,
+    Task<Vec<(Address, Result<Option<UserProfile>, anyhow::Error>)>>,
+);
+type CompactAnswer = Result<Vec<(Address, Option<CompactProfile>)>, CompactFetchError>;
+
+struct CompactBatch {
+    addresses: Vec<Address>,
+    task: Task<CompactAnswer>,
+    started: web_time::Instant,
+}
+
+enum CompactFetchError {
+    /// The catalyst has no compact route (Decentraland's catalysts)
+    Unsupported,
+    Failed(anyhow::Error),
+}
 
 #[derive(Resource, Default)]
 pub struct ProfileCache {
     entries: HashMap<Address, ProfileEntry>,
     requests: ProfileRequestCounts,
-    registry_batches: Vec<RegistryBatch>,
-    catalyst_fetches: HashMap<Address, CatalystFetch>,
+    batches: Vec<ProfileBatch>,
+    compact_batches: Vec<CompactBatch>,
+    /// the compact source answered a compact POST as an unknown route: compact readers are
+    /// served from full profiles for the rest of the session
+    compact_unsupported: bool,
 }
 
 #[derive(Default)]
@@ -255,31 +355,139 @@ struct ProfileRequestCounts {
     aggregated: u64,
     addresses: u64,
     last_batch: usize,
+    compact: u64,
 }
 
-/// Read profile registry batching and outstanding fetches.
+/// Read profile batching, outstanding fetches and our own profile's deploy state.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/profile_requests")]
 struct ProfileRequestsCommand;
 
-fn profile_requests(mut input: ConsoleCommand<ProfileRequestsCommand>, cache: Res<ProfileCache>) {
+fn profile_requests(
+    mut input: ConsoleCommand<ProfileRequestsCommand>,
+    cache: Res<ProfileCache>,
+    current: Res<CurrentUserProfile>,
+    outfits: Res<outfits::OutfitsState>,
+) {
     if let Some(Ok(_)) = input.take() {
         let counts = &cache.requests;
+        let last_outfits_deploy = outfits.last_deploy.as_ref().map(|result| match result {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => format!("failed: {e}"),
+        });
         let posts = counts.single + counts.aggregated;
         input.reply_ok(serde_json::json!({"posts": posts, "single": counts.single, "aggregated": counts.aggregated,
             "lastBatch": counts.last_batch, "meanBatch": (posts > 0).then(|| counts.addresses as f64 / posts as f64),
-            "unavailable": {"meanBatch": "No profile registry requests yet"},
-            "inFlight": cache.registry_batches.len(), "fallbacks": cache.catalyst_fetches.len(),
-            "unresolved": cache.entries.values().filter(|entry| entry.data.is_none()).count()}).to_string());
+            "unavailable": {"meanBatch": "No profile requests yet", "ownVersion": "Not signed in", "peerVersion": "Not signed in",
+                "lastOutfitsDeploy": "No outfits deployed yet"},
+            "outfitsInFlight": outfits.deploys_in_flight(), "lastOutfitsDeploy": last_outfits_deploy,
+            "compact": counts.compact, "compactSource": compact_source(&lambdas_url()),
+            "compactUnsupported": cache.compact_unsupported,
+            "inFlight": cache.batches.len() + cache.compact_batches.len(),
+            "unresolved": cache.entries.values().filter(|entry| entry.data.is_none() && entry.compact.is_none()).count(),
+            "ownVersion": current.profile.as_ref().map(|profile| profile.version),
+            "peerVersion": current.peer_profile().map(|profile| profile.version),
+            "deployPending": current.saves.active.is_some() || !current.saves.queued.is_empty()}).to_string());
     }
 }
 
 impl ProfileCache {
-    /// the entry for `address`, created if missing, marked as accessed now
-    fn touch(&mut self, address: Address) -> &mut ProfileEntry {
+    /// the entry for `address`, created if missing, marked as accessed now by a reader that
+    /// needs `tier` of it
+    fn touch(&mut self, address: Address, tier: ProfileTier) -> &mut ProfileEntry {
         let entry = self.entries.entry(address).or_default();
         entry.last_access = Some(web_time::Instant::now());
+        entry.want(tier);
         entry
+    }
+
+    fn get_compact(
+        &mut self,
+        address: Address,
+    ) -> Result<Option<CompactProfile>, ProfileMissingError> {
+        let entry = self.touch(address, ProfileTier::Compact);
+        if entry.missing(ProfileTier::Compact, web_time::Instant::now()) {
+            return Err(ProfileMissingError);
+        }
+        Ok(entry
+            .profile()
+            .map(|profile| CompactProfile::from(&profile.content))
+            .or_else(|| entry.compact.clone()))
+    }
+
+    /// One `getCompactProfiles` request: None while any of its addresses is still being
+    /// fetched (all of them are asked each time, so they batch together), then the compact
+    /// profiles of those that resolved, in request order.
+    fn compact_answer(&mut self, addresses: &[Address]) -> Option<Vec<CompactProfile>> {
+        let mut settled = true;
+        let mut found = Vec::with_capacity(addresses.len());
+        for address in addresses {
+            match self.get_compact(*address) {
+                Ok(Some(profile)) => found.push(profile),
+                Ok(None) => settled = false,
+                Err(ProfileMissingError) => (),
+            }
+        }
+        settled.then_some(found)
+    }
+
+    fn update(&mut self, profile: UserProfile) {
+        if let Some(address) = profile.content.eth_address.as_h160() {
+            let entry = self.touch(address, ProfileTier::Full);
+            // Preserve a pending server snapshot read-back (its ranking version is lowered).
+            if entry.announced == profile.version
+                && entry.profile().is_some_and(|held| {
+                    held.version < profile.version
+                        && held.content == profile.content
+                        && held.base_url == profile.base_url
+                })
+            {
+                return;
+            }
+            entry.announced = profile.version;
+            entry.data = Some((Box::new(profile), ProfileSource::Catalyst));
+            entry.compact = None;
+        }
+    }
+
+    /// Record a profile `sender` sent of itself, under the sender's address; false, with
+    /// nothing recorded, for one naming another address. `apply`'s authority ranking keeps
+    /// a room-broadcast response from displacing an equal-version catalyst answer; a
+    /// guest's own answer counts as final via `satisfied`.
+    fn update_from_peer(&mut self, sender: Address, profile: UserProfile) -> bool {
+        if !is_senders_own(sender, &profile.content) {
+            return false;
+        }
+        self.touch(sender, ProfileTier::Full)
+            .apply(profile, ProfileSource::Peer);
+        true
+    }
+
+    /// the catalyst has no compact route: from now on every fetch is full, and the
+    /// addresses of the refused POST are due again at once
+    fn compact_endpoint_missing(&mut self, addresses: &[Address]) {
+        if !self.compact_unsupported {
+            warn!("the catalyst serves no compact profiles; reading full profiles instead");
+            self.compact_unsupported = true;
+        }
+        for address in addresses {
+            if let Some(entry) = self.entries.get_mut(address) {
+                entry.fetching = None;
+                entry.next_fetch = None;
+            }
+        }
+    }
+
+    /// a compact POST failed in some other way (a server error, a body that isn't the list, a
+    /// fetch the browser refused): the full route may still answer, so these addresses are read
+    /// whole from now on
+    fn compact_fetch_failed(&mut self, addresses: &[Address]) {
+        for address in addresses {
+            if let Some(entry) = self.entries.get_mut(address) {
+                entry.fetching = None;
+                entry.want(ProfileTier::Full);
+            }
+        }
     }
 
     fn server_snapshots(&self, profile: &UserProfile) -> Option<AvatarSnapshots> {
@@ -292,13 +500,9 @@ impl ProfileCache {
     }
 }
 
-#[derive(Resource, Default)]
-pub struct ProfileMetaCache(pub HashMap<Address, String>);
-
 #[derive(SystemParam)]
 pub struct ProfileManager<'w, 's> {
     cache: ResMut<'w, ProfileCache>,
-    meta_cache: ResMut<'w, ProfileMetaCache>,
     ipfs: IpfsAssetServer<'w, 's>,
 }
 
@@ -312,18 +516,27 @@ impl ProfileManager<'_, '_> {
         &mut self,
         address: Address,
     ) -> Result<Option<&UserProfile>, ProfileMissingError> {
-        let entry = self.cache.touch(address);
-        if entry.data.is_none() && entry.fetching.is_none() && !entry.due(web_time::Instant::now())
-        {
+        let entry = self.cache.touch(address, ProfileTier::Full);
+        if entry.missing(ProfileTier::Full, web_time::Instant::now()) {
             return Err(ProfileMissingError);
         }
         Ok(entry.profile())
     }
 
+    /// The compact tier: name, claimed-name flag, name colour and face, for a list row.
+    /// Served from the full profile when one is held, else fetched compact from the
+    /// catalyst. Same Ok(None) / Err semantics as `get_data`.
+    pub fn get_compact(
+        &mut self,
+        address: Address,
+    ) -> Result<Option<CompactProfile>, ProfileMissingError> {
+        self.cache.get_compact(address)
+    }
+
     /// Record that this address' profile is claimed to exist at `version`; a version
     /// ahead of what we hold makes the fetch cascade due immediately.
     pub fn announce(&mut self, address: Address, version: u32) {
-        let entry = self.cache.touch(address);
+        let entry = self.cache.touch(address, ProfileTier::Full);
         if version > entry.announced {
             entry.announced = version;
             entry.next_fetch = None;
@@ -334,42 +547,36 @@ impl ProfileManager<'_, '_> {
         &mut self,
         address: Address,
     ) -> Result<Option<Handle<Image>>, ProfileMissingError> {
-        let profile = self.get_data(address)?;
-        let Some(profile) = profile else {
+        let Some(profile) = self.get_compact(address)? else {
             return Ok(None);
         };
-        let Some(path) = profile
-            .content
-            .avatar
-            .snapshots
-            .as_ref()
-            .and_then(|snapshots| {
-                if snapshots.face256.is_empty() {
-                    None
-                } else {
-                    let url = common::base_domain::profile_image(&snapshots.face256);
-                    let ipfs_path = IpfsPath::new_from_url(&url, "png");
-                    Some(PathBuf::from(&ipfs_path))
-                }
-            })
-        else {
+        if profile.thumbnail_url.is_empty() {
             return Err(ProfileMissingError);
-        };
-        Ok(Some(self.ipfs.asset_server().load(path)))
+        }
+        // through the deployment's gateway when one serves profile images
+        let url = common::base_domain::profile_image(&profile.thumbnail_url);
+        let ipfs_path = IpfsPath::new_from_url(&url, "png");
+        Ok(Some(
+            self.ipfs.asset_server().load(PathBuf::from(&ipfs_path)),
+        ))
     }
 
     pub fn get_name(&mut self, address: Address) -> Result<Option<&String>, ProfileMissingError> {
-        Ok(self.get_data(address)?.map(|profile| &profile.content.name))
+        let entry = self.cache.touch(address, ProfileTier::Compact);
+        if entry.missing(ProfileTier::Compact, web_time::Instant::now()) {
+            return Err(ProfileMissingError);
+        }
+        Ok(entry
+            .data
+            .as_ref()
+            .map(|(profile, _)| &profile.content.name)
+            .or(entry.compact.as_ref().map(|compact| &compact.name)))
     }
 
-    /// Record an authoritative profile (our own, which we deploy ourselves).
-    /// Unconditional: even a same-version edit replaces what the cache holds.
+    /// Publish the local account's confirmed profile to cache readers. A pending read-back
+    /// for server-generated thumbnails stays due when the same content is published again.
     pub fn update(&mut self, profile: UserProfile) {
-        if let Some(address) = profile.content.eth_address.as_h160() {
-            let entry = self.cache.touch(address);
-            entry.announced = entry.announced.max(profile.version);
-            entry.data = Some((Box::new(profile), ProfileSource::Registry));
-        }
+        self.cache.update(profile);
     }
 
     /// Our own profile is deployed at `version`: read it back, since server-generated
@@ -386,32 +593,36 @@ impl ProfileManager<'_, '_> {
         self.cache.server_snapshots(profile)
     }
 
-    /// Record a profile received directly from the owning peer. `apply`'s authority
-    /// ranking keeps a room-broadcast response from displacing an equal-version
-    /// registry answer; a guest's own answer counts as final via `satisfied`.
-    pub fn update_from_peer(&mut self, profile: UserProfile) {
-        if let Some(address) = profile.content.eth_address.as_h160() {
-            self.cache
-                .touch(address)
-                .apply(profile, ProfileSource::Peer);
-        }
+    /// Record a profile `sender` sent of itself; see `ProfileCache::update_from_peer`.
+    pub fn update_from_peer(&mut self, sender: Address, profile: UserProfile) -> bool {
+        self.cache.update_from_peer(sender, profile)
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn setup_primary_profile(
+/// Whether a profile received from a peer is that peer's own: every address it carries is
+/// the sender's. A peer speaks only for itself; a profile naming anyone else would be
+/// shown as theirs. An address counts in any letter case, `0X` included, and an empty
+/// user id as none, so a sender's spelling alone never drops its profile.
+fn is_senders_own(sender: Address, content: &SerializedProfile) -> bool {
+    let is_sender = |address: &str| address.to_ascii_lowercase().as_h160() == Some(sender);
+    is_sender(&content.eth_address)
+        && content
+            .user_id
+            .as_deref()
+            .is_none_or(|id| id.is_empty() || is_sender(id))
+}
+
+fn setup_primary_profile(
     mut commands: Commands,
     player: Query<(Entity, Option<&UserProfile>), With<PrimaryUser>>,
     mut current_profile: ResMut<CurrentUserProfile>,
     transports: Query<&Transport>,
     mut senders: Local<Vec<RpcEventSender>>,
     mut subscribe_events: EventReader<RpcCallEvent>,
-    mut deploy_task: Local<Option<(u32, Option<Address>, Task<Result<(), anyhow::Error>>)>>,
-    wallet: Res<Wallet>,
-    ipfas: IpfsAssetServer,
     mut contexts: Query<&mut GlobalCrdtState>,
     mut cache: ProfileManager,
     mut last_announce: Local<f64>,
+    mut announced: Local<Option<PublishedProfile>>,
     time: Res<Time>,
 ) {
     // gather any event receivers
@@ -425,20 +636,20 @@ pub fn setup_primary_profile(
     // adopt the snapshots the server generated for our deployed profile: a change like any
     // other, so the component, scenes and the profile-changed stream all pick them up
     if let Some(snapshots) = current_profile
-        .profile
-        .as_ref()
+        .peer_profile()
         .and_then(|profile| cache.server_snapshots(profile))
     {
-        if let Some(profile) = current_profile.profile.as_mut() {
-            profile.content.avatar.snapshots = Some(snapshots);
-        }
+        current_profile.set_server_snapshots(snapshots);
     }
 
     if let Ok((player, maybe_profile)) = player.single() {
         if maybe_profile.is_none() || current_profile.is_changed() {
             let Some(profile) = current_profile.profile.as_ref() else {
+                *announced = None;
                 if maybe_profile.is_some() {
-                    commands.entity(player).remove::<UserProfile>();
+                    commands
+                        .entity(player)
+                        .remove::<(UserProfile, PlayerAddress)>();
                     // logged out: scenes must stop seeing the previous account as `PLAYER`
                     for mut global_crdt in contexts.iter_mut() {
                         for component_id in [
@@ -453,11 +664,13 @@ pub fn setup_primary_profile(
                 return;
             };
 
-            // update component
-            commands.entity(player).try_insert(profile.clone());
-
-            // update cache
-            cache.update(profile.clone());
+            // update components
+            let mut entity = commands.entity(player);
+            entity.try_insert(profile.clone());
+            match profile.content.eth_address.as_h160() {
+                Some(address) => entity.try_insert(PlayerAddress(address)),
+                None => entity.try_remove::<PlayerAddress>(),
+            };
 
             // send to scenes (every context: the local player is `PLAYER` in all of them)
             for mut global_crdt in contexts.iter_mut() {
@@ -471,181 +684,469 @@ pub fn setup_primary_profile(
                     },
                 );
             }
+        }
 
-            // Announce the new version over Pulse alone, as a `ProfileVersionAnnouncement` — peers
-            // refetch from catalyst, or ask us directly with an rfc4 `ProfileRequest`, which is still
-            // answered on the byte transports (that request/response pair is what resolves a guest,
-            // who has no catalyst presence). No byte transport carries the unsolicited announcement:
-            // a peer that sees one over LiveKit answers it with LiveKit movement, which is exactly
-            // the traffic Pulse replaces.
-            // Reset the keepalive timer so the periodic re-announce below doesn't immediately fire
-            // again.
-            debug!("announcing profile new version {:?}", profile.version);
+        let Some(peer) = current_profile.peer_profile() else {
+            *announced = None;
+            return;
+        };
+        let now = time.elapsed_secs_f64();
+        if current_profile.is_changed() || announced.is_none() {
+            let next = PublishedProfile::of(peer);
+            if *announced != next {
+                cache.update(peer.clone());
+                announce_version(&transports, peer);
+                *announced = next;
+                *last_announce = now;
+                senders.retain(|sender| {
+                    let _ = sender.send(format!(
+                        "{{\"ethAddress\":\"{}\",\"version\":\"{}\"}}",
+                        peer.content.eth_address, peer.version
+                    ));
+                    !sender.is_closed()
+                });
+            }
+        }
+        if now > *last_announce + 5.0 {
             broadcast(
                 transports.iter(),
                 BroadcastTarget::PULSE,
                 false,
-                ProfileUpdate {
-                    serialized_profile: serde_json::to_string(&profile.content).unwrap(),
-                    base_url: profile.base_url.clone(),
-                    version: profile.version,
+                rfc4::AnnounceProfileVersion {
+                    profile_version: peer.version,
                 },
             );
-            *last_announce = time.elapsed_secs_f64();
+            *last_announce = now;
+        }
+    }
+}
 
-            // send to event receivers
-            senders.retain(|sender| {
-                let _ = sender.send(format!(
-                    "{{ \"ethAddress\": \"{}\", \"version\": \"{}\" }}",
-                    profile.content.user_id.as_ref().unwrap(),
-                    profile.version
-                ));
-                !sender.is_closed()
-            });
-
-            // deploy to server
-            if !current_profile.is_deployed && !current_profile.deploy_held {
-                debug!("deploying {:#?}", profile);
-                let ipfs = ipfas.ipfs().clone();
-                let profile = profile.clone();
-                let wallet = wallet.clone();
-                *deploy_task = Some((
-                    profile.version,
-                    profile.content.eth_address.as_h160(),
-                    IoTaskPool::get().spawn_compat(deploy_profile(ipfs, wallet, profile)),
-                ));
-                current_profile.is_deployed = true;
-            }
-        } else if let Some(current_profile) = current_profile.profile.as_ref() {
-            let now = time.elapsed_secs_f64();
-            if now > *last_announce + 5.0 {
-                debug!("announcing profile v {}", current_profile.version);
-                // The keepalive re-announce goes the same way as the version bump above: Pulse
-                // only, converted to a `ProfileVersionAnnouncement`.
-                broadcast(
-                    transports.iter(),
-                    BroadcastTarget::PULSE,
-                    false,
-                    rfc4::AnnounceProfileVersion {
-                        profile_version: current_profile.version,
-                    },
-                );
-                *last_announce = now;
+fn drive_profile_deploys(
+    mut current: ResMut<CurrentUserProfile>,
+    mut deploys: Local<Vec<PendingDeploy>>,
+    wallet: Res<Wallet>,
+    ipfas: IpfsAssetServer,
+    mut cache: ProfileManager,
+) {
+    let mut index = 0;
+    while index < deploys.len() {
+        let Some(result) = deploys[index].task.complete() else {
+            index += 1;
+            continue;
+        };
+        let PendingDeploy {
+            address, submitted, ..
+        } = deploys.swap_remove(index);
+        let version = submitted.profile.version;
+        let outcome = result.map_err(|error| {
+            error!("failed to deploy profile v{version}: {error:#}");
+            profile_deploy_message(&error)
+        });
+        let landed = outcome.is_ok();
+        current.finish_deploy(submitted, outcome);
+        if landed {
+            info!("deployed profile v{version}");
+            if let Some(known) = current.peer_profile().filter(|profile| {
+                profile.version == version && profile.content.eth_address.as_h160() == Some(address)
+            }) {
+                cache.update(known.clone());
+                cache.refetch_deployed(address, version);
             }
         }
     }
 
-    if let Some((version, address, mut task)) = deploy_task.take() {
-        match task.complete() {
-            Some(Ok(())) => {
-                info!("deployed profile ok");
-                if let Some(address) = address {
-                    cache.refetch_deployed(address, version);
-                }
-                commands.send_event(ProfileDeployedEvent {
-                    version,
-                    success: true,
-                });
-            }
-            Some(Err(e)) => {
-                error!("failed to deploy profile: {e}");
-                commands.send_event(ProfileDeployedEvent {
-                    version,
-                    success: false,
-                });
-                // todo toast
-            }
-            None => *deploy_task = Some((version, address, task)),
-        }
+    let Some(address) = wallet.address() else {
+        return;
+    };
+    if wallet.is_guest()
+        || current
+            .profile
+            .as_ref()
+            .and_then(|profile| profile.content.eth_address.as_h160())
+            != Some(address)
+        || deploys.iter().any(|deploy| deploy.address == address)
+    {
+        return;
     }
+    if let Some(submitted) = current.bypass_change_detection().begin_deploy() {
+        let task = IoTaskPool::get().spawn_compat(deploy_profile(
+            ipfas.ipfs().clone(),
+            wallet.snapshot(),
+            submitted.profile.clone(),
+        ));
+        deploys.push(PendingDeploy {
+            address,
+            task,
+            submitted,
+        });
+    }
+}
+
+struct PendingDeploy {
+    address: Address,
+    submitted: SubmittedProfile,
+    task: Task<Result<(), anyhow::Error>>,
+}
+
+/// Announce `profile`'s version over Pulse, converted to a `ProfileVersionAnnouncement`.
+fn announce_version(transports: &Query<&Transport>, profile: &UserProfile) {
+    debug!("announcing profile new version {:?}", profile.version);
+    let serialized_profile = match serde_json::to_string(&profile.content) {
+        Ok(serialized_profile) => serialized_profile,
+        Err(e) => {
+            error_once!("not announcing profile, serialization failed: {e}");
+            return;
+        }
+    };
+    broadcast(
+        transports.iter(),
+        BroadcastTarget::PULSE,
+        false,
+        ProfileUpdate {
+            serialized_profile,
+            base_url: profile.base_url.clone(),
+            version: profile.version,
+        },
+    );
 }
 
 #[derive(Resource, Default)]
 pub struct CurrentUserProfile {
     pub profile: Option<UserProfile>,
+    /// False while a profile needs submission or an existing submission is in flight.
     pub is_deployed: bool,
     /// A new profile made while the world is held: the host's welcome page deploys it, with its
     /// save after the terms are accepted.
     pub deploy_held: bool,
+    pub(crate) saves: ProfileSaves,
+    /// The highest version this session gave an edit of an account's profile. A deploy that
+    /// failed here may still have reached the server (an error after the catalyst took it),
+    /// and a peer that read it skips any other profile announced under the same number, so the
+    /// next edit never reuses it.
+    pub(crate) last_versions: HashMap<Address, u32>,
 }
 
-/// Run the fetch cascade for every entry that wants one: registry batches (grouped by
-/// registry host, since .zone and .org hold separate namespaces), escalating a registry
-/// miss to a single catalyst fetch where that's worth asking, and pacing unsatisfied
-/// entries with `PROFILE_FETCH_RETRY`. All fetch policy lives here — the fetchers
-/// themselves are dumb HTTP. Entries nobody has asked about recently are dropped here
-/// too, so departed peers and one-off lookups (unknown addresses especially, which never
-/// satisfy) stop being re-fetched for the rest of the session.
-fn drive_profile_fetches(mut manager: ProfileManager, wallet: Res<Wallet>) {
-    let ProfileManager {
-        cache,
-        meta_cache,
-        ipfs,
-    } = &mut manager;
-    let ProfileCache {
-        entries,
-        registry_batches,
-        catalyst_fetches,
-        requests,
-    } = &mut **cache;
-    let own_endpoint = ipfs.ipfs().lambda_endpoint();
+/// The base, active submission and edits waiting for the next payload, in arrival order.
+#[derive(Default)]
+pub(crate) struct ProfileSaves {
+    session: u64,
+    base: Option<UserProfile>,
+    base_published: bool,
+    active: Option<u32>,
+    queued: Vec<ProfileEdit>,
+}
 
-    // apply landed registry batches, escalating misses to a catalyst fetch
-    registry_batches.retain_mut(|batch| {
+type AvatarReply = RpcResultSender<SetAvatarResult>;
+
+struct ProfileEdit {
+    version: u32,
+    patch: ProfilePatch,
+}
+
+enum ProfilePatch {
+    Avatar(Box<SetAvatarData>, AvatarReply),
+    MarkGuestAccount,
+}
+
+impl ProfilePatch {
+    fn into_sender(self) -> Option<AvatarReply> {
+        match self {
+            Self::Avatar(_, sender) => Some(sender),
+            Self::MarkGuestAccount => None,
+        }
+    }
+}
+
+struct SubmittedProfile {
+    session: u64,
+    profile: UserProfile,
+    senders: Vec<AvatarReply>,
+}
+
+impl CurrentUserProfile {
+    /// Give the edited profile a fresh version even when an earlier write failed.
+    fn bump_version(&mut self) {
+        let Some(profile) = self.profile.as_mut() else {
+            return;
+        };
+        let address = profile.content.eth_address.as_h160();
+        let Some(address) = address else { return };
+        let used = self.last_versions.entry(address).or_default();
+        profile.version = profile.version.max(*used) + 1;
+        profile.content.version = i64::from(profile.version);
+        *used = profile.version;
+    }
+
+    /// Keep the published profile, or the initial draft for an account creating its first profile.
+    fn begin_edits(&mut self) {
+        if self.saves.base.is_none() {
+            self.saves.base = self.profile.clone();
+            self.saves.base_published = self.is_deployed;
+        }
+    }
+
+    /// Login marks authenticated guest profiles locally before persisting that classification.
+    pub fn queue_guest_resave(&mut self) {
+        self.begin_edits();
+        self.bump_version();
+        let Some(profile) = self.profile.as_ref() else {
+            return;
+        };
+        self.saves.queued.push(ProfileEdit {
+            version: profile.version,
+            patch: ProfilePatch::MarkGuestAccount,
+        });
+        self.is_deployed = false;
+    }
+
+    /// Account transitions discard unsent patches. Submitted writes keep their original signer
+    /// and receive the result of the request that owns them.
+    pub fn reset_saves(&mut self) {
+        let previous = std::mem::take(&mut self.saves);
+        self.saves.session = previous.session.wrapping_add(1);
+        for sender in previous
+            .queued
+            .into_iter()
+            .filter_map(|edit| edit.patch.into_sender())
+        {
+            sender.send(Err(SetAvatarError {
+                message: "Account changed before the profile was submitted.".to_owned(),
+                account_changed: true,
+                profile: None,
+            }));
+        }
+    }
+
+    fn begin_deploy(&mut self) -> Option<SubmittedProfile> {
+        if self.is_deployed || self.deploy_held || self.saves.active.is_some() {
+            return None;
+        }
+        self.begin_edits();
+        let profile = self.profile.clone()?;
+        self.saves.active = Some(profile.version);
+        Some(SubmittedProfile {
+            session: self.saves.session,
+            profile,
+            senders: self
+                .saves
+                .queued
+                .drain(..)
+                .filter_map(|edit| edit.patch.into_sender())
+                .collect(),
+        })
+    }
+
+    fn set_server_snapshots(&mut self, snapshots: AvatarSnapshots) {
+        if let Some(base) = self.saves.base.as_mut() {
+            base.content.avatar.snapshots = Some(snapshots.clone());
+        }
+        if let Some(profile) = self.profile.as_mut() {
+            profile.content.avatar.snapshots = Some(snapshots);
+        }
+    }
+
+    fn rebase_queued(&mut self) {
+        let mut shown = self.saves.base.as_ref().unwrap().clone();
+        for edit in &mut self.saves.queued {
+            match &edit.patch {
+                ProfilePatch::Avatar(patch, _) => apply_avatar_patch(&mut shown, patch),
+                ProfilePatch::MarkGuestAccount => shown.content.has_connected_web3 = Some(false),
+            }
+            edit.version = edit.version.max(shown.version + 1);
+            shown.version = edit.version;
+            shown.content.version = i64::from(edit.version);
+        }
+        if let Some(address) = shown.content.eth_address.as_h160() {
+            let used = self.last_versions.entry(address).or_default();
+            *used = (*used).max(shown.version);
+        }
+        self.profile = Some(shown);
+    }
+
+    /// Only unsent patches need replaying. The active payload is immutable and no later
+    /// payload for this account is signed until the active request finishes.
+    fn finish_deploy(&mut self, submitted: SubmittedProfile, result: Result<(), String>) {
+        let SubmittedProfile {
+            session,
+            profile,
+            senders,
+        } = submitted;
+        let version = profile.version;
+        let same_account = self.profile.as_ref().is_some_and(|current| {
+            current
+                .content
+                .eth_address
+                .eq_ignore_ascii_case(&profile.content.eth_address)
+        });
+        let active =
+            same_account && self.saves.session == session && self.saves.active == Some(version);
+        if active {
+            self.saves.active = None;
+            if result.is_ok()
+                && self
+                    .peer_profile()
+                    .is_none_or(|known| known.version <= version)
+            {
+                self.saves.base = Some(profile);
+                self.saves.base_published = true;
+            }
+            self.rebase_queued();
+            self.is_deployed = self.saves.queued.is_empty();
+            if self.is_deployed && self.saves.base_published {
+                self.saves.base = None;
+            }
+        } else if result.is_ok() && same_account {
+            // The prior login supplied the payload. The current login supplies its account kind.
+            let mut profile = profile;
+            profile.content.has_connected_web3 =
+                self.profile.as_ref().unwrap().content.has_connected_web3;
+            self.adopt_server_profile(profile);
+        }
+        for sender in senders {
+            sender.send(
+                result
+                    .as_ref()
+                    .map(|()| version)
+                    .map_err(|message| SetAvatarError {
+                        message: message.clone(),
+                        account_changed: !same_account || self.saves.session != session,
+                        profile: if same_account && self.saves.session == session {
+                            self.peer_profile()
+                                .map(|profile| Box::new(profile.content.clone()))
+                        } else {
+                            None
+                        },
+                    }),
+            );
+        }
+    }
+
+    /// A realm refresh or a completed write from a previous login can advance this account's
+    /// confirmed base. Older replies cannot replace a newer known profile.
+    pub fn adopt_server_profile(&mut self, profile: UserProfile) {
+        if self.peer_profile().is_some_and(|known| {
+            known
+                .content
+                .eth_address
+                .eq_ignore_ascii_case(&profile.content.eth_address)
+                && known.version > profile.version
+        }) {
+            return;
+        }
+        if self.saves.active.is_some() || !self.saves.queued.is_empty() {
+            self.saves.base = Some(profile);
+            self.saves.base_published = true;
+            if self.saves.active.is_none() {
+                self.rebase_queued();
+            }
+            return;
+        }
+        self.reset_saves();
+        self.profile = Some(profile);
+        self.is_deployed = true;
+        self.deploy_held = false;
+    }
+
+    /// Peers and profile readers see the latest published version. A throwaway guest's
+    /// local version is authoritative because that guest has no server profile.
+    pub fn peer_profile(&self) -> Option<&UserProfile> {
+        match &self.saves.base {
+            Some(base) => self.saves.base_published.then_some(base),
+            None if self.is_deployed => self.profile.as_ref(),
+            None => None,
+        }
+    }
+}
+
+fn local_profile_fetch(
+    local: Option<Address>,
+    address: Address,
+    compact: bool,
+    elapsed: std::time::Duration,
+    found: bool,
+) -> Option<RuntimeAnalytics> {
+    (local == Some(address)).then_some(RuntimeAnalytics::ProfileFetched {
+        compact,
+        elapsed,
+        found,
+    })
+}
+
+/// Run the fetch cascade for every entry that wants one: catalyst batches of the tier its
+/// readers need, pacing unsatisfied entries with `PROFILE_FETCH_RETRY`. All fetch policy
+/// lives here — the fetchers themselves are dumb HTTP. Entries nobody has asked about
+/// recently are dropped here too, so departed peers and one-off lookups (unknown addresses
+/// especially, which never satisfy) stop being re-fetched for the rest of the session.
+fn drive_profile_fetches(
+    mut manager: ProfileManager,
+    wallet: Res<Wallet>,
+    mut analytics: EventWriter<RuntimeAnalytics>,
+) {
+    let ProfileManager { cache, ipfs } = &mut manager;
+    let local = wallet.address();
+
+    // apply landed compact batches; a catalyst without the route turns every fetch full
+    let mut landed = Vec::new();
+    cache
+        .compact_batches
+        .retain_mut(|batch| match batch.task.complete() {
+            Some(result) => {
+                landed.push((
+                    std::mem::take(&mut batch.addresses),
+                    result,
+                    batch.started.elapsed(),
+                ));
+                false
+            }
+            None => true,
+        });
+    let now = web_time::Instant::now();
+    for (addresses, result, elapsed) in landed {
+        match result {
+            Ok(found) => {
+                for (address, compact) in found {
+                    if let Some(entry) = cache.entries.get_mut(&address) {
+                        analytics.write_batch(local_profile_fetch(
+                            local,
+                            address,
+                            true,
+                            elapsed,
+                            compact.is_some(),
+                        ));
+                        entry.apply_compact(compact, now);
+                    }
+                }
+            }
+            Err(CompactFetchError::Unsupported) => cache.compact_endpoint_missing(&addresses),
+            Err(CompactFetchError::Failed(e)) => {
+                debug!("compact profile fetch failed, reading those profiles whole: {e}");
+                cache.compact_fetch_failed(&addresses);
+            }
+        }
+    }
+
+    let ProfileCache {
+        entries, batches, ..
+    } = &mut **cache;
+
+    // apply landed batches; the cascade concludes here either way
+    batches.retain_mut(|(started, batch)| {
         let Some(results) = batch.complete() else {
             return true;
         };
+        let elapsed = started.elapsed();
         for (address, result) in results {
             let Some(entry) = entries.get_mut(&address) else {
                 continue;
             };
             entry.fetching = None;
-            match result {
-                Ok(Some(profile)) => {
-                    debug!("applying registry response for {address:#x}");
-                    entry.apply(profile, ProfileSource::Registry);
-                }
-                Ok(None) => debug!("registry has no profile for {address:#x}"),
-                Err(e) => {
-                    if entry.data.is_none() {
-                        warn!("profile fetch failed for {address:#x}: {e}");
-                    } else {
-                        debug!("profile re-fetch failed for {address:#x}: {e}");
-                    }
-                }
-            }
-            if entry.satisfied() {
-                continue;
-            }
-            let endpoint = meta_cache
-                .0
-                .get(&address)
-                .cloned()
-                .or_else(|| own_endpoint.clone());
-            if let Some(endpoint) = entry.include_catalyst().then_some(endpoint).flatten() {
-                entry.fetching = Some(ProfileSource::Catalyst);
-                catalyst_fetches.insert(
-                    address,
-                    IoTaskPool::get().spawn_compat(fetch_catalyst_profile(
-                        endpoint,
-                        address,
-                        ipfs.ipfs().clone(),
-                    )),
-                );
-            } else {
-                entry.next_fetch = Some(web_time::Instant::now() + PROFILE_FETCH_RETRY);
-            }
-        }
-        false
-    });
-
-    // apply landed catalyst fetches; the cascade concludes here either way
-    catalyst_fetches.retain(|address, task| {
-        let Some(result) = task.complete() else {
-            return true;
-        };
-        if let Some(entry) = entries.get_mut(address) {
-            entry.fetching = None;
+            analytics.write_batch(local_profile_fetch(
+                local,
+                address,
+                false,
+                elapsed,
+                matches!(&result, Ok(Some(_))),
+            ));
             match result {
                 Ok(Some(profile)) => {
                     entry.apply(profile, ProfileSource::Catalyst);
@@ -667,47 +1168,64 @@ fn drive_profile_fetches(mut manager: ProfileManager, wallet: Res<Wallet>) {
     });
 
     // evict stale entries, except the local player's (so a same-version local edit isn't
-    // replaced by a lagging registry answer), and collect due entries into registry
-    // batches, one set per registry host
-    let now = web_time::Instant::now();
-    let local = wallet.address();
-    let mut wants: HashMap<String, Vec<Address>> = HashMap::default();
-    entries.retain(|address, entry| {
+    // replaced by a lagging catalyst answer), and collect due entries into batches
+    let compact_unsupported = cache.compact_unsupported;
+    let mut full = Vec::new();
+    let mut compact = Vec::new();
+    cache.entries.retain(|address, entry| {
         if entry.evictable(now) && Some(*address) != local {
             debug!("evicting stale profile entry for {address:#x}");
-            // meta is only written for live peers, which never go stale
-            meta_cache.0.remove(address);
             return false;
         }
         if entry.wants_fetch(now) {
-            entry.fetching = Some(ProfileSource::Registry);
-            let endpoint = meta_cache
-                .0
-                .get(address)
-                .map(String::as_str)
-                .or(own_endpoint.as_deref());
-            wants
-                .entry(registry_url(endpoint))
-                .or_default()
-                .push(*address);
+            let tier = entry.fetch_tier(compact_unsupported);
+            entry.fetching = Some(tier);
+            match tier {
+                ProfileTier::Full => full.push(*address),
+                ProfileTier::Compact => compact.push(*address),
+            }
         }
         true
     });
-    for (url, addresses) in wants {
-        for chunk in addresses.chunks(PROFILE_REQUEST_BATCH) {
-            requests.last_batch = chunk.len();
-            requests.addresses += chunk.len() as u64;
-            if chunk.len() == 1 {
-                requests.single += 1;
-            } else {
-                requests.aggregated += 1;
-            }
-            registry_batches.push(IoTaskPool::get().spawn_compat(fetch_registry_profiles(
-                url.clone(),
+    if full.is_empty() && compact.is_empty() {
+        return;
+    }
+    let lambdas = lambdas_url();
+    let compact_base = compact_source(&lambdas);
+    let ProfileCache {
+        batches,
+        compact_batches,
+        requests,
+        ..
+    } = &mut **cache;
+    for chunk in full.chunks(PROFILE_REQUEST_BATCH) {
+        requests.last_batch = chunk.len();
+        requests.addresses += chunk.len() as u64;
+        if chunk.len() == 1 {
+            requests.single += 1;
+        } else {
+            requests.aggregated += 1;
+        }
+        batches.push((
+            web_time::Instant::now(),
+            IoTaskPool::get().spawn_compat(fetch_profiles(
+                lambdas.clone(),
                 chunk.to_vec(),
                 ipfs.ipfs().clone(),
-            )));
-        }
+            )),
+        ));
+    }
+    for chunk in compact.chunks(PROFILE_REQUEST_BATCH) {
+        requests.compact += 1;
+        compact_batches.push(CompactBatch {
+            addresses: chunk.to_vec(),
+            started: web_time::Instant::now(),
+            task: IoTaskPool::get().spawn_compat(fetch_compact_profiles(
+                compact_base.clone(),
+                chunk.to_vec(),
+                ipfs.ipfs().clone(),
+            )),
+        });
     }
 }
 
@@ -786,6 +1304,39 @@ fn request_missing_profiles(
     }
 }
 
+/// Answers `getCompactProfiles` (the HUD's list rows) once every address of a request has
+/// settled. Runs after `drive_profile_fetches`, so a batch that lands answers in that frame.
+fn serve_compact_profiles(
+    mut requests: EventReader<RpcCallEvent>,
+    mut pending: Local<Vec<(Vec<Address>, RpcResultSender<Vec<CompactProfile>>)>>,
+    mut cache: ResMut<ProfileCache>,
+) {
+    pending.extend(requests.read().filter_map(|ev| {
+        match &ev.call {
+            RpcCall::GetCompactProfiles {
+                addresses,
+                response,
+            } => Some((
+                addresses
+                    .iter()
+                    .filter_map(|address| address.as_h160())
+                    .collect(),
+                response.clone(),
+            )),
+            _ => None,
+        }
+    }));
+    pending.retain(
+        |(addresses, response)| match cache.compact_answer(addresses) {
+            Some(found) => {
+                response.send(found);
+                false
+            }
+            None => true,
+        },
+    );
+}
+
 /// Pick a transport at request time rather than remembering one. `player.transports` is the
 /// set this peer is actually on — joined rooms are added, departures remove them — so any
 /// non-Pulse member is a channel we provably share; Pulse itself is excluded because it
@@ -824,13 +1375,32 @@ fn send_profile_request(player: &ForeignPlayer, transports: &Query<&Transport>) 
     true
 }
 
-/// Pipes every profile insert/replace the engine sees — a foreign player's, or the local
-/// player's own — to system-scene stream subscribers as (address, version).
+/// The HUD also refetches when the server supplies thumbnails for a previously announced version.
+#[derive(PartialEq)]
+struct PublishedProfile {
+    address: Address,
+    version: u32,
+    snapshots: Option<AvatarSnapshots>,
+}
+
+impl PublishedProfile {
+    fn of(profile: &UserProfile) -> Option<Self> {
+        Some(Self {
+            address: profile.content.eth_address.as_h160()?,
+            version: profile.version,
+            snapshots: profile.content.avatar.snapshots.clone(),
+        })
+    }
+}
+
+/// Foreign profile components are authoritative. The local component includes optimistic edits,
+/// so the local stream follows the account's published profile instead.
 fn pipe_profile_changes_to_scene(
     mut requests: EventReader<SystemApi>,
     mut senders: Local<Vec<RpcStreamSender<ProfileChangedEvent>>>,
-    changed: Query<(Option<&ForeignPlayer>, &UserProfile), Changed<UserProfile>>,
-    wallet: Res<Wallet>,
+    changed: Query<(&ForeignPlayer, &UserProfile), Changed<UserProfile>>,
+    current: Res<CurrentUserProfile>,
+    mut published: Local<Option<PublishedProfile>>,
 ) {
     senders.extend(requests.read().filter_map(|ev| {
         if let SystemApi::GetProfileChangedStream(sender) = ev {
@@ -840,30 +1410,29 @@ fn pipe_profile_changes_to_scene(
         }
     }));
     senders.retain(|s| !s.is_closed());
-
-    if senders.is_empty() {
-        return;
-    }
-
-    for (player, profile) in &changed {
-        let address = match player {
-            Some(player) => player.address,
-            None => match wallet.address() {
-                Some(address) => address,
-                None => continue,
-            },
-        };
+    let notify = |address: Address, version| {
         let event = ProfileChangedEvent {
-            address: format!("{:#x}", address),
-            version: profile.version,
+            address: format!("{address:#x}"),
+            version,
         };
         for sender in senders.iter() {
             let _ = sender.send(event.clone());
         }
+    };
+    if current.is_changed() {
+        let next = current.peer_profile().and_then(PublishedProfile::of);
+        if *published != next {
+            if let Some(next) = &next {
+                notify(next.address, next.version);
+            }
+            *published = next;
+        }
+    }
+    for (player, profile) in &changed {
+        notify(player.address, profile.version);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn process_profile_events(
     mut commands: Commands,
     mut players: Query<(&mut ForeignPlayer, Option<&mut UserProfile>)>,
@@ -898,18 +1467,25 @@ pub fn process_profile_events(
                             continue;
                         }
 
-                        let Some(current_profile) = current_profile.profile.as_ref() else {
-                            return;
+                        // what peers may know about: not an edit still deploying
+                        let Some(current_profile) = current_profile.peer_profile() else {
+                            continue;
                         };
+
+                        let serialized_profile =
+                            match serde_json::to_string(&current_profile.content) {
+                                Ok(serialized_profile) => serialized_profile,
+                                Err(e) => {
+                                    error_once!("not sending profile, serialization failed: {e}");
+                                    continue;
+                                }
+                            };
 
                         debug!("sending my profile");
                         let response = rfc4::Packet {
                             message: Some(rfc4::packet::Message::ProfileResponse(
                                 rfc4::ProfileResponse {
-                                    serialized_profile: serde_json::to_string(
-                                        &current_profile.content,
-                                    )
-                                    .unwrap(),
+                                    serialized_profile,
                                     base_url: current_profile.base_url.clone(),
                                 },
                             )),
@@ -945,12 +1521,8 @@ pub fn process_profile_events(
                         };
                     let version = serialized_profile.version as u32;
 
-                    // check/update profile version
                     if version < player.profile_version {
                         continue;
-                    }
-                    if version > player.profile_version {
-                        player.profile_version = version;
                     }
 
                     let profile = UserProfile {
@@ -958,6 +1530,20 @@ pub fn process_profile_events(
                         content: serialized_profile,
                         base_url: r.base_url.clone(),
                     };
+
+                    // dropped whole when it names another address: nothing of it reaches
+                    // the sender's entity, version or identity either
+                    if !cache.update_from_peer(player.address, profile.clone()) {
+                        warn!(
+                            "dropping a profile from {:#x} that names another address",
+                            player.address
+                        );
+                        continue;
+                    }
+
+                    if version > player.profile_version {
+                        player.profile_version = version;
+                    }
 
                     // diff before any push: only write the identity crdt when the guest
                     // flag actually changes (or on first sight of this player's profile)
@@ -979,8 +1565,6 @@ pub fn process_profile_events(
                             );
                         }
                     }
-
-                    cache.update_from_peer(profile.clone());
 
                     if let Some(mut existing_profile) = maybe_profile {
                         if existing_profile.as_ref() != &profile {
@@ -1016,13 +1600,16 @@ impl UserProfile {
             .is_none_or(|shape| shape.to_lowercase() == "basefemale")
     }
 
+    /// A claimed name's chosen colour, else the colour hashed from the name.
     pub fn name_color(&self) -> Color {
-        if !self.content.has_claimed_name {
-            UNCLAIMED_NAME_COLOR
-        } else if let Some(custom_name_color) = self.content.name_color {
-            custom_name_color.convert_srgb()
-        } else {
-            name_color_from_address(self.content.eth_address.as_h160().unwrap_or_default())
+        match self.content.name_color {
+            Some(custom) if self.content.has_claimed_name => custom.convert_srgb(),
+            // lowercased as the HUD has it: the tag's letters are part of what is hashed
+            _ => name_color(
+                &self.content.name,
+                &self.content.eth_address.to_lowercase(),
+                self.content.has_claimed_name,
+            ),
         }
     }
 }
@@ -1037,10 +1624,20 @@ pub struct Deployment<'a> {
     metadata: serde_json::Value,
 }
 
-#[derive(Event)]
-pub struct ProfileDeployedEvent {
-    pub version: u32,
-    pub success: bool,
+/// Server bodies and failing request URLs may contain account data. Expose only the status or
+/// the kind of failure in the save reply.
+fn profile_deploy_message(error: &anyhow::Error) -> String {
+    if let Some(status) = error.downcast_ref::<StatusCode>() {
+        format!("The server rejected the profile deployment ({status}).")
+    } else if let Some(http) = error.downcast_ref::<reqwest::Error>() {
+        if http.is_timeout() {
+            "The profile deployment timed out.".to_owned()
+        } else {
+            "Could not reach the profile deployment server.".to_owned()
+        }
+    } else {
+        "Could not prepare or sign the profile deployment.".to_owned()
+    }
 }
 
 async fn deploy_profile(
@@ -1048,33 +1645,51 @@ async fn deploy_profile(
     wallet: Wallet,
     mut profile: UserProfile,
 ) -> Result<(), anyhow::Error> {
+    profile.content.avatar.snapshots = None;
+    let pointer = profile.content.eth_address.clone();
+    deploy_entity(
+        ipfs,
+        wallet,
+        "profile",
+        pointer,
+        serde_json::json!({
+            "avatars": [
+                profile.content
+            ]
+        }),
+    )
+    .await
+}
+
+/// Signs and deploys a file-less entity of type `ty` on `pointer` to the realm's catalyst.
+pub(crate) async fn deploy_entity(
+    ipfs: Arc<IpfsIo>,
+    wallet: Wallet,
+    ty: &'static str,
+    pointer: String,
+    metadata: serde_json::Value,
+) -> Result<(), anyhow::Error> {
     let unix_time = web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
         .unwrap()
         .as_millis();
 
-    profile.content.avatar.snapshots = None;
-
     let deployment = serde_json::to_string(&Deployment {
         version: "v3",
-        ty: "profile",
-        pointers: vec![profile.content.eth_address.clone()],
+        ty,
+        pointers: vec![pointer],
         timestamp: unix_time,
-        metadata: serde_json::json!({
-            "avatars": [
-                profile.content
-            ]
-        }),
+        metadata,
     })?;
 
     let post = {
         let hash = multihash_codetable::Code::Sha2_256.digest(deployment.as_bytes());
         let cid = cid::Cid::new_v1(0x55, hash).to_string();
-        let profile_chain = wallet.sign_message(cid.clone()).await?;
+        let chain = wallet.sign_message(cid.clone()).await?;
 
         let mut form_data = multipart::client::lazy::Multipart::new();
         form_data.add_text("entityId", cid.clone());
-        for (key, data) in profile_chain.formdata() {
+        for (key, data) in chain.formdata() {
             form_data.add_text(key, data);
         }
         form_data.add_stream(
@@ -1091,7 +1706,7 @@ async fn deploy_profile(
         let url = ipfs
             .entities_endpoint()
             .ok_or_else(|| anyhow!("no entities endpoint"))?;
-        debug!("deploying to {url}");
+        debug!("deploying {ty} to {url}");
 
         ipfs.client()
             .post(url)
@@ -1103,74 +1718,135 @@ async fn deploy_profile(
             .body(prepared_data)
     };
 
+    let (status, body) = send_deployment(post, POINTER_WINDOW).await?;
+    if status == StatusCode::OK {
+        return Ok(());
+    }
+    Err(anyhow::Error::msg(status).context(format!(
+        "bad response: {status}: {}",
+        String::from_utf8_lossy(&body)
+    )))
+}
+
+/// The catalyst's per-pointer window after an accepted `profile` or `outfits` deployment.
+const POINTER_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The catalyst's 400s that refuse the pointer for now, not the entity. They carry no `Retry-After`.
+const POINTER_REFUSALS: [&str; 2] = ["Entity rate limited", "currently being deployed"];
+
+/// How much of the catalyst's reply to a deployment is read: its refusals are a short message.
+const DEPLOY_REPLY_BYTES: usize = 16 * 1024;
+
+/// Send a deployment, and send it once more when the catalyst refuses it for now with its word on
+/// when to come back (`Retry-After` on a 429 or a 503, up to `platform::http::MAX_RETRY_AFTER`):
+/// the server's own instruction, where reporting the save as failed would leave the user a change
+/// a moment's wait makes (a client's burst of deployments past the catalyst's limit). A
+/// [`POINTER_REFUSALS`] 400 is sent again after `pointer_window`.
+async fn send_deployment(
+    post: reqwest::RequestBuilder,
+    pointer_window: std::time::Duration,
+) -> Result<(StatusCode, Vec<u8>), anyhow::Error> {
+    let again = post.try_clone();
     let response = post.send().await?;
-
-    match response.status() {
-        StatusCode::OK => Ok(()),
-        _ => Err(anyhow!(
-            "bad response: {}: {}",
-            response.status(),
-            String::from_utf8_lossy(&response.bytes().await?)
-        )),
+    let status = response.status();
+    let retry_after = matches!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    )
+    .then(|| response.headers().get(reqwest::header::RETRY_AFTER))
+    .flatten()
+    .and_then(|value| value.to_str().ok())
+    .and_then(|value| {
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .ok()?;
+        platform::http::parse_retry_after(value, std::time::UNIX_EPOCH + now)
+    })
+    .filter(|delay| *delay <= platform::http::MAX_RETRY_AFTER);
+    let mut delay = retry_after;
+    let mut body = Vec::new();
+    // A `Retry-After` refusal is sent again on its headers alone.
+    if delay.is_none() || again.is_none() {
+        (_, body) = deployment_reply(response).await?;
+        let text = String::from_utf8_lossy(&body);
+        if status == StatusCode::BAD_REQUEST && POINTER_REFUSALS.iter().any(|r| text.contains(r)) {
+            delay = Some(pointer_window);
+        }
+    }
+    match (delay, again) {
+        (Some(delay), Some(again)) => {
+            warn!(
+                "the catalyst refused the deployment for now ({status}): sending it again in {delay:?}"
+            );
+            async_std::task::sleep(delay).await;
+            Ok(deployment_reply(again.send().await?).await?)
+        }
+        _ => Ok((status, body)),
     }
 }
 
-const REGISTRY_ORG: &str = "https://asset-bundle-registry.decentraland.org/profiles";
-const REGISTRY_ZONE: &str = "https://asset-bundle-registry.decentraland.zone/profiles";
-
-/// The .zone and .org registries hold separate profile namespaces, so the registry must
-/// match the profile owner's environment, judged by their announced lambdas endpoint:
-/// a host under the custom base domain uses that domain's registry, else a host under
-/// the zone tld uses the zone registry. An explicit registry override serves everyone.
-fn registry_url(endpoint: Option<&str>) -> String {
-    let host = endpoint
-        .and_then(|e| reqwest::Url::parse(e).ok())
-        .and_then(|url| url.host_str().map(str::to_owned));
-    let registry = common::base_domain::Service::AssetBundleRegistry;
-    if common::base_domain::service_override(registry).is_some() {
-        return common::base_domain::url(registry, "/profiles");
-    }
-    if let Some(host) = host {
-        let base = common::base_domain::get();
-        if common::base_domain::is_custom() && (host == base || host.ends_with(&format!(".{base}")))
-        {
-            return common::base_domain::url(registry, "/profiles");
-        }
-        if host.rsplit('.').next() == Some("zone") {
-            return if base == "decentraland.zone" {
-                common::base_domain::url(registry, "/profiles")
-            } else {
-                REGISTRY_ZONE.to_owned()
-            };
-        }
-    }
-    if common::base_domain::get() == "decentraland.org" {
-        common::base_domain::url(registry, "/profiles")
+/// An accepted deployment does not depend on its body arriving.
+async fn deployment_reply(
+    response: reqwest::Response,
+) -> Result<(StatusCode, Vec<u8>), reqwest::Error> {
+    let status = response.status();
+    let body = if status == StatusCode::OK {
+        Vec::new()
     } else {
-        REGISTRY_ORG.to_owned()
+        platform::http::body_prefix(response, DEPLOY_REPLY_BYTES).await?
+    };
+    Ok((status, body))
+}
+
+/// The lambdas of the base domain's catalyst: where full profiles are read, and compact ones
+/// off Decentraland's own deployments ([`compact_source`]).
+fn lambdas_url() -> String {
+    common::base_domain::url(common::base_domain::Service::Catalyst, "/lambdas")
+}
+
+/// Where compact profiles are read (`POST {source}/profiles/metadata`): the catalyst's lambdas,
+/// except when that catalyst is one of Decentraland's own deployments
+/// ([`common::base_domain::decentraland_domain`]), whose catalysts have no compact route. There
+/// the same deployment's asset-bundle registry serves the tier. A dcl-one page or a `--gateway`
+/// launch keeps the default base domain with its own catalyst, so the resolved catalyst selects
+/// the source.
+///
+/// Temporary: the registry branch is to be removed once Decentraland's catalysts answer
+/// `POST /lambdas/profiles/metadata` (docs/adr/2026-11-04-explorer-profiles-from-the-catalyst.md,
+/// "Follow-ups"); compact reads then go to the catalyst everywhere.
+fn compact_source(lambdas: &str) -> String {
+    match common::base_domain::decentraland_domain(lambdas) {
+        Some(domain) => format!("https://asset-bundle-registry.{domain}"),
+        None => lambdas.trim_end_matches('/').to_owned(),
     }
 }
 
-/// One registry POST for a chunk of ids, reported per item: Ok(Some) found, Ok(None)
-/// authoritatively absent, Err a chunk-wide transport/parse failure. Results only cover
-/// the addresses that were asked for — the response identifies each profile by its
-/// deployed metadata, which is written by whoever deployed it.
-async fn fetch_registry_profiles(
-    registry_url: String,
+/// The content endpoint of the catalyst serving `lambdas`, which carries the profile's files.
+fn content_base(lambdas: &str) -> Option<String> {
+    lambdas
+        .trim_end_matches('/')
+        .strip_suffix("/lambdas")
+        .map(|catalyst| format!("{catalyst}/content/contents/"))
+}
+
+/// One catalyst POST for a chunk of ids, reported per item: Ok(Some) found, Ok(None)
+/// authoritatively absent, Err a chunk-wide transport/parse failure.
+async fn fetch_profiles(
+    lambdas: String,
     addresses: Vec<Address>,
-    ipfs: std::sync::Arc<IpfsIo>,
+    ipfs: Arc<IpfsIo>,
 ) -> Vec<(Address, Result<Option<UserProfile>, anyhow::Error>)> {
-    let base_url = ipfs.contents_endpoint().unwrap_or_default();
+    let url = format!("{}/profiles", lambdas.trim_end_matches('/'));
     let ids = addresses
         .iter()
         .map(|address| format!("{address:#x}"))
         .collect::<Vec<_>>();
-    debug!("requesting {} profiles from {registry_url}", ids.len());
+    debug!("requesting {} profiles from {url}", ids.len());
 
     let outcome: Result<Vec<LambdaProfiles>, anyhow::Error> = async {
         let response = platform::TracedJsonResponse::send(
             ipfs.client()
-                .post(&registry_url)
+                .post(&url)
                 .timeout(std::time::Duration::from_secs(10))
                 .body(serde_json::json!({ "ids": ids }).to_string())
                 .header("content-type", "application/json"),
@@ -1185,47 +1861,122 @@ async fn fetch_registry_profiles(
 
     match outcome {
         Err(e) => {
-            let message = format!("registry fetch from {registry_url}: {e}");
+            let message = format!("profile fetch from {url}: {e}");
             addresses
                 .into_iter()
                 .map(|address| (address, Err(anyhow!(message.clone()))))
                 .collect()
         }
         Ok(batches) => {
-            let mut found = HashMap::<Address, SerializedProfile>::default();
-            for batch in batches {
-                let Some(content) = batch.avatars.into_iter().next() else {
-                    continue;
-                };
-                let Some(address) = content.eth_address.as_h160() else {
-                    continue;
-                };
-                // never let a later entry displace an earlier one
-                found.entry(address).or_insert(content);
-            }
-            addresses
+            let base_url = content_base(&lambdas)
+                .unwrap_or_else(|| ipfs.contents_endpoint().unwrap_or_default());
+            profiles_from_lambdas(batches, addresses, &base_url)
                 .into_iter()
-                .map(|address| {
-                    let profile = found.remove(&address).map(|content| UserProfile {
-                        version: content.version as u32,
-                        content,
-                        base_url: base_url.clone(),
-                    });
-                    (address, Ok(profile))
-                })
+                .map(|(address, profile)| (address, Ok(profile)))
                 .collect()
         }
     }
 }
 
-/// One catalyst lambdas GET for one address: Ok(None) means the catalyst
-/// authoritatively has no profile.
-async fn fetch_catalyst_profile(
-    endpoint: String,
-    address: Address,
-    ipfs: std::sync::Arc<IpfsIo>,
-) -> Result<Option<UserProfile>, anyhow::Error> {
-    fetch_catalyst_profile_by_id(endpoint, format!("{address:#x}"), ipfs).await
+/// The asked addresses, in order, each with the profile the response holds for it. A
+/// profile is matched by its deployed metadata, which is written by whoever deployed it,
+/// so only asked-for addresses are kept and a later entry never displaces an earlier one.
+fn profiles_from_lambdas(
+    batches: Vec<LambdaProfiles>,
+    addresses: Vec<Address>,
+    base_url: &str,
+) -> Vec<(Address, Option<UserProfile>)> {
+    let mut found = HashMap::<Address, SerializedProfile>::default();
+    for batch in batches {
+        let Some(content) = batch.avatars.into_iter().next() else {
+            continue;
+        };
+        let Some(address) = content.eth_address.as_h160() else {
+            continue;
+        };
+        found.entry(address).or_insert(content);
+    }
+    addresses
+        .into_iter()
+        .map(|address| {
+            let profile = found.remove(&address).map(|content| UserProfile {
+                version: content.version as u32,
+                content,
+                base_url: base_url.to_owned(),
+            });
+            (address, profile)
+        })
+        .collect()
+}
+
+/// One POST of the compact tier to the [`compact_source`] for a chunk of ids: the asked
+/// addresses, in order, each with what the source holds for it. A source without the route
+/// (a catalyst answers 404, or 405 when its `/profiles/{id}` takes the path) is `Unsupported`.
+async fn fetch_compact_profiles(
+    source: String,
+    addresses: Vec<Address>,
+    ipfs: Arc<IpfsIo>,
+) -> CompactAnswer {
+    let url = format!("{}/profiles/metadata", source.trim_end_matches('/'));
+    let ids = addresses
+        .iter()
+        .map(|address| format!("{address:#x}"))
+        .collect::<Vec<_>>();
+    debug!("requesting {} compact profiles from {url}", ids.len());
+
+    let response = platform::TracedJsonResponse::send(
+        ipfs.client()
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(10))
+            .body(serde_json::json!({ "ids": ids }).to_string())
+            .header("content-type", "application/json"),
+    )
+    .await
+    .map_err(|e| CompactFetchError::Failed(anyhow!("compact profile fetch from {url}: {e}")))?;
+    if let Err(e) = compact_status(&url, response.status()) {
+        response.discard();
+        return Err(e);
+    }
+    let found = response
+        .json::<Vec<CompactProfile>>()
+        .await
+        .map_err(|e| CompactFetchError::Failed(anyhow!("compact profile fetch from {url}: {e}")))?;
+    Ok(compact_profiles_for(found, addresses))
+}
+
+/// What a compact POST's status says: 404 or 405 is a catalyst without the route (405 where its
+/// `/lambdas/profiles/{id}` takes the path), any other status but 200 a failure of this request
+/// alone.
+fn compact_status(url: &str, status: StatusCode) -> Result<(), CompactFetchError> {
+    match status {
+        StatusCode::OK => Ok(()),
+        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => {
+            Err(CompactFetchError::Unsupported)
+        }
+        status => Err(CompactFetchError::Failed(anyhow!(
+            "compact profile fetch from {url}: bad response: {status}"
+        ))),
+    }
+}
+
+/// The asked addresses, in order, each with the compact profile whose `pointer` is that
+/// address (written as the lowercase address, however the server cased it, as
+/// `CompactProfile::from` does); a later entry never displaces an earlier one.
+fn compact_profiles_for(
+    found: Vec<CompactProfile>,
+    addresses: Vec<Address>,
+) -> Vec<(Address, Option<CompactProfile>)> {
+    let mut by_address = HashMap::<Address, CompactProfile>::default();
+    for mut profile in found {
+        if let Some(address) = profile.pointer.as_h160() {
+            profile.pointer = format!("{address:#x}");
+            by_address.entry(address).or_insert(profile);
+        }
+    }
+    addresses
+        .into_iter()
+        .map(|address| (address, by_address.remove(&address)))
+        .collect()
 }
 
 async fn fetch_catalyst_profile_by_id(
@@ -1267,13 +2018,9 @@ async fn fetch_catalyst_profile_by_id(
             return Err(anyhow!("catalyst fetch from {url}: {e}"));
         }
     };
-    // the profile's content is on the catalyst it came from (the page's, on a web login), which
-    // need not be the realm's
-    let base_url = endpoint
-        .trim_end_matches('/')
-        .strip_suffix("/lambdas")
-        .map(|catalyst| format!("{catalyst}/content/contents/"))
-        .unwrap_or_else(|| ipfs.contents_endpoint().unwrap_or_default());
+    // the profile's content is on the catalyst it came from, which need not be the realm's
+    let base_url =
+        content_base(&endpoint).unwrap_or_else(|| ipfs.contents_endpoint().unwrap_or_default());
     Ok(content
         .avatars
         .into_iter()
@@ -1294,201 +2041,343 @@ pub async fn get_default_look(
     ipfs: std::sync::Arc<IpfsIo>,
     index: u32,
 ) -> Result<Option<UserProfile>, anyhow::Error> {
-    let endpoint = common::base_domain::url(common::base_domain::Service::Catalyst, "/lambdas");
-    fetch_catalyst_profile_by_id(endpoint, format!("default{index}"), ipfs).await
+    fetch_catalyst_profile_by_id(lambdas_url(), format!("default{index}"), ipfs).await
 }
 
-/// Resolve one profile through the registry -> catalyst chain without the engine cache
-/// (used at login, before any player entities exist). Ok(None) means both sources
-/// authoritatively report no profile; a failure with no other source answering is an
-/// Err, so callers can tell "no profile" from "couldn't fetch".
+/// Resolve one profile from the centralized catalyst without the engine cache (used at login,
+/// before any player entities exist). Ok(None) means the catalyst authoritatively has no
+/// profile, so callers can tell "no profile" from "couldn't fetch".
 pub async fn get_remote_profile(
     address: Address,
-    ipfs: std::sync::Arc<IpfsIo>,
-    endpoint: Option<String>,
+    ipfs: Arc<IpfsIo>,
 ) -> Result<Option<UserProfile>, anyhow::Error> {
-    let endpoint = endpoint.or_else(|| ipfs.lambda_endpoint());
-
-    let mut fetch_error = None;
-    match fetch_registry_profiles(
-        registry_url(endpoint.as_deref()),
-        vec![address],
-        ipfs.clone(),
-    )
-    .await
-    .pop()
-    {
-        Some((_, Ok(Some(profile)))) => return Ok(Some(profile)),
-        Some((_, Err(e))) => fetch_error = Some(e),
-        _ => (),
-    }
-
-    if let Some(endpoint) = endpoint {
-        match fetch_catalyst_profile(endpoint, address, ipfs).await {
-            Ok(Some(profile)) => return Ok(Some(profile)),
-            Ok(None) => (),
-            Err(e) => {
-                if fetch_error.is_none() {
-                    fetch_error = Some(e);
-                }
-            }
-        }
-    } else if fetch_error.is_none() {
-        fetch_error = Some(anyhow!("not connected"));
-    }
-
-    match fetch_error {
-        Some(e) => Err(e),
-        None => Ok(None),
-    }
+    fetch_profiles(lambdas_url(), vec![address], ipfs)
+        .await
+        .pop()
+        .map_or(Ok(None), |(_, result)| result)
 }
 
-enum ProcessProfileState {
-    Deploying(u32, RpcResultSender<Result<u32, String>>),
+fn apply_avatar_patch(profile: &mut UserProfile, set_avatar: &SetAvatarData) {
+    if let Some(base) = &set_avatar.base {
+        // As with the colors below, a base that doesn't carry a body shape must not strip the
+        // profile's — a caller editing only the name has no reason to restate it.
+        if !base.body_shape_urn.is_empty() {
+            profile.content.avatar.body_shape = Some(base.body_shape_urn.clone());
+        }
+
+        // a base without colors must not strip them from the profile
+        if let Some(hair) = base.hair_color {
+            profile.content.avatar.hair = Some(AvatarColor::new(hair));
+        }
+        if let Some(eyes) = base.eyes_color {
+            profile.content.avatar.eyes = Some(AvatarColor::new(eyes));
+        }
+        if let Some(skin) = base.skin_color {
+            profile.content.avatar.skin = Some(AvatarColor::new(skin));
+        }
+
+        if !base.name.is_empty() {
+            profile.content.name = base.name.clone();
+            profile.content.avatar.name = Some(base.name.clone());
+            if let Some(claimed) = set_avatar.has_claimed_name {
+                profile.content.has_claimed_name = claimed;
+            }
+        }
+    }
+
+    if let Some(equip) = &set_avatar.equip {
+        profile.content.avatar.wearables = equip.wearable_urns.to_vec();
+        profile.content.avatar.emotes = Some(
+            equip
+                .emote_urns
+                .iter()
+                .enumerate()
+                .flat_map(|(ix, e)| {
+                    (!e.is_empty()).then_some(AvatarEmote {
+                        slot: ix as u32,
+                        urn: if e.starts_with("urn:decentraland:off-chain:base-emotes") {
+                            e.rsplit_once(':').unwrap().1.to_string()
+                        } else {
+                            e.clone()
+                        },
+                    })
+                })
+                .collect(),
+        );
+        profile.content.avatar.force_render = Some(equip.force_render.to_vec());
+    }
+
+    if let Some(extras) = &set_avatar.profile_extras {
+        // Merged per key, not assigned: `extra_fields` is a catch-all for every profile key we
+        // don't model (and for keys written by other explorers), so a caller that edits one
+        // field must not have to restate the rest to avoid deleting them. An explicit `null`
+        // removes a key — the only way back out, now that omission means "leave alone".
+        for (key, value) in extras {
+            if value.is_null() {
+                profile.content.extra_fields.remove(key);
+            } else {
+                profile
+                    .content
+                    .extra_fields
+                    .insert(key.clone(), value.clone());
+            }
+        }
+    }
+
+    if let Some(name_color) = set_avatar.name_color {
+        profile.content.name_color = name_color.to_color3();
+    }
 }
 
 fn process_profile(
-    mut e: EventReader<SystemApi>,
-    mut current_profile: ResMut<CurrentUserProfile>,
-    mut processing: Local<Option<ProcessProfileState>>,
-    mut deployed: EventReader<ProfileDeployedEvent>,
+    mut requests: EventReader<SystemApi>,
+    mut current: ResMut<CurrentUserProfile>,
     config: Res<AppConfig>,
+    wallet: Res<Wallet>,
 ) {
-    if let Some(SystemApi::SetAvatar(set_avatar, sender)) = e
-        .read()
-        .filter(|ev| matches!(ev, SystemApi::SetAvatar(..)))
-        .last()
-    {
-        // the welcome page's save, after its accept: a held new profile deploys with it
-        if current_profile.deploy_held && config.terms_accepted() {
-            current_profile.deploy_held = false;
-        }
-
-        let Some(profile) = current_profile.profile.as_mut() else {
-            error!("can't amend missing profile");
-            return;
+    for request in requests.read() {
+        let SystemApi::SetAvatar(expected, patch, sender) = request else {
+            continue;
         };
-
-        if let Some(base) = &set_avatar.base {
-            // As with the colors below, a base that doesn't carry a body shape must not strip the
-            // profile's — a caller editing only the name has no reason to restate it.
-            if !base.body_shape_urn.is_empty() {
-                profile.content.avatar.body_shape = Some(base.body_shape_urn.clone());
-            }
-
-            // a base without colors must not strip them from the profile
-            if let Some(hair) = base.hair_color {
-                profile.content.avatar.hair = Some(AvatarColor::new(hair));
-            }
-            if let Some(eyes) = base.eyes_color {
-                profile.content.avatar.eyes = Some(AvatarColor::new(eyes));
-            }
-            if let Some(skin) = base.skin_color {
-                profile.content.avatar.skin = Some(AvatarColor::new(skin));
-            }
-
-            profile.content.name = base.name.clone();
-            profile.content.avatar.name = Some(base.name.clone());
+        let address = current
+            .profile
+            .as_ref()
+            .and_then(|profile| profile.content.eth_address.as_h160());
+        if address.is_none() || address != wallet.address() || address != expected.as_h160() {
+            sender.send(Err(SetAvatarError {
+                message: "No profile for the active account.".to_owned(),
+                account_changed: true,
+                profile: None,
+            }));
+            continue;
         }
-
-        if let Some(has_claimed_name) = set_avatar.has_claimed_name {
-            profile.content.has_claimed_name = has_claimed_name;
+        if current.deploy_held && config.terms_accepted() {
+            current.deploy_held = false;
         }
-
-        if let Some(equip) = &set_avatar.equip {
-            profile.content.avatar.wearables = equip.wearable_urns.to_vec();
-            profile.content.avatar.emotes = Some(
-                equip
-                    .emote_urns
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(ix, e)| {
-                        (!e.is_empty()).then_some(AvatarEmote {
-                            slot: ix as u32,
-                            urn: if e.starts_with("urn:decentraland:off-chain:base-emotes") {
-                                e.rsplit_once(':').unwrap().1.to_string()
-                            } else {
-                                e.clone()
-                            },
-                        })
-                    })
-                    .collect(),
-            );
-            profile.content.avatar.force_render = Some(equip.force_render.to_vec());
+        let deploys = !wallet.is_guest();
+        if deploys {
+            current.begin_edits();
         }
-
-        if let Some(extras) = &set_avatar.profile_extras {
-            // Merged per key, not assigned: `extra_fields` is a catch-all for every profile key we
-            // don't model (and for keys written by other explorers), so a caller that edits one
-            // field must not have to restate the rest to avoid deleting them. An explicit `null`
-            // removes a key — the only way back out, now that omission means "leave alone".
-            for (key, value) in extras {
-                if value.is_null() {
-                    profile.content.extra_fields.remove(key);
-                } else {
-                    profile
-                        .content
-                        .extra_fields
-                        .insert(key.clone(), value.clone());
-                }
-            }
-        }
-
-        if let Some(name_color) = set_avatar.name_color {
-            profile.content.name_color = name_color.to_color3();
-        }
-
-        profile.version += 1;
-        profile.content.version = profile.version as i64;
-
-        debug!("{:#?}", profile.content);
-
-        if let Some(existing) = processing.take() {
-            match existing {
-                ProcessProfileState::Deploying(_, sender) => {
-                    sender.send(Err("cancelled".to_owned()));
-                }
-            }
-        }
-
-        if profile.content.has_connected_web3.unwrap_or_default() {
-            *processing = Some(ProcessProfileState::Deploying(
-                profile.version,
-                sender.clone(),
-            ));
-            current_profile.is_deployed = false;
+        apply_avatar_patch(current.profile.as_mut().unwrap(), patch);
+        current.bump_version();
+        if deploys {
+            let version = current.profile.as_ref().unwrap().version;
+            current.saves.queued.push(ProfileEdit {
+                version,
+                patch: ProfilePatch::Avatar(Box::new(patch.clone()), sender.clone()),
+            });
+            current.is_deployed = false;
         } else {
-            sender.send(Ok(u32::MAX))
+            sender.send(Ok(u32::MAX));
         }
+    }
+}
 
-        return;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod deploy_tests {
+    use std::io::{Read, Write};
+
+    use super::*;
+
+    const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    fn refused(retry_after: Option<&str>) -> Vec<u8> {
+        let header = retry_after
+            .map(|s| format!("Retry-After: {s}\r\n"))
+            .unwrap_or_default();
+        format!("HTTP/1.1 429 Too Many Requests\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
     }
 
-    if let Some(ProcessProfileState::Deploying(version, sender)) = processing.take() {
-        debug!("checking for response: {}", version);
-        if let Some(ev) = deployed.read().next() {
-            debug!("got response: {} vs {}", version, ev.version);
-            let res = if version == ev.version {
-                if ev.success {
-                    Ok(version)
-                } else {
-                    Err("failed to deploy to server.".to_owned())
-                }
-            } else {
-                Err("cancelled".to_owned())
-            };
-            sender.send(res);
-            return;
+    /// A server answering `answers` in turn; it returns the bodies it was sent.
+    fn serve(answers: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<Vec<u8>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/content/entities", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for answer in answers {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 1024];
+                let body = loop {
+                    let n = socket.read(&mut chunk).unwrap();
+                    request.extend_from_slice(&chunk[..n]);
+                    let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                    let length: usize = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .map(|value| value.trim().parse().unwrap())
+                        .unwrap_or(0);
+                    while request.len() < end + 4 + length {
+                        let n = socket.read(&mut chunk).unwrap();
+                        request.extend_from_slice(&chunk[..n]);
+                    }
+                    break request[end + 4..end + 4 + length].to_vec();
+                };
+                bodies.push(body);
+                socket.write_all(&answer).unwrap();
+            }
+            bodies
+        });
+        (url, server)
+    }
+
+    fn deployment(url: &str) -> reqwest::RequestBuilder {
+        reqwest::Client::new()
+            .post(url)
+            .body(b"the deployment".to_vec())
+    }
+
+    fn bad_request(body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    const RATE_LIMITED: &str =
+        r#"{"errors":["Entity rate limited (entityId=bafk pointers=0xa:outfits)."]}"#;
+    const IN_FLIGHT: &str = r#"{"errors":["The following pointers are currently being deployed: '0xa:outfits'. Please try again in a few seconds."]}"#;
+    const INVALID: &str = r#"{"errors":["Outfits slots are repeated"]}"#;
+
+    async fn send(url: &str) -> (StatusCode, Vec<u8>) {
+        send_deployment(deployment(url), std::time::Duration::ZERO)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_deployment_refused_for_now_is_sent_again_once_the_server_says() {
+        let (url, server) = serve(vec![refused(Some("0")), OK.to_vec()]);
+        assert_eq!(send(&url).await.0, StatusCode::OK);
+        assert_eq!(server.join().unwrap(), vec![b"the deployment".to_vec(); 2]);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_without_a_wait_or_past_the_bound_is_the_answer() {
+        for retry_after in [None, Some("3600")] {
+            let (url, server) = serve(vec![refused(retry_after)]);
+            assert_eq!(send(&url).await.0, StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(server.join().unwrap().len(), 1);
         }
-        *processing = Some(ProcessProfileState::Deploying(version, sender));
-    } else {
-        deployed.clear();
+    }
+
+    #[tokio::test]
+    async fn a_deployment_refused_for_its_pointer_is_sent_again() {
+        for refusal in [RATE_LIMITED, IN_FLIGHT] {
+            let (url, server) = serve(vec![bad_request(refusal), OK.to_vec()]);
+            assert_eq!(send(&url).await.0, StatusCode::OK);
+            assert_eq!(server.join().unwrap(), vec![b"the deployment".to_vec(); 2]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deployment_refused_for_its_entity_is_the_answer() {
+        let (url, server) = serve(vec![bad_request(INVALID)]);
+        let (status, body) = send(&url).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, INVALID.as_bytes());
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_deployment_refused_for_its_pointer_twice_is_the_answer() {
+        let (url, server) = serve(vec![bad_request(RATE_LIMITED); 2]);
+        let (status, body) = send(&url).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, RATE_LIMITED.as_bytes());
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_reply_longer_than_the_cap_is_read_up_to_it() {
+        let long = |start: &str| bad_request(&format!("{start}{}", " ".repeat(DEPLOY_REPLY_BYTES)));
+
+        let (url, server) = serve(vec![long(INVALID)]);
+        let (status, body) = send(&url).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body.len(), DEPLOY_REPLY_BYTES);
+        assert!(body.starts_with(INVALID.as_bytes()));
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (url, server) = serve(vec![long(RATE_LIMITED), OK.to_vec()]);
+        assert_eq!(send(&url).await.0, StatusCode::OK);
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+
+    /// `serve` closes the socket after this reply, short of its `Content-Length`.
+    fn cut_short(status: &str, headers: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status}\r\n{headers}Content-Length: 40\r\nConnection: close\r\n\r\n{{\"crea"
+        )
+        .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn an_accepted_deployment_does_not_depend_on_its_body() {
+        let accepted = || cut_short("200 OK", "");
+
+        let (url, server) = serve(vec![accepted()]);
+        assert_eq!(send(&url).await.0, StatusCode::OK);
+        assert_eq!(server.join().unwrap().len(), 1);
+
+        let (url, server) = serve(vec![bad_request(RATE_LIMITED), accepted()]);
+        assert_eq!(send(&url).await.0, StatusCode::OK);
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_with_a_wait_is_sent_again_whatever_its_body() {
+        let refused = cut_short("429 Too Many Requests", "Retry-After: 0\r\n");
+        let (url, server) = serve(vec![refused, OK.to_vec()]);
+        assert_eq!(send(&url).await.0, StatusCode::OK);
+        assert_eq!(server.join().unwrap().len(), 2);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_analytics_reports_only_the_current_wallet_in_both_tiers() {
+        let local = Address::with_last_byte(1);
+        let elapsed = std::time::Duration::from_millis(20);
+        let mut events = Events::<RuntimeAnalytics>::default();
+        for compact in [true, false] {
+            for byte in 1..=64 {
+                let address = Address::with_last_byte(byte);
+                events.send_batch(local_profile_fetch(
+                    None, address, compact, elapsed, compact,
+                ));
+                events.send_batch(local_profile_fetch(
+                    Some(local),
+                    address,
+                    compact,
+                    elapsed,
+                    compact,
+                ));
+            }
+        }
+        assert_eq!(
+            events.drain().collect::<Vec<_>>(),
+            [
+                RuntimeAnalytics::ProfileFetched {
+                    compact: true,
+                    elapsed,
+                    found: true
+                },
+                RuntimeAnalytics::ProfileFetched {
+                    compact: false,
+                    elapsed,
+                    found: false
+                },
+            ],
+        );
+    }
 
     #[test]
     fn evicts_only_stale_idle_entries() {
@@ -1501,7 +2390,7 @@ mod tests {
         assert!(!entry.evictable(now + PROFILE_EVICT_AFTER / 2));
         assert!(entry.evictable(now + PROFILE_EVICT_AFTER));
 
-        entry.fetching = Some(ProfileSource::Registry);
+        entry.fetching = Some(ProfileTier::Full);
         assert!(!entry.evictable(now + PROFILE_EVICT_AFTER));
     }
 
@@ -1509,11 +2398,11 @@ mod tests {
     fn touch_refreshes_access() {
         let address = Address::ZERO;
         let mut cache = ProfileCache::default();
-        cache.touch(address).last_access = None;
+        cache.touch(address, ProfileTier::Full).last_access = None;
         let now = web_time::Instant::now();
         assert!(cache.entries[&address].evictable(now));
 
-        cache.touch(address);
+        cache.touch(address, ProfileTier::Full);
         assert!(!cache.entries[&address].evictable(now));
     }
 
@@ -1539,7 +2428,8 @@ mod tests {
         // as `ProfileManager::update` records a local edit
         let mut entry = ProfileEntry {
             announced: 5,
-            data: Some((Box::new(profile(5, "local")), ProfileSource::Registry)),
+            data: Some((Box::new(profile(5, "local")), ProfileSource::Catalyst)),
+            wanted: ProfileTier::Full,
             ..Default::default()
         };
         assert!(!entry.wants_fetch(now));
@@ -1548,19 +2438,897 @@ mod tests {
         assert!(entry.wants_fetch(now));
         assert_eq!(entry.profile().unwrap().content.version, 5);
 
-        // a lagging registry answer ties and loses; the catalyst is asked next
-        assert!(!entry.apply(profile(4, "stale"), ProfileSource::Registry));
+        // a lagging answer ties and loses, and the read-back stays due
+        assert!(!entry.apply(profile(4, "stale"), ProfileSource::Catalyst));
         assert_eq!(held_name(&entry), "local");
-        assert!(entry.include_catalyst());
-
-        // the catalyst's answer displaces the local copy; the registry is re-probed alone
-        assert!(entry.apply(profile(5, "catalyst"), ProfileSource::Catalyst));
         assert!(!entry.satisfied());
-        assert!(!entry.include_catalyst());
 
-        assert!(entry.apply(profile(5, "registry"), ProfileSource::Registry));
+        // the deployed version's answer displaces the local copy and settles it
+        assert!(entry.apply(profile(5, "catalyst"), ProfileSource::Catalyst));
         assert!(entry.satisfied());
-        assert_eq!(held_name(&entry), "registry");
+        assert_eq!(held_name(&entry), "catalyst");
+    }
+
+    #[test]
+    fn own_profile_is_read_back_after_its_deploy() {
+        let address = Address::repeat_byte(7);
+        let mut own = profile(5, "local");
+        own.content.eth_address = format!("{address:#x}");
+        let mut cache = ProfileCache::default();
+        cache.update(own.clone());
+        cache.entries.get_mut(&address).unwrap().refetch_deployed(5);
+        // Publishing the same local profile to scene readers must leave the fetch due.
+        cache.update(own);
+        let entry = &cache.entries[&address];
+        assert!(entry.wants_fetch(web_time::Instant::now()));
+        assert_eq!(entry.fetch_tier(false), ProfileTier::Full);
+    }
+
+    #[test]
+    fn catalyst_answer_satisfies_the_announced_version() {
+        let mut entry = ProfileEntry {
+            announced: 5,
+            wanted: ProfileTier::Full,
+            ..Default::default()
+        };
+        entry.apply(profile(4, "behind"), ProfileSource::Catalyst);
+        assert!(!entry.satisfied());
+        entry.apply(profile(5, "current"), ProfileSource::Catalyst);
+        assert!(entry.satisfied());
+
+        // a non-guest peer's own answer is only a stand-in until the catalyst confirms it
+        let mut peer = ProfileEntry {
+            announced: 5,
+            wanted: ProfileTier::Full,
+            ..Default::default()
+        };
+        let mut connected = profile(5, "peer");
+        connected.content.has_connected_web3 = Some(true);
+        peer.apply(connected, ProfileSource::Peer);
+        assert!(!peer.satisfied());
+
+        // so is a guest account's: its profile is on the catalyst too
+        let mut account = ProfileEntry {
+            announced: 5,
+            wanted: ProfileTier::Full,
+            ..Default::default()
+        };
+        let mut guest_account = profile(5, "guest account");
+        guest_account.content.has_connected_web3 = Some(false);
+        account.apply(guest_account, ProfileSource::Peer);
+        assert!(!account.satisfied());
+
+        // a throwaway guest's own answer is final: the catalyst never holds it
+        let mut throwaway = ProfileEntry {
+            announced: 5,
+            wanted: ProfileTier::Full,
+            ..Default::default()
+        };
+        throwaway.apply(profile(5, "throwaway"), ProfileSource::Peer);
+        assert!(throwaway.satisfied());
+    }
+
+    fn profile_of(address: Address, version: u32, name: &str) -> UserProfile {
+        let mut profile = profile(version, name);
+        profile.content.eth_address = format!("{address:#x}");
+        profile
+    }
+
+    #[test]
+    fn a_peer_profile_naming_another_address_is_not_recorded() {
+        let (sender, other) = (Address::repeat_byte(0xa1), Address::repeat_byte(0xb2));
+        let mut cache = ProfileCache::default();
+
+        // at a version no catalyst answer would displace
+        assert!(!cache.update_from_peer(sender, profile_of(other, u32::MAX, "forged")));
+
+        let mut other_user_id = profile_of(sender, 1, "forged");
+        other_user_id.content.user_id = Some(format!("{other:#x}"));
+        assert!(!cache.update_from_peer(sender, other_user_id));
+
+        let mut no_address = profile(1, "forged");
+        no_address.content.eth_address = String::new();
+        assert!(!cache.update_from_peer(sender, no_address));
+
+        assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn a_peer_profile_is_recorded_under_its_sender() {
+        let sender = Address::repeat_byte(0xa1);
+        let mut cache = ProfileCache::default();
+
+        // however the sender spells its address, and with or without a user id
+        let upper = format!("{sender:#x}").to_uppercase();
+        assert!(upper.starts_with("0XA1"));
+        let spellings = [
+            (format!("{sender:#x}"), None),
+            (upper.clone(), Some(upper)),
+            (format!("{sender:x}"), Some(String::new())),
+        ];
+        for (version, (eth_address, user_id)) in (1..).zip(spellings) {
+            let mut own = profile(version, "peer");
+            own.content.eth_address = eth_address;
+            own.content.user_id = user_id;
+            assert!(cache.update_from_peer(sender, own));
+            assert_eq!(cache.entries[&sender].profile().unwrap().version, version);
+        }
+        assert_eq!(held_name(&cache.entries[&sender]), "peer");
+        assert_eq!(cache.entries.len(), 1);
+
+        // the catalyst's answer at that version replaces it, and is not replaced back
+        let entry = cache.entries.get_mut(&sender).unwrap();
+        assert!(entry.apply(profile_of(sender, 3, "catalyst"), ProfileSource::Catalyst));
+        assert!(cache.update_from_peer(sender, profile_of(sender, 3, "peer")));
+        assert_eq!(held_name(&cache.entries[&sender]), "catalyst");
+    }
+
+    #[test]
+    fn profiles_from_lambdas_matches_by_address() {
+        let address = |n: u8| Address::repeat_byte(n);
+        let lambdas = |n: u8, version: i64| LambdaProfiles {
+            avatars: vec![SerializedProfile {
+                eth_address: format!("{:#x}", address(n)),
+                version,
+                ..Default::default()
+            }],
+        };
+        let batches = vec![lambdas(2, 7), lambdas(1, 3), lambdas(9, 1), lambdas(1, 4)];
+
+        let found = profiles_from_lambdas(
+            batches,
+            vec![address(1), address(2), address(3)],
+            "https://peer.example/content/contents/",
+        );
+        let versions: Vec<_> = found
+            .iter()
+            .map(|(address, profile)| (*address, profile.as_ref().map(|p| p.version)))
+            .collect();
+        assert_eq!(
+            versions,
+            vec![
+                (address(1), Some(3)),
+                (address(2), Some(7)),
+                (address(3), None)
+            ]
+        );
+        assert_eq!(
+            found[0].1.as_ref().unwrap().base_url,
+            "https://peer.example/content/contents/"
+        );
+    }
+
+    #[test]
+    fn content_base_is_the_catalyst_of_the_lambdas() {
+        assert_eq!(
+            content_base("https://peer.example/lambdas/").as_deref(),
+            Some("https://peer.example/content/contents/")
+        );
+        assert_eq!(content_base("https://peer.example/other"), None);
+    }
+
+    /// Full profiles come from the catalyst everywhere; compact ones from the same catalyst
+    /// except on Decentraland's own deployments, whose catalysts lack the route: there from the
+    /// same deployment's asset-bundle registry (temporary, see `compact_source`).
+    #[test]
+    fn compact_reads_use_the_registry_only_for_decentraland_catalysts() {
+        // the engine's own resolution: nothing overridden, so Decentraland's catalyst
+        assert_eq!(lambdas_url(), "https://peer.decentraland.org/lambdas");
+        assert_eq!(
+            compact_source(&lambdas_url()),
+            "https://asset-bundle-registry.decentraland.org"
+        );
+        for (lambdas, compact) in [
+            (
+                "https://peer.decentraland.zone/lambdas",
+                "https://asset-bundle-registry.decentraland.zone",
+            ),
+            (
+                "https://peer-ec1.decentraland.org/lambdas",
+                "https://asset-bundle-registry.decentraland.org",
+            ),
+            // a dcl-one node, a gateway or a local catalyst serves its own compact tier
+            (
+                "https://play.example.test/lambdas",
+                "https://play.example.test/lambdas",
+            ),
+            (
+                "https://gateway.example.test/mount/peer/lambdas/",
+                "https://gateway.example.test/mount/peer/lambdas",
+            ),
+            (
+                "http://127.0.0.1:5222/lambdas",
+                "http://127.0.0.1:5222/lambdas",
+            ),
+            (
+                "https://peer.decentraland.org.example.test/lambdas",
+                "https://peer.decentraland.org.example.test/lambdas",
+            ),
+        ] {
+            assert_eq!(compact_source(lambdas), compact, "{lambdas}");
+        }
+    }
+
+    fn compact(name: &str) -> CompactProfile {
+        CompactProfile {
+            pointer: format!("{:#x}", Address::ZERO),
+            name: name.to_owned(),
+            has_claimed_name: false,
+            name_color: None,
+            thumbnail_url: String::new(),
+        }
+    }
+
+    #[test]
+    fn compact_read_is_satisfied_by_either_tier() {
+        let now = web_time::Instant::now();
+        let mut compact_only = ProfileEntry::default();
+        assert!(compact_only.wants_fetch(now));
+        compact_only.apply_compact(Some(compact("row")), now);
+        assert!(compact_only.satisfied());
+
+        let mut full_only = ProfileEntry::default();
+        full_only.apply(profile(1, "full"), ProfileSource::Catalyst);
+        assert!(full_only.satisfied());
+
+        // a full reader is not served by the compact answer
+        compact_only.want(ProfileTier::Full);
+        assert!(!compact_only.satisfied());
+        assert!(compact_only.wants_fetch(now));
+    }
+
+    #[test]
+    fn compact_answer_never_replaces_full_data() {
+        let now = web_time::Instant::now();
+        let mut entry = ProfileEntry::default();
+        entry.apply(profile(3, "full"), ProfileSource::Catalyst);
+        entry.apply_compact(Some(compact("row")), now);
+        assert_eq!(held_name(&entry), "full");
+        assert!(entry.compact.is_none());
+
+        // full data landing drops a compact answer held before it
+        let mut entry = ProfileEntry::default();
+        entry.apply_compact(Some(compact("row")), now);
+        assert!(entry.compact.is_some());
+        entry.apply(profile(3, "full"), ProfileSource::Catalyst);
+        assert!(entry.compact.is_none());
+    }
+
+    #[test]
+    fn a_full_read_promotes_a_compact_entry() {
+        let now = web_time::Instant::now();
+        let mut entry = ProfileEntry {
+            fetching: Some(ProfileTier::Compact),
+            ..Default::default()
+        };
+        entry.want(ProfileTier::Full);
+        entry.apply_compact(Some(compact("row")), now);
+        assert_eq!(entry.next_fetch, None);
+        assert!(entry.wants_fetch(now));
+        assert_eq!(entry.fetch_tier(false), ProfileTier::Full);
+
+        // a compact read the catalyst can't answer waits out the retry instead
+        let mut absent = ProfileEntry {
+            fetching: Some(ProfileTier::Compact),
+            ..Default::default()
+        };
+        absent.apply_compact(None, now);
+        assert!(!absent.wants_fetch(now));
+        assert!(absent.missing(ProfileTier::Compact, now));
+    }
+
+    #[test]
+    fn compact_requests_fall_back_to_full_after_a_missing_endpoint() {
+        let now = web_time::Instant::now();
+        let mut cache = ProfileCache::default();
+        let entry = cache.touch(Address::ZERO, ProfileTier::Compact);
+        entry.fetching = Some(ProfileTier::Compact);
+        entry.next_fetch = Some(now + PROFILE_FETCH_RETRY);
+
+        cache.compact_endpoint_missing(&[Address::ZERO]);
+        assert!(cache.compact_unsupported);
+        let entry = &cache.entries[&Address::ZERO];
+        assert!(entry.wants_fetch(now));
+        assert_eq!(
+            entry.fetch_tier(cache.compact_unsupported),
+            ProfileTier::Full
+        );
+    }
+
+    fn own(version: u32, name: &str) -> UserProfile {
+        let mut profile = profile(version, name);
+        profile.content.eth_address = format!("{:#x}", Address::repeat_byte(7));
+        profile
+    }
+
+    fn deployed(profile: UserProfile) -> CurrentUserProfile {
+        CurrentUserProfile {
+            profile: Some(profile),
+            is_deployed: true,
+            ..Default::default()
+        }
+    }
+
+    fn signed_in(guest_account: bool) -> Wallet {
+        let mut wallet = Wallet::default();
+        let address = Address::repeat_byte(7);
+        wallet.finalize(
+            address,
+            alloy_signer_local::PrivateKeySigner::random(),
+            vec![common::structs::ChainLink {
+                ty: "SIGNER".to_owned(),
+                payload: format!("{address:#x}"),
+                signature: String::new(),
+            }],
+            guest_account,
+        );
+        wallet
+    }
+
+    fn patch(name: &str, shape: &str) -> SetAvatarData {
+        SetAvatarData {
+            base: Some(
+                dcl_component::proto_components::sdk::components::PbAvatarBase {
+                    name: name.to_owned(),
+                    body_shape_urn: shape.to_owned(),
+                    ..default()
+                },
+            ),
+            equip: None,
+            has_claimed_name: Some(true),
+            profile_extras: None,
+            name_color: None,
+        }
+    }
+
+    /// Runs the engine's edit system and controls when its submitted profile finishes.
+    struct Saves(App);
+
+    impl Saves {
+        fn new() -> Self {
+            Self::with_wallet(signed_in(false))
+        }
+
+        fn with_wallet(wallet: Wallet) -> Self {
+            let mut profile = own(5, "before");
+            profile.content.eth_address = format!("{:#x}", wallet.address().unwrap());
+            let mut app = App::new();
+            app.add_event::<SystemApi>()
+                .insert_resource(AppConfig::default())
+                .insert_resource(deployed(profile))
+                .insert_resource(wallet)
+                .add_systems(Update, process_profile);
+            Self(app)
+        }
+
+        fn edit(&mut self, data: SetAvatarData) -> common::rpc::RpcResultReceiver<SetAvatarResult> {
+            let (sender, receiver) = RpcResultSender::channel();
+            let address = self.0.world().resource::<Wallet>().address().unwrap();
+            self.0.world_mut().send_event(SystemApi::SetAvatar(
+                format!("{address:#x}"),
+                data,
+                sender,
+            ));
+            receiver
+        }
+
+        fn current(&mut self) -> Mut<'_, CurrentUserProfile> {
+            self.0.world_mut().resource_mut::<CurrentUserProfile>()
+        }
+
+        fn submit(&mut self) -> SubmittedProfile {
+            self.0.update();
+            self.current()
+                .begin_deploy()
+                .expect("a profile ready to submit")
+        }
+
+        fn finish(&mut self, batch: SubmittedProfile, success: bool) {
+            self.current().finish_deploy(
+                batch,
+                if success {
+                    Ok(())
+                } else {
+                    Err("Server rejected the deployment.".into())
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn same_frame_edits_share_the_payload_and_both_get_its_result() {
+        for success in [true, false] {
+            let mut saves = Saves::new();
+            let mut rename = saves.edit(patch("Alice", ""));
+            let mut look = saves.edit(patch("", "body:b"));
+            let batch = saves.submit();
+            assert_eq!(batch.profile.version, 7);
+            assert_eq!(batch.profile.content.name, "Alice");
+            assert_eq!(
+                batch.profile.content.avatar.body_shape.as_deref(),
+                Some("body:b")
+            );
+            assert!(batch.profile.content.has_claimed_name);
+            assert_eq!(saves.current().peer_profile().unwrap().version, 5);
+            saves.finish(batch, success);
+            for receiver in [&mut rename, &mut look] {
+                let answer = receiver.poll_once().unwrap().unwrap();
+                if success {
+                    assert_eq!(answer.unwrap(), 7);
+                } else {
+                    let profile = answer.unwrap_err().profile.unwrap();
+                    assert_eq!((profile.version, profile.name.as_str()), (5, "before"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn failure_reports_the_status_and_confirmed_profile_without_echoing_the_response() {
+        let mut saves = Saves::new();
+        let mut edit = saves.edit(patch("Alice", ""));
+        let batch = saves.submit();
+        let rejection = anyhow::Error::msg(StatusCode::CONFLICT)
+            .context("response containing private account data");
+        saves
+            .current()
+            .finish_deploy(batch, Err(profile_deploy_message(&rejection)));
+        let reason = edit.poll_once().unwrap().unwrap().unwrap_err();
+        assert_eq!(
+            reason.message,
+            "The server rejected the profile deployment (409 Conflict)."
+        );
+        assert_eq!(reason.profile.unwrap().name, "before");
+    }
+
+    #[test]
+    fn edits_to_the_same_field_acknowledge_the_final_ordered_value() {
+        let mut saves = Saves::new();
+        let mut first = saves.edit(patch("Alice", ""));
+        let mut last = saves.edit(patch("Bob", ""));
+        let batch = saves.submit();
+        assert_eq!(batch.profile.content.name, "Bob");
+        saves.finish(batch, true);
+        assert_eq!(first.poll_once().unwrap().unwrap().unwrap(), 7);
+        assert_eq!(last.poll_once().unwrap().unwrap().unwrap(), 7);
+    }
+
+    #[test]
+    fn queued_edits_rebase_after_each_deploy_and_answer_in_order() {
+        for first_lands in [false, true] {
+            for next_lands in [false, true] {
+                let mut saves = Saves::new();
+                let mut rename = saves.edit(patch("Alice", ""));
+                let first = saves.submit();
+                let mut look = saves.edit(patch("", "body:b"));
+                saves.0.update();
+                assert!(saves.current().begin_deploy().is_none());
+                assert!(rename.poll_once().unwrap().is_none());
+                assert!(look.poll_once().unwrap().is_none());
+                assert_eq!(
+                    saves.current().profile.as_ref().unwrap().content.name,
+                    "Alice"
+                );
+                saves.finish(first, first_lands);
+                let reply = rename.poll_once().unwrap().unwrap();
+                let (name, known) = if first_lands {
+                    assert_eq!(reply.unwrap(), 6);
+                    ("Alice", 6)
+                } else {
+                    assert_eq!(reply.unwrap_err().profile.unwrap().version, 5);
+                    ("before", 5)
+                };
+                assert!(look.poll_once().unwrap().is_none());
+                assert_eq!(saves.current().peer_profile().unwrap().version, known);
+                let mut extras = patch("", "");
+                extras.profile_extras = Some([("description".into(), "bio".into())].into());
+                let mut bio = saves.edit(extras);
+                let next = saves.submit();
+                assert_eq!(next.profile.version, 8);
+                assert_eq!(next.profile.content.name, name);
+                assert_eq!(next.profile.content.has_claimed_name, first_lands);
+                assert_eq!(
+                    next.profile.content.avatar.body_shape.as_deref(),
+                    Some("body:b")
+                );
+                assert_eq!(next.profile.content.extra_fields["description"], "bio");
+                saves.finish(next, next_lands);
+                for receiver in [&mut look, &mut bio] {
+                    let reply = receiver.poll_once().unwrap().unwrap();
+                    if next_lands {
+                        assert_eq!(reply.unwrap(), 8);
+                    } else {
+                        let profile = reply.unwrap_err().profile.unwrap();
+                        assert_eq!(
+                            (profile.version, profile.name.as_str()),
+                            (known as i64, name)
+                        );
+                    }
+                }
+                let current = saves.current();
+                let final_profile = current.peer_profile().unwrap();
+                assert_eq!(current.profile.as_ref(), Some(final_profile));
+                assert_eq!(final_profile.version, if next_lands { 8 } else { known });
+            }
+        }
+    }
+
+    #[test]
+    fn signed_guest_deploys_and_throwaway_guest_commits_locally() {
+        let mut guest = Saves::with_wallet(signed_in(true));
+        let mut edit = guest.edit(patch("signed", ""));
+        let batch = guest.submit();
+        assert!(edit.poll_once().unwrap().is_none());
+        guest.finish(batch, true);
+        assert_eq!(edit.poll_once().unwrap().unwrap().unwrap(), 6);
+
+        let mut wallet = Wallet::default();
+        wallet.finalize_as_guest();
+        let mut guest = Saves::with_wallet(wallet);
+        let mut edit = guest.edit(patch("local", ""));
+        guest.0.update();
+        assert_eq!(edit.poll_once().unwrap().unwrap().unwrap(), u32::MAX);
+        assert!(guest.current().begin_deploy().is_none());
+        assert_eq!(
+            guest.current().peer_profile().unwrap().content.name,
+            "local"
+        );
+    }
+
+    #[test]
+    fn initial_held_edits_wait_for_terms_and_failure_has_no_published_profile() {
+        let mut saves = Saves::new();
+        saves.current().is_deployed = false;
+        saves.current().deploy_held = true;
+        let mut first = saves.edit(patch("Alice", ""));
+        saves.0.update();
+        assert!(saves.current().begin_deploy().is_none());
+        assert!(saves.current().peer_profile().is_none());
+        saves
+            .0
+            .world_mut()
+            .resource_mut::<AppConfig>()
+            .accepted_terms = Some(common::structs::TERMS_VERSION);
+        let mut second = saves.edit(patch("", "body:b"));
+        let batch = saves.submit();
+        assert_eq!(batch.profile.version, 7);
+        saves.finish(batch, false);
+        for receiver in [&mut first, &mut second] {
+            let rejected = receiver.poll_once().unwrap().unwrap().unwrap_err();
+            assert!(!rejected.account_changed);
+            assert!(rejected.profile.is_none());
+        }
+        assert!(saves.current().peer_profile().is_none());
+        assert!(saves.current().begin_deploy().is_none());
+        let mut retry = saves.edit(patch("new", ""));
+        let batch = saves.submit();
+        assert_eq!(batch.profile.version, 8);
+        saves.finish(batch, true);
+        assert_eq!(retry.poll_once().unwrap().unwrap().unwrap(), 8);
+        assert_eq!(saves.current().peer_profile().unwrap().content.name, "new");
+    }
+
+    #[test]
+    fn account_switch_settles_unsubmitted_edits_and_isolates_in_flight_results() {
+        let mut saves = Saves::new();
+        let mut submitted = saves.edit(patch("Alice", ""));
+        let batch = saves.submit();
+        let mut queued = saves.edit(patch("", "body:b"));
+        saves.0.update();
+        saves.current().reset_saves();
+        let mut other = own(2, "other");
+        other.content.eth_address = format!("{:#x}", Address::repeat_byte(9));
+        *saves.current() = deployed(other.clone());
+        let rejected = queued.poll_once().unwrap().unwrap().unwrap_err();
+        assert!(rejected.account_changed);
+        assert!(rejected.profile.is_none());
+        saves.finish(batch, false);
+        let rejected = submitted.poll_once().unwrap().unwrap().unwrap_err();
+        assert!(rejected.account_changed);
+        assert!(rejected.profile.is_none());
+        assert_eq!(saves.current().peer_profile(), Some(&other));
+    }
+
+    #[test]
+    fn late_same_wallet_success_keeps_a_newer_login_and_its_queued_edits() {
+        for login_version in [5, 10] {
+            let mut saves = Saves::new();
+            let mut old = saves.edit(patch("Alice", ""));
+            let previous = saves.submit();
+            saves.current().reset_saves();
+            saves.current().profile = Some(own(login_version, "server"));
+            saves.current().is_deployed = true;
+
+            let mut next = saves.edit(patch("", "body:b"));
+            saves.0.update();
+            saves.finish(previous, true);
+            assert_eq!(old.poll_once().unwrap().unwrap().unwrap(), 6);
+            assert!(next.poll_once().unwrap().is_none());
+            let batch = saves.submit();
+            let expected_name = if login_version == 5 {
+                "Alice"
+            } else {
+                "server"
+            };
+            assert_eq!(batch.profile.content.name, expected_name);
+            assert_eq!(
+                batch.profile.content.avatar.body_shape.as_deref(),
+                Some("body:b")
+            );
+            let expected_version = login_version.max(6) + 1;
+            assert_eq!(batch.profile.version, expected_version);
+            saves.finish(batch, true);
+            assert_eq!(
+                next.poll_once().unwrap().unwrap().unwrap(),
+                expected_version
+            );
+        }
+    }
+
+    #[test]
+    fn guest_login_resave_survives_an_old_upload_or_a_realm_read() {
+        for old_upload in [true, false] {
+            for edit_look in [false, true] {
+                let mut saves = Saves::new();
+                saves
+                    .current()
+                    .profile
+                    .as_mut()
+                    .unwrap()
+                    .content
+                    .has_connected_web3 = Some(true);
+                let old = old_upload.then(|| {
+                    let reply = saves.edit(patch("earlier", ""));
+                    (saves.submit(), reply)
+                });
+
+                saves.current().reset_saves();
+                let mut login = own(5, "login");
+                login.content.has_connected_web3 = Some(false);
+                saves.current().profile = Some(login);
+                saves.current().is_deployed = true;
+                saves.current().queue_guest_resave();
+                let mut look = edit_look.then(|| saves.edit(patch("", "body:b")));
+                saves.0.update();
+
+                let (base_version, name) = if let Some((batch, mut reply)) = old {
+                    saves.finish(batch, true);
+                    assert_eq!(reply.poll_once().unwrap().unwrap().unwrap(), 6);
+                    (6, "earlier")
+                } else {
+                    let mut read = own(10, "realm");
+                    read.content.has_connected_web3 = Some(false);
+                    saves.current().adopt_server_profile(read);
+                    (10, "realm")
+                };
+                let batch = saves.submit();
+                assert_eq!(batch.profile.content.name, name);
+                assert_eq!(batch.profile.content.has_connected_web3, Some(false));
+                assert_eq!(
+                    saves
+                        .current()
+                        .peer_profile()
+                        .unwrap()
+                        .content
+                        .has_connected_web3,
+                    Some(false)
+                );
+                let version = base_version + 1 + u32::from(edit_look);
+                assert_eq!(batch.profile.version, version);
+                assert_eq!(batch.profile.content.version, i64::from(version));
+                if edit_look {
+                    assert_eq!(
+                        batch.profile.content.avatar.body_shape.as_deref(),
+                        Some("body:b")
+                    );
+                }
+                saves.finish(batch, true);
+                if let Some(reply) = look.as_mut() {
+                    assert_eq!(reply.poll_once().unwrap().unwrap().unwrap(), version);
+                }
+                assert_eq!(saves.current().peer_profile().unwrap().version, version);
+            }
+        }
+    }
+
+    #[test]
+    fn newer_realm_read_is_preserved_when_an_older_submission_settles() {
+        for lands in [false, true] {
+            let mut saves = Saves::new();
+            let mut rename = saves.edit(patch("Alice", ""));
+            let first = saves.submit();
+            let mut look = saves.edit(patch("", "body:b"));
+            saves.0.update();
+            saves.current().adopt_server_profile(own(12, "remote"));
+            saves.finish(first, lands);
+            let result = rename.poll_once().unwrap().unwrap();
+            if lands {
+                assert_eq!(result.unwrap(), 6);
+            } else {
+                assert_eq!(result.unwrap_err().profile.unwrap().version, 12);
+            }
+            let batch = saves.submit();
+            assert_eq!(batch.profile.content.name, "remote");
+            assert_eq!(batch.profile.version, 13);
+            saves.finish(batch, true);
+            assert_eq!(look.poll_once().unwrap().unwrap().unwrap(), 13);
+        }
+    }
+
+    #[test]
+    fn a_patch_from_a_previous_wallet_is_answered_without_applying_it() {
+        let mut saves = Saves::new();
+        let (sender, mut receiver) = RpcResultSender::channel();
+        saves.0.world_mut().send_event(SystemApi::SetAvatar(
+            format!("{:#x}", Address::repeat_byte(9)),
+            patch("other", ""),
+            sender,
+        ));
+        saves.0.update();
+        let rejected = receiver.poll_once().unwrap().unwrap().unwrap_err();
+        assert!(rejected.account_changed);
+        assert!(rejected.profile.is_none());
+        assert_eq!(
+            saves.current().profile.as_ref().unwrap().content.name,
+            "before"
+        );
+        assert!(saves.current().begin_deploy().is_none());
+    }
+
+    #[test]
+    fn local_stream_reports_publication_and_same_version_server_thumbnails() {
+        let mut saves = Saves::new();
+        saves
+            .0
+            .add_systems(Update, pipe_profile_changes_to_scene.after(process_profile));
+        let (sender, mut published) = RpcStreamSender::channel();
+        saves
+            .0
+            .world_mut()
+            .send_event(SystemApi::GetProfileChangedStream(sender));
+        saves.0.update();
+        assert_eq!(published.try_recv().unwrap().version, 5);
+
+        let _rename = saves.edit(patch("Alice", ""));
+        let pending = saves.submit();
+        assert!(published.try_recv().is_err());
+        saves.current().set_server_snapshots(AvatarSnapshots {
+            face256: "face".into(),
+            body: "body".into(),
+        });
+        saves.0.update();
+        assert_eq!(published.try_recv().unwrap().version, 5);
+        assert_eq!(
+            saves
+                .current()
+                .peer_profile()
+                .unwrap()
+                .content
+                .avatar
+                .snapshots
+                .as_ref()
+                .unwrap()
+                .face256,
+            "face"
+        );
+        saves.finish(pending, false);
+        saves.0.update();
+        assert!(published.try_recv().is_err());
+
+        let _next = saves.edit(patch("", "body:b"));
+        let pending = saves.submit();
+        assert!(published.try_recv().is_err());
+        saves.finish(pending, true);
+        saves.0.update();
+        assert_eq!(published.try_recv().unwrap().version, 7);
+    }
+
+    #[test]
+    fn a_missing_compact_route_is_told_from_a_failed_request() {
+        let status = |code: u16| compact_status("url", StatusCode::from_u16(code).unwrap());
+        assert!(status(200).is_ok());
+        assert!(matches!(status(404), Err(CompactFetchError::Unsupported)));
+        assert!(matches!(status(405), Err(CompactFetchError::Unsupported)));
+        assert!(matches!(status(403), Err(CompactFetchError::Failed(_))));
+        assert!(matches!(status(500), Err(CompactFetchError::Failed(_))));
+    }
+
+    #[test]
+    fn a_full_reader_is_not_served_by_compact_data() {
+        let now = web_time::Instant::now();
+        let mut entry = ProfileEntry::default();
+        entry.apply_compact(Some(compact("row")), now);
+        entry.want(ProfileTier::Full);
+        entry.next_fetch = Some(now + PROFILE_FETCH_RETRY);
+        assert!(entry.missing(ProfileTier::Full, now));
+        assert!(!entry.missing(ProfileTier::Compact, now));
+    }
+
+    #[test]
+    fn a_failed_compact_fetch_reads_the_address_whole() {
+        let now = web_time::Instant::now();
+        let mut cache = ProfileCache::default();
+        cache.touch(Address::ZERO, ProfileTier::Compact).fetching = Some(ProfileTier::Compact);
+
+        cache.compact_fetch_failed(&[Address::ZERO]);
+        assert!(!cache.compact_unsupported);
+        let entry = &cache.entries[&Address::ZERO];
+        assert!(entry.wants_fetch(now));
+        assert_eq!(
+            entry.fetch_tier(cache.compact_unsupported),
+            ProfileTier::Full
+        );
+    }
+
+    #[test]
+    fn restored_own_profile_is_not_left_waiting() {
+        let mut cache = ProfileCache::default();
+        cache.update(own(6, "rejected"));
+        cache.update(own(5, "before"));
+        let entry = &cache.entries[&Address::repeat_byte(7)];
+        assert_eq!(entry.announced, 5);
+        assert!(entry.satisfied());
+        assert_eq!(held_name(entry), "before");
+    }
+
+    #[test]
+    fn compact_requests_answer_once_every_address_settles() {
+        let now = web_time::Instant::now();
+        let (a, b) = (Address::repeat_byte(1), Address::repeat_byte(2));
+        let row = |address: Address, name: &str| CompactProfile {
+            pointer: format!("{address:#x}"),
+            ..compact(name)
+        };
+        let names = |found: Vec<CompactProfile>| -> Vec<String> {
+            found.into_iter().map(|profile| profile.name).collect()
+        };
+        let mut cache = ProfileCache::default();
+
+        // first sight: both addresses become compact entries due for a fetch
+        assert_eq!(cache.compact_answer(&[a, b]), None);
+        assert_eq!(cache.entries[&a].fetch_tier(false), ProfileTier::Compact);
+
+        // `a` resolves while `b` is still in flight: the answer waits for `b`
+        cache
+            .entries
+            .get_mut(&a)
+            .unwrap()
+            .apply_compact(Some(row(a, "A")), now);
+        cache.entries.get_mut(&b).unwrap().fetching = Some(ProfileTier::Compact);
+        assert_eq!(cache.compact_answer(&[a, b]), None);
+
+        // `b` concludes with nothing: answered without it
+        cache.entries.get_mut(&b).unwrap().apply_compact(None, now);
+        assert_eq!(names(cache.compact_answer(&[a, b]).unwrap()), ["A"]);
+
+        // a held full profile answers a compact request too, in request order
+        let mut full = profile(4, "B");
+        full.content.eth_address = format!("{b:#x}");
+        cache.update(full);
+        assert_eq!(names(cache.compact_answer(&[b, a]).unwrap()), ["B", "A"]);
+    }
+
+    #[test]
+    fn compact_profiles_parse_upstream_shape() {
+        let address = Address::repeat_byte(0xab);
+        let body = r#"[{"pointer":"0xABABABABABABABABABABABABABABABABABABABAB","hasClaimedName":true,
+            "name":"Ryumi","thumbnailUrl":"https://cdn.example/entities/bafy/face.png"}]"#;
+        let found: Vec<CompactProfile> = serde_json::from_str(body).unwrap();
+
+        let matched = compact_profiles_for(found, vec![address, Address::ZERO]);
+        assert_eq!(matched[0].0, address);
+        let row = matched[0].1.as_ref().unwrap();
+        // the server's checksummed pointer comes back as the lowercase address
+        assert_eq!(row.pointer, format!("{address:#x}"));
+        assert_eq!(
+            (row.name.as_str(), row.has_claimed_name, row.name_color),
+            ("Ryumi", true, None)
+        );
+        assert_eq!(
+            row.thumbnail_url,
+            "https://cdn.example/entities/bafy/face.png"
+        );
+        assert_eq!(matched[1], (Address::ZERO, None));
     }
 
     #[test]
@@ -1579,9 +3347,9 @@ mod tests {
         // our edit at v5 still carries the snapshots of the version before it
         let mut current = with_face(5, "old");
         let mut cache = ProfileCache::default();
-        let entry = cache.touch(Address::ZERO);
+        let entry = cache.touch(Address::ZERO, ProfileTier::Full);
         entry.announced = 5;
-        entry.data = Some((Box::new(current.clone()), ProfileSource::Registry));
+        entry.data = Some((Box::new(current.clone()), ProfileSource::Catalyst));
         assert_eq!(cache.server_snapshots(&current), None);
 
         let entry = cache.entries.get_mut(&Address::ZERO).unwrap();
@@ -1603,7 +3371,8 @@ mod tests {
     fn refetch_deployed_leaves_newer_edit() {
         let mut entry = ProfileEntry {
             announced: 6,
-            data: Some((Box::new(profile(6, "newer")), ProfileSource::Registry)),
+            data: Some((Box::new(profile(6, "newer")), ProfileSource::Catalyst)),
+            wanted: ProfileTier::Full,
             ..Default::default()
         };
         entry.refetch_deployed(5);

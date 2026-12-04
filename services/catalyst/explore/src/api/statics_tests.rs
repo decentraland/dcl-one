@@ -234,16 +234,12 @@ async fn scratch_database() -> Option<ScratchDb> {
         .await
         .unwrap();
     let name = format!("catalyst_test_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
-        .execute(&admin)
-        .await
-        .unwrap();
+    crate::db::scratch::create_database_with_schema(&admin, &name).await;
     let pool = PgPoolOptions::new()
         .max_connections(6)
         .connect_with(base.database(&name).options([("TimeZone", "UTC")]))
         .await
         .unwrap();
-    crate::db::apply_schema(&pool).await.unwrap();
     Some(ScratchDb { pool, admin, name })
 }
 
@@ -711,12 +707,23 @@ async fn world_manifest_is_mirrored_verbatim_revalidated_and_never_replaced_by_a
     let (status, _, body) = call(&router(restarted), "/world-manifest.json", &[]).await;
     assert_eq!((status, body.as_ref()), (StatusCode::OK, good.as_slice()));
 
+    // A lost persisted blob leaves startup available for an unconditional repair.
+    let cid = crate::auth::hash::hash_bytes_v1(&good);
+    let path = node.content.storage.file_path(&cid).await.unwrap().unwrap();
+    tokio::fs::remove_file(path).await.unwrap();
+    let restarted = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    assert!(restarted.world_manifest.snapshot().is_none());
+    *stub.world.lock() = Some((good.clone(), "\"v1\"".into()));
+    world_manifest::run_pass(&restarted, &ctx).await.unwrap();
+    let (status, _, body) = call(&router(restarted), "/world-manifest.json", &[]).await;
+    assert_eq!((status, body.as_ref()), (StatusCode::OK, good.as_slice()));
+
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
 }
 
 #[tokio::test]
-async fn posters_read_through_once_keep_the_bucket_type_and_remember_misses() {
+async fn posters_read_through_once_detect_the_type_and_remember_misses() {
     let Some(db) = scratch_database().await else {
         return;
     };
@@ -748,8 +755,8 @@ async fn posters_read_through_once_keep_the_bucket_type_and_remember_misses() {
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(body.as_ref(), jpeg.as_slice());
         assert_eq!(
-            headers["content-type"], "application/octet-stream",
-            "the bucket's type, as the old proxy passed it"
+            headers["content-type"], "image/jpeg",
+            "the bytes determine the type when the bucket declares a generic one"
         );
         assert_eq!(
             headers["cache-control"],
@@ -784,11 +791,7 @@ async fn posters_read_through_once_keep_the_bucket_type_and_remember_misses() {
     assert_eq!(
         rows,
         vec![
-            (
-                "poster".into(),
-                "application/octet-stream".into(),
-                "upstream".into()
-            ),
+            ("poster".into(), "image/jpeg".into(), "upstream".into()),
             (
                 "poster-vertical".into(),
                 "image/webp".into(),
@@ -843,6 +846,146 @@ async fn posters_read_through_once_keep_the_bucket_type_and_remember_misses() {
     );
     assert_eq!(stub.hits("/bucket/poster/other.jpg"), 0);
 
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn poster_read_through_validates_avif_brands_and_persists_detected_headers() {
+    use base64::Engine as _;
+
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    // A generated 16 by 16 JPEG.
+    let jpeg = base64::engine::general_purpose::STANDARD
+        .decode(concat!(
+            "/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMAD/2wBDAAgEBAQEBAUFBQUF",
+            "BQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/",
+            "xABMAAEBAAAAAAAAAAAAAAAAAAAABwEBAQAAAAAAAAAAAAAAAAAABQcQAQAAAAAAAAAAAAAA",
+            "AAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAAQABADASIAAhEAAxEA/9oADAMBAAIRAxEA",
+            "PwCOAL+Kf//Z",
+        ))
+        .unwrap();
+    let good: &[(&str, &[u8], &str, &str)] = &[
+        ("original.jpg", &jpeg, "image/jpeg", "image/jpeg"),
+        ("jpeg-as-png.png", &jpeg, "image/png", "image/jpeg"),
+        (
+            "png-as-jpeg.jpg",
+            b"\x89PNG\r\n\x1a\n....",
+            "image/jpeg",
+            "image/png",
+        ),
+        (
+            "webp-as-png.png",
+            b"RIFF\0\0\0\0WEBPVP8 ",
+            "image/png",
+            "image/webp",
+        ),
+        (
+            "wrong.jpg",
+            b"\0\0\0\x10ftypavif\0\0\0\0",
+            "image/jpeg",
+            "image/avif",
+        ),
+        (
+            "compatible.bin",
+            b"\0\0\0\x14ftypmif1\0\0\0\0avis",
+            "text/plain",
+            "image/avif",
+        ),
+        (
+            "extended.bin",
+            b"\0\0\0\x01ftyp\0\0\0\0\0\0\0\x18avif\0\0\0\0",
+            "application/octet-stream",
+            "image/avif",
+        ),
+    ];
+    let bad: &[(&str, &[u8])] = &[
+        ("heic", b"\0\0\0\x10ftypheic\0\0\0\0"),
+        ("mp4", b"\0\0\0\x10ftypmp42\0\0\0\0"),
+        ("isom", b"\0\0\0\x10ftypisom\0\0\0\0"),
+        ("short", b"\0\0\0\x0cftypavif"),
+        ("truncated", b"\0\0\0\x10ftypavif\0\0"),
+        ("overstated", b"\0\0\0\x20ftypavif\0\0\0\0"),
+        ("unaligned", b"\0\0\0\x11ftypavif\0\0\0\0x"),
+        ("misplaced", b"xxxx\0\0\0\x10ftypavif\0\0\0\0"),
+        ("minor-version", b"\0\0\0\x10ftypisomavif"),
+    ];
+    let stub = Arc::new(Stub::default());
+    for (name, bytes, declared, _) in good {
+        stub.posters.lock().insert(
+            format!("poster/{name}"),
+            (bytes.to_vec(), (*declared).into()),
+        );
+    }
+    for (name, bytes) in bad {
+        stub.posters.lock().insert(
+            format!("poster/{name}"),
+            (bytes.to_vec(), "image/avif".into()),
+        );
+    }
+    let addr = serve_stub(stub.clone()).await;
+    let dir = tmp_dir();
+    let app = router(node_at(settings_at(addr), db.pool.clone(), &dir.0).await);
+    let mut local_only = settings_at(addr);
+    local_only.poster_upstream = None;
+    let cached = router(node_at(local_only, db.pool.clone(), &dir.0).await);
+    for (name, bytes, _, expected_type) in good {
+        let path = format!("/events-assets-099ac00/poster/{name}");
+        let (first_status, first_headers, first_bytes) = call(&app, &path, &[]).await;
+        let (cached_status, cached_headers, cached_bytes) = call(&cached, &path, &[]).await;
+        assert_eq!(first_status, StatusCode::OK, "{name}");
+        assert_eq!(cached_status, StatusCode::OK, "{name}");
+        assert_eq!(first_bytes.as_ref(), *bytes);
+        assert_eq!(first_bytes, cached_bytes);
+        assert_eq!(
+            first_headers[header::CONTENT_TYPE],
+            *expected_type,
+            "{name}"
+        );
+        assert_eq!(
+            first_headers[header::CONTENT_LENGTH],
+            bytes.len().to_string()
+        );
+        assert_eq!(first_headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        for header in [
+            header::CONTENT_TYPE,
+            header::CONTENT_LENGTH,
+            header::ETAG,
+            header::X_CONTENT_TYPE_OPTIONS,
+        ] {
+            assert_eq!(first_headers[&header], cached_headers[&header], "{name}");
+        }
+        let stored: (String, i64, String) = sqlx::query_as(
+            "SELECT content_type, byte_size, origin FROM explore.poster WHERE kind='poster' AND file=$1",
+        )
+        .bind(name)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            (
+                (*expected_type).into(),
+                i64::try_from(bytes.len()).unwrap(),
+                "upstream".into()
+            )
+        );
+        assert_eq!(stub.hits(&format!("/bucket/poster/{name}")), 1);
+    }
+    for (name, _) in bad {
+        let path = format!("/poster/{name}");
+        assert_eq!(
+            call(&app, &path, &[]).await.0,
+            StatusCode::BAD_GATEWAY,
+            "{name}"
+        );
+        assert_eq!(
+            call(&cached, &path, &[]).await.0,
+            StatusCode::NOT_FOUND,
+            "{name}"
+        );
+    }
     db.teardown().await;
 }
 
@@ -1078,13 +1221,34 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
         .into_iter()
         .collect(),
         1,
-        None,
         now(),
     ));
+    let land_id = map::meta::encode_land_token_id(-3, 7);
+    // A LAND is named by its own data document, read through Shop's reader.
+    assert!(
+        node.attach_land_authz(Arc::new(crate::land_authz::LandAuthzState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::land_authz::Settings::for_tests(),
+        )))
+    );
+    assert!(
+        node.attach_land_market(crate::api::tests::ParcelDataStub::new(
+            crate::api::tests::ParcelAnswers::Docs(
+                [(
+                    land_id.clone(),
+                    map::ParcelData {
+                        name: Some("Own corner".into()),
+                        description: Some("By the plaza".into()),
+                    },
+                )]
+                .into(),
+            )
+        ))
+    );
     let app = router(node.clone());
     let land = node.settings.land_contract_address.clone();
     let estate = node.settings.estate_contract_address.clone();
-    let land_id = map::meta::encode_land_token_id(-3, 7);
 
     let (status, _, body) = call(
         &app,
@@ -1094,7 +1258,11 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let v: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["nft"]["name"], "Corner");
+    assert_eq!(
+        v["nft"]["name"], "Own corner",
+        "the LAND's own data document"
+    );
+    assert_eq!(v["nft"]["description"], "By the plaza");
     assert!(
         v["nft"]["image_url"]
             .as_str()
@@ -1158,5 +1326,75 @@ async fn opensea_answers_land_estates_and_items_from_this_node_first() {
             .unwrap();
     assert_eq!(sources, vec!["local".to_string()]);
 
+    db.teardown().await;
+}
+
+/// A LAND whose data document cannot be read (the nft index not published)
+/// is answered from the tile's name but never stored: the next request
+/// resolves again, and a stored answer, even stale, is preferred to it.
+#[tokio::test]
+async fn opensea_serves_an_unread_land_document_without_storing_it() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let stub = Arc::new(Stub::default());
+    let addr = serve_stub(stub.clone()).await;
+    let dir = tmp_dir();
+    let node = node_at(settings_at(addr), db.pool.clone(), &dir.0).await;
+    let tile: map::tiles::Tile = serde_json::from_value(json!({
+        "id": "-3,7", "x": -3, "y": 7, "type": "owned", "top": false, "left": false,
+        "topLeft": false, "updatedAt": 1, "name": "Corner"
+    }))
+    .unwrap();
+    node.map.set(map::Grid::from_tiles(
+        [("-3,7".to_string(), tile)].into_iter().collect(),
+        1,
+        now(),
+    ));
+    assert!(
+        node.attach_land_authz(Arc::new(crate::land_authz::LandAuthzState::new(
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            crate::land_authz::Settings::for_tests(),
+        )))
+    );
+    assert!(
+        node.attach_land_market(crate::api::tests::ParcelDataStub::new(
+            crate::api::tests::ParcelAnswers::Unready
+        ))
+    );
+    let app = router(node.clone());
+    let land = node.settings.land_contract_address.clone();
+    let land_id = map::meta::encode_land_token_id(-3, 7);
+    let path = format!("/opensea/api/v2/chain/ethereum/contract/{land}/nfts/{land_id}");
+    let stored = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM explore.opensea_nft")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+
+    let (status, _, body) = call(&app, &path, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["nft"]["name"], "Corner", "the tile's name");
+    assert_eq!(stored().await, 0, "nothing stored");
+    assert_eq!(stub.hits("/rpc"), 0, "no other leg asked");
+
+    // A stored answer is served instead of the unread one.
+    sqlx::query(
+        "INSERT INTO explore.opensea_nft (chain, contract_address, token_id, document, source, resolved_at) \
+         VALUES ('ethereum', $1, $2, '{\"nft\":{\"name\":\"Stored\"}}', 'local', \
+                 timezone('UTC', now()) - interval '60 days')",
+    )
+    .bind(&land)
+    .bind(&land_id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let (status, _, body) = call(&app, &path, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["nft"]["name"], "Stored");
     db.teardown().await;
 }

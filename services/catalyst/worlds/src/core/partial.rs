@@ -1,8 +1,8 @@
 //! Partial (multi-request) publishes: `POST /entities` with `partial=true`,
 //! worlds-content-server's `docs/partial-deployment-contract.md`. The signed
 //! entity id keys the upload; every batch is authenticated like a publish
-//! (the auth chain over the entity id) and serialized per entity in this
-//! process (each staging step is atomic across replicas). A batch
+//! (the auth chain over the entity id) and serialized per entity across replicas on one pooled session.
+//! Staging steps commit independently while that session remains held. A batch
 //! carrying the manifest passes the staging checks (everything but
 //! completeness and size, the permission included unless the upload's own
 //! signer resumes it); a batch without it is accepted only from the
@@ -20,11 +20,8 @@
 //! pending upload names, and [`delete_expired_uploads`] (the leased
 //! `worlds-partial-upload-cleanup` job and `/gc`) reclaims expired ones.
 
-// A refused batch is the answer itself, built where the refusal is decided.
-#![allow(clippy::result_large_err)]
-
+use crate::shared::casts::{ApproxF64, len_i64, saturating_i64};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -34,7 +31,8 @@ use axum::response::{IntoResponse, Response};
 use chrono::NaiveDateTime;
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::{PgConnection, PgPool};
+use sqlx::pool::PoolConnection;
+use sqlx::{Connection, PgConnection, PgPool};
 
 use crate::shared::identity::Address;
 
@@ -43,16 +41,17 @@ use super::deploy::{
     parse_entity, raw_strings, read_entity_file,
 };
 use super::metrics as worlds_metrics;
-use super::store::{self, PARTIAL_UPLOAD_EXPIRED, PartialCompletion};
-use super::upload_spool::SpooledFile;
+use super::store::{PARTIAL_UPLOAD_EXPIRED, PartialCompletion};
+use super::upload_limits;
 use super::{CoreState, SharedState};
+use catalyst_storage::upload_spool::SpooledFile;
 
 pub const QUERY_WITHOUT_FIELD_MESSAGE: &str =
     "The 'partial=true' query parameter requires the 'partial=true' form field";
 const OWNERSHIP_MESSAGE: &str = "This upload was started by another account.";
 const NOT_FOUND_MESSAGE: &str = "Upload no longer exists; resend its manifest.";
 const TOO_BIG_MESSAGE: &str = "The deployment is too big.";
-const NEWER_SCENE_MESSAGE: &str =
+pub(super) const NEWER_SCENE_MESSAGE: &str =
     "a newer scene is already deployed on one or more of these parcels.";
 const PERSONAL_FIRST_MESSAGE: &str = "Partial uploads to a personal world start once it is published here; publish it in a single request first.";
 
@@ -129,7 +128,7 @@ impl PartialUploadLimits {
                 anyhow::bail!("{name} must be a positive integer, got {value}");
             }
         }
-        if self.max_pending_bytes_per_deployer < world_size_cap.max(0) as u64 {
+        if self.max_pending_bytes_per_deployer < world_size_cap.max(0).unsigned_abs() {
             anyhow::bail!(
                 "MAX_PENDING_BYTES_PER_DEPLOYER ({}) must fit one world-size scene ({world_size_cap} bytes)",
                 self.max_pending_bytes_per_deployer
@@ -156,7 +155,7 @@ impl PartialUploadLimits {
     }
 
     fn ttl_ms(&self) -> i64 {
-        self.pending_deployment_ttl_ms as i64
+        saturating_i64(self.pending_deployment_ttl_ms)
     }
 }
 
@@ -191,6 +190,20 @@ impl Drop for EntityGuard {
 tokio::task_local! {
     /// Tests: the replica a request runs on, each with its own in-process locks.
     pub(super) static REPLICA: &'static str;
+    /// Pauses this request after upsert returns a row, before reservation starts.
+    pub(super) static AFTER_UPSERT: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+    /// Pauses after stored-file progress commits and before the pending/completion decision.
+    pub(super) static AFTER_STORED: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+    /// Pauses after reservation reads the owner, before charging and taking its transaction locks.
+    pub(super) static AFTER_OWNER_LOOKUP: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+    /// Signals that this request reached its completing publish.
+    pub(super) static PUBLISH_REACHED: Arc<tokio::sync::Notify>;
+    /// A different session owns this entity; this attempt released its checkout.
+    pub(super) static ENTITY_LOCK_BUSY: Arc<tokio::sync::Notify>;
+    /// Pauses after acquisition while the session is still owned by its drop guard.
+    static ENTITY_LOCK_ACQUIRED: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+    /// Pauses release with the session still inside its drop guard.
+    static ENTITY_UNLOCKING: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 }
 
 async fn lock_entity(entity_id: &str) -> EntityGuard {
@@ -204,6 +217,90 @@ async fn lock_entity(entity_id: &str) -> EntityGuard {
     EntityGuard {
         key,
         _guard: lock.lock_owned().await,
+    }
+}
+
+/// Owns a pooled session until its entity lock is certainly released. Unknown lock state
+/// (including a cancelled lock statement or unlock) closes the session instead of pooling it.
+struct SessionEntityGuard {
+    conn: Option<PoolConnection<sqlx::Postgres>>,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    key: String,
+}
+
+impl SessionEntityGuard {
+    async fn acquire(
+        pool: &PgPool,
+        slots: &Arc<tokio::sync::Semaphore>,
+        entity_id: &str,
+    ) -> Result<Self, sqlx::Error> {
+        let key = format!("worlds-partial-entity:{entity_id}");
+        let mut pause = Duration::from_millis(20);
+        // Both permit and entity-lock waits remain inside the request's existing
+        // deployment-processing timeout; cancellation drops any held resources.
+        loop {
+            let permit = slots
+                .clone()
+                .acquire_owned()
+                .await
+                .expect("partial session budget is never closed");
+            let mut guard = Self {
+                conn: Some(pool.acquire().await?),
+                permit: Some(permit),
+                key: key.clone(),
+            };
+            let taken: bool =
+                sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+                    .bind(&guard.key)
+                    .fetch_one(&mut **guard.conn.as_mut().expect("owned session"))
+                    .await?;
+            if taken {
+                #[cfg(test)]
+                if let Ok((reached, resume)) = ENTITY_LOCK_ACQUIRED.try_with(Clone::clone) {
+                    reached.notify_one();
+                    resume.notified().await;
+                }
+                return Ok(guard);
+            }
+            // A waiter never holds a checkout while sleeping behind another replica.
+            drop(guard.conn.take());
+            drop(guard.permit.take());
+            #[cfg(test)]
+            let _ = ENTITY_LOCK_BUSY.try_with(|busy| busy.notify_one());
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_millis(500));
+        }
+    }
+
+    async fn release(&mut self) {
+        let Some(conn) = self.conn.as_mut() else {
+            return;
+        };
+        #[cfg(test)]
+        if let Ok((reached, resume)) = ENTITY_UNLOCKING.try_with(Clone::clone) {
+            reached.notify_one();
+            resume.notified().await;
+        }
+        // Keep ownership in the close-on-drop guard across this await.
+        let unlocked: Result<bool, _> =
+            sqlx::query_scalar("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+                .bind(&self.key)
+                .fetch_one(&mut **conn)
+                .await;
+        if !matches!(&unlocked, Ok(true)) {
+            tracing::warn!(key = %self.key, ?unlocked, "closing partial upload session after uncertain unlock");
+            conn.close_on_drop();
+        }
+        drop(self.conn.take());
+        drop(self.permit.take());
+    }
+}
+
+impl Drop for SessionEntityGuard {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.as_mut() {
+            conn.close_on_drop();
+        }
     }
 }
 
@@ -235,8 +332,7 @@ pub fn query_declares_partial(uri: &Uri) -> bool {
     })
 }
 
-/// When this process's last cleanup run finished (ms), for `Retry-After` estimates.
-static LAST_CLEANUP_FINISHED_MS: AtomicI64 = AtomicI64::new(0);
+const CLEANUP_CLOCK_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -252,21 +348,6 @@ fn millis(t: NaiveDateTime) -> i64 {
     t.and_utc().timestamp_millis()
 }
 
-/// Upstream's `formatBytes`.
-fn format_bytes(bytes: i64) -> String {
-    let b = bytes as f64;
-    const K: f64 = 1024.0;
-    if b < K {
-        format!("{bytes} bytes")
-    } else if b < K * K {
-        format!("{:.1} KiB", b / K)
-    } else if b < K * K * K {
-        format!("{:.1} MiB", b / (K * K))
-    } else {
-        format!("{:.1} GiB", b / (K * K * K))
-    }
-}
-
 fn expired() -> Response {
     err_one(PARTIAL_UPLOAD_EXPIRED)
 }
@@ -276,9 +357,12 @@ fn pins(state: &CoreState) -> catalyst_storage::gc::Pins<'_> {
     catalyst_storage::gc::Pins::new(&state.storage, &state.settings.global_scenes_urn)
 }
 
+/// A database failure while staging; the `partial upload` span of [`stage`] names the entity.
 fn db_error(error: impl std::fmt::Display) -> Response {
-    tracing::error!(%error, "partial upload: database error");
-    internal("Failed to stage the deployment").into_response()
+    internal(format!(
+        "partial upload: failed to stage the deployment: {error}"
+    ))
+    .into_response()
 }
 
 /// 429 for a staging budget other uploads or traffic filled; `reason` is the metric label.
@@ -295,23 +379,71 @@ fn throttled(reason: &'static str, message: String, retry_after: i64) -> Respons
         .into_response()
 }
 
-/// Seconds until the oldest charged upload frees its share: its expiry, else the next cleanup.
-fn retry_after(limits: &PartialUploadLimits, oldest: Option<NaiveDateTime>) -> i64 {
-    let now = now_ms();
-    let until_expiry = oldest.map_or(0, |t| millis(t) + limits.ttl_ms() - now);
-    let interval = limits.cleanup_interval_ms as i64;
-    let last = LAST_CLEANUP_FINISHED_MS.load(Ordering::Relaxed);
-    let until_cleanup = if last == 0 {
-        interval
-    } else {
-        last + interval - now
-    };
+/// Estimate from the database clock and the last cleanup attempt, on the
+/// request's existing connection. A running or unobserved cleanup uses its full
+/// interval; a finished attempt uses the runner's interval, including failures.
+/// The hint does not promise that the next attempt will reclaim the upload.
+async fn retry_after(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    limits: &PartialUploadLimits,
+    oldest: Option<NaiveDateTime>,
+) -> Result<i64, Response> {
+    let observation = tokio::time::timeout(
+        CLEANUP_CLOCK_TIMEOUT,
+        async {
+        sqlx::raw_sql("SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '1000ms'; SET LOCAL idle_in_transaction_session_timeout = '3000ms'")
+            .execute(&mut **tx).await?;
+        sqlx::query_as::<_, (NaiveDateTime, Option<NaiveDateTime>, i64)>(
+            "SELECT timezone('UTC', clock_timestamp()), c.finished_at, COALESCE(c.interval_ms, $1) \
+             FROM (VALUES (true)) AS key(singleton) \
+             LEFT JOIN worlds.partial_upload_cleanup c USING (singleton)",
+        )
+        .bind(saturating_i64(limits.cleanup_interval_ms))
+        .fetch_one(&mut **tx).await
+        },
+    )
+    .await;
+    Ok(match observation {
+        Ok(Ok((now, finished, interval))) => {
+            retry_after_at(limits, oldest, now, finished, interval)
+        }
+        _ => {
+            // Without database time, wait the full configured expiry plus cleanup
+            // interval. This bounded estimate needs neither another connection nor
+            // a successful diagnostic query to preserve the 429 decision.
+            limits
+                .ttl_ms()
+                .max(0)
+                .saturating_add(saturating_i64(limits.cleanup_interval_ms))
+                .saturating_add(999)
+                .saturating_div(1000)
+                .max(1)
+        }
+    })
+}
+
+fn retry_after_at(
+    limits: &PartialUploadLimits,
+    oldest: Option<NaiveDateTime>,
+    now: NaiveDateTime,
+    finished: Option<NaiveDateTime>,
+    interval: i64,
+) -> i64 {
+    let now = millis(now);
+    let until_expiry = oldest.map_or(0, |t| {
+        millis(t)
+            .saturating_add(limits.ttl_ms())
+            .saturating_sub(now)
+    });
+    let until_cleanup = finished.map_or(interval, |last| {
+        millis(last).saturating_add(interval).saturating_sub(now)
+    });
     let wait = if until_expiry > 0 {
         until_expiry
     } else {
         until_cleanup
     };
-    ((wait + 999) / 1000).max(1)
+    (wait.saturating_add(999) / 1000).max(1)
 }
 
 async fn lock_key(conn: &mut PgConnection, key: &str) -> Result<(), sqlx::Error> {
@@ -339,7 +471,7 @@ const PENDING_COLUMNS: &str = "deployer, created_at, initialized";
 
 /// The live upload of `entity_id` (instance clock), without renewing it.
 async fn live_upload(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     limits: &PartialUploadLimits,
     entity_id: &str,
 ) -> Result<Option<PendingRow>, sqlx::Error> {
@@ -348,7 +480,7 @@ async fn live_upload(
     )))
     .bind(entity_id)
     .bind(naive(now_ms() - limits.ttl_ms()))
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
 }
 
@@ -365,6 +497,7 @@ struct Receipt {
 /// original signer, else the live scene for any signer.
 async fn replay(
     state: &CoreState,
+    conn: &mut PgConnection,
     entity_id: &str,
     signer: &Address,
 ) -> Result<Option<Response>, sqlx::Error> {
@@ -375,8 +508,10 @@ async fn replay(
     )
     .bind(entity_id)
     .bind(signer.as_str())
-    .bind(naive(now_ms() - limits.completed_upload_ttl_ms as i64))
-    .fetch_optional(&state.pool)
+    .bind(naive(
+        now_ms() - saturating_i64(limits.completed_upload_ttl_ms),
+    ))
+    .fetch_optional(&mut *conn)
     .await?;
     if let Some((world_name, parcels, creation_timestamp)) = completed {
         return Ok(Some(success(
@@ -386,14 +521,15 @@ async fn replay(
             &parcels,
         )));
     }
-    Ok(find_publication(state, entity_id)
+    Ok(find_publication(state, &mut *conn, entity_id)
         .await?
         .map(|(created_ms, world_name, parcels)| success(state, created_ms, &world_name, &parcels)))
 }
 
 /// The scene of `entity_id` published here (not mirrored): its creation time (ms), world and scene parcels.
 async fn find_publication(
-    state: &CoreState,
+    _state: &CoreState,
+    conn: &mut PgConnection,
     entity_id: &str,
 ) -> Result<Option<(i64, String, Vec<String>)>, sqlx::Error> {
     let row: Option<(String, Value, Vec<String>, i64)> = sqlx::query_as(
@@ -402,7 +538,7 @@ async fn find_publication(
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(entity_id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *conn)
     .await?;
     Ok(row.map(|(world_name, entity, parcels, created_ms)| {
         let name = entity
@@ -435,15 +571,6 @@ fn success(
         .into_response()
 }
 
-/// The first file a batch carries more than once, as upstream refuses a repeated form field.
-fn repeated_file(files: &[SpooledFile]) -> Option<&str> {
-    let mut seen = HashSet::new();
-    files
-        .iter()
-        .find(|f| !seen.insert(f.hash.as_str()))
-        .map(|f| f.hash.as_str())
-}
-
 /// One partial batch, authenticated by the caller.
 pub(super) async fn stage(
     state: &SharedState,
@@ -454,7 +581,14 @@ pub(super) async fn stage(
     files: &[SpooledFile],
     now_ms: i64,
 ) -> Response {
-    match stage_batch(state, headers, entity_id, chain, signer, files, now_ms).await {
+    // Every log line of the batch, the one 500 line of `rejection` included, names the entity.
+    let span = tracing::error_span!("partial upload", entity_id = %entity_id);
+    match tracing::Instrument::instrument(
+        stage_batch(state, headers, entity_id, chain, signer, files, now_ms),
+        span,
+    )
+    .await
+    {
         Ok(resp) | Err(resp) => resp,
     }
 }
@@ -468,29 +602,62 @@ async fn stage_batch(
     files: &[SpooledFile],
     now_ms: i64,
 ) -> Result<Response, Response> {
-    let limits = state.settings.partial_uploads;
-    if let Some(hash) = repeated_file(files) {
-        return Err(err_one(format!("Duplicate form field '{hash}'")));
-    }
-    let uploads = Uploads::new(files);
-
-    // Batches of one entity run one at a time in this process; each step below is atomic across replicas.
-    let entity_lock = lock_entity(entity_id).await;
-
-    let pending = live_upload(&state.pool, &limits, entity_id)
+    let _local = lock_entity(entity_id).await;
+    let mut session = SessionEntityGuard::acquire(&state.pool, &state.partial_sessions, entity_id)
         .await
         .map_err(db_error)?;
-    if let Some(resp) = replay(state, entity_id, signer).await.map_err(db_error)? {
+    let response = stage_batch_on(
+        state,
+        &mut session,
+        headers,
+        entity_id,
+        chain,
+        signer,
+        files,
+        now_ms,
+    )
+    .await;
+    session.release().await;
+    response
+}
+
+#[allow(clippy::too_many_arguments, reason = "one caller")]
+async fn stage_batch_on(
+    state: &SharedState,
+    session: &mut SessionEntityGuard,
+    headers: &HeaderMap,
+    entity_id: &str,
+    chain: &Value,
+    signer: &Address,
+    files: &[SpooledFile],
+    now_ms: i64,
+) -> Result<Response, Response> {
+    let limits = state.settings.partial_uploads;
+    let uploads = Uploads::new(files);
+
+    let conn = &mut **session.conn.as_mut().expect("entity session held");
+
+    let pending = live_upload(&mut *conn, &limits, entity_id)
+        .await
+        .map_err(db_error)?;
+    if let Some(resp) = replay(state, &mut *conn, entity_id, signer)
+        .await
+        .map_err(db_error)?
+    {
         return Ok(resp);
     }
     let own_upload = pending.as_ref().filter(|p| p.deployer == signer.as_str());
 
-    let entity = match uploads.by_hash.get(entity_id) {
+    let entity = match uploads.by_name.get(entity_id) {
         Some(file) => read_entity_file(file).await?,
         None => {
             // Only the upload's own signer resumes without the manifest: anyone can sign an id.
             let stored = match own_upload {
-                Some(_) => state.storage.retrieve(entity_id).await.map_err(db_error)?,
+                Some(_) => state
+                    .storage
+                    .retrieve_on(&mut *conn, entity_id)
+                    .await
+                    .map_err(db_error)?,
                 None => None,
             };
             match stored {
@@ -508,6 +675,7 @@ async fn stage_batch(
     let admitted_ms = pending.as_ref().map_or(now_ms, |p| millis(p.created_at));
     let staged = deploy::validate(
         state,
+        Some(&mut *conn),
         &entity,
         signer,
         entity_id,
@@ -532,21 +700,15 @@ async fn stage_batch(
                 "SELECT EXISTS (SELECT 1 FROM worlds.worlds WHERE name = $1 AND mirror_source IS NULL)",
             )
             .bind(staged.world.key())
-            .fetch_one(&state.pool)
+            .fetch_one(&mut *conn)
             .await
             .map_err(db_error)?;
             if !hosted {
                 return Err(err_one(PERSONAL_FIRST_MESSAGE));
             }
         }
-        let timestamp = store::entity_timestamp(&entity).map_err(IntoResponse::into_response)?;
-        let mut conn = state.pool.acquire().await.map_err(db_error)?;
-        if store::newer_scene_deployed(&mut conn, &staged.world, &parcels, entity_id, timestamp)
-            .await
-            .map_err(db_error)?
-        {
-            return Err(failed(NEWER_SCENE_MESSAGE).into_response());
-        }
+        deploy::refuse_if_newer_scene_on(&mut *conn, &staged.world, &parcels, entity_id, &entity)
+            .await?;
     }
 
     let mut content: Vec<String> = Vec::new();
@@ -564,13 +726,18 @@ async fn stage_batch(
         worlds_metrics::partial_metadata_checks(content.len());
         let mut in_storage = Vec::new();
         for hash in &content {
-            if let Some(info) = state.storage.file_info(hash).await.map_err(db_error)? {
-                in_storage.push((hash.clone(), info.size as i64));
+            if let Some(info) = state
+                .storage
+                .file_info_on(&mut *conn, hash)
+                .await
+                .map_err(db_error)?
+            {
+                in_storage.push((hash.clone(), saturating_i64(info.size)));
             }
         }
         let keys: Vec<String> = in_storage.iter().map(|(h, _)| h.clone()).collect();
         // Stored content is free only when published content keeps it.
-        let published = catalyst_storage::gc::published_among(&state.pool, pins(state), &keys)
+        let published = catalyst_storage::gc::published_among_on(&mut *conn, pins(state), &keys)
             .await
             .map_err(db_error)?;
         receipts.extend(in_storage.into_iter().map(|(hash, size)| Receipt {
@@ -581,7 +748,7 @@ async fn stage_batch(
         }));
     }
     let stored = match pending {
-        Some(_) => progress(&state.pool, entity_id).await.map_err(db_error)?,
+        Some(_) => progress(&mut *conn, entity_id).await.map_err(db_error)?,
         None => HashMap::new(),
     };
     // A file already held, before the upload or from an earlier batch, is not stored again.
@@ -589,12 +756,12 @@ async fn stage_batch(
         .order
         .iter()
         .filter(|h| !stored.contains_key(*h) && !receipts.iter().any(|r| &r.hash == *h))
-        .filter_map(|h| uploads.by_hash.get(h))
+        .filter_map(|h| uploads.by_name.get(h))
         .collect();
-    let incoming: i64 = files.iter().map(|f| f.len() as i64).sum();
+    let incoming: i64 = files.iter().map(|f| len_i64(f.len())).sum();
     receipts.extend(to_store.iter().map(|f| Receipt {
         hash: f.hash.clone(),
-        size: f.len() as i64,
+        size: len_i64(f.len()),
         stored: false,
         charged: true,
     }));
@@ -609,6 +776,7 @@ async fn stage_batch(
 
     let (upload, created) = match upsert(
         state,
+        &mut *conn,
         &limits,
         UpsertInput {
             entity_id,
@@ -625,14 +793,20 @@ async fn stage_batch(
     {
         Upsert::Row(upload, created) => (upload, created),
         Upsert::Vanished => {
-            return replay(state, entity_id, signer)
+            return replay(state, &mut *conn, entity_id, signer)
                 .await
                 .map_err(db_error)?
                 .ok_or_else(expired);
         }
     };
-    if let Err(resp) = reserve(
+    #[cfg(test)]
+    if let Ok((reached, resume)) = AFTER_UPSERT.try_with(Clone::clone) {
+        reached.notify_one();
+        resume.notified().await;
+    }
+    match reserve(
         state,
+        &mut *conn,
         &limits,
         entity_id,
         &receipts,
@@ -643,11 +817,20 @@ async fn stage_batch(
     )
     .await
     {
-        // An upload this batch created and could not admit must not keep holding a slot.
-        if created {
-            discard_unadmitted(&state.pool, entity_id).await;
+        Ok(Reservation::Reserved) => {}
+        Ok(Reservation::Vanished) => {
+            return replay(state, &mut *conn, entity_id, signer)
+                .await
+                .map_err(db_error)?
+                .ok_or_else(|| err_one(NOT_FOUND_MESSAGE));
         }
-        return Err(resp);
+        Err(resp) => {
+            // An upload this batch created and could not admit must not keep holding a slot.
+            if created {
+                discard_unadmitted(&mut *conn, entity_id).await;
+            }
+            return Err(resp);
+        }
     }
     if created {
         worlds_metrics::partial_started();
@@ -659,22 +842,32 @@ async fn stage_batch(
 
     for file in &to_store {
         if let Err(e) = state.storage.store_file(&file.hash, &file.path).await {
-            tracing::error!(error = %e, hash = %file.hash, "partial upload: could not store blob");
-            return Err(internal("Failed to persist deployment content").into_response());
+            return Err(internal(format!(
+                "partial upload: failed to persist deployment content {}: {e}",
+                file.hash
+            ))
+            .into_response());
         }
     }
     let hashes: Vec<String> = to_store.iter().map(|f| f.hash.clone()).collect();
-    let Some(batches) = record_stored(&state.pool, entity_id, &hashes)
+    let Some((batches, progress)) = record_stored(&mut *conn, entity_id, &hashes)
         .await
         .map_err(db_error)?
     else {
         // Completed or reclaimed since this batch was admitted.
-        return match replay(state, entity_id, signer).await.map_err(db_error)? {
+        return match replay(state, &mut *conn, entity_id, signer)
+            .await
+            .map_err(db_error)?
+        {
             Some(resp) => Ok(resp),
             None => Err(expired()),
         };
     };
-    let progress = progress(&state.pool, entity_id).await.map_err(db_error)?;
+    #[cfg(test)]
+    if let Ok((reached, resume)) = AFTER_STORED.try_with(Clone::clone) {
+        reached.notify_one();
+        resume.notified().await;
+    }
     let missing: Vec<String> = content
         .iter()
         .filter(|h| !progress.contains_key(*h))
@@ -689,6 +882,7 @@ async fn stage_batch(
     let created_ms = millis(upload.created_at);
     let validated = deploy::validate(
         state,
+        Some(&mut *conn),
         &entity,
         signer,
         entity_id,
@@ -704,9 +898,11 @@ async fn stage_batch(
         world_name: &validated.world_name,
         scene_parcels: &scene_parcels,
     };
-    let creation_timestamp = match deploy::publish(
+    #[cfg(test)]
+    let _ = PUBLISH_REACHED.try_with(|reached| reached.notify_one());
+    let deployed = match deploy::persist_publish_on(
         state,
-        headers,
+        &mut *conn,
         entity_id,
         &entity,
         signer,
@@ -721,7 +917,9 @@ async fn stage_batch(
             // A publish of the same entity that won the race answers for this one.
             if resp.status() == StatusCode::BAD_REQUEST
                 && let Some((created, world, parcels)) =
-                    find_publication(state, entity_id).await.map_err(db_error)?
+                    find_publication(state, &mut *conn, entity_id)
+                        .await
+                        .map_err(db_error)?
             {
                 return Ok(success(state, created, &world, &parcels));
             }
@@ -731,7 +929,7 @@ async fn stage_batch(
                 StatusCode::BAD_REQUEST | StatusCode::SERVICE_UNAVAILABLE
             ) {
                 // Only for an upload still live: an expired one is answered as such.
-                if let Some(missing) = vanished(state, entity_id, &content).await?
+                if let Some(missing) = vanished(state, &mut *conn, entity_id, &content).await?
                     && !missing.is_empty()
                 {
                     return Ok(
@@ -743,11 +941,15 @@ async fn stage_batch(
             return Err(resp);
         }
     };
+    session.release().await;
+    let creation_timestamp = deploy::finish_publish(
+        state, headers, entity_id, signer, &validated, true, deployed,
+    )
+    .await;
     worlds_metrics::partial_completed(
-        Duration::from_millis((now_ms - created_ms).max(0) as u64),
+        Duration::from_millis((now_ms - created_ms).max(0).unsigned_abs()),
         batches,
     );
-    drop(entity_lock);
     Ok(success(
         state,
         creation_timestamp,
@@ -778,6 +980,7 @@ fn client_source(headers: &HeaderMap) -> Option<String> {
 /// upload is expired or gone (database clock).
 async fn vanished(
     state: &CoreState,
+    conn: &mut PgConnection,
     entity_id: &str,
     content: &[String],
 ) -> Result<Option<Vec<String>>, Response> {
@@ -792,7 +995,7 @@ async fn vanished(
         .filter(|h| !present.get(h.as_str()).copied().unwrap_or(false))
         .cloned()
         .collect();
-    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    let mut tx = conn.begin().await.map_err(db_error)?;
     // Held to commit, so the cleanup cannot reclaim the upload in between.
     let live: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM worlds.pending_scenes WHERE entity_id = $1 \
@@ -800,7 +1003,13 @@ async fn vanished(
          FOR SHARE",
     )
     .bind(entity_id)
-    .bind(state.settings.partial_uploads.pending_deployment_ttl_ms as f64)
+    .bind(
+        state
+            .settings
+            .partial_uploads
+            .pending_deployment_ttl_ms
+            .approx_f64(),
+    )
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_error)?;
@@ -830,11 +1039,12 @@ enum Upsert {
 }
 
 async fn upsert(
-    state: &CoreState,
+    _state: &CoreState,
+    conn: &mut PgConnection,
     limits: &PartialUploadLimits,
     input: UpsertInput<'_>,
 ) -> Result<Upsert, Response> {
-    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    let mut tx = conn.begin().await.map_err(db_error)?;
     let deployer = input.deployer;
     lock_key(&mut tx, &format!("worlds-partial-deployer:{deployer}"))
         .await
@@ -869,14 +1079,14 @@ async fn upsert(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_error)?;
-    let max = limits.max_pending_per_deployer as i64;
+    let max = saturating_i64(limits.max_pending_per_deployer);
     if count >= max {
         return Err(throttled(
             "uploads_per_account",
             format!(
                 "Too many partial uploads in progress for this account: {count} of the {max} allowed. Complete an upload or wait for expired uploads to be cleaned up."
             ),
-            retry_after(limits, oldest),
+            retry_after(&mut tx, limits, oldest).await?,
         ));
     }
     // Always after the deployer lock, so two deployers of one world cannot both take its last slot.
@@ -902,14 +1112,14 @@ async fn upsert(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_error)?;
-    let world_max = limits.max_pending_per_world as i64;
+    let world_max = saturating_i64(limits.max_pending_per_world);
     if world_count >= world_max {
         return Err(throttled(
             "uploads_per_world",
             format!(
                 "Too many partial uploads in progress for this world: {world_count} of the {world_max} allowed. Complete an upload or wait for one to expire."
             ),
-            retry_after(limits, world_oldest),
+            retry_after(&mut tx, limits, world_oldest).await?,
         ));
     }
     // One account keeps a slot of the world free for its other deployers.
@@ -920,7 +1130,7 @@ async fn upsert(
             format!(
                 "Too many partial uploads in progress for this account in this world: {own_count} of the {own_max} allowed. Complete an upload or wait for one to expire."
             ),
-            retry_after(limits, own_oldest),
+            retry_after(&mut tx, limits, own_oldest).await?,
         ));
     }
     let row: PendingRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -956,30 +1166,42 @@ struct BudgetTotals {
     source_oldest: Option<NaiveDateTime>,
 }
 
+enum Reservation {
+    Reserved,
+    Vanished,
+}
+
 /// Charges the batch's bytes against the per-minute rate, then its receipts against the
 /// scene cap and the account, world, source and node staging budgets, atomically.
+#[allow(clippy::too_many_arguments, reason = "each limit is a distinct budget")]
 async fn reserve(
     state: &CoreState,
+    conn: &mut PgConnection,
     limits: &PartialUploadLimits,
     entity_id: &str,
     receipts: &[Receipt],
     max_scene_bytes: i64,
     world_scene_cap: i64,
     incoming: i64,
-) -> Result<(), Response> {
+) -> Result<Reservation, Response> {
     let owner: Option<(String, String, NaiveDateTime, Option<String>)> = sqlx::query_as(
         "SELECT deployer, world_name, created_at, source FROM worlds.pending_scenes WHERE entity_id = $1",
     )
     .bind(entity_id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(db_error)?;
     let Some((deployer, world_name, created_at, source)) = owner else {
-        return Err(err_one(NOT_FOUND_MESSAGE));
+        return Ok(Reservation::Vanished);
     };
     let live = || now_ms() < millis(created_at) + limits.ttl_ms();
     if !live() {
         return Err(expired());
+    }
+    #[cfg(test)]
+    if let Ok((reached, resume)) = AFTER_OWNER_LOOKUP.try_with(Clone::clone) {
+        reached.notify_one();
+        resume.notified().await;
     }
     // Committed on its own: a rejected batch was still received, so repeating it cannot escape the rate.
     let (rate_bytes, rate_retry): (i64, i32) = sqlx::query_as(
@@ -995,15 +1217,15 @@ async fn reserve(
     )
     .bind(&deployer)
     .bind(incoming)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *conn)
     .await
     .map_err(db_error)?;
-    let per_minute = limits.max_bytes_per_minute as i64;
+    let per_minute = saturating_i64(limits.max_bytes_per_minute);
     if incoming > per_minute {
         return Err(err_one(format!(
             "This batch is {}, above the partial upload limit of {} per minute. Send smaller batches.",
-            format_bytes(incoming),
-            format_bytes(per_minute)
+            upload_limits::format_bytes(incoming.max(0).unsigned_abs()),
+            upload_limits::format_bytes(per_minute.max(0).unsigned_abs())
         )));
     }
     if rate_bytes > per_minute {
@@ -1011,14 +1233,14 @@ async fn reserve(
             "bytes_per_minute",
             format!(
                 "This account sent {} of partial uploads this minute, above the limit of {} per minute. Retry in {rate_retry} s.",
-                format_bytes(rate_bytes),
-                format_bytes(per_minute)
+                upload_limits::format_bytes(rate_bytes.max(0).unsigned_abs()),
+                upload_limits::format_bytes(per_minute.max(0).unsigned_abs())
             ),
             i64::from(rate_retry),
         ));
     }
 
-    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    let mut tx = conn.begin().await.map_err(db_error)?;
     // The upload's row names its content now: a file still present under the shared lock stays.
     catalyst_storage::gc::lock_store_shared(&mut tx)
         .await
@@ -1046,6 +1268,18 @@ async fn reserve(
     lock_key(&mut tx, "worlds-partial-budget")
         .await
         .map_err(db_error)?;
+    // Publish can consume the upload without the budget lock. Keep its parent
+    // through receipt writes; KEY SHARE still permits record_stored's non-key UPDATE.
+    let pending: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM worlds.pending_scenes WHERE entity_id = $1 FOR KEY SHARE",
+    )
+    .bind(entity_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    if pending.is_none() {
+        return Ok(Reservation::Vanished);
+    }
     if !live() {
         return Err(expired());
     }
@@ -1106,10 +1340,11 @@ async fn reserve(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_error)?;
-    let source_bytes = limits.max_pending_bytes_per_source as i64;
-    let account_bytes = limits.max_pending_bytes_per_deployer as i64;
-    let world_bytes = world_scene_cap.saturating_mul(limits.pending_bytes_per_world_factor as i64);
-    let node_bytes = limits.max_pending_bytes as i64;
+    let source_bytes = saturating_i64(limits.max_pending_bytes_per_source);
+    let account_bytes = saturating_i64(limits.max_pending_bytes_per_deployer);
+    let world_bytes =
+        world_scene_cap.saturating_mul(saturating_i64(limits.pending_bytes_per_world_factor));
+    let node_bytes = saturating_i64(limits.max_pending_bytes);
     if t.scene > max_scene_bytes {
         return Err(failed(TOO_BIG_MESSAGE).into_response());
     }
@@ -1117,15 +1352,15 @@ async fn reserve(
     if t.own > account_bytes {
         return Err(err_one(format!(
             "This upload needs {} of staging, above the per-account partial upload limit of {}. Reduce its size.",
-            format_bytes(t.own),
-            format_bytes(account_bytes)
+            upload_limits::format_bytes(t.own.max(0).unsigned_abs()),
+            upload_limits::format_bytes(account_bytes.max(0).unsigned_abs())
         )));
     }
     if t.own_content > world_bytes {
         return Err(err_one(format!(
             "This upload needs {} of staging, above the per-world partial upload limit of {}. Reduce its size.",
-            format_bytes(t.own_content),
-            format_bytes(world_bytes)
+            upload_limits::format_bytes(t.own_content.max(0).unsigned_abs()),
+            upload_limits::format_bytes(world_bytes.max(0).unsigned_abs())
         )));
     }
     if t.account > account_bytes {
@@ -1133,10 +1368,10 @@ async fn reserve(
             "bytes_per_account",
             format!(
                 "This batch would stage {} for this account, above its limit of {}. Complete an upload or wait for expired uploads to be cleaned up.",
-                format_bytes(t.account),
-                format_bytes(account_bytes)
+                upload_limits::format_bytes(t.account.max(0).unsigned_abs()),
+                upload_limits::format_bytes(account_bytes.max(0).unsigned_abs())
             ),
-            retry_after(limits, t.account_oldest),
+            retry_after(&mut tx, limits, t.account_oldest).await?,
         ));
     }
     if t.world > world_bytes {
@@ -1144,10 +1379,10 @@ async fn reserve(
             "bytes_per_world",
             format!(
                 "This batch would stage {} for this world, above its limit of {}. Complete an upload or wait for one to expire.",
-                format_bytes(t.world),
-                format_bytes(world_bytes)
+                upload_limits::format_bytes(t.world.max(0).unsigned_abs()),
+                upload_limits::format_bytes(world_bytes.max(0).unsigned_abs())
             ),
-            retry_after(limits, t.world_oldest),
+            retry_after(&mut tx, limits, t.world_oldest).await?,
         ));
     }
     if source.is_some() && t.source > source_bytes {
@@ -1155,10 +1390,10 @@ async fn reserve(
             "bytes_per_source",
             format!(
                 "This batch would stage {} for uploads from this source, above its limit of {}. Complete an upload or wait for one to expire.",
-                format_bytes(t.source),
-                format_bytes(source_bytes)
+                upload_limits::format_bytes(t.source.max(0).unsigned_abs()),
+                upload_limits::format_bytes(source_bytes.max(0).unsigned_abs())
             ),
-            retry_after(limits, t.source_oldest),
+            retry_after(&mut tx, limits, t.source_oldest).await?,
         ));
     }
     if t.total > node_bytes {
@@ -1166,25 +1401,25 @@ async fn reserve(
             "bytes_per_server",
             format!(
                 "This batch would stage {} on the server, above its limit of {}. Retry later.",
-                format_bytes(t.total),
-                format_bytes(node_bytes)
+                upload_limits::format_bytes(t.total.max(0).unsigned_abs()),
+                upload_limits::format_bytes(node_bytes.max(0).unsigned_abs())
             ),
-            retry_after(limits, t.oldest),
+            retry_after(&mut tx, limits, t.oldest).await?,
         ));
     }
     tx.commit().await.map_err(db_error)?;
     worlds_metrics::partial_reserved_bytes(t.total);
-    Ok(())
+    Ok(Reservation::Reserved)
 }
 
 /// Drops a new upload whose first batch was refused before anything was charged to it.
-async fn discard_unadmitted(pool: &PgPool, entity_id: &str) {
+async fn discard_unadmitted(conn: &mut PgConnection, entity_id: &str) {
     if let Err(error) = sqlx::query(
         "DELETE FROM worlds.pending_scenes p WHERE entity_id = $1 AND reserved_bytes = 0 \
          AND NOT EXISTS (SELECT 1 FROM worlds.pending_scene_files f WHERE f.entity_id = p.entity_id)",
     )
     .bind(entity_id)
-    .execute(pool)
+    .execute(&mut *conn)
     .await
     {
         tracing::warn!(%error, entity_id, "partial upload: could not discard an unadmitted upload");
@@ -1192,13 +1427,25 @@ async fn discard_unadmitted(pool: &PgPool, entity_id: &str) {
 }
 
 /// Marks the batch's files stored by this upload and counts it; the upload's stored batches
-/// so far, `None` once its row is gone.
+/// so far and its stored files with their sizes, `None` once its row is gone.
 async fn record_stored(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     entity_id: &str,
     hashes: &[String],
-) -> Result<Option<i32>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+) -> Result<Option<(i32, HashMap<String, i64>)>, sqlx::Error> {
+    let mut tx = conn.begin().await?;
+    // A publish on another replica deletes the row and, by cascade, its files. The row lock makes
+    // that delete wait for this commit: the files read below are never the empty set of a consumed
+    // upload, and the delete cannot hold the row while it waits for a file row locked here.
+    let pending: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM worlds.pending_scenes WHERE entity_id = $1 FOR KEY SHARE",
+    )
+    .bind(entity_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if pending.is_none() {
+        return Ok(None);
+    }
     sqlx::query(
         "UPDATE worlds.pending_scene_files SET stored = true, written = true \
          WHERE entity_id = $1 AND hash = ANY($2::text[])",
@@ -1207,24 +1454,28 @@ async fn record_stored(
     .bind(hashes)
     .execute(&mut *tx)
     .await?;
-    let batches: Option<i32> = sqlx::query_scalar(
+    let batches: i32 = sqlx::query_scalar(
         "UPDATE worlds.pending_scenes SET batches = batches + 1, initialized = true \
          WHERE entity_id = $1 RETURNING batches",
     )
     .bind(entity_id)
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
+    let stored = progress(&mut *tx, entity_id).await?;
     tx.commit().await?;
-    Ok(batches)
+    Ok(Some((batches, stored)))
 }
 
 /// The upload's stored files and their sizes.
-async fn progress(pool: &PgPool, entity_id: &str) -> Result<HashMap<String, i64>, sqlx::Error> {
+async fn progress<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    entity_id: &str,
+) -> Result<HashMap<String, i64>, sqlx::Error> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT hash, size FROM worlds.pending_scene_files WHERE entity_id = $1 AND stored",
     )
     .bind(entity_id)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await?;
     Ok(rows.into_iter().collect())
 }
@@ -1241,6 +1492,50 @@ enum ReclaimError {
     Deferred,
     #[error("{0}")]
     Failed(String),
+    #[error("{0}")]
+    Authority(String),
+}
+
+async fn start_cleanup_attempt(pool: &PgPool, interval_ms: u64) -> anyhow::Result<i64> {
+    Ok(tokio::time::timeout(
+        CLEANUP_CLOCK_TIMEOUT,
+        sqlx::query_scalar(
+            "INSERT INTO worlds.partial_upload_cleanup \
+                (singleton, attempt, started_at, outcome, interval_ms) \
+             VALUES (true, 1, timezone('UTC', clock_timestamp()), 'running', $1) \
+             ON CONFLICT (singleton) DO UPDATE \
+             SET attempt = worlds.partial_upload_cleanup.attempt + 1, \
+                 started_at = timezone('UTC', clock_timestamp()), finished_at = NULL, \
+                 outcome = 'running', interval_ms = EXCLUDED.interval_ms \
+             RETURNING attempt",
+        )
+        .bind(saturating_i64(interval_ms))
+        .fetch_one(pool),
+    )
+    .await??)
+}
+
+async fn finish_cleanup_attempt(pool: &PgPool, attempt: i64, outcome: &str) -> anyhow::Result<()> {
+    let rows = tokio::time::timeout(
+        CLEANUP_CLOCK_TIMEOUT,
+        sqlx::query(
+            "UPDATE worlds.partial_upload_cleanup \
+             SET finished_at = CASE WHEN attempt = $1 THEN timezone('UTC', clock_timestamp()) \
+                                    ELSE finished_at END, \
+                 outcome = CASE WHEN attempt = $1 THEN $2 ELSE outcome END, \
+                 last_success_at = CASE WHEN $2 = 'success' \
+                     THEN GREATEST(last_success_at, timezone('UTC', clock_timestamp())) \
+                     ELSE last_success_at END \
+             WHERE singleton AND attempt >= $1",
+        )
+        .bind(attempt)
+        .bind(outcome)
+        .execute(pool),
+    )
+    .await??
+    .rows_affected();
+    anyhow::ensure!(rows == 1, "partial upload cleanup attempt disappeared");
+    Ok(())
 }
 
 /// Reclaims every upload expired (database clock) when the run starts: the files it stored
@@ -1250,8 +1545,12 @@ enum ReclaimError {
 pub async fn delete_expired_uploads(state: &CoreState) -> ExpiredUploadsCleanup {
     let started = Instant::now();
     let limits = state.settings.partial_uploads;
+    let attempt = start_cleanup_attempt(&state.pool, limits.cleanup_interval_ms).await;
+    if let Err(error) = &attempt {
+        tracing::warn!(%error, "partial upload cleanup: recording attempt failed");
+    }
     let result = run_cleanup(state, &limits).await;
-    let report = match result {
+    let mut report = match result {
         Ok(report) => report,
         Err(error) => {
             tracing::error!(%error, "partial upload cleanup failed");
@@ -1264,8 +1563,17 @@ pub async fn delete_expired_uploads(state: &CoreState) -> ExpiredUploadsCleanup 
     };
     if let Err(error) = prune_and_report(&state.pool, &limits).await {
         tracing::warn!(%error, "partial upload cleanup: pruning or reporting failed");
+        report.outcome = "error";
     }
-    LAST_CLEANUP_FINISHED_MS.store(now_ms(), Ordering::Relaxed);
+    match attempt {
+        Ok(attempt) => {
+            if let Err(error) = finish_cleanup_attempt(&state.pool, attempt, report.outcome).await {
+                tracing::warn!(%error, "partial upload cleanup: recording outcome failed");
+                report.outcome = "error";
+            }
+        }
+        Err(_) => report.outcome = "error",
+    }
     worlds_metrics::partial_cleanup_run(report.outcome, started.elapsed());
     tracing::info!(?report, "expired partial uploads cleaned");
     report
@@ -1275,13 +1583,12 @@ async fn run_cleanup(
     state: &CoreState,
     limits: &PartialUploadLimits,
 ) -> anyhow::Result<ExpiredUploadsCleanup> {
-    let ttl = limits.pending_deployment_ttl_ms as f64;
+    let ttl = limits.pending_deployment_ttl_ms.approx_f64();
     let mut report = ExpiredUploadsCleanup {
         outcome: "success",
         removed: 0,
         failed: 0,
     };
-    // The catalogue and global scenes, read once per run outside the store lock to pre-filter.
     let mut fixed: Option<HashSet<String>> = None;
     let mut after: Option<(NaiveDateTime, String)> = None;
     loop {
@@ -1331,7 +1638,7 @@ async fn run_cleanup(
                     };
                     return Ok(report);
                 }
-                Err(ReclaimError::Failed(error)) => {
+                Err(ReclaimError::Failed(error) | ReclaimError::Authority(error)) => {
                     report.failed += ids.len() as u64;
                     for _ in &ids {
                         worlds_metrics::partial_cleanup_failed();
@@ -1340,7 +1647,7 @@ async fn run_cleanup(
                 }
             }
         }
-        if (page.len() as i64) < CLEANUP_PAGE {
+        if (len_i64(page.len())) < CLEANUP_PAGE {
             break;
         }
     }
@@ -1351,12 +1658,22 @@ async fn run_cleanup(
 }
 
 /// Whether the stored file at `key` is at least `floor` old.
-async fn aged(state: &CoreState, key: &str, floor: Duration) -> Result<bool, ReclaimError> {
-    let path = state
-        .storage
-        .file_path(key)
-        .await
-        .map_err(|e| ReclaimError::Failed(e.to_string()))?;
+async fn aged(
+    state: &CoreState,
+    key: &str,
+    floor: Duration,
+    conn: Option<&mut PgConnection>,
+) -> Result<bool, ReclaimError> {
+    let path = match conn {
+        Some(conn) => state.storage.file_path_on(conn, key).await,
+        None => state.storage.file_path(key).await,
+    }
+    .map_err(|e| match e {
+        catalyst_storage::StorageError::Authority(error) => {
+            ReclaimError::Authority(error.to_string())
+        }
+        other => ReclaimError::Failed(other.to_string()),
+    })?;
     let Some(path) = path else { return Ok(false) };
     Ok(tokio::fs::metadata(&path)
         .await
@@ -1393,7 +1710,7 @@ async fn reclaim(
     // Candidates are found before the lock; under it only references, a re-stat and unlinks remain.
     let mut candidates: Vec<(String, String)> = Vec::new();
     for (entity_id, key) in written {
-        if !fixed.contains(&key) && aged(state, &key, floor).await? {
+        if !fixed.contains(&key) && aged(state, &key, floor, None).await? {
             candidates.push((entity_id, key));
         }
     }
@@ -1409,7 +1726,7 @@ async fn reclaim(
          RETURNING entity_id",
     )
     .bind(entity_ids)
-    .bind(limits.pending_deployment_ttl_ms as f64)
+    .bind(limits.pending_deployment_ttl_ms.approx_f64())
     .fetch_all(&mut *lock)
     .await
     .map_err(|e| failed(&e))?;
@@ -1418,15 +1735,9 @@ async fn reclaim(
     let mut keys: Vec<String> = candidates.iter().map(|(_, k)| k.clone()).collect();
     keys.sort();
     keys.dedup();
-    let mut referenced = catalyst_storage::gc::referenced_rows_among_on(&mut lock, &keys)
+    let referenced = catalyst_storage::gc::referenced_rows_among_on(&mut lock, &keys)
         .await
         .map_err(|e| failed(&e))?;
-    // Re-read under the lock: an import since the run began may name a stored file.
-    referenced.extend(
-        catalyst_storage::gc::catalogue_references(&mut lock)
-            .await
-            .map_err(|e| failed(&e))?,
-    );
     let mut unlinked: HashMap<String, bool> = HashMap::new();
     let mut broken: HashSet<String> = HashSet::new();
     for (entity_id, key) in &candidates {
@@ -1437,7 +1748,8 @@ async fn reclaim(
             Some(ok) => *ok,
             None => {
                 // Stored again since the scan, it is young again: keep it.
-                let ok = match aged(state, key, floor).await {
+                let ok = match aged(state, key, floor, Some(&mut *lock)).await {
+                    Err(error @ ReclaimError::Authority(_)) => return Err(error),
                     Ok(false) => true,
                     Ok(true) => match state.storage.delete_strict(key).await {
                         Ok(()) => true,
@@ -1467,7 +1779,9 @@ async fn reclaim(
 /// Prunes completion receipts and rate windows and refreshes the staging gauges.
 async fn prune_and_report(pool: &PgPool, limits: &PartialUploadLimits) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM worlds.completed_scene_uploads WHERE completed_at < $1")
-        .bind(naive(now_ms() - limits.completed_upload_ttl_ms as i64))
+        .bind(naive(
+            now_ms() - saturating_i64(limits.completed_upload_ttl_ms),
+        ))
         .execute(pool)
         .await?;
     sqlx::query(
@@ -1499,14 +1813,6 @@ async fn prune_and_report(pool: &PgPool, limits: &PartialUploadLimits) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bytes_are_formatted_as_upstream() {
-        assert_eq!(format_bytes(512), "512 bytes");
-        assert_eq!(format_bytes(1536), "1.5 KiB");
-        assert_eq!(format_bytes(536_870_912), "512.0 MiB");
-        assert_eq!(format_bytes(1_073_741_824), "1.0 GiB");
-    }
 
     #[test]
     fn the_query_flag_is_read_from_the_query_string() {
@@ -1590,9 +1896,428 @@ mod tests {
     #[test]
     fn retry_after_is_at_least_a_second_and_points_at_the_oldest_expiry() {
         let limits = PartialUploadLimits::default();
-        let soon = naive(now_ms() - limits.ttl_ms() + 10_000);
-        let wait = retry_after(&limits, Some(soon));
-        assert!((9..=11).contains(&wait), "{wait}");
-        assert!(retry_after(&limits, Some(naive(0))) >= 1);
+        let now = naive(now_ms());
+        let soon = naive(millis(now) - limits.ttl_ms() + 10_000);
+        let interval = saturating_i64(limits.cleanup_interval_ms);
+        assert_eq!(retry_after_at(&limits, Some(soon), now, None, interval), 10);
+        assert_eq!(
+            retry_after_at(&limits, Some(naive(0)), now, Some(naive(0)), interval),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_cleanup_clock_returns_429_and_releases_the_upload_session() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let request_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let mut locked = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE worlds.partial_upload_cleanup IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *locked)
+            .await
+            .unwrap();
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let mut session = SessionEntityGuard::acquire(&request_pool, &slots, "retry-clock-test")
+            .await
+            .unwrap();
+        let started = Instant::now();
+        let response = {
+            let mut tx = session.conn.as_mut().unwrap().begin().await.unwrap();
+            let hint = retry_after(&mut tx, &PartialUploadLimits::default(), None)
+                .await
+                .unwrap();
+            throttled("uploads_per_account", "capacity full".into(), hint)
+        };
+        // This drains the rollback queued by the quota path before unlocking.
+        session.release().await;
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(slots.available_permits(), 1);
+        let released: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+                .bind("worlds-partial-entity:retry-clock-test")
+                .fetch_one(&mut *locked)
+                .await
+                .unwrap();
+        assert!(released);
+        sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+            .bind("worlds-partial-entity:retry-clock-test")
+            .execute(&mut *locked)
+            .await
+            .unwrap();
+        // The lock on the diagnostic table is still held throughout response and release.
+        let _: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(&request_pool)
+            .await
+            .unwrap();
+        locked.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unavailable_cleanup_clock_preserves_429_on_the_held_connection() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        sqlx::query("DROP TABLE worlds.partial_upload_cleanup")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let limits = PartialUploadLimits::default();
+        let mut conn = pool.acquire().await.unwrap();
+        let hint = retry_after(&mut conn.begin().await.unwrap(), &limits, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            hint,
+            limits
+                .ttl_ms()
+                .max(0)
+                .saturating_add(saturating_i64(limits.cleanup_interval_ms))
+                .saturating_add(999)
+                / 1000
+        );
+        let response = throttled("uploads_per_account", "capacity full".into(), hint);
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response.headers()[axum::http::header::RETRY_AFTER],
+            hint.to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_hints_share_the_cleanup_clock_across_pools_and_restart() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let options = (*pool.connect_options()).clone();
+        let replica = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        let limits = PartialUploadLimits {
+            cleanup_interval_ms: 3_600_000,
+            ..Default::default()
+        };
+        let mut conn = replica.acquire().await.unwrap();
+        assert_eq!(
+            retry_after(&mut conn.begin().await.unwrap(), &limits, None)
+                .await
+                .unwrap(),
+            3600
+        );
+        let attempt = start_cleanup_attempt(&pool, 300_000).await.unwrap();
+        assert_eq!(
+            retry_after(&mut conn.begin().await.unwrap(), &limits, None)
+                .await
+                .unwrap(),
+            300
+        );
+        finish_cleanup_attempt(&pool, attempt, "error")
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE worlds.partial_upload_cleanup \
+             SET finished_at = timezone('UTC', clock_timestamp()) - interval '60 seconds'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        // A quota rejection can calculate the hint while retaining the only
+        // checkout and its transaction; no second connection is required.
+        let mut tx = conn.begin().await.unwrap();
+        let hint = retry_after(&mut tx, &limits, None).await.unwrap();
+        assert!((239..=240).contains(&hint), "{hint}");
+        tx.rollback().await.unwrap();
+        drop(conn);
+        replica.close().await;
+        pool.close().await;
+
+        let restarted = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let hint_after = retry_after(&mut restarted.begin().await.unwrap(), &limits, None)
+            .await
+            .unwrap();
+        assert!((hint - 1..=hint).contains(&hint_after), "{hint_after}");
+        let success: Option<NaiveDateTime> = sqlx::query_scalar(
+            "SELECT last_success_at FROM worlds.partial_upload_cleanup WHERE singleton",
+        )
+        .fetch_one(&restarted)
+        .await
+        .unwrap();
+        assert!(
+            success.is_none(),
+            "a failed attempt is not a successful cleanup"
+        );
+    }
+
+    #[tokio::test]
+    async fn old_cleanup_completion_cannot_replace_a_newer_attempts_outcome() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let first = start_cleanup_attempt(&pool, 1000).await.unwrap();
+        let second = start_cleanup_attempt(&pool, 2000).await.unwrap();
+        assert!(second > first);
+        finish_cleanup_attempt(&pool, second, "error")
+            .await
+            .unwrap();
+        let read = || {
+            sqlx::query_as::<
+                _,
+                (
+                    i64,
+                    String,
+                    Option<NaiveDateTime>,
+                    Option<NaiveDateTime>,
+                    i64,
+                ),
+            >(
+                "SELECT attempt, outcome, finished_at, last_success_at, interval_ms \
+                 FROM worlds.partial_upload_cleanup WHERE singleton",
+            )
+            .fetch_one(&pool)
+        };
+        let failed = read().await.unwrap();
+        assert_eq!(
+            (failed.0, failed.1.as_str(), failed.4),
+            (second, "error", 2000)
+        );
+        assert!(failed.2.is_some());
+        assert!(failed.3.is_none());
+        finish_cleanup_attempt(&pool, first, "success")
+            .await
+            .unwrap();
+        let late = read().await.unwrap();
+        assert_eq!(
+            (late.0, late.1.as_str(), late.2, late.4),
+            (second, "error", failed.2, 2000)
+        );
+        assert!(late.3.is_some(), "the older run did finish successfully");
+
+        let third = start_cleanup_attempt(&pool, 3000).await.unwrap();
+        finish_cleanup_attempt(&pool, third, "deferred")
+            .await
+            .unwrap();
+        let deferred = read().await.unwrap();
+        assert_eq!(deferred.1, "deferred");
+        assert_eq!(deferred.3, late.3);
+        let fourth = start_cleanup_attempt(&pool, 4000).await.unwrap();
+        finish_cleanup_attempt(&pool, fourth, "success")
+            .await
+            .unwrap();
+        let success = read().await.unwrap();
+        assert_eq!(success.1, "success");
+        assert!(success.3 >= late.3);
+    }
+
+    #[tokio::test]
+    async fn additive_migration_installs_cleanup_observation_without_resetting_it() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        // This isolated fixture represents a stamped database predating the
+        // new observation table; existing upload rows are not changed.
+        sqlx::query("DROP TABLE worlds.partial_upload_cleanup")
+            .execute(&pool)
+            .await
+            .unwrap();
+        crate::db::schema_migrate::migrate(&pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        let attempt = start_cleanup_attempt(&pool, 300_000).await.unwrap();
+        finish_cleanup_attempt(&pool, attempt, "success")
+            .await
+            .unwrap();
+        let before: serde_json::Value = sqlx::query_scalar(
+            "SELECT to_jsonb(c) FROM worlds.partial_upload_cleanup c WHERE singleton",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        crate::db::schema_migrate::migrate(&pool, crate::db::SCHEMA_SQL, crate::db::MIGRATIONS_SQL)
+            .await
+            .unwrap();
+        let after: serde_json::Value = sqlx::query_scalar(
+            "SELECT to_jsonb(c) FROM worlds.partial_upload_cleanup c WHERE singleton",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(after, before);
+    }
+}
+
+#[cfg(test)]
+mod session_guard_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_acquisition_closes_a_session_that_acquired_the_lock() {
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            return;
+        };
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let id = format!("acquisition-cancel-{}", uuid::Uuid::new_v4());
+        let original_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let mut acquiring = Box::pin(ENTITY_LOCK_ACQUIRED.scope(
+            (reached.clone(), resume),
+            SessionEntityGuard::acquire(&pool, &slots, &id),
+        ));
+        tokio::select! {
+            _ = reached.notified() => {},
+            _ = &mut acquiring => panic!("acquisition escaped the cancellation point"),
+        }
+        drop(acquiring);
+        let mut retry = tokio::time::timeout(
+            Duration::from_secs(5),
+            SessionEntityGuard::acquire(&pool, &slots, &id),
+        )
+        .await
+        .expect("cancelled acquisition must recover pool capacity")
+        .unwrap();
+        let retry_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut **retry.conn.as_mut().unwrap())
+            .await
+            .unwrap();
+        assert_ne!(
+            retry_pid, original_pid,
+            "an uncertain acquisition must close its session"
+        );
+        retry.release().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_release_does_not_return_a_locked_session_to_the_pool() {
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            return;
+        };
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let id = format!("release-cancel-{}", uuid::Uuid::new_v4());
+        let mut guard = SessionEntityGuard::acquire(&pool, &slots, &id)
+            .await
+            .unwrap();
+        let original_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut **guard.conn.as_mut().unwrap())
+            .await
+            .unwrap();
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let mut releasing = Box::pin(ENTITY_UNLOCKING.scope(
+            (reached.clone(), resume),
+            async move {
+                guard.release().await;
+            },
+        ));
+        tokio::select! {
+            _ = reached.notified() => {},
+            _ = &mut releasing => panic!("release escaped the cancellation point"),
+        }
+        drop(releasing);
+        let mut retry = tokio::time::timeout(
+            Duration::from_secs(5),
+            SessionEntityGuard::acquire(&pool, &slots, &id),
+        )
+        .await
+        .expect("cancelled release must recover pool capacity")
+        .unwrap();
+        let retry_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut **retry.conn.as_mut().unwrap())
+            .await
+            .unwrap();
+        assert_ne!(
+            retry_pid, original_pid,
+            "the held session must be closed instead of pooled"
+        );
+        retry.release().await;
+    }
+    #[tokio::test]
+    async fn session_budget_waiters_leave_pool_capacity_for_other_queries() {
+        let Some(pool) = crate::db::scratch::pool(4).await else {
+            return;
+        };
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let a = format!("budget-a-{}", uuid::Uuid::new_v4());
+        let b = format!("budget-b-{}", uuid::Uuid::new_v4());
+        let mut first = SessionEntityGuard::acquire(&pool, &slots, &a)
+            .await
+            .unwrap();
+        let waiting = SessionEntityGuard::acquire(&pool, &slots, &b);
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("a second session owner must wait for the permit"),
+            probes = tokio::time::timeout(Duration::from_secs(5), async {
+                let a = pool.acquire().await.unwrap();
+                let b = pool.acquire().await.unwrap();
+                let mut c = pool.acquire().await.unwrap();
+                let answer: i32 = sqlx::query_scalar("SELECT 7").fetch_one(&mut *c).await.unwrap();
+                assert_eq!(answer, 7);
+                (a, b, c)
+            }) => { drop(probes.expect("a permit waiter must not check out a pool connection")); },
+        }
+        first.release().await;
+        let mut next = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("unlock must release the session permit")
+            .unwrap();
+        next.release().await;
+    }
+
+    #[tokio::test]
+    async fn a_busy_entity_returns_its_session_permit_before_retrying() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let id = format!("busy-permit-{}", uuid::Uuid::new_v4());
+        let key = format!("worlds-partial-entity:{id}");
+        let mut blocker = pool.acquire().await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
+            .bind(&key)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let busy = Arc::new(tokio::sync::Notify::new());
+        let (guard, ()) = tokio::join!(
+            ENTITY_LOCK_BUSY.scope(
+                busy.clone(),
+                SessionEntityGuard::acquire(&pool, &slots, &id)
+            ),
+            async {
+                busy.notified().await;
+                let permit =
+                    tokio::time::timeout(Duration::from_secs(5), slots.clone().acquire_owned())
+                        .await
+                        .expect("a failed entity attempt must return its permit")
+                        .unwrap();
+                let conn = tokio::time::timeout(Duration::from_secs(5), pool.acquire())
+                    .await
+                    .expect("a failed entity attempt must return its checkout")
+                    .unwrap();
+                drop(conn);
+                sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+                    .bind(&key)
+                    .execute(&mut *blocker)
+                    .await
+                    .unwrap();
+                drop(permit);
+            },
+        );
+        let mut guard = guard.unwrap();
+        guard.release().await;
     }
 }

@@ -21,24 +21,31 @@
 //! the `world_scenes` relation (stage 4) and share the write path's
 //! ingredients (hashing, chain verification, the blob store), not its rows.
 
+use crate::shared::casts::len_i64;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Json;
-use axum::extract::{Multipart, State};
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::body::Body;
+use axum::extract::{FromRequest, Multipart, Request, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use futures::StreamExt;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::auth::AuthChain;
+use crate::auth::{AuthChain, AuthError, AuthLinkType, is_eth_address};
+use crate::chain_index::source::Source;
 use crate::comms::world_identity::{DCL_ETH_SUFFIX, ParcelSet, WorldName};
+use crate::content::entity::is_ipfs_v2;
 use crate::policy::Deploy;
 use crate::shared::identity::{Address, AuthorityNotEstablished};
 
 use super::deploy_form::{self, DeployForm};
 use super::deploy_validate::{
-    MAX_ENTITY_FILE_SIZE_BYTES, canon_pointer_set, entity_file_too_large_error,
+    MAX_ENTITY_FILE_SIZE_BYTES, STRING_EXPECTED, canon_pointer_set, entity_file_too_large_error,
     entity_schema_error, extract_auth_chain_from_fields, is_canonical_parcel_set,
     missing_minimap_images, missing_skybox_textures, validate_navmap_thumbnail,
     validate_parcel_in_bounds,
@@ -47,8 +54,8 @@ use super::metrics as worlds_metrics;
 use super::partial;
 use super::store::{self, SceneDeployment};
 use super::upload_limits::DeployRejection;
-use super::upload_spool::{self, SpooledFile};
 use super::{SharedState, upload_limits};
+use catalyst_storage::upload_spool::SpooledFile;
 
 /// Payload cap for a deployment: every file chunk and field value, multipart framing excluded.
 pub const MAX_UPLOAD_SIZE_BYTES: usize = 350 * 1024 * 1024;
@@ -68,10 +75,6 @@ pub(super) const MAX_DEPLOYMENT_FUTURE_SKEW_MS: i64 = 15 * 60 * 1000;
 /// `MAX_FILE_COUNT`'s default.
 pub const DEFAULT_MAX_FILE_COUNT: usize = 10_000;
 
-pub(super) const TOO_MANY_FILES_MESSAGE: &str = "The multipart request has too many files.";
-pub(super) const FILE_TOO_LARGE_MESSAGE: &str =
-    "An uploaded file exceeds the maximum allowed size.";
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "worlds/"))]
@@ -85,8 +88,16 @@ fn declared_length_exceeds_limit(declared_len: u64) -> bool {
     declared_len > MAX_UPLOAD_WIRE_SIZE_BYTES as u64
 }
 
-/// The old service's `{error, message}` answer of a refused deploy.
+/// The old service's `{error, message}` answer of a refused deploy; a 500 is
+/// `@dcl/http-commons`' bare `{"error":"Internal Server Error"}`, so its message goes to the
+/// log instead of the client. This is the one log line of a 500: callers put their context in
+/// the message.
 pub(super) fn rejection(status: StatusCode, message: impl Into<String>) -> Response {
+    if status == StatusCode::INTERNAL_SERVER_ERROR {
+        let message: String = message.into();
+        tracing::error!(%message, "deploy: internal error");
+        return (status, Json(json!({ "error": "Internal Server Error" }))).into_response();
+    }
     let error = match status {
         StatusCode::BAD_REQUEST => "Bad request",
         other => other.canonical_reason().unwrap_or("Error"),
@@ -111,12 +122,21 @@ pub(super) fn payload_too_large(message: impl Into<String>) -> Response {
     upload_limits::too_large(message).into_response()
 }
 
-/// A refused publish: its status and message.
-pub(super) struct Refusal(pub(super) StatusCode, pub(super) String);
+/// A refused publish: its status and message, and, when the refusal is a
+/// source this node reads being unavailable, that source (the shared 503
+/// envelope, with `source`, `configure` and `Retry-After`).
+pub(super) struct Refusal(
+    pub(super) StatusCode,
+    pub(super) String,
+    pub(super) Option<Source>,
+);
 
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
-        rejection(self.0, self.1)
+        match self.2 {
+            Some(source) => crate::chain_index::source::unavailable(source, &self.1),
+            None => rejection(self.0, self.1),
+        }
     }
 }
 
@@ -125,27 +145,157 @@ pub(super) fn failed(message: impl std::fmt::Display) -> Refusal {
     Refusal(
         StatusCode::BAD_REQUEST,
         format!("Deployment failed: {message}"),
+        None,
     )
 }
 
 pub(super) fn forbidden(message: impl Into<String>) -> Refusal {
-    Refusal(StatusCode::FORBIDDEN, message.into())
+    Refusal(StatusCode::FORBIDDEN, message.into(), None)
 }
 
 pub(super) fn internal(message: impl Into<String>) -> Refusal {
-    Refusal(StatusCode::INTERNAL_SERVER_ERROR, message.into())
+    Refusal(StatusCode::INTERNAL_SERVER_ERROR, message.into(), None)
 }
 
 pub(super) fn unavailable(message: impl Into<String>) -> Refusal {
-    Refusal(StatusCode::SERVICE_UNAVAILABLE, message.into())
+    Refusal(StatusCode::SERVICE_UNAVAILABLE, message.into(), None)
 }
 
-pub async fn deploy_entity(
-    State(state): State<SharedState>,
-    uri: Uri,
-    headers: HeaderMap,
-    multipart: Multipart,
-) -> Response {
+/// `source` is not ready to answer the publish: a retryable 503 naming it.
+pub(super) fn source_unavailable(source: Source, message: impl Into<String>) -> Refusal {
+    Refusal(
+        StatusCode::SERVICE_UNAVAILABLE,
+        message.into(),
+        Some(source),
+    )
+}
+
+/// A publish whose authority could not be established, refused fail-closed:
+/// the names index unable to establish the NAME's holder right now (not
+/// current, or a registrar event walked past its fold) is a transient
+/// readiness condition, the retryable 503 naming it, never a denial a client
+/// would not retry; anything else, an ambiguous label included, is the 403.
+/// The permission check and a scoped grantee's owner lookup answer alike.
+fn authority_undetermined(why: &AuthorityNotEstablished) -> Refusal {
+    match crate::policy::names_not_current(why) {
+        Some(reason) => source_unavailable(Source::NftIndex, reason),
+        None => {
+            forbidden("Not authorized: could not verify deployment permissions (deploy denied)")
+        }
+    }
+}
+
+/// The refusal of a signer who neither holds `world_name`'s NAME nor was
+/// granted it, worded as the old service.
+fn no_permission(world_name: &str) -> String {
+    format!(
+        "Deployment failed: Your wallet has no permission to publish this scene because it does not have permission to deploy under \"{world_name}\". Check scene.json to select a name that either you own or you were given permission to deploy."
+    )
+}
+
+/// The NAME authorization of a publish, re-checked in its write's
+/// transaction ([`crate::policy::Policy::confirm_name_holder_on`]): the
+/// names index's publication held until that transaction ends and `holder`
+/// still its NAME's holder. Answered as the publish's own refusals: a names
+/// index that cannot establish the holder now is the retryable 503 naming
+/// it; a holder replaced since validation refuses the signer (an owner's
+/// publish) or asks a scoped grantee's to be retried against the new owner
+/// (409); anything else is the fail-closed 403.
+struct NameHolderCheck<'a> {
+    state: &'a SharedState,
+    world: &'a WorldName,
+    world_name: &'a str,
+    holder: &'a Address,
+    scoped: bool,
+}
+
+#[async_trait::async_trait]
+impl store::PublishCheck for NameHolderCheck<'_> {
+    async fn confirm_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+    ) -> Result<(), crate::comms::worlds_envelope::ApiError> {
+        use crate::comms::worlds_envelope::ApiError;
+        let Err(why) = self
+            .state
+            .policy
+            .confirm_name_holder_on(conn, self.world, self.holder)
+            .await
+        else {
+            return Ok(());
+        };
+        if let Some(reason) = crate::policy::names_not_current(&why) {
+            tracing::warn!(world = %self.world, %reason, "publish deferred at write: the names index cannot establish the NAME's holder");
+            return Err(ApiError::SourceUnavailable {
+                index: Source::NftIndex,
+                message: reason.to_string(),
+            });
+        }
+        tracing::info!(world = %self.world, error = %why, "publish refused at write: the NAME authorization no longer stands");
+        Err(match why {
+            AuthorityNotEstablished::RefusedLacksAuthority { .. } if self.scoped => {
+                ApiError::conflict(format!(
+                    "Deployment failed: the owner of \"{}\" changed during the publish; retry it.",
+                    self.world_name
+                ))
+            }
+            AuthorityNotEstablished::RefusedLacksAuthority { .. } => {
+                ApiError::bad_request(failed(no_permission(self.world_name)).1)
+            }
+            _ => ApiError::forbidden(
+                "Not authorized: could not verify deployment permissions (deploy denied)",
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Tests: pauses a publish after its validation, before the transaction
+    /// that writes it begins.
+    pub(super) static BEFORE_PERSIST: (std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Notify>);
+}
+
+/// Upstream's newer-scene refusal, checked before anything is stored or staged: an overlapping
+/// scene with a greater entity timestamp (ties by entity id) answers 400. Shared by the
+/// single-request publish and the first partial batch.
+pub(super) async fn refuse_if_newer_scene(
+    state: &super::CoreState,
+    world: &WorldName,
+    parcels: &[String],
+    entity_id: &str,
+    entity: &Value,
+) -> Result<(), Response> {
+    store::entity_timestamp_value(entity).map_err(IntoResponse::into_response)?;
+    let mut conn = state
+        .pool
+        .acquire()
+        .await
+        .map_err(|e| internal(format!("newer-scene check: {e}")).into_response())?;
+    refuse_if_newer_scene_on(&mut conn, world, parcels, entity_id, entity).await
+}
+
+pub(super) async fn refuse_if_newer_scene_on(
+    conn: &mut sqlx::PgConnection,
+    world: &WorldName,
+    parcels: &[String],
+    entity_id: &str,
+    entity: &Value,
+) -> Result<(), Response> {
+    let timestamp = store::entity_timestamp_value(entity).map_err(IntoResponse::into_response)?;
+    let newer = store::newer_scene_deployed(conn, world, parcels, entity_id, timestamp).await;
+    match newer {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(failed(partial::NEWER_SCENE_MESSAGE).into_response()),
+        Err(e) => Err(internal(format!("newer-scene check: {e}")).into_response()),
+    }
+}
+
+pub async fn deploy_entity(State(state): State<SharedState>, request: Request) -> Response {
+    // A partial upload's first batch is admitted at its arrival, before the body is read.
+    let arrived_ms = chrono::Utc::now().timestamp_millis();
+    let (parts, body) = request.into_parts();
+    let (uri, headers) = (parts.uri.clone(), parts.headers.clone());
     let limits = &state.settings.upload_limits;
     let declared: Option<u64> = match upload_limits::declared_content_length(&headers) {
         upload_limits::DeclaredContentLength::Invalid => {
@@ -177,12 +327,34 @@ pub async fn deploy_entity(
             max = limits.max_concurrent_uploads,
             "POST /entities shed: concurrent-upload cap exceeded"
         );
-        return upload_limits::shed_response(upload_limits::CONCURRENCY_SHED_MESSAGE);
+        return upload_limits::shed_response(upload_limits::BYTES_SHED_MESSAGE);
     };
+
+    if let Some(message) = deploy_form::content_type_error(&headers) {
+        worlds_metrics::upload_rejected(worlds_metrics::ENTITIES_ROUTE, "invalid_multipart");
+        return err_one(message);
+    }
+    // The wire bytes received, for the timeout's account of the upload.
+    let wire = Arc::new(AtomicU64::new(0));
+    let counted = {
+        let wire = wire.clone();
+        body.into_data_stream().inspect(move |chunk| {
+            if let Ok(chunk) = chunk {
+                wire.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            }
+        })
+    };
+    let multipart =
+        match Multipart::from_request(Request::from_parts(parts, Body::from_stream(counted)), &())
+            .await
+        {
+            Ok(multipart) => multipart,
+            Err(rejection) => return err_one(rejection.body_text()),
+        };
 
     let mut bytes_lease = upload_limits::reserve_in_flight();
     let mut files_lease = upload_limits::reserve_in_flight_files();
-    let spool_root = upload_spool::spool_root(&state.storage);
+    let spool_root = super::spool_root(&state.storage);
     let receiving = Instant::now();
     let received = |outcome: &'static str, bytes: u64| {
         worlds_metrics::upload_received(
@@ -222,7 +394,11 @@ pub async fn deploy_entity(
                 timeout_ms = limits.multipart_upload_timeout_ms,
                 "POST /entities: multipart upload timed out"
             );
-            return upload_limits::timeout_response(upload_limits::MULTIPART_TIMEOUT_MESSAGE);
+            return upload_limits::timeout_response(&upload_limits::describe_upload_timeout(
+                limits.multipart_upload_timeout_ms,
+                wire.load(Ordering::Relaxed),
+                declared,
+            ));
         }
     };
 
@@ -243,7 +419,7 @@ pub async fn deploy_entity(
     let processing = Instant::now();
     let resp = match tokio::time::timeout(
         Duration::from_millis(timeout_ms),
-        deploy_entity_inner(&state, &headers, form, is_partial),
+        deploy_entity_inner(&state, &headers, form, is_partial, arrived_ms),
     )
     .await
     {
@@ -253,9 +429,7 @@ pub async fn deploy_entity(
                 timeout_ms,
                 "POST /entities: deployment processing timed out"
             );
-            upload_limits::timeout_response(&format!(
-                "Deployment processing exceeded the {timeout_ms}ms deadline."
-            ))
+            upload_limits::timeout_response(&upload_limits::processing_timeout_message(timeout_ms))
         }
     };
     worlds_metrics::deployment_processed(mode, resp.status(), processing.elapsed());
@@ -270,31 +444,26 @@ fn present_truthy(v: &Value, key: &str) -> bool {
     }
 }
 
-/// JavaScript's `Number` text of `ms / 1000`.
-fn secs(ms: i64) -> String {
-    (ms as f64 / 1000.0).to_string()
-}
-
 /// The deployment window, both directions. A timestamp dated forward is refused for the
 /// same reason a stale one is: the signature covers the entity id, so a deployment the
 /// clock has not reached yet would stay replayable until it does.
 fn entity_timestamp_error(entity: &Value, now_ms: i64) -> Option<String> {
-    let Some(ts) = entity.get("timestamp").and_then(|v| v.as_i64()) else {
+    let Ok(ts) = store::entity_timestamp(entity) else {
         return Some("The entity is missing a valid timestamp".to_string());
     };
     let ttl = now_ms.saturating_sub(ts);
     if ttl < -MAX_DEPLOYMENT_FUTURE_SKEW_MS {
         return Some(format!(
             "Deployment was created {} secs in the future. Max allowed: {} secs.",
-            secs(ttl.saturating_abs()),
-            secs(MAX_DEPLOYMENT_FUTURE_SKEW_MS)
+            upload_limits::js_seconds(ttl.unsigned_abs()),
+            upload_limits::js_seconds(MAX_DEPLOYMENT_FUTURE_SKEW_MS.unsigned_abs())
         ));
     }
     if ttl > ENTITY_TTL_MS {
         return Some(format!(
             "Deployment was created {} secs ago. Max allowed: {} secs.",
-            secs(ttl),
-            secs(ENTITY_TTL_MS)
+            upload_limits::js_seconds(ttl.unsigned_abs()),
+            upload_limits::js_seconds(ENTITY_TTL_MS.unsigned_abs())
         ));
     }
     None
@@ -411,42 +580,173 @@ fn deprecated_config_error(entity: &Value) -> Option<&'static str> {
     None
 }
 
-/// The uploaded files, each once in upload order, keyed by their CIDv1.
+/// The uploaded files in upload order, keyed by their form name (the form refuses a repeated
+/// name). Validation holds every name to the CIDv1 of its bytes before anything is stored.
 pub(super) struct Uploads {
     pub(super) order: Vec<String>,
-    pub(super) by_hash: HashMap<String, SpooledFile>,
+    pub(super) by_name: HashMap<String, SpooledFile>,
 }
 
 impl Uploads {
     pub(super) fn new(files: &[SpooledFile]) -> Self {
-        let mut order = Vec::new();
-        let mut by_hash = HashMap::new();
-        for blob in files {
-            if let std::collections::hash_map::Entry::Vacant(slot) =
-                by_hash.entry(blob.hash.clone())
-            {
-                order.push(slot.key().clone());
-                slot.insert(blob.clone());
+        // Names are unique: `read_deploy_form` refuses a repeated part name.
+        let order = files.iter().map(|blob| blob.name.clone()).collect();
+        let by_name = files
+            .iter()
+            .map(|blob| (blob.name.clone(), blob.clone()))
+            .collect();
+        Self { order, by_name }
+    }
+
+    /// Upstream `validateEntityId`: an uploaded entity file hashes to the entity id.
+    fn entity_hash_error(&self, entity_id: &str) -> Option<String> {
+        let file = self.by_name.get(entity_id)?;
+        (file.hash != entity_id).then(|| {
+            format!(
+                "Invalid entity hash: expected {} but got {entity_id}",
+                file.hash
+            )
+        })
+    }
+
+    /// Upstream `validateUploadedFiles`: each upload is the entity file or referenced by it, is
+    /// named by a CIDv1 and hashes to its name.
+    fn file_errors(&self, entity_id: &str, referenced: &HashSet<&str>) -> Vec<String> {
+        let mut errors = Vec::new();
+        for name in &self.order {
+            if name != entity_id && !referenced.contains(name.as_str()) {
+                errors.push(format!("Extra file detected {name}"));
+            }
+            if !is_ipfs_v2(name) {
+                errors.push(format!("Only CIDv1 are allowed for content files: {name}"));
+            }
+            if self.by_name[name].hash != *name {
+                errors.push(format!(
+                    "The hashed file doesn't match the provided content: {name}"
+                ));
             }
         }
-        Self { order, by_hash }
+        errors
     }
 }
 
-/// The signer of a chain over `entity_id`, or the refusal.
+/// `@dcl/crypto`'s validator a link type is checked by, as its refusals name it.
+fn validator_name(link_type: &str) -> &'static str {
+    match link_type {
+        "ECDSA_EPHEMERAL" => "ECDSA_PERSONAL_EPHEMERAL_VALIDATOR",
+        "ECDSA_SIGNED_ENTITY" => "ECDSA_SIGNED_ENTITY_VALIDATOR",
+        "ECDSA_EIP_1654_EPHEMERAL" => "ECDSA_EIP_1654_EPHEMERAL_VALIDATOR",
+        _ => "EIP_1654_SIGNED_ENTITY_VALIDATOR",
+    }
+}
+
+/// `@dcl/crypto` 3.7.0 `Authenticator.validateSignature`'s text for a refused chain where the
+/// verifier's error identifies it; the verifier's own text otherwise.
+fn crypto_message(chain: &AuthChain, entity_id: &str, error: &AuthError) -> String {
+    let link = |link_type: &dyn std::fmt::Display, message: String| {
+        format!("ERROR. Link type: {link_type}. {message}.")
+    };
+    let first_of = |types: &[AuthLinkType]| {
+        chain
+            .iter()
+            .find(|l| types.contains(&l.link_type))
+            .map(|l| l.link_type)
+    };
+    match error {
+        AuthError::MalformedChain(m) if m == "invalid chain structure" => {
+            "ERROR: Malformed authChain".to_string()
+        }
+        // A lone SIGNER: its address is the final authority.
+        AuthError::MalformedChain(_) if chain.len() == 1 => format!(
+            "ERROR: Invalid final authority. Expected: {entity_id}. Current {}.",
+            chain[0].payload
+        ),
+        AuthError::FinalAuthorityMismatch { expected, actual } => {
+            format!("ERROR: Invalid final authority. Expected: {expected}. Current {actual}.")
+        }
+        AuthError::SignerMismatch {
+            index,
+            expected,
+            actual,
+        } => link(
+            &chain[*index].link_type,
+            format!("Invalid signer address. Expected: {expected}. Actual: {actual}"),
+        ),
+        AuthError::MissingSignature { link_type, .. } => link(
+            link_type,
+            format!(
+                "Invalid AuthLink. 'signature' must be present for type '{}'",
+                validator_name(link_type)
+            ),
+        ),
+        AuthError::EphemeralExpired {
+            expiration_ms,
+            now_ms,
+        } => match first_of(&[
+            AuthLinkType::EcdsaEphemeral,
+            AuthLinkType::EcdsaEip1654Ephemeral,
+        ]) {
+            Some(t) => link(
+                &t,
+                format!("Ephemeral key expired. Expiration: {expiration_ms}. Test: {now_ms}"),
+            ),
+            None => error.to_string(),
+        },
+        // Upstream validates with no provider, so a contract wallet is refused.
+        AuthError::Eip1654NotImplemented => match first_of(&[
+            AuthLinkType::EcdsaEip1654Ephemeral,
+            AuthLinkType::EcdsaEip1654SignedEntity,
+        ]) {
+            Some(t) => link(&t, "Missing provider".to_string()),
+            None => error.to_string(),
+        },
+        other => other.to_string(),
+    }
+}
+
+/// The signer of a chain over `entity_id`, or the refusal: a single request answers
+/// `Deployment failed: <reason>` (`AuthChain` schema, `Invalid signer`, `@dcl/crypto`), a partial
+/// batch `Invalid auth chain.` / `Invalid auth chain: <reason>`, as upstream's
+/// `authenticateRequest`.
 async fn authenticate(
     state: &SharedState,
     entity_id: &str,
     chain: &Value,
-    now_ms: i64,
+    partial: bool,
 ) -> Result<Address, Refusal> {
-    let chain: AuthChain = serde_json::from_value(chain.clone())
-        .map_err(|e| failed(format!("The auth chain is malformed: {e}")))?;
+    let schema = |ajv: String| match partial {
+        true => Refusal(
+            StatusCode::BAD_REQUEST,
+            "Invalid auth chain.".to_string(),
+            None,
+        ),
+        false => failed(ajv),
+    };
+    let refused = |reason: String| match partial {
+        true => Refusal(
+            StatusCode::BAD_REQUEST,
+            format!("Invalid auth chain: {reason}"),
+            None,
+        ),
+        false => failed(reason),
+    };
+    let chain: AuthChain = serde_json::from_value(chain.clone()).map_err(|e| {
+        // The indexed fields are strings, so only a link type outside the enum fails here.
+        schema(if e.to_string().contains("unknown variant") {
+            "must be equal to one of the allowed values".to_string()
+        } else {
+            format!("The auth chain is malformed: {e}")
+        })
+    })?;
     let signer = chain
         .first()
-        .ok_or_else(|| failed("The auth chain is empty"))?;
-    let signer = Address::parse(&signer.payload)
-        .map_err(|_| failed(format!("Invalid signer: {}", signer.payload)))?;
+        .ok_or_else(|| schema("must NOT have fewer than 1 items".to_string()))?
+        .payload
+        .clone();
+    if !partial && !is_eth_address(&signer) {
+        return Err(failed(format!("Invalid signer: {signer}")));
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
     match crate::auth::verify_auth_chain_async(
         &chain,
         entity_id,
@@ -455,11 +755,28 @@ async fn authenticate(
     )
     .await
     {
-        Ok(()) => Ok(signer),
-        Err(crate::auth::AuthError::Eip1654ValidationFailed(e)) => Err(unavailable(format!(
+        Ok(()) => Address::parse(&signer).map_err(|_| refused(format!("Invalid signer: {signer}"))),
+        Err(e) => Err(chain_refusal(e, &chain, entity_id, refused)),
+    }
+}
+
+/// A chain the verifier did not pass: 503 when a contract-wallet check could
+/// not run, 429 when the client source's budget refused one before the RPC,
+/// otherwise `refused` with `@dcl/crypto`'s words.
+fn chain_refusal(
+    err: AuthError,
+    chain: &AuthChain,
+    entity_id: &str,
+    refused: impl FnOnce(String) -> Refusal,
+) -> Refusal {
+    match err {
+        AuthError::Eip1654ValidationFailed(e) => unavailable(format!(
             "The auth chain could not be verified right now: {e}"
-        ))),
-        Err(e) => Err(failed(format!("The auth chain is invalid: {e}"))),
+        )),
+        e @ AuthError::Eip1654RateLimited => {
+            Refusal(StatusCode::TOO_MANY_REQUESTS, e.to_string(), None)
+        }
+        e => refused(crypto_message(chain, entity_id, &e)),
     }
 }
 
@@ -493,8 +810,10 @@ pub(super) enum Check<'a> {
 
 /// The publish checks in the old service's order. `anchor_ms` dates the timestamp window:
 /// now, or a partial upload's first batch.
+#[allow(clippy::too_many_arguments, reason = "shared publish path")]
 pub(super) async fn validate(
     state: &SharedState,
+    mut conn: Option<&mut sqlx::PgConnection>,
     entity: &Value,
     signer: &Address,
     entity_id: &str,
@@ -519,8 +838,27 @@ pub(super) async fn validate(
             content.len()
         )));
     }
+    let referenced: HashSet<&str> = content
+        .iter()
+        .filter_map(|item| item["hash"].as_str())
+        .collect();
+    // Staging checks the entity id before the auth chain and the uploads right after the window,
+    // a publish the entity id after the window and the uploads with the missing files.
+    let staging = matches!(check, Check::Stage { .. });
+    if staging && let Some(e) = uploads.entity_hash_error(entity_id) {
+        return Err(failed(e));
+    }
     if let Some(e) = entity_timestamp_error(entity, anchor_ms) {
         return Err(failed(e));
+    }
+    if !staging && let Some(e) = uploads.entity_hash_error(entity_id) {
+        return Err(failed(e));
+    }
+    if staging {
+        let errors = uploads.file_errors(entity_id, &referenced);
+        if !errors.is_empty() {
+            return Err(failed(errors.join(", ")));
+        }
     }
 
     let metadata = entity.get("metadata").unwrap_or(&Value::Null);
@@ -562,10 +900,11 @@ pub(super) async fn validate(
         return Err(failed(e));
     }
     let parcels = ParcelSet::parse(&pointers).map_err(|e| failed(e.to_string()))?;
-    let limits = state.policy.world_limits(&world).await.map_err(|e| {
-        tracing::error!(error = %e, world = %world, "deploy failed: world limits");
-        internal("Failed to read the world limits")
-    })?;
+    let limits = match conn.as_deref_mut() {
+        Some(conn) => state.policy.world_limits_on(conn, &world).await,
+        None => state.policy.world_limits(&world).await,
+    }
+    .map_err(|e| internal(format!("Failed to read the world limits of {world}: {e}")))?;
     if pointers.len() > limits.max_parcels as usize {
         return Err(failed(format!(
             "Max allowed scene dimensions is {} parcels.",
@@ -573,19 +912,32 @@ pub(super) async fn validate(
         )));
     }
 
-    if !state
-        .names
-        .check_name_deny_list(&state.pool, world_name)
-        .await
-    {
+    let name_allowed = match conn.as_deref_mut() {
+        Some(conn) => state.names.check_name_deny_list_on(conn, world_name).await,
+        None => {
+            state
+                .names
+                .check_name_deny_list(&state.pool, world_name)
+                .await
+        }
+    };
+    if !name_allowed {
         return Err(failed(format!(
             "Deployment failed: World \"{world_name}\" can not be deployed because the name is in the name deny list managed by Decentraland DAO."
         )));
     }
     let check_permission = !matches!(check, Check::Stage { permission: false });
-    let replacement = match check_permission {
-        false => None,
-        true => match state.policy.can_deploy(&world, signer, &parcels).await {
+    let replacement = if check_permission {
+        let decision = match conn.as_deref_mut() {
+            Some(conn) => {
+                state
+                    .policy
+                    .can_deploy_on(conn, &world, signer, &parcels)
+                    .await
+            }
+            None => state.policy.can_deploy(&world, signer, &parcels).await,
+        };
+        match decision {
             Ok(decision) => Some(decision),
             Err(AuthorityNotEstablished::RefusedLacksAuthority { detail }) => {
                 tracing::info!(world = %world, signer = %signer.as_str(), "deploy denied: {detail}");
@@ -593,32 +945,39 @@ pub(super) async fn validate(
                 return Err(if detail.starts_with("Not authorized:") {
                     failed(detail)
                 } else {
-                    failed(format!(
-                        "Deployment failed: Your wallet has no permission to publish this scene because it does not have permission to deploy under \"{world_name}\". Check scene.json to select a name that either you own or you were given permission to deploy."
-                    ))
+                    failed(no_permission(world_name))
                 });
             }
             Err(undetermined) => {
-                tracing::warn!(world = %world, signer = %signer.as_str(), error = %undetermined, "deploy denied: authority undetermined (fail-closed)");
-                return Err(forbidden(
-                    "Not authorized: could not verify deployment permissions (deploy denied)",
-                ));
+                tracing::warn!(world = %world, signer = %signer.as_str(), error = %undetermined, "deploy refused: authority undetermined (fail-closed)");
+                return Err(authority_undetermined(&undetermined));
             }
-        },
+        }
+    } else {
+        None
     };
-    match store::is_world_disabled(&state.pool, &world).await {
+    let disabled = match conn.as_deref_mut() {
+        Some(conn) => store::is_world_disabled(conn, &world).await,
+        None => store::is_world_disabled(&state.pool, &world).await,
+    };
+    match disabled {
         Ok(false) => {}
         Ok(true) => return Err(forbidden(store::world_disabled(&world).public_message())),
         Err(e) => {
-            tracing::error!(error = ?e, world = %world, "deploy failed: disabled check");
-            return Err(internal("Failed to persist deployment"));
+            return Err(internal(format!(
+                "Failed to read whether {world} is disabled: {e:?}"
+            )));
         }
     }
     // Every publish refreshes worlds.owner to the live NAME holder.
     let name_owner = match &replacement {
         None => None,
         Some(Deploy::Owner) => Some(signer.clone()),
-        Some(Deploy::Scoped(_)) => match state.policy.live_name_owner(&world).await {
+        Some(Deploy::Scoped(_)) => match state
+            .policy
+            .live_name_owner_using(conn.as_deref_mut(), &world)
+            .await
+        {
             Ok(Some(owner)) => Some(owner),
             Ok(None) => {
                 return Err(Refusal(
@@ -627,13 +986,13 @@ pub(super) async fn validate(
                         "Cannot deploy scene \"{entity_id}\" to world \"{}\": owner address could not be resolved.",
                         world.display()
                     ),
+                    None,
                 ));
             }
             Err(e) => {
-                tracing::warn!(world = %world, error = %e, "deploy denied: NAME owner undetermined");
-                return Err(unavailable(
-                    "Deployment failed: the world's owner could not be resolved right now",
-                ));
+                tracing::warn!(world = %world, error = %e, "deploy refused: NAME owner undetermined (fail-closed)");
+                // A grantee's lookup is answered as the permission check's.
+                return Err(authority_undetermined(&e));
             }
         },
     };
@@ -652,21 +1011,12 @@ pub(super) async fn validate(
         return Err(failed(e));
     }
 
-    let referenced: HashSet<&str> = content
-        .iter()
-        .filter_map(|item| item["hash"].as_str())
-        .collect();
-    let mut file_errors: Vec<String> = uploads
-        .order
-        .iter()
-        .filter(|hash| hash.as_str() != entity_id && !referenced.contains(hash.as_str()))
-        .map(|hash| format!("Extra file detected {hash}"))
-        .collect();
+    let mut file_errors = match staging {
+        true => Vec::new(),
+        false => uploads.file_errors(entity_id, &referenced),
+    };
     let mut sizes: HashMap<&str, i64> = HashMap::new();
-    for item in content
-        .iter()
-        .filter(|_| !matches!(check, Check::Stage { .. }))
-    {
+    for item in content.iter().filter(|_| !staging) {
         let (file, hash) = (
             item["file"].as_str().unwrap_or_default(),
             item["hash"].as_str().unwrap_or_default(),
@@ -678,11 +1028,11 @@ pub(super) async fn validate(
             Check::Complete(known) => Some(known.get(hash).copied()),
             _ => None,
         };
-        let size = match (known, uploads.by_hash.get(hash)) {
+        let size = match (known, uploads.by_name.get(hash)) {
             (Some(known), _) => known,
-            (None, Some(blob)) => Some(blob.len() as i64),
+            (None, Some(blob)) => Some(len_i64(blob.len())),
             (None, None) => match state.storage.file_info(hash).await {
-                Ok(info) => info.map(|i| i.size as i64),
+                Ok(info) => info.map(|i| crate::shared::casts::saturating_i64(i.size)),
                 Err(e) => {
                     tracing::warn!(hash, error = %e, "deploy: could not stat an already-stored file");
                     None
@@ -702,14 +1052,41 @@ pub(super) async fn validate(
         return Err(failed(file_errors.join(", ")));
     }
     let size: i64 = sizes.values().copied().fold(0, i64::saturating_add);
-    // A staging batch that skipped the permission resolves the owner here; it is refused alike.
-    let cap = state
-        .scene_cap(&world, &limits, name_owner.as_ref(), Some(pointers.as_slice()))
-        .await
-        .map_err(|e| {
-            tracing::warn!(world = %world, error = ?e, "deploy denied: storage allowance undetermined");
-            unavailable("Deployment failed: the storage allowance could not be determined right now")
-        })?;
+    // A staging batch that skipped the permission resolves the owner here, and
+    // every publish reads the NAMEs its owner holds: a NAME authority that cannot
+    // answer is refused as the permission check refuses it.
+    let cap = match conn {
+        Some(conn) => {
+            state
+                .scene_cap_on(
+                    conn,
+                    &world,
+                    &limits,
+                    name_owner.as_ref(),
+                    Some(pointers.as_slice()),
+                )
+                .await
+        }
+        None => {
+            state
+                .scene_cap(
+                    &world,
+                    &limits,
+                    name_owner.as_ref(),
+                    Some(pointers.as_slice()),
+                )
+                .await
+        }
+    }
+    .map_err(|e| {
+        tracing::warn!(world = %world, error = ?e, "deploy denied: storage allowance undetermined");
+        match e {
+            super::quota::CapError::Authority(why) => authority_undetermined(&why),
+            _ => unavailable(
+                "Deployment failed: the storage allowance could not be determined right now",
+            ),
+        }
+    })?;
     if size > cap.max {
         return Err(failed(super::quota::too_big(cap.max, size)));
     }
@@ -728,7 +1105,10 @@ pub(super) async fn validate(
 }
 
 /// A publish the store refused, or the scene row's creation time (ms).
-#[allow(clippy::result_large_err, clippy::too_many_arguments)] // The refusal is the answer itself.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the publish carries the request, the entity and its validation"
+)]
 pub(super) async fn publish(
     state: &SharedState,
     headers: &HeaderMap,
@@ -739,6 +1119,51 @@ pub(super) async fn publish(
     validated: &Validated,
     completion: Option<&store::PartialCompletion<'_>>,
 ) -> Result<i64, Response> {
+    let mut conn = state.pool.acquire().await.map_err(|e| {
+        internal(format!(
+            "Failed to persist deployment {entity_id} to {}: {e:?}",
+            validated.world
+        ))
+        .into_response()
+    })?;
+    let deployed = persist_publish_on(
+        state,
+        &mut conn,
+        entity_id,
+        entity,
+        signer,
+        deployment_auth_chain,
+        validated,
+        completion,
+    )
+    .await?;
+    drop(conn);
+    Ok(finish_publish(
+        state,
+        headers,
+        entity_id,
+        signer,
+        validated,
+        completion.is_some(),
+        deployed,
+    )
+    .await)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the publish carries the request, the entity and its validation"
+)]
+pub(super) async fn persist_publish_on(
+    state: &SharedState,
+    conn: &mut sqlx::PgConnection,
+    entity_id: &str,
+    entity: &Value,
+    signer: &Address,
+    deployment_auth_chain: &Value,
+    validated: &Validated,
+    completion: Option<&store::PartialCompletion<'_>>,
+) -> Result<store::Deployed, Response> {
     let Validated {
         world,
         parcels,
@@ -751,9 +1176,21 @@ pub(super) async fn publish(
     let (Some(replacement), Some(name_owner)) = (replacement, name_owner) else {
         return Err(internal("Publish without a deploy authorization").into_response());
     };
+    #[cfg(test)]
+    if let Ok((reached, resume)) = BEFORE_PERSIST.try_with(Clone::clone) {
+        reached.notify_one();
+        resume.notified().await;
+    }
+    let name_check = NameHolderCheck {
+        state,
+        world,
+        world_name: &validated.world_name,
+        holder: name_owner,
+        scoped: matches!(replacement, Deploy::Scoped(_)),
+    };
 
-    let persisted = store::deploy_scene_with(
-        &state.pool,
+    let persisted = store::deploy_scene_with_on(
+        &mut *conn,
         &state.storage,
         SceneDeployment {
             world,
@@ -767,12 +1204,16 @@ pub(super) async fn publish(
             replacement,
             forward_to: state.forwarder.as_deref().map(|f| f.target()),
             quota: charge.as_ref(),
+            name_check: Some(&name_check),
         },
         completion,
     )
     .await;
     let deployed = match persisted {
         Ok(deployed) => deployed,
+        Err(crate::comms::worlds_envelope::ApiError::SourceUnavailable { index, message }) => {
+            return Err(source_unavailable(index, message).into_response());
+        }
         Err(e) => {
             let reason = e.public_message();
             if e.is_conflict() {
@@ -791,10 +1232,33 @@ pub(super) async fn publish(
                     err_one(reason)
                 });
             }
-            tracing::error!(error = ?e, world = %world, entity_id = %entity_id, "deploy failed: DB tx error");
-            return Err(internal("Failed to persist deployment").into_response());
+            return Err(internal(format!(
+                "Failed to persist deployment {entity_id} to {world}: {e:?}"
+            ))
+            .into_response());
         }
     };
+    Ok(deployed)
+}
+
+pub(super) async fn finish_publish(
+    state: &SharedState,
+    headers: &HeaderMap,
+    entity_id: &str,
+    signer: &Address,
+    validated: &Validated,
+    partial: bool,
+    deployed: store::Deployed,
+) -> i64 {
+    let Validated {
+        world,
+        replacement,
+        name_owner,
+        size,
+        ..
+    } = validated;
+    let replacement = replacement.as_ref().expect("persisted authorization");
+    let name_owner = name_owner.as_ref().expect("persisted owner");
     // A new holder's publish moved worlds.owner: re-decide the previous one now.
     if let Some(previous) = &deployed.previous_owner {
         state.policy.note_owner(world, Some(name_owner));
@@ -806,7 +1270,7 @@ pub(super) async fn publish(
         signer = %signer.as_str(),
         world = %world,
         authz = match replacement { Deploy::Owner => "name-ownership", Deploy::Scoped(_) => "acl" },
-        partial = completion.is_some(),
+        partial,
         content_size = size,
         user_agent = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("unknown"),
         forwarded = state.forwarder.is_some(),
@@ -823,7 +1287,7 @@ pub(super) async fn publish(
     if let Some(forwarder) = &state.forwarder {
         forwarder.kick();
     }
-    Ok(deployed.created_at_ms)
+    deployed.created_at_ms
 }
 
 async fn deploy_entity_inner(
@@ -831,6 +1295,7 @@ async fn deploy_entity_inner(
     headers: &HeaderMap,
     form: DeployForm,
     is_partial: bool,
+    arrived_ms: i64,
 ) -> Response {
     // `_spool` keeps the spooled parts on disk until this deploy has stored them.
     let DeployForm {
@@ -839,9 +1304,8 @@ async fn deploy_entity_inner(
         spool: _spool,
     } = form;
 
-    let entity_id = match fields.get("entityId") {
-        Some(id) if !id.is_empty() => id.clone(),
-        _ => return err_one("Missing entityId field"),
+    let Some(entity_id) = fields.get("entityId").cloned() else {
+        return err_one(STRING_EXPECTED);
     };
 
     let auth_chain_value = match extract_auth_chain_from_fields(&fields) {
@@ -849,10 +1313,9 @@ async fn deploy_entity_inner(
         Err(e) => return err_one(e),
     };
 
-    let now_ms = chrono::Utc::now().timestamp_millis();
     // The signer is established before the entity is read, as the old handler did; every
     // partial batch is authenticated the same way.
-    let signer = match authenticate(state, &entity_id, &auth_chain_value, now_ms).await {
+    let signer = match authenticate(state, &entity_id, &auth_chain_value, is_partial).await {
         Ok(signer) => signer,
         Err(refusal) => return refusal.into_response(),
     };
@@ -865,13 +1328,13 @@ async fn deploy_entity_inner(
             &auth_chain_value,
             &signer,
             &files,
-            now_ms,
+            arrived_ms,
         )
         .await;
     }
 
     let uploads = Uploads::new(&files);
-    let Some(entity_file) = uploads.by_hash.get(&entity_id) else {
+    let Some(entity_file) = uploads.by_name.get(&entity_id) else {
         return err_one(format!(
             "Entity file \"{entity_id}\" is missing from the request."
         ));
@@ -883,11 +1346,12 @@ async fn deploy_entity_inner(
 
     let validated = match validate(
         state,
+        None,
         &entity,
         &signer,
         &entity_id,
         &uploads,
-        now_ms,
+        chrono::Utc::now().timestamp_millis(),
         Check::Publish,
     )
     .await
@@ -896,15 +1360,32 @@ async fn deploy_entity_inner(
         Err(refusal) => return refusal.into_response(),
     };
 
-    // Extra files are refused in validation, so every upload is referenced.
-    for (hash, blob) in &uploads.by_hash {
-        if let Err(e) = state.storage.store_file(hash, &blob.path).await {
-            tracing::error!(error = %e, hash = %hash, "deploy failed: could not store blob");
-            return internal("Failed to persist deployment content").into_response();
+    // A newer scene on the parcels refuses the publish before any blob is stored; the publish
+    // transaction checks it again.
+    if let Err(refused) = refuse_if_newer_scene(
+        state,
+        &validated.world,
+        &validated.parcels.canonical(),
+        &entity_id,
+        &entity,
+    )
+    .await
+    {
+        return refused;
+    }
+
+    // Every upload is referenced and named by its own hash, as validation checked.
+    for blob in uploads.by_name.values() {
+        if let Err(e) = state.storage.store_file(&blob.hash, &blob.path).await {
+            return internal(format!(
+                "Failed to persist deployment content {}: {e}",
+                blob.hash
+            ))
+            .into_response();
         }
     }
 
-    if let Err(resp) = publish(
+    let created_ms = match publish(
         state,
         headers,
         &entity_id,
@@ -916,14 +1397,15 @@ async fn deploy_entity_inner(
     )
     .await
     {
-        return resp;
-    }
+        Ok(created_ms) => created_ms,
+        Err(resp) => return resp,
+    };
 
     let scene_parcels = raw_strings(entity.pointer("/metadata/scene/parcels"));
     (
         StatusCode::OK,
         Json(DeploySuccess {
-            creation_timestamp: now_ms,
+            creation_timestamp: created_ms,
             message: deployment_message(
                 &state.settings.public_url,
                 &validated.world_name,
@@ -935,20 +1417,17 @@ async fn deploy_entity_inner(
 }
 
 /// The entity JSON of an uploaded or stored entity file, at most [`MAX_ENTITY_FILE_SIZE_BYTES`].
-#[allow(clippy::result_large_err)] // The refusal is the answer itself.
 pub(super) async fn read_entity_file(file: &SpooledFile) -> Result<Value, Response> {
     if file.len() > MAX_ENTITY_FILE_SIZE_BYTES {
         return Err(err_one(entity_file_too_large_error()));
     }
     let bytes = file.read().await.map_err(|e| {
-        tracing::error!(error = %e, "deploy failed: could not read the spooled entity file");
-        internal("Failed to read the uploaded entity file").into_response()
+        internal(format!("Failed to read the uploaded entity file: {e}")).into_response()
     })?;
     parse_entity(&bytes)
 }
 
 /// The entity JSON of entity file bytes.
-#[allow(clippy::result_large_err)] // The refusal is the answer itself.
 pub(super) fn parse_entity(bytes: &[u8]) -> Result<Value, Response> {
     if bytes.len() > MAX_ENTITY_FILE_SIZE_BYTES {
         return Err(err_one(entity_file_too_large_error()));
@@ -956,6 +1435,10 @@ pub(super) fn parse_entity(bytes: &[u8]) -> Result<Value, Response> {
     serde_json::from_slice(bytes).map_err(|_| err_one("The entity file is not valid JSON."))
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
 #[cfg(test)]
 mod tests {
     use super::super::deploy_validate::MAX_SCENE_POINTERS;
@@ -963,6 +1446,34 @@ mod tests {
     use serde_json::json;
 
     const NOW_MS: i64 = 1_700_000_000_000;
+
+    /// A contract-wallet check that could not run is a 503, one the client
+    /// source's budget refused a 429, and any other failure the refusal.
+    #[test]
+    fn a_chain_refusal_keeps_unverifiable_and_rate_limited_apart() {
+        let refusal = |err: AuthError| {
+            let Refusal(status, message, _) = chain_refusal(err, &AuthChain::new(), "bafy", failed);
+            (status, message)
+        };
+        assert_eq!(
+            refusal(AuthError::Eip1654ValidationFailed("rpc down".into())).0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            refusal(AuthError::Eip1654RateLimited),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many contract-wallet signature checks from this client; retry later".into()
+            )
+        );
+        assert_eq!(
+            refusal(AuthError::Eip1654Rejected {
+                contract: "0x00000000000000000000000000000000000c0de1".into()
+            })
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
 
     #[test]
     fn upload_precheck_compares_against_the_wire_cap() {
@@ -1020,6 +1531,20 @@ mod tests {
     }
 
     #[test]
+    fn a_float_timestamp_is_held_to_the_window() {
+        let ts = NOW_MS as f64;
+        assert_eq!(
+            entity_timestamp_error(&json!({ "timestamp": ts }), NOW_MS),
+            None
+        );
+        let stale = (NOW_MS - 301_000) as f64;
+        assert_eq!(
+            entity_timestamp_error(&json!({ "timestamp": stale }), NOW_MS).as_deref(),
+            Some("Deployment was created 301 secs ago. Max allowed: 300 secs.")
+        );
+    }
+
+    #[test]
     fn a_missing_or_unreadable_timestamp_is_refused() {
         for entity in [json!({}), json!({ "timestamp": "1700000000000" })] {
             assert_eq!(
@@ -1064,8 +1589,8 @@ mod tests {
             upload_limits::PAYLOAD_TOO_LARGE_MESSAGE,
             upload_limits::TOO_MANY_PARTS_MESSAGE,
             upload_limits::TOO_MANY_FIELDS_MESSAGE,
-            TOO_MANY_FILES_MESSAGE,
-            FILE_TOO_LARGE_MESSAGE,
+            upload_limits::TOO_MANY_FILES_MESSAGE,
+            upload_limits::FILE_TOO_LARGE_MESSAGE,
         ] {
             assert_eq!(
                 body(payload_too_large(limit)).await,
@@ -1075,7 +1600,11 @@ mod tests {
                 )
             );
         }
-        assert_eq!(body(err_one("Missing entityId field")).await.0, 400);
+        assert_eq!(body(err_one(STRING_EXPECTED)).await.0, 400);
+        assert_eq!(
+            body(internal("Failed to persist deployment").into_response()).await,
+            (500, json!({ "error": "Internal Server Error" }))
+        );
         assert_eq!(
             body(rejection(StatusCode::CONFLICT, "c")).await.1["error"],
             "Conflict"
@@ -1163,18 +1692,5 @@ mod tests {
                 .starts_with("`minimapVisible`")
         );
         assert_eq!(deprecated_config_error(&json!({ "metadata": {} })), None);
-    }
-
-    #[test]
-    fn uploads_keep_the_first_copy_in_upload_order() {
-        let spooled = |hash: &str| SpooledFile {
-            hash: hash.to_string(),
-            len: 1,
-            path: std::path::PathBuf::from(hash),
-        };
-        let (a, b) = (spooled("a"), spooled("b"));
-        let uploads = Uploads::new(&[b.clone(), a.clone(), b.clone()]);
-        assert_eq!(uploads.order, vec!["b".to_string(), "a".to_string()]);
-        assert_eq!(uploads.by_hash.len(), 2);
     }
 }

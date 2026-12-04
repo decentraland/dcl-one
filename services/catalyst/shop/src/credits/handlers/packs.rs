@@ -14,7 +14,7 @@ use crate::credits::SharedState;
 use crate::credits::admin::validate_positive_amount;
 use crate::credits::admin_store::GrantRequest;
 use crate::credits::errors::ApiError;
-use crate::credits::packs::PackRow;
+use crate::credits::packs::{PackRow, validate_sku};
 use crate::shared::signed_fetch::AUTH_TIMESTAMP_HEADER;
 
 #[derive(Debug, Serialize)]
@@ -45,7 +45,7 @@ impl From<PackRow> for PackOut {
 }
 
 pub async fn list_packs(State(state): State<SharedState>) -> Result<Json<Vec<PackOut>>, ApiError> {
-    let rows = state.credits.list_active_packs().await?;
+    let rows = state.credits.list_active_packs_display().await?;
     Ok(Json(rows.into_iter().map(PackOut::from).collect()))
 }
 
@@ -66,14 +66,23 @@ pub struct UnityCreditPack {
     pub order: i32,
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "float-to-int `as` saturates; pack credits are operator-set"
+)]
 fn unity_pack(p: &PackRow) -> Option<UnityCreditPack> {
     if !p.currency.eq_ignore_ascii_case("usd") {
         return None;
     }
     let credits = p.credits.parse::<f64>().ok()?.round() as i64;
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "the Unity wire carries USD as a number; operator-set prices are far below 2^53 cents"
+    )]
+    let usd = p.price_cents as f64 / 100.0;
     Some(UnityCreditPack {
         id: p.sku.clone(),
-        usd: p.price_cents as f64 / 100.0,
+        usd,
         credits,
         recommended: false,
         order: p.sort_order,
@@ -83,24 +92,10 @@ fn unity_pack(p: &PackRow) -> Option<UnityCreditPack> {
 pub async fn unity_list_packs(
     State(state): State<SharedState>,
 ) -> Result<Json<UnityCreditPacksResponse>, ApiError> {
-    let rows = state.credits.list_active_packs().await?;
+    let rows = state.credits.list_active_packs_display().await?;
     Ok(Json(UnityCreditPacksResponse {
         packs: rows.iter().filter_map(unity_pack).collect(),
     }))
-}
-
-fn validate_sku(raw: &str) -> Result<String, ApiError> {
-    let s = raw.trim();
-    if s.is_empty() || s.len() > 100 {
-        return Err(ApiError::bad_request("invalid sku"));
-    }
-    if !s
-        .chars()
-        .all(|c| c.is_ascii_graphic() && c != '/' && c != '\\')
-    {
-        return Err(ApiError::bad_request("invalid sku"));
-    }
-    Ok(s.to_string())
 }
 
 fn intent_idempotency_key(signer: &str, pack: &PackRow, auth_ts: &str) -> String {
@@ -119,6 +114,7 @@ fn intent_idempotency_key(signer: &str, pack: &PackRow, auth_ts: &str) -> String
     format!("landiler-intent-{}", hex::encode(h.finalize()))
 }
 
+/// PaymentIntent and its admitted terms to display before confirmation.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "credits/"))]
 pub struct PackIntentOut {
@@ -126,6 +122,11 @@ pub struct PackIntentOut {
     client_secret: String,
     #[serde(rename = "paymentIntentId")]
     payment_intent_id: String,
+    #[serde(rename = "priceCents")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    price_cents: i64,
+    currency: String,
+    credits: String,
 }
 
 pub async fn create_intent(
@@ -175,6 +176,9 @@ pub async fn create_intent(
     Ok(Json(PackIntentOut {
         client_secret: pi.client_secret,
         payment_intent_id: pi.id,
+        price_cents: pack.price_cents,
+        currency: pack.currency,
+        credits: pack.credits,
     }))
 }
 
@@ -224,6 +228,7 @@ pub async fn mock_purchase(
             actor: Some("card-mock"),
             idempotency_key: Some(&idem),
             detail: &detail,
+            studio_name: None,
         })
         .await?;
 
@@ -301,6 +306,7 @@ pub async fn mock_topup(
             actor: Some("card-mock"),
             idempotency_key: Some(&idem),
             detail: &detail,
+            studio_name: None,
         })
         .await?;
 
@@ -384,10 +390,14 @@ mod tests {
         let out = PackIntentOut {
             client_secret: "pi_3ABC_secret_XYZ".into(),
             payment_intent_id: "pi_3ABC".into(),
+            price_cents: 500,
+            currency: "usd".into(),
+            credits: "1000".into(),
         };
         assert_eq!(
             serde_json::to_value(&out).unwrap(),
-            json!({ "clientSecret": "pi_3ABC_secret_XYZ", "paymentIntentId": "pi_3ABC" })
+            json!({ "clientSecret": "pi_3ABC_secret_XYZ", "paymentIntentId": "pi_3ABC",
+                "priceCents": 500, "currency": "usd", "credits": "1000" })
         );
     }
 
@@ -435,6 +445,15 @@ mod tests {
     #[test]
     fn validates_sku() {
         assert_eq!(validate_sku(" pack_100 ").unwrap(), "pack_100");
+        assert_eq!(validate_sku(&"x".repeat(100)).unwrap(), "x".repeat(100));
+        assert_eq!(validate_sku("pack_!.-@").unwrap(), "pack_!.-@");
+        for invalid in ["bad\tpack", "bad\npack", "é", "a/b", "a\\b"] {
+            assert_eq!(
+                validate_sku(invalid).unwrap_err().to_string(),
+                "invalid sku"
+            );
+        }
+
         assert!(validate_sku("").is_err());
         assert!(validate_sku("   ").is_err());
         assert!(validate_sku("a/b").is_err());

@@ -1,11 +1,10 @@
 import { privateKeyToAccount } from "viem/accounts";
 
-import { toStoredIdentity, type StoredAuthIdentity } from "@ui/data/auth/identity";
+import { toStoredIdentity, type StoredAuthIdentity } from "@web-core/auth/identity";
 
 import { signedFetch } from "./signer";
 import type { AuthIdentity } from "./types";
 
-export const DEEPLINK_IDENTITY_EXPIRATION_MS = 30 * 24 * 60 * 60 * 1000;
 export const AUTH_API_CLIENT_TAG = "dcl-web/1";
 
 export function authCorrelationId(): string {
@@ -43,7 +42,7 @@ export type IdentityHandoffResponse = { identityId: string; expiration: string }
 export async function postIdentityHandoff(
   identity: AuthIdentity,
   authApiUrl: string,
-  opts: { isMobile?: boolean; signal?: AbortSignal } = {},
+  opts: { isMobile?: boolean; authRequestId?: string; signal?: AbortSignal } = {},
 ): Promise<IdentityHandoffResponse> {
   const res = await signedFetch(identity, `${authApiUrl}/identities`, {
     method: "POST",
@@ -51,6 +50,9 @@ export async function postIdentityHandoff(
     body: JSON.stringify({
       identity: toHandoffIdentity(identity),
       isMobile: opts.isMobile ?? false,
+      // Binds the identity to the deep-link request; its pickup then needs
+      // the verifier the client derived the id from.
+      ...(opts.authRequestId ? { authRequestId: opts.authRequestId } : {}),
     }),
     signal: opts.signal,
   });

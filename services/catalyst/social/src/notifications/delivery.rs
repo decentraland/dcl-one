@@ -3,12 +3,11 @@
 //! lease/recovery semantics; do network work outside the transaction;
 //! preserve idempotency on redelivery", over `social.notification_deliveries`
 //! The old crate had no out-of-process channel (rows were in-app only), so this
-//! is new behaviour with an explicit degraded mode: without
-//! `SENDGRID_NOTIFICATION_TEMPLATE_ID` every claimed row ends `skipped`;
-//! without `SIGNING_KEY` rows stay `pending`, unclaimed and with their retry
-//! budget intact, until it is set. Pending rows idle past the configured max
-//! age end `skipped` (`expired`); with expiry disabled a row held for the key
-//! still ends after [`DEFAULT_MAX_AGE`]. Opt-outs are checked again at claim time, so
+//! is new behaviour with an explicit degraded mode: without the SendGrid key,
+//! sender or template, or without `SIGNING_KEY`, rows stay `pending`, unclaimed
+//! and with their retry budget intact, until they are set. Pending rows idle past
+//! the configured max age end `skipped` (`expired`); with expiry disabled a held
+//! row still ends after [`DEFAULT_MAX_AGE`]. Opt-outs are checked again at claim time, so
 //! an unsubscribe stops queued rows. Terminal rows are pruned after [`RETENTION`].
 
 use std::sync::LazyLock;
@@ -21,7 +20,7 @@ use uuid::Uuid;
 
 use super::email::{EmailSender, SendFailure};
 use super::first_wear::creator_profile_name;
-use super::store::details_flag;
+use super::store::{community_opt_out, details_flag, uuid_or_null};
 use super::templates;
 use crate::shared::now_utc;
 
@@ -42,6 +41,8 @@ pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(7 * 86_400);
 pub const MIN_MAX_AGE: Duration = Duration::from_secs(3600);
 /// The `last_error` of a row held for a missing `SIGNING_KEY`.
 const UNSIGNED: &str = "SIGNING_KEY unset";
+/// The `last_error` of a row held for a missing SendGrid key, sender or template.
+const UNCONFIGURED: &str = "email delivery not configured";
 
 /// `NOTIFICATION_DELIVERY_MAX_AGE_SECS` as the worker uses it: `0` disables
 /// expiry (`None`), any other value is floored to [`MIN_MAX_AGE`].
@@ -66,6 +67,10 @@ pub fn max_age_from_secs(secs: u64) -> Option<Duration> {
 pub struct Claimed {
     pub notification_id: Uuid,
     pub attempts: i32,
+    /// When this claim's lease ends, as the row holds it. With `attempts` it
+    /// names the claim: a hold gives its attempt back, so a later claim can
+    /// count the same number.
+    pub lease_until: NaiveDateTime,
     /// The notification's insert time: the age reference of a held row.
     pub created_at: NaiveDateTime,
     pub address: String,
@@ -107,7 +112,7 @@ impl EmailChannel for EmailSender {
 
 /// The wait after the `attempts`-th failure: 30 s, 60 s, 120 s ... capped at an hour.
 pub fn backoff(attempts: i32) -> Duration {
-    let factor = 1u32 << attempts.clamp(1, 16).saturating_sub(1) as u32;
+    let factor = 1u32 << attempts.clamp(1, 16).saturating_sub(1).unsigned_abs();
     BACKOFF_BASE.saturating_mul(factor).min(BACKOFF_MAX)
 }
 
@@ -125,6 +130,7 @@ pub async fn claim(
         Uuid,
         i32,
         NaiveDateTime,
+        NaiveDateTime,
         String,
         String,
         Json,
@@ -140,10 +146,21 @@ pub async fn claim(
     Ok(rows
         .into_iter()
         .map(
-            |(notification_id, attempts, created_at, address, kind, metadata, email, opted_out)| {
+            |(
+                notification_id,
+                attempts,
+                lease_until,
+                created_at,
+                address,
+                kind,
+                metadata,
+                email,
+                opted_out,
+            )| {
                 Claimed {
                     notification_id,
                     attempts,
+                    lease_until,
                     created_at,
                     address,
                     kind,
@@ -173,19 +190,16 @@ static CLAIM_SQL: LazyLock<String> = LazyLock::new(|| {
         JOIN social.notifications n ON n.id = due.notification_id
         LEFT JOIN social.subscriptions s ON s.address = n.address
         WHERE d.notification_id = due.notification_id AND d.channel = 'email'
-        RETURNING d.notification_id, d.attempts, n.created_at, n.address, n.type, n.metadata, s.email,
+        RETURNING d.notification_id, d.attempts, d.next_attempt_at, n.created_at, n.address, n.type, n.metadata, s.email,
             CASE
                 WHEN {} THEN 'ignore_all_email'
                 WHEN NOT {} THEN 'opted out of this type'
-                WHEN EXISTS (SELECT 1 FROM social.subscription_opt_outs o
-                    WHERE o.address = n.address AND o.scope = 'community'
-                      AND CASE WHEN pg_input_is_valid(o.scope_id, 'uuid') THEN o.scope_id::uuid END
-                        = CASE WHEN pg_input_is_valid(n.metadata->>'communityId', 'uuid') THEN (n.metadata->>'communityId')::uuid END)
-                    THEN 'opted out of this community'
+                WHEN EXISTS ({}) THEN 'opted out of this community'
             END
         "#,
         details_flag("->'ignore_all_email'", false),
         details_flag("->'message_type'->n.type->'email'", true),
+        community_opt_out("n.address", &uuid_or_null("n.metadata->>'communityId'")),
     )
 });
 
@@ -199,17 +213,15 @@ pub enum Outcome {
         error: String,
     },
     /// Back to `pending` after [`HOLD`] without counting the claim's attempt.
-    Held,
+    Held(&'static str),
 }
 
 /// The state transition for one claimed row's send result.
 pub fn outcome_of(claimed: &Claimed, result: Result<(), SendFailure>) -> Outcome {
     match result {
         Ok(()) => Outcome::Sent,
-        Err(SendFailure::NotConfigured) => {
-            Outcome::Skipped("email delivery not configured".to_string())
-        }
-        Err(SendFailure::NoSigningKey) => Outcome::Held,
+        Err(SendFailure::NotConfigured) => Outcome::Held(UNCONFIGURED),
+        Err(SendFailure::NoSigningKey) => Outcome::Held(UNSIGNED),
         Err(SendFailure::Permanent(e)) => Outcome::Failed(e),
         Err(SendFailure::Transient(e)) if claimed.attempts >= MAX_ATTEMPTS => {
             Outcome::Failed(format!("{e} (after {} attempts)", claimed.attempts))
@@ -221,12 +233,36 @@ pub fn outcome_of(claimed: &Claimed, result: Result<(), SendFailure>) -> Outcome
     }
 }
 
+/// Whether `claimed` still holds its pending row: `false` once its lease
+/// ended and another pass claimed the row, or the row ended (expired). It
+/// names the claim, not the time left on it: a claim whose lease ran out and
+/// that nobody took yet still sends, so the queue stays at-least-once.
+pub async fn still_claimed(pool: &PgPool, claimed: &Claimed) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM social.notification_deliveries
+            WHERE notification_id = $1 AND channel = 'email' AND state = 'pending'
+              AND attempts = $2 AND next_attempt_at = $3
+        )
+        "#,
+    )
+    .bind(claimed.notification_id)
+    .bind(claimed.attempts)
+    .bind(claimed.lease_until)
+    .fetch_one(pool)
+    .await
+}
+
+/// Records `outcome` on the row while `claimed` still holds it: a row another
+/// pass claimed after this lease ended is left to that claim. True when this
+/// claim's outcome landed.
 pub async fn record(
     pool: &PgPool,
-    id: Uuid,
+    claimed: &Claimed,
     now: NaiveDateTime,
     outcome: &Outcome,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     let after = |d: Duration| now + chrono::Duration::from_std(d).expect("backoff fits");
     let (state, next_attempt_at, last_error, uncount): (&str, NaiveDateTime, Option<&str>, i32) =
         match outcome {
@@ -234,25 +270,29 @@ pub async fn record(
             Outcome::Skipped(reason) => ("skipped", now, Some(reason), 0),
             Outcome::Failed(error) => ("failed", now, Some(error), 0),
             Outcome::Retry { after: d, error } => ("pending", after(*d), Some(error), 0),
-            Outcome::Held => ("pending", after(HOLD), Some(UNSIGNED), 1),
+            Outcome::Held(reason) => ("pending", after(HOLD), Some(*reason), 1),
         };
-    sqlx::query(
+    let landed = sqlx::query(
         r#"
         UPDATE social.notification_deliveries
         SET state = $2, next_attempt_at = $3, last_error = $4, updated_at = $5,
             attempts = GREATEST(attempts - $6, 0)
-        WHERE notification_id = $1 AND channel = 'email'
+        WHERE notification_id = $1 AND channel = 'email' AND state = 'pending'
+          AND attempts = $7 AND next_attempt_at = $8
         "#,
     )
-    .bind(id)
+    .bind(claimed.notification_id)
     .bind(state)
     .bind(next_attempt_at)
     .bind(last_error)
     .bind(now)
     .bind(uncount)
+    .bind(claimed.attempts)
+    .bind(claimed.lease_until)
     .execute(pool)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected();
+    Ok(landed == 1)
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -262,10 +302,12 @@ pub struct PassSummary {
     pub skipped: usize,
     pub failed: usize,
     pub retried: usize,
-    /// Due rows left unclaimed for a missing `SIGNING_KEY` (at most [`BATCH`]).
+    /// Due rows left unclaimed for missing SendGrid settings or `SIGNING_KEY` (at most [`BATCH`]).
     pub held: usize,
     /// Held rows ended `expired` (also counted in `skipped`).
     pub expired: usize,
+    /// Rows claimed again elsewhere before their send or their outcome.
+    pub lost: usize,
 }
 
 /// The old processor's render-time names, never persisted: `userName` is the
@@ -317,13 +359,14 @@ pub async fn prune(pool: &PgPool, now: NaiveDateTime) -> Result<u64, sqlx::Error
 /// `now - max_age` as `skipped` (`expired`), over `notification_deliveries_due_idx`:
 /// a row left unclaimed for a missing key keeps its insert time as
 /// `next_attempt_at`, and a retried row reaches a terminal state within hours.
-/// With expiry disabled (`None`) only a hold is bounded: without a signing key,
-/// due rows whose notification is older than [`DEFAULT_MAX_AGE`] end `expired`.
+/// With expiry disabled (`None`) only a hold is bounded: when nothing can be sent
+/// (`deliverable` false), due rows whose notification is older than
+/// [`DEFAULT_MAX_AGE`] end `expired`.
 pub async fn expire(
     pool: &PgPool,
     now: NaiveDateTime,
     max_age: Option<Duration>,
-    can_sign: bool,
+    deliverable: bool,
 ) -> Result<u64, sqlx::Error> {
     let cutoff = |age: Duration| {
         chrono::Duration::from_std(age)
@@ -347,7 +390,7 @@ pub async fn expire(
             WHERE d.notification_id = old.notification_id AND d.channel = old.channel
             "#,
         ),
-        None if !can_sign => (
+        None if !deliverable => (
             cutoff(DEFAULT_MAX_AGE),
             r#"
             UPDATE social.notification_deliveries d
@@ -376,7 +419,8 @@ pub async fn expire(
     Ok(res.rows_affected())
 }
 
-/// One pass: claim, send each outside any transaction, record. A row whose
+/// One pass: claim, send each outside any transaction, record on the claim
+/// that sent; the caller logs `held`. A row whose
 /// recipient lost their email between insert and send, or whose type has no
 /// template (rows written before the allowlist), is `skipped` without a send.
 /// A row held at send time past `max_age` (or [`DEFAULT_MAX_AGE`] with expiry
@@ -388,7 +432,7 @@ pub async fn run_pass(
     max_age: Option<Duration>,
 ) -> anyhow::Result<PassSummary> {
     let now = now_utc();
-    if configured && !channel.can_sign() {
+    if !configured || !channel.can_sign() {
         let held: i64 = sqlx::query_scalar(
             r#"
             SELECT count(*) FROM (
@@ -402,14 +446,8 @@ pub async fn run_pass(
         .bind(BATCH)
         .fetch_one(pool)
         .await?;
-        if held > 0 {
-            tracing::error!(
-                held,
-                "SIGNING_KEY unset: notification emails stay pending until it is set"
-            );
-        }
         return Ok(PassSummary {
-            held: held as usize,
+            held: crate::casts::page(held),
             ..Default::default()
         });
     }
@@ -419,18 +457,28 @@ pub async fn run_pass(
         ..Default::default()
     };
     for row in &claimed {
-        let outcome = match (&row.email, configured) {
-            (None, _) => Outcome::Skipped("no confirmed email at send time".to_string()),
+        let outcome = match &row.email {
+            None => Outcome::Skipped("no confirmed email at send time".to_string()),
             _ if !templates::is_emailable(&row.kind) => {
                 Outcome::Skipped("no email template".to_string())
             }
             _ if row.opted_out.is_some() => {
                 Outcome::Skipped(row.opted_out.clone().unwrap_or_default())
             }
-            (Some(_), false) => outcome_of(row, Err(SendFailure::NotConfigured)),
-            (Some(to), true) => {
+            Some(to) => {
                 let mut row = row.clone();
-                let result = match enrich_names(pool, &mut row).await {
+                let enriched = enrich_names(pool, &mut row).await;
+                // The sends of a batch can outlast the claim's lease: a row
+                // another pass claimed meanwhile is that pass's to send.
+                if !still_claimed(pool, &row).await? {
+                    summary.lost += 1;
+                    tracing::info!(
+                        notification_id = %row.notification_id,
+                        "notification email claimed again elsewhere; left to that claim"
+                    );
+                    continue;
+                }
+                let result = match enriched {
                     Ok(()) => channel.send(to, &row).await,
                     Err(e) => Err(SendFailure::Transient(format!(
                         "profile lookup failed: {e}"
@@ -439,29 +487,33 @@ pub async fn run_pass(
                 outcome_of(&row, result)
             }
         };
-        // `EmailSender` never gets here: `can_sign` and its `NoSigningKey` read
-        // the same key, fixed at construction, so the gate above returns first.
-        let outcome = match outcome {
-            Outcome::Held if held_too_long(row, now, max_age) => {
-                summary.expired += 1;
-                Outcome::Skipped(EXPIRED.to_string())
-            }
-            other => other,
+        // `EmailSender` never gets here: the gate above reads the same settings,
+        // fixed at construction, and returns first.
+        let expired = matches!(outcome, Outcome::Held(_)) && held_too_long(row, now, max_age);
+        let outcome = if expired {
+            Outcome::Skipped(EXPIRED.to_string())
+        } else {
+            outcome
         };
+        // One bucket per row: an outcome that did not land is `lost`.
+        if !record(pool, row, now_utc(), &outcome).await? {
+            summary.lost += 1;
+            tracing::info!(
+                notification_id = %row.notification_id,
+                "notification email claimed again elsewhere before its outcome; left to that claim"
+            );
+            continue;
+        }
         match &outcome {
             Outcome::Sent => summary.sent += 1,
-            Outcome::Skipped(_) => summary.skipped += 1,
+            Outcome::Skipped(_) => {
+                summary.skipped += 1;
+                summary.expired += usize::from(expired);
+            }
             Outcome::Failed(_) => summary.failed += 1,
             Outcome::Retry { .. } => summary.retried += 1,
-            Outcome::Held => summary.held += 1,
+            Outcome::Held(_) => summary.held += 1,
         }
-        record(pool, row.notification_id, now_utc(), &outcome).await?;
-    }
-    if summary.held > 0 {
-        tracing::error!(
-            held = summary.held,
-            "SIGNING_KEY unset: notification emails stay pending until it is set"
-        );
     }
     if summary.expired > 0 {
         tracing::warn!(
@@ -499,6 +551,7 @@ mod tests {
         Claimed {
             notification_id: Uuid::nil(),
             attempts,
+            lease_until: now_utc(),
             created_at: now_utc(),
             address: "0xa".into(),
             kind: "bid_received".into(),
@@ -513,7 +566,7 @@ mod tests {
         assert_eq!(outcome_of(&claimed(1), Ok(())), Outcome::Sent);
         assert_eq!(
             outcome_of(&claimed(1), Err(SendFailure::NotConfigured)),
-            Outcome::Skipped("email delivery not configured".into())
+            Outcome::Held(UNCONFIGURED)
         );
         assert_eq!(
             outcome_of(&claimed(1), Err(SendFailure::Permanent("400".into()))),
@@ -535,7 +588,7 @@ mod tests {
         ));
         assert_eq!(
             outcome_of(&claimed(MAX_ATTEMPTS + 3), Err(SendFailure::NoSigningKey)),
-            Outcome::Held,
+            Outcome::Held(UNSIGNED),
             "a missing signing key never ends the row"
         );
     }
@@ -644,6 +697,138 @@ mod pg_tests {
         batch
     }
 
+    /// A claim is its attempt count and its lease end: a stale claim records
+    /// nothing, also after a hold gave the count back to a later claim.
+    #[tokio::test]
+    async fn an_outcome_lands_only_on_the_claim_that_produced_it() {
+        let Some(pool) = private_pool("dlv").await else {
+            return;
+        };
+        let id = pending_for(&pool, &fresh_address()).await[0].id;
+        let now = now_utc();
+        let first = claim(&pool, now, BATCH).await.unwrap();
+        assert_eq!((first.len(), first[0].attempts), (1, 1));
+        assert!(still_claimed(&pool, &first[0]).await.unwrap());
+        make_due(&pool, id).await;
+        let later = now + chrono::Duration::seconds(1);
+        let second = claim(&pool, later, BATCH).await.unwrap();
+        assert_eq!(second[0].attempts, 2);
+
+        assert!(!still_claimed(&pool, &first[0]).await.unwrap());
+        for stale in [
+            Outcome::Sent,
+            Outcome::Failed("stale".into()),
+            Outcome::Skipped("stale".into()),
+            Outcome::Retry {
+                after: Duration::from_secs(30),
+                error: "stale".into(),
+            },
+            Outcome::Held(UNSIGNED),
+        ] {
+            assert!(!record(&pool, &first[0], later, &stale).await.unwrap());
+        }
+        assert_eq!(
+            delivery_state(&pool, id).await.unwrap(),
+            ("pending".into(), 2, None)
+        );
+
+        // A hold gives the attempt back: the next claim counts 2 again.
+        assert!(
+            record(&pool, &second[0], later, &Outcome::Held(UNSIGNED))
+                .await
+                .unwrap()
+        );
+        make_due(&pool, id).await;
+        let third = claim(&pool, later + chrono::Duration::seconds(1), BATCH)
+            .await
+            .unwrap();
+        assert_eq!(third[0].attempts, second[0].attempts);
+        assert!(!still_claimed(&pool, &second[0]).await.unwrap());
+        assert!(
+            !record(&pool, &second[0], later, &Outcome::Sent)
+                .await
+                .unwrap()
+        );
+        assert!(
+            record(&pool, &third[0], later, &Outcome::Sent)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            delivery_state(&pool, id).await.unwrap(),
+            ("sent".into(), 2, None)
+        );
+        assert!(!still_claimed(&pool, &third[0]).await.unwrap(), "ended");
+    }
+
+    /// A channel whose first send outlasts the lease of the batch: the other
+    /// rows come due and another pass claims them.
+    struct Overrun {
+        pool: PgPool,
+        sent: Mutex<Vec<Uuid>>,
+    }
+
+    #[async_trait::async_trait]
+    impl EmailChannel for Overrun {
+        async fn send(&self, _: &str, claimed: &Claimed) -> Result<(), SendFailure> {
+            let first = self.sent.lock().is_empty();
+            self.sent.lock().push(claimed.notification_id);
+            if first {
+                sqlx::query(
+                    "UPDATE social.notification_deliveries SET next_attempt_at = $2 \
+                     WHERE state = 'pending' AND notification_id <> $1",
+                )
+                .bind(claimed.notification_id)
+                .bind(now_utc() - chrono::Duration::seconds(1))
+                .execute(&self.pool)
+                .await
+                .unwrap();
+                assert_eq!(claim(&self.pool, now_utc(), BATCH).await.unwrap().len(), 1);
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_row_claimed_again_during_a_slow_batch_is_left_to_that_claim() {
+        let Some(pool) = private_pool("dlv").await else {
+            return;
+        };
+        let one = pending_for(&pool, &fresh_address()).await[0].id;
+        let two = pending_for(&pool, &fresh_address()).await[0].id;
+        let channel = Overrun {
+            pool: pool.clone(),
+            sent: Mutex::new(Vec::new()),
+        };
+        let summary = run_pass(&pool, &channel, true, Some(DEFAULT_MAX_AGE))
+            .await
+            .unwrap();
+        assert_eq!(
+            summary,
+            PassSummary {
+                claimed: 2,
+                sent: 1,
+                lost: 1,
+                ..Default::default()
+            }
+        );
+        let sent = channel.sent.lock().clone();
+        assert_eq!(
+            sent.len(),
+            1,
+            "the row claimed again is not sent by this pass"
+        );
+        let other = if sent[0] == one { two } else { one };
+        assert_eq!(
+            delivery_state(&pool, sent[0]).await.unwrap(),
+            ("sent".into(), 1, None)
+        );
+        assert_eq!(
+            delivery_state(&pool, other).await.unwrap(),
+            ("pending".into(), 2, None)
+        );
+    }
+
     #[tokio::test]
     async fn a_pass_sends_pending_rows_once_and_records_the_outcome() {
         let Some(pool) = private_pool("dlv").await else {
@@ -686,25 +871,27 @@ mod pg_tests {
     }
 
     #[tokio::test]
-    async fn unconfigured_email_skips_explicitly_and_a_missing_recipient_email_skips_without_a_send()
-     {
+    async fn unconfigured_email_holds_rows_and_a_missing_recipient_email_skips_without_a_send() {
         let Some(pool) = private_pool("dlv").await else {
             return;
         };
         let a = pending_for(&pool, &fresh_address()).await;
         let recorder = Recorder::new();
-        run_pass(&pool, &recorder, false, Some(DEFAULT_MAX_AGE))
+        let summary = run_pass(&pool, &recorder, false, Some(DEFAULT_MAX_AGE))
             .await
             .unwrap();
+        assert_eq!((summary.claimed, summary.held), (0, 1), "{summary:?}");
         assert_eq!(
             delivery_state(&pool, a[0].id).await.unwrap(),
-            (
-                "skipped".into(),
-                1,
-                Some("email delivery not configured".into())
-            )
+            ("pending".into(), 0, None),
+            "held unclaimed, retry budget intact"
         );
-        assert!(recorder.sent.lock().iter().all(|(_, n)| *n != a[0].id));
+        assert!(recorder.sent.lock().is_empty());
+        assert_eq!(expire(&pool, now_utc(), None, false).await.unwrap(), 0);
+        run_pass(&pool, &recorder, true, Some(DEFAULT_MAX_AGE))
+            .await
+            .unwrap();
+        assert_eq!(delivery_state(&pool, a[0].id).await.unwrap().0, "sent");
 
         let b_addr = fresh_address();
         let b = pending_for(&pool, &b_addr).await;
@@ -825,17 +1012,24 @@ mod pg_tests {
     }
 
     async fn deploy_profile(pool: &PgPool, address: &str, name: &str) {
+        let entity = format!("bafy-{}", Uuid::new_v4().simple());
         sqlx::query(
             "INSERT INTO content.deployments (deployer_address, version, entity_type, entity_id, entity_metadata, entity_timestamp, entity_pointers, local_timestamp, auth_chain)
              VALUES ($1, 'v3', 'profile', $2, $3::json, $4, ARRAY[$1::text], $4, '[]'::json)",
         )
         .bind(address)
-        .bind(format!("bafy-{}", Uuid::new_v4().simple()))
+        .bind(&entity)
         .bind(serde_json::json!({"v": {"avatars": [{"name": name}]}}))
         .bind(now_utc())
         .execute(pool)
         .await
         .unwrap();
+        sqlx::query("INSERT INTO content.active_pointers (pointer, entity_id, entity_type) VALUES ($1, $2, 'profile') ON CONFLICT (pointer) DO UPDATE SET entity_id = EXCLUDED.entity_id")
+            .bind(address)
+            .bind(&entity)
+            .execute(pool)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

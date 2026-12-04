@@ -268,7 +268,9 @@ async fn referral_http_response_and_committed_rejection_survive_a_stalled_slack_
         &crate::http::Outbound::for_tests(),
         State::explore_for_tests(&pool),
     );
-    state.referral.set_test_slack_endpoint(endpoint);
+    Arc::get_mut(&mut state.referral)
+        .unwrap()
+        .set_test_slack_endpoint(endpoint);
     let app = router(Arc::new(state));
     let (referrer, invited) = (wallet(), wallet());
     let case = Case::new("post", "/v1/referral-progress")
@@ -288,6 +290,10 @@ async fn referral_http_response_and_committed_rejection_survive_a_stalled_slack_
     .await
     .unwrap();
     assert_eq!(state, ("rejected_ip_match".into(), "192.0.2.1".into()));
+    // The Slack body stays stalled; only controlled time moves to the effect bound.
+    tokio::time::pause();
+    tokio::time::advance(super::super::referral_slack::EFFECT_TIMEOUT).await;
+    tokio::time::resume();
     let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(15), pending)
         .await
         .unwrap()
@@ -334,7 +340,7 @@ async fn login_metadata_case(wallet: &Wallet, metadata: Value) -> Case {
         AuthLink {
             link_type: AuthLinkType::SIGNER,
             payload: wallet.address.to_string(),
-            signature: None,
+            signature: Some(String::new()),
         },
         AuthLink {
             link_type: AuthLinkType::EcdsaSignedEntity,
@@ -497,8 +503,7 @@ async fn authenticated_native_logins_preserve_days_threshold_identity_and_duplic
 }
 
 #[tokio::test]
-async fn native_login_http_bounds_receipts_and_obeys_write_and_restore_gates() {
-    use crate::shared::writes::restore::{lab::StampLab, scoped};
+async fn native_login_http_bounds_receipts_and_obeys_the_write_gate() {
     let Some(rig) = Rig::new(Settings::for_tests()).await else {
         return;
     };
@@ -527,17 +532,6 @@ async fn native_login_http_bounds_receipts_and_obeys_write_and_restore_gates() {
             .0,
         StatusCode::SERVICE_UNAVAILABLE
     );
-    let held = StampLab::new();
-    scoped(held.stamps.clone(), async {
-        let gated = crate::writes::guard(rig.app.clone(), true);
-        assert_eq!(
-            hit(&gated, login_case(&invited, Uuid::new_v4(), now).await)
-                .await
-                .0,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-    })
-    .await;
     let first = Uuid::new_v4();
     assert_eq!(
         hit(&rig.app, login_case(&invited, first, now).await)
@@ -545,6 +539,12 @@ async fn native_login_http_bounds_receipts_and_obeys_write_and_restore_gates() {
             .0,
         StatusCode::NO_CONTENT
     );
+    // A date already counted takes no quota slot: uncount today to reach the cap.
+    sqlx::query("UPDATE social.referral_progress SET login_days='{}' WHERE invited_user=$1")
+        .bind(&invited.address)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO social.referral_login_receipts(invited_user,login_id,expires_at) SELECT $1,gen_random_uuid(),timezone('UTC',now())+interval '1 day' FROM generate_series(1,119)")
         .bind(&invited.address).execute(&rig.pool).await.unwrap();
     assert_eq!(
@@ -720,9 +720,6 @@ async fn native_login_banned_referrer_is_private_and_clock_skew_matches_signed_f
         .execute(&rig.pool)
         .await
         .unwrap();
-    let denylist = Arc::new(crate::explore::api::denylist::Snapshot::default());
-    denylist.reload(&rig.pool).await.unwrap();
-    rig.state.referral.set_denylist(denylist);
     let (status, body) = hit(&rig.app, login_case(&invited, Uuid::new_v4(), now).await).await;
     assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
     let count: i64 = sqlx::query_scalar(

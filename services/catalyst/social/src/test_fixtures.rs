@@ -1,9 +1,9 @@
 //! The social family's captures (`tests/fixtures/conformance/social/`)
-//! replayed against an in-process router with the live replay's rules, the
-//! ones `tests/support/conformance/replay.rs` calls too
+//! replayed against an in-process router with the shared replay rules
 //! (`catalyst_testing::conformance::compare`): the query string, the status,
 //! the non-volatile headers the fixture records (`content-type` by media
 //! type), then the body, exact bytes or JSON after both sides' volatile paths.
+//! Other crates' tests reach it through the `test-support` feature.
 
 use std::path::PathBuf;
 
@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, Request, header};
 use catalyst_testing::conformance::compare::{
     self, compare_body, query_string, status_and_header_notes,
 };
-use catalyst_testing::conformance::fixture::Fixture;
+use catalyst_testing::conformance::fixture::{Fixture, multipart_body};
 use catalyst_testing::conformance::volatility::Volatility;
 use tower::ServiceExt;
 
@@ -27,7 +27,7 @@ pub fn fixture(service: &str, name: &str) -> Fixture {
 }
 
 /// What `fx` differs in when its request, with its recorded headers but any
-/// auth chain (nothing here re-signs), is sent to `app` under `prefix` (the
+/// auth chain (nothing here re-signs) and its recorded JSON body, is sent to `app` under `prefix` (the
 /// Catalyst mount of the captured host): `status: ...` and `header ...` notes,
 /// then one entry per differing body field, `<path> missing|extra|value`
 /// with `[n]` folded to `[]` (what differs, not the seeded rows' own values),
@@ -45,6 +45,21 @@ pub async fn replay_signed(
     fx: &Fixture,
     auth: &HeaderMap,
 ) -> Vec<String> {
+    replay_with(app, prefix, name, fx, auth, &Volatility::default())
+        .await
+        .0
+}
+
+/// [`replay_signed`] under `volatility` (which also names the keys the
+/// differ never compares), returning the candidate's body with the notes.
+pub async fn replay_with(
+    app: &Router,
+    prefix: &str,
+    name: &str,
+    fx: &Fixture,
+    auth: &HeaderMap,
+    volatility: &Volatility,
+) -> (Vec<String>, Vec<u8>) {
     let mut uri = format!("{prefix}{}", fx.request.path);
     if let Some(query) = query_string(&fx.request.query, None) {
         uri = format!("{uri}?{query}");
@@ -60,7 +75,15 @@ pub async fn replay_signed(
     for (k, v) in auth {
         request = request.header(k, v);
     }
-    let request = request.body(Body::empty()).unwrap();
+    let body = match (&fx.request.body, multipart_body(&fx.request.multipart)) {
+        (_, Some((content_type, bytes))) => {
+            request = request.header(header::CONTENT_TYPE, content_type);
+            Body::from(bytes)
+        }
+        (Some(json), None) => Body::from(serde_json::to_vec(json).unwrap()),
+        (None, None) => Body::empty(),
+    };
+    let request = request.body(body).unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status().as_u16();
     let headers = response.headers().clone();
@@ -72,13 +95,12 @@ pub async fn replay_signed(
             .get(key)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
-            // hyper writes the length of a sized body on the wire, not here
             .or_else(|| {
                 key.eq_ignore_ascii_case(header::CONTENT_LENGTH.as_str())
                     .then(|| bytes.len().to_string())
             })
     });
-    let diffs = match compare_body(fx, name, &bytes, &Volatility::default()) {
+    let diffs = match compare_body(fx, name, &bytes, volatility) {
         compare::Body::Json(diffs) => diffs,
         compare::Body::Bytes { expected, same } => {
             if !same {
@@ -88,18 +110,18 @@ pub async fn replay_signed(
                     String::from_utf8_lossy(&bytes)
                 ));
             }
-            return notes;
+            return (notes, bytes.to_vec());
         }
         compare::Body::NotJson(_) => {
             notes.push(format!(
                 "candidate body is not JSON: {:?}",
                 String::from_utf8_lossy(&bytes)
             ));
-            return notes;
+            return (notes, bytes.to_vec());
         }
         compare::Body::BadFixture(note) => {
             notes.push(note);
-            return notes;
+            return (notes, bytes.to_vec());
         }
     };
     let mut fields: Vec<String> = diffs
@@ -131,5 +153,5 @@ pub async fn replay_signed(
     fields.sort();
     fields.dedup();
     notes.extend(fields);
-    notes
+    (notes, bytes.to_vec())
 }

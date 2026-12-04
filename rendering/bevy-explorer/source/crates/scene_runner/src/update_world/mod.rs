@@ -49,6 +49,7 @@ pub mod mesh_collider;
 pub mod mesh_renderer;
 pub mod pointer_events;
 pub mod raycast;
+pub(crate) mod rich_text;
 pub mod scene_ui;
 pub mod text_shape;
 pub mod transform_and_parent;
@@ -505,7 +506,7 @@ pub fn track_components<C: Component, const ALLOW_UNALLOCATED: bool>(
     mut track: Query<(Entity, &mut ComponentTracker)>,
     frame: Res<FrameCount>,
 ) {
-    if frame.0.is_multiple_of(100) {
+    if !frame.0.is_multiple_of(100) {
         return;
     }
 

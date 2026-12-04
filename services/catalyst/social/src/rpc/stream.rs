@@ -8,7 +8,8 @@
 //! `/v1/stream`, independently of the connection URL or proxy headers; a
 //! signature for the RPC root cannot open this stream:
 //! either as `x-identity-*` headers of the upgrade request, verified before
-//! the upgrade (`401` refused, `503` when the verification could not run), or
+//! the upgrade (the verifier's `400` or `401` refused, `503` when the
+//! verification could not run), or
 //! as the first frame, with `auth_in_progress` for any frame sent while it is
 //! verified, `3003` when refused and `3004` when none arrives in the auth
 //! window. A ready socket gets `{"type":"ready"}`, then answers `subscribe`,
@@ -35,24 +36,27 @@ use std::time::{Duration, Instant};
 
 use axum::extract::State as AxumState;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use futures::stream::{SplitSink, SplitStream};
+use dcl_metrics::ws::Socket;
+use futures::stream::SplitStream;
 use futures::{SinkExt, StreamExt};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::Address;
 use crate::rpc::State;
+use crate::rpc::auth::SocketAuthError;
 use crate::rpc::context::Context;
+use crate::rpc::drpc::stream_protocol::DeliveryGuard;
 use crate::rpc::limits::Protocol;
 use crate::rpc::proto::v2::{
     CommunityVoiceChatStatus, ConnectivityStatus, PrivateVoiceChatStatus, friendship_update,
 };
 use crate::rpc::pubsub::SocialEvent;
 use crate::rpc::ws::{AUTH_TIMEOUT, POOL_FULL, UNAUTHORIZED};
-use crate::shared::rpc::handshake::{HandshakeError, validator_ref, verify_handshake_number_ms};
 use crate::shared::rpc::ws::{IdleAction, IdleTimer, SocketClose, close_message};
 
 /// The route upstream signs and serves (`src/adapters/stream-sessions/constants.ts`).
@@ -140,7 +144,9 @@ impl Stream {
         match self {
             Self::Friendships => matches!(event, E::Friendship(_)),
             Self::Blocks => matches!(event, E::Block(_)),
-            Self::PrivateVoiceChats => matches!(event, E::PrivateVoice(_)),
+            Self::PrivateVoiceChats => {
+                matches!(event, E::PrivateVoice(_) | E::PendingPrivateRing(..))
+            }
             Self::CommunityVoiceChats => matches!(event, E::CommunityVoice(_)),
             Self::FriendConnectivity => matches!(
                 event,
@@ -165,45 +171,30 @@ fn stream_paths() -> Vec<String> {
     vec![STREAM_PATH.to_owned(), "/social-rpc/v1/stream".to_owned()]
 }
 
-/// The upgrade request's `x-identity-*` headers as the first frame's JSON
-/// object, so both handshakes verify through the same function.
-fn header_frame(headers: &HeaderMap) -> Option<String> {
-    let mut frame = Map::new();
-    for (name, value) in headers {
-        if name.as_str().starts_with("x-identity-") {
-            frame.insert(
-                name.as_str().to_string(),
-                Value::String(String::from_utf8_lossy(value.as_bytes()).into_owned()),
-            );
-        }
-    }
-    (!frame.is_empty()).then(|| Value::Object(frame).to_string())
-}
-
-async fn verify(state: &State, paths: &[String], frame: &str) -> Result<String, HandshakeError> {
-    let verdict = verify_handshake_number_ms(
-        frame,
-        "get",
-        paths,
-        state.settings.auth_signature_expiration_ms(),
-        chrono::Utc::now().timestamp_millis(),
-        validator_ref(&state.eip1654),
-    )
-    .await
-    .map(|address| address.into_string());
+/// The verdict, counted per protocol when refused.
+fn counted(verdict: Result<Address, SocketAuthError>) -> Result<String, SocketAuthError> {
     if let Err(e) = &verdict {
-        let kind = match e {
-            HandshakeError::CatalystUnavailable(_) => "server_error",
-            _ => "client_rejected",
-        };
-        metrics::counter!(
+        let (reason, kind) = e.rejection_labels();
+        dcl_metrics::ws::rejected("social_stream", reason);
+        dcl_metrics::counter!(
             "ws_auth_errors_by_protocol",
             "protocol" => Protocol::Stream.label(),
             "type" => kind
         )
         .increment(1);
     }
-    verdict
+    verdict.map(Address::into_string)
+}
+
+async fn verify(state: &State, paths: &[String], frame: &str) -> Result<String, SocketAuthError> {
+    crate::shared::eip1654_budget::debug_assert_scoped("the social stream socket");
+    counted(crate::rpc::auth::verify_frame(state, paths, frame).await)
+}
+
+fn has_identity_headers(headers: &HeaderMap) -> bool {
+    headers
+        .keys()
+        .any(|name| name.as_str().starts_with("x-identity-"))
 }
 
 pub async fn ws_upgrade(
@@ -220,27 +211,35 @@ pub async fn ws_upgrade(
         Err(rejection) => return rejection.into_response(),
     };
     if !state.initial_fanout_ready() {
+        dcl_metrics::ws::rejected("social_stream", "unavailable");
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let paths = stream_paths();
-    let verified = match header_frame(&headers) {
-        None => None,
-        Some(frame) => match verify(&state, &paths, &frame).await {
+    let verified = if has_identity_headers(&headers) {
+        match counted(crate::rpc::auth::verify_headers(&state, &paths, &headers).await) {
             Ok(address) => Some(address),
-            Err(HandshakeError::CatalystUnavailable(e)) => {
-                tracing::warn!(error = %e, "stream upgrade: the chain could not be verified");
-                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            Err(SocketAuthError::Refused(e)) => {
+                tracing::info!(error = %e, "stream upgrade refused");
+                let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::UNAUTHORIZED);
+                return status.into_response();
             }
             Err(e) => {
                 tracing::info!(error = %e, "stream upgrade refused");
                 return StatusCode::UNAUTHORIZED.into_response();
             }
-        },
+        }
+    } else {
+        None
     };
-    ws.max_message_size(state.settings.stream.max_payload_bytes)
-        .on_upgrade(move |mut socket| async move {
+    // A first-frame handshake verifies after the upgrade, in the task it
+    // spawns: it keeps the request's client source for the EIP-1654 budget.
+    crate::shared::eip1654_budget::on_upgrade(
+        ws.max_message_size(state.settings.stream.max_payload_bytes),
+        move |socket| async move {
+            let mut socket = Socket::new(socket, "social_stream");
             let max = state.settings.ws_max_concurrent_connections;
             let Some(slot) = state.ctx.open_socket(Protocol::Stream, max) else {
+                dcl_metrics::ws::rejected("social_stream", "capacity");
                 tracing::warn!(max, "rejecting stream connection: pool is full");
                 let _ = socket.send(close_message(POOL_FULL)).await;
                 return;
@@ -253,9 +252,9 @@ pub async fn ws_upgrade(
             } else {
                 "other".into()
             };
-            metrics::counter!("stream_ws_close_codes", "code" => label).increment(1);
-        })
-        .into_response()
+            dcl_metrics::counter!("stream_ws_close_codes", "code" => label).increment(1);
+        },
+    )
 }
 
 /// The per-connection token bucket of incoming application frames.
@@ -270,7 +269,7 @@ impl MessageBudget {
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(self.updated_at).as_secs_f64();
         self.tokens = (self.tokens + elapsed * self.limits.messages_per_second)
-            .min(self.limits.message_burst as f64);
+            .min(crate::casts::approx_len_f64(self.limits.message_burst));
         self.updated_at = now;
         if self.tokens < 1.0 {
             return false;
@@ -282,6 +281,11 @@ impl MessageBudget {
 
 /// What a subscription hands the socket loop.
 enum Outgoing {
+    PendingRing {
+        serial: u64,
+        data: Value,
+        guard: DeliveryGuard,
+    },
     Event {
         serial: u64,
         data: Value,
@@ -308,7 +312,7 @@ impl Drop for Subscription {
 /// The socket's write half, drained by its own task. `buffered` counts the
 /// bytes handed to the task and not yet written (uWS's buffered amount).
 struct Outbox {
-    tx: Option<mpsc::UnboundedSender<Message>>,
+    tx: Option<mpsc::UnboundedSender<(Message, Option<DeliveryGuard>)>>,
     buffered: Arc<watch::Sender<usize>>,
     max_backpressure: usize,
     writer: JoinHandle<()>,
@@ -322,17 +326,17 @@ impl Drop for Outbox {
 
 impl Outbox {
     fn spawn(
-        mut sink: SplitSink<WebSocket, Message>,
+        mut sink: impl futures::Sink<Message> + Unpin + Send + 'static,
         max_backpressure: usize,
         idle: IdleTimer,
         close: Arc<SocketClose>,
     ) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<(Message, Option<DeliveryGuard>)>();
         let buffered = Arc::new(watch::Sender::new(0usize));
         let written = buffered.clone();
-        let writer = tokio::spawn(async move {
+        let writer = crate::shared::task::spawn(async move {
             loop {
-                let message = tokio::select! {
+                let (message, guard) = tokio::select! {
                     action = idle.next() => match action {
                         IdleAction::Ping => {
                             if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break; }
@@ -344,9 +348,35 @@ impl Outbox {
                 };
                 let len = message_len(&message);
                 let closing = matches!(message, Message::Close(_));
-                let sent = sink.send(message).await.is_ok();
+                let guarded = guard.is_some();
+                let sent = if let Some(guard) = guard {
+                    let check = async {
+                        futures::future::poll_fn(|cx| std::pin::Pin::new(&mut sink).poll_ready(cx))
+                            .await
+                            .ok()?;
+                        Some(allowed(guard).await)
+                    };
+                    let Some(eligible) = (tokio::select! {
+                        biased;
+                        _ = close.ended() => Some(false),
+                        result = check => result,
+                    }) else {
+                        break;
+                    };
+                    if !eligible || close.is_ended() {
+                        written.send_modify(|b| *b = b.saturating_sub(len));
+                        continue;
+                    }
+                    std::pin::Pin::new(&mut sink).start_send(message).is_ok()
+                        && sink.flush().await.is_ok()
+                } else {
+                    sink.send(message).await.is_ok()
+                };
                 written.send_modify(|b| *b = b.saturating_sub(len));
                 if sent {
+                    if guarded {
+                        dcl_metrics::counter!("stream_ws_updates_sent", "event" => "private_voice_chat_updates").increment(1);
+                    }
                     idle.activity();
                 }
                 if !sent || closing {
@@ -365,7 +395,7 @@ impl Outbox {
 
     /// Queues `text` unless more than the backpressure limit is waiting
     /// (upstream's `DROPPED`); false when it was not queued.
-    fn send(&self, text: String) -> Result<(), Dropped> {
+    fn send(&self, text: String, guard: Option<DeliveryGuard>) -> Result<(), Dropped> {
         let Some(tx) = &self.tx else {
             return Err(Dropped::Gone);
         };
@@ -373,7 +403,7 @@ impl Outbox {
             return Err(Dropped::Backpressure);
         }
         self.buffered.send_modify(|b| *b += text.len());
-        tx.send(Message::Text(text.into()))
+        tx.send((Message::Text(text.into()), guard))
             .map_err(|_| Dropped::Gone)
     }
 
@@ -383,10 +413,10 @@ impl Outbox {
     async fn close(
         mut self,
         frame: Option<(u16, &'static str)>,
-        mut incoming: SplitStream<WebSocket>,
+        mut incoming: SplitStream<Socket>,
     ) {
         if let (Some(tx), Some(frame)) = (self.tx.take(), frame) {
-            let _ = tx.send(close_message(frame));
+            let _ = tx.send((close_message(frame), None));
         }
         self.tx = None;
         let _ = tokio::time::timeout(CLOSE_BUDGET, async {
@@ -432,7 +462,7 @@ fn message_len(message: &Message) -> usize {
 
 struct Session {
     state: Arc<State>,
-    incoming: SplitStream<WebSocket>,
+    incoming: SplitStream<Socket>,
     idle: IdleTimer,
     outbox: Outbox,
     close: Arc<SocketClose>,
@@ -444,7 +474,7 @@ struct Session {
 }
 
 impl Session {
-    fn new(state: Arc<State>, socket: WebSocket, close: Arc<SocketClose>) -> Self {
+    fn new(state: Arc<State>, socket: Socket, close: Arc<SocketClose>) -> Self {
         let (sink, incoming) = socket.split();
         let limits = state.settings.stream;
         let idle = IdleTimer::new(state.settings.ws_idle_timeout_secs);
@@ -465,7 +495,7 @@ impl Session {
             close,
             code: 1006,
             budget: MessageBudget {
-                tokens: limits.message_burst as f64,
+                tokens: crate::casts::approx_len_f64(limits.message_burst),
                 updated_at: Instant::now(),
                 limits,
             },
@@ -482,7 +512,10 @@ impl Session {
     /// socket 1008 `Slow consumer` (upstream `safeSend`). False once the
     /// socket is ending.
     fn send(&self, message: Value) -> bool {
-        match self.outbox.send(message.to_string()) {
+        self.send_guarded(message, None)
+    }
+    fn send_guarded(&self, message: Value, guard: Option<DeliveryGuard>) -> bool {
+        match self.outbox.send(message.to_string(), guard) {
             Ok(()) => true,
             Err(Dropped::Backpressure) => {
                 self.policy_close("slow_consumer", SLOW_CONSUMER);
@@ -498,13 +531,13 @@ impl Session {
     /// Upstream `closeForPolicy`: counted under its type, then closed 1008.
     fn policy_close(&self, kind: &'static str, (code, reason): (u16, &'static str)) {
         if !self.close.is_ended() {
-            metrics::counter!("stream_ws_errors", "type" => kind).increment(1);
+            dcl_metrics::counter!("stream_ws_errors", "type" => kind).increment(1);
         }
         self.close.end(code, reason);
     }
 
     fn error(&self, code: &'static str, message: &str, id: Option<&str>) -> bool {
-        metrics::counter!("stream_ws_errors", "type" => code).increment(1);
+        dcl_metrics::counter!("stream_ws_errors", "type" => code).increment(1);
         let mut error = json!({ "type": "error", "code": code, "message": message });
         if let Some(id) = id {
             error["id"] = json!(id);
@@ -537,7 +570,7 @@ impl Session {
     async fn run(mut self, paths: Vec<String>, verified: Option<String>) -> u16 {
         let address = match verified {
             Some(address) => {
-                metrics::counter!("stream_ws_authentications", "method" => "upgrade_headers")
+                dcl_metrics::counter!("stream_ws_authentications", "method" => "upgrade_headers")
                     .increment(1);
                 Some(address)
             }
@@ -606,7 +639,7 @@ impl Session {
         };
         match verdict {
             Ok(address) => {
-                metrics::counter!("stream_ws_authentications", "method" => "first_frame")
+                dcl_metrics::counter!("stream_ws_authentications", "method" => "first_frame")
                     .increment(1);
                 Some(address)
             }
@@ -634,7 +667,7 @@ impl Session {
         ctx.admission().release(address, &self.close);
         if ctx.mark_offline(address) {
             let address = address.to_string();
-            tokio::spawn(async move {
+            crate::shared::task::spawn(async move {
                 ctx.end_private_voice_chat_on_disconnect(&address).await;
             });
         }
@@ -675,25 +708,28 @@ impl Session {
 
     /// An event or completion of a subscription still open; anything queued
     /// for one already ended is dropped, so nothing follows its `end`.
+    fn deliver_event(&self, serial: u64, data: Value, guard: Option<DeliveryGuard>) -> bool {
+        let Some(subscription) = self.subscriptions.get(&serial) else {
+            return true;
+        };
+        let stream = subscription.stream.name();
+        let event = json!({"type": "event", "id": subscription.id, "stream": stream, "data": data});
+        let guarded = guard.is_some();
+        let sent = self.send_guarded(event, guard);
+        if sent && !guarded {
+            dcl_metrics::counter!("stream_ws_updates_sent", "event" => stream).increment(1);
+        }
+        sent
+    }
+
     fn deliver(&mut self, outgoing: Outgoing) -> bool {
         match outgoing {
-            Outgoing::Event { serial, data } => {
-                let Some(subscription) = self.subscriptions.get(&serial) else {
-                    return true;
-                };
-                let stream = subscription.stream.name();
-                let event = json!({
-                    "type": "event",
-                    "id": subscription.id,
-                    "stream": stream,
-                    "data": data,
-                });
-                let sent = self.send(event);
-                if sent {
-                    metrics::counter!("stream_ws_updates_sent", "event" => stream).increment(1);
-                }
-                sent
-            }
+            Outgoing::Event { serial, data } => self.deliver_event(serial, data, None),
+            Outgoing::PendingRing {
+                serial,
+                data,
+                guard,
+            } => self.deliver_event(serial, data, Some(guard)),
             Outgoing::Completed { serial } => {
                 let Some(subscription) = self.subscriptions.remove(&serial) else {
                     return true;
@@ -706,7 +742,8 @@ impl Session {
     fn handle(&mut self, address: &str, tx: &mpsc::Sender<Outgoing>, raw: &[u8]) -> bool {
         let message = match parse_message(raw) {
             Err(e) => {
-                metrics::counter!("stream_ws_messages_received", "type" => e.received).increment(1);
+                dcl_metrics::counter!("stream_ws_messages_received", "type" => e.received)
+                    .increment(1);
                 return self.error(e.code, e.message, e.id.as_deref());
             }
             Ok(message) => message,
@@ -716,7 +753,7 @@ impl Session {
             ClientMessage::Subscribe { .. } => "subscribe",
             ClientMessage::Unsubscribe { .. } => "unsubscribe",
         };
-        metrics::counter!("stream_ws_messages_received", "type" => kind).increment(1);
+        dcl_metrics::counter!("stream_ws_messages_received", "type" => kind).increment(1);
         match message {
             ClientMessage::Ping => self.send(json!({ "type": "pong" })),
             ClientMessage::Unsubscribe { id } => {
@@ -913,15 +950,15 @@ fn spawn_stream(
             reason: SUBSCRIPTION_OVERFLOW.1,
         },
     );
-    tokio::spawn(async move {
+    crate::shared::task::spawn(async move {
         // Upstream waits for the socket to drain before each event.
-        let mut hand_off = async |data: Value| {
-            buffered.wait_for(|waiting| *waiting == 0).await.is_ok()
-                && tx.send(Outgoing::Event { serial, data }).await.is_ok()
-        };
         if stream == Stream::FriendConnectivity {
             for friend in online_friends(&ctx, &me).await {
-                if !hand_off(json!({ "address": friend, "status": "online" })).await {
+                if buffered.wait_for(|waiting| *waiting == 0).await.is_err() {
+                    return;
+                }
+                let data = json!({ "address": friend, "status": "online" });
+                if tx.send(Outgoing::Event { serial, data }).await.is_err() {
                     return;
                 }
             }
@@ -930,15 +967,86 @@ fn spawn_stream(
             if matches!(&*event, SocialEvent::ConnectivityResync) {
                 break;
             }
-            let Some(data) = event_data(&ctx, &me, stream, &event).await else {
+            if let SocialEvent::PendingPrivateRing(update, claim) = &*event {
+                if buffered.wait_for(|waiting| *waiting == 0).await.is_err() {
+                    return;
+                }
+                let guard = super::private_rings::delivery_guard(&ctx, &me, update, claim);
+                let Some(data) = event_data(&ctx, &me, stream, &event).await else {
+                    continue;
+                };
+                if tx
+                    .send(Outgoing::PendingRing {
+                        serial,
+                        data,
+                        guard,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
                 continue;
-            };
-            if !hand_off(data).await {
+            }
+            if hand_off_live_event(&tx, &mut buffered, serial, || {
+                event_data(&ctx, &me, stream, &event)
+            })
+            .await
+            .is_err()
+            {
                 return;
             }
         }
         let _ = tx.send(Outgoing::Completed { serial }).await;
     })
+}
+
+/// Check the live event again whenever handing it to the socket loop would block.
+async fn hand_off_live_event<F>(
+    tx: &mpsc::Sender<Outgoing>,
+    buffered: &mut watch::Receiver<usize>,
+    serial: u64,
+    mut event_data: impl FnMut() -> F,
+) -> Result<(), ()>
+where
+    F: std::future::Future<Output = Option<Value>>,
+{
+    loop {
+        buffered
+            .wait_for(|waiting| *waiting == 0)
+            .await
+            .map_err(|_| ())?;
+        let Some(data) = event_data().await else {
+            return Ok(());
+        };
+        // A presence check can await SQL. Retry it after any new backpressure.
+        if *buffered.borrow() != 0 {
+            continue;
+        }
+        match tx.try_send(Outgoing::Event { serial, data }) {
+            Ok(()) => return Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => return Err(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                // Keep the reserved slot through validation so waiting streams
+                // can each send once capacity becomes available.
+                let permit = tx.reserve().await.map_err(|_| ())?;
+                if *buffered.borrow() != 0 {
+                    continue;
+                }
+                let Some(data) = event_data().await else {
+                    return Ok(());
+                };
+                if *buffered.borrow() != 0 {
+                    continue;
+                }
+                if tx.is_closed() {
+                    return Err(());
+                }
+                permit.send(Outgoing::Event { serial, data });
+                return Ok(());
+            }
+        }
+    }
 }
 
 /// The friends online when the subscription starts, one `online` event each,
@@ -995,7 +1103,10 @@ async fn event_data(ctx: &Context, me: &str, stream: Stream, event: &SocialEvent
         (Stream::Blocks, SocialEvent::Block(update)) => {
             Some(json!({ "address": update.address, "isBlocked": update.is_blocked }))
         }
-        (Stream::PrivateVoiceChats, SocialEvent::PrivateVoice(update)) => {
+        (
+            Stream::PrivateVoiceChats,
+            SocialEvent::PrivateVoice(update) | SocialEvent::PendingPrivateRing(update, _),
+        ) => {
             let status = match PrivateVoiceChatStatus::try_from(update.status).ok()? {
                 PrivateVoiceChatStatus::VoiceChatRequested => "requested",
                 PrivateVoiceChatStatus::VoiceChatAccepted => "accepted",
@@ -1067,16 +1178,11 @@ async fn event_data(ctx: &Context, me: &str, stream: Stream, event: &SocialEvent
             }
             Some(json!({ "address": friend.address, "status": connectivity_name(update.status)? }))
         }
-        (Stream::CommunityMemberConnectivity, SocialEvent::CommunityMemberStatus(update)) => {
-            Some(json!({
-                "communityId": update.community_id,
-                "memberAddress": update.member.as_ref()?.address,
-                "status": connectivity_name(update.status)?,
-            }))
-        }
         (
             Stream::CommunityMemberConnectivity,
-            SocialEvent::CommunityMember(update) | SocialEvent::TopologyCommunityMember(update, _),
+            SocialEvent::CommunityMember(update)
+            | SocialEvent::TopologyCommunityMember(update, _)
+            | SocialEvent::CommunityMemberStatus(update),
         ) => {
             if !allowed(ctx.event_delivery_guard(me, event)?).await {
                 return None;
@@ -1117,6 +1223,146 @@ pub(crate) async fn captured_event_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn policy_close_interrupts_a_pending_ring_check_and_flushes_the_close_frame() {
+        let (sink, mut frames) = futures::channel::mpsc::unbounded();
+        let close = Arc::new(SocketClose::default());
+        let outbox = Outbox::spawn(sink, 1024, IdleTimer::new(0), close.clone());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let guard_started = entered.clone();
+        let guard: DeliveryGuard = Arc::new(move || {
+            guard_started.notify_one();
+            Box::pin(std::future::pending())
+        });
+        assert!(outbox.send("ring".into(), Some(guard)).is_ok());
+        entered.notified().await;
+        close.end(SLOW_CONSUMER.0, SLOW_CONSUMER.1);
+        outbox
+            .tx
+            .as_ref()
+            .unwrap()
+            .send((close_message(SLOW_CONSUMER), None))
+            .unwrap();
+        let frame = tokio::time::timeout(CLOSE_HANDSHAKE_BUDGET, frames.next()).await;
+        assert!(matches!(frame, Ok(Some(Message::Close(Some(frame)))) if frame.code == 1008));
+        assert_eq!(*outbox.buffered.borrow(), 0);
+    }
+
+    #[tokio::test]
+    async fn live_event_is_revalidated_after_socket_drain() {
+        let (buffered_bytes, mut buffered) = watch::channel(0);
+        let (tx, mut rx) = mpsc::channel(1);
+        let (finish_check, wait_for_check) = tokio::sync::oneshot::channel();
+        let mut wait_for_check = Some(wait_for_check);
+        let online = std::cell::Cell::new(true);
+
+        {
+            let mut handoff = std::pin::pin!(hand_off_live_event(&tx, &mut buffered, 7, || {
+                let checked_online = online.get();
+                let wait_for_check = wait_for_check.take();
+                async move {
+                    if let Some(wait_for_check) = wait_for_check {
+                        wait_for_check.await.unwrap();
+                    }
+                    checked_online.then(|| json!("stale"))
+                }
+            }));
+            assert!(futures::poll!(&mut handoff).is_pending());
+
+            // The socket becomes busy while the check is awaiting its result.
+            buffered_bytes.send(1).unwrap();
+            online.set(false);
+            finish_check.send(()).unwrap();
+            assert!(futures::poll!(&mut handoff).is_pending());
+            assert!(matches!(
+                rx.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+
+            buffered_bytes.send(0).unwrap();
+            assert_eq!(futures::poll!(&mut handoff), std::task::Poll::Ready(Ok(())));
+        }
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn live_event_is_revalidated_after_handoff_capacity_returns() {
+        let (_buffered_bytes, mut buffered) = watch::channel(0);
+        let (tx, mut rx) = mpsc::channel(1);
+        assert!(tx.try_send(Outgoing::Completed { serial: 6 }).is_ok());
+        let online = std::cell::Cell::new(true);
+
+        {
+            let mut handoff =
+                std::pin::pin!(hand_off_live_event(&tx, &mut buffered, 7, || async {
+                    online.get().then(|| json!("stale"))
+                }));
+            assert!(futures::poll!(&mut handoff).is_pending());
+
+            online.set(false);
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Outgoing::Completed { serial: 6 })
+            ));
+            assert_eq!(futures::poll!(&mut handoff), std::task::Poll::Ready(Ok(())));
+        }
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+
+        assert!(tx.try_send(Outgoing::Completed { serial: 8 }).is_ok());
+        let mut next = std::pin::pin!(hand_off_live_event(&tx, &mut buffered, 7, || async {
+            Some(json!("current"))
+        }));
+        assert!(futures::poll!(&mut next).is_pending());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Outgoing::Completed { serial: 8 })
+        ));
+        assert_eq!(futures::poll!(&mut next), std::task::Poll::Ready(Ok(())));
+        let Ok(Outgoing::Event { serial: 7, data }) = rx.try_recv() else {
+            panic!("valid frame did not reach the socket loop");
+        };
+        assert_eq!(data, json!("current"));
+    }
+
+    #[tokio::test]
+    async fn waiting_live_events_each_make_progress_when_handoff_capacity_returns() {
+        let (_buffered_bytes, mut first_buffered) = watch::channel(0);
+        let mut second_buffered = first_buffered.clone();
+        let (tx, mut rx) = mpsc::channel(1);
+        assert!(tx.try_send(Outgoing::Completed { serial: 10 }).is_ok());
+
+        let mut first = std::pin::pin!(hand_off_live_event(&tx, &mut first_buffered, 11, || {
+            std::future::ready(Some(json!("first")))
+        }));
+        let mut second = std::pin::pin!(hand_off_live_event(&tx, &mut second_buffered, 12, || {
+            std::future::ready(Some(json!("second")))
+        }));
+        assert!(futures::poll!(&mut first).is_pending());
+        assert!(futures::poll!(&mut second).is_pending());
+
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Outgoing::Completed { serial: 10 })
+        ));
+        assert_eq!(futures::poll!(&mut first), std::task::Poll::Ready(Ok(())));
+        let Ok(Outgoing::Event { serial: 11, data }) = rx.try_recv() else {
+            panic!("first waiting producer did not deliver its frame");
+        };
+        assert_eq!(data, json!("first"));
+
+        assert_eq!(futures::poll!(&mut second), std::task::Poll::Ready(Ok(())));
+        let Ok(Outgoing::Event { serial: 12, data }) = rx.try_recv() else {
+            panic!("second waiting producer did not deliver its frame");
+        };
+        assert_eq!(data, json!("second"));
+    }
 
     fn parse(raw: &str) -> Result<ClientMessage, ProtocolError> {
         parse_message(raw.as_bytes())

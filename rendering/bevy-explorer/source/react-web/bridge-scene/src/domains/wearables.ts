@@ -4,15 +4,28 @@
 //         GET /lambdas/collections/wearables (equipped-by-urn resolve, via ./collections),
 //         the Backpack's look (equipped; ./avatarDraft, which deploys it on close).
 import { catalystBase, getJson } from '../http'
-import { resolveDefsByUrn, thumbnailUrl } from './collections'
+import { resolveDefsByUrn, resolveDefsByUrnChecked, thumbnailUrl } from './collections'
 import { resolveShopUrls } from './marketplace'
 import { itemUrn, tokenUrnOf } from './urns'
 import type { Ctx } from '../bridge'
-import type { Wearable } from '../../../src/engine/protocol'
+import type { Wearable } from '@explorer-core/engine/protocol'
 import { currentLook, editLook } from './avatarDraft'
-import { bodyShapesOf, splitBodyShape } from '../../../src/engine/bodyShape'
-import { itemHides, type HideData } from '../../../src/engine/avatarHides'
+import { bodyShapesOf, splitBodyShape } from '@explorer-core/engine/bodyShape'
+import { itemHides, type HideData } from '@explorer-core/engine/avatarHides'
 import { identity } from '../identity'
+
+// An item's shown name: its `i18n` English text when there is one, else `name`. Base wearables need it: their `name` is the item id
+// ("baggy_pullover") and their `i18n` holds "Baggy Pullover".
+function displayName(name: string | undefined, i18n: unknown): string {
+  if (Array.isArray(i18n)) {
+    for (const entry of i18n as unknown[]) {
+      if (entry == null || typeof entry !== 'object') continue
+      const { code, text } = entry as { code?: unknown; text?: unknown }
+      if (code === 'en' && typeof text === 'string') return text
+    }
+  }
+  return name ?? ''
+}
 
 type CatalogElement = {
   urn: string
@@ -21,7 +34,7 @@ type CatalogElement = {
   category: string
   // Per-owned-token data; carries the tokenId we need for the deployable URN.
   individualData?: Array<{ id?: string; tokenId?: string }>
-  entity?: { metadata?: { thumbnail?: string; data?: HideData }; content?: Array<{ file: string; hash: string }> }
+  entity?: { metadata?: { description?: unknown; i18n?: unknown; thumbnail?: string; data?: HideData }; content?: Array<{ file: string; hash: string }> }
 }
 
 // item-urn → deployable token urn (see tokenUrnOf), what the equip handler sends. The map
@@ -96,9 +109,12 @@ export async function fetchWearablesPage(
   const items: Wearable[] = elements.map((el) => {
     const file = el.entity?.metadata?.thumbnail
     const hash = el.entity?.content?.find((c) => c.file === file)?.hash
+    // The catalog's JSON is unchecked and the HUD trims this, so only text goes through.
+    const description = el.entity?.metadata?.description
     return {
       urn: el.urn,
-      name: el.name,
+      name: displayName(el.name, el.entity?.metadata?.i18n),
+      description: typeof description === 'string' ? description : undefined,
       rarity: el.rarity,
       category: el.category,
       thumbnail: hash != null ? `${baseUrl}/content/contents/${hash}` : undefined,
@@ -118,6 +134,9 @@ type ResolveOpts = {
   shopUrls?: boolean
   /** Picks the representation whose hides apply. */
   bodyShape?: string
+  /** Leave out items whose lookup failed, rejecting when all did, so a shown list doesn't render
+   *  nameless cards. Not for the Backpack's set: the next equip must still deploy every item. */
+  dropFailed?: boolean
 }
 
 // Resolve a set of (possibly token-form) urns into displayable wearables. Resolution is by urn
@@ -126,8 +145,10 @@ type ResolveOpts = {
 // passport). Mirrors bevy-ui-scene's fetchWearablesData(...)(...wearables) on outfit equip.
 export async function resolveWearables(urns: string[], opts: ResolveOpts = {}): Promise<Wearable[]> {
   const baseUrl = await catalystBase()
-  const equippedItemUrns = [...new Set(urns.map(itemUrn))]
-  const resolved = await resolveDefsByUrn('wearables', baseUrl, equippedItemUrns)
+  const requested = [...new Set(urns.map(itemUrn))]
+  const { defs: resolved, failed } = await resolveDefsByUrnChecked('wearables', baseUrl, requested)
+  const equippedItemUrns = opts.dropFailed === true ? requested.filter((u) => !failed.has(u)) : requested
+  if (equippedItemUrns.length === 0 && requested.length > 0) throw new Error('wearables resolve failed')
   const shopUrls =
     opts.shopUrls === true
       ? await resolveShopUrls(equippedItemUrns.map((u) => ({ urn: u, collectionAddress: resolved.get(u)?.collectionAddress })))
@@ -136,7 +157,7 @@ export async function resolveWearables(urns: string[], opts: ResolveOpts = {}): 
     const def = resolved.get(item)
     return {
       urn: item,
-      name: def?.name ?? '',
+      name: displayName(def?.name, def?.i18n),
       rarity: def?.rarity ?? 'base',
       // No def (resolve failure or an urn the lambda doesn't know): keep the item under 'unknown'
       // rather than dropping it — 'unknown' renders in no category slot, but the item stays in the

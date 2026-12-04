@@ -12,13 +12,15 @@
 //! of these tables is enumerated the day it lands; a route in another
 //! module is a gap in `MODULES` below, and the worlds nest is pinned by
 //! source to the content handler it reuses.
+//! Camera image URLs must redirect to their protected byte route; every phase
+//! validates that redirect and checks its destination as well as direct byte reads.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use bytes::Bytes;
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -159,6 +161,12 @@ impl Rig {
         ));
         let storage = Arc::new(Storage::from_config(&dir).await.unwrap());
         storage.store(&corpus.hash, blob.clone()).await.unwrap();
+        storage
+            .item_files()
+            .unwrap()
+            .store(&corpus.hash, blob.clone())
+            .await
+            .unwrap();
 
         let content = Arc::new(crate::content::ContentState::new(
             pool.clone(),
@@ -171,8 +179,10 @@ impl Rig {
                 storage.clone(),
                 storage.denylist().clone(),
                 crate::http::Outbound::for_tests(),
+                crate::http::Outbound::for_tests(),
                 None,
                 None,
+                std::sync::Arc::default(),
                 crate::builder::Settings::default(),
             )
             .unwrap(),
@@ -236,7 +246,36 @@ impl Rig {
             "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($1, $2, $3)",
         )
         .bind(&corpus.hash)
-        .bind(blob.len() as i64)
+        .bind(i64::try_from(blob.len()).unwrap())
+        .bind(&user)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO builder.collections (id, name, eth_address, contract_address) VALUES ($1, 'served routes', $2, $3)",
+        )
+        .bind(corpus.community)
+        .bind(&user)
+        .bind(format!("0x{}", corpus.community.simple().to_string()[..20].repeat(2)))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let item = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO builder.items (id, collection_id, eth_address, name, type, blockchain_item_id) \
+             VALUES ($1, $2, $3, 'served routes', 'wearable', '0')",
+        )
+        .bind(item)
+        .bind(corpus.community)
+        .bind(&user)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO builder.item_contents (item_id, file, hash, named_by) VALUES ($1, 'model.glb', $2, $3)",
+        )
+        .bind(item)
+        .bind(&corpus.hash)
         .bind(&user)
         .execute(&pool)
         .await
@@ -293,15 +332,48 @@ impl Rig {
         }
     }
 
-    async fn get(&self, module: &str, mount: &str, path: &str) -> (StatusCode, Bytes) {
+    async fn request(&self, module: &str, mount: &str, path: &str) -> axum::response::Response {
         let request = Request::get(path).body(Body::empty()).unwrap();
-        let response = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(30),
             self.router(module, mount).oneshot(request),
         )
         .await
         .unwrap_or_else(|_| panic!("{module} {path} did not answer in 30 s"))
-        .unwrap();
+        .unwrap()
+    }
+
+    async fn get(&self, module: &str, mount: &str, path: &str) -> (StatusCode, Bytes) {
+        let mut response = self.request(module, mount, path).await;
+        // A hash the denylist withholds answers 404 without a redirect; any
+        // other image name redirects to the protected byte route.
+        if module == "camera_reel"
+            && response.status() != StatusCode::NOT_FOUND
+            && let Some(name) = path
+                .strip_prefix(&format!("{mount}/api/images/"))
+                .filter(|name| !name.contains('/'))
+        {
+            let target = format!("{mount}/api/files/{name}");
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{path}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::LOCATION)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                format!("http://127.0.0.1{target}"),
+                "{path} must redirect to the protected byte route"
+            );
+            assert!(
+                axum::body::to_bytes(response.into_body(), 1 << 20)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "{path} must not return bytes in its redirect body"
+            );
+            response = self.request(module, mount, &target).await;
+        }
         let status = response.status();
         let body = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
@@ -326,6 +398,16 @@ impl Rig {
             .await
             .unwrap();
         sqlx::query("DELETE FROM social.communities WHERE id = $1")
+            .bind(corpus.community)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM builder.items WHERE collection_id = $1")
+            .bind(corpus.community)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM builder.collections WHERE id = $1")
             .bind(corpus.community)
             .execute(&self.pool)
             .await
@@ -381,14 +463,14 @@ fn blob_routes(corpus: &Corpus) -> Vec<(&'static str, &'static str, String)> {
             format!("/builder-api/v1/storage/contents/{hash}"),
         ),
         (
-            "builder",
-            "/builder-api",
-            format!("/builder-api/contents/{hash}"),
+            "camera_reel",
+            "/camera-reel-service",
+            format!("/camera-reel-service/api/images/{hash}"),
         ),
         (
             "camera_reel",
             "/camera-reel-service",
-            format!("/camera-reel-service/api/images/{hash}"),
+            format!("/camera-reel-service/api/files/{hash}"),
         ),
         (
             "communities",

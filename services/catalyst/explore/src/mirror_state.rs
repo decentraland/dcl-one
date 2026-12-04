@@ -6,10 +6,21 @@
 //! it). Finishing a pass clears the cursor and, only when every page fetched
 //! and every row upserted, advances `last_complete_pass_at`: that timestamp
 //! and its lag are what `/api/status` reports as the catalogue's freshness.
+//!
+//! The cursor does not record whether the interrupted run skipped a page or a
+//! row, so the fail-open legs (events, worlds) finish a resumed pass
+//! incomplete: it neither advances `last_complete_pass_at` nor sweeps, and the
+//! next fresh pass restores the marker. A mirror whose first pass is
+//! interrupted therefore stays without a complete pass, and the copies gate
+//! keeps its catalogue unavailable, for one more interval. The strict places
+//! leg never skips a page or row before advancing the cursor, so its resumed
+//! pass can complete.
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
+
+use crate::jobs::Fence;
 
 /// Where a pass starts: fresh at offset 0, or resumed from a persisted cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +104,12 @@ pub async fn begin_pass(pool: &PgPool, mirror: &str, source_url: &str) -> sqlx::
 }
 
 /// Persists the cursor after a page landed.
-pub async fn advance(pool: &PgPool, mirror: &str, next_offset: i64, rows: i64) -> sqlx::Result<()> {
+pub async fn advance<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
+    mirror: &str,
+    next_offset: i64,
+    rows: i64,
+) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE explore.mirror_state SET next_offset = $2, pass_rows = $3, updated_at = timezone('UTC', now()) \
          WHERE mirror = $1",
@@ -108,7 +124,11 @@ pub async fn advance(pool: &PgPool, mirror: &str, next_offset: i64, rows: i64) -
 
 /// Clears the cursor and records the outcome; a complete pass moves
 /// `last_complete_pass_at`.
-pub async fn finish_pass(pool: &PgPool, mirror: &str, end: &PassEnd) -> sqlx::Result<()> {
+pub async fn finish_pass<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
+    mirror: &str,
+    end: &PassEnd,
+) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE explore.mirror_state SET \
            next_offset = NULL, pass_rows = 0, \
@@ -164,6 +184,20 @@ pub async fn record_error(pool: &PgPool, mirror: &str, error: &str) -> sqlx::Res
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Whether `mirror`'s rows were adopted, read inside `tx` with the mirror's
+/// row locked against [`claim_adoption`] until `tx` ends: a write that follows
+/// in `tx` commits before an adoption that has not claimed yet, whose
+/// statement then sees it.
+pub(crate) async fn adopted_locked(tx: &mut PgConnection, mirror: &str) -> sqlx::Result<bool> {
+    let adopted: Option<bool> = sqlx::query_scalar(
+        "SELECT adopted_at IS NOT NULL FROM explore.mirror_state WHERE mirror = $1 FOR SHARE",
+    )
+    .bind(mirror)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(adopted.unwrap_or(false))
 }
 
 /// Claims the one-time adoption of `mirror`'s rows inside `tx`, recorded
@@ -243,4 +277,56 @@ pub async fn status(pool: &PgPool) -> sqlx::Result<Vec<MirrorStatus>> {
             },
         )
         .collect())
+}
+
+/// [`Fence::check`] as the last statement of a mirror's transaction; nothing
+/// to check for a pass that runs without a lease.
+pub(crate) async fn check_fence(
+    fence: Option<&Fence>,
+    tx: &mut PgConnection,
+) -> anyhow::Result<()> {
+    if let Some(fence) = fence {
+        fence.check(tx).await?;
+    }
+    Ok(())
+}
+
+/// Whether `err` is a write another acquisition of the lease fenced: the pass
+/// is stale and ends, where any other failure costs it one page or one row.
+pub(crate) fn fenced(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<crate::jobs::FenceError>()
+            .is_some_and(crate::jobs::FenceError::is_fenced)
+    })
+}
+
+/// [`advance`], committed only while `fence` is the lease's latest claim: a
+/// pass another process replaced leaves the cursor that process resumes from.
+pub async fn advance_fenced(
+    pool: &PgPool,
+    fence: Option<&Fence>,
+    mirror: &str,
+    next_offset: i64,
+    rows: i64,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    advance(&mut *tx, mirror, next_offset, rows).await?;
+    check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`finish_pass`], committed only while `fence` is the lease's latest claim.
+pub async fn finish_pass_fenced(
+    pool: &PgPool,
+    fence: Option<&Fence>,
+    mirror: &str,
+    end: &PassEnd,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    finish_pass(&mut *tx, mirror, end).await?;
+    check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
 }

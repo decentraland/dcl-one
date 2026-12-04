@@ -19,12 +19,14 @@
 //! `decentraland/events@b60d5bbd`), cited per item.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, RwLock};
+use std::sync::LazyLock;
 
+use parking_lot::RwLock;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::auth::is_eth_address;
 use crate::shared::errors::ApiError;
 
 /// Which validator wrapper upstream used on the route.
@@ -110,11 +112,7 @@ impl Format {
             Format::Uint => is_js_int(value).is_some_and(|negative| !negative),
             Format::Uuid => is_uuid(value),
             Format::DateTime => is_date_time(value),
-            Format::Address => {
-                value.len() == 42
-                    && value.starts_with("0x")
-                    && value[2..].bytes().all(|b| b.is_ascii_hexdigit())
-            }
+            Format::Address => is_eth_address(value),
             Format::Boolean => matches!(value, "0" | "1" | "true" | "false" | "True" | "False"),
             Format::Uri => is_uri(value),
             Format::Email => is_email(value),
@@ -129,7 +127,7 @@ fn is_email(value: &str) -> bool {
         Regex::new(
             r"(?i)^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
         )
-        .unwrap()
+        .expect("literal regex compiles")
     });
     EMAIL.is_match(value)
 }
@@ -139,7 +137,7 @@ fn is_email(value: &str) -> bool {
 /// `pattern: ^https?://` is what refuses it, as upstream's test shows).
 fn is_uri(value: &str) -> bool {
     static SCHEME: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]*:").unwrap());
+        LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]*:").expect("literal regex compiles"));
     !value.is_empty()
         && !value.chars().any(char::is_whitespace)
         && SCHEME.is_match(value)
@@ -188,13 +186,13 @@ fn is_date_time(value: &str) -> bool {
     }
     static TIME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?i)([0-9]{2}):([0-9]{2}):([0-9]{2}(?:\.[0-9]+)?)(z|([+-])([0-9]{2})(?::?([0-9]{2}))?)$")
-            .unwrap()
+            .expect("literal regex compiles")
     });
     let Some(caps) = TIME.captures(time) else {
         return false;
     };
-    let hour: u32 = caps[1].parse().unwrap_or(99);
-    let minute: u32 = caps[2].parse().unwrap_or(99);
+    let hour: i32 = caps[1].parse().unwrap_or(99);
+    let minute: i32 = caps[2].parse().unwrap_or(99);
     let second: f64 = caps[3].parse().unwrap_or(99.0);
     if hour > 23 || minute > 59 || second >= 61.0 {
         return false;
@@ -214,8 +212,7 @@ fn is_date_time(value: &str) -> bool {
         }
         _ => (0, 0),
     };
-    let utc_minutes =
-        (hour as i32 * 60 + minute as i32 - tz_hour * 60 - tz_minute).rem_euclid(24 * 60);
+    let utc_minutes = (hour * 60 + minute - tz_hour * 60 - tz_minute).rem_euclid(24 * 60);
     utc_minutes == 23 * 60 + 59
 }
 
@@ -452,10 +449,10 @@ pub fn one_of_enums(values: &[&str]) -> Prop {
 fn regex_for(pattern: &'static str) -> &'static Regex {
     static CACHE: LazyLock<RwLock<HashMap<&'static str, &'static Regex>>> =
         LazyLock::new(Default::default);
-    if let Some(re) = CACHE.read().unwrap_or_else(|e| e.into_inner()).get(pattern) {
+    if let Some(re) = CACHE.read().get(pattern) {
         return re;
     }
-    let mut cache = CACHE.write().unwrap_or_else(|e| e.into_inner());
+    let mut cache = CACHE.write();
     cache.entry(pattern).or_insert_with(|| {
         // ajv compiles with the `u` flag, where `\d` is ASCII; Rust's `\d` is Unicode.
         let rust = pattern.replace("\\d", "[0-9]");
@@ -468,7 +465,7 @@ fn regex_for(pattern: &'static str) -> &'static Regex {
 /// A schema number as JSON.stringify prints it: `0`, not `0.0`.
 fn number_json(n: f64) -> Value {
     if n.fract() == 0.0 && n.abs() < 1e15 {
-        json!(n as i64)
+        json!(crate::casts::f64_i64(n))
     } else {
         json!(n)
     }
@@ -994,12 +991,39 @@ pub static UPDATE_RANKING_BODY: LazyLock<ObjectSchema> = LazyLock::new(|| {
         .closed()
 });
 
-/// places `Place/schemas.ts:367-378` / `World/schemas.ts:295-306`.
+/// An operator's `highlighted_image`: an `https://` URL or a root-relative
+/// path (`/images/...`, served by the places site), in printable ASCII
+/// (percent-encode anything else). The character after the prefix is
+/// neither `/` nor `\`, so it is never protocol-relative (`//host`, or `/\host`,
+/// which browsers read the same way).
+pub const HIGHLIGHTED_IMAGE_PATTERN: &str = r"^(https://|/)[!-.0-\[\]-~][!-~]*$";
+pub const HIGHLIGHTED_IMAGE_MAX_LENGTH: usize = 2048;
+
+/// `highlighted_image`: a URL, or `null` to clear it.
+fn highlighted_image() -> Prop {
+    string_rules(StringRules {
+        max_length: Some(HIGHLIGHTED_IMAGE_MAX_LENGTH),
+        pattern: Some(HIGHLIGHTED_IMAGE_PATTERN),
+        ..Default::default()
+    })
+    .nullable()
+}
+
+/// places `Place/schemas.ts:367-378` / `World/schemas.ts:295-306`, plus the
+/// optional `highlighted_image` this node accepts beside the flag.
 pub static UPDATE_HIGHLIGHT_BODY: LazyLock<ObjectSchema> = LazyLock::new(|| {
-    ObjectSchema::new(vec![("highlighted", boolean())])
-        .required(&["highlighted"])
-        .closed()
+    ObjectSchema::new(vec![
+        ("highlighted", boolean()),
+        ("highlighted_image", highlighted_image()),
+    ])
+    .required(&["highlighted"])
+    .closed()
 });
+
+/// The `highlighted_image` of a console highlight body, whose other keys
+/// (`place_id`, `world_id`) the console reads itself.
+pub static HIGHLIGHTED_IMAGE_FIELD: LazyLock<ObjectSchema> =
+    LazyLock::new(|| ObjectSchema::new(vec![("highlighted_image", highlighted_image())]));
 
 /// places `Place/schemas.ts:380-392`.
 pub static UPDATE_DISABLED_BODY: LazyLock<ObjectSchema> = LazyLock::new(|| {

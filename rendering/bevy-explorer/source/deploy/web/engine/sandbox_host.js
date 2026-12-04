@@ -2,6 +2,11 @@
 // memory, and the kill escalation. The page functions `spawn_and_init_sandbox` and
 // `terminate_sandbox` (crates/dcl_wasm) are `spawn` and `terminate` of the host made here.
 
+import { createSceneRoutes } from "./scene_fetch.js";
+
+// the node's routing map for the scenes' third-party requests, read once for every worker
+const sceneRoutes = createSceneRoutes(self.fetch.bind(self));
+
 // the scene runtime every sandbox worker runs its scene on, compiled once for all of them; a
 // failed fetch or compile isn't kept, so the next spawn tries again
 let sceneRuntimeModule;
@@ -16,10 +21,13 @@ const compileSceneRuntime = () =>
 /**
  * @param {{ compiledModule: WebAssembly.Module, sharedMemory: WebAssembly.Memory,
  *           bridgeSession?: string, onWorkerCrash: (e: ErrorEvent) => void,
- *           role?: "server" }} engine
+ *           onScenePolicyMissing?: (message: string) => void, role?: "server" }} engine
  * @returns {{ spawn: () => Promise<void>, terminate: (sceneId: bigint) => void }}
  */
-export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession, onWorkerCrash, role }) {
+export function createSandboxHost({
+  compiledModule, sharedMemory, bridgeSession, onWorkerCrash, onScenePolicyMissing, role,
+}) {
+  let policyFailureReported = false;
   // Live sandbox workers by scene id (BigInt), for kill escalation — see terminate_sandbox.
   // Entries are added on SCENE_READY (a worker reports which scene it popped from the shared
   // queue) and removed on SHUTDOWN_COMPLETE (the worker's dying ack, posted on every exit
@@ -117,6 +125,7 @@ export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession,
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     }
+    const routes = await sceneRoutes();
     var timeoutId;
     return new Promise((resolve, _reject) => {
       // The BUNDLE, not sandbox_worker.js. Scene code shares this worker's realm, and any
@@ -147,7 +156,9 @@ export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession,
       // messages), so every message the worker script posts carries killToken — a per-worker
       // secret held in the worker's module scope, where scene code can't see it — and anything
       // without it is dropped as a forgery.
-      const spawn = () => {
+      const serviceWorkers = navigator.serviceWorker;
+      const spawn = (retryIfPolicyMissing) => {
+        const controller = serviceWorkers?.controller;
         const sandboxWorker = new Worker(sandboxWorkerPath, { type: "module" });
         sandboxWorker.onerror = onWorkerCrash;
         const killToken = crypto.randomUUID();
@@ -167,6 +178,8 @@ export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession,
             killToken,
             shutdownToken,
             sceneModule,
+            sceneRoutes: routes,
+            retryIfPolicyMissing,
           },
         });
         let warnedForgery = false;
@@ -187,7 +200,22 @@ export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession,
             // The failed worker closes itself; this replaces it, wired the same way.
             sandboxWorker.onmessage = null;
             console.log("[Main JS] Sandbox init failed; retrying");
-            spawn();
+            spawn(retryIfPolicyMissing);
+          }
+          if (workerEvent.data.type === "POLICY_RETRY") {
+            sandboxWorker.onmessage = null;
+            const retry = () => {
+              clearTimeout(timer);
+              serviceWorkers.removeEventListener("controllerchange", retry);
+              spawn(false);
+            };
+            const timer = setTimeout(retry, 5000);
+            serviceWorkers.addEventListener("controllerchange", retry);
+            if (serviceWorkers.controller !== controller) retry();
+          }
+          if (workerEvent.data.type === "POLICY_MISSING" && !policyFailureReported) {
+            policyFailureReported = true;
+            onScenePolicyMissing?.("The scene security policy is unavailable. Reload the page to try again.");
           }
           if (workerEvent.data.type === "SCENE_READY") {
             console.debug(`[Main JS] sandbox worker running scene ${workerEvent.data.sceneId}`);
@@ -218,7 +246,7 @@ export function createSandboxHost({ compiledModule, sharedMemory, bridgeSession,
           }
         };
       };
-      spawn();
+      spawn(Boolean(serviceWorkers));
     }).finally(() => {
       clearTimeout(timeoutId);
     });

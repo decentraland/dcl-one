@@ -17,10 +17,43 @@ pub enum CouponError {
     InvalidSignature,
     InvalidSignatureIndex,
     NotCollectionCreator(String),
+    /// The collections index owns the coupon's network and cannot authorize
+    /// a read of it: why.
+    CatalogueUnavailable(String),
     Duplicate,
     NotFound(String),
     Db(sqlx::Error),
     Internal(String),
+    /// A job's admission found its lease taken by another process: nothing
+    /// was stored, and the pass is stale.
+    Fenced(String),
+}
+
+impl CouponError {
+    /// A stable name for the refusal, for counters and logs.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            CouponError::InvalidBody(_) => "schema",
+            CouponError::InvalidSigner => "signer",
+            CouponError::UnsupportedChain(_) => "unsupported_chain",
+            CouponError::InvalidNetwork => "network",
+            CouponError::AlreadyUnusable(_) => "already_unusable",
+            CouponError::InvalidAddress => "address",
+            CouponError::NotAllowed => "not_allowed",
+            CouponError::InvalidDiscount(_) => "discount",
+            CouponError::InvalidCollections(_) => "collections",
+            CouponError::InvalidChecks(_) => "checks",
+            CouponError::InvalidSignature => "signature",
+            CouponError::InvalidSignatureIndex => "signature_index",
+            CouponError::NotCollectionCreator(_) => "not_creator",
+            CouponError::CatalogueUnavailable(_) => "catalogue_unavailable",
+            CouponError::Duplicate => "duplicate",
+            CouponError::NotFound(_) => "not_found",
+            CouponError::Db(_) => "db",
+            CouponError::Internal(_) => "internal",
+            CouponError::Fenced(_) => "fenced",
+        }
+    }
 }
 
 pub const ONLY_PERCENTAGE_DISCOUNTS: &str = "Only percentage discounts are supported";
@@ -80,10 +113,12 @@ impl std::fmt::Display for CouponError {
                     "The signer is not the creator of collection {collection}"
                 )
             }
+            CouponError::CatalogueUnavailable(why) => write!(f, "{why}; retry later"),
             CouponError::Duplicate => write!(f, "This coupon already exists"),
             CouponError::NotFound(id) => write!(f, "Coupon not found for id {id}"),
             CouponError::Db(e) => write!(f, "database error: {e}"),
             CouponError::Internal(why) => write!(f, "{why}"),
+            CouponError::Fenced(why) => write!(f, "{why}"),
         }
     }
 }

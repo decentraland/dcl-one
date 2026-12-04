@@ -2,7 +2,7 @@ use anyhow::anyhow;
 use bevy::{log::debug, math::Vec4};
 use common::{
     inputs::{Action, BindingsData, HudPanel, InputIdentifier, SystemActionEvent},
-    profile::SerializedProfile,
+    profile::{CompactProfile, SerializedProfile},
     rpc::{RpcCall, RpcResultReceiver, RpcResultSender, RpcStreamReceiver, RpcStreamSender},
     structs::{
         MicState, PermissionLevel, PermissionStrings, PermissionType, PermissionUsed,
@@ -14,13 +14,18 @@ use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::HashMap, marker::PhantomData, rc::Rc, sync::Arc};
 use strum::IntoEnumIterator;
 use system_bridge::{
-    settings::SettingInfo, AnalyticsEvent, AvatarModifierState, BlockUpdateData, BlockedUserData,
-    BlockingStatusData, ChatMessage, ChatReactionData, CommunityMemberConnectivityData,
+    settings::SettingInfo, AnalyticsEvent, AvatarModifierState, AvatarShapeNametag,
+    BlockUpdateData, BlockedUserData, BlockingStatusData, ChatMessage, ChatReactionData,
+    CommunityMemberConnectivityData, CommunityVoiceUpdate, ConnectivitySnapshot,
     DmHistoryEntryData, DmUserStateData, FriendConnectivityEvent, FriendData, FriendRequestData,
-    FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, LiveSceneInfo,
-    PermanentPermissionItem, PermissionRequestEvent, PhotoModeState, ProfileChangedEvent,
-    ProximityEvent, SatelliteView, SceneLoadingUi, SetAvatarData, SetPermanentPermission,
-    SetSinglePermission, SystemApi, VoiceMessage, WelcomeState, WorldAccessEvent,
+    FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
+    ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData,
+    PermanentPermissionItem, PermissionRequestEvent, PhotoModeState, PlatformBanNotice,
+    PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneBanNotice,
+    SceneLoadingUi, SetAvatarData, SetAvatarResult, SetItemPurchaseState, SetPermanentPermission,
+    SetShopRequestRefused, SetSinglePermission, ShopRefusal, ShopRequest, SystemApi,
+    TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
+    WorldAccessEvent, WorldAccessVerdict,
 };
 use tokio::sync::Notify;
 
@@ -205,6 +210,26 @@ pub async fn op_set_setting(
     Ok(())
 }
 
+pub async fn op_get_settings_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetSettingsStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_settings_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<Vec<SettingInfo>>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
 pub async fn op_kernel_fetch_headers(
     state: Rc<RefCell<impl State>>,
     uri: String,
@@ -230,19 +255,36 @@ pub async fn op_kernel_fetch_headers(
 
 pub async fn op_set_avatar(
     state: Rc<RefCell<impl State>>,
+    owner: String,
     avatar: SetAvatarData,
-) -> Result<u32, anyhow::Error> {
+) -> Result<SetAvatarResult, anyhow::Error> {
+    if !state.borrow().has::<SuperUserScene>() {
+        anyhow::bail!("setAvatar is only available to the system scene");
+    }
     let (sx, rx) = RpcResultSender::channel();
 
     state
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
-        .send(SystemApi::SetAvatar(avatar, sx))?;
+        .send(SystemApi::SetAvatar(owner, avatar, sx))?;
 
+    Ok(rx.await?)
+}
+
+pub async fn op_deploy_outfits(
+    state: Rc<RefCell<impl State>>,
+    address: String,
+    outfits: OutfitsData,
+) -> Result<(), anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::DeployOutfits(address, outfits, sx))?;
     rx.await?.map_err(|e| anyhow::anyhow!(e))
 }
 
-pub async fn op_native_input(state: Rc<RefCell<impl State>>) -> String {
+pub async fn op_native_input(state: Rc<RefCell<impl State>>) -> Result<String, anyhow::Error> {
     let (sx, rx) = RpcResultSender::channel();
 
     state
@@ -251,14 +293,11 @@ pub async fn op_native_input(state: Rc<RefCell<impl State>>) -> String {
         .send(SystemApi::GetNativeInput(sx))
         .unwrap();
 
-    let identifier = rx.await.unwrap();
-    serde_json::to_string(&identifier)
-        .unwrap()
-        .strip_prefix("\"")
-        .unwrap()
-        .strip_suffix("\"")
-        .unwrap()
-        .to_owned()
+    let identifier = rx.await?;
+    match serde_json::to_value(identifier)? {
+        serde_json::Value::String(label) => Ok(label),
+        other => Err(anyhow::anyhow!("input identifier is not a string: {other}")),
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -382,6 +421,20 @@ pub async fn op_get_service_urls(
     rx.await.map_err(|e| anyhow::anyhow!(e))
 }
 
+pub async fn op_get_official_wallets(
+    state: Rc<RefCell<impl State>>,
+) -> Result<Vec<String>, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetOfficialWallets(sx))
+        .unwrap();
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
 pub async fn op_get_welcome(state: Rc<RefCell<impl State>>) -> Result<WelcomeState, anyhow::Error> {
     let (sx, rx) = RpcResultSender::channel();
 
@@ -420,11 +473,62 @@ pub async fn op_get_satellite_view(
     rx.await.map_err(|e| anyhow::anyhow!(e))
 }
 
+pub async fn op_get_satellite_tile(
+    state: Rc<RefCell<impl State>>,
+    path: String,
+) -> Result<String, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetSatelliteTile(path, sx))?;
+
+    rx.await
+        .map_err(|e| anyhow::anyhow!(e))?
+        .map_err(|e| anyhow::anyhow!(e))
+}
+
+pub async fn op_get_world_access(
+    state: Rc<RefCell<impl State>>,
+    world: String,
+) -> Result<WorldAccessVerdict, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetWorldAccess(world, sx))?;
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
+pub fn op_set_lobby_stage(state: Rc<RefCell<impl State>>, stage: Option<LobbyStage>) {
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::SetLobbyStage(stage))
+        .unwrap();
+}
+
 pub fn op_set_home_scene(state: Rc<RefCell<impl State>>, realm: String, parcel: Vector2) {
     state
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
-        .send(SystemApi::SetHomeScene(HomeScene { realm, parcel }))
+        .send(SystemApi::SetHomeScene(HomeScene {
+            realm,
+            parcel,
+            pinned: true,
+            pinnable: true,
+        }))
+        .unwrap();
+}
+
+pub fn op_clear_home_scene(state: Rc<RefCell<impl State>>) {
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::ClearHomeScene)
         .unwrap();
 }
 
@@ -587,6 +691,35 @@ pub fn op_send_chat(state: Rc<RefCell<impl State>>, message: String, channel: St
         .unwrap();
 }
 
+pub fn op_set_chat_bubble_text(
+    state: Rc<RefCell<impl State>>,
+    message_id: String,
+    message: String,
+) {
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::SetChatBubbleText {
+            message_id,
+            message,
+        })
+        .unwrap();
+}
+
+/// Puts the engine's nametag on one of the system scene's avatars (an `AvatarShape` entity, as the
+/// scene numbers it), or takes it away. A `SystemApi`, so only the system scene can ask.
+pub fn op_set_avatar_shape_nametag(
+    state: Rc<RefCell<impl State>>,
+    entity: u32,
+    nametag: Option<AvatarShapeNametag>,
+) {
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::SetAvatarShapeNametag { entity, nametag })
+        .unwrap();
+}
+
 pub async fn op_get_chat_reaction_stream(state: Rc<RefCell<impl State>>) -> u32 {
     let (sx, rx) = RpcStreamSender::channel();
     let rid = open_stream(&mut *state.borrow_mut(), rx);
@@ -613,6 +746,7 @@ pub fn op_send_chat_reaction(
     message_id: String,
     emoji: String,
     remove: bool,
+    participation: i32,
 ) {
     state
         .borrow_mut()
@@ -622,7 +756,40 @@ pub fn op_send_chat_reaction(
             message_id,
             emoji,
             remove,
+            participated: match participation {
+                1 => Some(true),
+                -1 => Some(false),
+                _ => None,
+            },
         })
+        .unwrap();
+}
+
+pub async fn op_get_reaction_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetReactionStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_reaction_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<ReactionData>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub fn op_send_reaction(state: Rc<RefCell<impl State>>, emoji: String) {
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::SendReaction(emoji))
         .unwrap();
 }
 
@@ -655,14 +822,19 @@ pub async fn op_read_bridge_stream(
     Ok(read_stream(state, rid).await.unwrap_or_default())
 }
 
-/// Any user's full profile (own, nearby, or remote) as the engine holds it, resolved through the
-/// same cache and fetch cascade as nametags and `getPlayerData` — but unlike the latter, not
-/// squeezed into the SDK's `UserData`, so `extra_fields`, `name_color` and emotes survive.
+/// The local player's last confirmed profile, or a nearby or remote player's full profile
+/// resolved through the same cache and fetch cascade as nametags and `getPlayerData`.
 /// Rejects once the cascade has concluded with nothing.
+/// Only the system scene may call it (the web worker exposes every op to every scene): other
+/// scenes read players through `getPlayerData`.
 pub async fn op_get_user_profile(
     state: Rc<RefCell<impl State>>,
     address: String,
 ) -> Result<SerializedProfile, anyhow::Error> {
+    if !state.borrow().has::<SuperUserScene>() {
+        anyhow::bail!("getUserProfile is only available to the system scene");
+    }
+
     let (sx, rx) = RpcResultSender::channel();
 
     let scene = state.borrow().borrow::<CrdtContext>().scene_id.0;
@@ -670,15 +842,57 @@ pub async fn op_get_user_profile(
 
     state
         .borrow_mut()
-        .borrow_mut::<RpcCalls>()
-        .push(RpcCall::GetUserData {
-            user: Some(address),
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetUserProfile {
+            address,
             response: sx,
         })?;
 
     rx.await
         .map_err(|e| anyhow::anyhow!(e))?
         .map_err(|_| anyhow::anyhow!("Not found"))
+}
+
+/// The most addresses one `getCompactProfiles` call may ask about.
+pub const COMPACT_PROFILES_MAX: usize = 200;
+
+/// The compact profiles (name, claimed-name flag, name colour, face) of a list of addresses
+/// in one call, through the engine's profile cache: what a list row shows, without fetching
+/// whole profiles. In request order; an address that can't be resolved is left out.
+/// Only the system scene may call it (the web worker exposes every op to every scene), with at
+/// most `COMPACT_PROFILES_MAX` addresses: one call bypasses the per-tick RPC limit, and every
+/// address it names stays cached and fetched until the answer is complete.
+pub async fn op_get_compact_profiles(
+    state: Rc<RefCell<impl State>>,
+    addresses: Vec<String>,
+) -> Result<Vec<CompactProfile>, anyhow::Error> {
+    if !state.borrow().has::<SuperUserScene>() {
+        anyhow::bail!("getCompactProfiles is only available to the system scene");
+    }
+    if addresses.len() > COMPACT_PROFILES_MAX {
+        anyhow::bail!(
+            "getCompactProfiles takes at most {COMPACT_PROFILES_MAX} addresses, got {}",
+            addresses.len()
+        );
+    }
+
+    let (sx, rx) = RpcResultSender::channel();
+
+    let scene = state.borrow().borrow::<CrdtContext>().scene_id.0;
+    debug!(
+        "[{scene:?}] -> op_get_compact_profiles ({} addresses)",
+        addresses.len()
+    );
+
+    state
+        .borrow_mut()
+        .borrow_mut::<RpcCalls>()
+        .push(RpcCall::GetCompactProfiles {
+            addresses,
+            response: sx,
+        })?;
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
 }
 
 pub fn op_quit(state: Rc<RefCell<impl State>>) {
@@ -742,6 +956,112 @@ pub fn op_set_single_permission(state: Rc<RefCell<impl State>>, id: usize, allow
         .unwrap();
 }
 
+pub async fn op_get_item_purchase_request_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetItemPurchaseRequestStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_item_purchase_request_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<ItemPurchaseRequest>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub fn op_set_item_purchase_state(
+    state: Rc<RefCell<impl State>>,
+    id: u32,
+    purchase_state: ItemPurchaseState,
+) {
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::SetItemPurchaseState(SetItemPurchaseState {
+            id,
+            state: purchase_state,
+        }))
+        .unwrap();
+}
+
+pub async fn op_get_shop_request_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetShopRequestStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_shop_request_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<ShopRequest>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub fn op_set_shop_request_refused(state: Rc<RefCell<impl State>>, id: u32, reason: ShopRefusal) {
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::SetShopRequestRefused(SetShopRequestRefused {
+            id,
+            reason,
+        }))
+        .unwrap();
+}
+
+pub async fn op_get_portables_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetPortablesStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_portables_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<Vec<PortableInfo>>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub async fn op_get_map_pins_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetMapPinsStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_map_pins_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<Vec<MapPinInfo>>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
 pub async fn op_get_world_access_stream(state: Rc<RefCell<impl State>>) -> u32 {
     let (sx, rx) = RpcStreamSender::channel();
     let rid = open_stream(&mut *state.borrow_mut(), rx);
@@ -759,6 +1079,59 @@ pub async fn op_read_world_access_stream(
     state: Rc<RefCell<impl State>>,
     rid: u32,
 ) -> Result<Option<WorldAccessEvent>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub async fn op_get_platform_ban_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetPlatformBanStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_platform_ban_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<PlatformBanNotice>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub async fn op_check_platform_ban(
+    state: Rc<RefCell<impl State>>,
+) -> Result<PlatformBanNotice, anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::CheckPlatformBan(sx))?;
+
+    rx.await.map_err(|e| anyhow::anyhow!(e))
+}
+
+pub async fn op_get_scene_ban_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetSceneBanStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_scene_ban_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<SceneBanNotice>, anyhow::Error> {
     Ok(read_stream(state, rid).await)
 }
 
@@ -895,6 +1268,43 @@ pub async fn op_read_voice_stream(
     Ok(read_stream(state, rid).await)
 }
 
+pub async fn op_set_nearby_muted(
+    state: Rc<RefCell<impl State>>,
+    address: String,
+    muted: bool,
+) -> Result<(), anyhow::Error> {
+    let (sx, rx) = RpcResultSender::channel();
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::SetNearbyMuted(address, muted, sx))?;
+
+    rx.await
+        .map_err(|e| anyhow::anyhow!(e))?
+        .map_err(|e| anyhow::anyhow!(e))
+}
+
+pub async fn op_get_nearby_mute_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetNearbyMuteStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_nearby_mute_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<Vec<String>>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
 pub async fn op_get_hover_stream(state: Rc<RefCell<impl State>>) -> u32 {
     let (sx, rx) = RpcStreamSender::channel();
     let rid = open_stream(&mut *state.borrow_mut(), rx);
@@ -913,6 +1323,36 @@ pub async fn op_read_hover_stream(
     rid: u32,
 ) -> Result<Option<HoverEvent>, anyhow::Error> {
     Ok(read_stream(state, rid).await)
+}
+
+pub async fn op_get_connectivity_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sender, receiver) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), receiver);
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetConnectivityStream(sender))
+        .unwrap();
+    rid
+}
+
+pub async fn op_read_connectivity_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<ConnectivitySnapshot>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub fn op_close_connectivity_stream(state: Rc<RefCell<impl State>>, rid: u32) {
+    close_stream::<ConnectivitySnapshot>(&mut *state.borrow_mut(), rid);
+}
+
+pub fn op_retry_connectivity(state: Rc<RefCell<impl State>>) {
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::RetryConnectivity)
+        .unwrap();
 }
 
 pub async fn op_get_proximity_stream(state: Rc<RefCell<impl State>>) -> u32 {
@@ -1012,6 +1452,26 @@ pub async fn op_read_analytics_event_stream(
     state: Rc<RefCell<impl State>>,
     rid: u32,
 ) -> Result<Option<AnalyticsEvent>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub async fn op_get_texture_optimization_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+    let rid = open_stream(&mut *state.borrow_mut(), rx);
+
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetTextureOptimizationStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_texture_optimization_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<TextureOptimizationStatus>, anyhow::Error> {
     Ok(read_stream(state, rid).await)
 }
 
@@ -1318,6 +1778,71 @@ pub fn op_close_dm_user_state_stream(state: Rc<RefCell<impl State>>, rid: u32) {
     close_stream::<DmUserStateData>(&mut *state.borrow_mut(), rid);
 }
 
+/// The voice chat state (private calls, community streams): a snapshot now, then on change.
+/// The HUD keeps it open for the session; `close` ends it.
+pub fn op_get_voice_chat_state_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+
+    let mut state = state.borrow_mut();
+    let rid = open_stream(&mut *state, rx);
+
+    state
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetVoiceChatStateStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_voice_chat_state_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<VoiceChatState>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub fn op_close_voice_chat_state_stream(state: Rc<RefCell<impl State>>, rid: u32) {
+    close_stream::<VoiceChatState>(&mut *state.borrow_mut(), rid);
+}
+
+/// Every community voice chat started / ended broadcast the social service sends.
+pub fn op_get_community_voice_update_stream(state: Rc<RefCell<impl State>>) -> u32 {
+    let (sx, rx) = RpcStreamSender::channel();
+
+    let mut state = state.borrow_mut();
+    let rid = open_stream(&mut *state, rx);
+
+    state
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::GetCommunityVoiceUpdateStream(sx))
+        .unwrap();
+
+    rid
+}
+
+pub async fn op_read_community_voice_update_stream(
+    state: Rc<RefCell<impl State>>,
+    rid: u32,
+) -> Result<Option<CommunityVoiceUpdate>, anyhow::Error> {
+    Ok(read_stream(state, rid).await)
+}
+
+pub fn op_close_community_voice_update_stream(state: Rc<RefCell<impl State>>, rid: u32) {
+    close_stream::<CommunityVoiceUpdate>(&mut *state.borrow_mut(), rid);
+}
+
+/// A voice chat command; its outcome shows on the state stream.
+pub fn op_voice_chat_action(
+    state: Rc<RefCell<impl State>>,
+    action: VoiceChatAction,
+) -> Result<(), anyhow::Error> {
+    state
+        .borrow_mut()
+        .borrow_mut::<SuperUserScene>()
+        .send(SystemApi::VoiceChatAction(action))?;
+    Ok(())
+}
+
 pub async fn op_get_dm_history(
     state: Rc<RefCell<impl State>>,
     address: String,
@@ -1358,11 +1883,14 @@ pub async fn op_read_community_connectivity_stream(
     Ok(read_stream(state, rid).await)
 }
 
-pub fn op_set_community_channels(state: Rc<RefCell<impl State>>, ids: Vec<String>) {
+pub fn op_set_community_channels(
+    state: Rc<RefCell<impl State>>,
+    communities: Vec<ListenedCommunity>,
+) {
     state
         .borrow_mut()
         .borrow_mut::<SuperUserScene>()
-        .send(SystemApi::SetCommunityChannels(ids))
+        .send(SystemApi::SetCommunityChannels(communities))
         .unwrap();
 }
 
@@ -1434,6 +1962,104 @@ mod kernel_fetch_tests {
 }
 
 #[cfg(test)]
+mod profile_read_tests {
+    use super::*;
+    use crate::test_state::TestState;
+    use futures_lite::future::{block_on, poll_once};
+
+    fn ordinary_scene() -> Rc<RefCell<TestState>> {
+        let mut state = TestState::default();
+        state.put(RpcCalls::default());
+        state.put(CrdtContext::new(
+            dcl_types::SceneId::DUMMY,
+            Default::default(),
+            Default::default(),
+            false,
+            false,
+            false,
+        ));
+        Rc::new(RefCell::new(state))
+    }
+
+    #[test]
+    fn the_system_scene_reads_profiles() {
+        let state = ordinary_scene();
+        let (system, mut events) = tokio::sync::mpsc::unbounded_channel();
+        state.borrow_mut().put(SuperUserScene(system));
+        let mut full = std::pin::pin!(op_get_user_profile(state.clone(), "0x1".to_owned()));
+        assert!(block_on(poll_once(full.as_mut())).is_none());
+        assert!(state.borrow().borrow::<RpcCalls>().is_empty());
+        let SystemApi::GetUserProfile { address, response } = events.try_recv().unwrap() else {
+            panic!("expected a profile read on the system channel");
+        };
+        assert_eq!(address, "0x1");
+        let profile = SerializedProfile::default();
+        response.send(Ok(profile.clone()));
+        assert_eq!(block_on(full).unwrap(), profile);
+
+        let compact = op_get_compact_profiles(state.clone(), vec!["0x1".to_owned()]);
+        assert!(block_on(poll_once(compact)).is_none());
+
+        let state = state.borrow();
+        let calls = state.borrow::<RpcCalls>();
+        assert!(matches!(calls[0], RpcCall::GetCompactProfiles { .. }));
+    }
+
+    #[test]
+    fn a_save_preserves_the_observed_owner_and_serializes_a_committed_profile_on_failure() {
+        let state = ordinary_scene();
+        let (system, mut events) = tokio::sync::mpsc::unbounded_channel();
+        state.borrow_mut().put(SuperUserScene(system));
+        let owner = "0xabcdef0000000000000000000000000000000001";
+        let patch = serde_json::from_value(serde_json::json!({})).unwrap();
+        let mut save = std::pin::pin!(op_set_avatar(state, owner.to_owned(), patch));
+        assert!(block_on(poll_once(save.as_mut())).is_none());
+        let SystemApi::SetAvatar(observed, _, response) = events.try_recv().unwrap() else {
+            panic!("expected a profile edit");
+        };
+        assert_eq!(observed, owner);
+        let profile = SerializedProfile {
+            eth_address: owner.to_owned(),
+            name: "Saved name".to_owned(),
+            version: 3,
+            ..Default::default()
+        };
+        response.send(Err(system_bridge::SetAvatarError {
+            message: "deploy failed".to_owned(),
+            account_changed: false,
+            profile: Some(Box::new(profile.clone())),
+        }));
+        let result = block_on(save).unwrap();
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            serde_json::json!({ "Err": { "message": "deploy failed", "accountChanged": false, "profile": profile } })
+        );
+    }
+
+    #[test]
+    fn ordinary_identity_reads_keep_the_scene_profile() {
+        let state = ordinary_scene();
+        let own = crate::user_identity::op_get_user_data(state.clone());
+        let player = crate::user_identity::op_get_player_data(state.clone(), "0x1".into());
+        assert!(block_on(poll_once(own)).is_none());
+        assert!(block_on(poll_once(player)).is_none());
+        let state = state.borrow();
+        let calls = state.borrow::<RpcCalls>();
+        assert!(matches!(&calls[0], RpcCall::GetUserData { user: None, .. }));
+        assert!(matches!(&calls[1], RpcCall::GetUserData { user: Some(id), .. } if id == "0x1"));
+    }
+
+    #[test]
+    fn an_ordinary_scene_reads_no_profiles() {
+        let state = ordinary_scene();
+        let address = || "0x1".to_owned();
+        assert!(block_on(op_get_user_profile(state.clone(), address())).is_err());
+        assert!(block_on(op_get_compact_profiles(state.clone(), vec![address()])).is_err());
+        assert!(state.borrow().borrow::<RpcCalls>().is_empty());
+    }
+}
+
+#[cfg(test)]
 mod stream_tests {
     use super::*;
     use crate::test_state::TestState;
@@ -1445,6 +2071,45 @@ mod stream_tests {
         let mut state = TestState::default();
         state.put(SuperUserScene(sx));
         (Rc::new(RefCell::new(state)), rx)
+    }
+
+    #[test]
+    fn connectivity_reads_and_retry_use_the_trusted_system_channel() {
+        let (state, mut system) = system_scene();
+        let rid = block_on(op_get_connectivity_stream(state.clone()));
+        let Ok(SystemApi::GetConnectivityStream(sender)) = system.try_recv() else {
+            panic!("expected a connectivity stream request");
+        };
+        let snapshot = ConnectivitySnapshot {
+            connection_lost: true,
+            ..Default::default()
+        };
+        sender.send(snapshot.clone()).unwrap();
+        assert_eq!(
+            block_on(op_read_connectivity_stream(state.clone(), rid)).unwrap(),
+            Some(snapshot)
+        );
+        op_retry_connectivity(state.clone());
+        assert!(matches!(
+            system.try_recv(),
+            Ok(SystemApi::RetryConnectivity)
+        ));
+        drop(state);
+        assert!(sender.is_closed());
+    }
+
+    #[test]
+    fn closing_connectivity_wakes_its_parked_read() {
+        let (state, mut system) = system_scene();
+        let rid = block_on(op_get_connectivity_stream(state.clone()));
+        let Ok(SystemApi::GetConnectivityStream(sender)) = system.try_recv() else {
+            panic!("expected a connectivity stream request");
+        };
+        let mut parked = Box::pin(op_read_connectivity_stream(state.clone(), rid));
+        assert!(block_on(poll_once(&mut parked)).is_none());
+        op_close_connectivity_stream(state.clone(), rid);
+        assert!(block_on(parked).unwrap().is_none());
+        assert!(sender.is_closed());
     }
 
     // what the engine does with each request: keep the sender

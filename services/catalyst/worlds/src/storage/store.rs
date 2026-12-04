@@ -7,24 +7,20 @@
 //! player no other player's.
 //!
 //! Quotas: a write takes `pg_advisory_xact_lock` on the scope's key (a
-//! world's quota spans all its scenes, a shared realm's is per scene), reads
+//! world's quota spans its scenes except retired ones, whose rows are kept
+//! but not counted; a shared realm's is per scene), reads
 //! the size picture and inserts only when the limits hold, in one statement
 //! (`quota_upsert_sql`); the aggregate is the `*_size_idx` index-only range.
 //! The current time is a bind.
 //!
-//! Cache: a per-process memo of single values (source: the row; freshness:
-//! `STORAGE_CACHE_TTL_SECONDS`; invalidation: every write and delete path in
-//! this process, per key or per scope prefix; rebuild: none, a miss re-reads).
-//! Another process's write invalidates nothing here, so the memo is off by
-//! default on every node. Opt in with `STORAGE_CACHE_ENABLED=true` only for a
-//! single storage-serving process. The TTL bounds stale reads if another
-//! writer exists; primary and replica roles do not make caching safe.
+//! Every value read uses the shared database. A read started after a successful
+//! write, delete or scope clear observes that commit on every serving process.
+//! SQL errors remain errors; retained values never grant an offline fallback.
 
+use crate::shared::casts::len_i64;
 use crate::shared::now_utc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use dashmap::DashMap;
 use sqlx::{PgExecutor, PgPool, Row};
 
 use crate::comms::world_identity::SceneNamespace;
@@ -59,7 +55,7 @@ pub struct SizeInfo {
 }
 
 pub fn value_size_bytes(serialized: &str) -> i64 {
-    serialized.len() as i64
+    len_i64(serialized.len())
 }
 
 fn prefix_pattern(prefix: Option<&str>) -> Option<String> {
@@ -169,95 +165,13 @@ pub fn check_limits(
     Ok(())
 }
 
-fn world_value_cache_key(ns: &SceneNamespace, key: &str) -> String {
-    format!("w:{}:{}:{key}", ns.realm(), ns.scene_namespace())
-}
-
-fn world_scene_prefix(ns: &SceneNamespace) -> String {
-    format!("w:{}:{}:", ns.realm(), ns.scene_namespace())
-}
-
-fn player_value_cache_key(ns: &SceneNamespace, player: &str, key: &str) -> String {
-    format!("p:{}:{}:{player}:{key}", ns.realm(), ns.scene_namespace())
-}
-
-fn player_scope_prefix(ns: &SceneNamespace, player: Option<&str>) -> String {
-    match player {
-        Some(p) => format!("p:{}:{}:{p}:", ns.realm(), ns.scene_namespace()),
-        None => format!("p:{}:{}:", ns.realm(), ns.scene_namespace()),
-    }
-}
-
-pub struct StorageCache {
-    cfg: StorageCacheConfig,
-    map: DashMap<String, (Instant, Arc<str>)>,
-}
-
-impl StorageCache {
-    pub fn new(cfg: StorageCacheConfig) -> Self {
-        Self {
-            cfg,
-            map: DashMap::new(),
-        }
-    }
-
-    fn ttl(&self) -> Duration {
-        Duration::from_secs(self.cfg.ttl_seconds)
-    }
-
-    pub fn get(&self, key: &str) -> Option<Arc<str>> {
-        if !self.cfg.enabled {
-            return None;
-        }
-        let entry = self.map.get(key)?;
-        (entry.0.elapsed() < self.ttl()).then(|| entry.1.clone())
-    }
-
-    /// Bounded: at capacity the expired entries go first, then the whole
-    /// memo (a miss costs one PK read; a stale hit would cost correctness).
-    pub fn insert(&self, key: String, value: Arc<str>) {
-        if !self.cfg.enabled || value.len() > self.cfg.max_value_bytes {
-            return;
-        }
-        if self.map.len() as u64 >= self.cfg.max_entries {
-            let ttl = self.ttl();
-            self.map.retain(|_, (at, _)| at.elapsed() < ttl);
-            if self.map.len() as u64 >= self.cfg.max_entries {
-                self.map.clear();
-            }
-        }
-        self.map.insert(key, (Instant::now(), value));
-    }
-
-    pub fn invalidate(&self, key: &str) {
-        if self.cfg.enabled {
-            self.map.remove(key);
-        }
-    }
-
-    pub fn invalidate_prefix(&self, prefix: &str) {
-        if self.cfg.enabled {
-            self.map.retain(|k, _| !k.starts_with(prefix));
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.map.len()
-    }
-}
-
 pub struct Store {
     pub pool: PgPool,
-    cache: StorageCache,
 }
 
 impl Store {
-    pub fn new(pool: PgPool, cache_cfg: StorageCacheConfig) -> Self {
-        Self {
-            pool,
-            cache: StorageCache::new(cache_cfg),
-        }
+    pub fn new(pool: PgPool, _cache_cfg: StorageCacheConfig) -> Self {
+        Self { pool }
     }
 
     pub async fn world_get(
@@ -265,10 +179,6 @@ impl Store {
         ns: &SceneNamespace,
         key: &str,
     ) -> Result<Option<Arc<str>>, ApiError> {
-        let cache_key = world_value_cache_key(ns, key);
-        if let Some(hit) = self.cache.get(&cache_key) {
-            return Ok(Some(hit));
-        }
         let row = sqlx::query("SELECT value::text AS value FROM worlds.world_storage WHERE realm = $1 AND scene_namespace = $2 AND key = $3")
             .bind(ns.realm())
             .bind(ns.scene_namespace())
@@ -277,7 +187,6 @@ impl Store {
             .await?;
         let Some(row) = row else { return Ok(None) };
         let value: Arc<str> = Arc::from(row.get::<String, _>("value"));
-        self.cache.insert(cache_key, value.clone());
         Ok(Some(value))
     }
 
@@ -315,7 +224,6 @@ impl Store {
             .await?;
         quota_outcome(&row, size, limits)?;
         tx.commit().await?;
-        self.cache.invalidate(&world_value_cache_key(ns, key));
         Ok(())
     }
 
@@ -326,7 +234,6 @@ impl Store {
             .bind(key)
             .execute(&self.pool)
             .await?;
-        self.cache.invalidate(&world_value_cache_key(ns, key));
         Ok(())
     }
 
@@ -336,7 +243,6 @@ impl Store {
             .bind(ns.scene_namespace())
             .execute(&self.pool)
             .await?;
-        self.cache.invalidate_prefix(&world_scene_prefix(ns));
         Ok(())
     }
 
@@ -405,10 +311,6 @@ impl Store {
         player: &Address,
         key: &str,
     ) -> Result<Option<Arc<str>>, ApiError> {
-        let cache_key = player_value_cache_key(ns, player.as_str(), key);
-        if let Some(hit) = self.cache.get(&cache_key) {
-            return Ok(Some(hit));
-        }
         let row = sqlx::query(
             "SELECT value::text AS value FROM worlds.player_storage
              WHERE realm = $1 AND scene_namespace = $2 AND player_address = $3 AND key = $4",
@@ -421,7 +323,6 @@ impl Store {
         .await?;
         let Some(row) = row else { return Ok(None) };
         let value: Arc<str> = Arc::from(row.get::<String, _>("value"));
-        self.cache.insert(cache_key, value.clone());
         Ok(Some(value))
     }
 
@@ -461,8 +362,6 @@ impl Store {
             .await?;
         quota_outcome(&row, size, limits)?;
         tx.commit().await?;
-        self.cache
-            .invalidate(&player_value_cache_key(ns, player.as_str(), key));
         Ok(())
     }
 
@@ -482,8 +381,6 @@ impl Store {
         .bind(key)
         .execute(&self.pool)
         .await?;
-        self.cache
-            .invalidate(&player_value_cache_key(ns, player.as_str(), key));
         Ok(())
     }
 
@@ -498,8 +395,6 @@ impl Store {
             .bind(player)
             .execute(&self.pool)
             .await?;
-        self.cache
-            .invalidate_prefix(&player_scope_prefix(ns, Some(player.as_str())));
         Ok(())
     }
 
@@ -509,7 +404,6 @@ impl Store {
             .bind(ns.scene_namespace())
             .execute(&self.pool)
             .await?;
-        self.cache.invalidate_prefix(&player_scope_prefix(ns, None));
         Ok(())
     }
 
@@ -770,19 +664,8 @@ async fn size_info_in<'e, E: PgExecutor<'e>>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use crate::comms::world_identity::{Parcel, RealmId};
-
-    fn cache_cfg(enabled: bool) -> StorageCacheConfig {
-        StorageCacheConfig {
-            enabled,
-            ttl_seconds: 60,
-            max_entries: 100,
-            max_value_bytes: 64,
-        }
-    }
 
     /// A world scope's identity is fixed here; the scene's base does not matter.
     fn ns(realm: &str, base: &str) -> SceneNamespace {
@@ -792,100 +675,6 @@ mod tests {
             Some(uuid::Uuid::from_u128(1)),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn cache_keys_scope_by_namespace_scene_and_player() {
-        let world = ns("foo.dcl.eth", "1,1");
-        assert_eq!(
-            world_value_cache_key(&world, "k"),
-            "w:foo.dcl.eth:00000000-0000-0000-0000-000000000001:k",
-            "a world scene's scope is its identity"
-        );
-        let p1 = ns("main", "1,1");
-        let w = world_value_cache_key(&p1, "k");
-        assert_eq!(w, "w:main:1,1:k");
-        assert!(w.starts_with(&world_scene_prefix(&p1)));
-
-        let p = player_value_cache_key(&p1, "0xabc", "k");
-        assert_eq!(p, "p:main:1,1:0xabc:k");
-        assert!(p.starts_with(&player_scope_prefix(&p1, Some("0xabc"))));
-        assert!(p.starts_with(&player_scope_prefix(&p1, None)));
-        assert!(!p.starts_with(&world_scene_prefix(&p1)));
-        assert!(
-            !player_value_cache_key(&p1, "0xabcd", "k")
-                .starts_with(&player_scope_prefix(&p1, Some("0xabc")))
-        );
-    }
-
-    #[test]
-    fn cache_hits_after_insert_and_misses_after_invalidate() {
-        let cache = StorageCache::new(cache_cfg(true));
-        let key = world_value_cache_key(&ns("w.dcl.eth", "0,0"), "k");
-        assert_eq!(cache.get(&key), None);
-
-        cache.insert(key.clone(), Arc::from("{\"a\":1}"));
-        assert_eq!(cache.get(&key).as_deref(), Some("{\"a\":1}"));
-
-        cache.invalidate(&key);
-        assert_eq!(cache.get(&key), None);
-    }
-
-    #[test]
-    fn prefix_invalidation_clears_the_scope_and_spares_others() {
-        let cache = StorageCache::new(cache_cfg(true));
-        let (p1, p2) = (ns("w.dcl.eth", "1,1"), ns("main", "2,2"));
-        let mine = player_value_cache_key(&p1, "0xabc", "k");
-        let other_player = player_value_cache_key(&p1, "0xdef", "k");
-        let other_scene = player_value_cache_key(&p2, "0xabc", "k");
-        for k in [&mine, &other_player, &other_scene] {
-            cache.insert(k.clone(), Arc::from("1"));
-        }
-
-        cache.invalidate_prefix(&player_scope_prefix(&p1, Some("0xabc")));
-        assert_eq!(cache.get(&mine), None);
-        assert!(cache.get(&other_player).is_some());
-        assert!(cache.get(&other_scene).is_some());
-
-        cache.invalidate_prefix(&player_scope_prefix(&p1, None));
-        assert_eq!(cache.get(&other_player), None);
-        assert!(cache.get(&other_scene).is_some());
-    }
-
-    #[test]
-    fn disabled_cache_and_oversized_values_are_never_stored() {
-        let cache = StorageCache::new(cache_cfg(false));
-        cache.insert("k".to_string(), Arc::from("1"));
-        assert_eq!(cache.get("k"), None);
-
-        let cache = StorageCache::new(cache_cfg(true));
-        let oversized = "x".repeat(65);
-        cache.insert(
-            "big".to_string(),
-            Arc::from(format!("\"{oversized}\"").as_str()),
-        );
-        assert_eq!(cache.get("big"), None);
-    }
-
-    #[test]
-    fn the_cache_is_bounded() {
-        let cache = StorageCache::new(StorageCacheConfig {
-            enabled: true,
-            ttl_seconds: 60,
-            max_entries: 3,
-            max_value_bytes: 64,
-        });
-        for i in 0..3 {
-            cache.insert(format!("k{i}"), Arc::from("1"));
-        }
-        assert_eq!(cache.len(), 3);
-        cache.insert("k3".to_string(), Arc::from("1"));
-        assert_eq!(
-            cache.len(),
-            1,
-            "at capacity with nothing expired the memo is dropped, not grown"
-        );
-        assert_eq!(cache.get("k3").as_deref(), Some("1"));
     }
 
     #[test]
@@ -917,6 +706,32 @@ mod tests {
         assert_eq!(
             quota_lock_key("player-storage", &genesis, Some("0xabc")),
             "player-storage:main:1,1:0xabc"
+        );
+    }
+
+    #[tokio::test]
+    async fn lookup_indexes_support_world_quota_exclusion() {
+        let Some(pool) = crate::db::scratch::pool(1).await else {
+            return;
+        };
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let statement = size_info_sql("world_storage", &ns("foo.dcl.eth", "0,0"), "");
+        let plan: Vec<String> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {statement}")))
+                .bind("foo.dcl.eth")
+                .bind("world")
+                .bind("key")
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("world_scene_place_retired_identity_idx")),
+            "{plan:?}"
         );
     }
 

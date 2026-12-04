@@ -15,6 +15,7 @@ use chrono::NaiveDateTime;
 use sqlx::Row;
 
 use super::errors::ApiError;
+use super::metrics::{self, Pledge};
 use super::store::{Credits, now};
 use crate::types::{ManaUsdRate, ManaWei, UsdCents};
 
@@ -83,6 +84,24 @@ pub struct NewGroup<'a> {
     pub lines: &'a [GroupLine],
 }
 
+/// A pledge one purchase may hold only once, which a fresh request takes
+/// instead of reserving another: the live `authorized` pledge of the same
+/// wallet whose single line names `sale_kind` on `asset_contract`. It is
+/// taken while it holds the same charge in credits, carries at least the
+/// `settles_wei` the call pulls, and outlives `live_until`, the call it
+/// co-signs; one that does not is retired and a fresh pledge reserved. Taking
+/// it binds it to `request_digest`, so the relay carries the call the client
+/// holds now; a request that already has a pledge of its own is answered
+/// before this, and a request whose pledge is already in flight is refused
+/// rather than given a second credit.
+pub struct PledgeReuse<'a> {
+    pub sale_kind: &'a str,
+    pub asset_contract: &'a str,
+    pub settles_wei: &'a str,
+    pub live_until: NaiveDateTime,
+    pub request_digest: &'a str,
+}
+
 /// The single-line reserve of the closure pass, kept for the tests and the
 /// mock lanes: no chain, no manager, no lines.
 pub struct NewAuthorization<'a> {
@@ -116,6 +135,16 @@ pub enum ReserveRefusal {
     TooManyLive {
         balance_cents: i64,
     },
+    /// The key is an operation's and its row holds other lines.
+    OperationReused,
+}
+
+/// The authorization a key already reserved, and the lines its operation
+/// asked for (`None` for a key that names no operation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorAuthorization {
+    pub id: String,
+    pub request_digest: Option<String>,
 }
 
 impl From<ReserveRefusal> for ApiError {
@@ -126,6 +155,9 @@ impl From<ReserveRefusal> for ApiError {
             }
             ReserveRefusal::TooManyLive { .. } => ApiError::conflict(
                 "Too many purchases in progress. Complete or cancel them before starting another one.",
+            ),
+            ReserveRefusal::OperationReused => ApiError::conflict(
+                "This purchase was already authorized for other items. Start a new purchase.",
             ),
         }
     }
@@ -203,11 +235,13 @@ impl Credits {
         self.reserve_group(
             &group,
             idempotency_key,
+            None,
             LegacyColumns {
                 trade_id: a.trade_id,
                 contract_address: a.contract_address,
                 item_id: a.item_id,
             },
+            None,
         )
         .await?
         .map_err(ApiError::from)
@@ -223,16 +257,20 @@ impl Credits {
         &self,
         g: &NewGroup<'_>,
         idempotency_key: &str,
+        request_digest: Option<&str>,
+        reuse: Option<&PledgeReuse<'_>>,
     ) -> Result<Result<ReserveOutcome, ReserveRefusal>, ApiError> {
         let first = g.lines.first();
         self.reserve_group(
             g,
             idempotency_key,
+            request_digest,
             LegacyColumns {
                 trade_id: first.and_then(|l| l.trade_id.as_deref()),
                 contract_address: first.and_then(|l| l.contract_address.as_deref()),
                 item_id: first.and_then(|l| l.item_id.as_deref()),
             },
+            reuse,
         )
         .await
     }
@@ -275,7 +313,9 @@ impl Credits {
         &self,
         g: &NewGroup<'_>,
         idempotency_key: &str,
+        request_digest: Option<&str>,
         legacy: LegacyColumns<'_>,
+        reuse: Option<&PledgeReuse<'_>>,
     ) -> Result<Result<ReserveOutcome, ReserveRefusal>, ApiError> {
         let mut tx = self.pool.begin().await?;
 
@@ -297,9 +337,22 @@ impl Credits {
             .map(|w| w.get::<i64, _>("available_cents"))
             .unwrap_or(0);
 
+        if reuse.is_some()
+            && let Some(replayed) = Self::pledge_of_key(&mut tx, idempotency_key).await?
+        {
+            tx.commit().await?;
+            return Ok(Ok(replayed));
+        }
+        if let Some(reuse) = reuse
+            && let Some(taken) = Self::take_live_pledge(&mut tx, g, reuse).await?
+        {
+            tx.commit().await?;
+            return Ok(Ok(taken));
+        }
+
         let row = sqlx::query(
             "WITH prior AS ( \
-                 SELECT id, amount_wei::text AS amount_wei, usd_cents, expires_at \
+                 SELECT id, amount_wei::text AS amount_wei, usd_cents, expires_at, request_digest \
                  FROM credits.authorizations WHERE idempotency_key = $10::text \
              ), live AS ( \
                  SELECT COALESCE(SUM(usd_cents), 0)::bigint AS held, count(*)::bigint AS n \
@@ -308,15 +361,17 @@ impl Credits {
              ), ins AS ( \
                  INSERT INTO credits.authorizations \
                      (id, address, usd_cents, amount_wei, trade_id, contract_address, item_id, source, status, \
-                      expires_at, idempotency_key, chain_id, contract, credit_hash, quoted_cents, oracle_rate, oracle_decimals) \
+                      expires_at, idempotency_key, chain_id, contract, credit_hash, quoted_cents, oracle_rate, oracle_decimals, \
+                      request_digest) \
                  SELECT $1::text, $2::text, $3::bigint, $4::numeric, $5::text, $6::text, $7::text, $8::text, 'authorized', \
                         $9::timestamp, $10::text, NULLIF($12::bigint, 0), NULLIF($13::text, ''), NULLIF($14::text, ''), \
-                        $15::bigint, NULLIF($16::text, '')::numeric, NULLIF($17::smallint, 0) \
+                        $15::bigint, NULLIF($16::text, '')::numeric, NULLIF($17::smallint, 0), $19::text \
                  FROM live l \
                  WHERE NOT EXISTS (SELECT 1 FROM prior) AND $3::bigint <= $11::bigint - l.held AND l.n < $18::bigint \
                  RETURNING id \
              ) \
              SELECT p.id AS prior_id, p.amount_wei AS prior_wei, p.usd_cents AS prior_cents, p.expires_at AS prior_expires, \
+                    p.request_digest AS prior_digest, \
                     l.held, l.n, EXISTS (SELECT 1 FROM ins) AS inserted \
              FROM live l LEFT JOIN prior p ON TRUE",
         )
@@ -338,10 +393,18 @@ impl Credits {
         .bind(g.oracle_rate)
         .bind(g.oracle_decimals)
         .bind(MAX_LIVE_CREDITS_PER_WALLET)
+        .bind(request_digest)
         .fetch_one(&mut *tx)
         .await?;
 
         if let Some(prior_id) = row.get::<Option<String>, _>("prior_id") {
+            // An operation's retry replays its row only for the lines it asked for.
+            if request_digest.is_some()
+                && row.get::<Option<String>, _>("prior_digest").as_deref() != request_digest
+            {
+                tx.rollback().await?;
+                return Ok(Err(ReserveRefusal::OperationReused));
+            }
             tx.commit().await?;
             return Ok(Ok(ReserveOutcome {
                 id: prior_id,
@@ -367,7 +430,7 @@ impl Credits {
                 }
             }));
         }
-        for (position, line) in g.lines.iter().enumerate() {
+        for (position, line) in (0i32..).zip(g.lines.iter()) {
             sqlx::query(
                 "INSERT INTO credits.authorization_lines \
                      (authorization_id, position, quoted_cents, charged_cents, sale_kind, asset_kind, asset_chain_id, \
@@ -375,7 +438,7 @@ impl Credits {
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10::numeric, $11, $12, $13, $14)",
             )
             .bind(g.id)
-            .bind(position as i32)
+            .bind(position)
             .bind(line.quoted_cents)
             .bind(line.charged_cents)
             .bind(line.sale_kind)
@@ -392,6 +455,7 @@ impl Credits {
             .await?;
         }
         tx.commit().await?;
+        metrics::pledges(Pledge::Authorized, 1);
         Ok(Ok(ReserveOutcome {
             id: g.id.to_string(),
             amount_wei: g.amount_wei.to_string(),
@@ -401,8 +465,122 @@ impl Credits {
         }))
     }
 
+    /// The pledge this exact signed request already reserved, answered again
+    /// without moving its binding; `None` when it holds no live one. The
+    /// caller takes this before any rebinding, so a duplicate that arrives
+    /// late cannot send the relay back to the call it carries.
+    async fn pledge_of_key(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        idempotency_key: &str,
+    ) -> Result<Option<ReserveOutcome>, ApiError> {
+        let row: Option<(String, String, i64, NaiveDateTime)> = sqlx::query_as(
+            "SELECT id, amount_wei::text, usd_cents, expires_at FROM credits.authorizations \
+             WHERE idempotency_key = $1 AND status = 'authorized'",
+        )
+        .bind(idempotency_key)
+        .fetch_optional(&mut **tx)
+        .await?;
+        Ok(
+            row.map(|(id, amount_wei, usd_cents, expires_at)| ReserveOutcome {
+                id,
+                amount_wei,
+                usd_cents,
+                expires_at,
+                replayed: true,
+            }),
+        )
+    }
+
+    /// The live pledge `reuse` names, bound to the call it carries and
+    /// answered as a replay; `None` when there is none to take. The pledge is
+    /// taken while it holds the same charge in credits, carries at least the
+    /// MANA this call settles, and outlives the call it would co-sign; one
+    /// that does not is retired here, keeping its hold until the sweep reads
+    /// its expiry, and a fresh one reserved instead. Its own value is
+    /// answered, so a rate that moved between the two requests costs nothing
+    /// as long as the credit still covers the call. A pledge whose credit is
+    /// already on its way to the chain is left exactly as it is, neither
+    /// rebound nor given up: the request is refused instead, so one draft
+    /// never holds a second credit while the first can still be spent. The
+    /// caller holds the wallet's row, so two first requests for one draft
+    /// reserve once.
+    async fn take_live_pledge(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        g: &NewGroup<'_>,
+        reuse: &PledgeReuse<'_>,
+    ) -> Result<Option<ReserveOutcome>, ApiError> {
+        type OpenPledge = (String, String, i64, NaiveDateTime, bool, bool);
+        let open: Option<OpenPledge> = sqlx::query_as(
+            "SELECT a.id, a.amount_wei::text, a.usd_cents, a.expires_at, \
+                    a.usd_cents = $4::bigint AND a.amount_wei >= $7::numeric AND a.expires_at > $5 AS fits, \
+                    a.submitted_tx_hash IS NOT NULL AS in_flight \
+             FROM credits.authorizations a \
+             JOIN credits.authorization_lines l ON l.authorization_id = a.id \
+             WHERE a.address = $1 AND a.status = 'authorized' AND a.expires_at > $6 \
+               AND l.sale_kind = $2 AND l.asset_contract = $3 \
+             ORDER BY a.expires_at DESC LIMIT 1 FOR UPDATE OF a",
+        )
+        .bind(g.address)
+        .bind(reuse.sale_kind)
+        .bind(reuse.asset_contract)
+        .bind(g.charged_cents)
+        .bind(reuse.live_until)
+        .bind(now())
+        .bind(reuse.settles_wei)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some((id, amount_wei, usd_cents, expires_at, fits, in_flight)) = open else {
+            return Ok(None);
+        };
+        if in_flight {
+            return Err(ApiError::conflict(
+                "A publication of this collection is already on its way to the chain. Wait for it to finish; if it does not, its credit frees itself when it expires.",
+            ));
+        }
+        if !fits {
+            sqlx::query(
+                "UPDATE credits.authorizations SET status = 'retired', retired_at = $2 WHERE id = $1",
+            )
+            .bind(&id)
+            .bind(now())
+            .execute(&mut **tx)
+            .await?;
+            metrics::pledges(Pledge::Retired, 1);
+            return Ok(None);
+        }
+        let bound = sqlx::query(
+            "UPDATE credits.authorizations SET request_digest = $2 \
+             WHERE id = $1 AND status = 'authorized' AND submitted_tx_hash IS NULL",
+        )
+        .bind(&id)
+        .bind(reuse.request_digest)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        if bound != 1 {
+            return Err(ApiError::Internal(format!(
+                "the publication pledge {id} could not be bound to its call"
+            )));
+        }
+        Ok(Some(ReserveOutcome {
+            id,
+            amount_wei,
+            usd_cents,
+            expires_at,
+            replayed: true,
+        }))
+    }
+
     /// The balance at the peg, the live pledges and their count, in one read.
     pub async fn spendable(&self, address: &str) -> Result<Spendable, ApiError> {
+        Self::spendable_on(&self.pool, address).await
+    }
+
+    /// [`Self::spendable`] on `executor`, for a read within one snapshot.
+    pub(crate) async fn spendable_on<'e, E: sqlx::PgExecutor<'e>>(
+        executor: E,
+        address: &str,
+    ) -> Result<Spendable, ApiError> {
         let row = sqlx::query(
             "SELECT COALESCE((SELECT floor(available * $2::numeric)::bigint FROM credits.wallets WHERE address = $1), 0) AS balance, \
                     COALESCE((SELECT SUM(usd_cents) FROM credits.authorizations WHERE address = $1 AND status IN ('authorized', 'retired')), 0)::bigint AS held, \
@@ -410,7 +588,7 @@ impl Credits {
         )
         .bind(address)
         .bind(UsdCents::CENTS_PER_CREDIT)
-        .fetch_one(&self.pool)
+        .fetch_one(executor)
         .await?;
         Ok(Spendable {
             balance_cents: row.get("balance"),
@@ -422,19 +600,22 @@ impl Credits {
     /// Flip past-expiry pledges: `authorized` to `expired`, `retired` to
     /// `released`, bounded by the CreditUsed index when one is configured
     /// (`usage::expiry_bound_sql`: never before the chain has been read past
-    /// the expiry). The outbox worker tick inlines this same UPDATE.
+    /// the expiry), queueing the alerts the expiry shows. The outbox worker
+    /// tick runs these same CTEs (`alerts::expiry_ctes`).
     pub async fn expire_stale_authorizations(&self) -> Result<u64, ApiError> {
         let sql = format!(
-            "UPDATE credits.authorizations SET status = CASE status WHEN 'retired' THEN 'released' ELSE 'expired' END \
-             WHERE status IN ('authorized', 'retired') AND expires_at <= {}",
-            super::usage::expiry_bound_sql("$1", "$2")
+            "WITH {} SELECT status FROM expired",
+            super::alerts::expiry_ctes("$1", "$2")
         );
-        let res = sqlx::query(sqlx::AssertSqlSafe(sql))
+        let statuses: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(now())
             .bind(self.usage_chain)
-            .execute(&self.pool)
+            .fetch_all(&self.pool)
             .await?;
-        Ok(res.rows_affected())
+        let released = statuses.iter().filter(|s| *s == "released").count() as u64;
+        metrics::pledges(Pledge::Released, released);
+        metrics::pledges(Pledge::Expired, statuses.len() as u64 - released);
+        Ok(statuses.len() as u64)
     }
 
     pub async fn insert_authorization(&self, a: &NewAuthorization<'_>) -> Result<(), ApiError> {
@@ -454,6 +635,7 @@ impl Credits {
         .bind(a.expires_at)
         .execute(&self.pool)
         .await?;
+        metrics::pledges(Pledge::Authorized, 1);
         Ok(())
     }
 
@@ -475,12 +657,13 @@ impl Credits {
         .bind(now())
         .fetch_all(&self.pool)
         .await?;
+        metrics::pledges(Pledge::Retired, rows.len() as u64);
         let latest = rows
             .iter()
             .map(|r| r.get::<NaiveDateTime, _>("expires_at"))
             .max();
         Ok(Retired {
-            retired: rows.len() as i64,
+            retired: i64::try_from(rows.len()).unwrap_or(i64::MAX),
             ids: rows.iter().map(|r| r.get("id")).collect(),
             latest_expiry: latest,
         })
@@ -488,7 +671,8 @@ impl Credits {
 
     /// The closure pass's name for [`Self::retire_intents`]: the count.
     pub async fn release_intents(&self, salts: &[String], address: &str) -> Result<u64, ApiError> {
-        Ok(self.retire_intents(salts, address).await?.retired as u64)
+        let retired = self.retire_intents(salts, address).await?.retired;
+        Ok(u64::try_from(retired).unwrap_or(0))
     }
 
     /// Stamps the transaction the caller reported submitting `salts` in, on
@@ -509,7 +693,7 @@ impl Credits {
         .bind(now())
         .execute(&self.pool)
         .await?;
-        Ok(res.rows_affected() as i64)
+        Ok(i64::try_from(res.rows_affected()).unwrap_or(i64::MAX))
     }
 
     /// The authorization `address` already reserved under `idempotency_key`,
@@ -519,14 +703,15 @@ impl Credits {
         &self,
         idempotency_key: &str,
         address: &str,
-    ) -> Result<Option<String>, ApiError> {
-        Ok(sqlx::query_scalar(
-            "SELECT id FROM credits.authorizations WHERE idempotency_key = $1 AND address = $2",
+    ) -> Result<Option<PriorAuthorization>, ApiError> {
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT id, request_digest FROM credits.authorizations WHERE idempotency_key = $1 AND address = $2",
         )
         .bind(idempotency_key)
         .bind(address)
         .fetch_optional(&self.pool)
-        .await?)
+        .await?;
+        Ok(row.map(|(id, request_digest)| PriorAuthorization { id, request_digest }))
     }
 
     pub async fn get_authorization(&self, id: &str) -> Result<Option<AuthorizationRow>, ApiError> {

@@ -4,10 +4,10 @@
 //! disappeared; here that is the `lists` mirror pass, over `explore_api.lists`
 //! with the `lists_local` overlay on top.
 
+use crate::shared::routing::post;
 use anyhow::Context as _;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -15,7 +15,9 @@ use sqlx::PgPool;
 use super::{Shared, mirror};
 use crate::jobs::JobContext;
 
-pub const LISTS: [&str; 2] = ["pois", "banned-names"];
+/// The points-of-interest list (`POST /pois`), parcel coordinates.
+pub const POIS: &str = "pois";
+pub const LISTS: [&str; 2] = [POIS, "banned-names"];
 pub const MIRROR: &str = "lists";
 const BODY_CAP: usize = 4 << 20;
 
@@ -31,7 +33,7 @@ pub fn routes() -> Router<Shared> {
 }
 
 /// The served set: mirrored values plus local additions, minus local removals, sorted.
-pub async fn values(pool: &PgPool, list: &str) -> sqlx::Result<Vec<String>> {
+pub async fn values<'e>(pool: impl sqlx::PgExecutor<'e>, list: &str) -> sqlx::Result<Vec<String>> {
     let rows: Vec<(String,)> = sqlx::query_as(
         "SELECT value FROM (
              SELECT value FROM explore_api.lists WHERE list = $1
@@ -124,7 +126,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
             replace(&state.pool, list, &values)
                 .await
                 .with_context(|| format!("replacing explore_api.lists {list}"))?;
-            items += values.len() as i64;
+            items += crate::casts::len_i64(values.len());
         }
         Ok(mirror::PassOutcome {
             items,
@@ -142,7 +144,7 @@ async fn serve(state: &Shared, list: &str) -> Response {
 }
 
 async fn post_pois(State(state): State<Shared>) -> Response {
-    serve(&state, "pois").await
+    serve(&state, POIS).await
 }
 
 async fn post_banned_names(State(state): State<Shared>) -> Response {

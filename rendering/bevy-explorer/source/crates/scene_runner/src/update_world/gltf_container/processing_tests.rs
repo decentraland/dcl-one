@@ -1,0 +1,1057 @@
+use bevy::{
+    gltf::Gltf,
+    platform::{
+        collections::{HashMap, HashSet},
+        time::Instant,
+    },
+    render::mesh::PrimitiveTopology,
+    scene::{scene_spawner_system, InstanceId, ScenePlugin, SceneSpawner},
+    transform::components::TransformTreeChanged,
+};
+use common::structs::AppConfig;
+use dcl_component::{proto_components::sdk::components::PbGltfContainer, SceneEntityId};
+use dcl_types::SceneId;
+use scene_material::{SceneBounds, SceneMaterial};
+
+use super::*;
+use crate::{renderer_context::RendererSceneContext, update_world::ComponentTracker, SceneEntity};
+
+fn app() -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default(), ScenePlugin))
+        .init_asset::<Gltf>()
+        .init_asset::<StandardMaterial>()
+        .init_asset::<SceneMaterial>()
+        .init_asset::<AnimationGraph>()
+        .init_asset::<AnimationClip>()
+        .init_asset::<Mesh>()
+        .init_resource::<AppConfig>()
+        .init_resource::<GltfNameCache>()
+        .init_resource::<SharedMeshes>()
+        .init_resource::<ProcessingDeadline>()
+        .init_resource::<SlowestProcessing>()
+        .register_type::<Transform>()
+        .register_type::<GlobalTransform>()
+        .register_type::<TransformTreeChanged>()
+        .register_type::<Visibility>()
+        .register_type::<InheritedVisibility>()
+        .register_type::<ViewVisibility>()
+        .register_type::<Name>()
+        .add_systems(SpawnScene, update_ready_gltfs.after(scene_spawner_system))
+        .add_observer(on_gltf_container_removed);
+    app
+}
+
+/// A scene root, with a context only once `give_context` runs: without one `update_ready_gltfs`
+/// cannot process its glTFs yet.
+fn scene_root(app: &mut App) -> Entity {
+    app.world_mut().spawn_empty().id()
+}
+
+fn give_context(app: &mut App, root: Entity) {
+    app.world_mut().entity_mut(root).insert((
+        RendererSceneContext::new(
+            SceneId(root),
+            "hash".to_owned(),
+            String::new(),
+            false,
+            0,
+            String::new(),
+            IVec2::ZERO,
+            HashSet::default(),
+            Vec::new(),
+            SceneBounds::default(),
+            Vec::new(),
+            root,
+            0.0,
+            false,
+            "",
+            false,
+            false,
+        ),
+        SceneResourceLookup::default(),
+        ComponentTracker::default(),
+    ));
+}
+
+/// A glTF container in `root` whose model is a node named `nodes[0]` with the other names as
+/// its children, spawned the way `update_gltf` spawns it.
+fn spawn_container(app: &mut App, root: Entity, nodes: &[&str]) -> (Entity, InstanceId) {
+    let world = app.world_mut();
+
+    let mut model = World::new();
+    let top = model
+        .spawn((
+            Transform::default(),
+            Visibility::Inherited,
+            Name::new(nodes[0].to_owned()),
+        ))
+        .id();
+    for name in &nodes[1..] {
+        model.spawn((
+            Transform::default(),
+            Visibility::Inherited,
+            Name::new(name.to_string()),
+            ChildOf(top),
+        ));
+    }
+    let h_scene = world.resource_mut::<Assets<Scene>>().add(Scene::new(model));
+    let h_gltf = world.resource_mut::<Assets<Gltf>>().add(Gltf {
+        scenes: vec![h_scene.clone()],
+        named_scenes: HashMap::default(),
+        meshes: Vec::new(),
+        named_meshes: HashMap::default(),
+        materials: Vec::new(),
+        named_materials: HashMap::default(),
+        nodes: Vec::new(),
+        named_nodes: HashMap::default(),
+        skins: Vec::new(),
+        named_skins: HashMap::default(),
+        default_scene: Some(h_scene.clone()),
+        animations: Vec::new(),
+        named_animations: HashMap::default(),
+        source: None,
+    });
+
+    let container = world
+        .spawn((
+            SceneEntity {
+                root,
+                scene_id: SceneId(root),
+                id: SceneEntityId {
+                    id: 512,
+                    generation: 0,
+                },
+            },
+            GltfDefinition(PbGltfContainer::default()),
+            GltfHandle(h_gltf),
+        ))
+        .id();
+    let instance = world
+        .resource_mut::<SceneSpawner>()
+        .spawn_as_child_hidden(h_scene, container);
+    world
+        .entity_mut(container)
+        .insert(GltfLoaded::start(Some(instance)));
+    (container, instance)
+}
+
+/// From now on processing starts past its deadline each frame, so it processes one node.
+fn one_node_per_frame(app: &mut App) {
+    let past = Instant::now();
+    app.world_mut()
+        .resource_mut::<SceneSpawner>()
+        .set_spawn_deadline(Some(past));
+    app.insert_resource(ProcessingDeadline(Some(past)));
+}
+
+fn is_processed(app: &App, container: Entity) -> bool {
+    app.world().get::<GltfProcessed>(container).is_some()
+}
+
+fn node_visibility(app: &App, container: Entity) -> Option<Visibility> {
+    let node = app.world().get::<Children>(container).expect("the node")[0];
+    app.world().get::<Visibility>(node).copied()
+}
+
+/// The spawned node named `name`.
+fn node(app: &mut App, name: &str) -> Entity {
+    app.world_mut()
+        .query::<(Entity, &Name)>()
+        .iter(app.world())
+        .find(|(_, node)| node.as_str() == name)
+        .map(|(entity, _)| entity)
+        .expect("a node with that name")
+}
+
+fn has_node(app: &mut App, name: &str) -> bool {
+    app.world_mut()
+        .query::<&Name>()
+        .iter(app.world())
+        .any(|node| node.as_str() == name)
+}
+
+/// A glTF container in `root` with nothing to process: its file failed or has no scene.
+fn spawn_empty_container(app: &mut App, root: Entity) -> Entity {
+    app.world_mut()
+        .spawn((
+            SceneEntity {
+                root,
+                scene_id: SceneId(root),
+                id: SceneEntityId {
+                    id: 513,
+                    generation: 0,
+                },
+            },
+            GltfDefinition(PbGltfContainer::default()),
+            GltfHandle(Handle::default()),
+            GltfLoaded::start(None),
+        ))
+        .id()
+}
+
+/// The node paths processing recorded, sorted.
+fn processed_names(app: &App, container: Entity) -> Vec<String> {
+    let mut names: Vec<_> = app
+        .world()
+        .get::<GltfProcessed>(container)
+        .expect("a processed container")
+        .named_nodes
+        .keys()
+        .cloned()
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_processed_gltf_is_revealed() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    give_context(&mut app, root);
+    let (container, _) = spawn_container(&mut app, root, &["node"]);
+
+    app.update();
+
+    assert!(is_processed(&app, container));
+    assert_eq!(
+        node_visibility(&app, container),
+        Some(Visibility::Inherited)
+    );
+}
+
+#[test]
+fn a_gltf_waiting_to_be_processed_stays_hidden() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (container, instance) = spawn_container(&mut app, root, &["node"]);
+
+    app.update();
+
+    assert!(app
+        .world()
+        .resource::<SceneSpawner>()
+        .instance_is_ready(instance));
+    assert!(!is_processed(&app, container));
+    assert_eq!(node_visibility(&app, container), Some(Visibility::Hidden));
+}
+
+#[test]
+fn past_its_deadline_processing_takes_one_node_per_frame() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (container, _) = spawn_container(&mut app, root, &["top", "a", "b"]);
+    // spawned whole, not processed: no context yet
+    app.update();
+    give_context(&mut app, root);
+    one_node_per_frame(&mut app);
+
+    app.update();
+    app.update();
+    assert!(!is_processed(&app, container));
+    assert_eq!(node_visibility(&app, container), Some(Visibility::Hidden));
+
+    app.update();
+    assert!(is_processed(&app, container));
+    assert_eq!(
+        node_visibility(&app, container),
+        Some(Visibility::Inherited)
+    );
+}
+
+#[test]
+fn a_gltf_processed_over_frames_names_every_node() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (container, _) = spawn_container(&mut app, root, &["top", "a", "b"]);
+    app.update();
+    give_context(&mut app, root);
+    one_node_per_frame(&mut app);
+
+    while !is_processed(&app, container) {
+        app.update();
+    }
+
+    assert_eq!(processed_names(&app, container), ["top", "top/a", "top/b"]);
+}
+
+#[test]
+fn a_light_node_despawned_by_an_earlier_slice_does_not_stop_processing() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (container, _) = spawn_container(&mut app, root, &["top", "sun", "moon", "a"]);
+    // spawned whole, not processed: no context yet
+    app.update();
+    // processing despawns directional lights; with two, whatever the node order, a later
+    // frame goes back to the model after one of them is gone
+    for name in ["sun", "moon"] {
+        let light = node(&mut app, name);
+        app.world_mut()
+            .entity_mut(light)
+            .insert(DirectionalLight::default());
+    }
+    give_context(&mut app, root);
+    one_node_per_frame(&mut app);
+
+    for _ in 0..4 {
+        app.update();
+    }
+
+    assert!(is_processed(&app, container));
+    assert_eq!(processed_names(&app, container), ["top", "top/a"]);
+    assert_eq!(
+        node_visibility(&app, container),
+        Some(Visibility::Inherited)
+    );
+}
+
+fn triangle() -> Mesh {
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+    )
+}
+
+#[test]
+fn a_model_whose_material_is_gone_is_spawned_again() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (container, instance) = spawn_container(&mut app, root, &["top", "painted"]);
+    // spawned whole, not processed: no context yet
+    app.update();
+    let mesh = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(triangle());
+    let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+    let material = materials.add(StandardMaterial::default());
+    materials.remove(&material);
+    let painted = node(&mut app, "painted");
+    app.world_mut()
+        .entity_mut(painted)
+        .insert((Mesh3d(mesh), MeshMaterial3d(material)));
+    give_context(&mut app, root);
+
+    app.update();
+    // update_gltf spawns a container again once it has no GltfLoaded
+    assert!(app.world().get::<GltfLoaded>(container).is_none());
+
+    app.update();
+    assert!(!app
+        .world()
+        .resource::<SceneSpawner>()
+        .instance_is_ready(instance));
+}
+
+/// Nodes of every model that processing has reached.
+fn processed_nodes(app: &mut App) -> usize {
+    app.world_mut()
+        .query_filtered::<(), (With<Name>, With<ContainerEntity>)>()
+        .iter(app.world())
+        .count()
+}
+
+#[test]
+fn a_gltf_in_progress_finishes_before_the_next_one_starts() {
+    let mut app = app();
+    let (first_scene, second_scene) = (scene_root(&mut app), scene_root(&mut app));
+    let (first, _) = spawn_container(&mut app, first_scene, &["top", "a"]);
+    let (second, _) = spawn_container(&mut app, second_scene, &["top", "a"]);
+    app.update();
+    one_node_per_frame(&mut app);
+    // the later model starts first: the earlier one's scene has no context yet
+    give_context(&mut app, second_scene);
+    app.update();
+    give_context(&mut app, first_scene);
+    assert_eq!(processed_nodes(&mut app), 1);
+
+    // the earlier model comes first in the query: only the order processing keeps puts the
+    // started one before it
+    app.update();
+    assert!(is_processed(&app, second));
+    assert!(!is_processed(&app, first));
+    assert_eq!(processed_nodes(&mut app), 2);
+
+    app.update();
+    app.update();
+    assert!(is_processed(&app, first));
+}
+
+#[test]
+fn without_a_deadline_every_gltf_is_processed_at_once() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    give_context(&mut app, root);
+    let (first, _) = spawn_container(&mut app, root, &["top", "a", "b"]);
+    let (second, _) = spawn_container(&mut app, root, &["top", "a"]);
+
+    app.update();
+
+    assert!(is_processed(&app, first) && is_processed(&app, second));
+}
+
+#[test]
+fn removing_the_container_drops_its_progress() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (container, _) = spawn_container(&mut app, root, &["top", "a", "b"]);
+    app.update();
+    give_context(&mut app, root);
+    one_node_per_frame(&mut app);
+    app.update();
+    // processing has started: one node is done
+    assert_eq!(processed_nodes(&mut app), 1);
+    assert!(!is_processed(&app, container));
+
+    app.world_mut()
+        .entity_mut(container)
+        .remove::<GltfDefinition>();
+    app.update();
+
+    assert!(app.world().get::<GltfProcessing>(container).is_none());
+    // and its model, whose nodes processed so far already collide
+    assert!(!has_node(&mut app, "top"));
+    assert!(!has_node(&mut app, "a"));
+}
+
+/// What an animated model leaves on its container.
+fn animated(app: &mut App, container: Entity) {
+    app.world_mut().entity_mut(container).insert((
+        AnimationPlayer::default(),
+        AnimationGraphHandle::default(),
+        Clips {
+            default: None,
+            named: HashMap::default(),
+        },
+        PlaysOnce,
+    ));
+}
+
+fn is_animated(app: &App, container: Entity) -> bool {
+    let container = app.world().entity(container);
+    container.contains::<AnimationPlayer>()
+        || container.contains::<AnimationGraphHandle>()
+        || container.contains::<Clips>()
+        || container.contains::<PlaysOnce>()
+}
+
+#[test]
+fn a_model_without_animations_drops_the_player_of_the_model_it_replaces() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    give_context(&mut app, root);
+    let (container, _) = spawn_container(&mut app, root, &["node"]);
+    animated(&mut app, container);
+
+    app.update();
+
+    assert!(is_processed(&app, container));
+    assert!(!is_animated(&app, container));
+}
+
+#[test]
+fn removing_the_container_drops_its_player() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    give_context(&mut app, root);
+    let (container, _) = spawn_container(&mut app, root, &["node"]);
+    app.update();
+    animated(&mut app, container);
+
+    app.world_mut()
+        .entity_mut(container)
+        .remove::<GltfDefinition>();
+    app.update();
+
+    assert!(!is_animated(&app, container));
+}
+
+#[test]
+fn removing_the_container_while_its_model_spawns_leaves_nothing() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    give_context(&mut app, root);
+    // the spawner's deadline too: it writes one entity a frame
+    one_node_per_frame(&mut app);
+    let (container, instance) = spawn_container(&mut app, root, &["top", "a", "b"]);
+    app.update();
+    let spawner = |app: &App| {
+        app.world()
+            .resource::<SceneSpawner>()
+            .instance_is_ready(instance)
+    };
+    assert!(!spawner(&app));
+
+    app.world_mut()
+        .entity_mut(container)
+        .remove::<GltfDefinition>();
+    for _ in 0..4 {
+        app.update();
+    }
+
+    assert!(!spawner(&app));
+    assert!(!has_node(&mut app, "top"));
+    assert!(!has_node(&mut app, "a"));
+}
+
+#[test]
+fn a_model_with_nothing_to_process_does_not_wait_behind_one_in_progress() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (busy, _) = spawn_container(&mut app, root, &["top", "a", "b"]);
+    app.update();
+    give_context(&mut app, root);
+    one_node_per_frame(&mut app);
+    app.update();
+    let empty = spawn_empty_container(&mut app, root);
+
+    app.update();
+
+    assert!(is_processed(&app, empty));
+    assert!(!is_processed(&app, busy));
+}
+
+/// The name of the primitive `spawn_mesh_node` gives its node.
+const PRIMITIVE: &str = "mesh";
+
+/// A glTF container in `root` whose model is a node named `name` with one primitive, laid out
+/// as the loader does it: the node has the name and the extras, and its child, named
+/// [`PRIMITIVE`], has the mesh. Spawned whole and not processed: the scene has no context yet.
+fn spawn_mesh_node(app: &mut App, root: Entity, name: &str, mesh: Mesh) -> Entity {
+    let (container, _) = spawn_container(app, root, &[name, PRIMITIVE]);
+    app.update();
+    let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+    let primitive = node(app, PRIMITIVE);
+    app.world_mut().entity_mut(primitive).insert(Mesh3d(mesh));
+    container
+}
+
+/// Gives the spawned node named `name` the glTF extras `json`.
+fn give_extras(app: &mut App, name: &str, json: &str) {
+    let node = node(app, name);
+    app.world_mut().entity_mut(node).insert(GltfExtras {
+        value: json.to_owned(),
+    });
+}
+
+/// Sets the masks the container gives its visible and its invisible meshes.
+fn set_container_masks(
+    app: &mut App,
+    container: Entity,
+    visible: Option<u32>,
+    invisible: Option<u32>,
+) {
+    let mut definition = app
+        .world_mut()
+        .get_mut::<GltfDefinition>(container)
+        .expect("the container");
+    definition.0.visible_meshes_collision_mask = visible;
+    definition.0.invisible_meshes_collision_mask = invisible;
+}
+
+/// Processes the models of `root`, then gives the mask of the collider the primitive got.
+fn processed_collider_mask<T: ColliderType>(app: &mut App, root: Entity) -> Option<u32> {
+    give_context(app, root);
+    app.update();
+    let primitive = node(app, PRIMITIVE);
+    app.world()
+        .get::<MeshCollider<T>>(primitive)
+        .map(|collider| collider.collision_mask)
+}
+
+#[test]
+fn a_nodes_collider_mask_extra_beats_the_containers_mask() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+    set_container_masks(&mut app, container, None, Some(512));
+    give_extras(&mut app, "floor_collider", r#"{"dcl_collider_mask":256}"#);
+
+    assert_eq!(
+        processed_collider_mask::<CtCollider>(&mut app, root),
+        Some(256)
+    );
+}
+
+#[test]
+fn a_primitives_collider_mask_extra_is_read_too() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+    give_extras(&mut app, PRIMITIVE, r#"{"dcl_collider_mask":256}"#);
+
+    assert_eq!(
+        processed_collider_mask::<CtCollider>(&mut app, root),
+        Some(256)
+    );
+}
+
+#[test]
+fn the_extra_spelled_collision_mask_is_read_too() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+    give_extras(&mut app, "floor_collider", r#"{"dcl_collision_mask":256}"#);
+
+    assert_eq!(
+        processed_collider_mask::<CtCollider>(&mut app, root),
+        Some(256)
+    );
+}
+
+#[test]
+fn a_node_naming_its_mask_both_ways_gets_the_collider_mask_one() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+    give_extras(
+        &mut app,
+        "floor_collider",
+        r#"{"dcl_collider_mask":256,"dcl_collision_mask":512}"#,
+    );
+
+    assert_eq!(
+        processed_collider_mask::<CtCollider>(&mut app, root),
+        Some(256)
+    );
+}
+
+#[test]
+fn a_collider_mask_extra_that_is_not_a_u32_leaves_the_other_spelling() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+    give_extras(
+        &mut app,
+        "floor_collider",
+        r#"{"dcl_collider_mask":"256","dcl_collision_mask":512}"#,
+    );
+
+    assert_eq!(
+        processed_collider_mask::<CtCollider>(&mut app, root),
+        Some(512)
+    );
+}
+
+#[test]
+fn a_node_with_other_extras_leaves_the_containers_visible_mask() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "wall", triangle());
+    let pointer_only = ColliderLayer::ClPointer as u32;
+    set_container_masks(&mut app, container, Some(pointer_only), None);
+    give_extras(&mut app, "wall", r#"{"author":"someone"}"#);
+
+    assert_eq!(
+        processed_collider_mask::<CtCollider>(&mut app, root),
+        Some(pointer_only)
+    );
+}
+
+#[test]
+fn a_node_with_other_extras_leaves_the_containers_invisible_mask() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "wall_collider", triangle());
+    set_container_masks(&mut app, container, None, Some(512));
+    give_extras(&mut app, "wall_collider", r#"{"author":"someone"}"#);
+
+    assert_eq!(
+        processed_collider_mask::<CtCollider>(&mut app, root),
+        Some(512)
+    );
+}
+
+#[test]
+fn a_trigger_under_a_node_with_other_extras_gets_the_containers_invisible_mask() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let container = spawn_mesh_node(&mut app, root, "zone_trigger", triangle());
+    set_container_masks(&mut app, container, None, Some(512));
+    give_extras(&mut app, "zone_trigger", r#"{"author":"someone"}"#);
+
+    assert_eq!(
+        processed_collider_mask::<CtTrigger>(&mut app, root),
+        Some(512)
+    );
+}
+
+#[test]
+fn a_skinned_mesh_under_a_node_with_other_extras_gets_no_collider() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let skinned = triangle()
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+    spawn_mesh_node(&mut app, root, "arm_collider", skinned);
+    let primitive = node(&mut app, PRIMITIVE);
+    app.world_mut().entity_mut(primitive).insert(SkinnedMesh {
+        inverse_bindposes: Handle::default(),
+        joints: Vec::new(),
+    });
+    give_extras(&mut app, "arm_collider", r#"{"author":"someone"}"#);
+
+    assert_eq!(processed_collider_mask::<CtCollider>(&mut app, root), None);
+    // processed as a skinned mesh, which is what leaves it without a collider
+    assert!(app.world().get::<NoFrustumCulling>(primitive).is_some());
+}
+
+/// A container in `root` whose node `primitive` draws a new triangle, ready to be processed.
+fn spawn_triangle(app: &mut App, root: Entity, primitive: &str) -> (Entity, Handle<Mesh>) {
+    spawn_drawn_mesh(app, root, primitive, triangle())
+}
+
+/// A container in `root` whose node `primitive` draws `mesh`, ready to be processed.
+fn spawn_drawn_mesh(
+    app: &mut App,
+    root: Entity,
+    primitive: &str,
+    mesh: Mesh,
+) -> (Entity, Handle<Mesh>) {
+    let (container, _) = spawn_container(app, root, &[&format!("top_{primitive}"), primitive]);
+    app.update();
+    let mesh = app.world().resource::<AssetServer>().add(mesh);
+    let node = node(app, primitive);
+    app.world_mut()
+        .entity_mut(node)
+        .insert(Mesh3d(mesh.clone()));
+    (container, mesh)
+}
+
+/// The mesh the node `primitive` draws.
+fn drawn_mesh(app: &mut App, primitive: &str) -> AssetId<Mesh> {
+    let node = node(app, primitive);
+    app.world().get::<Mesh3d>(node).expect("a mesh").id()
+}
+
+#[test]
+fn two_scenes_with_the_same_mesh_draw_one_copy() {
+    let mut app = app();
+    let roots = [scene_root(&mut app), scene_root(&mut app)];
+    let primitives = ["primitive_a", "primitive_b"];
+    for (root, primitive) in roots.into_iter().zip(primitives) {
+        spawn_triangle(&mut app, root, primitive);
+    }
+    for root in roots {
+        give_context(&mut app, root);
+    }
+    app.update();
+
+    let [a, b] = primitives.map(|primitive| drawn_mesh(&mut app, primitive));
+    assert_eq!(a, b);
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+    for root in roots {
+        let lookup = app.world().get::<SceneResourceLookup>(root).unwrap();
+        assert_eq!(lookup.mesh_ids_by_hash.len(), 1);
+    }
+}
+
+#[test]
+fn without_a_salt_a_scene_takes_only_its_own_cached_mesh() {
+    let mut app = app();
+    // `getrandom` failing cannot be caused from a test
+    app.world_mut().resource_mut::<SharedMeshes>().hash_salt = None;
+    let [a, b] = [scene_root(&mut app), scene_root(&mut app)];
+
+    // scene A: two containers with the triangle
+    spawn_triangle(&mut app, a, "a_first");
+    spawn_triangle(&mut app, a, "a_second");
+    give_context(&mut app, a);
+    app.update();
+    let a_mesh = drawn_mesh(&mut app, "a_first");
+    assert_eq!(drawn_mesh(&mut app, "a_second"), a_mesh);
+
+    // scene B: one container with the same triangle
+    spawn_triangle(&mut app, b, "b_first");
+    give_context(&mut app, b);
+    app.update();
+    let b_mesh = drawn_mesh(&mut app, "b_first");
+    assert_ne!(b_mesh, a_mesh);
+
+    // a later container of A
+    let context = app
+        .world_mut()
+        .entity_mut(a)
+        .take::<RendererSceneContext>()
+        .expect("a context");
+    let (_, a_later) = spawn_triangle(&mut app, a, "a_later");
+    app.world_mut().entity_mut(a).insert(context);
+    app.update();
+    let lookup = app.world().get::<SceneResourceLookup>(a).unwrap();
+    assert!(lookup
+        .mesh_ids_by_hash
+        .values()
+        .any(|id| *id == a_later.id()));
+    assert_eq!(drawn_mesh(&mut app, "a_later"), a_later.id());
+}
+
+/// Frames enough for a dropped asset's removal to reach the cache.
+fn settle(app: &mut App) {
+    for _ in 0..3 {
+        app.update();
+    }
+}
+
+#[test]
+fn a_shared_mesh_stays_until_the_last_scene_drawing_it_goes() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let roots = [scene_root(&mut app), scene_root(&mut app)];
+    let containers = [("primitive_a", roots[0]), ("primitive_b", roots[1])]
+        .map(|(primitive, root)| spawn_triangle(&mut app, root, primitive).0);
+    for root in roots {
+        give_context(&mut app, root);
+    }
+    app.update();
+    let shared_mesh = drawn_mesh(&mut app, "primitive_b");
+    assert_eq!(drawn_mesh(&mut app, "primitive_a"), shared_mesh);
+
+    app.world_mut().despawn(containers[0]);
+    settle(&mut app);
+    assert_eq!(drawn_mesh(&mut app, "primitive_b"), shared_mesh);
+    assert!(app.world().resource::<Assets<Mesh>>().contains(shared_mesh));
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+
+    app.world_mut().despawn(containers[1]);
+    settle(&mut app);
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 0);
+}
+
+#[test]
+fn a_shared_mesh_that_loads_again_is_converted_again() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let roots = [scene_root(&mut app), scene_root(&mut app)];
+    for (primitive, root) in [("primitive_a", roots[0]), ("primitive_b", roots[1])] {
+        spawn_triangle(&mut app, root, primitive);
+    }
+    for root in roots {
+        give_context(&mut app, root);
+    }
+    app.update();
+    let shared_mesh = drawn_mesh(&mut app, "primitive_b");
+
+    // a model loading again puts its unconverted mesh under the labeled id, as the asset server
+    // does: the asset replaced in place, then its load reported
+    let mut loaded = triangle()
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+    loaded.asset_usage = RenderAssetUsages::MAIN_WORLD;
+    app.world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .insert(shared_mesh, loaded);
+    app.world_mut()
+        .send_event(AssetEvent::LoadedWithDependencies { id: shared_mesh });
+    app.update();
+
+    let mesh = app
+        .world()
+        .resource::<Assets<Mesh>>()
+        .get(shared_mesh)
+        .expect("the shared mesh");
+    assert!(mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none());
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_none());
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}
+
+/// A triangle with joints and weights, in main-world memory only, as the scene loader loads it.
+fn loaded_jointed_triangle() -> Mesh {
+    let mut mesh = triangle()
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+    mesh.asset_usage = RenderAssetUsages::MAIN_WORLD;
+    mesh
+}
+
+#[test]
+fn the_same_data_skinned_and_unskinned_is_not_shared() {
+    let mut app = app();
+    let roots = [scene_root(&mut app), scene_root(&mut app)];
+    spawn_drawn_mesh(&mut app, roots[0], "skinned", loaded_jointed_triangle());
+    spawn_drawn_mesh(&mut app, roots[1], "unskinned", loaded_jointed_triangle());
+    let skinned = node(&mut app, "skinned");
+    app.world_mut().entity_mut(skinned).insert(SkinnedMesh {
+        inverse_bindposes: Handle::default(),
+        joints: Vec::new(),
+    });
+    for root in roots {
+        give_context(&mut app, root);
+    }
+    app.update();
+
+    assert_ne!(
+        drawn_mesh(&mut app, "skinned"),
+        drawn_mesh(&mut app, "unskinned")
+    );
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 2);
+}
+
+#[test]
+fn a_colliders_part_and_a_visuals_part_of_the_same_data_keep_their_own_meshes() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (colliders, _) = spawn_drawn_mesh(&mut app, root, "colliders", loaded_jointed_triangle());
+    app.world_mut()
+        .entity_mut(colliders)
+        .insert(GltfPart::Colliders);
+    let (visuals, _) = spawn_drawn_mesh(&mut app, root, "visuals", loaded_jointed_triangle());
+    app.world_mut()
+        .entity_mut(visuals)
+        .insert(GltfPart::Visuals);
+    give_context(&mut app, root);
+    app.update();
+
+    let lookup = app.world().get::<SceneResourceLookup>(root).unwrap();
+    assert_eq!(lookup.mesh_ids_by_hash.len(), 2);
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    for (&(_, drawn), &id) in &lookup.mesh_ids_by_hash {
+        let usage = meshes.get(id).expect("a mesh").asset_usage;
+        assert_eq!(usage.contains(RenderAssetUsages::RENDER_WORLD), drawn);
+    }
+}
+
+#[test]
+fn a_converted_mesh_is_not_changed_by_its_load_event() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let roots = [scene_root(&mut app), scene_root(&mut app)];
+    for (primitive, root) in [("primitive_a", roots[0]), ("primitive_b", roots[1])] {
+        spawn_drawn_mesh(&mut app, root, primitive, loaded_jointed_triangle());
+    }
+    for root in roots {
+        give_context(&mut app, root);
+    }
+    app.update();
+    let shared_mesh = drawn_mesh(&mut app, "primitive_b");
+
+    // a first load's event, which the asset server sends after processing converted the mesh
+    let mut cursor = app
+        .world()
+        .resource::<Events<AssetEvent<Mesh>>>()
+        .get_cursor_current();
+    app.world_mut()
+        .send_event(AssetEvent::LoadedWithDependencies { id: shared_mesh });
+    app.update();
+
+    let events = app.world().resource::<Events<AssetEvent<Mesh>>>();
+    assert!(!cursor
+        .read(events)
+        .any(|event| *event == AssetEvent::Modified { id: shared_mesh }));
+}
+
+/// What a `MeshRenderer` of `root` draws for `mesh`: `update_mesh`'s call.
+fn renderer_mesh(app: &mut App, root: Entity, mesh: &Handle<Mesh>) -> Option<ProcessedMesh> {
+    let world = app.world_mut();
+    world.resource_scope(|world, mut shared: Mut<SharedMeshes>| {
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            let asset_server = world.resource::<AssetServer>().clone();
+            let mut lookup = world
+                .get_mut::<SceneResourceLookup>(root)
+                .expect("a lookup");
+            shared
+                .get_or_convert(
+                    mesh,
+                    false,
+                    true,
+                    false,
+                    &mut lookup,
+                    false,
+                    &mut meshes,
+                    &asset_server,
+                )
+                .map(|(mesh, ..)| mesh)
+        })
+    })
+}
+
+fn assert_drawable_without_joints(app: &App, id: AssetId<Mesh>) {
+    let mesh = app
+        .world()
+        .resource::<Assets<Mesh>>()
+        .get(id)
+        .expect("the mesh");
+    assert!(mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none());
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_none());
+}
+
+#[test]
+fn a_mesh_renderer_after_a_container_hit_draws_the_shared_converted_mesh() {
+    let mut app = app();
+    let [a, b] = [scene_root(&mut app), scene_root(&mut app)];
+    spawn_drawn_mesh(&mut app, a, "a", loaded_jointed_triangle());
+    give_context(&mut app, a);
+    app.update();
+    let shared_mesh = drawn_mesh(&mut app, "a");
+
+    // scene B's own copy of the same data, which its container takes from the cache
+    let (_, b_own) = spawn_drawn_mesh(&mut app, b, "b", loaded_jointed_triangle());
+    give_context(&mut app, b);
+    app.update();
+    assert_eq!(drawn_mesh(&mut app, "b"), shared_mesh);
+
+    let drawn = renderer_mesh(&mut app, b, &b_own).expect("a mesh");
+    assert_eq!(drawn.handle().id(), shared_mesh);
+    assert_drawable_without_joints(&app, shared_mesh);
+    let own = app.world().resource::<Assets<Mesh>>().get(&b_own).unwrap();
+    assert!(!own.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}
+
+#[test]
+fn a_mesh_renderer_first_converts_and_the_container_reuses_it() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (_, source) = spawn_drawn_mesh(&mut app, root, "node", loaded_jointed_triangle());
+    // the renderer comes before the container's processing, which waits for the context
+    app.world_mut()
+        .entity_mut(root)
+        .insert(SceneResourceLookup::default());
+    app.update();
+    let drawn = renderer_mesh(&mut app, root, &source).expect("a mesh");
+    assert_drawable_without_joints(&app, drawn.handle().id());
+
+    give_context(&mut app, root);
+    app.update();
+    assert_eq!(drawn_mesh(&mut app, "node"), drawn.handle().id());
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}
+
+#[test]
+fn a_reloaded_mesh_a_mesh_renderer_converted_is_converted_again() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let root = scene_root(&mut app);
+    give_context(&mut app, root);
+    let source = app
+        .world()
+        .resource::<AssetServer>()
+        .add(loaded_jointed_triangle());
+    app.update();
+    let drawn = renderer_mesh(&mut app, root, &source).expect("a mesh");
+
+    // a model loading again puts its unconverted mesh under the labeled id
+    app.world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .insert(&source, loaded_jointed_triangle());
+    app.world_mut()
+        .send_event(AssetEvent::LoadedWithDependencies { id: source.id() });
+    app.update();
+
+    assert_drawable_without_joints(&app, drawn.handle().id());
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}

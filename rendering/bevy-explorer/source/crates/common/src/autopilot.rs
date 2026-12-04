@@ -18,8 +18,10 @@
 use bevy::prelude::*;
 
 use crate::structs::{AppConfig, PermissionType, PermissionValue};
+pub use system_api_types::launch_options::AUTOPILOT_MAX_AVATARS;
 
-/// Real-time seconds the autopilot stands at spawn while measuring.
+/// Real-time seconds the autopilot measures: standing at spawn, or walking in with
+/// `--autopilot-walk-to` (`src/autopilot/walk.rs`).
 pub const MEASURE_SECONDS: f64 = 90.0;
 
 /// Real-time seconds from launch to arriving in world before the run fails.
@@ -42,6 +44,13 @@ pub struct Autopilot {
     /// for [`MEASURE_SECONDS`]. Without one the run ends on arriving in world; that is the
     /// harness's warm-up launch, which also creates the stored guest on a new machine.
     pub measure: bool,
+}
+
+/// `--autopilot-avatars` (`?autopilotAvatars` on the web) in a measured run: the avatar crate
+/// spawns `count` demo avatars on the first `Measuring` frame, so building them is measured.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct AutopilotCrowd {
+    pub count: usize,
 }
 
 /// Where the autopilot's run stands; inserted with [`Autopilot`].

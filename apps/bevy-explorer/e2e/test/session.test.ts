@@ -3,8 +3,27 @@ import { describe, test } from 'node:test'
 import { ConsoleError, FakeConsole } from '../driver/console.ts'
 import { Explorer, type WorldState } from '../driver/explorer.ts'
 import { type AuthIdentity, addressOf } from '../driver/identity.ts'
-import { MAX_BOOTS, arrive, closeSessions, openSession, parsePosition, sameRealm, signIn } from '../driver/session.ts'
+import { MAX_BOOTS, NO_LANDING_POLLS, arrive, closeSession, closeSessions, enterWorld, keepBootFailure, openSession, parsePosition, sameRealm, signIn } from '../driver/session.ts'
 import type { Target } from '../driver/target.ts'
+import { BootError } from '../driver/web.ts'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+describe('keepBootFailure', () => {
+  test("keeps the page's console with its credentials replaced", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'e2e-boot-'))
+    try {
+      const error = new BootError('the console never came', ['booting', 'connecting to livekit:wss://rooms.example.test/r?access_token=tok3n'], undefined)
+      await keepBootFailure(1, error, dir)
+      const kept = await readFile(path.join(dir, 'boot-1.console.txt'), 'utf8')
+      assert.ok(kept.includes('access_token=REDACTED'), kept)
+      assert.ok(!kept.includes('tok3n'), kept)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 function world(overrides: Partial<WorldState> = {}): string {
   return JSON.stringify({
@@ -54,18 +73,20 @@ describe('arrive', () => {
     assert.deepEqual(fake.sent('changerealm'), [])
   })
 
+  const ARRIVED = JSON.stringify({ location: [100, 100], arrived: true, sceneReady: false, sceneHash: null, sceneState: 'none', renderedFrames: 0, settleMs: 5, settled: true })
+
   test('teleports to the parcel in the same realm', async () => {
     let arrivals = 1
     const fake = new FakeConsole({
       world_state: () => world({ arrivals, position: arrivals === 1 ? [8, 0, 8] : [1608, 0, 1608] }),
       teleport: () => {
         arrivals = 2
-        return 'new location: (100, 100)'
+        return ARRIVED
       }
     })
     const state = await arrive(new Explorer(fake), 'https://peer.example.test', '100,100')
     assert.equal(state.arrivals, 2)
-    assert.deepEqual(fake.sent('teleport'), ['/teleport 100 100'])
+    assert.deepEqual(fake.sent('teleport'), ['/teleport 100 100 --wait --timeout-seconds 100'])
     assert.deepEqual(fake.sent('changerealm'), [])
   })
 
@@ -81,13 +102,56 @@ describe('arrive', () => {
       },
       teleport: () => {
         arrivals = 3
-        return 'new location: (100, 100)'
+        return ARRIVED
       }
     })
     const state = await arrive(new Explorer(fake), 'https://zone.example.test', '100,100')
     assert.equal(state.arrivals, 3)
     assert.deepEqual(fake.sent('changerealm'), ['/changerealm https://zone.example.test'])
-    assert.deepEqual(fake.sent('teleport'), ['/teleport 100 100'])
+    assert.deepEqual(fake.sent('teleport'), ['/teleport 100 100 --wait --timeout-seconds 100'])
+  })
+})
+
+describe('enterWorld', () => {
+  const control = (name: string) => JSON.stringify({ found: true, role: 'button', name, text: name, disabled: false, visible: true, actionable: true, x: 10, y: 20, width: 40, height: 30, input: 'trusted' })
+  const nameOf = (line: string): string => (JSON.parse(line.slice(line.indexOf(' ') + 1)) as { name: string }).name
+
+  test('presses Jump In when the lobby shows it, and touches no layout', async () => {
+    let jumped = false
+    const fake = new FakeConsole({
+      world_state: () => world({ inWorld: jumped }),
+      hud_read: (line) => (nameOf(line) === 'Jump In' ? control('Jump In') : '{"found":false}'),
+      hud_wait: (line) => control(nameOf(line)),
+      hud_click: (line) => {
+        jumped = nameOf(line) === 'Jump In'
+        return control(nameOf(line))
+      }
+    })
+    await enterWorld(new Explorer(fake), 5_000, 1)
+    assert.deepEqual(fake.sent('hud_click').map(nameOf), ['Jump In'])
+  })
+
+  test('a stored layout without the Landing card is put back to the shipped one once, then Jump In', async () => {
+    let saved = false
+    let jumped = false
+    const fake = new FakeConsole({
+      world_state: () => world({ inWorld: jumped, worldHeld: !jumped }),
+      hud_read: (line) => {
+        const name = nameOf(line)
+        if (name === 'Jump In') return saved ? control(name) : '{"found":false}'
+        return name === 'Customize lobby layout' ? control(name) : '{"found":false}'
+      },
+      hud_wait: (line) => control(nameOf(line)),
+      hud_click: (line) => {
+        const name = nameOf(line)
+        if (name === 'SAVE') saved = true
+        if (name === 'Jump In') jumped = true
+        return control(name)
+      }
+    })
+    await enterWorld(new Explorer(fake), 5_000, 1)
+    assert.deepEqual(fake.sent('hud_click').map(nameOf), ['Customize lobby layout', 'Reset to Default', 'SAVE', 'Jump In'])
+    assert.equal(fake.sent('hud_read').filter((line) => nameOf(line) === 'Customize lobby layout').length, NO_LANDING_POLLS)
   })
 })
 
@@ -117,6 +181,20 @@ describe('signIn', () => {
     assert.match(line!, /^\/hud_login \S+ --name e2etester --look 1 --guest --realm https:\/\/realm\.example\.test --position 0,0$/)
     assert.notEqual(identityOf(line!).authChain[0]!.payload, addressOf(account))
     assert.deepEqual(fake.sent('login_guest'), [])
+  })
+
+  test("a web unsigned guest is the engine's /login_guest, with no HUD sign-in and no wait for a world", async () => {
+    const fake = new FakeConsole({ hud_login: landed, login_guest: '', world_state: () => world({ inWorld: false, worldHeld: true }) })
+    const state = await signIn(new Explorer(fake), web, 'unsigned-guest')
+    assert.deepEqual(fake.sent('hud_login'), [])
+    assert.deepEqual(fake.sent('login_guest'), ['/login_guest'])
+    assert.equal(state.signedIn, true)
+  })
+
+  test('on the standalone an unsigned guest is the engine\'s /login_guest', async () => {
+    const fake = new FakeConsole({ login_guest: '', world_state: () => world() })
+    await signIn(new Explorer(fake), target, 'unsigned-guest')
+    assert.deepEqual(fake.sent('login_guest'), ['/login_guest'])
   })
 
   test("a web sign-in the HUD refuses fails the boot with the HUD's reason, the identity redacted", async () => {
@@ -174,5 +252,9 @@ describe('openSession', () => {
       console.error = original
       await closeSessions()
     }
+  })
+
+  test('closing a session never opened does nothing', async () => {
+    await closeSession({ signIn: 'unsigned-guest' }, target)
   })
 })

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use futures::future::join_all;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 
 use super::chain::CouponChainReader;
 use super::contracts::{CouponContracts, coupon_contracts, find_coupon_contracts};
@@ -23,6 +23,7 @@ use super::types::{
     DEFAULT_PAGE_LIMIT, DbCouponWithState, MAX_COUPON_COLLECTIONS, MAX_COUPON_DURATION_MS,
     MAX_COUPON_SCHEDULE_AHEAD_MS, MAX_DISCOUNT_PPM, MIN_DISCOUNT_PPM,
 };
+use crate::jobs::JobContext;
 use crate::market::listings::{TradeChecksInput, checks_json, network_for_chain};
 
 /// The SQL of the old `sql.rs`, on v2's schema: `shop.coupons` and
@@ -48,11 +49,18 @@ mod sql {
          ) \
          SELECT id::text, created_at FROM c";
 
+    /// The refreshed state, stored only over the state the refresh selected
+    /// the coupon with (`$5`, its `checked_at`; NULL for none): a read that
+    /// began before another write of the row does not replace that write.
+    /// Of two overlapping refreshes that selected the same state, the first
+    /// to write is kept, which may be the older chain read; uses, `cancelled`
+    /// and `revoked` only grow on chain, so the next refresh stores the rest.
     pub const UPSERT_COUPON_STATE: &str = "INSERT INTO shop.coupon_state (coupon_id, uses, cancelled, revoked, checked_at) \
          VALUES ($1::uuid, $2, $3, $4, timezone('UTC', now())) \
          ON CONFLICT (coupon_id) DO UPDATE SET \
            uses = EXCLUDED.uses, cancelled = EXCLUDED.cancelled, \
-           revoked = EXCLUDED.revoked, checked_at = EXCLUDED.checked_at";
+           revoked = EXCLUDED.revoked, checked_at = EXCLUDED.checked_at \
+         WHERE shop.coupon_state.checked_at = $5";
 
     const SELECT_WITH_STATE: &str = "SELECT c.id::text AS id, c.network, c.chain_id, c.signer, c.signature, c.state_key, \
                 c.coupon_manager, c.coupon_address, c.checks, c.discount_type, c.discount_ppm, \
@@ -87,9 +95,19 @@ mod sql {
         )
     }
 
-    /// Who created each collection on the coupon's own chain, from the
-    /// collections mirror (the same address on another chain is another contract).
-    pub const COLLECTION_CREATORS: &str = "SELECT contract_address, creator FROM shop.collections WHERE contract_address = ANY($1) AND chain_id = $2";
+    /// Who created each collection on the coupon's own chain (the same
+    /// address on another chain is another contract), with the catalogue
+    /// state of the chain's network (`$3`) in the same statement: one row per
+    /// collection found, or one row of state alone.
+    pub static COLLECTION_CREATORS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "SELECT {columns}, c.contract_address AS collection, c.creator \
+             FROM (SELECT $3::text AS network) AS n {joins} \
+             LEFT JOIN shop.collections c ON c.contract_address = ANY($1) AND c.chain_id = $2",
+            columns = crate::market::catalogue::STATE_COLUMNS,
+            joins = *crate::market::catalogue::STATE_JOINS,
+        )
+    });
 }
 
 const REFRESH_BATCH: i64 = 200;
@@ -127,6 +145,32 @@ pub struct ValidatedCoupon {
     pub signature: String,
     pub hashed_signature: [u8; 32],
     pub state_key: [u8; 32],
+}
+
+/// A coupon body past every local check ([`CouponsComponent::prepare`]),
+/// with the keys derived from it. `hashed_signature` and `state_key` are
+/// the unique keys its row is stored under; `digest_key` is `None` when the
+/// digest state key could not be derived (refused as an invalid signature
+/// at admission, after the manager's allow-list and index answers, as the
+/// POST always refused it).
+#[derive(Debug)]
+pub struct Prepared {
+    pub creation: CouponCreation,
+    pub signer: String,
+    pub validated: ValidatedCoupon,
+    pub hashed_signature: String,
+    pub state_key: String,
+    digest_key: Option<String>,
+}
+
+/// What a job's admission adds to the POST's: the lease it runs under,
+/// checked last before the commit, and the time before which a coupon that
+/// already took effect has its favorite-discount announcement closed in the
+/// same transaction (history is never announced).
+pub struct JobAdmission<'a> {
+    /// The job's context; `None` where the job runs without leases (tests).
+    pub ctx: Option<&'a JobContext>,
+    pub close_announcement_before: Option<NaiveDateTime>,
 }
 
 fn normalize_collections(collections: &[String]) -> Result<Vec<String>, CouponError> {
@@ -286,17 +330,16 @@ impl CouponsComponent {
         Self { pool, chain }
     }
 
-    pub async fn add_coupon(
-        &self,
+    /// Every check a coupon body passes without the database or the chain
+    /// ([`validate_creation`] for `signer`), and the keys its admission and
+    /// its held lookup use, all derived here: nothing an upstream reported
+    /// about the coupon (its id, root or manager) is taken on trust.
+    pub fn prepare(
         coupon: CouponCreation,
         signer: &str,
         now_ms: i64,
-    ) -> Result<Coupon, CouponError> {
+    ) -> Result<Prepared, CouponError> {
         let validated = validate_creation(&coupon, signer, now_ms)?;
-
-        self.validate_creator(signer, &validated.collections, coupon.chain_id)
-            .await?;
-
         let state_key = to_hex32(validated.state_key);
         let digest_key = coupon_signing_hash(
             coupon.chain_id,
@@ -305,18 +348,73 @@ impl CouponsComponent {
             &coupon.coupon_address,
             &validated.data,
         )
-        .map_err(|_| CouponError::InvalidSignature)
-        .and_then(|digest| {
-            digest_coupon_state_key(signer, digest)
-                .map_err(|_| CouponError::InvalidSignature)
-                .map(to_hex32)
-        });
+        .ok()
+        .and_then(|digest| digest_coupon_state_key(signer, digest).ok())
+        .map(to_hex32);
+        Ok(Prepared {
+            signer: signer.to_owned(),
+            hashed_signature: to_hex32(validated.hashed_signature),
+            creation: coupon,
+            validated,
+            state_key,
+            digest_key,
+        })
+    }
+
+    /// The signer created every collection the coupon covers, on its chain
+    /// (the collections mirror, or the collections index's authorizing
+    /// publication on a network it owns).
+    pub async fn check_creator(&self, prepared: &Prepared) -> Result<(), CouponError> {
+        self.validate_creator(
+            &prepared.signer,
+            &prepared.validated.collections,
+            prepared.creation.chain_id,
+        )
+        .await
+    }
+
+    /// Whether this node already stores the coupon, under any of the keys
+    /// its insert is unique on.
+    pub async fn is_held(&self, prepared: &Prepared) -> Result<bool, CouponError> {
+        let held: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM shop.coupons \
+             WHERE signature = $1 OR hashed_signature = $2 OR state_key = $3 LIMIT 1",
+        )
+        .bind(&prepared.validated.signature)
+        .bind(&prepared.hashed_signature)
+        .bind(&prepared.state_key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(held.is_some())
+    }
+
+    /// Asks the coupon's manager what [`prepare`](Self::prepare) cannot
+    /// know (the coupon contract allowed, the signature indexes current, the
+    /// coupon not cancelled and with uses left) and stores the coupon with
+    /// that state in one transaction. A job's admission (`job`) checks its
+    /// lease fence last before the commit, and may close the coupon's
+    /// favorite-discount announcement in the same transaction.
+    pub async fn admit(
+        &self,
+        prepared: Prepared,
+        now_ms: i64,
+        job: Option<&JobAdmission<'_>>,
+    ) -> Result<Coupon, CouponError> {
+        let Prepared {
+            creation: coupon,
+            signer,
+            validated,
+            state_key,
+            digest_key,
+            hashed_signature,
+        } = prepared;
+        let signer = signer.as_str();
 
         // The three manager reads are independent; their results are checked in the original
         // order so a coupon failing several checks still gets the same error as before.
         let state_fut = async {
             match &digest_key {
-                Ok(digest_key) => self
+                Some(digest_key) => self
                     .chain
                     .read_state(
                         coupon.chain_id,
@@ -325,7 +423,7 @@ impl CouponsComponent {
                     )
                     .await
                     .map(Some),
-                Err(_) => Ok(None),
+                None => Ok(None),
             }
         };
         let (allowed, indexes, chain_state) = tokio::join!(
@@ -359,14 +457,19 @@ impl CouponsComponent {
             return Err(CouponError::InvalidSignatureIndex);
         }
 
-        digest_key?;
+        if digest_key.is_none() {
+            return Err(CouponError::InvalidSignature);
+        }
         let chain_state = chain_state
             .map_err(|e| CouponError::Internal(e.to_string()))?
             .ok_or_else(|| CouponError::Internal("coupon state was not read".to_string()))?;
         if chain_state.cancelled {
             return Err(CouponError::AlreadyUnusable(ALREADY_CANCELLED.to_string()));
         }
-        if chain_state.uses >= coupon.checks.uses as i64 {
+        let signed_uses = i64::try_from(coupon.checks.uses).map_err(|_| {
+            CouponError::InvalidChecks(format!("uses {} is past i64", coupon.checks.uses))
+        })?;
+        if chain_state.uses >= signed_uses {
             return Err(CouponError::AlreadyUnusable(NO_USES_LEFT.to_string()));
         }
         // The indexes were just checked against the manager, so nothing is revoked yet.
@@ -384,26 +487,35 @@ impl CouponsComponent {
             CouponError::InvalidChecks(format!("unrepresentable time {}", coupon.checks.expiration))
         })?;
 
+        let chain_id = i32::try_from(coupon.chain_id)
+            .map_err(|_| CouponError::UnsupportedChain(coupon.chain_id))?;
+        let discount_type = i16::try_from(coupon.discount_type)
+            .map_err(|_| CouponError::InvalidDiscount(ONLY_PERCENTAGE_DISCOUNTS.to_string()))?;
+        let discount_ppm = i32::try_from(coupon.discount)
+            .map_err(|_| CouponError::InvalidDiscount(discount_out_of_bounds()))?;
+        let state_uses = uses_column(state.uses)?;
+
+        let mut tx = self.pool.begin().await?;
         let inserted: (String, NaiveDateTime) = sqlx::query_as(sql::INSERT_COUPON_WITH_STATE)
             .bind(&validated.network)
-            .bind(coupon.chain_id as i32)
+            .bind(chain_id)
             .bind(coupon.signer.to_lowercase())
             .bind(&validated.signature)
-            .bind(to_hex32(validated.hashed_signature))
+            .bind(&hashed_signature)
             .bind(&state_key)
             .bind(validated.contracts.coupon_manager.address.to_lowercase())
             .bind(coupon.coupon_address.to_lowercase())
             .bind(&checks)
-            .bind(coupon.discount_type as i16)
-            .bind(coupon.discount as i32)
+            .bind(discount_type)
+            .bind(discount_ppm)
             .bind(to_hex32(validated.root))
             .bind(&validated.collections)
             .bind(effective_since.naive_utc())
             .bind(expires_at.naive_utc())
-            .bind(state.uses as i32)
+            .bind(state_uses)
             .bind(state.cancelled)
             .bind(state.revoked)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(|e| {
                 if is_unique_violation(&e) {
@@ -413,37 +525,77 @@ impl CouponsComponent {
                 }
             })?;
         let (id, created_at) = inserted;
+        if let Some(job) = job {
+            if let Some(before) = job.close_announcement_before
+                && effective_since.naive_utc() <= before
+            {
+                sqlx::query(
+                    "INSERT INTO shop.coupon_favorites_announcement (coupon_id, notified_at) \
+                     VALUES ($1::uuid, $2) ON CONFLICT (coupon_id) DO NOTHING",
+                )
+                .bind(&id)
+                .bind(ms_to_utc(now_ms).map(|t| t.naive_utc()))
+                .execute(&mut *tx)
+                .await?;
+            }
+            // Last before the commit: a pass whose lease another process took stores nothing.
+            // Only a lease another acquisition claimed is `Fenced`; a check that failed is the
+            // database's error, not proof the pass is stale.
+            if let Some(ctx) = job.ctx {
+                ctx.check_fence(&mut tx).await.map_err(|e| match e {
+                    crate::jobs::FenceError::Database(db) => CouponError::Db(db),
+                    stale @ crate::jobs::FenceError::Fenced { .. } => {
+                        CouponError::Fenced(stale.to_string())
+                    }
+                })?;
+            }
+        }
+        tx.commit().await?;
 
         tracing::info!(
             coupon = %id,
             signer = %signer,
             collections = validated.collections.len(),
+            imported = job.is_some(),
             "coupon created"
         );
 
         let row = DbCouponWithState {
             id,
             network: validated.network,
-            chain_id: coupon.chain_id as i32,
+            chain_id,
             signer: coupon.signer.to_lowercase(),
             signature: validated.signature,
             state_key,
             coupon_manager: validated.contracts.coupon_manager.address.to_lowercase(),
             coupon_address: coupon.coupon_address.to_lowercase(),
             checks,
-            discount_type: coupon.discount_type as i16,
-            discount_ppm: coupon.discount as i32,
+            discount_type,
+            discount_ppm,
             root: to_hex32(validated.root),
             collections: validated.collections,
             effective_since: effective_since.naive_utc(),
             expires_at: expires_at.naive_utc(),
             created_at,
-            state_uses: Some(state.uses as i32),
+            state_uses: Some(state_uses),
             state_cancelled: Some(state.cancelled),
             state_revoked: Some(state.revoked),
             state_checked_at: ms_to_utc(now_ms).map(|t| t.naive_utc()),
         };
         Ok(to_coupon(&row, now_ms))
+    }
+
+    /// `POST /v1/coupons` after its signed fetch: the local checks, the
+    /// creator, then the manager and the insert, in that order.
+    pub async fn add_coupon(
+        &self,
+        coupon: CouponCreation,
+        signer: &str,
+        now_ms: i64,
+    ) -> Result<Coupon, CouponError> {
+        let prepared = Self::prepare(coupon, signer, now_ms)?;
+        self.check_creator(&prepared).await?;
+        self.admit(prepared, now_ms, None).await
     }
 
     async fn validate_creator(
@@ -452,15 +604,37 @@ impl CouponsComponent {
         collections: &[String],
         chain_id: i64,
     ) -> Result<(), CouponError> {
-        let rows: Vec<(String, Option<String>)> = sqlx::query_as(sql::COLLECTION_CREATORS)
+        let network = u64::try_from(chain_id)
+            .ok()
+            .and_then(crate::evm::contracts_addrs::mirror_network)
+            .unwrap_or("");
+        let chain_id_col =
+            i32::try_from(chain_id).map_err(|_| CouponError::UnsupportedChain(chain_id))?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql::COLLECTION_CREATORS.as_str()))
             .bind(collections)
-            .bind(chain_id as i32)
+            .bind(chain_id_col)
+            .bind(network)
             .fetch_all(&self.pool)
             .await?;
-        let creators: HashMap<String, Option<String>> = rows
-            .into_iter()
-            .map(|(id, creator)| (id.to_lowercase(), creator.map(|c| c.to_lowercase())))
-            .collect();
+        // On a network the collections index owns, a coupon is authorized
+        // only under its authorizing publication.
+        if let Some(first) = rows.first() {
+            let state = crate::market::catalogue::NetworkState::from_row(first)?;
+            if let Some(Err(why)) = state.owned_verdict(
+                chain_id,
+                crate::market::catalogue::Purpose::Authorize,
+                Utc::now(),
+            ) {
+                return Err(CouponError::CatalogueUnavailable(why));
+            }
+        }
+        let mut creators: HashMap<String, Option<String>> = HashMap::new();
+        for row in &rows {
+            if let Some(id) = row.try_get::<Option<String>, _>("collection")? {
+                let creator: Option<String> = row.try_get("creator")?;
+                creators.insert(id.to_lowercase(), creator.map(|c| c.to_lowercase()));
+            }
+        }
         let signer = signer.to_lowercase();
         for collection in collections {
             if creators.get(collection).and_then(|c| c.as_deref()) != Some(signer.as_str()) {
@@ -588,10 +762,15 @@ impl CouponsComponent {
                             cancelled: state.cancelled,
                             revoked,
                         },
+                        row.state_checked_at,
                     )
                     .await
                 {
-                    Ok(()) => refreshed += 1,
+                    Ok(true) => refreshed += 1,
+                    Ok(false) => tracing::info!(
+                        coupon = %row.id,
+                        "coupon state written since this refresh read it; keeping the newer state"
+                    ),
                     Err(e) => {
                         tracing::warn!(error = %e, coupon = %row.id, "could not store the refreshed coupon state")
                     }
@@ -609,15 +788,23 @@ impl CouponsComponent {
         Ok(refreshed)
     }
 
-    async fn upsert_state(&self, id: &str, state: CouponStoredState) -> Result<(), sqlx::Error> {
-        sqlx::query(sql::UPSERT_COUPON_STATE)
+    /// Stores `state` over the state read at `read_checked_at`; `false` when
+    /// the row was written since, which leaves it as it is.
+    async fn upsert_state(
+        &self,
+        id: &str,
+        state: CouponStoredState,
+        read_checked_at: Option<NaiveDateTime>,
+    ) -> Result<bool, CouponError> {
+        let stored = sqlx::query(sql::UPSERT_COUPON_STATE)
             .bind(id)
-            .bind(state.uses as i32)
+            .bind(uses_column(state.uses)?)
             .bind(state.cancelled)
             .bind(state.revoked)
+            .bind(read_checked_at)
             .execute(&self.pool)
-            .await
-            .map(|_| ())
+            .await?;
+        Ok(stored.rows_affected() == 1)
     }
 }
 
@@ -642,6 +829,12 @@ pub(super) fn state_keys_of(row: &DbCouponWithState) -> Option<Vec<String>> {
         to_hex32(digest_coupon_state_key(&row.signer, digest).ok()?),
         row.state_key.clone(),
     ])
+}
+
+/// Consumed uses as the `integer` column that stores them.
+fn uses_column(uses: i64) -> Result<i32, CouponError> {
+    i32::try_from(uses)
+        .map_err(|_| CouponError::Internal(format!("coupon uses {uses} do not fit their column")))
 }
 
 fn index_key(row: &DbCouponWithState) -> String {
@@ -689,5 +882,117 @@ pub fn to_coupon(row: &DbCouponWithState, now_ms: i64) -> Coupon {
         created_at: row.created_at.and_utc().timestamp_millis(),
         state,
         status,
+    }
+}
+
+#[cfg(test)]
+mod creator_tests {
+    use super::super::chain::ChainReadError;
+    use super::super::types::{CouponChainIndexes, CouponChainState};
+    use super::*;
+    use crate::market::catalogue::owning;
+
+    const COLLECTION: &str = "0x00000000000000000000000000000000000c0c01";
+    const CREATOR: &str = "0x00000000000000000000000000000000000c4ea7";
+    const OTHER: &str = "0x00000000000000000000000000000000000000e5";
+
+    #[test]
+    fn coupon_uses_past_their_column_are_refused() {
+        assert_eq!(uses_column(3).unwrap(), 3);
+        assert!(matches!(
+            uses_column(i64::from(i32::MAX) + 1),
+            Err(CouponError::Internal(_))
+        ));
+    }
+
+    /// The creator check reads no chain.
+    struct NoChain;
+
+    #[async_trait::async_trait]
+    impl CouponChainReader for NoChain {
+        async fn read_coupon_allowed(
+            &self,
+            chain_id: i64,
+            _: &str,
+            _: &str,
+        ) -> Result<bool, ChainReadError> {
+            Err(ChainReadError::NotConfigured(chain_id))
+        }
+        async fn read_indexes(
+            &self,
+            chain_id: i64,
+            _: &str,
+            _: &str,
+        ) -> Result<CouponChainIndexes, ChainReadError> {
+            Err(ChainReadError::NotConfigured(chain_id))
+        }
+        async fn read_state(
+            &self,
+            chain_id: i64,
+            _: &str,
+            _: &[String],
+        ) -> Result<CouponChainState, ChainReadError> {
+            Err(ChainReadError::NotConfigured(chain_id))
+        }
+    }
+
+    /// A coupon prices its collections on every page that shows them, so
+    /// only their creator may store one. On a network the mirrors serve the
+    /// check reads the rows as it always has; on one the collections index
+    /// owns, only under its authorizing publication.
+    #[tokio::test]
+    async fn the_creator_check_follows_the_source_of_the_coupons_network() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::query("INSERT INTO shop.collections (network,contract_address,chain_id,name,creator,owner,urn,is_completed,is_approved,is_editable,created_at,updated_at,reviewed_at,mirrored_at) VALUES ('matic',$1,137,'Coupon fixture',$2,$2,'urn:coupon-creator',true,true,false,0,0,0,now())")
+            .bind(COLLECTION)
+            .bind(CREATOR)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let coupons = CouponsComponent::new(pool.clone(), Arc::new(NoChain));
+        let check = |signer: &'static str, collection: &'static str| {
+            let coupons = coupons.clone();
+            async move {
+                coupons
+                    .validate_creator(signer, &[collection.to_string()], 137)
+                    .await
+            }
+        };
+        let refused = |r: Result<(), CouponError>| match r {
+            Err(CouponError::CatalogueUnavailable(why)) => why,
+            other => panic!("expected the index to refuse: {other:?}"),
+        };
+
+        // The mirrors serve Polygon: as before this change.
+        check(CREATOR, COLLECTION).await.unwrap();
+        assert!(matches!(
+            check(OTHER, COLLECTION).await,
+            Err(CouponError::NotCollectionCreator(_))
+        ));
+        assert!(matches!(
+            check(CREATOR, OTHER).await,
+            Err(CouponError::NotCollectionCreator(_))
+        ));
+
+        // Owned and published a minute ago: the same answers.
+        owning::own(&pool, "matic", 137, 100, 60).await;
+        check(CREATOR, COLLECTION).await.unwrap();
+        assert!(matches!(
+            check(OTHER, COLLECTION).await,
+            Err(CouponError::NotCollectionCreator(_))
+        ));
+
+        // A creatorship transfer walked past the publication, a stale
+        // publication, a rewind: no coupon is authorized on them.
+        owning::walk_past(&pool, "matic", 101, COLLECTION).await;
+        assert!(refused(check(CREATOR, COLLECTION).await).contains("walked"));
+        owning::own(&pool, "matic", 137, 101, 31 * 60).await;
+        refused(check(CREATOR, COLLECTION).await);
+        owning::own(&pool, "matic", 137, 101, 60).await;
+        check(CREATOR, COLLECTION).await.unwrap();
+        owning::rewind(&pool, "matic").await;
+        refused(check(CREATOR, OTHER).await);
     }
 }

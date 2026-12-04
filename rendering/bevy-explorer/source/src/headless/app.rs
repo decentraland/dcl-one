@@ -1,6 +1,5 @@
-//! The render-free app: the plugin set proven by `scene_runner`'s integration tests
-//! (`TestPlugins` + `init_test_app`), plus the realm/preview loading and comms the real
-//! explorer uses. Each entry adds its own log, task pool and runner first.
+//! The render-free app with scene execution, realm/preview loading and comms.
+//! Each entry adds its own log, task pool and runner first.
 
 use avatar::AvatarCorePlugin;
 use bevy::{
@@ -22,10 +21,10 @@ use common::{
     rpc::RpcCallEvent,
     sets::SetupSets,
     structs::{
-        AppConfig, AvatarDynamicState, CursorLocks, EngineMovementControl, GraphicsSettings,
-        HeadSync, NoRenderApp, PermissionType, PermissionUsed, PermissionValue, PointAtSync,
-        PrimaryCamera, PrimaryCameraRes, PrimaryPlayerRes, PrimaryUser, SceneGlobalLight,
-        SceneLoadDistance, SystemAudio, TimeOfDay, ToolTips,
+        AppConfig, AvatarDynamicState, ClientWindowFocus, CursorLocks, EngineMovementControl,
+        GraphicsSettings, HeadSync, NoRenderApp, PermissionType, PermissionUsed, PermissionValue,
+        PointAtSync, PrimaryCamera, PrimaryCameraRes, PrimaryPlayerRes, PrimaryUser,
+        SceneGlobalLight, SceneLoadDistance, ShowOutOfBounds, SystemAudio, TimeOfDay, ToolTips,
     },
     util::UtilsPlugin,
 };
@@ -93,6 +92,27 @@ pub fn config(
     }
 }
 
+/// The resources and events the scene runtime needs where no render or UI plugin adds them.
+pub fn scene_runtime_resources(app: &mut App) {
+    app.insert_resource(PrimaryPlayerRes(Entity::PLACEHOLDER))
+        .insert_resource(PrimaryCameraRes(Entity::PLACEHOLDER))
+        .init_resource::<ProfileCache>()
+        .init_resource::<PermissionManager>()
+        .init_resource::<InputMap>()
+        .init_resource::<InputPriorities>()
+        .init_resource::<CumulativeAxisData>()
+        .init_resource::<ToolTips>()
+        .init_resource::<SceneGlobalLight>()
+        .init_resource::<CursorLocks>()
+        .init_resource::<EngineMovementControl>()
+        .init_resource::<AvatarMovementInfo>()
+        .init_asset::<Nft>()
+        .init_resource::<StorageDelegations>()
+        .add_event::<RpcCallEvent>()
+        .add_event::<SystemAudio>()
+        .add_event::<PermissionUsed>();
+}
+
 /// Adds everything but the log, task pool and runner. `wallet` is finalized (a guest);
 /// `server_mode` is whether this run serves its scenes (`common::structs::server_mode`,
 /// latched by the caller).
@@ -108,8 +128,15 @@ pub fn assemble(
     // lights, visibility, pointer results) and comms' microphone and video. Must precede the
     // plugins: the gates are read at plugin-build time.
     app.insert_resource(NoRenderApp);
+    // A scene server keeps what reaches out of a scene's bounds solid in the runs where its
+    // clients do, or the two sides' raycasts and triggers would disagree.
+    app.insert_resource(show_out_of_bounds(
+        launch,
+        &map_realm_name(realm),
+        common::structs::multi_tenant(),
+    ));
 
-    // ---- render-free plugin set (mirrors scene_runner TestPlugins) ----
+    // ---- render-free plugin set ----
     app.add_plugins(FrameCountPlugin)
         .add_plugins(TimePlugin)
         .add_plugins((
@@ -120,7 +147,6 @@ pub fn assemble(
         .add_plugins(DiagnosticsPlugin)
         .add_plugins(IpfsIoPlugin {
             preview: launch.preview,
-            assets_root: None,
             starting_realm: Some(map_realm_name(realm)),
             content_server_override: launch.content_server.clone(),
             num_slots: config.max_concurrent_remotes,
@@ -139,7 +165,11 @@ pub fn assemble(
             add_bevy_console: false,
         })
         .add_plugins(WalletPlugin)
+        // no client window: always focused
+        .insert_resource(ClientWindowFocus::Focused)
+        .insert_resource(config.audio.clone())
         .add_plugins(CommsPlugin)
+        .add_plugins(ban_block::BanBlockPlugin)
         // emote metadata (the loop flag scenes are told) resolves through the collectible
         // manager; no clip or sound is ever loaded here
         .add_plugins(EmoteMetadataPlugin)
@@ -151,7 +181,7 @@ pub fn assemble(
         .add_plugins(DuiPlugin)
         .add_plugins(SystemBridgePlugin { bare: true });
 
-    // manual asset inits the scene runtime needs (from init_test_app). The text stack
+    // manual asset inits the scene runtime needs. The text stack
     // (Font/TextPipeline/CosmicFontSystem) and StretchUvMaterial went with the scene-UI
     // and TextShape plugins below.
     app.init_asset::<Shader>()
@@ -171,46 +201,34 @@ pub fn assemble(
 
     register_gltf_scene_types(app);
 
-    // embedded assets: the scene-loading material (grid.png / loading.wgsl)
+    // embedded assets (the preview grid plane's grid.png among them)
     app.add_plugins(assets::EmbedAssetsPlugin);
 
     // the shared launch options' resources and plugins (--log-fps logs the tick rate, against
     // --tick-hz)
     crate::launch::apply(app, launch, &config, &map_realm_name(realm));
 
-    // ---- resources & events the scene runtime needs (no render/UI plugins) ----
+    scene_runtime_resources(app);
+    // no stand-ins here: the live ring alone
+    let ring = config.ring_range(false);
     app.insert_resource(config)
-        .insert_resource(PrimaryPlayerRes(Entity::PLACEHOLDER))
-        .insert_resource(PrimaryCameraRes(Entity::PLACEHOLDER))
         .insert_resource(wallet)
-        .init_resource::<ProfileCache>()
-        .init_resource::<PermissionManager>()
-        .init_resource::<InputMap>()
-        .init_resource::<InputPriorities>()
-        .init_resource::<CumulativeAxisData>()
-        .init_resource::<ToolTips>()
-        .init_resource::<SceneGlobalLight>()
-        .init_resource::<CursorLocks>()
-        .init_resource::<EngineMovementControl>()
-        .init_resource::<AvatarMovementInfo>()
-        .init_asset::<Nft>()
         .insert_resource(TimeOfDay {
             time: 10.0 * 3600.0,
+            ..Default::default()
         })
         .insert_resource(SceneLoadDistance {
             load: 100.0,
             unload: 0.0,
             load_imposter: 0.0,
+            ring,
+            stand_ins: false,
         })
         // servers must never join realm-wide comms (archipelago / world room) — they would
         // show up as a ghost participant. A non-server headless follows its realm about's
         // fixed_adapter like any client (offline about ⇒ no comms), so it can act as a
         // synthetic client. Scene rooms are a separate, authoritative-presence concern.
-        .insert_resource(comms::DisableRealmComms(server_mode))
-        .init_resource::<StorageDelegations>()
-        .add_event::<RpcCallEvent>()
-        .add_event::<SystemAudio>()
-        .add_event::<PermissionUsed>();
+        .insert_resource(comms::DisableRealmComms(server_mode));
 
     app.configure_sets(Startup, SetupSets::Init.before(SetupSets::Main));
     app.add_systems(Startup, setup.in_set(SetupSets::Init));
@@ -324,8 +342,9 @@ fn setup(
             HeadSync::default(),
             PointAtSync::default(),
             GroundCollider::default(),
-            // movePlayerTo-with-duration / walkTo park their response here; without it
-            // (inserted by the omitted user_input plugin) the scene promise never settles
+            // movePlayerTo-with-duration / walkTo park their response here; without it the
+            // scene promise never settles. A client's AvatarMovementPlugin inserts it too; a
+            // server runs without that plugin, so this is its only source
             ActivePlayerComponent::<AvatarMovement>::from_config(&config),
         ))
         .id();
@@ -368,5 +387,63 @@ fn drain_permissions(mut manager: ResMut<PermissionManager>, config: Res<AppConf
             Some(PermissionValue::Allow)
         );
         req.sender.send(allow);
+    }
+}
+
+/// Whether a headless run on `realm` shows what is out of bounds. A multi-tenant server is
+/// started with no realm, each of its scenes bringing its own, so `realm` is a placeholder
+/// there and does not count.
+fn show_out_of_bounds(launch: &LaunchOptions, realm: &str, multi_tenant: bool) -> ShowOutOfBounds {
+    ShowOutOfBounds::for_run(false, launch.preview, (!multi_tenant).then_some(realm))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_multi_tenant_server_takes_no_realm_of_its_own_for_out_of_bounds() {
+        // started with no realm, so its realm is the binary's placeholder
+        let placeholder = "http://localhost:8000";
+        let preview = LaunchOptions {
+            preview: true,
+            ..Default::default()
+        };
+        assert!(!show_out_of_bounds(&LaunchOptions::default(), placeholder, true).0);
+        assert!(show_out_of_bounds(&preview, placeholder, true).0);
+        // a client or a standalone server booted into the same address is on that realm
+        assert!(show_out_of_bounds(&LaunchOptions::default(), placeholder, false).0);
+    }
+
+    /// The scene server's app for a run, as `assemble` builds it.
+    fn assembled(preview: bool, realm: &str) -> App {
+        let mut app = App::new();
+        app.add_plugins(TaskPoolPlugin::default());
+        let launch = LaunchOptions {
+            preview,
+            ..Default::default()
+        };
+        assemble(
+            &mut app,
+            AppConfig::default(),
+            &launch,
+            realm,
+            true,
+            Wallet::default(),
+        );
+        app
+    }
+
+    #[test]
+    fn a_scene_server_shows_what_is_out_of_bounds_in_the_runs_its_clients_do() {
+        let shows = |preview, realm| {
+            assembled(preview, realm)
+                .world()
+                .resource::<ShowOutOfBounds>()
+                .0
+        };
+        assert!(shows(true, "https://realm.example.test/main"));
+        assert!(shows(false, "http://127.0.0.1:8000"));
+        assert!(!shows(false, "https://realm.example.test/main"));
     }
 }

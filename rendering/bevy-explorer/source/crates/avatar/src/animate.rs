@@ -8,39 +8,48 @@ use bevy::{
         graph::{AnimationMask, AnimationNodeType},
         RepeatAnimation,
     },
-    ecs::system::SystemParam,
+    ecs::{
+        schedule::ScheduleConfigs,
+        system::{ScheduleSystem, SystemParam},
+    },
     gltf::Gltf,
     math::Vec3Swizzles,
     platform::collections::{HashMap, HashSet},
     prelude::*,
     scene::InstanceId,
 };
+#[cfg(feature = "explorer")]
 use bevy_console::ConsoleCommand;
 use collectibles::{
     ext::AvatarEmotesExt, Collectible, CollectibleData, CollectibleError, CollectibleManager,
     Emote, EmoteExtraData, EmoteUrn,
 };
+#[cfg(feature = "explorer")]
+use common::rpc::{RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin};
 use common::{
-    rpc::{RpcCall, RpcCallEvent, RpcEventSender, RpcOrigin},
+    dynamics::landed,
     sets::SceneSets,
     structs::{
-        AudioEmitter, AudioType, AvatarDynamicState, EmoteCommand, EmoteLifecycle,
-        EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, MoveKind, OneShotAudio,
-        PlayerModifiers, PrimaryUser, SceneDrivenAnim, SceneDrivenAnimationFeedback,
-        SceneDrivenAnimationFeedbackState,
+        AudioEmitter, AudioType, AvatarDynamicState, Clips, EmoteCommand, EmoteLifecycle,
+        EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, ForeignAvatar, MoveKind,
+        OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser, SceneDrivenAnim,
+        SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState, EMOTE_TRANSITION_SECONDS,
     },
     util::TryPushChildrenEx,
 };
-use comms::{
-    broadcast, global_crdt::ForeignPlayer, profile::CurrentUserProfile, BroadcastTarget, Transport,
-};
+#[cfg(feature = "explorer")]
+use comms::{broadcast, profile::CurrentUserProfile, BroadcastTarget, Transport};
+#[cfg(feature = "explorer")]
 use console::DoAddConsoleCommand;
+use ipfs::partition::PartitionedEmoteDownloads;
 use ipfs::IpfsAssetServer;
-use scene_runner::{
-    asset_preload::plugin::PreloadedGltf, permissions::Permission, update_world::animation::Clips,
-};
+#[cfg(feature = "explorer")]
+use scene_runner::{asset_preload::plugin::PreloadedGltf, permissions::Permission};
 
-use crate::{process_avatar, upload_cpu_mesh, AvatarDefinition};
+use crate::{
+    hover_glow::{can_glow, set_hover_glows},
+    process_avatar, upload_cpu_mesh, AvatarDefinition, AvatarShape,
+};
 
 #[derive(Component)]
 pub struct AvatarAnimPlayer(pub Entity);
@@ -71,8 +80,8 @@ pub struct AvatarAnimState {
 /// with this group masked so those bones stay with locomotion.
 pub const LOWER_BODY_MASK_GROUP: u32 = 0;
 const LOWER_BODY_MASK: AnimationMask = 1 << LOWER_BODY_MASK_GROUP;
-/// Lowercased bone names in the lower-body group — the complement of unity's
-/// `UpperBodyAvatarMask` (the `Avatar_Spine` subtree), so hips translation stays with locomotion.
+/// Lowercased hips and leg bones; the `Avatar_Spine` subtree stays available to
+/// upper-body emotes while hips translation stays with locomotion.
 pub const LOWER_BODY_BONES: [&str; 9] = [
     "avatar_hips",
     "avatar_leftupleg",
@@ -85,8 +94,6 @@ pub const LOWER_BODY_BONES: [&str; 9] = [
     "avatar_righttoebase",
 ];
 
-/// Upper-body emote crossfade, in and out: the triggered-emote transition time.
-const MASKED_FADE_SECS: f32 = 0.2;
 /// The evaluator blends every playing clip by weighted average, and the locomotion transitions
 /// always sum to weight 1, so an upper-body clip at weight `s / (1 - s)` gets share `s` of the
 /// bones it animates. Capped short of 1 to keep the weight finite; the remaining locomotion share
@@ -100,7 +107,7 @@ fn masked_weight(share: f32) -> f32 {
 
 /// An upper-body emote (`EmoteCommand` with `EmoteMask::UpperBody`): a request that overlays
 /// locomotion, kept while a full-body emote (or the glide pose) plays and resumed afterwards if it
-/// loops — unity's masked-emote semantics. `animate` owns the request; `play_masked_emote` plays
+/// loops. `animate` owns the request; `play_masked_emote` plays
 /// it. Foreign avatars hold no suspended request: the wire has one emote slot and re-announces a
 /// resume.
 #[derive(Component, Default)]
@@ -153,33 +160,197 @@ pub struct AvatarAnimationPlugin;
 
 impl Plugin for AvatarAnimationPlugin {
     fn build(&self, app: &mut App) {
+        app.add_event::<PlayerEmoteTriggered>();
         app.add_systems(
             Update,
             (
-                (handle_trigger_emotes, broadcast_emote).before(animate),
-                (animate, play_current_emote, play_masked_emote)
+                // `file_emote_downloads` sits between choosing this frame's emotes and starting
+                // their loads, so an emote's hash has its owner when its first request is queued
+                (animate, file_emote_downloads, play_systems())
                     .chain()
                     .after(process_avatar),
                 play_scene_driven_sounds.after(process_avatar),
+                // after the filing, so a preloaded emote's first request has the player as owner
+                preload_equipped_emotes.after(file_emote_downloads),
             )
                 .in_set(SceneSets::PostLoop),
         );
-        app.add_console_command::<EmoteConsoleCommand, _>(emote_console_command);
+        #[cfg(feature = "explorer")]
+        {
+            app.add_systems(
+                Update,
+                (handle_trigger_emotes, broadcast_emote)
+                    .before(animate)
+                    .in_set(SceneSets::PostLoop),
+            );
+            app.add_console_command::<EmoteConsoleCommand, _>(emote_console_command);
+        }
     }
+}
+
+/// The play of each avatar's emote slots for the frame: the full-body slot, then the upper-body
+/// overlay over it.
+pub(crate) fn play_systems() -> ScheduleConfigs<ScheduleSystem> {
+    (play_current_emote, play_masked_emote).chain()
+}
+
+/// File each avatar's emote downloads under the avatar, as its wearables are: the entity hashes
+/// of the emotes it plays (the full-body one and the upper-body request), and for the player
+/// the emotes they have equipped (`preload_equipped_emotes`), go on the avatar as
+/// `PartitionedEmoteDownloads`, so the request slots rank an emote's definition, model and
+/// sounds in the avatar tier at this avatar's partition. With no owner they rank after every
+/// scene in range. A scene emote downloads under its scene's hash and a built-in one does not
+/// download, so neither is listed. Written only when the list changes.
+pub(crate) fn file_emote_downloads(
+    mut commands: Commands,
+    avatars: Query<
+        (
+            Entity,
+            &ActiveEmote,
+            Option<&MaskedEmote>,
+            Option<&PartitionedEmoteDownloads>,
+            Option<&AvatarShape>,
+            Has<PrimaryUser>,
+        ),
+        With<AvatarAnimPlayer>,
+    >,
+    mut emote_loader: CollectibleManager<Emote>,
+) {
+    for (entity, active, masked, filed, shape, is_player) in &avatars {
+        let masked = masked
+            .and_then(|masked| masked.request.as_ref())
+            .map(|request| &request.urn);
+        let equipped = shape
+            .filter(|_| is_player)
+            .into_iter()
+            .flat_map(|shape| shape.0.emotes.iter())
+            .flat_map(|urn| EmoteUrn::new_quiet(urn).ok())
+            .collect::<Vec<_>>();
+        let hashes = emote_download_hashes(
+            std::iter::once(&active.urn).chain(masked).chain(&equipped),
+            |urn| emote_loader.get_hash(urn).ok(),
+        );
+        match (filed, hashes.is_empty()) {
+            (None, true) => {}
+            (Some(filed), false) if filed.0 == hashes => {}
+            (_, true) => {
+                commands
+                    .entity(entity)
+                    .try_remove::<PartitionedEmoteDownloads>();
+            }
+            (_, false) => {
+                commands
+                    .entity(entity)
+                    .try_insert(PartitionedEmoteDownloads(hashes));
+            }
+        }
+    }
+}
+
+/// The entity hashes behind the emotes an avatar plays, each once, sorted: `resolve` gives a
+/// collectible emote's hash once its pointer is known. Scene emotes are left out without asking,
+/// since they are no collectible and their content downloads under the scene's hash.
+pub(crate) fn emote_download_hashes<'a>(
+    urns: impl IntoIterator<Item = &'a EmoteUrn>,
+    resolve: impl FnMut(&'a EmoteUrn) -> Option<String>,
+) -> Vec<String> {
+    common::partition::resolved_hashes(
+        urns.into_iter().filter(|urn| urn.scene_emote().is_none()),
+        resolve,
+    )
 }
 
 #[derive(Component, Default)]
 pub struct LastEmoteCommand(EmoteCommand);
 
-#[allow(clippy::type_complexity)]
+/// The body shape and equipped emote urns whose clips have all loaded, on the player. Present
+/// only while it matches what they have equipped; `preload_equipped_emotes` stops asking while it
+/// does.
+#[derive(Component, Debug, Clone, PartialEq)]
+pub(crate) struct EquippedEmotesLoaded {
+    pub(crate) body_shape: String,
+    pub(crate) urns: Vec<String>,
+}
+
+/// Loads the local player's equipped emotes once their avatar is built, so the first press of
+/// each plays at once instead of waiting on the pointer, entity and clip fetches. Loaded emotes
+/// stay in the collectible cache, so this stops asking once every equipped clip has loaded or its
+/// GLB has failed to load, and asks again when the equipped set or the body shape changes.
+/// `file_emote_downloads` files the equipped emotes under the player, so their downloads rank
+/// with the player's own.
+pub(crate) fn preload_equipped_emotes(
+    mut commands: Commands,
+    player: Query<
+        (
+            Entity,
+            &AvatarShape,
+            &Children,
+            Option<&EquippedEmotesLoaded>,
+        ),
+        With<PrimaryUser>,
+    >,
+    definitions: Query<&AvatarDefinition>,
+    mut emote_loader: CollectibleManager<Emote>,
+    gltfs: Res<Assets<Gltf>>,
+    asset_server: Res<AssetServer>,
+) {
+    let Ok((player, shape, children, loaded)) = player.single() else {
+        return;
+    };
+    let Some(definition) = children.iter().flat_map(|c| definitions.get(c).ok()).next() else {
+        return;
+    };
+    let bodyshape = &definition.render.body_shape;
+    let equipped = &shape.0.emotes;
+    if loaded.is_some_and(|loaded| &loaded.body_shape == bodyshape && &loaded.urns == equipped) {
+        return;
+    }
+
+    let mut pending = false;
+    for urn in equipped
+        .iter()
+        .flat_map(|urn| EmoteUrn::new_quiet(urn).ok())
+    {
+        match emote_loader.get_representation(&urn, bodyshape) {
+            // a GLB that failed to load never yields a clip, so it is settled too
+            Ok(emote) => {
+                pending |=
+                    emote.avatar_animation(&gltfs).is_err() && !emote.load_failed(&asset_server)
+            }
+            Err(CollectibleError::Loading) => pending = true,
+            // missing, failed or not made for this body shape: playing it fails the same way
+            Err(_) => {}
+        }
+    }
+
+    if !pending {
+        commands.entity(player).try_insert(EquippedEmotesLoaded {
+            body_shape: bodyshape.clone(),
+            urns: equipped.clone(),
+        });
+    } else if loaded.is_some() {
+        commands.entity(player).try_remove::<EquippedEmotesLoaded>();
+    }
+}
+
+#[cfg(feature = "explorer")]
 fn handle_trigger_emotes(
     mut commands: Commands,
     mut emote_cmds: EventReader<RpcCallEvent>,
     player: Query<(Entity, Option<&EmoteCommand>), With<PrimaryUser>>,
-    mut perms: Permission<EmoteCommand>,
+    mut perms: Permission<(EmoteCommand, &'static str)>,
+    mut triggered: EventWriter<PlayerEmoteTriggered>,
 ) {
     let Ok((player, maybe_prev)) = player.single() else {
         return;
+    };
+    // the HUD plays the player's own emotes through a super-user system scene
+    let source = |perms: &Permission<(EmoteCommand, &'static str)>, hash: &str| {
+        if perms.is_system_scene(hash) {
+            "self"
+        } else {
+            "scene"
+        }
     };
     let timestamp = maybe_prev
         .map(|prev| prev.timestamp + 1)
@@ -189,25 +360,40 @@ fn handle_trigger_emotes(
         // a stop is an empty command; `animate` reports the interruption
         let (scene, command) = match (&ev.origin, &ev.call) {
             (
-                RpcOrigin::Scene { entity: scene, .. },
+                RpcOrigin::Scene {
+                    entity: scene,
+                    hash,
+                },
                 RpcCall::TriggerEmote { urn, r#loop, mask },
             ) => (
                 scene,
-                EmoteCommand {
-                    urn: urn.clone(),
-                    r#loop: *r#loop,
-                    timestamp,
-                    mask: *mask,
-                },
+                (
+                    EmoteCommand {
+                        urn: urn.clone(),
+                        r#loop: *r#loop,
+                        timestamp,
+                        mask: *mask,
+                    },
+                    source(&perms, hash),
+                ),
             ),
-            (RpcOrigin::Scene { entity: scene, .. }, RpcCall::StopEmote) => (
-                scene,
-                EmoteCommand {
-                    urn: String::new(),
-                    r#loop: false,
-                    timestamp,
-                    mask: EmoteMask::FullBody,
+            (
+                RpcOrigin::Scene {
+                    entity: scene,
+                    hash,
                 },
+                RpcCall::StopEmote,
+            ) => (
+                scene,
+                (
+                    EmoteCommand {
+                        urn: String::new(),
+                        r#loop: false,
+                        timestamp,
+                        mask: EmoteMask::FullBody,
+                    },
+                    source(&perms, hash),
+                ),
             ),
             _ => continue,
         };
@@ -220,8 +406,14 @@ fn handle_trigger_emotes(
         );
     }
 
-    for emote in perms.drain_success(common::structs::PermissionType::PlayEmote) {
-        commands.entity(player).try_insert(emote.clone());
+    for (emote, source) in perms.drain_success(common::structs::PermissionType::PlayEmote) {
+        if !emote.urn.is_empty() {
+            triggered.write(PlayerEmoteTriggered {
+                urn: emote.urn.clone(),
+                source,
+            });
+        }
+        commands.entity(player).try_insert(emote);
     }
 
     for _ in perms.drain_fail(common::structs::PermissionType::PlayEmote) {}
@@ -232,7 +424,7 @@ fn handle_trigger_emotes(
 // one-shot can carry its resolved duration and a loop is known. A start goes out on first appearance
 // (or a switch to a different urn); a looping emote also sends an explicit stop when it ends —
 // one-shots end on the receiver's own timer (and the Pulse server's), so they need no stop.
-#[allow(clippy::too_many_arguments)]
+#[cfg(feature = "explorer")]
 fn broadcast_emote(
     q: Query<(&ActiveEmote, &MaskedEmote), With<PrimaryUser>>,
     emotes: CollectibleManager<Emote>,
@@ -298,8 +490,9 @@ fn broadcast_emote(
             });
         }
         // A looping emote ended: send an explicit stop. One-shots end on the receiver's own timer
-        // (and the Pulse server's), so they need no stop and fall through to the `_` arm.
-        (Some(emote), None) if emote.repeat => {
+        // (and the Pulse server's), so they need no stop and fall through to the `_` arm, except
+        // one too long for Pulse, which goes out durationless like a loop.
+        (Some(emote), None) if ends_with_stop(emote) => {
             *count += 1;
             let urn = emotes.source_urn(&emote.urn);
             debug!("sending emote stop: {urn}");
@@ -324,6 +517,26 @@ fn broadcast_emote(
     // playing. Set in one place so the unchanged `_` case can't drop the state and re-fire the
     // start.
     *last = current;
+}
+
+/// Whether an emote that stops playing needs an explicit stop on the wire: a loop, or a one-shot
+/// sent without its duration because Pulse refuses one that long.
+#[cfg(feature = "explorer")]
+fn ends_with_stop(emote: &EmotePlayback) -> bool {
+    emote.repeat || comms::pulse_emote_duration(emote.duration_ms).is_none()
+}
+
+/// Outside control of an avatar's full-body emote, for previews that pause and scrub it: `paused`
+/// holds the clip where it is, `seek` (seconds) moves it once. The play system reports back the
+/// clip's `elapsed` time (completed loops included), `duration`, zero while nothing plays, and
+/// whether the clip `repeat`s, so a one-shot running past its end is not read as a loop.
+#[derive(Component, Default, Debug, Clone)]
+pub struct EmoteControl {
+    pub paused: bool,
+    pub seek: Option<f32>,
+    pub elapsed: f32,
+    pub duration: f32,
+    pub repeat: bool,
 }
 
 /// Where the current ActiveEmote came from. Controls override precedence and whether
@@ -404,7 +617,7 @@ impl Default for ActiveEmote {
         Self {
             playback: EmotePlayback::default(),
             speed: 1.0,
-            transition_seconds: 0.2,
+            transition_seconds: EMOTE_TRANSITION_SECONDS,
             initial_audio_mark: None,
             overridable: true,
             pending_seek: None,
@@ -454,7 +667,7 @@ impl ActiveEmote {
 /// The one emote the avatar is playing as far as the wire and scenes are concerned: a triggered
 /// full-body emote (velocity-selected locomotion and scene movement anims aren't user emotes),
 /// else the upper-body request while it's rendered. A full-body emote over an upper-body one takes
-/// its place, and the resume afterwards is a fresh start (as unity does).
+/// its place, and the resume afterwards is a fresh start.
 fn playing<'a>(active: &'a ActiveEmote, masked: &'a MaskedEmote) -> Option<&'a EmotePlayback> {
     if active.source == ActiveEmoteSource::TriggeredEmote {
         return Some(&active.playback);
@@ -478,8 +691,7 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
 
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn animate(
+pub(crate) fn animate(
     mut commands: Commands,
     mut avatars: Query<(
         Entity,
@@ -487,7 +699,7 @@ fn animate(
         Option<&EmoteCommand>,
         &GlobalTransform,
         Option<(&mut ActiveEmote, &mut AvatarAnimState, &mut MaskedEmote)>,
-        Option<&ForeignPlayer>,
+        Option<&ForeignAvatar>,
         Option<&mut LastEmoteCommand>,
         Option<Ref<SceneDrivenAnim>>,
     )>,
@@ -634,7 +846,7 @@ fn animate(
             let scene_cancels = scene_anim.is_some_and(|req| !req.idle);
             // Scene-driven animations handle their own motion semantics; don't cancel on move. Only
             // the local player's emotes cancel on motion — foreign emotes persist under movement
-            // until an explicit stop arrives over the wire (matching Unity), so we never infer their
+            // until an explicit stop arrives over the wire, so we never infer their
             // cancellation from interpolated velocity.
             let velocity_cancels = maybe_foreign.is_none()
                 && scene_anim.is_none()
@@ -693,7 +905,8 @@ fn animate(
                     MoveKind::DoubleJump,
                 )
             } else if dynamic_state.move_kind == MoveKind::Glide {
-                // Set on foreign avatars from rfc4::Movement.glide_state ∈ {OPENING_PROP, GLIDING}.
+                // Set on foreign avatars from rfc4::Movement.glide_state ∈ {OPENING_PROP, GLIDING},
+                // or CLOSING_PROP in the air.
                 // Frozen at the neutral (straight) pose since we have no tilt input available.
                 (
                     ActiveEmote {
@@ -709,7 +922,7 @@ fn animate(
                     },
                     MoveKind::Glide,
                 )
-            } else if dynamic_state.ground_height > 0.2
+            } else if !landed(dynamic_state.ground_height)
                 || (dynamic_state.velocity.y > 0.0 && just_jumped)
             {
                 let move_kind = if just_jumped {
@@ -837,11 +1050,15 @@ fn animate(
                     restart: is_new_anim,
                     ..Default::default()
                 },
-                speed: req.speed,
-                transition_seconds: req.transition_seconds,
+                speed: req.usable_speed(),
+                transition_seconds: req.usable_transition_seconds(),
                 initial_audio_mark: None,
                 overridable: req.idle,
-                pending_seek: if scene_anim_changed { req.seek } else { None },
+                pending_seek: if scene_anim_changed {
+                    req.usable_seek()
+                } else {
+                    None
+                },
                 source: ActiveEmoteSource::SceneMovementAnim,
                 scene_anim_src: Some(req.src.clone()),
                 fallback: Some(Box::new(velocity_emote)),
@@ -853,7 +1070,7 @@ fn animate(
 
         // The upper-body request overlays locomotion but not a full-body emote, nor the glide
         // pose (which owns the arms). A looping one waits that out and resumes from the top; a
-        // one-shot is dropped, as in unity.
+        // one-shot is dropped.
         if let Some(request) = masked.request.as_mut() {
             let suspended = active_emote.source == ActiveEmoteSource::TriggeredEmote
                 || active_emote.urn == *URN_GLIDE;
@@ -906,6 +1123,7 @@ fn animate(
 struct SpawnedExtras {
     urn: EmoteUrn,
     scene: Option<(Entity, InstanceId)>,
+    /// the prop is set up and shown: its clip has started
     scene_initialized: bool,
     audio: Option<(Entity, f32)>,
     clip: Option<(AnimationNodeIndex, Handle<AnimationGraph>)>,
@@ -973,8 +1191,17 @@ struct PlayParams<'w, 's> {
     sounds: Res<'w, Assets<bevy_kira_audio::AudioSource>>,
     emitters: Query<'w, 's, &'static mut AudioEmitter>,
     prop_details: Query<'w, 's, (Option<&'static Name>, &'static Transform, &'static ChildOf)>,
-    prop_meshes: Query<'w, 's, &'static Mesh3d>,
+    prop_meshes: Query<
+        'w,
+        's,
+        (
+            &'static Mesh3d,
+            Option<&'static MeshMaterial3d<StandardMaterial>>,
+        ),
+    >,
     meshes: ResMut<'w, Assets<Mesh>>,
+    std_materials: Res<'w, Assets<StandardMaterial>>,
+    #[cfg(feature = "explorer")]
     preloaded_gltfs: Query<'w, 's, &'static PreloadedGltf>,
     ipfas: IpfsAssetServer<'w, 's>,
     cached_gltf_handles: Local<'s, HashSet<Handle<Gltf>>>,
@@ -995,6 +1222,7 @@ fn resolve_playback<'a>(
 ) -> Result<(&'a Emote, Handle<AnimationClip>, f32), Hold> {
     let PlayParams {
         ipfas,
+        #[cfg(feature = "explorer")]
         preloaded_gltfs,
         cached_gltf_handles,
         anim_clips,
@@ -1031,15 +1259,19 @@ fn resolve_playback<'a>(
             // gltf through the scene's modifier context so b64 hashes (local preview /
             // portable) resolve to the scene's origin rather than the realm content URL.
             // A by-hash load started before the preload showed up is dropped.
+            #[cfg(feature = "explorer")]
             let preloaded = preloaded_gltfs
                 .iter()
-                .find(|p| p.scene_hash == scene_hash && p.content_hash == hash);
+                .find(|p| p.scene_hash == scene_hash && p.content_hash == hash)
+                .map(|p| p.handle.clone());
+            #[cfg(not(feature = "explorer"))]
+            let preloaded: Option<Handle<Gltf>> = None;
             let handle = match preloaded {
                 Some(preloaded) => {
                     let by_hash =
                         IpfsAssetServer::scene_content_hash_path::<Gltf>(&scene_hash, &hash);
                     cached_gltf_handles.retain(|h| h.path() != Some(&by_hash));
-                    preloaded.handle.clone()
+                    preloaded
                 }
                 None => ipfas.load_scene_content_hash::<Gltf>(&scene_hash, &hash),
             };
@@ -1120,6 +1352,11 @@ fn resolve_playback<'a>(
     Ok((emote, clip, duration))
 }
 
+/// Marks an emote prop's wrapper. `find_bone` skips it, since an emote GLB carries its own copy
+/// of the avatar's armature.
+#[derive(Component)]
+pub(crate) struct EmoteProp;
+
 enum PropState {
     /// No prop, or not known yet.
     None,
@@ -1127,16 +1364,15 @@ enum PropState {
     Spawned,
     /// Still loading.
     Loading,
-    /// Up and set up (`fresh` on the frame that happened), with the prop clip on its players.
+    /// Up, with the prop clip on its players; `fresh` until it is first shown.
     Ready {
         fresh: bool,
         players: Option<(Vec<Entity>, AnimationNodeIndex)>,
     },
 }
 
-/// The emote's prop scene, spawned under `avatar` on first sight and set up once loaded, held in
-/// `extras` (keyed by avatar) across frames.
-#[allow(clippy::too_many_arguments)]
+/// The emote's prop scene, spawned under `avatar` on first sight, held in `extras` (keyed by
+/// avatar) across frames; `play_slot` shows it once its clip starts.
 fn ensure_prop(
     commands: &mut Commands,
     params: &mut PlayParams,
@@ -1152,7 +1388,12 @@ fn ensure_prop(
     };
     let Some(spawned) = extras.get_mut(&avatar) else {
         let wrapper = commands
-            .spawn((Transform::default(), Visibility::Hidden, ChildOf(avatar)))
+            .spawn((
+                EmoteProp,
+                Transform::default(),
+                Visibility::Hidden,
+                ChildOf(avatar),
+            ))
             .id();
         let scene = params.scene_spawner.spawn_as_child(props, wrapper);
         let mut spawned = SpawnedExtras::new(urn.clone());
@@ -1160,42 +1401,11 @@ fn ensure_prop(
         extras.insert(avatar, spawned);
         return PropState::Spawned;
     };
-    let Some((wrapper, instance)) = spawned.scene else {
+    let Some((_, instance)) = spawned.scene else {
         return PropState::Loading;
     };
     if !params.scene_spawner.instance_is_ready(instance) {
         return PropState::Loading;
-    }
-    let fresh = !spawned.scene_initialized;
-    if fresh {
-        for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
-            // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
-            if let Ok(mesh) = params.prop_meshes.get(spawned_ent) {
-                upload_cpu_mesh(&mut params.meshes, mesh);
-            }
-            if let Ok((maybe_name, transform, parent)) = params.prop_details.get(spawned_ent) {
-                // hide stuff like unity
-                // what a mess
-                if let Some(name) = maybe_name.map(Name::as_str).map(str::to_ascii_lowercase) {
-                    if name.contains("_reference")
-                        || name.ends_with("_basemesh")
-                        || name.starts_with("m_mask_")
-                    {
-                        commands.entity(spawned_ent).try_insert(Visibility::Hidden);
-                        debug!("hiding emote prop `{name}` due to name");
-                    }
-                }
-
-                if parent.parent() == wrapper {
-                    // children of root nodes -> rotate
-                    let mut rotated = *transform;
-                    rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(std::f32::consts::PI));
-                    commands.entity(spawned_ent).try_insert(rotated);
-                }
-            }
-        }
-        commands.entity(wrapper).try_insert(Visibility::Inherited);
-        spawned.scene_initialized = true;
     }
 
     let mut prop_players = None;
@@ -1226,9 +1436,48 @@ fn ensure_prop(
         }
     }
     PropState::Ready {
-        fresh,
+        fresh: !spawned.scene_initialized,
         players: prop_players,
     }
+}
+
+/// Set up a prop and show it.
+fn show_prop(
+    commands: &mut Commands,
+    params: &mut PlayParams,
+    (wrapper, instance): (Entity, InstanceId),
+) {
+    for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
+        // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
+        if let Ok((mesh, material)) = params.prop_meshes.get(spawned_ent) {
+            upload_cpu_mesh(&mut params.meshes, mesh);
+            // the hover glow follows the wearables' rule: blended meshes stay unlit
+            let glows = material
+                .and_then(|material| params.std_materials.get(material))
+                .is_some_and(|material| can_glow(material.alpha_mode));
+            set_hover_glows(&mut commands.entity(spawned_ent), glows);
+        }
+        if let Ok((maybe_name, transform, parent)) = params.prop_details.get(spawned_ent) {
+            // Reference, base and mask geometry is not part of the visible prop.
+            if let Some(name) = maybe_name.map(Name::as_str).map(str::to_ascii_lowercase) {
+                if name.contains("_reference")
+                    || name.ends_with("_basemesh")
+                    || name.starts_with("m_mask_")
+                {
+                    commands.entity(spawned_ent).try_insert(Visibility::Hidden);
+                    debug!("hiding emote prop `{name}` due to name");
+                }
+            }
+
+            if parent.parent() == wrapper {
+                // children of root nodes -> rotate
+                let mut rotated = *transform;
+                rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(std::f32::consts::PI));
+                commands.entity(spawned_ent).try_insert(rotated);
+            }
+        }
+    }
+    commands.entity(wrapper).try_insert(Visibility::Inherited);
 }
 
 /// Run the prop clip alongside the avatar's: (re)started with it and given its loop, speed and
@@ -1319,7 +1568,6 @@ fn slot_sound(
 }
 
 /// Fire a slot's due sound once its playback reaches it.
-#[allow(clippy::too_many_arguments)]
 fn fire_slot_sound(
     commands: &mut Commands,
     params: &mut PlayParams,
@@ -1394,7 +1642,6 @@ const MAX_CLIP_NODES: usize = 16;
 /// `urn`'s clip node in the avatar graph, stamped as played at `now`. A new urn gets `clip` under
 /// `mask` on a new node or, at `MAX_CLIP_NODES`, on the least recently played node that's off the
 /// player. `None` if the graph isn't loaded.
-#[allow(clippy::too_many_arguments)]
 fn clip_node(
     nodes: &mut HashMap<String, (AnimationNodeIndex, f32)>,
     urn: &str,
@@ -1442,7 +1689,8 @@ fn clip_node(
 
 /// Retire the extras of a clip that stopped: its audio stops now; its prop stays up until the
 /// next clip's is visible (or that clip has none), to avoid a one-frame gap while it loads. An
-/// already-retiring prop goes first, so a rapid run of switches can't pile them up.
+/// already-retiring prop goes first, so a rapid run of switches can't pile them up. A prop never
+/// shown goes at once and leaves the retiring one up.
 fn retire_extras(
     commands: &mut Commands,
     scene_spawner: &mut SceneSpawner,
@@ -1451,7 +1699,12 @@ fn retire_extras(
     extras: SpawnedExtras,
 ) {
     if let Some((wrapper, scene)) = extras.scene {
-        if let Some((old_wrapper, old_scene)) = retiring_extras.insert(avatar, (wrapper, scene)) {
+        let gone = if extras.scene_initialized {
+            retiring_extras.insert(avatar, (wrapper, scene))
+        } else {
+            Some((wrapper, scene))
+        };
+        if let Some((old_wrapper, old_scene)) = gone {
             scene_spawner.despawn_instance(old_scene);
             if let Ok(mut commands) = commands.get_entity(old_wrapper) {
                 commands.despawn();
@@ -1482,7 +1735,7 @@ struct Played {
     clip_duration: f32,
     /// seconds into the emote, completed loops included
     elapsed: f32,
-    /// the prop was set up this frame
+    /// the prop was shown this frame
     prop_fresh: bool,
     /// the emote is known to have no prop
     no_prop: bool,
@@ -1491,7 +1744,6 @@ struct Played {
 /// Play a slot for one frame: its clip on the avatar's player (started unless it's the one already
 /// running, and on a `restart`), with its loop, `speed` and `seek`, the prop clip alongside, and
 /// the sound due. `playback` gets the clip duration and end.
-#[allow(clippy::too_many_arguments)]
 fn play_slot(
     commands: &mut Commands,
     params: &mut PlayParams,
@@ -1691,6 +1943,15 @@ fn play_slot(
         }
     }
 
+    // the prop shows with its clip, not before: a clip held for its sound leaves it hidden
+    if prop_fresh {
+        if let Some(extras) = extras.get_mut(&avatar) {
+            if let Some(prop) = extras.scene {
+                show_prop(commands, params, prop);
+            }
+            extras.scene_initialized = true;
+        }
+    }
     if let Some(prop) = prop_player_and_clip {
         play_prop_clip(players, prop, restart, playback.repeat, speed, seek);
     }
@@ -1719,7 +1980,6 @@ fn play_slot(
     })
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn play_current_emote(
     mut commands: Commands,
     mut q: Query<(
@@ -1728,6 +1988,7 @@ fn play_current_emote(
         &AvatarAnimPlayer,
         &Children,
         Option<&PrimaryUser>,
+        Option<&mut EmoteControl>,
     )>,
     definitions: Query<&AvatarDefinition>,
     mut emote_loader: CollectibleManager<Emote>,
@@ -1750,7 +2011,9 @@ fn play_current_emote(
 ) {
     let mut prev_spawned_extras = std::mem::take(&mut *spawned_extras);
 
-    for (entity, mut active_emote, target_entity, children, maybe_primary) in q.iter_mut() {
+    for (entity, mut active_emote, target_entity, children, maybe_primary, mut control) in
+        q.iter_mut()
+    {
         debug!("emote {}", active_emote.urn);
         let Some(definition) = children.iter().flat_map(|c| definitions.get(c).ok()).next() else {
             warn!("no definition");
@@ -1783,6 +2046,14 @@ fn play_current_emote(
         let ent = target_entity.0;
         let bodyshape = &definition.render.body_shape;
         let active_emote = &mut *active_emote;
+        if let Some(seek) = control.as_mut().and_then(|control| control.seek.take()) {
+            active_emote.pending_seek = Some(seek);
+        }
+        let speed = if control.as_ref().is_some_and(|control| control.paused) {
+            0.0
+        } else {
+            active_emote.speed
+        };
 
         // Play. On permanent failure, if a fallback is present (populated by `animate` for
         // scene-driven anims with the velocity-based choice), swap to it and retry. The swap
@@ -1803,7 +2074,7 @@ fn play_current_emote(
                 Slot::FullBody {
                     transition_seconds: active_emote.transition_seconds,
                 },
-                active_emote.speed,
+                speed,
                 &mut active_emote.pending_seek,
                 active_emote.initial_audio_mark,
             ) {
@@ -1873,6 +2144,12 @@ fn play_current_emote(
                 .ok()
             }),
         };
+        if let Some(control) = control.as_mut() {
+            (control.elapsed, control.duration) = played
+                .as_ref()
+                .map_or((0.0, 0.0), |played| (played.elapsed, played.clip_duration));
+            control.repeat = active_emote.repeat;
+        }
         let Some(played) = played else {
             continue;
         };
@@ -1952,8 +2229,7 @@ fn play_current_emote(
 /// the `Slot::UpperBody` overlay: faded in on start and out when the request ends or is suspended.
 ///
 /// The emote's prop and audio come along like a full-body emote's, and go the moment the request
-/// ends or is suspended (unity drops them too; a resume brings them back from the top).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// ends or is suspended; a resume brings them back from the top.
 fn play_masked_emote(
     mut commands: Commands,
     mut q: Query<(Entity, &mut MaskedEmote, &AvatarAnimPlayer, &Children)>,
@@ -2035,7 +2311,7 @@ fn play_masked_emote(
 
         // drive the fade; a fully faded-out clip is stopped
         if let Some((clip_ix, share)) = playing.as_mut() {
-            let step = params.time.delta_secs() / MASKED_FADE_SECS;
+            let step = params.time.delta_secs() / EMOTE_TRANSITION_SECONDS;
             *share = if target_share > *share {
                 (*share + step).min(target_share)
             } else {
@@ -2057,6 +2333,7 @@ fn play_masked_emote(
 }
 
 /// emote
+#[cfg(feature = "explorer")]
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/emote")]
 struct EmoteConsoleCommand {
@@ -2069,11 +2346,13 @@ struct EmoteConsoleCommand {
     upper_body: bool,
 }
 
+#[cfg(feature = "explorer")]
 fn emote_console_command(
     mut commands: Commands,
     mut input: ConsoleCommand<EmoteConsoleCommand>,
     player: Query<(Entity, Option<&EmoteCommand>), With<PrimaryUser>>,
     profile: Res<CurrentUserProfile>,
+    mut triggered: EventWriter<PlayerEmoteTriggered>,
 ) {
     if let Some(Ok(command)) = input.take() {
         if let Ok((player, maybe_prev)) = player.single() {
@@ -2092,6 +2371,10 @@ fn emote_console_command(
             info!("anim {} -> {}", command.urn, urn);
             let timestamp = maybe_prev.map(|p| p.timestamp + 1).unwrap_or_default();
 
+            triggered.write(PlayerEmoteTriggered {
+                urn: urn.clone(),
+                source: "self",
+            });
             commands.entity(player).try_insert(EmoteCommand {
                 urn: urn.clone(),
                 timestamp,
@@ -2157,4 +2440,195 @@ fn play_scene_driven_sounds(
     }
     // Drop tracked state for avatars that no longer have the component.
     last_sounds.retain(|e, _| seen.contains(e));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::animation::{
+        graph::AnimationNodeIndex,
+        transition::{advance_transitions, expire_completed_transitions},
+    };
+
+    const IDLE: usize = 1;
+    const WALK: usize = 2;
+    const JUMP: usize = 3;
+    /// Seconds. A step of 1/8 of `FADE` keeps the expected shares exact in `f32`.
+    const FRAME: f32 = 0.0625;
+    const FADE: f32 = 0.5;
+
+    fn crossfade() -> (App, Entity) {
+        let mut app = App::new();
+        app.init_resource::<Time>().add_systems(
+            Update,
+            (advance_transitions, expire_completed_transitions).chain(),
+        );
+        let avatar = app
+            .world_mut()
+            .spawn((AnimationPlayer::default(), AnimationTransitions::new()))
+            .id();
+        (app, avatar)
+    }
+
+    fn play(app: &mut App, avatar: Entity, clip: usize, seconds: f32) {
+        let mut query = app
+            .world_mut()
+            .query::<(&mut AnimationPlayer, &mut AnimationTransitions)>();
+        let (mut player, mut transitions) = query.get_mut(app.world_mut(), avatar).unwrap();
+        transitions.play(
+            &mut player,
+            AnimationNodeIndex::new(clip),
+            Duration::from_secs_f32(seconds),
+        );
+    }
+
+    fn step(app: &mut App, seconds: f32) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(seconds));
+        app.update();
+    }
+
+    /// Each playing clip's share of the pose. Asserts that the weights sum to 1, because the
+    /// upper-body overlays rely on it.
+    fn shares(app: &App, avatar: Entity) -> Vec<(usize, f32)> {
+        let player = app.world().get::<AnimationPlayer>(avatar).unwrap();
+        let total: f32 = player.playing_animations().map(|(_, a)| a.weight()).sum();
+        assert!((total - 1.0).abs() < 1e-5, "weights sum to {total}");
+        let mut shares: Vec<_> = player
+            .playing_animations()
+            .map(|(clip, a)| (clip.index(), a.weight() / total))
+            .collect();
+        shares.sort_by_key(|(clip, _)| *clip);
+        shares
+    }
+
+    #[track_caller]
+    fn assert_shares(app: &App, avatar: Entity, expected: &[(usize, f32)]) {
+        let shares = shares(app, avatar);
+        let matches = shares.len() == expected.len()
+            && shares
+                .iter()
+                .zip(expected)
+                .all(|((clip, share), (want_clip, want))| {
+                    clip == want_clip && (share - want).abs() < 1e-5
+                });
+        assert!(matches, "shares {shares:?}, expected {expected:?}");
+    }
+
+    #[test]
+    fn a_transition_hands_the_pose_over_linearly() {
+        let (mut app, avatar) = crossfade();
+        play(&mut app, avatar, IDLE, 0.2);
+        step(&mut app, FRAME);
+        assert_shares(&app, avatar, &[(IDLE, 1.0)]);
+
+        play(&mut app, avatar, WALK, FADE);
+        for frame in 1..8 {
+            step(&mut app, FRAME);
+            let walk = frame as f32 * FRAME / FADE;
+            assert_shares(&app, avatar, &[(IDLE, 1.0 - walk), (WALK, walk)]);
+        }
+        // the outgoing clip stops when the transition ends
+        step(&mut app, FRAME);
+        assert_shares(&app, avatar, &[(WALK, 1.0)]);
+    }
+
+    #[test]
+    fn a_zero_transition_cuts() {
+        let (mut app, avatar) = crossfade();
+        play(&mut app, avatar, IDLE, 0.2);
+        step(&mut app, FRAME);
+        play(&mut app, avatar, WALK, 0.0);
+        step(&mut app, FRAME);
+        assert_shares(&app, avatar, &[(WALK, 1.0)]);
+    }
+
+    #[test]
+    fn a_transition_started_mid_way_fades_in_over_the_running_one() {
+        let (mut app, avatar) = crossfade();
+        play(&mut app, avatar, IDLE, 0.2);
+        step(&mut app, FRAME);
+        play(&mut app, avatar, WALK, FADE);
+        for _ in 0..4 {
+            step(&mut app, FRAME);
+        }
+        assert_shares(&app, avatar, &[(IDLE, 0.5), (WALK, 0.5)]);
+
+        // the frame the jump starts, nothing has moved yet
+        play(&mut app, avatar, JUMP, FADE / 2.0);
+        step(&mut app, 0.0);
+        assert_shares(&app, avatar, &[(IDLE, 0.5), (WALK, 0.5), (JUMP, 0.0)]);
+
+        // the jump rises linearly over its own duration, and idle to walk carries on under it
+        for frame in 1..4 {
+            step(&mut app, FRAME);
+            let jump = frame as f32 * FRAME / (FADE / 2.0);
+            let walk = (4 + frame) as f32 * FRAME / FADE;
+            assert_shares(
+                &app,
+                avatar,
+                &[
+                    (IDLE, (1.0 - jump) * (1.0 - walk)),
+                    (WALK, (1.0 - jump) * walk),
+                    (JUMP, jump),
+                ],
+            );
+        }
+        step(&mut app, FRAME);
+        assert_shares(&app, avatar, &[(JUMP, 1.0)]);
+    }
+
+    #[test]
+    fn returning_to_a_clip_fading_out_resumes_from_its_share() {
+        let (mut app, avatar) = crossfade();
+        play(&mut app, avatar, IDLE, 0.2);
+        step(&mut app, FRAME);
+        play(&mut app, avatar, WALK, FADE);
+        for _ in 0..4 {
+            step(&mut app, FRAME);
+        }
+
+        play(&mut app, avatar, IDLE, FADE);
+        step(&mut app, 0.0);
+        assert_shares(&app, avatar, &[(IDLE, 0.5), (WALK, 0.5)]);
+        for frame in 1..4 {
+            step(&mut app, FRAME);
+            let idle = 0.5 + frame as f32 * FRAME / FADE;
+            assert_shares(&app, avatar, &[(IDLE, idle), (WALK, 1.0 - idle)]);
+        }
+        step(&mut app, FRAME);
+        assert_shares(&app, avatar, &[(IDLE, 1.0)]);
+    }
+}
+
+#[cfg(all(test, feature = "explorer"))]
+mod stop_tests {
+    use super::*;
+
+    fn one_shot(duration_ms: u32) -> EmotePlayback {
+        EmotePlayback {
+            duration_ms: Some(duration_ms),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_one_shot_pulse_can_time_ends_without_a_stop() {
+        assert!(!ends_with_stop(&one_shot(2_000)));
+        assert!(!ends_with_stop(&one_shot(
+            comms::PULSE_MAX_EMOTE_DURATION_MS
+        )));
+    }
+
+    #[test]
+    fn a_loop_or_a_one_shot_too_long_for_pulse_ends_with_a_stop() {
+        assert!(ends_with_stop(&EmotePlayback {
+            repeat: true,
+            ..one_shot(2_000)
+        }));
+        assert!(ends_with_stop(&one_shot(
+            comms::PULSE_MAX_EMOTE_DURATION_MS + 1
+        )));
+    }
 }

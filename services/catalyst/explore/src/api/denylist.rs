@@ -9,11 +9,11 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::shared::routing::get;
 use anyhow::Context as _;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
 use axum::{Json, Router};
 use parking_lot::RwLock;
 use serde::de::{SeqAccess, Visitor};
@@ -26,8 +26,9 @@ use crate::jobs::{JobContext, Jobs, PeriodicCfg};
 pub const MIRROR: &str = "denylist";
 const BODY_CAP: usize = 4 << 20;
 /// Delay between refresh passes; failures retain the last snapshot.
-pub const RELOAD_INTERVAL: Duration = Duration::from_secs(30);
-const RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
+pub const RELOAD_INTERVAL: Duration = Duration::from_secs(5);
+/// Budget of one refresh pass.
+pub const RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Denylist {
@@ -157,6 +158,18 @@ impl Snapshot {
     }
 }
 
+/// An authority check at the statement's committed snapshot, including overrides.
+pub async fn contains_authoritative(pool: &PgPool, wallet: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(
+            (SELECT present FROM explore_api.denylist_users_local WHERE wallet = $1),
+            EXISTS (SELECT 1 FROM explore_api.denylist_users WHERE wallet = $1))",
+    )
+    .bind(normalize_wallet(wallet))
+    .fetch_one(pool)
+    .await
+}
+
 pub async fn set_local(pool: &PgPool, wallet: &str, present: bool) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO explore_api.denylist_users_local (wallet, present)
@@ -180,7 +193,18 @@ pub async fn clear_local(pool: &PgPool, wallet: &str) -> sqlx::Result<()> {
 }
 
 /// The mirror becomes exactly `users`, in one transaction.
-pub async fn replace(pool: &PgPool, users: &[UserEntry]) -> sqlx::Result<()> {
+pub async fn replace(pool: &PgPool, users: &[UserEntry]) -> anyhow::Result<()> {
+    replace_fenced(pool, users, None).await
+}
+
+/// [`replace`], committed only while `fence` is the lease's latest claim: a
+/// list read before another process took the lease cannot replace that
+/// process's newer one and drop a wallet it just added.
+pub async fn replace_fenced(
+    pool: &PgPool,
+    users: &[UserEntry],
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<()> {
     let mut keys: Vec<String> = Vec::with_capacity(users.len());
     let mut raws: Vec<String> = Vec::with_capacity(users.len());
     for u in users {
@@ -205,7 +229,9 @@ pub async fn replace(pool: &PgPool, users: &[UserEntry]) -> sqlx::Result<()> {
         .bind(&keys)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await
+    crate::mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
@@ -228,7 +254,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
             "{}: upstream answered an empty denylist; refusing to prune the mirror",
             mirror::shown(url)
         );
-        replace(&state.pool, &doc.users)
+        replace_fenced(&state.pool, &doc.users, ctx.fence())
             .await
             .context("replacing explore_api.denylist_users")?;
         state
@@ -237,7 +263,7 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
             .await
             .context("reloading the denylist")?;
         Ok(mirror::PassOutcome {
-            items: doc.users.len() as i64,
+            items: crate::casts::len_i64(doc.users.len()),
             cursor: fetched.etag,
         })
     })
@@ -245,10 +271,11 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext) -> anyhow::Result<()> {
 }
 
 /// Every process reloads its served set from the tables the leased mirror and
-/// the local overlay write, so replicas that never hold the mirror lease (and
-/// social's referral checks on them) follow the shared denylist. Each pass has
-/// a five-second budget and failed passes retry after the same interval.
-pub fn spawn_reload(state: &Shared, jobs: &Jobs, every: Duration) {
+/// the local overlay write, so replicas that never hold the mirror lease
+/// follow the shared denylist. Referral actions use the direct SQL check. Each pass has
+/// a `timeout` budget ([`RELOAD_TIMEOUT`]) and failed passes retry after the
+/// same interval.
+pub fn spawn_reload(state: &Shared, jobs: &Jobs, every: Duration, timeout: Duration) {
     let state = state.clone();
     jobs.spawn_periodic(
         "explorer-denylist-reload",
@@ -256,7 +283,7 @@ pub fn spawn_reload(state: &Shared, jobs: &Jobs, every: Duration) {
         move |_ctx| {
             let state = state.clone();
             async move {
-                tokio::time::timeout(RELOAD_TIMEOUT, state.denylist.reload(&state.pool))
+                tokio::time::timeout(timeout, state.denylist.reload(&state.pool))
                     .await
                     .context("denylist snapshot reload timed out")?
                     .context("reloading the denylist")

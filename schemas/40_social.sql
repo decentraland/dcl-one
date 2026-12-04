@@ -203,6 +203,7 @@ CREATE TABLE social.private_voice_chat_participants (
     call_id uuid NOT NULL REFERENCES social.private_voice_chats (id) ON DELETE CASCADE,
     address text NOT NULL,
     status text NOT NULL,
+    webhook_version uuid NOT NULL DEFAULT gen_random_uuid(),
     joined_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     status_updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT private_voice_chat_participants_pkey PRIMARY KEY (call_id, address),
@@ -213,6 +214,10 @@ CREATE TABLE social.private_voice_chat_participants (
 -- The presence sweep: `status = X AND status_updated_at <= $now - ttl`.
 CREATE INDEX private_voice_chat_participants_status_idx
     ON social.private_voice_chat_participants (status, status_updated_at);
+
+-- Wallet-scoped live-presence probes and current-call selection.
+CREATE INDEX private_voice_chat_participants_address_idx
+    ON social.private_voice_chat_participants (address);
 
 -- ── communities ────────────────────────────────────────────────────────────
 
@@ -353,14 +358,17 @@ CREATE INDEX community_requests_community_idx
 CREATE INDEX community_requests_member_idx
     ON social.community_requests (member_address, status, created_at DESC);
 
--- place_id is explore.place.id (uuid text) or a world name; no cross-schema
--- FK: a place the mirror dropped is filtered on read.
+-- place_id is explore.place.id (uuid text) or a world name, lowercased as
+-- explore keys both; no cross-schema FK: a place the mirror dropped is
+-- filtered on read. An existing database gains the check from
+-- schemas/releases/community-place-ids-lowercase.sql.
 CREATE TABLE social.community_places (
     place_id text NOT NULL,
     community_id uuid NOT NULL REFERENCES social.communities (id) ON DELETE CASCADE,
     added_by text NOT NULL,
     added_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
-    CONSTRAINT community_places_pkey PRIMARY KEY (place_id, community_id)
+    CONSTRAINT community_places_pkey PRIMARY KEY (place_id, community_id),
+    CONSTRAINT community_places_place_id_lowercase CHECK (place_id = lower(place_id))
 );
 
 -- The community's places listing (ORDER BY added_at DESC) and count.
@@ -403,6 +411,7 @@ CREATE TABLE social.community_voice_chat_users (
     address text NOT NULL,
     is_moderator boolean NOT NULL DEFAULT false,
     status text NOT NULL,
+    webhook_version uuid NOT NULL DEFAULT gen_random_uuid(),
     sid text,
     joined_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     status_updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
@@ -416,10 +425,49 @@ CREATE TABLE social.community_voice_chat_users (
 CREATE INDEX community_voice_chat_users_status_idx
     ON social.community_voice_chat_users (status, status_updated_at);
 
+-- Wallet-scoped live-presence probes before call admission.
+CREATE INDEX community_voice_chat_users_address_idx
+    ON social.community_voice_chat_users (address);
+
 -- ── scene moderation (comms-gatekeeper, place-scoped) ──────────────────────
 
 -- Ownership of a place is resolved through explore/worlds, not stored here.
--- These three move to `worlds` unchanged when worlds/comms lands.
+-- Social owns these tables; the comms gatekeeper writes them and the worlds
+-- policy reads them (`worlds::policy`), both by shared SQL.
+--
+-- scene_admins.place_id is the scene's place, the storage scope the room
+-- resolver reads from the active deployment: a world scene's identity
+-- (explore.world_scene_place.identity as text), a Genesis scene's canonical
+-- base parcel "x,y". A redeploy of the same place and an owner change write
+-- nothing here, so the grants stay; another place has none. Read by primary
+-- key on every scene-signed gatekeeper request of a non-owner; written by
+-- POST/DELETE /scene-admin and the place removal cleanup (DATABASE.md
+-- "Scene admin grants").
+-- The effective base parcel "x,y" of a scene footprint: the declared base
+-- when it is one of the parcels, else the numerically first parcel; NULL
+-- when no parcel parses. This is the one SQL copy of the room resolver's
+-- ParcelSet::effective_base over Parcel::parse (comms/src/world_identity.rs)
+-- for the release scripts and the import loads; a test compares the two.
+-- W is the White_Space that Rust's trim strips (\s excludes NBSP on some
+-- locales). Leading zeros go before the bounded cast, so a long padding
+-- parses and an oversized magnitude never overflows.
+CREATE FUNCTION social.scene_base_parcel(parcels text[], declared_base text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+  WITH coordinates AS (
+    SELECT declared, x, y, x::text || ',' || y::text AS canonical
+      FROM (SELECT declared,
+                   CASE WHEN length(m[2]) <= 10 THEN (m[1] || m[2])::bigint END AS x,
+                   CASE WHEN length(m[4]) <= 10 THEN (m[3] || m[4])::bigint END AS y
+              FROM (SELECT p AS pointer, false AS declared FROM unnest(parcels) p
+                    UNION ALL SELECT declared_base, true) inputs,
+                   regexp_match(pointer, replace('^W(-?)0*([0-9]+)W,W(-?)0*([0-9]+)W$', 'W',
+                       U&'[\0009-\000D\0020\0085\00A0\1680\2000-\200A\2028\2029\202F\205F\3000]*')) m) bounded
+     WHERE x BETWEEN -2147483648 AND 2147483647 AND y BETWEEN -2147483648 AND 2147483647)
+  SELECT f.canonical FROM coordinates f WHERE NOT f.declared
+   ORDER BY f.canonical IS DISTINCT FROM (SELECT canonical FROM coordinates WHERE declared), f.x, f.y
+   LIMIT 1
+$$;
+
 CREATE TABLE social.scene_admins (
     place_id text NOT NULL,
     admin_address text NOT NULL,
@@ -454,6 +502,7 @@ CREATE TABLE social.scene_stream_access (
     streaming_key text NOT NULL,
     ingress_id text,
     room_id text,
+    admin_place_key text,
     generated_by text NOT NULL,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     expiration_time timestamp without time zone,
@@ -474,6 +523,35 @@ CREATE UNIQUE INDEX scene_stream_access_active_place_key
 CREATE INDEX scene_stream_access_active_ingress_idx
     ON social.scene_stream_access (ingress_id) WHERE active;
 
+-- Cast 2.0: the streamer, presentation-bot and stream-info lookups of a
+-- streaming key (stream-info is unauthenticated), and the presenter routes'
+-- lookup of the active credential streaming into a room. Active rows only:
+-- at most one per place, while replaced rows accumulate.
+CREATE INDEX scene_stream_access_active_key_idx
+    ON social.scene_stream_access (streaming_key) WHERE active;
+CREATE INDEX scene_stream_access_active_room_idx
+    ON social.scene_stream_access (room_id) WHERE active;
+
+-- A world scene's key is stored under its scene's place. An older binary
+-- stores a new world key under the world's catalogue place (with the scene in
+-- `admin_place_key`): that insert is refused, so a mixed rollout cannot leave
+-- two keys streaming into one room. Rows already stored, imported rows
+-- (`admin_place_key` NULL) and updates are untouched.
+CREATE FUNCTION social.scene_stream_access_scene_place() RETURNS trigger AS $$
+BEGIN
+    IF starts_with(NEW.room_id, 'w1:') AND NEW.admin_place_key IS NOT NULL
+       AND NEW.admin_place_key <> '' AND NEW.place_id <> NEW.admin_place_key THEN
+        RAISE EXCEPTION 'a world scene stream key is stored under its scene place'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER scene_stream_access_scene_place
+    BEFORE INSERT ON social.scene_stream_access
+    FOR EACH ROW EXECUTE FUNCTION social.scene_stream_access_scene_place();
+
 -- Comms-owned streaming cleanup intents: no FK, so revocation survives place/access removal.
 CREATE TABLE social.scene_stream_cleanup (
  access_id uuid PRIMARY KEY, place_id text NOT NULL, ingress_id text,
@@ -481,7 +559,10 @@ CREATE TABLE social.scene_stream_cleanup (
  occurred_at timestamp without time zone NOT NULL, due_at timestamp without time zone NOT NULL,
  claim_token uuid, claim_until timestamp without time zone,
  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0), ingress_deleted boolean NOT NULL DEFAULT false,
- recipient text, metadata jsonb, source_context jsonb
+ recipient text, metadata jsonb, source_context jsonb,
+ recipients text[] NOT NULL DEFAULT '{}', recipients_resolved boolean NOT NULL DEFAULT false,
+ recipient_cursor integer NOT NULL DEFAULT 0 CHECK (recipient_cursor >= 0),
+ notification_started boolean NOT NULL DEFAULT false
 );
 -- Bounded ordered cleanup retries.
 CREATE INDEX scene_stream_cleanup_due_idx ON social.scene_stream_cleanup (due_at, access_id);
@@ -571,6 +652,24 @@ CREATE TABLE social.world_secret_attempts (
 -- The expiry sweep.
 CREATE INDEX world_secret_attempts_window_idx ON social.world_secret_attempts (window_start);
 
+-- Comms charges each original player token to its World lobby or to the
+-- aggregate of the World's scenes. LiveKit identities are unique within a room.
+CREATE TABLE social.world_admission_reservations (
+    world_name text NOT NULL,
+    scenes boolean NOT NULL,
+    room text NOT NULL,
+    identity text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    grant_id uuid NOT NULL DEFAULT gen_random_uuid(),
+    created_at timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
+    source_key bytea NOT NULL DEFAULT ''::bytea,
+    redeemed_at timestamp with time zone,
+    PRIMARY KEY (world_name, scenes, room, identity)
+);
+CREATE INDEX world_admission_reservations_scope_idx ON social.world_admission_reservations (world_name, scenes, expires_at);
+CREATE UNIQUE INDEX world_admission_reservations_grant_idx ON social.world_admission_reservations (grant_id);
+CREATE INDEX world_admission_reservations_expiry_idx ON social.world_admission_reservations (expires_at);
+
 -- Keep the latest edit cutoff even after successful enforcement: refreshed tokens can reconnect.
 CREATE TABLE social.world_access_rechecks (
     world_name text PRIMARY KEY,
@@ -631,7 +730,10 @@ CREATE INDEX player_reports_created_idx ON social.player_reports (created_at DES
 CREATE INDEX player_reports_reporter_idx ON social.player_reports (reporter_address, created_at);
 
 -- One slot per declared evidence file; `content_hash` is the CID of the
--- bytes in the ONE blob store, set with `uploaded_at` by the upload.
+-- bytes in the ONE blob store, set with `uploaded_at` by the one upload the
+-- slot takes. `source_key` is the client address bucket of the presign (an
+-- IPv4 address or an IPv6 /64), for the address's share of the node's bound;
+-- a presign clears it on slots older than the bound's 24 hours.
 CREATE TABLE social.player_report_evidence (
     report_id uuid NOT NULL,
     evidence_key text NOT NULL,
@@ -642,14 +744,20 @@ CREATE TABLE social.player_report_evidence (
     content_hash text,
     uploaded_at timestamp without time zone,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    source_key text,
     CONSTRAINT player_report_evidence_pkey PRIMARY KEY (report_id, evidence_key),
     CONSTRAINT player_report_evidence_upload_check CHECK ((uploaded_at IS NULL) = (content_hash IS NULL))
 );
 
 -- The per-reporter pending-slot quota.
 CREATE INDEX player_report_evidence_reporter_idx ON social.player_report_evidence (reporter_address, created_at);
--- The orphan sweep (oldest unsubmitted slots first, in batches).
+-- The orphan sweep (oldest unsubmitted slots first, in batches) and the
+-- node bound's slots still in their upload time.
 CREATE INDEX player_report_evidence_created_idx ON social.player_report_evidence (created_at);
+-- The node bound's slots that hold a file, over the last 24 hours.
+CREATE INDEX player_report_evidence_uploaded_idx ON social.player_report_evidence (created_at) WHERE content_hash IS NOT NULL;
+-- The slots whose address bucket is still to clear (oldest first, in batches).
+CREATE INDEX player_report_evidence_source_idx ON social.player_report_evidence (created_at) WHERE content_hash IS NOT NULL AND source_key IS NOT NULL;
 
 -- ── notifications ──────────────────────────────────────────────────────────
 
@@ -679,6 +787,11 @@ CREATE INDEX notifications_address_time_idx
 -- partial predicate, and carries the keyset tie-breaker).
 CREATE INDEX notifications_unread_idx
     ON social.notifications (address, occurred_at DESC, id DESC) WHERE NOT read;
+-- Event history adoption probes one wallet/type/event in created order.
+-- Keyed carriers leave this index; other producers without an eventId do not enter it.
+CREATE INDEX notifications_event_history_idx
+    ON social.notifications (address, type, (metadata->>'eventId'), created_at, id)
+    WHERE broadcast_key IS NULL AND metadata->>'eventId' IS NOT NULL;
 -- A re-run broadcast is idempotent per recipient.
 CREATE UNIQUE INDEX notifications_broadcast_uidx
     ON social.notifications (address, broadcast_key) WHERE broadcast_key IS NOT NULL;
@@ -810,8 +923,15 @@ CREATE TABLE social.notification_reader_seen (
 
 -- ── badges ─────────────────────────────────────────────────────────────────
 
--- Reference data (seeded by the badges module/agent; schema.sql carries no
--- data rows). assets is the { "2d": {...}, "3d": {...} } document.
+-- The catalog (the badges section at the end seeds upstream's). A badge is
+-- public once published_at is set; archived_at retires it: still listed and
+-- kept by its earners, never awarded again. Awardable = published and not
+-- archived (badges::progress checks it under FOR SHARE, so an archive waits
+-- for an in-flight award). created_at, then id, is the catalog order.
+-- criteria_steps is a single badge's target (a tiered badge's targets are its
+-- tiers'). category is upstream's enum. assets is the { "2d": {...}, "3d": {...} }
+-- document of paths relative to BADGES_PUBLIC_ASSET_BASE_URL; a tiered
+-- badge's art is its tiers'.
 CREATE TABLE social.badge_definitions (
     id text NOT NULL,
     name text NOT NULL,
@@ -819,21 +939,39 @@ CREATE TABLE social.badge_definitions (
     category text,
     is_tier boolean NOT NULL DEFAULT false,
     assets jsonb NOT NULL DEFAULT '{}'::jsonb,
-    CONSTRAINT badge_definitions_pkey PRIMARY KEY (id)
+    criteria_steps integer,
+    published_at timestamp without time zone,
+    archived_at timestamp without time zone,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT badge_definitions_pkey PRIMARY KEY (id),
+    CONSTRAINT badge_definitions_category_check
+        CHECK (category IN ('Explorer', 'Collector', 'Creator', 'Socializer', 'Builder')),
+    CONSTRAINT badge_definitions_criteria_steps_check CHECK (criteria_steps > 0),
+    CONSTRAINT badge_definitions_tier_steps_check CHECK (NOT is_tier OR criteria_steps IS NULL)
 );
 
+-- A tiered badge's goals; ordinal is upstream's position - 1. Earned tiers
+-- (user_achieved_tiers) name the tier id, not the row, so the ordinal is
+-- unique but deferred: a reorder swaps ordinals inside one transaction.
 CREATE TABLE social.badge_tiers (
     badge_id text NOT NULL REFERENCES social.badge_definitions (id) ON DELETE CASCADE,
     tier_id text NOT NULL,
     tier_name text NOT NULL,
     description text,
     assets jsonb NOT NULL DEFAULT '{}'::jsonb,
-    criteria_steps integer NOT NULL DEFAULT 0,
+    criteria_steps integer NOT NULL,
     ordinal integer NOT NULL DEFAULT 0,
-    CONSTRAINT badge_tiers_pkey PRIMARY KEY (badge_id, tier_id)
+    CONSTRAINT badge_tiers_pkey PRIMARY KEY (badge_id, tier_id),
+    CONSTRAINT badge_tiers_criteria_steps_check CHECK (criteria_steps > 0),
+    CONSTRAINT badge_tiers_ordinal_check CHECK (ordinal >= 0),
+    CONSTRAINT badge_tiers_badge_ordinal_key UNIQUE (badge_id, ordinal) DEFERRABLE INITIALLY DEFERRED
 );
 
 -- granted_by distinguishes a console grant from an event-consumer write.
+-- progress is upstream's per-badge document verbatim (`steps` plus each
+-- evaluator's dedup/resume state); steps_done is its `steps`, the counter
+-- the targets compare against, and the two change together
+-- (badges::progress::apply_progress).
 CREATE TABLE social.user_badge_progress (
     address text NOT NULL,
     badge_id text NOT NULL REFERENCES social.badge_definitions (id) ON DELETE CASCADE,
@@ -842,8 +980,10 @@ CREATE TABLE social.user_badge_progress (
     last_completed_tier_id text,
     granted_by text,
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    progress jsonb NOT NULL DEFAULT '{}'::jsonb,
     CONSTRAINT user_badge_progress_pkey PRIMARY KEY (address, badge_id),
-    CONSTRAINT user_badge_progress_steps_check CHECK (steps_done >= 0)
+    CONSTRAINT user_badge_progress_steps_check CHECK (steps_done >= 0),
+    CONSTRAINT user_badge_progress_progress_check CHECK (jsonb_typeof(progress) = 'object')
 );
 
 CREATE TABLE social.user_achieved_tiers (
@@ -868,6 +1008,182 @@ CREATE TABLE social.badge_admin_audit (
     CONSTRAINT badge_admin_audit_pkey PRIMARY KEY (id),
     CONSTRAINT badge_admin_audit_action_check CHECK (action IN ('grant', 'revoke'))
 );
+
+-- The badge processor's durable read positions, one row per source, advanced
+-- in the transaction that writes the progress the rows it passed produced:
+-- `client_events` (social.client_events.seq), `deployments`
+-- (content.deployments.id), `friend_first_wear` (content.deployments.id, for
+-- the notification producer), `sales:<table>:<network>` (block_number,
+-- log_index of a shop log) and the recount passes (`position` counts the
+-- passes, the first of which writes no notification; `resume_after` is the
+-- last wallet the pass in progress recounted, NULL between passes).
+CREATE TABLE social.badge_cursors (
+    source text NOT NULL,
+    position bigint NOT NULL,
+    log_index integer NOT NULL DEFAULT 0,
+    resume_after text,
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT badge_cursors_pkey PRIMARY KEY (source)
+);
+
+-- Ids an id cursor (`client_events`, `deployments`, `friend_first_wear`)
+-- passed without seeing their rows, `lo..=hi`: a value drawn by a transaction still open when the
+-- cursor read past it (sequence order is not commit order), or one that
+-- never commits (a rollback, an ON CONFLICT that burned it). Every batch
+-- re-reads them and processes a row that appeared; a gap is dropped once
+-- every transaction that held an id when it was found has ended (`horizon`,
+-- the id of the transaction that found it, taken after its scan, at or
+-- below a later snapshot's xmin) and it is older than the processor's
+-- grace, and then again for the transactions open when the grace ran out
+-- (`restamped`: `horizon` replaced by a later batch's id). At most 5,000
+-- per source: at the cap the cursor holds.
+CREATE TABLE social.badge_cursor_gaps (
+    source text NOT NULL,
+    lo bigint NOT NULL,
+    hi bigint NOT NULL,
+    horizon bigint NOT NULL,
+    seen_at timestamp without time zone NOT NULL,
+    restamped boolean NOT NULL DEFAULT false,
+    CONSTRAINT badge_cursor_gaps_pkey PRIMARY KEY (source, lo),
+    CONSTRAINT badge_cursor_gaps_range_check CHECK (lo <= hi),
+    CONSTRAINT badge_cursor_gaps_source_fkey FOREIGN KEY (source)
+        REFERENCES social.badge_cursors (source) ON DELETE CASCADE
+);
+
+-- Append-only; one row per catalog write of the admin routes
+-- (badges::catalog): an upsert with the definition it wrote, or one
+-- publication or archive transition. No foreign key: it outlives the row.
+CREATE TABLE social.badge_catalog_audit (
+    id bigint GENERATED ALWAYS AS IDENTITY,
+    action text NOT NULL,
+    badge_id text NOT NULL,
+    definition jsonb,
+    actor text NOT NULL,
+    acted_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT badge_catalog_audit_pkey PRIMARY KEY (id),
+    CONSTRAINT badge_catalog_audit_action_check
+        CHECK (action IN ('upsert', 'publish', 'unpublish', 'archive', 'unarchive'))
+);
+
+-- Presence badges (upstream presence_badges, same columns): where a catalog
+-- badge counts (a scene by its base parcel, or a world), inside which UTC
+-- window, and the rule: a visit, or a stay of required_seconds. The badge's
+-- criteria_steps is required_seconds for a stay and 1 for a visit. Config
+-- only; no ON DELETE: a configured badge is archived, not deleted.
+CREATE TABLE social.presence_badges (
+    badge_id text NOT NULL REFERENCES social.badge_definitions (id),
+    location_kind text NOT NULL,
+    parcel text,
+    world_name text,
+    window_start timestamp without time zone NOT NULL,
+    window_end timestamp without time zone NOT NULL,
+    mode text NOT NULL,
+    required_seconds integer NOT NULL DEFAULT 0,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT presence_badges_pkey PRIMARY KEY (badge_id),
+    CONSTRAINT presence_badges_location_check CHECK (
+        (location_kind = 'scene' AND parcel IS NOT NULL
+         AND parcel ~ '^(0|-?[1-9][0-9]{0,2}),(0|-?[1-9][0-9]{0,2})$' AND world_name IS NULL)
+        OR (location_kind = 'world' AND world_name IS NOT NULL AND parcel IS NULL)),
+    CONSTRAINT presence_badges_window_check CHECK (window_end > window_start),
+    CONSTRAINT presence_badges_mode_check CHECK (
+        (mode = 'visit' AND required_seconds = 0) OR (mode = 'stay' AND required_seconds > 0))
+);
+
+-- The presence flow's runtime state (upstream #246's tables, social/src/
+-- badges/presence). Every instant that meets a LiveKit event time or the
+-- progress document's `intervals` is epoch milliseconds (bigint), as
+-- upstream's; only the local arrival time is a timestamp.
+--
+-- presence_events: the gatekeeper's verified wallet joins and leaves of
+-- scene and world rooms, queued by the webhook and deleted by the
+-- `badges-presence` job in the transaction that applies each one (the queue
+-- is its own cursor: a row a slower writer commits behind a later seq is
+-- still there on the next pass). event_id is LiveKit's webhook id, so a
+-- redelivered webhook is one row; seq is the apply order. Rows exist only
+-- between a webhook and the next pass.
+CREATE TABLE social.presence_events (
+    seq bigint GENERATED ALWAYS AS IDENTITY,
+    event_id text NOT NULL,
+    kind text NOT NULL,
+    room_type text NOT NULL,
+    realm_name text NOT NULL,
+    scene_id text,
+    wallet text NOT NULL,
+    session_id text NOT NULL,
+    event_time_ms bigint NOT NULL,
+    received_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT presence_events_pkey PRIMARY KEY (event_id),
+    CONSTRAINT presence_events_kind_check CHECK (kind IN ('join', 'leave')),
+    CONSTRAINT presence_events_room_type_check CHECK (room_type IN ('scene', 'world')),
+    CONSTRAINT presence_events_session_check CHECK (session_id <> '')
+);
+-- the job's ORDER BY seq LIMIT n
+CREATE UNIQUE INDEX presence_events_seq_idx ON social.presence_events (seq);
+
+-- An open visit: a wallet's connections to one room, counted for one badge.
+-- joins and sessions are parallel (a wallet can hold several connections to
+-- a room; a leave ends only its own session's); opened_at is the earliest
+-- join. absences are the instants an occupancy observation first missed the
+-- wallet (absent_since the current one); a leave after one proves nothing
+-- past it. Dropping a badge's configuration drops its visits.
+CREATE TABLE social.presence_visits (
+    badge_id text NOT NULL REFERENCES social.presence_badges (badge_id) ON DELETE CASCADE,
+    wallet text NOT NULL,
+    room text NOT NULL,
+    opened_at bigint NOT NULL,
+    joins bigint[] NOT NULL,
+    sessions text[] NOT NULL,
+    realm_name text NOT NULL,
+    parcel text,
+    is_world boolean NOT NULL,
+    last_checked_at bigint,
+    absent_since bigint,
+    absences bigint[] NOT NULL DEFAULT '{}',
+    CONSTRAINT presence_visits_pkey PRIMARY KEY (badge_id, wallet, room),
+    CONSTRAINT presence_visits_connections_check
+        CHECK (cardinality(joins) = cardinality(sessions) AND cardinality(joins) > 0)
+);
+-- a leave's open visits of the wallet in its realm
+CREATE INDEX presence_visits_wallet_realm_idx ON social.presence_visits (wallet, realm_name);
+-- the sweeper's due visits, oldest first
+CREATE INDEX presence_visits_opened_at_idx ON social.presence_visits (opened_at);
+CREATE INDEX presence_visits_last_checked_at_opened_at_idx
+    ON social.presence_visits (last_checked_at, opened_at);
+
+-- Applied event keys and terminal-session markers (`ended|badge|wallet|room|
+-- session`, `pending-leave|...`), so a redelivery applies once and an ended
+-- session never reopens; pruned after the redelivery window.
+CREATE TABLE social.presence_applied_events (
+    event_id text NOT NULL,
+    applied_at bigint NOT NULL,
+    CONSTRAINT presence_applied_events_pkey PRIMARY KEY (event_id)
+);
+CREATE INDEX presence_applied_events_applied_at_idx ON social.presence_applied_events (applied_at);
+
+-- A leave as a fact of its session (room is `world:<name>` for any room of a
+-- world), kept for every badge of the place so a join of that session that
+-- arrives later pairs with it; pruned after the redelivery window.
+CREATE TABLE social.presence_pending_leaves (
+    wallet text NOT NULL,
+    room text NOT NULL,
+    session_id text NOT NULL,
+    left_at bigint NOT NULL,
+    recorded_at bigint NOT NULL,
+    CONSTRAINT presence_pending_leaves_pkey PRIMARY KEY (wallet, room, session_id)
+);
+CREATE INDEX presence_pending_leaves_recorded_at_idx ON social.presence_pending_leaves (recorded_at);
+
+-- Each instant an observation first missed the wallet in a room, kept apart
+-- from the visit row so a late join older than it is still capped by it.
+CREATE TABLE social.presence_absence_facts (
+    wallet text NOT NULL,
+    room text NOT NULL,
+    absence_at bigint NOT NULL,
+    recorded_at bigint NOT NULL,
+    CONSTRAINT presence_absence_facts_pkey PRIMARY KEY (wallet, room, absence_at)
+);
+CREATE INDEX presence_absence_facts_recorded_at_idx ON social.presence_absence_facts (recorded_at);
 
 -- ── referral ───────────────────────────────────────────────────────────────
 
@@ -1017,7 +1333,9 @@ CREATE TABLE social.profile_images (
 -- role), the post digest (post_delete, post_like, post_unlike), the place
 -- (place) or the request (request_status); `role` the old role-log text;
 -- `action` a place's add|remove or a request's settled status;
--- `content_hash` a post body's sha256 (community_contents).
+-- `content_hash` a post body's sha256 (community_contents);
+-- `public_at_entry` whether the community was public when the entry was
+-- written: the public feeds and bodies publish only those entries.
 CREATE TABLE social.community_signed_actions (
     signature_hash text NOT NULL,
     seq bigint GENERATED ALWAYS AS IDENTITY,
@@ -1032,6 +1350,7 @@ CREATE TABLE social.community_signed_actions (
     signed_at bigint NOT NULL,
     payload jsonb NOT NULL,
     received_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    public_at_entry boolean NOT NULL DEFAULT true,
     CONSTRAINT community_signed_actions_pkey PRIMARY KEY (signature_hash),
     CONSTRAINT community_signed_actions_seq_key UNIQUE (seq),
     CONSTRAINT community_signed_actions_kind_check CHECK (kind IN ('create', 'update', 'delete', 'role', 'post', 'post_delete', 'post_like', 'post_unlike', 'place', 'request_status')),
@@ -1078,6 +1397,24 @@ CREATE TABLE social.community_contents (
     CONSTRAINT community_contents_hash_shape CHECK (content_hash ~ '^[0-9a-f]{64}$'),
     CONSTRAINT community_contents_size_check CHECK (size >= 0 AND size <= 262144)
 );
+
+-- Who uploaded a federation post body: a post takes only a body its own
+-- signer uploaded, and the public read serves a body only for a public
+-- post whose signer uploaded it. `posted_at` is set when that post lands;
+-- unposted rows count toward the upload budgets (the partial index) and
+-- `community-content-gc` drops them after the blob age floor.
+CREATE TABLE social.community_content_uploads (
+    content_hash text NOT NULL,
+    uploader text NOT NULL,
+    size integer NOT NULL,
+    uploaded_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    posted_at timestamp without time zone,
+    CONSTRAINT community_content_uploads_pkey PRIMARY KEY (content_hash, uploader),
+    CONSTRAINT community_content_uploads_uploader_lowercase CHECK (uploader = lower(uploader)),
+    CONSTRAINT community_content_uploads_size_check CHECK (size >= 0 AND size <= 262144)
+);
+CREATE INDEX community_content_uploads_unposted_idx
+    ON social.community_content_uploads (uploader) INCLUDE (content_hash, size) WHERE posted_at IS NULL;
 
 -- The upstream communities mirror (src/social/communities/mirror.rs), the
 -- explore mirrors' pattern: an operator job pages an upstream social API's
@@ -1236,6 +1573,14 @@ CREATE TABLE social.archipelago_v4_meta (
 -- The per-connection epoch a `/ws/v4` owner claims with.
 CREATE SEQUENCE social.archipelago_v4_connection_epoch;
 
+-- Root/jobs writes only deployment authority metadata, never Pulse assignment state.
+CREATE TABLE social.pulse_authority_generation (
+    deployment_audience text NOT NULL PRIMARY KEY,
+    epoch bigint NOT NULL CHECK (epoch > 0),
+    source_incarnation uuid NOT NULL,
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now())
+);
+
 CREATE TABLE social.archipelago_v4_assignments (
     deployment_audience text NOT NULL,
     owner_address text NOT NULL,
@@ -1250,6 +1595,225 @@ CREATE TABLE social.archipelago_v4_assignments (
     updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     CONSTRAINT archipelago_v4_assignments_pkey PRIMARY KEY (deployment_audience, owner_address, lane_key)
 );
+-- Verified LiveKit events retain their ordering facts across replicas and restarts.
+-- Capacity is backpressure, never eviction of an active watermark or pending work.
+CREATE TABLE social.livekit_webhook_budget (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    events bigint NOT NULL DEFAULT 0 CHECK (events >= 0),
+    payload_bytes bigint NOT NULL DEFAULT 0 CHECK (payload_bytes >= 0)
+);
+CREATE TABLE social.livekit_webhook_rooms (
+    room text PRIMARY KEY,
+    sid text,
+    creation_time_ms bigint,
+    event_at bigint NOT NULL,
+    revision bigint NOT NULL DEFAULT 0,
+    incarnation_revision bigint NOT NULL DEFAULT 0,
+    observation_revision bigint NOT NULL DEFAULT 0,
+    finished boolean NOT NULL DEFAULT false
+);
+CREATE TABLE social.livekit_webhook_sessions (
+    identity_key text PRIMARY KEY,
+    room text NOT NULL,
+    participant_sid text NOT NULL,
+    joined_at_ms bigint,
+    event_at bigint NOT NULL,
+    left_room boolean NOT NULL,
+    event_id text NOT NULL,
+    incarnation_revision bigint NOT NULL DEFAULT 0,
+    observation_revision bigint NOT NULL DEFAULT 0
+);
+CREATE TABLE social.livekit_webhook_ingress (
+    ingress_id text PRIMARY KEY,
+    event_at bigint NOT NULL,
+    ended boolean NOT NULL,
+    event_id text NOT NULL
+);
+CREATE TABLE social.livekit_webhook_events (
+    event_id text PRIMARY KEY,
+    payload jsonb NOT NULL,
+    session jsonb,
+    superseded boolean NOT NULL,
+    -- Admitted receiver set is immutable; acceptance is checkpointed per owner.
+    required_receivers smallint NOT NULL DEFAULT 0 CHECK (required_receivers BETWEEN 0 AND 3),
+    accepted_receivers smallint NOT NULL DEFAULT 0 CHECK (accepted_receivers BETWEEN 0 AND 3 AND (accepted_receivers & required_receivers) = accepted_receivers),
+    completed boolean NOT NULL DEFAULT false,
+    claim uuid,
+    claimed_until timestamptz,
+    retry_at timestamptz NOT NULL DEFAULT now(),
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    retain_until bigint NOT NULL,
+    -- Initial JSON text bytes plus reserved space for every deferred checkpoint.
+    storage_bytes bigint NOT NULL,
+    CONSTRAINT livekit_webhook_payload_bound CHECK (pg_column_size(payload) <= 524288)
+);
+CREATE INDEX livekit_webhook_events_due_idx
+    ON social.livekit_webhook_events (retry_at, event_id) WHERE NOT completed;
+CREATE INDEX livekit_webhook_events_retention_idx
+    ON social.livekit_webhook_events(retain_until,event_id) WHERE completed;
+CREATE TABLE social.livekit_webhook_effects (
+    event_id text NOT NULL REFERENCES social.livekit_webhook_events(event_id) ON DELETE CASCADE,
+    effect text NOT NULL,
+    payload jsonb NOT NULL DEFAULT '{}',
+    completed boolean NOT NULL DEFAULT false,
+    superseded boolean NOT NULL DEFAULT false,
+    attempt uuid,
+    attempts bigint NOT NULL DEFAULT 0,
+    started_at timestamptz,
+    PRIMARY KEY (event_id, effect),
+    CONSTRAINT livekit_webhook_effect_bound CHECK (pg_column_size(payload) <= 524288)
+);
+
+-- Every membership mutation, including token preparation and direct SQL imports,
+-- changes the stamp used by a delayed webhook's conditional finalization.
+CREATE FUNCTION social.stamp_voice_webhook_version() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.webhook_version := gen_random_uuid();
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER private_voice_webhook_version
+    BEFORE UPDATE ON social.private_voice_chat_participants
+    FOR EACH ROW EXECUTE FUNCTION social.stamp_voice_webhook_version();
+CREATE TRIGGER community_voice_webhook_version
+    BEFORE UPDATE ON social.community_voice_chat_users
+    FOR EACH ROW EXECUTE FUNCTION social.stamp_voice_webhook_version();
+-- Internal HMAC requests share two bounded replay domains across all serve replicas.
+-- The original scope rows retain the inherited clock floor and nonce FK parents.
+CREATE TABLE social.internal_request_authority (
+    scope text NOT NULL PRIMARY KEY,
+    clock_second bigint NOT NULL DEFAULT 0 CHECK (clock_second >= 0),
+    nonce_count bigint NOT NULL DEFAULT 0,
+    CONSTRAINT internal_request_authority_scope_check
+        CHECK (scope IN ('pulse-room-authority-v1', 'message-router-token-v1')),
+    CONSTRAINT internal_request_authority_count_check CHECK (
+        nonce_count >= 0 AND nonce_count <= CASE scope
+            WHEN 'pulse-room-authority-v1' THEN 262144 ELSE 1024 END)
+);
+CREATE TABLE social.internal_request_nonce (
+    scope text NOT NULL REFERENCES social.internal_request_authority(scope),
+    nonce bytea NOT NULL CHECK (octet_length(nonce) = 16),
+    expires_second bigint NOT NULL CHECK (expires_second > 0),
+    PRIMARY KEY (scope, nonce)
+);
+CREATE INDEX internal_request_nonce_expiry_idx
+    ON social.internal_request_nonce (scope, expires_second);
+
+-- Hold out old replay writers before the seed reads their accounting and facts.
+-- Reapplication leaves the established partition authority untouched.
+DO $replay_migration$
+BEGIN
+    IF to_regclass('social.internal_request_shard') IS NULL THEN
+        LOCK TABLE social.internal_request_authority, social.internal_request_nonce
+            IN SHARE ROW EXCLUSIVE MODE;
+    END IF;
+END;
+$replay_migration$;
+
+-- Fixed nonce partitions retain exact capacity without a route-wide write lock.
+CREATE TABLE social.internal_request_shard (
+    scope text NOT NULL CHECK (scope IN ('pulse-room-authority-v1', 'message-router-token-v1')),
+    shard integer NOT NULL,
+    clock_second bigint NOT NULL DEFAULT 0 CHECK (clock_second >= 0),
+    nonce_count bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (scope, shard),
+    CHECK (shard >= 0 AND shard < CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END),
+    CHECK (nonce_count >= 0 AND nonce_count <= CASE scope WHEN 'pulse-room-authority-v1' THEN 1024 ELSE 64 END)
+);
+-- The object installer runs this only when creating the shard relation. All
+-- partitions inherit the old clock, including ones with no retained nonces.
+-- Invalid old accounting or an overfull partition aborts the whole migration.
+INSERT INTO social.internal_request_shard(scope, shard, clock_second, nonce_count)
+SELECT domains.scope, shards.shard, coalesce(authority.clock_second, 0),
+    CASE WHEN coalesce(authority.nonce_count, 0) <> coalesce(facts.total, 0) THEN -1
+         ELSE coalesce(counts.retained, 0) END
+FROM (VALUES ('pulse-room-authority-v1', 256), ('message-router-token-v1', 16)) AS domains(scope, partitions)
+CROSS JOIN LATERAL generate_series(0, domains.partitions - 1) AS shards(shard)
+LEFT JOIN social.internal_request_authority authority ON authority.scope = domains.scope
+LEFT JOIN (SELECT scope, count(*) AS total FROM social.internal_request_nonce GROUP BY scope) facts
+    ON facts.scope = domains.scope
+LEFT JOIN (SELECT scope, (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END) AS shard, count(*) AS retained
+    FROM social.internal_request_nonce GROUP BY scope, (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END)) counts
+    ON counts.scope = domains.scope AND counts.shard = shards.shard;
+CREATE INDEX internal_request_nonce_shard_expiry_idx ON social.internal_request_nonce
+    (scope, (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END), expires_second);
+
+-- 0 = admitted, 1 = stale, 2 = seen, 3 = full. Await transaction completion.
+CREATE FUNCTION social.admit_internal_request_ff7f44ab39da(
+    requested_scope text, requested_nonce bytea, requested_timestamp bigint
+) RETURNS smallint LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp
+    SET enable_seqscan = off SET enable_bitmapscan = off AS $replay$
+DECLARE
+    skew_seconds bigint;
+    capacity bigint;
+    requested_shard integer;
+    previous_second bigint;
+    stored_count bigint;
+    effective_second bigint;
+    removed_count bigint;
+    original_count bigint;
+    decision smallint;
+BEGIN
+    CASE requested_scope
+        WHEN 'pulse-room-authority-v1' THEN skew_seconds := 5; capacity := 1024;
+        WHEN 'message-router-token-v1' THEN skew_seconds := 30; capacity := 64;
+        ELSE RAISE EXCEPTION 'unknown replay authority' USING ERRCODE = '22023';
+    END CASE;
+    IF requested_nonce IS NULL OR octet_length(requested_nonce) <> 16
+       OR requested_timestamp IS NULL OR requested_timestamp < 0 THEN
+        RAISE EXCEPTION 'invalid replay request' USING ERRCODE = '22023';
+    END IF;
+    requested_shard := get_byte(sha256(requested_nonce), 0) %
+        CASE requested_scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END;
+    SELECT clock_second INTO STRICT previous_second FROM social.internal_request_shard
+        WHERE scope = requested_scope AND shard = requested_shard;
+    effective_second := greatest(previous_second, floor(extract(epoch FROM clock_timestamp()))::bigint);
+    IF requested_timestamp < effective_second - skew_seconds
+       OR requested_timestamp > effective_second + skew_seconds THEN RETURN 1; END IF;
+    IF EXISTS (SELECT 1 FROM social.internal_request_nonce
+        WHERE scope = requested_scope AND nonce = requested_nonce) THEN RETURN 2; END IF;
+
+    SELECT clock_second, nonce_count INTO STRICT previous_second, stored_count
+        FROM social.internal_request_shard
+        WHERE scope = requested_scope AND shard = requested_shard FOR UPDATE;
+    effective_second := greatest(previous_second, floor(extract(epoch FROM clock_timestamp()))::bigint);
+    IF requested_timestamp < effective_second - skew_seconds
+       OR requested_timestamp > effective_second + skew_seconds THEN RETURN 1; END IF;
+    IF EXISTS (SELECT 1 FROM social.internal_request_nonce
+        WHERE scope = requested_scope AND nonce = requested_nonce) THEN RETURN 2; END IF;
+    original_count := stored_count;
+    -- The ordered index bounds candidate work even before ANALYZE. Physical row
+    -- locations are consumed within this statement and never retained.
+    DELETE FROM social.internal_request_nonce
+        WHERE ctid = ANY(ARRAY(
+            SELECT ctid FROM social.internal_request_nonce
+            WHERE scope = requested_scope AND (get_byte(sha256(nonce), 0) % CASE scope WHEN 'pulse-room-authority-v1' THEN 256 ELSE 16 END) = requested_shard
+                AND expires_second <= effective_second
+            ORDER BY expires_second LIMIT 1024));
+    GET DIAGNOSTICS removed_count = ROW_COUNT;
+    stored_count := stored_count - removed_count;
+    IF stored_count >= capacity THEN
+        decision := 3;
+    ELSE
+        -- Only a previously unused domain needs its original FK parent created.
+        IF NOT EXISTS (SELECT 1 FROM social.internal_request_authority WHERE scope = requested_scope) THEN
+            INSERT INTO social.internal_request_authority(scope) VALUES (requested_scope) ON CONFLICT DO NOTHING;
+        END IF;
+        INSERT INTO social.internal_request_nonce(scope, nonce, expires_second)
+            VALUES (requested_scope, requested_nonce, effective_second + 2 * skew_seconds + 1);
+        stored_count := stored_count + 1;
+        decision := 0;
+    END IF;
+    IF stored_count <> original_count OR (decision = 0 OR removed_count > 0) AND previous_second <> effective_second THEN
+        UPDATE social.internal_request_shard SET clock_second = effective_second, nonce_count = stored_count
+            WHERE scope = requested_scope AND shard = requested_shard;
+    END IF;
+    RETURN decision;
+END;
+$replay$;
+
 -- ==== end section: comms ====
 
 -- ==== section: notifications ====
@@ -1265,6 +1829,22 @@ CREATE TABLE social.worn_history (
     CONSTRAINT worn_history_pkey PRIMARY KEY (address, urn)
 );
 
+-- Notification preparation can fail after the wear is claimed. The claim and
+-- obligation commit together; completion deletes this row with its notices.
+CREATE TABLE social.first_wear_outbox (
+    address text NOT NULL,
+    urn text NOT NULL,
+    wearer text,
+    attempts integer NOT NULL DEFAULT 0,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp()),
+    retry_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp()),
+    CONSTRAINT first_wear_outbox_pkey PRIMARY KEY (address, urn),
+    CONSTRAINT first_wear_outbox_history_fkey FOREIGN KEY (address, urn)
+        REFERENCES social.worn_history (address, urn) ON DELETE CASCADE
+);
+CREATE INDEX first_wear_outbox_due_idx
+    ON social.first_wear_outbox (retry_at, address, urn);
+
 -- A wallet with a row is eligible; its first profile seen seeds worn_history
 -- silently (an empty outfit still gets a row, or its real first wear would be
 -- swallowed by the seed path).
@@ -1274,8 +1854,8 @@ CREATE TABLE social.first_wear_baseline (
     CONSTRAINT first_wear_baseline_pkey PRIMARY KEY (address)
 );
 
--- The entity_timestamp high-water mark over content.deployments profiles;
--- initialised to now on the first pass so history is never replayed.
+-- The producer's former entity_timestamp high-water mark; no longer read
+-- (the producer's cursor is social.badge_cursors source friend_first_wear).
 CREATE TABLE social.first_wear_cursor (
     id integer NOT NULL DEFAULT 1,
     last_seen timestamp without time zone NOT NULL,
@@ -1302,6 +1882,7 @@ CREATE TABLE social.land_transfer_cursor (
 -- traits.ethAddress (web); metadata is the sub-type part. Rows are immutable;
 -- the client-events-purge job deletes those older than
 -- CLIENT_EVENTS_RETENTION_DAYS, oldest first.
+CREATE SEQUENCE social.client_events_seq AS bigint;
 CREATE TABLE social.client_events (
     key text NOT NULL,
     source text NOT NULL,
@@ -1315,6 +1896,12 @@ CREATE TABLE social.client_events (
     received_at timestamp(3) without time zone NOT NULL,
     created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
     metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+    -- Insertion order for consumer cursors (the badge processor), drawn
+    -- before the inserting transaction commits, so not commit order. NULL on
+    -- rows kept from before step 0037 (they precede every cursor). The
+    -- sequence is named as text so step 0037 can set the default before the
+    -- object pass creates it.
+    seq bigint DEFAULT nextval('social.client_events_seq'::text),
     CONSTRAINT client_events_pkey PRIMARY KEY (key),
     CONSTRAINT client_events_source_check CHECK (source IN ('client', 'web')),
     CONSTRAINT client_events_sub_type_check CHECK (sub_type IN ('move-to-parcel', 'used-emote', 'passport-opened', 'walked-distance', 'vertical-height-reached', 'logged-in', 'logged-in-cached', 'auth-identify')),
@@ -1322,6 +1909,14 @@ CREATE TABLE social.client_events (
 );
 -- Consumers scan forward in insertion order; the purge deletes the oldest.
 CREATE INDEX client_events_created_idx ON social.client_events (created_at, key);
+ALTER SEQUENCE social.client_events_seq OWNED BY social.client_events.seq;
+-- The badge processor's cursor scan (seq > cursor ORDER BY seq). Both seq
+-- indexes are partial so their build on a table kept from before step 0037
+-- (every seq NULL) is one heap scan with nothing to sort.
+CREATE UNIQUE INDEX client_events_seq_idx ON social.client_events (seq) WHERE seq IS NOT NULL;
+-- Traveler's session read-back: a wallet's moves in one session, newest first.
+CREATE INDEX client_events_session_moves_idx ON social.client_events (address, session_id, seq)
+    WHERE sub_type = 'move-to-parcel' AND seq IS NOT NULL;
 
 -- Every stored client event is announced on the `social.client_events`
 -- channel, the row's identity columns as JSON (never the metadata: the
@@ -1344,33 +1939,136 @@ CREATE TRIGGER client_events_notify_trigger
 -- ==== end section: notifications ====
 
 -- ==== section: badges ====
--- Reference rows: the old crate's fixture
--- (catalyrst-badges/migrations/0002_seed_fixture.sql with the 0005 asset
--- fix-up applied), so `catalyst schema apply` is the one bootstrap. Asset URLs
--- keep the upstream host; the badges module rewrites it to
--- BADGES_PUBLIC_ASSET_BASE_URL at serve time and serves the embedded PNGs at
--- /badges/assets/{path}. Never per-user rows.
-INSERT INTO social.badge_definitions (id, name, description, category, is_tier, assets) VALUES
-  ('open_for_business', 'Open for Business', 'Set up a store and publish a collection.', 'Builder', false,
-   '{"2d":{"normal":"https://badges.decentraland.org/assets/open_for_business/2d/normal.png","hrm":"https://badges.decentraland.org/assets/open_for_business/2d/hrm.png","baseColor":"https://badges.decentraland.org/assets/open_for_business/2d/baseColor.png"},"3d":{"normal":"https://badges.decentraland.org/assets/open_for_business/3d/normal.png","hrm":"https://badges.decentraland.org/assets/open_for_business/3d/hrm.png","baseColor":"https://badges.decentraland.org/assets/open_for_business/3d/baseColor.png"}}'::jsonb),
-  ('decentraland_citizen', 'Decentraland Citizen', 'Log in to Decentraland for the first time.', 'Explorer', false,
-   '{"2d":{"normal":"https://badges.decentraland.org/assets/decentraland_citizen/2d/normal.png","hrm":"","baseColor":""},"3d":{"normal":"https://badges.decentraland.org/assets/decentraland_citizen/3d/normal.png","hrm":"https://badges.decentraland.org/assets/decentraland_citizen/3d/hrm.png","baseColor":"https://badges.decentraland.org/assets/decentraland_citizen/3d/baseColor.png"}}'::jsonb),
-  ('walkabout', 'Walkabout', 'Walk a cumulative distance across Decentraland.', 'Explorer', true,
-   '{"2d":{"normal":"https://badges.decentraland.org/assets/walkabout/2d/normal.png","hrm":"","baseColor":""},"3d":{"normal":"https://badges.decentraland.org/assets/walkabout/3d/normal.png","hrm":"https://badges.decentraland.org/assets/walkabout/3d/hrm.png","baseColor":"https://badges.decentraland.org/assets/walkabout/3d/baseColor.png"}}'::jsonb),
-  ('emotionista', 'Emotionista', 'Play emotes in-world.', 'Socializer', true,
-   '{"2d":{"normal":"https://badges.decentraland.org/assets/emotionista/2d/normal.png","hrm":"","baseColor":""},"3d":{"normal":"https://badges.decentraland.org/assets/emotionista/3d/normal.png","hrm":"https://badges.decentraland.org/assets/emotionista/3d/hrm.png","baseColor":"https://badges.decentraland.org/assets/emotionista/3d/baseColor.png"}}'::jsonb);
+-- Reference rows: upstream's catalog (decentraland/badges processor
+-- migration 1791331200000_badge_catalog and its frozen seed: 34 badges, 84
+-- tiers) with its ids, texts and creation order: published at upstream's
+-- instant, created one millisecond apart in seed order. A single badge (its
+-- one upstream tier in the `root` slot) keeps that tier's steps in
+-- criteria_steps and has no tier rows. Asset paths follow upstream's CDN
+-- layout (<badge>[/<tier slot>]/{2d,3d}/...), resolved against
+-- BADGES_PUBLIC_ASSET_BASE_URL at serve time. Never per-user rows.
+INSERT INTO social.badge_definitions
+    (id, name, description, category, is_tier, assets, criteria_steps, published_at, created_at)
+SELECT s.id, s.name, s.description, s.category, s.steps IS NULL,
+       CASE WHEN s.steps IS NULL THEN '{}'::jsonb ELSE jsonb_build_object(
+           '2d', jsonb_build_object('normal', s.id || '/2d/normal.png'),
+           '3d', jsonb_build_object('normal', s.id || '/3d/normal.png', 'hrm', s.id || '/3d/hrm.png',
+                                    'basecolor', s.id || '/3d/basecolor.png')) END,
+       s.steps, timestamp '2026-10-07 00:00:00',
+       timestamp '2026-10-07 00:00:00' + s.n * interval '1 millisecond'
+FROM (VALUES
+  (0, 'dclcitizen', 'Decentraland Citizen', 'Landed in Decentraland', 'Explorer', 1),
+  (1, 'epic_ensemble', 'Epic Ensemble', 'Equipped at least 3 Epic Wearables at the same time', 'Collector', 1),
+  (2, 'regally_rare', 'Regally Rare', 'Equipped at least 3 Rare Wearables at the same time', 'Collector', 1),
+  (3, 'legendary_look', 'Legendary Look', 'Equipped at least 3 Legendary Wearables at the same time', 'Collector', 1),
+  (4, 'mythic_model', 'Mythic Model', 'Equipped at least 3 Mythic Wearables at the same time', 'Collector', 1),
+  (5, 'unique_unicorn', 'Unique Unicorn', 'Equipped at least 3 Unique Wearables at the same time', 'Collector', 1),
+  (6, 'exotic_elegance', 'Exotic Elegance', 'Equipped at least 3 Exotic Wearables at the same time', 'Collector', 1),
+  (7, 'open_for_business', 'Open for Business', 'Complete Store Information and submit at least 1 collection', 'Creator', 2),
+  (8, 'traveler', 'Traveler', 'Starter: 1 Genesis City scene explored (for at least 1 min);Bronze: 50 Genesis City scenes explored (for at least 1 min);Silver: 250 Genesis City scenes explored (for at least 1 min);Gold: 1,000 Genesis City scenes explored (for at least 1 min);Platinum: 2,500 Genesis City scenes explored (for at least 1 min);Diamond: 10,000 Genesis City scenes explored (for at least 1 min)', 'Explorer', NULL),
+  (9, 'profile_pro', 'Profile Pro', 'Added information to Profile', 'Socializer', 1),
+  (10, 'emotionista', 'Emotionista', 'Starter: 1 Emote purchased;Bronze: 10 Emotes purchased;Silver: 25 Emotes purchased;Gold: 50 Emotes purchased;Platinum: 150 Emotes purchased;Diamond: 300  Emotes purchased', 'Collector', NULL),
+  (11, 'fashionista', 'Fashionista', 'Starter: 1 Wearable purchased;Bronze: 25 Wearables purchased;Silver: 75 Wearables purchased;Gold: 250 Wearables purchased;Platinum: 500 Wearables purchased;Diamond: 1,500 Wearables purchased', 'Collector', NULL),
+  (12, 'event_enthusiast', 'Event Enthusiast', 'Starter: 1 Events attended (for at least 5 min);Bronze: 50 Events attended (for at least 5 min);Silver: 100 Events attended (for at least 5 min);Gold: 500 Events attended (for at least 5 min);Platinum: 1000 Events attended (for at least 5 min);Diamond: 2000 Events attended (for at least 5 min)', 'Socializer', NULL),
+  (13, 'moves_master', 'Moves Master', 'Starter: Emoted 100 times (max 1/min);Bronze: Emoted 1,000 times (max 1/min);Silver: Emoted 5,000 times (max 1/min);Gold: Emoted 10,000 times (max 1/min);Platinum: Emoted 100,000 times (max 1/min);Diamond: Emoted 500,000 times (max 1/min)', 'Explorer', NULL),
+  (14, 'social_butterfly', 'Social Butterfly', 'Starter: 1 Profile viewed;Bronze: 50 Profiles viewed;Silver: 100 Profiles viewed;Gold: 250 Profiles viewed;Platinum: 500 Profiles viewed;Diamond: 1,000 Profiles viewed', 'Socializer', NULL),
+  (15, 'vertical_voyager', 'Vertical Voyager', 'Achieved a total elevation gain of at least 500m in one session', 'Explorer', 1),
+  (16, 'walkabout_wanderer', 'Walkabout Wanderer', 'Starter: 10k Steps walked in Decentraland;Bronze: 40k Steps walked in Decentraland;Silver: 150k Steps walked in Decentraland;Gold: 600k Steps walked in Decentraland;Platinum: 2.5M Steps walked in Decentraland;Diamond: 10M Steps walked in Decentraland', 'Explorer', NULL),
+  (17, 'land_architect', 'LAND Architect', 'Deployed a scene to Genesis City', 'Builder', 1),
+  (18, 'emote_creator', 'Emote Creator', 'Starter: 1 Emote published;Bronze: 5 Emotes published;Silver: 10 Emotes published;Gold: 20 Emotes published;Platinum: 50 Emotes published;Diamond: 100 Emotes published', 'Creator', NULL),
+  (19, 'wearable_designer', 'Wearable Designer', 'Starter: 1 Wearable published;Bronze: 5 Wearables published;Silver: 25 Wearables published;Gold: 50 Wearables published;Platinum: 175 Wearables published;Diamond: 350 Wearables published', 'Creator', NULL),
+  (20, 'referral', 'Community Recruiter', 'Starter: Welcomed 5 friends to Decentraland;Bronze: Welcomed 10 friends to Decentraland;Silver: Welcomed 25 friends to Decentraland;Gold: Welcomed 50 friends to Decentraland;Platinum: Welcomed 75 friends to Decentraland;Diamond: Welcomed 100 friends to Decentraland;', 'Socializer', NULL),
+  (21, 'music_festival_2024', 'Decentraland Music Festival 2024', 'Jumped in and attended Decentraland Music Festival 2024', 'Socializer', 1),
+  (22, 'fashion_week_2025', 'Metaverse Fashion Week 2025', 'Jumped in and attended Metaverse Fashion Week 2025', 'Socializer', 1),
+  (23, 'builder_talent_trail_2025', 'Builder Talent Trail 2025', 'Jumped in and attended Builder Talent Trail 2025', 'Socializer', 1),
+  (24, 'music_talent_trail_2025', 'Music Talent Trail 2025', 'Jumped in and attended Music Talent Trail 2025', 'Socializer', 1),
+  (25, 'game_night_2025', 'Game Night 2025', 'Jumped in and attended Game Night 2025', 'Socializer', 1),
+  (26, 'career_quest_2025', 'Career Quest 2025', 'Jumped in and attended Career Quest 2025', 'Socializer', 1),
+  (27, 'art_week_2025', 'Art Week 2025', 'Jumped in and attended Art Week 2025', 'Socializer', 1),
+  (28, 'fright_night_2025', 'Fright Night 2025', 'Jumped in and attended Fright Night 2025', 'Socializer', 1),
+  (29, 'music_festival_2025', 'Decentraland Music Festival 2025', 'Jumped in and attended Decentraland Music Festival 2025', 'Socializer', 1),
+  (30, 'festive_trail_2025', 'Festive Trail 2025', 'Jumped in to celebrate the holiday season 2025', 'Socializer', 1),
+  (31, 'welcome_guide', 'Welcome Guide', 'Welcomes newcomers and sparks first connections', 'Socializer', 1),
+  (32, 'buildathon_friendzone', 'Friendzone Buildathon', 'Awarded for being part of the 2026 Friendzone Buildathon', 'Builder', 1),
+  (33, 'halloweeks_2026', 'Halloweeks 2026', 'Jumped in for a spooky time', 'Socializer', 1)
+) AS s (n, id, name, description, category, steps);
 
-INSERT INTO social.badge_tiers (badge_id, tier_id, tier_name, description, assets, criteria_steps, ordinal) VALUES
-  ('walkabout', 'walkabout-starter', 'Starter', 'Walk 1,000 meters.', '{"2d":{"normal":"https://badges.decentraland.org/assets/walkabout/starter/2d/normal.png"}}'::jsonb, 1000, 0),
-  ('walkabout', 'walkabout-bronze', 'Bronze', 'Walk 10,000 meters.', '{"2d":{"normal":"https://badges.decentraland.org/assets/walkabout/bronze/2d/normal.png"}}'::jsonb, 10000, 1),
-  ('walkabout', 'walkabout-silver', 'Silver', 'Walk 100,000 meters.', '{"2d":{"normal":"https://badges.decentraland.org/assets/walkabout/silver/2d/normal.png"}}'::jsonb, 100000, 2),
-  ('walkabout', 'walkabout-gold', 'Gold', 'Walk 1,000,000 meters.', '{"2d":{"normal":"https://badges.decentraland.org/assets/walkabout/gold/2d/normal.png"}}'::jsonb, 1000000, 3),
-  ('emotionista', 'emotionista-bronze', 'Bronze', 'Play 10 emotes.', '{"2d":{"normal":"https://badges.decentraland.org/assets/emotionista/bronze/2d/normal.png"}}'::jsonb, 10, 0),
-  ('emotionista', 'emotionista-silver', 'Silver', 'Play 100 emotes.', '{"2d":{"normal":"https://badges.decentraland.org/assets/emotionista/silver/2d/normal.png"}}'::jsonb, 100, 1),
-  ('emotionista', 'emotionista-gold', 'Gold', 'Play 1000 emotes.', '{"2d":{"normal":"https://badges.decentraland.org/assets/emotionista/gold/2d/normal.png"}}'::jsonb, 1000, 2);
+INSERT INTO social.badge_tiers (badge_id, tier_id, tier_name, description, assets, criteria_steps, ordinal)
+SELECT t.badge_id, t.tier_id, t.tier_name, t.description,
+       jsonb_build_object(
+           '2d', jsonb_build_object('normal', (t.badge_id || '/' || t.slot) || '/2d/normal.png'),
+           '3d', jsonb_build_object('normal', (t.badge_id || '/' || t.slot) || '/3d/normal.png', 'hrm', (t.badge_id || '/' || t.slot) || '/3d/hrm.png',
+                                    'basecolor', (t.badge_id || '/' || t.slot) || '/3d/basecolor.png')),
+       t.steps, t.ordinal
+FROM (VALUES
+  ('traveler', 'traveler-starter', 'Starter', '1 Genesis City scene explored (for at least 1 min)', 'starter', 1, 0),
+  ('traveler', 'traveler-bronze', 'Bronze', '50 Genesis City scenes explored (for at least 1 min)', 'bronze', 50, 1),
+  ('traveler', 'traveler-silver', 'Silver', '250 Genesis City scenes explored (for at least 1 min)', 'silver', 250, 2),
+  ('traveler', 'traveler-gold', 'Gold', '1,000 Genesis City scenes explored (for at least 1 min)', 'gold', 1000, 3),
+  ('traveler', 'traveler-platinum', 'Platinum', '2,500 Genesis City scenes explored (for at least 1 min)', 'platinum', 2500, 4),
+  ('traveler', 'traveler-diamond', 'Diamond', '10,000 Genesis City scenes explored (for at least 1 min)', 'diamond', 10000, 5),
+  ('emotionista', 'emotionista-starter', 'Starter', '1 Emote purchased', 'starter', 1, 0),
+  ('emotionista', 'emotionista-bronze', 'Bronze', '10 Emotes purchased', 'bronze', 10, 1),
+  ('emotionista', 'emotionista-silver', 'Silver', '25 Emotes purchased', 'silver', 25, 2),
+  ('emotionista', 'emotionista-gold', 'Gold', '50 Emotes purchased', 'gold', 50, 3),
+  ('emotionista', 'emotionista-platinum', 'Platinum', '150 Emotes purchased', 'platinum', 150, 4),
+  ('emotionista', 'emotionista-diamond', 'Diamond', '300  Emotes purchased', 'diamond', 300, 5),
+  ('fashionista', 'fashionista-starter', 'Starter', '1 Wearable purchased', 'starter', 1, 0),
+  ('fashionista', 'fashionista-bronze', 'Bronze', '25 Wearables purchased', 'bronze', 25, 1),
+  ('fashionista', 'fashionista-silver', 'Silver', '75 Wearables purchased', 'silver', 75, 2),
+  ('fashionista', 'fashionista-gold', 'Gold', '250 Wearables purchased', 'gold', 250, 3),
+  ('fashionista', 'fashionista-platinum', 'Platinum', '500 Wearables purchased', 'platinum', 500, 4),
+  ('fashionista', 'fashionista-diamond', 'Diamond', '1,500 Wearables purchased', 'diamond', 1500, 5),
+  ('event_enthusiast', 'event-enthusiast-starter', 'Starter', '1 Events attended (for at least 5 min)', 'starter', 1, 0),
+  ('event_enthusiast', 'event-enthusiast-bronze', 'Bronze', '50 Events attended (for at least 5 min)', 'bronze', 50, 1),
+  ('event_enthusiast', 'event-enthusiast-silver', 'Silver', '100 Events attended (for at least 5 min)', 'silver', 100, 2),
+  ('event_enthusiast', 'event-enthusiast-gold', 'Gold', '500 Events attended (for at least 5 min)', 'gold', 500, 3),
+  ('event_enthusiast', 'event-enthusiast-platinum', 'Platinum', '1000 Events attended (for at least 5 min)', 'platinum', 1000, 4),
+  ('event_enthusiast', 'event-enthusiast-diamond', 'Diamond', '2000 Events attended (for at least 5 min)', 'diamond', 2000, 5),
+  ('moves_master', 'moves-master-starter', 'Starter', 'Emoted 100 times (max 1/min)', 'starter', 100, 0),
+  ('moves_master', 'moves-master-bronze', 'Bronze', 'Emoted 1,000 times (max 1/min)', 'bronze', 1000, 1),
+  ('moves_master', 'moves-master-silver', 'Silver', 'Emoted 5,000 times (max 1/min)', 'silver', 5000, 2),
+  ('moves_master', 'moves-master-gold', 'Gold', 'Emoted 10,000 times (max 1/min)', 'gold', 10000, 3),
+  ('moves_master', 'moves-master-platinum', 'Platinum', 'Emoted 100,000 times (max 1/min)', 'platinum', 100000, 4),
+  ('moves_master', 'moves-master-diamond', 'Diamond', 'Emoted 500,000 times (max 1/min)', 'diamond', 500000, 5),
+  ('social_butterfly', 'social-butterfly-starter', 'Starter', '1 Profile viewed', 'starter', 1, 0),
+  ('social_butterfly', 'social-butterfly-bronze', 'Bronze', '50 Profiles viewed', 'bronze', 50, 1),
+  ('social_butterfly', 'social-butterfly-silver', 'Silver', '100 Profiles viewed', 'silver', 100, 2),
+  ('social_butterfly', 'social-butterfly-gold', 'Gold', '250 Profiles viewed', 'gold', 250, 3),
+  ('social_butterfly', 'social-butterfly-platinum', 'Platinum', '500 Profiles viewed', 'platinum', 500, 4),
+  ('social_butterfly', 'social-butterfly-diamond', 'Diamond', '1,000 Profiles viewed', 'diamond', 1000, 5),
+  ('walkabout_wanderer', 'walkabout-wanderer-starter', 'Starter', '10k Steps walked in Decentraland', 'starter', 10000, 0),
+  ('walkabout_wanderer', 'walkabout-wanderer-bronze', 'Bronze', '40k Steps walked in Decentraland', 'bronze', 40000, 1),
+  ('walkabout_wanderer', 'walkabout-wanderer-silver', 'Silver', '150k Steps walked in Decentraland', 'silver', 150000, 2),
+  ('walkabout_wanderer', 'walkabout-wanderer-gold', 'Gold', '600k Steps walked in Decentraland', 'gold', 600000, 3),
+  ('walkabout_wanderer', 'walkabout-wanderer-platinum', 'Platinum', '2.5M Steps walked in Decentraland', 'platinum', 2500000, 4),
+  ('walkabout_wanderer', 'walkabout-wanderer-diamond', 'Diamond', '10M Steps walked in Decentraland', 'diamond', 10000000, 5),
+  ('emote_creator', 'emote-creator-starter', 'Starter', '1 Emote published', 'starter', 1, 0),
+  ('emote_creator', 'emote-creator-bronze', 'Bronze', '5 Emotes published', 'bronze', 5, 1),
+  ('emote_creator', 'emote-creator-silver', 'Silver', '10 Emotes published', 'silver', 10, 2),
+  ('emote_creator', 'emote-creator-gold', 'Gold', '20 Emotes published', 'gold', 20, 3),
+  ('emote_creator', 'emote-creator-platinum', 'Platinum', '50 Emotes published', 'platinum', 50, 4),
+  ('emote_creator', 'emote-creator-diamond', 'Diamond', '100 Emotes published', 'diamond', 100, 5),
+  ('wearable_designer', 'wearable-designer-starter', 'Starter', '1 Wearable published', 'starter', 1, 0),
+  ('wearable_designer', 'wearable-designer-bronze', 'Bronze', '5 Wearables published', 'bronze', 5, 1),
+  ('wearable_designer', 'wearable-designer-silver', 'Silver', '25 Wearables published', 'silver', 25, 2),
+  ('wearable_designer', 'wearable-designer-gold', 'Gold', '50 Wearables published', 'gold', 50, 3),
+  ('wearable_designer', 'wearable-designer-platinum', 'Platinum', '175 Wearables published', 'platinum', 175, 4),
+  ('wearable_designer', 'wearable-designer-diamond', 'Diamond', '350 Wearables published', 'diamond', 350, 5),
+  ('referral', 'referral-starter', 'Starter', 'Welcomed 5 friends to Decentraland', 'starter', 5, 0),
+  ('referral', 'referral-bronze', 'Bronze', 'Welcomed 10 friends to Decentraland', 'bronze', 10, 1),
+  ('referral', 'referral-silver', 'Silver', 'Welcomed 25 friends to Decentraland', 'silver', 25, 2),
+  ('referral', 'referral-gold', 'Gold', 'Welcomed 50 friends to Decentraland', 'gold', 50, 3),
+  ('referral', 'referral-platinum', 'Platinum', 'Welcomed 75 friends to Decentraland', 'platinum', 75, 4),
+  ('referral', 'referral-diamond', 'Diamond', 'Welcomed 100 friends to Decentraland', 'diamond', 100, 5)
+) AS t (badge_id, tier_id, tier_name, description, slot, steps, ordinal);
 -- ==== end section: badges ====
 
+-- The reconciliation reads the 20 credentials checked longest ago of each
+-- kind: the streaming ones (a lost ingress_ended), then the idle ones (a lost
+-- ingress_started). DATABASE.md "Stream state reconciliation".
 CREATE INDEX scene_stream_access_reconcile_idx ON social.scene_stream_access (streaming_checked_at NULLS FIRST, id) WHERE active AND streaming;
+CREATE INDEX scene_stream_access_reconcile_idle_idx ON social.scene_stream_access (streaming_checked_at NULLS FIRST, id) WHERE active AND NOT streaming;
 
 -- Workload: rare island cleanup transitions and exact-wallet credential checks;
 -- no position writes. Historical wallet/attempt counts and write cost unmeasured.
@@ -1492,3 +2190,58 @@ BEGIN
         WHERE world_name = $1 AND subject = $2 AND window_start = $3;
     END IF;
 END $admission$;
+
+
+-- Comms owns incarnation-bound presenter authority and repair progress. A claim
+-- coordinates workers; LiveKit's room-name API cannot fence delayed requests.
+CREATE TABLE social.room_metadata_projection (
+    room_name text PRIMARY KEY,
+    room_sid text NOT NULL CHECK (length(room_sid) BETWEEN 1 AND 128),
+    revision bigint NOT NULL DEFAULT 0,
+    applied_revision bigint NOT NULL DEFAULT -1,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    claim_id uuid,
+    claim_until timestamptz,
+    verified_at timestamptz,
+    CHECK ((claim_id IS NULL) = (claim_until IS NULL))
+);
+CREATE INDEX room_metadata_projection_due_idx
+    ON social.room_metadata_projection(next_attempt_at, room_name);
+
+CREATE TABLE social.room_presenters (
+    room_name text NOT NULL REFERENCES social.room_metadata_projection(room_name) ON DELETE CASCADE,
+    room_sid text NOT NULL,
+    identity text NOT NULL,
+    position bigserial NOT NULL,
+    enabled boolean NOT NULL DEFAULT false,
+    manual_revision bigint NOT NULL DEFAULT 0,
+    manual_event_id text,
+    suppressed_sid text,
+    observed_suppressed_sid text,
+    participant_sid text,
+    PRIMARY KEY (room_name, room_sid, identity)
+);
+CREATE INDEX room_presenters_authority_idx
+    ON social.room_presenters(room_name, room_sid, lower(identity)) WHERE enabled;
+
+-- Logical World lobby moderation survives physical room recreation. Only
+-- authorized scene operations or World removal register a projection scope.
+CREATE TABLE social.world_lobby_metadata (
+    room_name text PRIMARY KEY,
+    initialized boolean NOT NULL DEFAULT false,
+    revision bigint NOT NULL DEFAULT 0,
+    applied_revision bigint NOT NULL DEFAULT -1,
+    next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    removal_cutoff timestamp without time zone
+);
+CREATE INDEX world_lobby_metadata_due_idx
+    ON social.world_lobby_metadata(next_attempt_at, room_name);
+
+CREATE TABLE social.world_lobby_members (
+    room_name text NOT NULL REFERENCES social.world_lobby_metadata(room_name) ON DELETE CASCADE,
+    field text NOT NULL CHECK (field IN ('sceneAdmins', 'bannedAddresses')),
+    address text NOT NULL,
+    enabled boolean NOT NULL,
+    explicit_at timestamp without time zone,
+    PRIMARY KEY (room_name, field, address)
+);

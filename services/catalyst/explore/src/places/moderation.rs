@@ -15,6 +15,12 @@
 //! projected columns through `place_indexed`, the partial like-score
 //! indexes' `disabled IS FALSE` included).
 //!
+//! A highlight may carry the row's `highlighted_image` ([`Context`]): set to
+//! a URL or cleared to `null`, it is a key of the `explore.place_ranking`
+//! overlay (`places::ranking`), which the mirror and derive passes re-apply
+//! as `raw || overlay`. It is written in the highlight's transaction and
+//! only where the highlight lands.
+//!
 //! Three rules are the old routes' (places e660fbc2):
 //! - a disable persists `disabled_at`, `disabled_reason` and `updated_at`
 //!   into `raw` as `updateDisabled` did (`Place/model.ts:727-742`), with no
@@ -134,6 +140,11 @@ pub struct Context<'a> {
     /// `Some(places site base URL)`: capture a webhook notice for a disable
     /// or a rating upgrade, linking into that site; `None` captures none.
     pub notify: Option<&'a str>,
+    /// With a highlight: `Some(Some(url))` sets the row's `highlighted_image`,
+    /// `Some(None)` clears it, `None` leaves it. It is a `place_ranking`
+    /// overlay key, written in the decision's transaction and only where the
+    /// highlight lands.
+    pub highlighted_image: Option<Option<&'a str>>,
 }
 
 /// What [`apply_with`] did.
@@ -159,10 +170,24 @@ pub(super) struct Resolved {
     base_position: String,
     world_name: Option<String>,
     content_rating: Option<String>,
+    active: bool,
 }
 
 const RESOLVE_COLUMNS: &str = "id, world, disabled, raw->>'disabled_reason' AS disabled_reason, \
-     title, base_position, world_name, content_rating";
+     title, base_position, world_name, content_rating, true AS active";
+
+/// A world-scene place as a world-backed row, disabled by its own overlay.
+const WORLD_SCENE_RESOLVE: &str = "SELECT p.identity::text AS id, true AS world, \
+     COALESCE(m.disabled, false) AS disabled, m.reason AS disabled_reason, \
+     COALESCE(NULLIF(btrim(s.entity #>> '{metadata,display,title}'), ''), w.title) AS title, \
+     COALESCE(s.entity #>> '{metadata,scene,base}', p.parcels[1]) AS base_position, \
+     p.world_name, COALESCE(m.content_rating, wm.content_rating, w.content_rating) AS content_rating, \
+     p.active FROM explore.world_scene_place p \
+     LEFT JOIN worlds.world_scenes s ON p.active AND s.world_name = p.world_name AND s.entity_id = p.entity_id \
+     LEFT JOIN worlds.worlds w ON w.name = p.world_name \
+     LEFT JOIN explore.place_moderation m ON m.place_id = p.identity::text \
+     LEFT JOIN explore.place_moderation wm ON wm.place_id = p.world_name \
+     WHERE p.identity = $1";
 
 /// The catalogue row `target` names, from either leg; `None` when none matches.
 /// A place target is any row by id, world-backed ones included
@@ -175,6 +200,15 @@ pub(super) async fn resolve(
 ) -> Result<Option<Resolved>, ApiError> {
     let row = match target {
         Target::Place(id) => {
+            if let Ok(identity) = Uuid::parse_str(id) {
+                let scene = sqlx::query_as(WORLD_SCENE_RESOLVE)
+                    .bind(identity)
+                    .fetch_optional(pool)
+                    .await?;
+                if scene.is_some() {
+                    return Ok(scene);
+                }
+            }
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT {RESOLVE_COLUMNS} FROM explore.place_indexed WHERE id = $1 LIMIT 1"
             )))
@@ -265,6 +299,7 @@ pub async fn apply_with(
         Decision::Rating(r) => (None, None, Some(r.clone()), None),
     };
     let mut tx = pool.begin().await?;
+    super::ranking::lock_world_scenes(&mut tx, std::slice::from_ref(&id)).await?;
     if written {
         sqlx::query(OVERLAY)
             .bind(&id)
@@ -295,6 +330,14 @@ pub async fn apply_with(
                 .execute(&mut *tx)
                 .await?;
         }
+        if let (Decision::Highlighted(_), Some(image)) = (decision, ctx.highlighted_image) {
+            super::ranking::write_overlays(
+                &mut tx,
+                &[(id.clone(), json!({ "highlighted_image": image }))],
+                actor,
+            )
+            .await?;
+        }
     }
     if let Decision::Rating(r) = decision {
         // `PlaceContentRatingModel.create` beside the update, whatever the
@@ -314,7 +357,8 @@ pub async fn apply_with(
         .execute(&mut *tx)
         .await?;
     }
-    if let Some(base) = ctx.notify {
+    // A retired world-scene identity takes the decision without a notice.
+    if let Some(base) = ctx.notify.filter(|_| row.active) {
         let notice = match decision {
             // `notifyDisablePlaces` on a disable (`updateDisabled.ts:69-71`).
             Decision::Disabled { disabled: true, .. } => Some(("disabled", disabled_message(&row))),
@@ -350,7 +394,7 @@ fn where_label(row: &Resolved) -> &str {
 }
 
 /// Slack mrkdwn's three reserved characters, for the fixed line that carries a link.
-fn mrkdwn_escape(s: &str) -> String {
+pub(super) fn mrkdwn_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -503,6 +547,7 @@ mod tests {
             base_position: "-3,-2".into(),
             world_name: None,
             content_rating: Some("RP".into()),
+            active: true,
         };
         let disabled = disabled_message(&row);
         assert_eq!(
@@ -538,6 +583,7 @@ mod tests {
             base_position: "0,0".into(),
             world_name: Some("MetadyneLabs.dcl.eth".into()),
             content_rating: Some("T".into()),
+            active: true,
         };
         assert_eq!(
             disabled_message(&world)["blocks"][0]["text"]["text"],
@@ -663,6 +709,7 @@ mod tests {
             Context {
                 comment: Some(" reviewed "),
                 notify: None,
+                highlighted_image: None,
             },
         )
         .await
@@ -846,21 +893,23 @@ mod tests {
     /// drops only aged terminal rows.
     #[tokio::test]
     async fn notices_are_captured_durably_and_delivered_by_the_worker() {
-        use crate::moderation_hooks::{Endpoints, TEST_LOCK, cleanup, run_once};
+        use crate::moderation_hooks::{Endpoints, cleanup, run_once};
         use chrono::NaiveDateTime;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let _guard = TEST_LOCK.lock().await;
         let to = |endpoint: Option<&str>| Endpoints {
             events: None,
             places: endpoint.map(str::to_owned),
+            places_ingestion: None,
         };
         let links = crate::events::hooks::Links {
             base: "https://example.org".into(),
             jump_in_site_url: "https://decentraland.org/jump".into(),
             asset_base: "https://example.org/events".into(),
+            public_base: Some("https://example.org".into()),
         };
-        let Some(pool) = crate::db::scratch::pool(4).await else {
+        // Rewrites the activation singleton: its own database.
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
             return;
         };
         let calls = Arc::new(AtomicUsize::new(0));
@@ -892,6 +941,7 @@ mod tests {
         let notify = Context {
             comment: None,
             notify: Some("https://decentraland.org/places"),
+            highlighted_image: None,
         };
         // No notice without the webhook, none for a highlight, a re-enable or
         // a rating that is not an upgrade.
@@ -1132,33 +1182,6 @@ mod tests {
             vec![("disabled".into(), 2)],
             "a deliverable retry outlives retention; completed and exhausted rows do not"
         );
-
-        sqlx::query(
-            "DELETE FROM explore.moderation_hooks WHERE channel = 'places' AND subject = $1",
-        )
-        .bind(&id)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query("DELETE FROM explore.moderation_hook_activation")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM explore.place_content_ratings WHERE entity_id = $1")
-            .bind(&id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM explore.place_moderation WHERE place_id = $1")
-            .bind(&id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("DELETE FROM explore.place WHERE id = $1")
-            .bind(&id)
-            .execute(&pool)
-            .await
-            .unwrap();
         server.abort();
     }
 }

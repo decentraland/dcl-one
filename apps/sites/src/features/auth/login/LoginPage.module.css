@@ -103,6 +103,24 @@
   gap: 48px;
 }
 
+/* Under the connection on a link for someone without an account yet (upstream's NewUserInfo): the way back to the
+   plain sign-in title, in the theme's primary colour. */
+.newUserInfo {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.newUserInfo button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--ruby);
+  text-decoration: underline;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
 /* Connection */
 .connection {
   color: #fff;
@@ -182,47 +200,6 @@
 .emailInput[aria-invalid="true"],
 .emailInput[aria-invalid="true"]:focus {
   border-color: #ff6b6b;
-}
-.next {
-  position: relative;
-  background: var(--ruby);
-  color: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 14px 28px;
-  font-family: Arial;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: normal;
-  letter-spacing: 0.5px;
-  cursor: pointer;
-  transition: background-color 0.2s, opacity 0.2s;
-  min-width: 90px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.next:hover:not(:disabled) {
-  background: #e6284d;
-}
-.next:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.next[data-busy="true"] > span:first-child {
-  visibility: hidden;
-}
-.nextSpinner {
-  position: absolute;
-  width: 18px;
-  height: 18px;
-  border: 2px solid rgba(255, 255, 255, 0.3);
-  border-top-color: #fff;
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-@keyframes spin {
-  to { transform: rotate(360deg); }
 }
 .emailError {
   color: #ff6b6b;

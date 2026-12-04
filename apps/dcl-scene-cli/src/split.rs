@@ -1,5 +1,6 @@
 use crate::scene::Project;
 use anyhow::{Context, Result};
+pub use dcl_scene_authoring::compact_loader;
 use std::path::{Path, PathBuf};
 
 const LOADER_TEMPLATE: &str = include_str!("templates/split-loader.js");
@@ -27,6 +28,8 @@ const MARKER_FILE: &str = "split";
 /// `server`, `network/message-bus-sync` and `testing/assert` by name, and the
 /// `network/events` docstring is upstream's own example import for
 /// `registerMessages`/`getRoom`. Each key costs the chunk one lazy getter.
+///
+/// `@dcl/sdk/cast` is published by an SDK that has it; the pinned archive does not.
 const REGISTRY_KEYS: &[&str] = &[
     "@dcl/sdk",
     "@dcl/sdk/ecs",
@@ -41,6 +44,7 @@ const REGISTRY_KEYS: &[&str] = &[
     "@dcl/sdk/network/message-bus-sync",
     "@dcl/sdk/network/binary-message-bus",
     "@dcl/sdk/server",
+    "@dcl/sdk/cast",
     "@dcl/sdk/ethereum-provider",
     "@dcl/sdk/platform",
     "@dcl/sdk/text-codec",
@@ -117,8 +121,10 @@ pub fn core_registry_keys(project: &Project) -> Vec<&'static str> {
         .iter()
         .copied()
         .filter(|key| {
-            !matches!(*key, "@dcl/sdk/network/events" | "@dcl/sdk/server")
-                || project.node_module(&format!("{key}.js")).is_some()
+            !matches!(
+                *key,
+                "@dcl/sdk/network/events" | "@dcl/sdk/server" | "@dcl/sdk/cast"
+            ) || project.node_module(&format!("{key}.js")).is_some()
                 || project.node_module(&format!("{key}/index.js")).is_some()
         })
         .collect();
@@ -229,28 +235,11 @@ pub fn loader_stub(
         .replace("__DCL_ONE_MP__", if mp { "true" } else { "false" })
 }
 
-pub fn write_loader_stub(
-    outfile: &Path,
-    sdk_chunk_rel: &str,
-    smart_chunk_rel: Option<&str>,
-    scene_chunk_rel: &str,
-    max_composite_entity: u32,
-    mp: bool,
-) -> Result<()> {
+pub fn write_loader_stub(outfile: &Path, stub: &str) -> Result<()> {
     if let Some(dir) = outfile.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(
-        outfile,
-        loader_stub(
-            sdk_chunk_rel,
-            smart_chunk_rel,
-            scene_chunk_rel,
-            max_composite_entity,
-            mp,
-        ),
-    )
-    .map_err(|e| {
+    std::fs::write(outfile, stub).map_err(|e| {
         crate::ux::UserError::new(
             format!(
                 "cannot write the split loader stub to {}",
@@ -305,18 +294,23 @@ pub struct Loader {
     pub smart_installed: bool,
     pub max_composite_entity: u32,
     pub mp: bool,
+    /// A production build: written through [`compact_loader`].
+    pub compact: bool,
 }
 
 impl Loader {
     pub fn write(&self) -> Result<()> {
-        write_loader_stub(
-            &self.outfile,
+        let stub = loader_stub(
             &self.paths.sdk,
             self.smart_installed.then_some(self.paths.smart.as_str()),
             &self.paths.scene,
             self.max_composite_entity,
             self.mp,
-        )?;
+        );
+        match self.compact {
+            true => write_loader_stub(&self.outfile, &compact_loader(&stub))?,
+            false => write_loader_stub(&self.outfile, &stub)?,
+        }
         tracing::info!("loader stub saved {}", self.outfile.display());
         Ok(())
     }
@@ -362,6 +356,36 @@ mod tests {
     }
 
     #[test]
+    fn the_compact_loader_drops_only_comments_blank_lines_and_indentation() {
+        let stub = loader_stub(
+            "bin/sdk-runtime.js",
+            Some("bin/sdk-smart-items.js"),
+            "bin/scene.js",
+            517,
+            true,
+        );
+        let compact = compact_loader(&stub);
+        assert!(compact.len() * 10 < stub.len() * 7, "it is worth doing");
+        let code: Vec<&str> = stub
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+            .collect();
+        assert_eq!(compact.lines().collect::<Vec<_>>(), code);
+        assert!(compact.contains(LOADER_MARKER));
+        assert!(compact.contains("var __dclOneMp = true"));
+        assert!(compact.contains("//# sourceURL=dcl-one:///"));
+        assert!(
+            !stub.contains('`') || !code.iter().any(|line| line.contains('`')),
+            "a template literal could span lines, and trimming would change it"
+        );
+        assert!(
+            !code.iter().any(|line| line.contains("/*")),
+            "a block comment could span lines"
+        );
+    }
+
+    #[test]
     fn loader_stub_without_a_smart_chunk_leaves_the_path_empty() {
         let plain = loader_stub("bin/sdk-runtime.js", None, "bin/scene.js", 0, false);
         assert!(plain.contains("__dclOneSmartChunkPath = ''"));
@@ -386,6 +410,7 @@ mod tests {
         assert!(old.contains(&"@dcl/sdk"));
         assert!(!old.contains(&"@dcl/sdk/network/events"));
         assert!(!old.contains(&"@dcl/sdk/server"));
+        assert!(!old.contains(&"@dcl/sdk/cast"));
         let sdk = dir.0.join("node_modules/@dcl/sdk");
         std::fs::create_dir_all(sdk.join("network/events")).unwrap();
         std::fs::write(
@@ -394,9 +419,16 @@ mod tests {
         )
         .unwrap();
         std::fs::write(sdk.join("server.js"), "export const Storage = {};").unwrap();
+        std::fs::create_dir_all(sdk.join("cast")).unwrap();
+        std::fs::write(
+            sdk.join("cast/index.js"),
+            "export const openCast = () => null;",
+        )
+        .unwrap();
         let current = core_registry_keys(&project);
         assert!(current.contains(&"@dcl/sdk/network/events"));
         assert!(current.contains(&"@dcl/sdk/server"));
+        assert!(current.contains(&"@dcl/sdk/cast"));
     }
 
     #[test]

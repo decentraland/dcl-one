@@ -1,43 +1,77 @@
-use crate::render::{RetryImposter, SceneImposter};
+use crate::{
+    debug_imposters::{DebugImpostersEnabled, ImposterDebugTintPlugin},
+    render::{RetryImposter, SceneImposter},
+};
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
 use common::structs::{AppConfig, SceneLoadDistance};
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 
-pub(super) fn register(app: &mut App) {
-    app.init_resource::<LodOutlines>()
-        .add_console_command::<LodOutlinesCommand, _>(set_lod_outlines)
-        .add_systems(
-            Update,
-            draw_lod_outlines.run_if(|show: Res<LodOutlines>| show.0),
-        )
-        .add_console_command::<LodState, _>(lod_state)
-        .add_debug_section(DebugSection {
-            title: "LOD",
-            query: "/lod_state",
-            fields: &[
-                ("Distant scene rendering", "enabled"),
-                ("Imposter LOD thresholds (m)", "distances"),
-                ("Scene load radius (m)", "load"),
-                ("Imposter load radius (m)", "range"),
-                ("Imposter multisampling", "multisample"),
-                ("Ready tiles", "ready"),
-                ("Pending tiles", "pending"),
-                ("Cached imposter assets", "assets"),
-                ("Imposter VRAM (bytes)", "vram"),
-            ],
-            actions: &[],
-            inputs: &[DebugInput {
-                label: "Color LOD tile outlines",
-                field: "outlines",
-                command: "/lod_outlines {value}",
-                kind: DebugInputKind::Toggle,
-            }],
-        });
+pub(super) struct LodDebugPanelPlugin;
+
+impl Plugin for LodDebugPanelPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(ImposterDebugTintPlugin)
+            .init_resource::<LodOutlines>()
+            .add_console_command::<LodOutlinesCommand, _>(set_lod_outlines)
+            .add_console_command::<DebugImpostersCommand, _>(toggle_debug_imposters)
+            .add_systems(
+                Update,
+                draw_lod_outlines.run_if(|show: Res<LodOutlines>| show.0),
+            )
+            .add_console_command::<LodState, _>(lod_state)
+            .add_debug_section(DebugSection {
+                title: "LOD",
+                query: "/lod_state",
+                fields: &[
+                    ("Distant scene rendering", "enabled"),
+                    ("Imposter LOD thresholds (m)", "distances"),
+                    ("Scene load radius (m)", "load"),
+                    ("Imposter load radius (m)", "range"),
+                    ("Imposter multisampling", "multisample"),
+                    ("Ready tiles", "ready"),
+                    ("Pending tiles", "pending"),
+                    ("Cached imposter assets", "assets"),
+                    ("Imposter VRAM (bytes)", "vram"),
+                ],
+                actions: &[],
+                inputs: &[
+                    DebugInput {
+                        label: "Debug imposters",
+                        field: "debug_imposters",
+                        command: "/debug_imposters {value}",
+                        kind: DebugInputKind::Toggle,
+                    },
+                    DebugInput {
+                        label: "Color LOD tile outlines",
+                        field: "outlines",
+                        command: "/lod_outlines {value}",
+                        kind: DebugInputKind::Toggle,
+                    },
+                ],
+            });
+    }
 }
 
 #[derive(Resource, Default)]
 struct LodOutlines(bool);
+
+#[derive(clap::Parser, ConsoleCommand)]
+#[command(name = "/debug_imposters")]
+struct DebugImpostersCommand {
+    #[arg(action = clap::ArgAction::Set)]
+    on: Option<bool>,
+}
+
+fn toggle_debug_imposters(
+    mut input: ConsoleCommand<DebugImpostersCommand>,
+    mut enabled: ResMut<DebugImpostersEnabled>,
+) {
+    if let Some(Ok(command)) = input.take() {
+        enabled.0 = command.on.unwrap_or(!enabled.0);
+        input.reply_ok(format!("debug imposters: {}", enabled.0));
+    }
+}
 
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/lod_outlines")]
@@ -91,6 +125,7 @@ fn lod_state(
     config: Res<AppConfig>,
     distance: Res<SceneLoadDistance>,
     outlines: Res<LodOutlines>,
+    debug: Res<DebugImpostersEnabled>,
     tiles: Query<Has<RetryImposter>, With<SceneImposter>>,
     assets: Res<Assets<boimp::Imposter>>,
 ) {
@@ -104,6 +139,7 @@ fn lod_state(
             }
         }
         input.reply_ok(serde_json::json!({
+            "debug_imposters": debug.0,
             "outlines": outlines.0, "enabled": !config.scene_imposter_distances.is_empty(), "distances": config.scene_imposter_distances,
             "load": distance.load, "range": distance.load_imposter, "multisample": config.scene_imposter_multisample,
             "ready":ready, "pending":pending, "assets":assets.len(),

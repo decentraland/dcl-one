@@ -43,6 +43,15 @@ impl SceneIdentity for ToolkitScenes {
     }
     async fn resolve(&self, request: RoomRequest<'_>) -> Result<ResolvedRoom, ResolveError> {
         match request {
+            RoomRequest::NamedWorldScene { room } => {
+                let (world, scene) = crate::rooms::decode_world_scene_room(room)
+                    .ok_or_else(|| ResolveError::UnresolvedRoom(room.into()))?;
+                let dep = self
+                    .world_scene(&world, &scene)
+                    .await?
+                    .ok_or_else(|| ResolveError::UnresolvedRoom(room.into()))?;
+                Ok(resolved(RealmId::World(world), scene.as_str(), dep.base))
+            }
             RoomRequest::Parcel { realm, parcel } => {
                 let id = match (
                     realm.as_str().to_lowercase().as_str(),
@@ -144,6 +153,12 @@ impl SceneIdentity for ToolkitScenes {
             .unwrap(),
         )
         .await
+    }
+    async fn world_scene_count(
+        &self,
+        world: &crate::world_identity::WorldName,
+    ) -> Result<usize, crate::rooms::ResolveError> {
+        Ok(usize::from(self.world_active_scene(world).await?.is_some()))
     }
 }
 
@@ -335,6 +350,32 @@ async fn toolkit_baseline_optional_parcel_hostname_and_flat_realm_reach_authoriz
     }
 }
 
+/// A world of this node gives its realm name without `.dcl.eth`. The Unity
+/// client signs it beside the worlds host alone, the web Explorer beside the
+/// realm URL.
+#[tokio::test]
+async fn toolkit_stripped_world_realm_from_unity_and_the_web_reaches_authorization() {
+    let mut state = comms_state(lazy_pool(), Settings::for_tests());
+    state.scenes = Arc::new(ToolkitScenes);
+    let app = super::super::router(Arc::new(state));
+    let unity = "worlds-content-server.example";
+    let web = "node.example/world/mixed.dcl.eth";
+    for (realm, hostname, expected) in [
+        ("mixed", unity, StatusCode::FORBIDDEN),
+        ("mixed", web, StatusCode::FORBIDDEN),
+        // Another world, an owner's realm name and another host stay refused.
+        ("colon", unity, StatusCode::BAD_REQUEST),
+        ("Custom-Realm", unity, StatusCode::BAD_REQUEST),
+        ("mixed", "realm-provider.example", StatusCode::BAD_REQUEST),
+    ] {
+        let mut meta = metadata(realm, "SceneB", "1,1");
+        meta["realm"]["hostname"] = json!(hostname);
+        let body = json!({"banned_address":address_of(OUTSIDER_KEY)});
+        let (status, value) = call(&app, "DELETE", "/scene-bans", &meta, body, KEY).await;
+        assert_eq!(status, expected, "{meta}: {value}");
+    }
+}
+
 #[tokio::test]
 async fn toolkit_world_scene_colons_reach_write_authorization_and_matching_get_storage() {
     let pool = lazy_pool();
@@ -342,6 +383,14 @@ async fn toolkit_world_scene_colons_reach_write_authorization_and_matching_get_s
     let mut state = comms_state(pool, Settings::for_tests());
     state.scenes = Arc::new(ToolkitScenes);
     let app = super::super::router(Arc::new(state));
+    let mut authorized = comms_state(lazy_pool(), Settings::for_tests());
+    authorized.scenes = Arc::new(ToolkitScenes);
+    authorized.policy = Arc::new(ActorPolicy {
+        pool: None,
+        unavailable: false,
+        protected: BTreeSet::new(),
+    });
+    let authorized = super::super::router(Arc::new(authorized));
     let exact = metadata("CoLoN.dcl.eth", "Cid:Case", "2,2");
     let mut no_parcel = exact.clone();
     no_parcel.as_object_mut().unwrap().remove("parcel");
@@ -368,12 +417,24 @@ async fn toolkit_world_scene_colons_reach_write_authorization_and_matching_get_s
                 "valid world scene must reach actor authorization: {meta} {method} {path}: {value}"
             );
         }
-        for path in ["/scene-admin", "/scene-bans", "/scene-bans/addresses"] {
+        let (status, value) = call(&app, "GET", "/scene-admin", &meta, Value::Null, KEY).await;
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "valid signed world scene must reach the deliberately closed store: {meta}: {value}"
+        );
+        for path in ["/scene-bans", "/scene-bans/addresses"] {
             let (status, value) = call(&app, "GET", path, &meta, Value::Null, KEY).await;
             assert_eq!(
                 status,
+                StatusCode::UNAUTHORIZED,
+                "valid signed world scene must reach actor authorization: {meta} {path}: {value}"
+            );
+            let (status, value) = call(&authorized, "GET", path, &meta, Value::Null, KEY).await;
+            assert_eq!(
+                status,
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "valid signed world scene must reach the deliberately closed store: {meta} {path}: {value}"
+                "an authorized signer must reach the deliberately closed store: {meta} {path}: {value}"
             );
         }
         let (status, value) = call(
@@ -409,10 +470,10 @@ async fn toolkit_world_scene_colons_reach_write_authorization_and_matching_get_s
     }
 }
 
-struct ActorPolicy {
-    pool: Option<PgPool>,
-    unavailable: bool,
-    protected: BTreeSet<Address>,
+pub(super) struct ActorPolicy {
+    pub(super) pool: Option<PgPool>,
+    pub(super) unavailable: bool,
+    pub(super) protected: BTreeSet<Address>,
 }
 
 #[async_trait::async_trait]
@@ -459,7 +520,7 @@ impl AccessPolicy for ActorPolicy {
         match &self.pool {
             Some(pool) => {
                 super::super::moderation::Moderation::new(pool.clone())
-                    .admin_decision(scene.scene_id().as_str(), actor)
+                    .admin_decision(scene.place(), actor)
                     .await
             }
             None => PermissionDecision::refused("not authorized"),
@@ -473,6 +534,13 @@ impl AccessPolicy for ActorPolicy {
         let mut addresses = self.protected.clone();
         addresses.insert(Address::parse(&address_of(KEY)).unwrap());
         Ok(addresses)
+    }
+    async fn world_grantees(
+        &self,
+        _: &WorldName,
+        _: &ParcelSet,
+    ) -> Result<BTreeSet<Address>, AuthorityNotEstablished> {
+        Ok(self.protected.clone())
     }
 }
 
@@ -490,43 +558,69 @@ struct Media {
     connected: BTreeMap<String, BTreeSet<String>>,
     requests: Vec<(String, Value)>,
     fail_inventory: bool,
+    missing_rooms: BTreeSet<String>,
+    observation_gate: Option<Arc<tokio::sync::Notify>>,
+    observation_started: Arc<tokio::sync::Notify>,
+    update_gate: Option<Arc<tokio::sync::Notify>>,
+    update_started: Arc<tokio::sync::Notify>,
     reban_on_remove: Option<(sqlx::PgPool, String, Address)>,
 }
 
 async fn media_fixture() -> (
     String,
-    Arc<std::sync::Mutex<Media>>,
+    Arc<parking_lot::Mutex<Media>>,
     tokio::task::JoinHandle<()>,
 ) {
     use axum::response::IntoResponse;
-    let media = Arc::new(std::sync::Mutex::new(Media::default()));
+    let media = Arc::new(parking_lot::Mutex::new(Media::default()));
     let capture = media.clone();
     let fixture = axum::Router::new().route("/twirp/livekit.RoomService/{method}", axum::routing::post(move |Path(method):Path<String>, Json(body):Json<Value>| {
         let capture = capture.clone();
         async move {
+            let paused_observation = if method == "ListRooms" && body["names"][0].is_string() {
+                let mut data = capture.lock();
+                data.observation_gate.take().map(|gate| {
+                    let room = body["names"][0].as_str().unwrap();
+                    let info = json!({"rooms":[{"name":room,"sid":"RM_toolkit","metadata":data.metadata.get(room).cloned().unwrap_or(json!({})).to_string()}]});
+                    (gate, data.observation_started.clone(), info)
+                })
+            } else { None };
+            if let Some((gate, started, snapshot)) = paused_observation {
+                started.notify_one();
+                gate.notified().await;
+                return Json(snapshot).into_response();
+            }
+            let paused_update = if method == "UpdateRoomMetadata" {
+                let mut data = capture.lock();
+                data.update_gate.take().map(|gate| (gate, data.update_started.clone()))
+            } else { None };
+            if let Some((gate, started)) = paused_update {
+                started.notify_one();
+                gate.notified().await;
+            }
             let reban = if method == "UpdateRoomMetadata" {
                 let fields: Value = serde_json::from_str(body["metadata"].as_str().unwrap()).unwrap();
                 if fields["bannedAddresses"] == json!([]) {
-                    capture.lock().unwrap().reban_on_remove.take()
+                    capture.lock().reban_on_remove.take()
                 } else { None }
             } else { None };
             if let Some((pool, key, wallet)) = reban {
-                sqlx::query("INSERT INTO social.scene_bans(place_id,banned_address,banned_by) VALUES($1,$2,$2)")
-                    .bind(key).bind(wallet).execute(&pool).await.unwrap();
+                let moderation = super::super::moderation::Moderation::with_social(pool, Arc::new(crate::interfaces::test_support::StubDirectory::default()));
+                moderation.scene_ban(&key, &wallet, &wallet, &[], "Scene", Some("world-mixed.dcl.eth")).await.unwrap();
             }
-            let mut data = capture.lock().unwrap();
+            let mut data = capture.lock();
             data.requests.push((method.clone(),body.clone()));
             match method.as_str() {
                 "ListRooms" => {
                     if body.get("names").is_none() && data.fail_inventory {
                         return StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
-                    let rooms: Vec<String> = if let Some(room) = body["names"][0].as_str() { vec![room.to_owned()] } else { data.connected.keys().chain(data.metadata.keys()).cloned().collect::<BTreeSet<_>>().into_iter().collect() };
+                    let rooms: Vec<String> = if let Some(room) = body["names"][0].as_str() { if data.missing_rooms.contains(room) { Vec::new() } else { vec![room.to_owned()] } } else { data.connected.keys().chain(data.metadata.keys()).cloned().collect::<BTreeSet<_>>().into_iter().collect() };
                     Json(json!({"rooms": rooms.into_iter().map(|room| json!({"name":room,"sid":"RM_toolkit","metadata":data.metadata.get(&room).cloned().unwrap_or(json!({"presenters":["canary"]})).to_string()})).collect::<Vec<_>>() })).into_response()
                 }
                 "UpdateRoomMetadata" => {
                     data.metadata.insert(body["room"].as_str().unwrap().to_owned(),serde_json::from_str(body["metadata"].as_str().unwrap()).unwrap());
-                    Json(json!({})).into_response()
+                    Json(json!({"name":body["room"],"sid":"RM_toolkit"})).into_response()
                 }
                 "RemoveParticipant" => {
                     data.connected.entry(body["room"].as_str().unwrap().to_owned()).or_default().remove(body["identity"].as_str().unwrap());
@@ -584,7 +678,7 @@ async fn toolkit_rejections_have_no_media_effect_and_reader_faults_stay_unavaila
             "{method} {path}: {value}"
         );
     }
-    assert!(media.lock().unwrap().requests.is_empty());
+    assert!(media.lock().requests.is_empty());
     server.abort();
 
     for (result, expected) in [
@@ -671,7 +765,7 @@ async fn toolkit_signature_and_policy_fault_matrix_has_no_media_effect() {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
     }
-    assert!(media.lock().unwrap().requests.is_empty());
+    assert!(media.lock().requests.is_empty());
     server.abort();
     let mut state = comms_state(lazy_pool(), Settings::for_tests());
     state.scenes = Arc::new(ToolkitScenes);
@@ -687,6 +781,48 @@ async fn toolkit_signature_and_policy_fault_matrix_has_no_media_effect() {
         "/scene-admin",
         &meta,
         json!({"admin":address_of(OUTSIDER_KEY)}),
+        KEY,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{value}");
+}
+
+/// A server reads the admins of the scene it signs, as a scene does: the
+/// resolver's answer is kept, and a `place_id` names that scene (its entity
+/// id, which older servers send, or its place).
+#[tokio::test]
+async fn a_server_signed_admin_list_answers_as_the_resolver_says() {
+    let server = |scene: &str| {
+        let mut meta = metadata("MiXeD.dcl.eth", scene, "1,1");
+        meta["signer"] = json!(crate::gatekeeper::auth::SERVER_SIGNER);
+        meta
+    };
+    let mut state = comms_state(lazy_pool(), Settings::for_tests());
+    state.scenes = Arc::new(ToolkitScenes);
+    let app = super::super::router(Arc::new(state));
+    // 500: the request reached the deliberately closed store.
+    for (scene, path, expected) in [
+        ("SceneB", "/scene-admin", 500),
+        ("SceneB", "/scene-admin?place_id=SceneB", 500),
+        ("SceneB", "/scene-admin?place_id=SceneA", 400),
+        ("Gone", "/scene-admin", 400),
+        ("Gone", "/scene-admin?place_id=Gone", 400),
+    ] {
+        let (status, value) = call(&app, "GET", path, &server(scene), Value::Null, KEY).await;
+        assert_eq!(status.as_u16(), expected, "{scene} {path}: {value}");
+    }
+    let mut state = comms_state(lazy_pool(), Settings::for_tests());
+    state.scenes = Arc::new(crate::interfaces::test_support::StubScenes {
+        room: Err(ResolveError::Db(sqlx::Error::PoolClosed)),
+        ..Default::default()
+    });
+    let app = super::super::router(Arc::new(state));
+    let (status, value) = call(
+        &app,
+        "GET",
+        "/scene-admin",
+        &server("SceneB"),
+        Value::Null,
         KEY,
     )
     .await;
@@ -769,12 +905,15 @@ async fn toolkit_store_fault_cannot_reach_media() {
             KEY,
         )
         .await;
-        assert!(status.is_server_error(), "{method} {path}: {value}");
+        assert_eq!(
+            (status, value),
+            past_gate_store_fault(method, path, false),
+            "{method} {path}"
+        );
     }
     assert!(
         media
             .lock()
-            .unwrap()
             .requests
             .iter()
             .all(|(method, _)| method == "ListRooms"),
@@ -798,6 +937,169 @@ async fn toolkit_ban_listings_bind_unsigned_selectors_to_the_signed_scene() {
         let (status, value) = call(&app, "GET", path, &meta, Value::Null, KEY).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {value}");
     }
+}
+
+/// Both ban listings, on a world scene and a Genesis scene: an authorized
+/// signer reaches the (closed) store, any other signer gets the upstream 401,
+/// and an authority that cannot be decided stays 503.
+#[tokio::test]
+async fn toolkit_ban_listings_need_the_scene_owner_or_an_admin() {
+    let app = |unavailable| {
+        let mut state = comms_state(lazy_pool(), Settings::for_tests());
+        state.scenes = Arc::new(ToolkitScenes);
+        state.policy = Arc::new(ActorPolicy {
+            pool: None,
+            unavailable,
+            protected: BTreeSet::new(),
+        });
+        super::super::router(Arc::new(state))
+    };
+    let (decided, undetermined) = (app(false), app(true));
+    for meta in [
+        metadata("MiXeD.dcl.eth", "SceneB", "1,1"),
+        metadata("main", "GenesisA", "42,42"),
+    ] {
+        for path in ["/scene-bans", "/scene-bans/addresses"] {
+            let (status, value) = call(&decided, "GET", path, &meta, Value::Null, KEY).await;
+            assert_eq!(
+                status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{meta} {path}: {value}"
+            );
+            let (status, value) =
+                call(&decided, "GET", path, &meta, Value::Null, OUTSIDER_KEY).await;
+            assert_eq!(
+                (status, value),
+                (
+                    StatusCode::UNAUTHORIZED,
+                    json!({"error":"User does not have permission to list scene bans"})
+                ),
+                "{meta} {path}"
+            );
+            let (status, value) = call(&undetermined, "GET", path, &meta, Value::Null, KEY).await;
+            assert_eq!(
+                status,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{meta} {path}: {value}"
+            );
+        }
+    }
+}
+
+/// Upstream's `isSceneOwnerOrAdmin` also admits the place's extended
+/// holders to the ban listings: a world deployment or streaming grantee, a
+/// LAND-document owner, operator, update operator, update manager or
+/// approved-for-all address and a lease holder reach the store, an outsider and a
+/// stale stored owner still get 401, and grants that cannot be read are 503.
+#[tokio::test]
+async fn toolkit_ban_listings_admit_extended_holders() {
+    let holder = address_of(KEY);
+    let (lease_url, server) = lease_document(&checksummed(&holder), "42,42").await;
+    let app = |policy: StubPolicy, lease_url: Option<String>| {
+        let settings = Settings {
+            lease_authorizations_url: lease_url,
+            ..Settings::for_tests()
+        };
+        let mut state = comms_state(lazy_pool(), settings);
+        state.scenes = Arc::new(ToolkitScenes);
+        state.policy = Arc::new(policy);
+        super::super::router(Arc::new(state))
+    };
+    let world = metadata("MiXeD.dcl.eth", "SceneB", "1,1");
+    let genesis = metadata("main", "GenesisA", "42,42");
+    let grantee = StubPolicy {
+        grantees: Ok([Address::parse(&holder).unwrap()].into_iter().collect()),
+        ..StubPolicy::default()
+    };
+    // The ban-protection set still names a previous NAME holder when the
+    // owner lookup faults; the listing never reads it.
+    let stale_owner = StubPolicy {
+        protected: Ok([Address::parse(&holder).unwrap()].into_iter().collect()),
+        ..StubPolicy::default()
+    };
+    let unreadable = StubPolicy {
+        grantees: Err(AuthorityNotEstablished::UndeterminedStoreUnavailable {
+            store: "world permissions",
+            reason_for_operators: "fixture".into(),
+        }),
+        ..StubPolicy::default()
+    };
+    let ise = StatusCode::INTERNAL_SERVER_ERROR;
+    let mut cases = vec![("world grantee", app(grantee, None), &world, true, ise)];
+    for (role, doc) in extended_land_roles(&holder) {
+        cases.push((role, app(land_policy(doc), None), &genesis, false, ise));
+    }
+    cases.extend([
+        (
+            "lease holder",
+            app(StubPolicy::default(), Some(lease_url.clone())),
+            &genesis,
+            false,
+            ise,
+        ),
+        (
+            "stale stored owner",
+            app(stale_owner, None),
+            &world,
+            true,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            "unreadable world grants",
+            app(unreadable, None),
+            &world,
+            true,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ]);
+    for (case, app, meta, in_world, outcome) in cases {
+        for path in ["/scene-bans", "/scene-bans/addresses"] {
+            let (status, value) = call(&app, "GET", path, meta, Value::Null, KEY).await;
+            assert_eq!(status, outcome, "{case} {path}: {value}");
+            if outcome == StatusCode::INTERNAL_SERVER_ERROR {
+                let (status, value) =
+                    call(&app, "GET", path, meta, Value::Null, OUTSIDER_KEY).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{case} {path}: {value}");
+            }
+        }
+        // The writes share the gate: a holder reaches the store, an outsider
+        // is refused.
+        for (method, path, key) in [
+            ("POST", "/scene-admin", "admin"),
+            ("DELETE", "/scene-admin", "admin"),
+            ("POST", "/scene-bans", "banned_address"),
+            ("DELETE", "/scene-bans", "banned_address"),
+        ] {
+            let body = json!({ key: "0x00000000000000000000000000000000000000aa" });
+            let (status, value) = call(&app, method, path, meta, body.clone(), KEY).await;
+            if outcome == StatusCode::INTERNAL_SERVER_ERROR {
+                // Past the gate: the store behind it has no database here.
+                assert_eq!(
+                    (status, value),
+                    past_gate_store_fault(method, path, in_world),
+                    "{case} {method} {path}"
+                );
+            } else if outcome == StatusCode::UNAUTHORIZED {
+                // A write refuses with 403 where a listing answers 401.
+                assert_eq!(
+                    status,
+                    StatusCode::FORBIDDEN,
+                    "{case} {method} {path}: {value}"
+                );
+            } else {
+                assert_eq!(status, outcome, "{case} {method} {path}: {value}");
+            }
+            if outcome == StatusCode::INTERNAL_SERVER_ERROR {
+                let (status, value) = call(&app, method, path, meta, body, OUTSIDER_KEY).await;
+                assert_eq!(
+                    status,
+                    StatusCode::FORBIDDEN,
+                    "{case} {method} {path}: {value}"
+                );
+            }
+        }
+    }
+    server.abort();
 }
 
 #[tokio::test]
@@ -831,7 +1133,7 @@ async fn toolkit_scene_provider_fault_and_extended_targets_fail_before_media() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
     }
-    assert!(media.lock().unwrap().requests.is_empty());
+    assert!(media.lock().requests.is_empty());
     server.abort();
     let mut state = comms_state(lazy_pool(), Settings::for_tests());
     state.scenes = Arc::new(StubScenes {
@@ -908,10 +1210,101 @@ async fn toolkit_body_writes_keep_contract_wallet_signature_validation() {
     }
 }
 
+/// The node's validator (`eip1654_budget`, behind the layer that names each
+/// request's client source) lets a source start only the pre-auth budget of
+/// contract-wallet checks a minute: past it the gatekeeper answers 429 before
+/// any `isValidSignature` call, and another source keeps its own budget.
+#[tokio::test]
+async fn contract_wallet_checks_are_budgeted_per_source_before_any_rpc_call() {
+    use crate::shared::eip1654_budget::{SourceBudgeted, scope_client_source};
+    use crate::shared::limits::PREAUTH_PER_MINUTE;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    struct Refusing(AtomicUsize);
+    #[async_trait::async_trait]
+    impl crate::auth::eip1654::Eip1654Validator for Refusing {
+        async fn validate_signature(
+            &self,
+            _: &str,
+            _: &[u8],
+            _: &[u8],
+        ) -> Result<bool, crate::auth::AuthError> {
+            self.0.fetch_add(1, SeqCst);
+            Ok(false)
+        }
+    }
+
+    let meta = metadata("MiXeD.dcl.eth", "SceneB", "1,1");
+    let mut headers = signed(KEY, "POST", "/scene-admin", &meta.to_string()).await;
+    let mut link: Value =
+        serde_json::from_str(headers["x-identity-auth-chain-1"].to_str().unwrap()).unwrap();
+    link["type"] = json!("ECDSA_EIP_1654_SIGNED_ENTITY");
+    headers.insert(
+        "x-identity-auth-chain-1",
+        HeaderValue::from_str(&link.to_string()).unwrap(),
+    );
+    let calls = Arc::new(Refusing(AtomicUsize::new(0)));
+    let mut state = comms_state(lazy_pool(), Settings::for_tests());
+    state.scenes = Arc::new(ToolkitScenes);
+    state.eip1654 = Some(Arc::new(SourceBudgeted::new(calls.clone())));
+    let app = scope_client_source(super::super::router(Arc::new(state)), Vec::new());
+    let send = |peer: &str| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/scene-admin")
+            .body(Body::from(
+                json!({"admin": address_of(OUTSIDER_KEY)}).to_string(),
+            ))
+            .unwrap();
+        request.headers_mut().extend(headers.clone());
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(
+                peer.parse().unwrap(),
+            ));
+        let app = app.clone();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+    let started = std::time::Instant::now();
+    let mut refused = 0;
+    loop {
+        match send("203.0.113.90:5000").await {
+            StatusCode::UNAUTHORIZED => refused += 1,
+            StatusCode::TOO_MANY_REQUESTS => break,
+            other => panic!("unexpected {other}"),
+        }
+        assert!(
+            refused <= 2 * PREAUTH_PER_MINUTE,
+            "the source's budget trips"
+        );
+    }
+    let spent = calls.0.load(SeqCst);
+    assert!(refused > 0, "refused contracts first");
+    let admitted = crate::shared::eip1654_budget::admitted_within(started.elapsed());
+    assert!(
+        admitted.contains(&spent),
+        "the pre-auth budget of isValidSignature calls: {spent}, {admitted:?}"
+    );
+    assert_eq!(
+        send("203.0.113.90:5000").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        calls.0.load(SeqCst),
+        spent,
+        "no isValidSignature call past the budget"
+    );
+    assert_eq!(
+        send("198.51.100.90:5000").await,
+        StatusCode::UNAUTHORIZED,
+        "another source keeps its own budget"
+    );
+}
+
 #[tokio::test]
 async fn toolkit_all_writes_persist_get_state_and_target_canonical_metadata_and_connected_ban_fixture()
  {
-    let Some(pool) = scratch().await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
         eprintln!(
             "GUARDED toolkit persisted-state and Twirp closure: CATALYST_TEST_DATABASE_URL unset"
         );
@@ -958,7 +1351,7 @@ async fn toolkit_all_writes_persist_get_state_and_target_canonical_metadata_and_
             .parse::<alloy_primitives::Address>()
             .unwrap()
             .to_checksum(None);
-        let before_media = media.lock().unwrap().requests.len();
+        let before_media = media.lock().requests.len();
         for (method, path, key) in [
             ("POST", "/scene-admin", "admin"),
             ("DELETE", "/scene-admin", "admin"),
@@ -981,7 +1374,7 @@ async fn toolkit_all_writes_persist_get_state_and_target_canonical_metadata_and_
                 assert_eq!(actual, status, "{realm} {method} {path}: {value}");
             }
         }
-        assert_eq!(media.lock().unwrap().requests.len(), before_media);
+        assert_eq!(media.lock().requests.len(), before_media);
         let rows:i64=sqlx::query_scalar("SELECT (SELECT count(*) FROM social.scene_admins WHERE place_id=$1 AND admin_address=$2 AND active)+(SELECT count(*) FROM social.scene_bans WHERE place_id=$1 AND banned_address=$2)")
             .bind(scene).bind(&target).fetch_one(&pool).await.unwrap();
         assert_eq!(
@@ -1005,11 +1398,21 @@ async fn toolkit_all_writes_persist_get_state_and_target_canonical_metadata_and_
                     .iter()
                     .any(|entry| entry["admin"] == target.as_str())
             );
+            let admins: BTreeSet<String> = value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["admin"].as_str().unwrap().to_owned())
+                .collect();
             for room in &rooms {
-                let data = media.lock().unwrap();
+                let data = media.lock();
                 assert_eq!(
                     data.metadata[*room]["sceneAdmins"],
-                    json!([target.as_str()])
+                    if room.starts_with("world-") {
+                        json!([target.as_str()])
+                    } else {
+                        json!(admins)
+                    }
                 );
                 assert_eq!(data.metadata[*room]["presenters"], json!(["canary"]));
             }
@@ -1031,10 +1434,15 @@ async fn toolkit_all_writes_persist_get_state_and_target_canonical_metadata_and_
                     .iter()
                     .any(|entry| entry["admin"] == target.as_str())
             );
+            let remaining_admins: BTreeSet<String> = value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["admin"].as_str().unwrap().to_owned())
+                .collect();
             for room in &rooms {
                 media
                     .lock()
-                    .unwrap()
                     .connected
                     .entry((*room).into())
                     .or_default()
@@ -1087,7 +1495,7 @@ async fn toolkit_all_writes_persist_get_state_and_target_canonical_metadata_and_
                 );
             }
             for room in &rooms {
-                let data = media.lock().unwrap();
+                let data = media.lock();
                 assert!(!data.connected[*room].contains(target.as_str()));
                 assert_eq!(
                     data.metadata[*room]["bannedAddresses"],
@@ -1110,8 +1518,15 @@ async fn toolkit_all_writes_persist_get_state_and_target_canonical_metadata_and_
                     .any(|entry| entry["bannedAddress"] == target.as_str())
             );
             for room in &rooms {
-                let data = media.lock().unwrap();
-                assert_eq!(data.metadata[*room]["sceneAdmins"], json!([]));
+                let data = media.lock();
+                assert_eq!(
+                    data.metadata[*room]["sceneAdmins"],
+                    if room.starts_with("world-") {
+                        json!([])
+                    } else {
+                        json!(remaining_admins)
+                    }
+                );
                 assert_eq!(data.metadata[*room]["bannedAddresses"], json!([]));
             }
         }
@@ -1121,7 +1536,7 @@ async fn toolkit_all_writes_persist_get_state_and_target_canonical_metadata_and_
 
 #[tokio::test]
 async fn notification_failure_rolls_back_scene_ban_before_kick_or_room_metadata() {
-    let Some(pool) = scratch().await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
         eprintln!(
             "GUARDED moderation notice failure/media assertions: CATALYST_TEST_DATABASE_URL unset"
         );
@@ -1159,7 +1574,6 @@ async fn notification_failure_rolls_back_scene_ban_before_kick_or_room_metadata(
     assert!(
         media
             .lock()
-            .unwrap()
             .requests
             .iter()
             .all(|(method, _)| method == "ListRooms"),
@@ -1167,12 +1581,22 @@ async fn notification_failure_rolls_back_scene_ban_before_kick_or_room_metadata(
     );
     let counts: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM social.scene_bans WHERE banned_address=$1),(SELECT count(*) FROM social.livekit_removal_intents WHERE wallet=$1),(SELECT count(*) FROM social.notifications WHERE address=$1)").bind(&target).fetch_one(&pool).await.unwrap();
     assert_eq!(counts, (0, 0, 0));
+    let scopes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.world_lobby_metadata WHERE room_name='world-mixed.dcl.eth'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        scopes, 0,
+        "notification failure rolls the lobby operation back with its canonical ban"
+    );
     server.abort();
 }
 
 #[tokio::test]
 async fn unban_commits_during_inventory_outage_and_preserves_a_reban_during_metadata_write() {
-    let Some(pool) = scratch().await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
         return;
     };
     for reban in [false, true] {
@@ -1189,7 +1613,7 @@ async fn unban_commits_during_inventory_outage_and_preserves_a_reban_during_meta
         .await
         .unwrap();
         {
-            let mut data = media.lock().unwrap();
+            let mut data = media.lock();
             data.fail_inventory = !reban;
             if reban {
                 data.reban_on_remove = Some((pool.clone(), key.into(), target.clone()));
@@ -1231,7 +1655,7 @@ async fn unban_commits_during_inventory_outage_and_preserves_a_reban_during_meta
             reban
         );
         {
-            let data = media.lock().unwrap();
+            let data = media.lock();
             assert!(
                 data.reban_on_remove.is_none(),
                 "fixture re-banned during the stale metadata write"
@@ -1250,4 +1674,467 @@ async fn unban_commits_during_inventory_outage_and_preserves_a_reban_during_meta
         }
         server.abort();
     }
+}
+
+/// The answer of a moderation write whose caller passed the gate and whose
+/// store is closed. Removing an admin looks the target up first, and banning
+/// where the live scene rooms cannot be listed fails there; both answer 503.
+/// The admin 503 only shows "past the gate" because these fixtures' policies
+/// never read `social.scene_admins`; a pooled policy's gate answers the same.
+fn past_gate_store_fault(method: &str, path: &str, rooms_unlisted: bool) -> (StatusCode, Value) {
+    match (method, path) {
+        ("DELETE", "/scene-admin") => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error": "could not determine authority: backing store social.scene_admins unavailable"}),
+        ),
+        ("POST", "/scene-bans") if rooms_unlisted => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error": "Scene room inventory unavailable; retry the moderation request."}),
+        ),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": "Internal Server Error"}),
+        ),
+    }
+}
+
+/// While the attached land-authz index is not published, a Genesis scene's
+/// admin listing cannot tell which admins LAND protects: it answers the
+/// index's 503 instead of a list that marks every admin removable, and the
+/// removal of that admin names the same source.
+#[tokio::test]
+async fn genesis_admin_listing_and_removal_name_the_unready_land_index() {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    let target = Address::parse(&address_of(&random_key())).unwrap();
+    let mut state = comms_state(pool.clone(), Settings::for_tests());
+    state.scenes = Arc::new(ToolkitScenes);
+    state.policy = Arc::new(ActorPolicy {
+        pool: Some(pool.clone()),
+        unavailable: false,
+        protected: BTreeSet::new(),
+    });
+    let writable = super::super::router(Arc::new(state));
+    let genesis = metadata("main", "GenesisA", "42,42");
+    let (status, value) = call(
+        &writable,
+        "POST",
+        "/scene-admin",
+        &genesis,
+        json!({"admin":target.as_str()}),
+        KEY,
+    )
+    .await;
+    assert!(status.is_success(), "{status}: {value}");
+
+    let mut state = comms_state(pool.clone(), Settings::for_tests());
+    state.scenes = Arc::new(ToolkitScenes);
+    state.policy = Arc::new(crate::interfaces::test_support::StubPolicy {
+        admin: PermissionDecision::Allowed,
+        land: Err(AuthorityNotEstablished::land_index_not_ready()),
+        ..Default::default()
+    });
+    let unready = super::super::router(Arc::new(state));
+    let expected = json!({"error": scene::LAND_INDEX_UNREADY_MSG});
+    let (status, value) = call(&unready, "GET", "/scene-admin", &genesis, Value::Null, KEY).await;
+    assert_eq!(
+        (status, value),
+        (StatusCode::SERVICE_UNAVAILABLE, expected.clone()),
+        "the listing"
+    );
+    let (status, value) = call(
+        &unready,
+        "DELETE",
+        "/scene-admin",
+        &genesis,
+        json!({"admin":target.as_str()}),
+        KEY,
+    )
+    .await;
+    assert_eq!(
+        (status, value),
+        (StatusCode::SERVICE_UNAVAILABLE, expected),
+        "the removal"
+    );
+}
+
+fn lobby_state(pool: PgPool, api_url: &str, configured: bool) -> SharedState {
+    let mut state = comms_state(pool.clone(), Settings::for_tests());
+    state.scenes = Arc::new(ToolkitScenes);
+    state.policy = Arc::new(ActorPolicy {
+        pool: Some(pool),
+        unavailable: false,
+        protected: BTreeSet::new(),
+    });
+    state.livekit.api_url = api_url.into();
+    state.livekit.configured = configured;
+    Arc::new(state)
+}
+
+async fn lobby_write(app: &axum::Router, method: &str, path: &str, scene: &str, target: &Address) {
+    let key = if path == "/scene-admin" {
+        "admin"
+    } else {
+        "banned_address"
+    };
+    let parcel = if scene == "SceneA" { "0,0" } else { "1,1" };
+    let (status, body) = call(
+        app,
+        method,
+        path,
+        &metadata("mixed.dcl.eth", scene, parcel),
+        json!({key:target.as_str()}),
+        KEY,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "{method} {path} {scene}: {body}"
+    );
+}
+
+#[tokio::test]
+async fn world_lobby_operations_survive_disabled_replica_and_do_not_union_scene_authority() {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    let second = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let (url, media, server) = media_fixture().await;
+    let enabled = lobby_state(pool.clone(), &url, true);
+    let disabled = lobby_state(second.clone(), &url, false);
+    let a = super::super::router(enabled.clone());
+    let b = super::super::router(disabled);
+    let target = wallet();
+    for (path, field) in [
+        ("/scene-admin", "sceneAdmins"),
+        ("/scene-bans", "bannedAddresses"),
+    ] {
+        lobby_write(&a, "POST", path, "SceneA", &target).await;
+        lobby_write(&b, "POST", path, "SceneB", &target).await;
+        lobby_write(&a, "DELETE", path, "SceneA", &target).await;
+        assert_eq!(
+            media.lock().metadata["world-mixed.dcl.eth"][field],
+            json!([])
+        );
+        let canonical: bool = if path == "/scene-admin" {
+            let place = resolved(
+                RealmId::World(WorldName::parse("mixed.dcl.eth").unwrap()),
+                "SceneB",
+                Parcel::parse("1,1").unwrap(),
+            )
+            .deployment
+            .unwrap()
+            .place_key();
+            matches!(
+                enabled.moderation.admin_decision(&place, &target).await,
+                PermissionDecision::Allowed
+            )
+        } else {
+            enabled
+                .moderation
+                .is_scene_banned("mixed.dcl.eth:1,1", &target)
+                .await
+                .unwrap()
+        };
+        assert!(
+            canonical,
+            "SceneB's canonical authority survives SceneA's lobby removal"
+        );
+        if path == "/scene-bans" {
+            lobby_write(&b, "POST", path, "SceneB", &target).await;
+            lobby_write(&a, "DELETE", path, "SceneA", &target).await;
+            assert_eq!(
+                media.lock().metadata["world-mixed.dcl.eth"][field],
+                json!([]),
+                "accepted no-row unban remains a lobby removal"
+            );
+        }
+        lobby_write(&b, "DELETE", path, "SceneB", &target).await;
+    }
+    let negatives: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM social.world_lobby_members WHERE NOT enabled")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(negatives, 0);
+    second.close().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn world_lobby_bootstrap_preserves_legacy_members_and_concurrent_explicit_operations() {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    let (url, media, server) = media_fixture().await;
+    let state = lobby_state(pool.clone(), &url, true);
+    let disabled = super::super::router(lobby_state(pool.clone(), &url, false));
+    let removed = wallet();
+    let added = wallet();
+    let legacy = wallet();
+    let room = "world-mixed.dcl.eth";
+    lobby_write(&disabled, "DELETE", "/scene-bans", "SceneA", &removed).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let started = {
+        let mut data = media.lock();
+        data.metadata.insert(room.into(),json!({"bannedAddresses":[removed.as_str(),legacy.as_str()],"sceneAdmins":[],"presenters":["canary"],"other":"kept"}));
+        data.observation_gate = Some(gate.clone());
+        data.observation_started.clone()
+    };
+    let worker = state.clone();
+    let project =
+        tokio::spawn(
+            async move { super::super::room_metadata::project(&worker, room, None).await },
+        );
+    tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+        .await
+        .unwrap();
+    lobby_write(&disabled, "POST", "/scene-bans", "SceneB", &added).await;
+    lobby_write(&disabled, "DELETE", "/scene-bans", "SceneB", &removed).await;
+    gate.notify_one();
+    project.await.unwrap().unwrap();
+    let actual: BTreeSet<String> =
+        serde_json::from_value(media.lock().metadata[room]["bannedAddresses"].clone()).unwrap();
+    assert_eq!(
+        actual,
+        [legacy.to_string(), added.to_string()]
+            .into_iter()
+            .collect()
+    );
+    assert_eq!(media.lock().metadata[room]["presenters"], json!(["canary"]));
+    assert_eq!(media.lock().metadata[room]["other"], "kept");
+    let facts:(bool,i64)=sqlx::query_as("SELECT initialized,(SELECT count(*) FROM social.world_lobby_members WHERE room_name=$1 AND NOT enabled) FROM social.world_lobby_metadata WHERE room_name=$1")
+        .bind(room).fetch_one(&pool).await.unwrap();
+    assert_eq!(facts, (true, 0));
+    server.abort();
+}
+
+#[tokio::test]
+async fn world_lobby_missing_and_malformed_bootstrap_stay_pending_until_restart_repair() {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    let (url, media, server) = media_fixture().await;
+    let room = "world-mixed.dcl.eth";
+    let state = lobby_state(pool.clone(), &url, true);
+    let disabled = super::super::router(lobby_state(pool.clone(), &url, false));
+    let target = wallet();
+    lobby_write(&disabled, "POST", "/scene-bans", "SceneA", &target).await;
+    media.lock().missing_rooms.insert(room.into());
+    assert!(
+        super::super::room_metadata::project(&state, room, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    media.lock().missing_rooms.clear();
+    media
+        .lock()
+        .metadata
+        .insert(room.into(), json!({"bannedAddresses":"invalid"}));
+    assert!(
+        super::super::room_metadata::project(&state, room, None)
+            .await
+            .is_err()
+    );
+    let facts:(bool,i64)=sqlx::query_as("SELECT initialized,(SELECT count(*) FROM social.room_metadata_projection WHERE room_name=$1) FROM social.world_lobby_metadata WHERE room_name=$1")
+        .bind(room).fetch_one(&pool).await.unwrap();
+    assert_eq!(facts, (false, 0));
+    media
+        .lock()
+        .metadata
+        .insert(room.into(), json!({"presenters":[],"other":"kept"}));
+    let restarted = lobby_state(pool.clone(), &url, true);
+    let jobs = crate::jobs::Jobs::new()
+        .with_fleet_jobs(false)
+        .with_first_pass_now(true);
+    super::super::room_metadata::spawn_recovery(&restarted, &jobs);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if media.lock().metadata[room]["bannedAddresses"] == json!([target.as_str()]) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(2))
+            .await
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn world_lobby_delayed_projection_is_repaired_from_an_independent_pool() {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    let second = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let (url, media, server) = media_fixture().await;
+    let state = lobby_state(pool.clone(), &url, true);
+    let b = lobby_state(second.clone(), &url, true);
+    let disabled = super::super::router(lobby_state(second.clone(), &url, false));
+    let target = wallet();
+    let room = "world-mixed.dcl.eth";
+    lobby_write(&disabled, "POST", "/scene-bans", "SceneA", &target).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let started = {
+        let mut data = media.lock();
+        data.update_gate = Some(gate.clone());
+        data.update_started.clone()
+    };
+    let worker = state.clone();
+    let old =
+        tokio::spawn(
+            async move { super::super::room_metadata::project(&worker, room, None).await },
+        );
+    tokio::time::timeout(std::time::Duration::from_secs(3), started.notified())
+        .await
+        .unwrap();
+    lobby_write(&disabled, "DELETE", "/scene-bans", "SceneA", &target).await;
+    sqlx::query("UPDATE social.room_metadata_projection SET claim_until=now()-interval '1 second' WHERE room_name=$1")
+        .bind(room).execute(&second).await.unwrap();
+    super::super::room_metadata::project(&b, room, None)
+        .await
+        .unwrap();
+    assert_eq!(media.lock().metadata[room]["bannedAddresses"], json!([]));
+    gate.notify_one();
+    old.await.unwrap().unwrap();
+    assert_eq!(
+        media.lock().metadata[room]["bannedAddresses"],
+        json!([target.as_str()])
+    );
+    let jobs = crate::jobs::Jobs::new()
+        .with_fleet_jobs(false)
+        .with_first_pass_now(true);
+    super::super::room_metadata::spawn_recovery(&b, &jobs);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while media.lock().metadata[room]["bannedAddresses"] != json!([]) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(2))
+            .await
+            .is_empty()
+    );
+    second.close().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn world_lobby_due_scan_advances_past_missing_rooms_without_inventory_discovery() {
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    let (url, media, server) = media_fixture().await;
+    let state = lobby_state(pool.clone(), &url, true);
+    let target = wallet();
+    for n in 0..18 {
+        let room = format!("world-fair-{n:02}.dcl.eth");
+        state
+            .moderation
+            .add_admin("scene", &target, &target, Some(&room))
+            .await
+            .unwrap();
+        media.lock().missing_rooms.insert(room);
+    }
+    let available = "world-fair-99.dcl.eth";
+    state
+        .moderation
+        .add_admin("scene", &target, &target, Some(available))
+        .await
+        .unwrap();
+    media.lock().fail_inventory = true;
+    let jobs = crate::jobs::Jobs::new()
+        .with_fleet_jobs(false)
+        .with_first_pass_now(true);
+    super::super::room_metadata::spawn_recovery(&state, &jobs);
+    tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        loop {
+            if media
+                .lock()
+                .metadata
+                .get(available)
+                .is_some_and(|value| value["sceneAdmins"] == json!([target.as_str()]))
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("durable due work reaches the second page without full provider inventory");
+    assert!(
+        jobs.shutdown(std::time::Duration::from_secs(2))
+            .await
+            .is_empty()
+    );
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.world_lobby_metadata WHERE NOT initialized",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pending, 18, "missing scopes never become empty authority");
+    server.abort();
+}
+
+#[tokio::test]
+async fn world_lobby_successful_churn_keeps_no_address_history() {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let (url, media, server) = media_fixture().await;
+    let state = lobby_state(pool.clone(), &url, true);
+    let room = "world-churn.dcl.eth";
+    let target = wallet();
+    state
+        .moderation
+        .add_admin("scene", &target, &target, Some(room))
+        .await
+        .unwrap();
+    super::super::room_metadata::project(&state, room, None)
+        .await
+        .unwrap();
+    for _ in 0..1000 {
+        state
+            .moderation
+            .remove_admin("scene", &target, Some(room))
+            .await
+            .unwrap();
+        state
+            .moderation
+            .add_admin("scene", &target, &target, Some(room))
+            .await
+            .unwrap();
+    }
+    state
+        .moderation
+        .remove_admin("scene", &target, Some(room))
+        .await
+        .unwrap();
+    super::super::room_metadata::project(&state, room, None)
+        .await
+        .unwrap();
+    let retained:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM social.world_lobby_metadata),(SELECT count(*) FROM social.world_lobby_members)")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(retained, (1, 0));
+    assert_eq!(media.lock().metadata[room]["sceneAdmins"], json!([]));
+    server.abort();
 }

@@ -95,7 +95,7 @@ pub(super) fn textsearch_column_sql() -> &'static str {
 /// empty string, which the SQL turns into a NULL query (no NOTICE, no match).
 pub(super) fn tsquery(search: &str) -> String {
     static WORD: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"[\p{L}\p{N}]+").unwrap());
+        LazyLock::new(|| regex::Regex::new(r"[\p{L}\p{N}]+").expect("literal regex compiles"));
     WORD.find_iter(search)
         .map(|word| format!("{}:*", word.as_str()))
         .collect::<Vec<_>>()
@@ -124,12 +124,15 @@ pub(super) const RAW_INT_IS_CASTABLE_RE: &str = r"^-?[0-9]{1,10}$";
 /// catalogue probe (`place_positions_path_gin`) bounds the answer by the
 /// catalogue, not by the owner's holdings, so a large holding neither loads
 /// its parcels into memory nor reaches the list's `@> ANY` clause.
-pub async fn operated_positions_in_catalogue(
-    pool: &sqlx::PgPool,
+pub async fn operated_positions_in_catalogue<'e, E>(
+    executor: E,
     land_registry: &str,
     estate_registry: &str,
     owner: &str,
-) -> Result<Vec<String>, sqlx::Error> {
+) -> Result<Vec<String>, sqlx::Error>
+where
+    E: sqlx::PgExecutor<'e>,
+{
     sqlx::query_scalar(
         "SELECT DISTINCT format('%s,%s', p.x, p.y) \
          FROM (SELECT tr.x, tr.y FROM land_authz.token_right tr \
@@ -147,7 +150,7 @@ pub async fn operated_positions_in_catalogue(
     .bind(land_registry)
     .bind(owner)
     .bind(estate_registry)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
 }
 
@@ -249,6 +252,36 @@ pub(super) enum Bind {
 /// The request's own-rows restriction (`copies::OwnRowsOnly`), if any.
 pub(super) fn own_rows_sql() -> impl Iterator<Item = &'static str> {
     crate::copies::origin::place_rows_sql().into_iter()
+}
+
+/// The reads a `creator_address` filter matches, each served by an index of
+/// its own (schemas/10_explore.sql; a test pins them): the row's column (a
+/// derived place's deployer, a mirrored place's owner, else its creator), the
+/// creator a derived place's scene.json names, and a mirrored place's own
+/// `creator_address` (a derived document repeats its deployer there).
+pub(super) const CREATOR_FILTER_EXPRS: [&str; 3] = [
+    SERVED_CREATOR_EXPR,
+    "LOWER(raw->>'metadata_creator')",
+    "LOWER(raw->>'creator_address')",
+];
+
+/// The column a row serves as `creator_address` (rows.rs `place_columns`),
+/// lowercased as its index (`place_creator_idx`) is.
+const SERVED_CREATOR_EXPR: &str = "LOWER(creator_address)";
+
+/// `CREATOR_FILTER_EXPRS` against the lowercased bind `$idx`, a BitmapOr over
+/// their indexes. With `served_only` (`only_served_creator`) the column alone,
+/// so every row matched serves the wallet asked for as its `creator_address`:
+/// no wallet a scene.json or a mirrored document names selects a row.
+fn creator_filter_sql(idx: usize, served_only: bool) -> String {
+    if served_only {
+        return format!("{SERVED_CREATOR_EXPR} = ${idx}");
+    }
+    let legs: Vec<String> = CREATOR_FILTER_EXPRS
+        .iter()
+        .map(|expr| format!("{expr} = ${idx}"))
+        .collect();
+    format!("({})", legs.join(" OR "))
 }
 
 #[cfg(test)]
@@ -409,7 +442,7 @@ pub(super) fn build_where_from(
         idx += 1;
     }
     if let Some(addr) = &f.creator_address {
-        clauses.push(format!("LOWER(creator_address) = ${idx}"));
+        clauses.push(creator_filter_sql(idx, f.only_served_creator));
         binds.push(Bind::Text(addr.to_lowercase()));
         idx += 1;
     }
@@ -633,6 +666,18 @@ mod tests {
         );
     }
 
+    /// Every read a creator filter matches has an index of the same
+    /// expression on `explore.place`, which holds the derived and the
+    /// mirrored rows alike, so the filter stays a BitmapOr of index scans.
+    #[test]
+    fn every_creator_filter_read_has_an_index() {
+        let schema = squeezed(SCHEMA);
+        for expr in CREATOR_FILTER_EXPRS {
+            let index = format!("ON explore.place ({expr});");
+            assert_eq!(schema.matches(index.as_str()).count(), 1, "{index}");
+        }
+    }
+
     /// Both catalogue legs generate every typed column from the expression
     /// the scene rows compute (the place leg inlines its generated
     /// world_name), the timestamp function holds the Rust guard, and the
@@ -678,7 +723,10 @@ mod tests {
         let (clause, binds) = build_where(&f, true);
         assert_eq!(binds.len(), 6, "search takes $1, the gate $2..$6: {clause}");
         assert!(clause.contains("LIKE ANY ($2::text[])"), "{clause}");
-        assert!(clause.contains("title !~ $3"), "{clause}");
+        assert!(
+            clause.contains("plain) END), '\\s+', ' ', 'g') !~ $3"),
+            "{clause}"
+        );
         assert!(clause.contains("<> ALL ($5::text[])"), "{clause}");
         assert!(clause.contains("<> $6)"), "{clause}");
         assert!(
@@ -1204,11 +1252,38 @@ mod tests {
             ..Default::default()
         };
         let (where_clause, binds) = build_where(&f, false);
-        assert!(where_clause.contains("LOWER(creator_address) ="));
+        assert!(
+            where_clause.contains(
+                "(LOWER(creator_address) = $1 OR LOWER(raw->>'metadata_creator') = $1 \
+                 OR LOWER(raw->>'creator_address') = $1)"
+            ),
+            "{where_clause}"
+        );
         match binds.last().unwrap() {
             Bind::Text(s) => assert_eq!(s, "0xabc"),
             _ => panic!("expected creator text bind"),
         }
+        // `only_served_creator` keeps the column leg alone, and is nothing
+        // without a creator to match.
+        let served = PlaceListFilters {
+            only_served_creator: true,
+            ..f
+        };
+        let (where_clause, binds) = build_where(&served, false);
+        assert!(
+            where_clause.ends_with("LOWER(creator_address) = $1"),
+            "{where_clause}"
+        );
+        assert!(!where_clause.contains("metadata_creator"), "{where_clause}");
+        assert!(matches!(binds.as_slice(), [Bind::Text(s)] if s == "0xabc"));
+        let flag_alone = PlaceListFilters {
+            only_served_creator: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            build_where(&flag_alone, false).0,
+            build_where(&PlaceListFilters::default(), false).0
+        );
     }
 
     /// `Place/model.ts:630`: the places with players lead the `most_active`

@@ -1,16 +1,16 @@
-// the loopback console server and the native input commands; the headless binary takes the same
-// launch options
-#[cfg(not(target_arch = "wasm32"))]
+// the input and scene pointer commands on every target, and the native loopback console server;
+// the headless binary takes the same launch options
 pub mod automation;
 mod autopilot;
+mod client_window_focus;
 mod commands;
 mod debug_panel;
 mod deep_link;
-mod ext;
 mod gpu_memory;
 mod memory;
 #[cfg(test)]
 mod memory_tests;
+pub mod perf;
 #[cfg(target_arch = "wasm32")]
 mod web;
 pub mod world_state;
@@ -26,10 +26,12 @@ use analytics::{metrics::MetricsPlugin, segment_system::SegmentConfig};
 use assets::EmbedAssetsPlugin;
 use av::plugin::AVPlayerPlugin;
 use avatar::AvatarPlugin;
+use ban_block::BanBlockPlugin;
 #[cfg(not(target_arch = "wasm32"))]
 use bevy::window::{PresentMode, WindowResolution};
 use bevy::{
     app::{PluginGroupBuilder, Propagate, TaskPoolThreadAssignmentPolicy},
+    core_pipeline::prepass::DepthPrepass,
     log::LogPlugin,
     prelude::*,
     render::view::RenderLayers,
@@ -47,14 +49,15 @@ use common::{
     inputs::InputMap,
     sets::SetupSets,
     structs::{
-        AppConfig, AvatarDynamicState, HeadSync, IVec2Arg, PointAtSync, PrimaryCamera,
-        PrimaryCameraRes, PrimaryPlayerRes, SceneImposterBake, SceneLoadDistance, ShowOutOfBounds,
-        StartupScene, StartupScenes, Version, GROUND_RENDERLAYER,
+        AppConfig, AvatarDynamicState, ConfigValue, FogSetting, HeadSync, IVec2Arg,
+        LandscapeDistance, PointAtSync, PrimaryCamera, PrimaryCameraRes, PrimaryPlayerRes,
+        SceneImposterBake, SceneLoadDistance, ShowOutOfBounds, StartupScene, StartupScenes,
+        Version, GROUND_RENDERLAYER,
     },
     util::UtilsPlugin,
 };
 use comms::CommsPlugin;
-use console::{ConsolePlugin, DoAddConsoleCommand};
+use console::{AddDebugSection, ConsolePlugin, DebugSection, DoAddConsoleCommand};
 use image_processing::ImageProcessingPlugin;
 use imposters::DclImposterPlugin;
 use input_manager::InputManagerPlugin;
@@ -67,8 +70,8 @@ use perf_output::{
     gpu::GpuTimePlugin,
 };
 use platform::default_camera_components;
-use restricted_actions::process_startup_scenes;
 use restricted_actions::RestrictedActionsPlugin;
+use restricted_actions::{add_flagged_portables, process_startup_scenes};
 use scene_inspector::SceneInspectorPlugin;
 use scene_material::SceneBoundPlugin;
 use scene_runner::{
@@ -78,12 +81,9 @@ use scene_runner::{
     OutOfWorld, SceneRunnerPlugin,
 };
 use social::SocialPlugin;
-use system_api_types::{
-    launch_options::{
-        help_heading::{DEBUG, SETTINGS, SYSTEM_SCENES},
-        ClientOptions, LaunchOptions,
-    },
-    web_params::DEFAULT_PORTABLES,
+use system_api_types::launch_options::{
+    help_heading::{DEBUG, SETTINGS, SYSTEM_SCENES},
+    ClientOptions, LaunchOptions,
 };
 use system_bridge::{settings::NewCameraEvent, NativeUi, SystemBridgePlugin};
 #[cfg(not(target_arch = "wasm32"))]
@@ -98,16 +98,14 @@ use visuals::VisualsPlugin;
 use wallet::WalletPlugin;
 use world_ui::WorldUiPlugin;
 
+use crate::commands::{
+    change_location, lock_preview, run_overrides, scene_distance, scene_threads, session_graphics,
+    set_fps, unlock_preview, ChangeLocationCommand, FpsCommand, LockPreviewCommand,
+    RunOverridesCommand, SceneDistanceCommand, SceneThreadsCommand, SessionGraphicsCommand,
+    UnlockPreviewCommand,
+};
 #[cfg(target_arch = "wasm32")]
 pub use crate::web::*;
-use crate::{
-    commands::{
-        change_location, lock_preview, scene_distance, scene_threads, session_graphics, set_fps,
-        unlock_preview, ChangeLocationCommand, FpsCommand, LockPreviewCommand,
-        SceneDistanceCommand, SceneThreadsCommand, SessionGraphicsCommand, UnlockPreviewCommand,
-    },
-    ext::ReplaceIfSome,
-};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(not(target_arch = "wasm32"))]
@@ -120,8 +118,46 @@ pub const DISTRIBUTION: &str = "web";
 pub const CONFIG_READ_ATTEMPTS: u32 = 3;
 pub const CONFIG_READ_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// The settings file of the Explorer's config directory, or the defaults where there is none.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn serialized_app_config() -> AppConfig {
+    let config_file = platform::project_directories()
+        .unwrap()
+        .config_dir()
+        .join("config.json");
+    let mut base_config = read_config_file(&config_file)
+        .map(|f| {
+            info!("config file loaded from {config_file:?}");
+            AppConfig::from_json(&f)
+        })
+        .unwrap_or_else(|| {
+            warn!("config file not read from {config_file:?}, generating default");
+            Default::default()
+        });
+    base_config.reset_outdated_settings();
+
+    base_config
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_config_file(config_file: &std::path::Path) -> Option<Vec<u8>> {
+    for _ in 0..CONFIG_READ_ATTEMPTS {
+        match std::fs::read(config_file) {
+            Ok(f) => return Some(f),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => {
+                warn!("failed to read config.json: {e}");
+                std::thread::sleep(CONFIG_READ_RETRY_PAUSE);
+            }
+        }
+    }
+    None
+}
+
 pub mod headless;
 pub mod launch;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod offline_app;
 
 pub struct DecentralandApp(App);
 
@@ -203,20 +239,13 @@ pub struct DecentralandArguments {
     pub launch: LaunchOptions,
     #[command(flatten)]
     pub client: ClientOptions,
-    /// Route first-party HTTP APIs through this gateway; other services keep their configured destinations.
-    ///
-    /// A hostname beginning with `gateway.` selects service aliases and gateway signing paths;
-    /// any other hostname uses direct Catalyst paths. Explicit service flags take precedence.
-    /// Pulse, social/Ethereum WebSockets, storage delegations and auth/reels pages are not remapped:
-    /// use --pulse-server HOST[:PORT], --social-rpc WS(S)://..., --ethereum-rpc WS(S)://...,
-    /// --storage HTTPS://..., --auth-page or --reels as needed. Otherwise they use --base-domain
-    /// (decentraland.org by default); Pulse also honors PULSE_SERVER before the domain fallback.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[arg(long, value_name = "url", help_heading = system_api_types::launch_options::help_heading::SERVICES)]
-    pub gateway: Option<String>,
     /// Skip the sign-in screen with an auto guest-login (default HUD only; `?guest=1` on web)
     #[arg(long)]
     pub guest: bool,
+    /// Show the lower-right debug panel button in the HUD
+    #[cfg(not(target_arch = "wasm32"))]
+    #[arg(long, help_heading = DEBUG)]
+    pub debug_panel: bool,
     /// Echo scene logs to the console
     #[arg(long = "scene_log_to_console", help_heading = DEBUG)]
     pub scene_log_to_console: bool,
@@ -224,7 +253,7 @@ pub struct DecentralandArguments {
     /// `--features inspect`
     #[arg(long, value_name = "scene_hash", help_heading = DEBUG)]
     pub inspect: Option<String>,
-    /// Target fps (default 60; overridden by the refresh rate when vsync is on). Also `/fps`
+    /// Target fps (default 60; 999 is Max; with vsync on, capped at the refresh rate). Also `/fps`
     #[arg(long = "fps", value_name = "n", help_heading = SETTINGS)]
     pub fps_target: Option<usize>,
     /// Run the portable/startup scenes in preview mode
@@ -240,13 +269,13 @@ pub struct DecentralandArguments {
     /// `/allowed/failures`
     #[arg(long = "test_scenes", value_name = "x,y;x,y", help_heading = DEBUG)]
     pub test_scenes: Option<TestScenes>,
-    /// Vsync (default off)
+    /// VSync (default on): caps the frame rate at the monitor's refresh rate, `--fps` still applies
     #[arg(long, value_name = "true|false", help_heading = SETTINGS)]
     pub vsync: Option<bool>,
-    /// Scene load distance in meters (default 100). Also `/scene_distance`
+    /// Scene load distance in meters for this run (default 10). Also `/scene_distance`
     #[arg(long = "distance", value_name = "m", help_heading = SETTINGS)]
     pub scene_load_distance: Option<f32>,
-    /// Extra distance before scenes are unloaded
+    /// Extra distance before scenes are unloaded, for this run
     #[arg(long = "unload", value_name = "m", help_heading = SETTINGS)]
     pub scene_unload_extra_distance: Option<f32>,
     /// Imposter distances
@@ -349,11 +378,8 @@ impl DecentralandArguments {
 
     /// `--portables` / `?portables=`, else the default set.
     pub fn startup_scenes(&self) -> Vec<StartupScene> {
-        self.client
-            .portables
-            .as_deref()
-            .unwrap_or(DEFAULT_PORTABLES)
-            .split(';')
+        self.launch
+            .portable_sources()
             .map(|source| StartupScene {
                 source: source.to_owned(),
                 super_user: false,
@@ -361,6 +387,7 @@ impl DecentralandArguments {
                 hot_reload: None,
                 hash: None,
                 failed: false,
+                flagged: false,
             })
             .collect()
     }
@@ -424,6 +451,7 @@ impl DecentralandApp {
                 server,
                 position: launch.position.clone(),
                 guest: decentraland_app_config.arguments.guest,
+                debug_panel: decentraland_app_config.arguments.debug_panel,
                 autopilot,
             });
         }
@@ -440,9 +468,11 @@ impl DecentralandApp {
         };
         // Show out-of-bounds geometry in preview, on a loopback realm (local dev) and in
         // the editor, never on a public realm; the same runs are a local scene to analytics.
-        let show_out_of_bounds = decentraland_app_config.arguments.client.editor
-            || decentraland_app_config.arguments.launch.preview
-            || common::util::is_loopback_url(&boot_server);
+        let ShowOutOfBounds(show_out_of_bounds) = ShowOutOfBounds::for_run(
+            decentraland_app_config.arguments.client.editor,
+            decentraland_app_config.arguments.launch.preview,
+            Some(&boot_server),
+        );
 
         // Resources
         app.insert_resource(Version(version))
@@ -475,40 +505,46 @@ impl DecentralandApp {
                     .collect(),
             })
             .insert_resource(ShowOutOfBounds(show_out_of_bounds))
-            .insert_resource(SceneLoadDistance {
-                load: if decentraland_app_config.arguments.launch.preview {
+            .insert_resource(LandscapeDistance::from_config(
+                decentraland_app_config.app_config.landscape_distance,
+            ))
+            .insert_resource({
+                let load = if decentraland_app_config.arguments.launch.preview {
                     1.0
                 } else {
-                    decentraland_app_config.app_config.scene_load_distance
-                },
-                unload: if decentraland_app_config.arguments.launch.preview {
-                    0.0
-                } else {
+                    // --distance and --unload last for this run: they are never written to the
+                    // saved config, which no setting could put back
                     decentraland_app_config
-                        .app_config
-                        .scene_unload_extra_distance
-                },
-                load_imposter: decentraland_app_config
-                    .app_config
-                    .scene_imposter_distances
-                    .last()
-                    .map(|last| {
-                        // actual distance we need is last + diagonal of the largest mip size
-                        let mip_size = (1
-                            << (decentraland_app_config
-                                .app_config
-                                .scene_imposter_distances
-                                .len()
-                                - 1)) as f32
-                            * 16.0;
-                        last + (2.0 * mip_size * mip_size).sqrt()
-                    })
-                    .unwrap_or(0.0)
-                    * if decentraland_app_config.arguments.launch.preview {
+                        .arguments
+                        .scene_load_distance
+                        .unwrap_or(decentraland_app_config.app_config.scene_load_distance)
+                };
+                let mut distance = SceneLoadDistance {
+                    load,
+                    unload: if decentraland_app_config.arguments.launch.preview {
                         0.0
                     } else {
-                        1.0
+                        decentraland_app_config
+                            .arguments
+                            .scene_unload_extra_distance
+                            .unwrap_or(
+                                decentraland_app_config
+                                    .app_config
+                                    .scene_unload_extra_distance,
+                            )
                     },
+                    load_imposter: if decentraland_app_config.arguments.launch.preview {
+                        // preview renders no imposters; a far distance keeps the fog off the
+                        // scene
+                        99999.0
+                    } else {
+                        decentraland_app_config.app_config.imposter_range()
+                    },
+                    ring: 0.0,
+                    stand_ins: true,
+                };
+                distance.set_ring(&decentraland_app_config.app_config);
+                distance
             })
             // the host page's analytics session (web), else one per engine run
             .insert_resource(SegmentConfig::new(
@@ -553,6 +589,7 @@ impl DecentralandApp {
                     hot_reload: None,
                     hash: None,
                     failed: false,
+                    flagged: false,
                 },
             );
         } else {
@@ -585,6 +622,20 @@ impl DecentralandApp {
             });
         }
 
+        // the global portables the flag lists join a session that names no portables of its own,
+        // outside the editor and a preview, so no quest runs while building a scene, and outside
+        // tests and the autopilot, so their runs don't change with the flag
+        let arguments = &decentraland_app_config.arguments;
+        if arguments.launch.portables.is_none()
+            && !arguments.client.editor
+            && !arguments.launch.preview
+            && !arguments.test_mode()
+            && !arguments.client.autopilot
+            && !startup_scenes.is_empty()
+        {
+            app.add_systems(Update, add_flagged_portables);
+        }
+
         if !startup_scenes.is_empty() {
             app.add_systems(Update, process_startup_scenes);
             info!("spawning {} startup scenes", startup_scenes.len());
@@ -608,12 +659,51 @@ impl DecentralandApp {
         );
         if decentraland_app_config.arguments.client.autopilot {
             let arguments = &decentraland_app_config.arguments;
-            app.insert_resource(common::autopilot::Autopilot {
-                measure: arguments.csv.is_some()
-                    || (arguments.perf_stream.is_some() && arguments.perf_csv),
-            })
-            .init_resource::<common::autopilot::AutopilotPhase>()
-            .add_plugins(autopilot::AutopilotPlugin);
+            let measure =
+                arguments.csv.is_some() || (arguments.perf_stream.is_some() && arguments.perf_csv);
+            app.insert_resource(common::autopilot::Autopilot { measure })
+                .init_resource::<common::autopilot::AutopilotPhase>()
+                .add_plugins(autopilot::AutopilotPlugin);
+            match arguments.client.autopilot_walk_to.as_deref() {
+                Some(to) if measure => match IVec2Arg::from_str(to) {
+                    Ok(IVec2Arg(to)) => {
+                        app.insert_resource(autopilot::walk::AutopilotWalk { to });
+                    }
+                    // a run that stood still instead would be measured as the walk
+                    Err(e) => {
+                        error!(
+                            target: common::autopilot::LOG_TARGET,
+                            "autopilot walk target '{to}' is not a parcel as x,y: {e}"
+                        );
+                        app.insert_resource(common::autopilot::AutopilotPhase::Ending {
+                            exit_code: 1,
+                        });
+                    }
+                },
+                Some(_) => warn!(
+                    "--autopilot-walk-to has no effect without --csv: the run ends once it arrives"
+                ),
+                None => (),
+            }
+            match arguments.client.autopilot_avatars {
+                Some(count) if measure => match system_api_types::launch_options::crowd(count) {
+                    Ok(count) => {
+                        app.insert_resource(common::autopilot::AutopilotCrowd { count });
+                    }
+                    // the web's value skips the native flag's check; a smaller crowd than asked
+                    // would be measured as the one asked for
+                    Err(reason) => {
+                        error!(target: common::autopilot::LOG_TARGET, "autopilot crowd: {reason}");
+                        app.insert_resource(common::autopilot::AutopilotPhase::Ending {
+                            exit_code: 1,
+                        });
+                    }
+                },
+                Some(_) => warn!(
+                    "--autopilot-avatars has no effect without --csv: no crowd spawns in a warm-up"
+                ),
+                None => (),
+            }
             // the autopilot's CSV (perf_output follows its phase): `--csv`, or on the web the
             // page's `csv` stream, which `perfCsv` asks for
             #[cfg(not(target_arch = "wasm32"))]
@@ -624,8 +714,26 @@ impl DecentralandApp {
             if let Some(destination) = destination {
                 app.add_plugins(CsvPlugin { destination });
             }
-        } else if decentraland_app_config.arguments.csv.is_some() {
-            warn!("--csv has no effect without --autopilot: no CSV is written");
+        } else {
+            if decentraland_app_config.arguments.csv.is_some() {
+                warn!("--csv has no effect without --autopilot: no CSV is written");
+            }
+            if decentraland_app_config
+                .arguments
+                .client
+                .autopilot_walk_to
+                .is_some()
+            {
+                warn!("--autopilot-walk-to has no effect without --autopilot: nothing walks");
+            }
+            if decentraland_app_config
+                .arguments
+                .client
+                .autopilot_avatars
+                .is_some()
+            {
+                warn!("--autopilot-avatars has no effect without --autopilot: no crowd spawns");
+            }
         }
 
         // add AppConfig as a resource
@@ -640,6 +748,7 @@ impl DecentralandApp {
             .add_plugins(RestrictedActionsPlugin)
             .add_plugins(UtilsPlugin)
             .add_plugins(InputManagerPlugin)
+            // before VisualsPlugin: its stars graph edge needs the highlight node SceneBoundPlugin adds
             .add_plugins(SceneBoundPlugin)
             .add_plugins(UserInputPlugin)
             .add_plugins(UiCorePlugin)
@@ -647,16 +756,11 @@ impl DecentralandApp {
             .add_plugins(ConsolePlugin {
                 add_bevy_console: true,
             })
-            .add_plugins(VisualsPlugin {
-                no_fog: decentraland_app_config.arguments.no_fog,
-            })
+            .add_plugins(VisualsPlugin)
             .add_plugins(WalletPlugin)
             .add_plugins(CommsPlugin)
             .add_plugins(SocialPlugin)
-            // Keep ImageProcessingPlugin ahead of NftShapePlugin. Bevy gives an image path
-            // without an extension to the last image loader registered, which must stay
-            // NftShapePlugin's ExtendedImageLoader (16-bit conversion, size cap); Ktx2Loader,
-            // registered before it, then only ever sees `.ktx2` paths.
+            .add_plugins(BanBlockPlugin)
             .add_plugins(ImageProcessingPlugin)
             .add_plugins(NftShapePlugin)
             .add_plugins(TweenPlugin)
@@ -689,9 +793,9 @@ impl DecentralandApp {
             }
         }
 
+        app.add_plugins(automation::AutomationPlugin);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            app.add_plugins(automation::AutomationPlugin);
             // only when a token is given, and then only the token-checked methods that run
             // console commands: Bevy's own remote methods (`bevy/query`, `bevy/insert`, ...)
             // check no token, so they are never served
@@ -715,6 +819,21 @@ impl DecentralandApp {
         // (the first render frame warns, under `gpu_time`, about any node they do not)
         app.add_plugins(GpuTimePlugin);
 
+        // what the explorer measures about itself: the sampler, the frame-time breakdown and their
+        // debug panel section; with the `performance-profiler` feature, the scope profiler, Bevy's
+        // per-pass render timings (not in a `tracy` build, whose GPU context they would double)
+        // and its system information on Windows and Linux
+        app.add_plugins(client_window_focus::ClientWindowFocusPlugin);
+        app.add_plugins(perf::PerformanceMonitoringPlugin);
+        #[cfg(all(
+            feature = "performance-profiler",
+            not(feature = "tracy"),
+            not(target_arch = "wasm32")
+        ))]
+        app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin);
+        #[cfg(all(feature = "performance-profiler", any(windows, target_os = "linux")))]
+        app.add_plugins(bevy::diagnostic::SystemInformationDiagnosticsPlugin);
+
         // Systems
         app.configure_sets(Startup, SetupSets::Init.before(SetupSets::Main));
         app.add_systems(Startup, setup.in_set(SetupSets::Init));
@@ -728,15 +847,46 @@ impl DecentralandApp {
         app.add_console_command::<SceneThreadsCommand, _>(scene_threads);
         app.add_console_command::<FpsCommand, _>(set_fps);
         app.add_console_command::<SessionGraphicsCommand, _>(session_graphics);
-        debug_panel::register(&mut app);
+        app.add_console_command::<RunOverridesCommand, _>(run_overrides);
+        app.add_debug_section(DebugSection {
+            title: "Run overrides",
+            query: "/run_overrides",
+            fields: &[("In force: field run (player)", "summary")],
+            actions: &[("Clear all", "/run_overrides clear all")],
+            inputs: &[],
+        });
+        app.add_plugins(debug_panel::MemoryDebugPanelPlugin);
+
+        run_small_schedules_in_order(&mut app);
 
         app
     }
 }
 
+/// Runs the main schedules other than `PostUpdate` one system after another, on the thread that
+/// runs the schedule (the engine worker on the web). Most of their systems take microseconds, and
+/// handing each to a compute thread and waiting for it costs more than running it. `PostUpdate`
+/// stays multi-threaded: its systems (transform propagation, visibility) are large enough to gain
+/// from the compute threads.
+fn run_small_schedules_in_order(app: &mut App) {
+    use bevy::{
+        app::{RunFixedMainLoop, SpawnScene},
+        ecs::schedule::{ExecutorKind, Schedule},
+    };
+
+    let in_order = |schedule: &mut Schedule| {
+        schedule.set_executor_kind(ExecutorKind::SingleThreaded);
+    };
+    app.edit_schedule(PreUpdate, in_order)
+        .edit_schedule(RunFixedMainLoop, in_order)
+        .edit_schedule(Update, in_order)
+        .edit_schedule(SpawnScene, in_order)
+        .edit_schedule(Last, in_order);
+}
+
 fn save_fresh_user_id(config: Res<AppConfig>) {
     if config.is_fresh_user_id {
-        platform::write_config_file(&*config);
+        config.save();
     }
 }
 
@@ -759,7 +909,7 @@ fn setup(
             )),
             Visibility::default(),
             config.player_settings.clone(),
-            OutOfWorld,
+            OutOfWorld::default(),
             AvatarDynamicState::default(),
             HeadSync::default(),
             PointAtSync::default(),
@@ -768,7 +918,10 @@ fn setup(
         ))
         .id();
     if boot_location.explicit {
-        commands.insert_resource(RealmInitialLocation::Parcel(boot_location.parcel));
+        commands.insert_resource(RealmInitialLocation::Parcel {
+            parcel: boot_location.parcel,
+            spawn_point: None,
+        });
     }
 
     // add a camera
@@ -783,6 +936,9 @@ fn setup(
                 ..Default::default()
             },
             default_camera_components(),
+            // the jump marker projects onto the depth prepass; the graphics settings add the
+            // normal prepass while the avatar outline is on
+            DepthPrepass,
             Projection::from(PerspectiveProjection {
                 far: 100000.0,
                 ..Default::default()
@@ -800,34 +956,45 @@ fn update_app_config_from_arguments(
     base_app_config: &mut AppConfig,
     arguments: &DecentralandArguments,
 ) {
-    base_app_config
-        .graphics
-        .vsync
-        .replace_if_some(arguments.vsync);
-    base_app_config
-        .graphics
-        .fps_target
-        .replace_if_some(arguments.fps_target);
+    // these settings flags hold for this run only: the config file keeps the player's values
+    let flags = [
+        arguments.vsync.map(ConfigValue::Vsync),
+        arguments.fps_target.map(ConfigValue::FpsTarget),
+        arguments
+            .no_fog
+            .then_some(ConfigValue::Fog(FogSetting::Off)),
+        arguments.scene_threads.map(ConfigValue::SceneThreads),
+        arguments.scene_imposter_bake.map(ConfigValue::ImposterBake),
+        arguments
+            .scene_imposter_distances
+            .clone()
+            .map(|distances| ConfigValue::ImposterDistances(cover_imposter_mips(distances))),
+        arguments
+            .scene_imposter_multisample
+            .map(|on| ConfigValue::ImposterMultisample {
+                on,
+                amount: base_app_config.scene_imposter_multisample_amount,
+            }),
+        arguments
+            .sysinfo_visible
+            .then_some(ConfigValue::SysinfoVisible(true)),
+        arguments
+            .scene_log_to_console
+            .then_some(ConfigValue::SceneLogToConsole(true)),
+    ];
+    for value in flags.into_iter().flatten() {
+        base_app_config.override_for_run(value);
+    }
 
-    base_app_config
-        .scene_threads
-        .replace_if_some(arguments.scene_threads);
-    base_app_config
-        .scene_load_distance
-        .replace_if_some(arguments.scene_load_distance);
-    base_app_config
-        .scene_unload_extra_distance
-        .replace_if_some(arguments.scene_unload_extra_distance);
-    base_app_config
-        .scene_imposter_bake
-        .replace_if_some(arguments.scene_imposter_bake);
+    base_app_config.scene_imposter_distances = cover_imposter_mips(std::mem::take(
+        &mut base_app_config.scene_imposter_distances,
+    ));
+}
 
-    base_app_config
-        .scene_imposter_distances
-        .replace_if_some(arguments.scene_imposter_distances.clone());
-    base_app_config.scene_imposter_distances = base_app_config
-        .scene_imposter_distances
-        .iter()
+/// Each imposter distance at least as far as the diagonal of its level's tile.
+fn cover_imposter_mips(distances: Vec<f32>) -> Vec<f32> {
+    distances
+        .into_iter()
         .enumerate()
         .map(|(ix, d)| {
             let edge_distance = (1 << ix) as f32 * PARCEL_SIZE;
@@ -835,18 +1002,18 @@ fn update_app_config_from_arguments(
             // println!("[{ix}] -> {}", d.max(diagonal_distance));
             d.max(diagonal_distance)
         })
-        .collect();
-
-    base_app_config
-        .scene_imposter_multisample
-        .replace_if_some(arguments.scene_imposter_multisample);
-    base_app_config.sysinfo_visible |= arguments.sysinfo_visible;
-    base_app_config.scene_log_to_console |= arguments.scene_log_to_console;
+        .collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn desktop_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> PluginGroupBuilder {
-    let compute_threads = decentraland_app_config.arguments.client.compute_threads;
+    // Compute runs both worlds' parallel systems and `par_iter` work, so it is sized from the core
+    // count, not from what IO and async leave over (bevy assigns those first).
+    let compute_threads = decentraland_app_config
+        .arguments
+        .client
+        .compute_threads
+        .unwrap_or_else(|| (bevy::tasks::available_parallelism() / 2).clamp(2, 8));
     DefaultPlugins
         .set(TaskPoolPlugin {
             task_pool_options: TaskPoolOptions {
@@ -865,8 +1032,8 @@ fn desktop_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> P
                     on_thread_destroy: None,
                 },
                 compute: TaskPoolThreadAssignmentPolicy {
-                    min_threads: compute_threads.unwrap_or(2),
-                    max_threads: compute_threads.unwrap_or(8),
+                    min_threads: compute_threads,
+                    max_threads: compute_threads,
                     percent: 0.25,
                     on_thread_spawn: None,
                     on_thread_destroy: None,
@@ -912,7 +1079,6 @@ fn desktop_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> P
                 .launch
                 .content_server
                 .clone(),
-            assets_root: Default::default(),
             num_slots: decentraland_app_config.app_config.max_concurrent_remotes,
         })
         .add_before::<IpfsIoPlugin>(NftReaderPlugin)
@@ -977,7 +1143,6 @@ fn wasm_default_plugins(decentraland_app_config: &DecentralandAppConfig) -> Plug
                 .launch
                 .content_server
                 .clone(),
-            assets_root: Default::default(),
             num_slots: decentraland_app_config.app_config.max_concurrent_remotes,
         })
         .add_before::<IpfsIoPlugin>(NftReaderPlugin)
@@ -1007,4 +1172,50 @@ pub fn version() -> String {
 
     #[cfg(debug_assertions)]
     "debug".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::*;
+
+    #[test]
+    fn the_settings_flags_hold_for_the_run_and_are_never_saved() {
+        let player = AppConfig::default();
+        let arguments = DecentralandArguments::try_parse_from([
+            "decentra-bevy",
+            "--fps",
+            "1000",
+            "--vsync",
+            "false",
+            "--no_fog",
+            "--threads",
+            "9",
+            "--impost",
+            "50,60",
+            "--impost_multi",
+            "true",
+            "--bake",
+            "f",
+            "--sysinfo",
+            "--scene_log_to_console",
+        ])
+        .unwrap();
+        let mut config = player.clone();
+        update_app_config_from_arguments(&mut config, &arguments);
+
+        assert_eq!(config.graphics.fps_target, 1000);
+        assert!(!config.graphics.vsync);
+        assert_eq!(config.graphics.fog, FogSetting::Off);
+        assert_eq!(config.scene_threads, 9);
+        assert_eq!(config.scene_imposter_distances, vec![50.0, 60.0]);
+        assert!(config.scene_imposter_multisample);
+        assert!(config.scene_imposter_bake == SceneImposterBake::FullSpeed);
+        assert!(config.sysinfo_visible && config.scene_log_to_console);
+        assert_eq!(
+            serde_json::to_value(config.saved()).unwrap(),
+            serde_json::to_value(&player).unwrap()
+        );
+    }
 }

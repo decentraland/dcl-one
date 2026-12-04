@@ -13,7 +13,7 @@
 // (Windows), and prints `adapter-luid: <high>,<low>` for the caller to pass the same way. A VM
 // whose display adapter is a paravirtual one keeps its real GPU as a second adapter, and the
 // browser starts on the first.
-//   npm run gpu-probe [-- --adapter nvidia] [-- <more browser flags>...]
+//   pnpm run gpu-probe [--adapter nvidia] [<more browser flags>...]
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -23,6 +23,7 @@ import { pathToFileURL } from 'node:url'
 import { chromeArgs } from '../driver/chrome.ts'
 import { REPORT_DIR } from '../driver/paths.ts'
 import { webDriverModule } from '../driver/web.ts'
+import { adapterVerified, gpuPageFilled } from './gpu-page.ts'
 
 const ANSWER_TIMEOUT_MS = 30_000
 const GPU_PAGE_TIMEOUT_MS = 20_000
@@ -47,14 +48,14 @@ const GPU_PAGE_TEXT = `(() => {
   return parts.join('')
 })()`
 
-/** The page's side: the app's gate asks for an adapter the same way (`react-web/src/lib/gpu.ts`). */
+/** The page's side: the app's gate asks for an adapter the same way (`library/explorer-core/lib/gpu.ts`). */
 const PROBE = `(async () => {
   if (!navigator.gpu) return 'navigator.gpu is absent'
   const adapter = await navigator.gpu.requestAdapter()
   if (!adapter) return 'no adapter'
   const info = adapter.info ?? {}
   return 'adapter vendor=' + info.vendor + ' architecture=' + info.architecture + ' device=' + info.device +
-    ' description=' + info.description + ' fallback=' + adapter.isFallbackAdapter
+    ' description=' + info.description + ' fallback=' + (info.isFallbackAdapter ?? adapter.isFallbackAdapter)
 })()`
 
 interface Reply {
@@ -197,7 +198,7 @@ async function ask(pipe: Pipe, url: string): Promise<{ product: string; answer: 
   }
   const { result, exceptionDetails } = await evaluate(PROBE)
   const answer = exceptionDetails ? `error: ${exceptionDetails.exception?.description ?? exceptionDetails.text}` : String(result?.value)
-  // chrome://gpu fills itself in once the GPU process has answered; the adapter lines come last
+  // chrome://gpu fills itself in once the GPU process has answered (`gpuPageFilled`)
   const navigation = await pipe.send('Page.navigate', { url: 'chrome://gpu' }, sessionId)
   if (navigation.errorText) return { product, answer, gpuPage: '', refused: String(navigation.errorText) }
   let gpuPage = ''
@@ -205,7 +206,7 @@ async function ask(pipe: Pipe, url: string): Promise<{ product: string; answer: 
   while (Date.now() < until) {
     const page = await evaluate(GPU_PAGE_TEXT).catch(() => undefined)
     const text = typeof page?.result?.value === 'string' ? page.result.value : ''
-    if (/Graphics Feature Status/.test(text) && /LUID=|Dawn Info/.test(text)) {
+    if (gpuPageFilled(text)) {
       gpuPage = text
       break
     }
@@ -226,8 +227,9 @@ async function close(proc: ChildProcess, pipe: Pipe, exited: Promise<void>): Pro
   for (const stream of proc.stdio) stream?.destroy()
 }
 
-/** One browser start with `flags`: what it printed, and the chrome://gpu summary. */
-async function probe(browser: string, headless: boolean, flags: string[]): Promise<GpuSummary | undefined> {
+/** One browser start with `flags`: what it printed, the page's WebGPU answer and the chrome://gpu
+ *  summary. */
+async function probe(browser: string, headless: boolean, flags: string[]): Promise<{ answer: string; summary?: GpuSummary }> {
   const dir = await mkdtemp(path.join(tmpdir(), 'dcl-gpu-probe-'))
   const page = path.join(dir, 'probe.html')
   await writeFile(page, '<!doctype html><meta charset="utf-8"><title>WebGPU probe</title>\n')
@@ -280,7 +282,18 @@ async function probe(browser: string, headless: boolean, flags: string[]): Promi
   }
   await close(proc, pipe, exited)
   await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {})
-  return summary
+  return { answer, summary }
+}
+
+/** `adapter-verified: <vendor>` once WebGPU runs on that vendor's hardware (`adapterVerified`);
+ *  a line saying why not otherwise. `adapter-luid` names only the adapter asked for, whatever
+ *  the browser then used. */
+function reportVerified(launch: { answer: string; summary?: GpuSummary }, adapter: string): void {
+  if (launch.summary && adapterVerified(launch.summary.gpus, launch.answer, adapter)) {
+    console.log(`adapter-verified: ${adapter}`)
+  } else {
+    console.log(`gpu-probe: WebGPU does not run on the ${adapter} adapter's hardware (webgpu: ${launch.answer})`)
+  }
 }
 
 function parseArguments(argv: string[]): { adapter?: string; flags: string[] } {
@@ -306,7 +319,8 @@ async function main(): Promise<void> {
   const headless = process.env.DCL_E2E_HEADLESS === '1'
   const { adapter, flags: extra } = parseArguments(process.argv.slice(2))
   const flags = [...chromeArgs(), ...extra]
-  const summary = await probe(browser, headless, flags)
+  const first = await probe(browser, headless, flags)
+  const summary = first.summary
   if (!adapter || !summary) return
   const wanted = summary.gpus.find((gpu) => gpu.vendor === adapter)
   if (!wanted) {
@@ -316,11 +330,13 @@ async function main(): Promise<void> {
   if (wanted.active) {
     console.log(`gpu-probe: the browser already runs on the ${adapter} adapter (LUID ${wanted.luid})`)
     console.log(`adapter-luid: ${wanted.luid}`)
+    reportVerified(first, adapter)
     return
   }
   console.log(`gpu-probe: the browser runs on another adapter; once more on the ${adapter} one, LUID ${wanted.luid}`)
-  await probe(browser, headless, [...flags, `--use-adapter-luid=${wanted.luid}`])
+  const second = await probe(browser, headless, [...flags, `--use-adapter-luid=${wanted.luid}`])
   console.log(`adapter-luid: ${wanted.luid}`)
+  reportVerified(second, adapter)
 }
 
 main().catch((error: unknown) => {

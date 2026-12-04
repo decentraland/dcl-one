@@ -48,7 +48,10 @@ impl SocialServiceImpl {
                     Some(friendship_update::Update::Cancel(response)) => {
                         response.user.as_ref().map(|user| &user.address)
                     }
-                    _ => None,
+                    Some(friendship_update::Update::Block(response)) => {
+                        response.user.as_ref().map(|user| &user.address)
+                    }
+                    None => None,
                 };
                 let Some(actor) = actor.cloned() else {
                     continue;
@@ -67,7 +70,7 @@ impl SocialServiceImpl {
                 }
             }
         };
-        tokio::spawn(async move {
+        crate::shared::task::spawn(async move {
             tokio::select! {
                 _ = cancellation.cancelled() => {},
                 _ = closed.closed() => {},
@@ -106,10 +109,10 @@ impl SocialServiceImpl {
                 else {
                     break;
                 };
-                if page.is_empty() {
+                let Some(last) = page.last() else {
                     break;
-                }
-                after = page.last().unwrap().clone();
+                };
+                after = last.clone();
                 let Ok(Ok(profiles)) = tokio::time::timeout(
                     crate::comms::topology::TOPOLOGY_RECEIPT_TTL,
                     ctx.profiles().get_profiles_with_actors_result(&page),
@@ -120,13 +123,14 @@ impl SocialServiceImpl {
                 };
                 for (actor, profile) in profiles {
                     let friend = crate::rpc::profiles::friend_profile(&actor, Some(&profile));
-                    let snapshot = ctx.topology().snapshot();
-                    let online = snapshot.is_online(&actor);
+                    let (online, generation) = {
+                        let snapshot = ctx.topology().snapshot();
+                        (snapshot.is_online(&actor), snapshot.generation)
+                    };
                     if !online {
                         continue;
                     }
-                    let guard =
-                        ctx.friend_delivery_guard(me.clone(), actor, online, snapshot.generation);
+                    let guard = ctx.friend_delivery_guard(me.clone(), actor, online, generation);
                     let update = friend_replay_update(friend, online);
                     if yielder.yield_confirmed(update, guard).await.is_err() {
                         return;
@@ -205,7 +209,7 @@ impl SocialServiceImpl {
                 }
             }
         };
-        tokio::spawn(async move {
+        crate::shared::task::spawn(async move {
             tokio::select! {
                 _ = cancellation.cancelled() => {},
                 _ = closed.closed() => {},
@@ -260,22 +264,8 @@ impl SocialServiceImpl {
                         }
                         let update = match &*event {
                             SocialEvent::TopologyCommunityMember(update, _)
-                            | SocialEvent::CommunityMember(update) => update.clone(),
-                            SocialEvent::CommunityMemberStatus(update) => {
-                                // delivered as published: a bounded stream
-                                // sends guarded items only, so its guard
-                                // always admits it
-                                let admit: crate::rpc::drpc::stream_protocol::DeliveryGuard =
-                                    std::sync::Arc::new(|| Box::pin(async { Ok(true) }));
-                                if yielder
-                                    .yield_confirmed(update.clone(), admit)
-                                    .await
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                                continue;
-                            }
+                            | SocialEvent::CommunityMember(update)
+                            | SocialEvent::CommunityMemberStatus(update) => update.clone(),
                             _ => continue,
                         };
                         let Some(guard) = ctx.event_delivery_guard(&me, &event) else {
@@ -289,7 +279,7 @@ impl SocialServiceImpl {
                 }
             }
         };
-        tokio::spawn(async move {
+        crate::shared::task::spawn(async move {
             tokio::select! {
                 _ = cancellation.cancelled() => {},
                 _ = closed.closed() => {},
@@ -305,25 +295,53 @@ impl SocialServiceImpl {
         cancellation: tokio_util::sync::CancellationToken,
     ) -> Result<ServerStreamResponse<PrivateVoiceChatUpdate>, SocialError> {
         let me = Self::caller(&context)?;
-        // Upstream `parseEmittedUpdateToPrivateVoiceChatUpdate`
-        // (`subscribe-to-private-voice-chat-updates.ts:36-41`): the caller only
-        // on REQUESTED, never the callee.
-        Ok(stream_for(
-            context.server_context.pubsub(),
-            &me,
-            |e| match e {
-                SocialEvent::PrivateVoice(u) => Some(PrivateVoiceChatUpdate {
-                    caller: u
-                        .caller
-                        .clone()
-                        .filter(|_| u.status == PrivateVoiceChatStatus::VoiceChatRequested as i32),
-                    callee: None,
-                    ..u.clone()
-                }),
-                _ => None,
-            },
-            cancellation,
-        ))
+        let ctx = context.server_context.clone();
+        let mut rx = ctx
+            .pubsub()
+            .subscribe_updates::<PrivateVoiceChatUpdate>(&me);
+        let (generator, yielder) = Generator::create();
+        let closed = yielder.clone();
+        let updates = async move {
+            while let Ok(event) = rx.recv().await {
+                let result = match &*event {
+                    SocialEvent::PendingPrivateRing(update, claim) => {
+                        let guard =
+                            crate::rpc::private_rings::delivery_guard(&ctx, &me, update, claim);
+                        yielder
+                            .yield_guarded_for(
+                                update.clone(),
+                                guard,
+                                crate::rpc::private_rings::recovery_window(&ctx),
+                            )
+                            .await
+                    }
+                    SocialEvent::PrivateVoice(update) => {
+                        yielder
+                            .r#yield(PrivateVoiceChatUpdate {
+                                caller: update.caller.clone().filter(|_| {
+                                    update.status
+                                        == PrivateVoiceChatStatus::VoiceChatRequested as i32
+                                }),
+                                callee: None,
+                                ..update.clone()
+                            })
+                            .await
+                    }
+                    _ => continue,
+                };
+                if result.is_err() {
+                    break;
+                }
+            }
+        };
+        crate::shared::task::spawn(async move {
+            tokio::select! {
+                _ = cancellation.cancelled() => {},
+                _ = closed.closed() => {},
+                _ = updates => {},
+            }
+        });
+        Ok(generator)
     }
 
     pub(crate) async fn subscribe_to_community_voice_chat_updates(

@@ -1,11 +1,11 @@
 //! Headless authoritative-server scene runner.
 //!
-//! Runs Decentraland SDK7 scenes with no window / render / GPU — the render-free
-//! plugin set proven by `scene_runner`'s integration tests (`TestPlugins` +
-//! `init_test_app`), plus the realm/preview loading and comms the real explorer
-//! uses. `--server-mode` makes `isServer()` return true to scene JS, so a scene's
+//! Runs Decentraland SDK7 scenes with no window / render / GPU, using the
+//! explorer's scene execution, realm/preview loading and comms. `--server-mode`
+//! makes `isServer()` return true to scene JS, so a scene's
 //! authoritative-server branch runs. Intended to replace hammurabi-headless.
 
+use common::sync::MutexExt;
 use std::{str::FromStr, sync::OnceLock, time::Duration};
 use webgpu_build::headless::{scene_stats_sample, EmittedSceneStats};
 
@@ -13,12 +13,14 @@ use bevy::tasks::IoTaskPool;
 use bevy::{app::ScheduleRunnerPlugin, log::LogPlugin, prelude::*};
 use clap::Parser;
 use common::{
-    structs::{AppConfig, AppError, IVec2Arg, PreviewMode, SceneLoadDistance},
+    structs::{
+        AppConfig, AppError, IVec2Arg, PreviewMode, SceneLoadDistance, StartupScene, StartupScenes,
+    },
     util::{TaskCompat, TaskExt},
 };
 use comms::{
     livekit::{
-        room::{ConnectFailed, Connecting, Disconnected, LivekitRoom, ServerRoomTerminal},
+        room::{Connecting, Disconnected, LivekitRoom, ServerRoomTerminal},
         LivekitTransport,
     },
     AdapterManager, ServerSceneRooms,
@@ -26,13 +28,18 @@ use comms::{
 use dcl_deno_ipc::init_runtime;
 use dcl_types::SceneLogMessage;
 use ipfs::{map_realm_name, IpfsAssetServer};
+use restricted_actions::process_startup_scenes;
 use scene_runner::{
     initialize_scene::{PortableScenes, PortableSource, SceneHash, SceneLoading},
     renderer_context::RendererSceneContext,
 };
-use system_api_types::launch_options::{help_heading::HEADLESS, LaunchOptions};
+use system_api_types::{
+    launch_options::{help_heading::HEADLESS, LaunchOptions},
+    services::HeadlessServiceOverrides,
+};
+use user_input::avatar_movement::AvatarMovementPlugin;
 use wallet::{
-    delegation::{StorageDelegation, StorageDelegations},
+    delegation::{CreditsDelegations, CreditsRefusal, StorageDelegation, StorageDelegations},
     sign_request, Wallet,
 };
 
@@ -41,8 +48,9 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static SESSION_LOG: OnceLock<String> = OnceLock::new();
 
 // The shared launch params (realm, position, preview, base domain, pulse server, content
-// server, and whatever gets added later — accepted here automatically) plus the server-role
-// flags. The rendering clients' options (`ClientOptions`) are not flags here at all.
+// server, and whatever gets added later — accepted here automatically) plus the headless-only
+// services' overrides and the server-role flags. The rendering clients' options
+// (`ClientOptions`) are not flags here at all.
 #[derive(clap::Parser)]
 #[command(
     name = "headless",
@@ -56,6 +64,9 @@ static SESSION_LOG: OnceLock<String> = OnceLock::new();
 struct Args {
     #[command(flatten)]
     launch: LaunchOptions,
+
+    #[command(flatten)]
+    services: HeadlessServiceOverrides,
 
     /// Serve the scene: `isServer()` is true to scene code and realm-wide comms are never
     /// joined. Standalone (without --orchestrated) is a local-dev flow and requires --preview
@@ -135,7 +146,7 @@ fn parse_args() -> Args {
         }
     };
     // latch first: everything below that composes a backend host reads it
-    if let Err(e) = webgpu_build::launch::latch(&args.launch) {
+    if let Err(e) = webgpu_build::launch::latch(&args.launch, Some(&args.services)) {
         usage_error(e);
     }
     args.realm = args
@@ -183,11 +194,20 @@ fn parse_args() -> Args {
             "--automation-token and --automation-port are for a client run: --server-mode takes no console server",
         );
     }
+    if args.server_mode {
+        if let Some(flag) = args.launch.startup_scenes_flag() {
+            usage_error(format!(
+                "{flag} is for a client run: --server-mode runs no startup scenes"
+            ));
+        }
+    }
     args
 }
 
 /// harness support: a seeded wallet gives a deterministic address, so livekit tokens
-/// (identity == address) can be minted before the process starts
+/// (identity == address) can be minted before the process starts. harness-util derives the
+/// same key through the wallet crate; services/catalyst/comms-e2e/src/identity.rs derives it
+/// on its own with rand_chacha and k256, so a change here or a rand or alloy bump must match it
 fn finalize_guest_wallet(wallet: &mut Wallet, seed: Option<u64>) {
     match seed {
         Some(seed) => {
@@ -222,6 +242,14 @@ enum ControlCommand {
         /// base64 world-storage delegation minted by the orchestrator for this scene
         #[serde(rename = "storageDelegation")]
         storage_delegation: Option<String>,
+        /// The orchestrator's id for this scene's Credits assignment, present when the scene may
+        /// ask for Credits payments. Every renewal names it, so one for an earlier add-scene is refused.
+        #[serde(rename = "creditsAssignment")]
+        credits_assignment: Option<String>,
+        /// base64 Credits delegation for that assignment: the only credential `grantCredits`
+        /// signs with. Absent when the first mint failed; the engine then asks for one.
+        #[serde(rename = "creditsDelegation")]
+        credits_delegation: Option<String>,
         /// The realm this scene belongs to — the same name a client reads from that realm's
         /// `about`. Like `adapter`, it states how the scene is being served, which only the
         /// orchestrator knows. Pulse partitions peer visibility by realm and every world numbers
@@ -241,6 +269,15 @@ enum ControlCommand {
     StorageDelegationResponse {
         #[serde(rename = "sceneId")]
         scene_id: Option<String>,
+        delegation: Option<String>,
+    },
+    /// Credits-delegation renewal: the answer to `credits-delegation-request`. The orchestrator
+    /// renews only scenes whose room it still holds.
+    #[serde(rename = "credits-delegation-response")]
+    CreditsDelegationResponse {
+        #[serde(rename = "sceneId")]
+        scene_id: Option<String>,
+        assignment: Option<String>,
         delegation: Option<String>,
     },
 }
@@ -411,6 +448,25 @@ fn main() -> AppExit {
         if let Some(server) = args.automation.server() {
             app.add_plugins(server);
         }
+        // a client walks like the desktop one: the startup portables (the movement scene by
+        // default) drive the player through the scene movement controller
+        app.add_plugins(AvatarMovementPlugin)
+            .insert_resource(StartupScenes {
+                scenes: args
+                    .launch
+                    .portable_sources()
+                    .map(|source| StartupScene {
+                        source: source.to_owned(),
+                        super_user: false,
+                        preview: false,
+                        hot_reload: None,
+                        hash: None,
+                        failed: false,
+                        flagged: false,
+                    })
+                    .collect(),
+            })
+            .add_systems(Update, process_startup_scenes);
     }
     if args.orchestrated {
         // never load by player position — scenes come ONLY from the control channel
@@ -419,6 +475,8 @@ fn main() -> AppExit {
             load: -1.0,
             unload: 0.0,
             load_imposter: 0.0,
+            ring: 0.0,
+            stand_ins: false,
         });
     }
 
@@ -438,6 +496,8 @@ fn main() -> AppExit {
     if args.orchestrated {
         app.insert_resource(ControlChannel(std::sync::Mutex::new(spawn_stdin_reader())))
             .init_resource::<OrchestratedScenes>()
+            // only an orchestrated server holds Credits delegations, so only it can pay Credits
+            .init_resource::<CreditsDelegations>()
             // structural gate: the engine must never sign gatekeeper handshakes in
             // orchestrated mode — adapters are always minted by the trusted parent
             .insert_resource(comms::DisableSceneRoomGatekeeper(true))
@@ -526,7 +586,6 @@ mod shutdown_signal {
 
 /// Liveness supervisor. Logs when the scene first ticks; exits non-zero on a
 /// broken scene or the optional wall-clock timeout, zero on graceful conditions.
-#[allow(clippy::too_many_arguments)]
 fn supervisor(
     time: Res<Time>,
     scenes: Query<&RendererSceneContext>,
@@ -661,25 +720,25 @@ fn reap_scene_contexts(
     live: Query<&RendererSceneContext>,
     loading: Query<&SceneHash, With<SceneLoading>>,
 ) {
-    crdt_contexts.0.retain(|hash, context| {
+    let present: std::collections::HashSet<&str> = live
+        .iter()
+        .map(|ctx| &*ctx.hash)
+        .chain(loading.iter().map(|SceneHash(hash)| hash.as_str()))
+        .collect();
+    let reaped = comms::global_crdt::CrdtContexts::reap(&mut crdt_contexts, |hash| {
         if hash.is_empty() {
             // the shared context
             return true;
         }
         // a wanted scene keeps its context even while unqueued (a mint in flight, a room still
         // being re-dialled): its room points at it and the scene reloads into it
-        if portables.contains_key(hash)
-            || orch.wanted.contains_key(hash)
-            || live.iter().any(|ctx| *ctx.hash == **hash)
-            || loading.iter().any(|loading_hash| &loading_hash.0 == hash)
-        {
-            return true;
-        }
-        if let Ok(mut c) = commands.get_entity(*context) {
+        portables.contains_key(hash) || orch.wanted.contains_key(hash) || present.contains(hash)
+    });
+    for context in reaped {
+        if let Ok(mut c) = commands.get_entity(context) {
             c.despawn();
         }
-        false
-    });
+    }
 }
 
 /// The adapter a scene room was dialled with.
@@ -725,21 +784,26 @@ fn dial_scene_room(
 /// Tear down scene rooms whose LiveKit room hit a terminal disconnect (DuplicateIdentity /
 /// kicked) or whose connect was refused: the token is spent, the parent re-adds the scene
 /// with a freshly minted adapter.
-#[allow(clippy::type_complexity)]
 fn reap_terminal_scene_rooms(
     mut commands: Commands,
     mut orch: ResMut<OrchestratedScenes>,
-    terminal: Query<
-        (
-            Entity,
-            &comms::SceneRoom,
-            &SceneRoomAdapter,
-            Has<DisconnectReported>,
-        ),
-        Or<(With<ServerRoomTerminal>, With<ConnectFailed>)>,
-    >,
+    terminal: Query<(
+        Entity,
+        &comms::SceneRoom,
+        &SceneRoomAdapter,
+        Has<DisconnectReported>,
+        &comms::room_connection::RoomRecovery,
+        Has<ServerRoomTerminal>,
+        Has<Disconnected>,
+        Has<Connecting>,
+    )>,
 ) {
-    for (entity, room, adapter, reported) in terminal.iter() {
+    for (entity, room, adapter, reported, recovery, server_terminal, disconnected, connecting) in
+        terminal.iter()
+    {
+        if !server_terminal && (recovery.failure.is_none() || disconnected || connecting) {
+            continue;
+        }
         info!(
             "[headless] scene room for {} terminally disconnected (duplicate identity / kicked / connect refused); tearing down",
             room.0
@@ -768,7 +832,6 @@ fn reap_terminal_scene_rooms(
 /// adapter's token has long expired, so the engine cannot re-dial it. The room is kept
 /// until the orchestrator either removes the scene or re-sends `add-scene` with a fresh
 /// adapter.
-#[allow(clippy::type_complexity)]
 fn report_disconnected_scene_rooms(
     mut commands: Commands,
     rooms: Query<
@@ -791,7 +854,6 @@ fn report_disconnected_scene_rooms(
 
 /// `ServerSceneRooms` is read in other crates (realm info, signed fetch): a projection of
 /// the scene rooms, rewritten when they change.
-#[allow(clippy::type_complexity)]
 fn project_server_scene_rooms(
     rooms: Query<(Entity, &comms::SceneRoom, &SceneRoomAdapter)>,
     changed: Query<(), Or<(Changed<comms::SceneRoom>, Changed<SceneRoomAdapter>)>>,
@@ -812,10 +874,12 @@ fn project_server_scene_rooms(
     }
 }
 
-/// Ask the orchestrator for fresh delegations nearing expiry (hammurabi semantics:
-/// 5-minute refresh buffer, at most one request per scene per 30 s).
+/// Ask the orchestrator for fresh delegations nearing expiry (hammurabi semantics: a 5-minute
+/// refresh buffer, at most one request per delegation per 30 s). World storage asks per scene;
+/// Credits asks per assignment, naming it, and also for an assignment whose first mint failed.
 fn request_delegation_renewals(
-    delegations: Res<StorageDelegations>,
+    storage: Res<StorageDelegations>,
+    credits: Res<CreditsDelegations>,
     time: Res<Time>,
     mut last_request: Local<std::collections::HashMap<String, f64>>,
 ) {
@@ -828,31 +892,41 @@ fn request_delegation_renewals(
         .as_millis() as i64;
     let elapsed = time.elapsed_secs_f64();
 
-    // drop throttle state for scenes no longer holding a delegation (removed scenes),
-    // so this map doesn't grow unbounded over the engine's lifetime
-    last_request.retain(|scene, _| delegations.by_scene.contains_key(scene));
-
-    for (scene, delegation) in &delegations.by_scene {
-        if now_ms < delegation.expiration - REFRESH_BUFFER_MS {
-            continue;
-        }
-        let due = last_request
-            .get(scene)
+    // A delegation is asked for at most once per throttle window, by key; the request is built
+    // only when it is sent. Keys of delegations no longer due are dropped afterwards.
+    let mut due = std::collections::HashSet::new();
+    let mut ask = |key: String, request: &dyn Fn() -> serde_json::Value| {
+        let ready = last_request
+            .get(&key)
             .is_none_or(|last| elapsed - last > REQUEST_THROTTLE_SECS);
-        if due {
-            last_request.insert(scene.clone(), elapsed);
-            ctl_emit(&serde_json::json!({
-                "type": "storage-delegation-request", "scene": scene
-            }));
+        if ready {
+            last_request.insert(key.clone(), elapsed);
+            ctl_emit(&request());
+        }
+        due.insert(key);
+    };
+    for (scene, delegation) in &storage.by_scene {
+        if now_ms >= delegation.expiration - REFRESH_BUFFER_MS {
+            ask(
+                format!("storage:{scene}"),
+                &|| serde_json::json!({"type": "storage-delegation-request", "scene": scene}),
+            );
         }
     }
+    for (scene, assignment) in credits.needing_renewal(now_ms, REFRESH_BUFFER_MS) {
+        ask(format!("credits:{assignment}"), &|| {
+            serde_json::json!({
+                "type": "credits-delegation-request", "scene": scene, "assignment": assignment
+            })
+        });
+    }
+    last_request.retain(|key, _| due.contains(key));
 }
 
 // ---------------- orchestrated-mode systems ----------------
 
 /// Gather: apply the orchestrator's commands to `OrchestratedScenes` and the per-scene
 /// resources. Rooms are not touched here; `reconcile_scene_rooms` does that.
-#[allow(clippy::too_many_arguments)]
 fn drain_control_commands(
     control: Res<ControlChannel>,
     mut orch: ResMut<OrchestratedScenes>,
@@ -861,8 +935,20 @@ fn drain_control_commands(
     preview: Res<PreviewMode>,
     scenes: Query<&RendererSceneContext>,
     mut delegations: ResMut<StorageDelegations>,
+    mut credits: ResMut<CreditsDelegations>,
     config: Res<AppConfig>,
 ) {
+    let report_credits =
+        |scene_id: &str, result: Result<(), CreditsRefusal>, stored: bool| match result {
+            Ok(()) if stored => {
+                ctl_emit(&serde_json::json!({"type": "credits-delegation-set", "scene": scene_id}))
+            }
+            Ok(()) => {}
+            Err(refusal) => ctl_emit(&serde_json::json!({
+                "type": "error", "scene": scene_id,
+                "error": format!("credits delegation not stored: {refusal}")
+            })),
+        };
     let store_delegation = |scene_id: &str, encoded: &str, delegations: &mut StorageDelegations| {
         match StorageDelegation::parse(encoded, &map_realm_name(&config.home_realm())) {
             Ok(delegation) => {
@@ -892,7 +978,7 @@ fn drain_control_commands(
         }
     };
 
-    let Ok(rx) = control.0.lock() else { return };
+    let rx = control.0.lock_ignore_poison();
     while let Ok(cmd) = rx.try_recv() {
         match cmd {
             ControlCommand::AddScene {
@@ -900,22 +986,29 @@ fn drain_control_commands(
                 urn,
                 adapter,
                 storage_delegation,
+                credits_assignment,
+                credits_delegation,
                 realm,
             } => {
                 if let Some(encoded) = &storage_delegation {
                     store_delegation(&scene_id, encoded, &mut delegations);
                 }
+                // every add-scene ends the previous Credits assignment, even one refused below
+                let credits_dropped = credits.remove(&scene_id);
                 scene_realms.0.insert(scene_id.clone(), realm);
                 ctl_emit(&serde_json::json!({"type": "scene-added", "scene": scene_id}));
                 let credential = match adapter {
                     // pre-minted by the trusted orchestrator: never sign anything ourselves
                     Some(adapter) => {
                         if let Err(error) = livekit_address(&adapter) {
-                            // a scene already running keeps its room; a new one never starts
-                            let event = if orch.wanted.contains_key(&scene_id) {
-                                "error"
+                            // a scene already running keeps its room, but not its Credits
+                            // assignment, if it had one, ended above; a new one never starts
+                            let (event, error) = if !orch.wanted.contains_key(&scene_id) {
+                                ("scene-failed", error)
+                            } else if credits_dropped {
+                                ("error", format!("{error}; credits assignment dropped"))
                             } else {
-                                "scene-failed"
+                                ("error", error)
                             };
                             ctl_emit(
                                 &serde_json::json!({"type": event, "scene": scene_id, "error": error}),
@@ -937,6 +1030,13 @@ fn drain_control_commands(
                     // guest identity (mirrors hammurabi's LocalPreview flow)
                     None => RoomCredential::Unminted,
                 };
+                // only an accepted add-scene opens a Credits assignment; without one the scene
+                // cannot ask for Credits payments
+                if let Some(assignment) = credits_assignment {
+                    let result =
+                        credits.assign(&scene_id, assignment, credits_delegation.as_deref());
+                    report_credits(&scene_id, result, credits_delegation.is_some());
+                }
                 orch.wanted
                     .insert(scene_id, WantedScene { urn, credential });
             }
@@ -946,6 +1046,7 @@ fn drain_control_commands(
                 orch.wanted.remove(&scene_id);
                 orch.removed.insert(scene_id.clone());
                 delegations.by_scene.remove(&scene_id);
+                credits.remove(&scene_id);
                 scene_realms.0.remove(&scene_id);
                 // the crdt context is NOT despawned here: the scene tears down over the
                 // following frames and must still resolve it; reap_scene_contexts
@@ -968,6 +1069,17 @@ fn drain_control_commands(
                     store_delegation(scene_id, encoded, &mut delegations);
                 }
             }
+            ControlCommand::CreditsDelegationResponse {
+                scene_id,
+                assignment,
+                delegation,
+            } => {
+                if let (Some(scene_id), Some(assignment), Some(encoded)) =
+                    (&scene_id, &assignment, &delegation)
+                {
+                    report_credits(scene_id, credits.renew(scene_id, assignment, encoded), true);
+                }
+            }
         }
     }
 }
@@ -980,7 +1092,6 @@ fn drain_control_commands(
 /// wanted one is re-dialled on the same transport, so the messages it holds carry over
 /// and its players rejoin through it. A removed scene is torn down even if it is wanted
 /// again: its entry waits until the old room and scene entity are gone, then dials afresh.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn reconcile_scene_rooms(
     mut commands: Commands,
     mut orch: ResMut<OrchestratedScenes>,
@@ -1007,11 +1118,16 @@ fn reconcile_scene_rooms(
             }
         }
     }
-    orch.removed.retain(|scene_id| {
-        rooms.iter().any(|(_, room, ..)| room.0 == *scene_id)
-            || live.iter().any(|ctx| &*ctx.hash == scene_id.as_str())
-            || loading.iter().any(|SceneHash(hash)| hash == scene_id)
-    });
+    if !orch.removed.is_empty() {
+        let present: std::collections::HashSet<&str> = rooms
+            .iter()
+            .map(|(_, room, ..)| room.0.as_str())
+            .chain(live.iter().map(|ctx| &*ctx.hash))
+            .chain(loading.iter().map(|SceneHash(hash)| hash.as_str()))
+            .collect();
+        orch.removed
+            .retain(|scene_id| present.contains(scene_id.as_str()));
+    }
     let OrchestratedScenes { wanted, removed } = &mut *orch;
     for (scene_id, wanted) in wanted.iter_mut() {
         if removed.contains(scene_id) {
@@ -1038,12 +1154,7 @@ fn reconcile_scene_rooms(
         {
             portables.insert(
                 scene_id.clone(),
-                PortableSource {
-                    pid: wanted.urn.clone(),
-                    parent_scene: None,
-                    ens: None,
-                    super_user: false,
-                },
+                PortableSource::new(wanted.urn.clone(), None, None, false),
             );
         }
         if matches!(wanted.credential, RoomCredential::Unminted) {
@@ -1120,12 +1231,7 @@ fn reconcile_scene_rooms(
         if !portables.contains_key(scene_id) {
             portables.insert(
                 scene_id.clone(),
-                PortableSource {
-                    pid: wanted.urn.clone(),
-                    parent_scene: None,
-                    ens: None,
-                    super_user: false,
-                },
+                PortableSource::new(wanted.urn.clone(), None, None, false),
             );
         }
     }

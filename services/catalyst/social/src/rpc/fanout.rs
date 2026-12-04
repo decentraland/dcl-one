@@ -9,7 +9,8 @@ use futures::StreamExt;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use std::time::Duration;
+use tokio::sync::{Notify, mpsc};
 use uuid::Uuid;
 
 pub(crate) const MAX_BYTES: usize = 64 * 1024 - SOCIAL_EVENTS_SUBJECT.len();
@@ -55,9 +56,16 @@ pub(crate) enum Event {
     CommunityDeleted {
         community: Uuid,
     },
+    /// Each replica announces the new friends to its own sockets from its own topology.
+    FriendshipAccepted {
+        actor: String,
+        friend: String,
+    },
     Reference {
         event_id: Uuid,
     },
+    /// A replica restored its Social subscription. Peers check their open private streams.
+    PrivateRingCatchUp {},
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,6 +102,14 @@ fn decode_proto<T: Message + Default>(payload: &str) -> Option<T> {
         return None;
     }
     T::decode(bytes.as_slice()).ok()
+}
+/// The kind of a rejected message, for logging; an oversized one is never parsed.
+fn rejected_kind(bytes: &[u8]) -> Option<String> {
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let value = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
+    value["event"]["kind"].as_str().map(str::to_owned)
 }
 fn address(value: &str) -> bool {
     wallet_token(value).as_deref() == Some(value)
@@ -220,7 +236,12 @@ impl Event {
             Self::CommunityMember { actor, status, .. } => {
                 address(actor) && ConnectivityStatus::try_from(*status).is_ok()
             }
-            Self::CommunityDeleted { .. } | Self::Reference { .. } => true,
+            Self::FriendshipAccepted { actor, friend } => {
+                address(actor) && address(friend) && actor != friend
+            }
+            Self::CommunityDeleted { .. }
+            | Self::Reference { .. }
+            | Self::PrivateRingCatchUp {} => true,
         }
     }
     pub(crate) fn encode(&self, source: Uuid) -> Option<Vec<u8>> {
@@ -236,12 +257,23 @@ impl Event {
         (bytes.len() <= MAX_STORED_BYTES).then_some(bytes)
     }
     fn decode(bytes: &[u8], local: Uuid) -> Option<Self> {
-        if bytes.len() > MAX_BYTES {
-            return None;
+        let envelope = (bytes.len() <= MAX_BYTES)
+            .then(|| serde_json::from_slice::<Envelope>(bytes).ok())
+            .flatten();
+        match envelope {
+            Some(envelope) if envelope.source == local => None,
+            Some(envelope) if envelope.version == 1 && envelope.event.validate() => {
+                Some(envelope.event)
+            }
+            _ => {
+                // An older replica rejects a newer kind; count it rather than drop silently.
+                let kind = rejected_kind(bytes);
+                tracing::debug!(?kind, len = bytes.len(), "undecodable social event dropped");
+                dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "undecodable_inbound")
+                    .increment(1);
+                None
+            }
         }
-        let envelope: Envelope = serde_json::from_slice(bytes).ok()?;
-        (envelope.version == 1 && envelope.source != local && envelope.event.validate())
-            .then_some(envelope.event)
     }
     pub(crate) fn encode_stored(&self) -> Option<Vec<u8>> {
         let Self::CommunityVoice {
@@ -310,6 +342,9 @@ impl Event {
         }
         match self {
             Self::Target { .. } => unreachable!("target delivered synchronously"),
+            Self::PrivateRingCatchUp {} => {
+                unreachable!("catch-up signalled in the broker callback")
+            }
             Self::CommunityVoice {
                 scope,
                 exclude,
@@ -337,6 +372,9 @@ impl Event {
                     .deliver_community_deleted(ctx.db().pool(), community)
                     .await
             }
+            Self::FriendshipAccepted { actor, friend } => {
+                super::service::announce_accepted_connectivity(ctx, &actor, &friend).await
+            }
             Self::Reference { event_id } => match ctx.db().social_event_payload(event_id).await {
                 Ok(Some(bytes)) => {
                     if let Some(Self::CommunityVoice {
@@ -357,13 +395,45 @@ impl Event {
                     }
                 }
                 Ok(None) => {
-                    metrics::counter!("social_event_delivery_dropped", "reason" => "expired_payload").increment(1);
+                    dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "expired_payload").increment(1);
                 }
                 Err(error) => {
                     tracing::warn!(%error, "social event payload lookup failed");
                 }
             },
         }
+    }
+}
+
+pub(super) async fn wait_for_ready(bus: &dyn NatsBus) {
+    let mut delay = Duration::from_millis(10);
+    while !bus.is_ready() {
+        tokio::time::sleep(delay).await;
+        delay = delay.saturating_mul(2).min(Duration::from_secs(1));
+    }
+}
+
+async fn announce_private_ring_catch_up(bus: &dyn NatsBus, source: Uuid) {
+    use crate::comms::gatekeeper::bus::PublishOutcome;
+    let bytes = Event::PrivateRingCatchUp {}
+        .encode(source)
+        .expect("fixed catch-up envelope");
+    let mut retried_local_rejection = false;
+    loop {
+        wait_for_ready(bus).await;
+        match bus.publish(SOCIAL_EVENTS_SUBJECT, bytes.clone()).await {
+            PublishOutcome::Submitted => return,
+            // A revision can invalidate readiness between the check and submission.
+            PublishOutcome::NoConnection => {}
+            // A locally rejected hint cannot have started a peer scan.
+            PublishOutcome::Failed if !retried_local_rejection => retried_local_rejection = true,
+            PublishOutcome::Failed | PublishOutcome::Unconfirmed => {
+                dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "bus")
+                    .increment(1);
+                return;
+            }
+        }
+        tokio::time::sleep(super::private_rings::CATCH_UP_COOLDOWN).await;
     }
 }
 
@@ -375,19 +445,31 @@ impl State {
         if admission.is_some() {
             return;
         }
+        if bus.is_enabled() {
+            self.ctx
+                .pubsub()
+                .enable_ring_recovery(self.ctx.db().pool().options().get_max_connections());
+        }
         let (outbound, mut outgoing) = mpsc::channel::<Event>(OUTBOUND_QUEUE);
         self.ctx.pubsub().attach_outbound(outbound);
         let (incoming, inbound) = mpsc::channel::<Event>(INBOUND_QUEUE);
         let source = Uuid::new_v4();
         let target_context = self.ctx.clone();
-        let subscription = bus.subscribe(SOCIAL_EVENTS_SUBJECT, None, Arc::new(move |_, payload| {
+        let restored = Arc::new(Notify::new());
+        let catch_up = Arc::new(Notify::new());
+        let peer_catch_up = catch_up.clone();
+        let subscription = bus.subscribe_with_restore(SOCIAL_EVENTS_SUBJECT, None, Arc::new(move |_, payload| {
             if let Some(event) = Event::decode(payload, source) {
+                if matches!(event, Event::PrivateRingCatchUp {}) {
+                    peer_catch_up.notify_one();
+                    return;
+                }
                 if event.deliver_target(&target_context) { return; }
                 if incoming.try_send(event).is_err() {
-                    metrics::counter!("social_event_delivery_dropped", "reason" => "inbound_queue").increment(1);
+                    dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "inbound_queue").increment(1);
                 }
             }
-        }));
+        }), restored.clone());
         // Register first: readiness covers the revision containing Social's subject.
         let first_ready = Arc::new(std::sync::atomic::AtomicBool::new(!bus.is_enabled()));
         *admission = Some(first_ready.clone());
@@ -405,11 +487,7 @@ impl State {
         jobs.spawn("social-event-fanout", move |job| async move {
             let _subscription = subscription;
             let initial_readiness = async {
-                let mut delay = std::time::Duration::from_millis(10);
-                while !bus.is_ready() {
-                    tokio::time::sleep(delay).await;
-                    delay = delay.saturating_mul(2).min(std::time::Duration::from_secs(1));
-                }
+                wait_for_ready(bus.as_ref()).await;
                 first_ready.store(true, std::sync::atomic::Ordering::Release);
                 // A later outage retains the source's transient pub/sub behavior.
                 std::future::pending::<()>().await;
@@ -417,16 +495,28 @@ impl State {
             let publish = async {
                 while let Some(event) = outgoing.recv().await {
                     let Some(bytes) = event.encode(source) else {
-                        metrics::counter!("social_event_delivery_dropped", "reason" => "invalid_outbound").increment(1);
+                        dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "invalid_outbound").increment(1);
                         continue;
                     };
                     if bytes.len() > MAX_BYTES {
-                        metrics::counter!("social_event_delivery_dropped", "reason" => "oversized_outbound").increment(1);
+                        dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "oversized_outbound").increment(1);
                         continue;
                     }
                     if bus.publish(SOCIAL_EVENTS_SUBJECT, bytes).await != crate::comms::gatekeeper::bus::PublishOutcome::Submitted {
-                        metrics::counter!("social_event_delivery_dropped", "reason" => "bus").increment(1);
+                        dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "bus").increment(1);
                     }
+                }
+            };
+            let announce_restore = async {
+                loop {
+                    restored.notified().await;
+                    catch_up.notify_one();
+                    // Even a replica with no private subscribers can be the caller's publisher.
+                    let _ = tokio::time::timeout(
+                        super::private_rings::recovery_window(&context),
+                        announce_private_ring_catch_up(bus.as_ref(), source),
+                    ).await;
+                    tokio::time::sleep(super::private_rings::CATCH_UP_COOLDOWN).await;
                 }
             };
             let deliver = futures::stream::unfold(inbound, |mut receiver| async move {
@@ -435,15 +525,26 @@ impl State {
                 let context = &context;
                 async move {
                     if tokio::time::timeout(std::time::Duration::from_secs(5), event.deliver(context)).await.is_err() {
-                        metrics::counter!("social_event_delivery_dropped", "reason" => "delivery_timeout").increment(1);
+                        dcl_metrics::counter!("social_event_delivery_dropped", "reason" => "delivery_timeout").increment(1);
                     }
                 }
             });
-            tokio::select! { _ = job.cancel.cancelled() => {}, _ = publish => {}, _ = deliver => {}, _ = initial_readiness => {} }
+            tokio::select! {
+                _ = job.cancel.cancelled() => {},
+                _ = publish => {},
+                _ = deliver => {},
+                _ = initial_readiness => {},
+                _ = announce_restore => {},
+                _ = super::private_rings::reconcile(&context, bus.as_ref(), &catch_up) => {},
+            }
             Ok(())
         });
     }
 }
+
+#[cfg(test)]
+#[path = "tests/private_ring_hint.rs"]
+mod private_ring_hint;
 
 #[cfg(test)]
 mod tests {
@@ -491,6 +592,37 @@ mod tests {
             invalid["event"][field] = value;
             assert!(Event::decode(&serde_json::to_vec(&invalid).unwrap(), local).is_none());
         }
+    }
+    #[test]
+    fn rejected_kind_is_read_only_within_the_wire_cap() {
+        let unknown = br#"{"version":1,"source":"00000000-0000-0000-0000-000000000000","event":{"kind":"future_kind"}}"#;
+        assert!(Event::decode(unknown, Uuid::new_v4()).is_none());
+        assert_eq!(rejected_kind(unknown).as_deref(), Some("future_kind"));
+        let mut oversized = unknown.to_vec();
+        oversized.resize(MAX_BYTES + 1, b' ');
+        assert!(Event::decode(&oversized, Uuid::new_v4()).is_none());
+        assert_eq!(rejected_kind(&oversized), None);
+        assert_eq!(rejected_kind(b"not json"), None);
+    }
+    #[test]
+    fn friendship_accepted_carries_two_distinct_wallets() {
+        let other = "0x2222222222222222222222222222222222222222";
+        let event = |actor: &str, friend: &str| Event::FriendshipAccepted {
+            actor: actor.into(),
+            friend: friend.into(),
+        };
+        let bytes = event(WALLET, other).encode(Uuid::new_v4()).unwrap();
+        assert!(matches!(
+            Event::decode(&bytes, Uuid::new_v4()),
+            Some(Event::FriendshipAccepted { actor, friend }) if actor == WALLET && friend == other
+        ));
+        assert!(event(WALLET, WALLET).encode(Uuid::nil()).is_none());
+        assert!(event(WALLET, "0xinvalid").encode(Uuid::nil()).is_none());
+        assert!(
+            event(&format!("0x{}", "A".repeat(40)), other)
+                .encode(Uuid::nil())
+                .is_none()
+        );
     }
     #[test]
     fn wire_cap_is_inclusive_and_large_metadata_uses_lossless_nonrecursive_storage() {

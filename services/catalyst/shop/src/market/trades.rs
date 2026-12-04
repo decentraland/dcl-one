@@ -34,6 +34,13 @@
 //! `/v3/catalog` feeds) answers the `trades-mirror` envelope until the
 //! configured upstream has one complete pass (`trades_mirror.completed_at`,
 //! cached 10 s): a table 0.3% through its first pass is not the order book.
+//! A route that lists, prices or reports the status of trades then answers
+//! the `trade-events-index` envelope until that index is current on every
+//! network (`trade_events::require_current`): without its verdicts a sold or
+//! cancelled trade cannot be told from an open one. `/v1/trades` and
+//! `/v1/trades/{id}` serve the stored records, which carry no status and
+//! read no verdict, so they wait for the mirror's pass only
+//! ([`require_mirror_ready`]).
 //! Trades are money data, so a pass also has a freshness budget
 //! ([`max_age`]): past it (a dead or failing mirror) the same routes answer
 //! the envelope naming the pass's age instead of a stale order book.
@@ -83,10 +90,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The whole-list answer at a constrained link: the old poller's budget.
 const LIST_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub const ASSET_TYPE_ERC20: i32 = 1;
-pub const ASSET_TYPE_USD_PEGGED_MANA: i32 = 2;
-pub const ASSET_TYPE_ERC721: i32 = 3;
-pub const ASSET_TYPE_COLLECTION_ITEM: i32 = 4;
+use crate::types::{
+    ASSET_TYPE_COLLECTION_ITEM, ASSET_TYPE_ERC20, ASSET_TYPE_ERC721, ASSET_TYPE_USD_PEGGED_MANA,
+};
 
 #[derive(Debug, Clone)]
 pub struct UpstreamTradeHead {
@@ -144,10 +150,12 @@ pub fn parse_list_row(v: &Value) -> Result<UpstreamTradeHead, String> {
     Ok(UpstreamTradeHead {
         id: str_field(v, "id")?,
         network: str_field(v, "network")?,
-        chain_id: v
-            .get("chain_id")
-            .and_then(|x| x.as_i64())
-            .ok_or("missing chain_id")? as i32,
+        chain_id: i32::try_from(
+            v.get("chain_id")
+                .and_then(|x| x.as_i64())
+                .ok_or("missing chain_id")?,
+        )
+        .map_err(|_| "chain_id out of range")?,
         signature: str_field(v, "signature")?.to_lowercase(),
         hashed_signature: str_field(v, "hashed_signature")?.to_lowercase(),
         checks: v.get("checks").cloned().ok_or("missing checks")?,
@@ -172,15 +180,27 @@ fn parse_asset(v: &Value, direction: &'static str) -> Result<UpstreamTradeAsset,
         .get("assetType")
         .and_then(|x| x.as_i64())
         .ok_or("asset missing assetType")?;
+    // The readers cast and compare these as text, so a number in any other
+    // spelling is not stored (`listings::is_canonical_uint`).
+    let uint_field = |key: &str| {
+        let value = str_field(v, key)?;
+        if super::listings::is_canonical_uint(&value) {
+            Ok(value)
+        } else {
+            Err(format!(
+                "{key} {value:?} is not a canonical decimal uint256"
+            ))
+        }
+    };
     let value = match asset_type {
         1 | 2 => AssetValue::Erc20 {
-            amount: str_field(v, "amount")?,
+            amount: uint_field("amount")?,
         },
         3 => AssetValue::Erc721 {
-            token_id: str_field(v, "tokenId")?,
+            token_id: uint_field("tokenId")?,
         },
         4 => AssetValue::Item {
-            item_id: str_field(v, "itemId")?,
+            item_id: uint_field("itemId")?,
         },
         other => return Err(format!("unsupported assetType {other}")),
     };
@@ -191,7 +211,8 @@ fn parse_asset(v: &Value, direction: &'static str) -> Result<UpstreamTradeAsset,
         .map(|s| s.to_lowercase());
     Ok(UpstreamTradeAsset {
         direction,
-        asset_type: asset_type as i16,
+        asset_type: i16::try_from(asset_type)
+            .map_err(|_| format!("unsupported assetType {asset_type}"))?,
         contract_address: str_field(v, "contractAddress")?.to_lowercase(),
         beneficiary,
         extra: normalize_extra(v.get("extra").and_then(|x| x.as_str())),
@@ -347,8 +368,8 @@ pub fn pass_verdict(
     let age = now
         .naive_utc()
         .signed_duration_since(completed_at)
-        .num_seconds()
-        .max(0) as u64;
+        .num_seconds();
+    let age = u64::try_from(age).unwrap_or(0);
     if age > budget.as_secs() {
         return Err(format!(
             "the trades mirror's last complete pass is {age} s old, past the {} s freshness budget (the trades-mirror job is off or failing); /v1/trades-mirror shows the pass",
@@ -381,54 +402,218 @@ pub fn counted_sql(alias: &str, since_p: &str) -> String {
     )
 }
 
+/// Why `shop.trades` may not be read as the truth ([`readiness`]).
+#[derive(Debug)]
+pub enum NotReady {
+    /// No source, or no recent complete pass: the envelope's message.
+    Refused(String),
+    /// The pass marker could not be read.
+    Database(sqlx::Error),
+}
+
 /// Whether `shop.trades` may be read as the truth, or the envelope to
 /// answer instead. `trades_mirror.completed_at` for the configured upstream
 /// (a completed pass stays completed while the next one runs), cached 10 s,
-/// within [`max_age`] of now.
+/// within [`max_age`] of now; then the trade-events verdicts current on
+/// every network (`trade_events::require_current`), which the open-listing
+/// reads close sold and cancelled trades by.
 pub async fn ready(state: &MarketplaceState) -> Result<Readiness, Response> {
-    let Some(upstream) = state.settings.trades_sync_upstream_url.clone() else {
-        if state.settings.data_writes_enabled {
-            return Ok(Readiness::LocalAuthority);
+    let readiness = readiness(state).await.map_err(not_ready_response)?;
+    super::trade_events::require_current(state).await?;
+    Ok(readiness)
+}
+
+/// A readiness refusal or a failed read on the caller's snapshot.
+#[derive(Debug)]
+pub(super) enum CheckError {
+    Refused(Source, String),
+    Database(Source, sqlx::Error),
+}
+
+impl CheckError {
+    pub(super) fn into_response(self, read_error: fn(sqlx::Error) -> Response) -> Response {
+        match self {
+            Self::Refused(source, why) => unavailable(source, &why),
+            Self::Database(Source::TradeEventsIndex, error)
+                if !super::nft_reads::cancelled(&error) =>
+            {
+                let (source, why) = super::trade_events::unreadable_reason(error);
+                unavailable(source, &why)
+            }
+            Self::Database(_, error) => read_error(error),
         }
-        return Err(unavailable(
-            Source::TradesMirror,
-            "no trades upstream is configured and this node accepts no local trades (DATA_WRITES_ENABLED=false), so shop.trades has no source",
-        ));
-    };
-    if state.settings.trades_serve_partial {
-        // TRADES_SERVE_PARTIAL: a development stack reads what has arrived.
-        return Ok(Readiness::Mirrored);
     }
-    let completed = state
-        .trades_ready
-        .get_or_fetch((), || async move {
-            sqlx::query_scalar::<_, Option<NaiveDateTime>>(
-                "SELECT completed_at FROM shop.trades_mirror WHERE id = 1 AND upstream_url = $1",
-            )
-            .bind(upstream)
-            .fetch_optional(&state.pool)
-            .await
-            .map(Option::flatten)
-        })
-        .await;
-    match completed {
-        Ok(completed_at) => pass_verdict(
-            completed_at,
-            Utc::now(),
-            max_age(state.settings.trades_sync_interval),
-        )
-        .map(|()| Readiness::Mirrored)
-        .map_err(|why| unavailable(Source::TradesMirror, &why)),
-        Err(e) => {
-            tracing::error!(error = %e, "trades_mirror read failed");
-            Err(super::internal_server_error())
+
+    /// The source and message for readers that use a source-only envelope.
+    pub(super) fn refusal(self) -> Option<(Source, String)> {
+        match self {
+            Self::Refused(source, why) => Some((source, why)),
+            Self::Database(Source::TradeEventsIndex, error) => {
+                Some(super::trade_events::unreadable_reason(error))
+            }
+            Self::Database(_, error) => {
+                tracing::error!(%error, "trades_mirror read failed");
+                None
+            }
         }
     }
 }
 
-/// The gate every route over `shop.trades` passes first.
+/// [`ready`] on `conn` at `now`: the uncached mirror pass and trade-events
+/// verdicts on the same snapshot as the rows that follow.
+pub async fn ready_on(
+    state: &MarketplaceState,
+    conn: &mut sqlx::PgConnection,
+    now: DateTime<Utc>,
+) -> Result<Readiness, Response> {
+    ready_checked_on(state, conn, now)
+        .await
+        .map_err(|error| match error {
+            CheckError::Database(_, error) if super::nft_reads::cancelled(&error) => {
+                super::readers::index_read_error(error)
+            }
+            error => match error.refusal() {
+                Some((source, why)) => unavailable(source, &why),
+                None => super::internal_server_error(),
+            },
+        })
+}
+
+pub(super) async fn ready_checked_on(
+    state: &MarketplaceState,
+    conn: &mut sqlx::PgConnection,
+    now: DateTime<Utc>,
+) -> Result<Readiness, CheckError> {
+    ready_checked_for_networks_on(state, conn, &super::chain_walk::ChainNet::ALL, now).await
+}
+
+pub(super) async fn ready_checked_for_networks_on(
+    state: &MarketplaceState,
+    conn: &mut sqlx::PgConnection,
+    nets: &[super::chain_walk::ChainNet],
+    now: DateTime<Utc>,
+) -> Result<Readiness, CheckError> {
+    let readiness = readiness_on(state, conn, now)
+        .await
+        .map_err(|not_ready| match not_ready {
+            NotReady::Refused(why) => CheckError::Refused(Source::TradesMirror, why),
+            NotReady::Database(error) => CheckError::Database(Source::TradesMirror, error),
+        })?;
+    let stale = super::trade_events::stale_networks_on(conn, nets, now)
+        .await
+        .map_err(|error| CheckError::Database(Source::TradeEventsIndex, error))?;
+    if !stale.is_empty() {
+        return Err(CheckError::Refused(
+            Source::TradeEventsIndex,
+            super::trade_events::stale_message(&stale),
+        ));
+    }
+    Ok(readiness)
+}
+
+/// The answer to a [`NotReady`] pass marker: the `trades-mirror` envelope.
+pub(super) fn not_ready_response(not_ready: NotReady) -> Response {
+    match not_ready {
+        NotReady::Refused(why) => unavailable(Source::TradesMirror, &why),
+        NotReady::Database(e) => {
+            tracing::error!(error = %e, "trades_mirror read failed");
+            super::internal_server_error()
+        }
+    }
+}
+
+/// The marker of a configured upstream's last complete pass.
+const PASS_SQL: &str =
+    "SELECT completed_at FROM shop.trades_mirror WHERE id = 1 AND upstream_url = $1";
+
+/// What [`ready`] decides from the settings alone, or `Err(upstream)`: the
+/// upstream whose pass marker decides.
+fn settled(state: &MarketplaceState) -> Result<Result<Readiness, NotReady>, String> {
+    let Some(upstream) = state.settings.trades_sync_upstream_url.clone() else {
+        if state.settings.data_writes_enabled {
+            return Ok(Ok(Readiness::LocalAuthority));
+        }
+        return Ok(Err(NotReady::Refused(
+            "no trades upstream is configured and this node accepts no local trades (DATA_WRITES_ENABLED=false), so shop.trades has no source".to_string(),
+        )));
+    };
+    if state.settings.trades_serve_partial {
+        // TRADES_SERVE_PARTIAL: a development stack reads what has arrived.
+        return Ok(Ok(Readiness::Mirrored));
+    }
+    Err(upstream)
+}
+
+fn marker_verdict(
+    state: &MarketplaceState,
+    completed_at: Option<NaiveDateTime>,
+    now: DateTime<Utc>,
+) -> Result<Readiness, NotReady> {
+    pass_verdict(
+        completed_at,
+        now,
+        max_age(state.settings.trades_sync_interval),
+    )
+    .map(|()| Readiness::Mirrored)
+    .map_err(NotReady::Refused)
+}
+
+/// [`ready`]'s verdict without the HTTP answer, the pass marker cached 10 s.
+pub async fn readiness(state: &MarketplaceState) -> Result<Readiness, NotReady> {
+    let upstream = match settled(state) {
+        Ok(decided) => return decided,
+        Err(upstream) => upstream,
+    };
+    let completed = state
+        .trades_ready
+        .get_or_fetch((), || async move {
+            sqlx::query_scalar::<_, Option<NaiveDateTime>>(PASS_SQL)
+                .bind(upstream)
+                .fetch_optional(&state.pool)
+                .await
+                .map(Option::flatten)
+        })
+        .await
+        .map_err(NotReady::Database)?;
+    marker_verdict(state, completed, Utc::now())
+}
+
+/// [`readiness`] with the pass marker read on `conn`, uncached, at `now`: a
+/// reader that runs its reads in one snapshot (the explorer map's LAND
+/// listings, `land_map`) decides on the marker that snapshot sees, on that
+/// snapshot's clock.
+pub async fn readiness_on(
+    state: &MarketplaceState,
+    conn: &mut sqlx::PgConnection,
+    now: DateTime<Utc>,
+) -> Result<Readiness, NotReady> {
+    let upstream = match settled(state) {
+        Ok(decided) => return decided,
+        Err(upstream) => upstream,
+    };
+    let completed = sqlx::query_scalar::<_, Option<NaiveDateTime>>(PASS_SQL)
+        .bind(upstream)
+        .fetch_optional(conn)
+        .await
+        .map(Option::flatten)
+        .map_err(NotReady::Database)?;
+    marker_verdict(state, completed, now)
+}
+
+/// The gate every route that lists, prices or reports the status of trades
+/// passes first ([`ready`]).
 pub async fn require_ready(state: &MarketplaceState) -> Result<(), Response> {
     ready(state).await.map(|_| ())
+}
+
+/// The gate of the routes that serve the stored trade records, which carry
+/// no status (`/v1/trades`, `/v1/trades/{id}`): the mirror's pass only. The
+/// trade-events verdicts do not change what they answer.
+pub async fn require_mirror_ready(state: &MarketplaceState) -> Result<(), Response> {
+    readiness(state)
+        .await
+        .map(|_| ())
+        .map_err(not_ready_response)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -505,7 +690,18 @@ pub async fn load_state(pool: &PgPool) -> Result<Option<MirrorState>, sqlx::Erro
     }))
 }
 
-async fn save_state(pool: &PgPool, s: &MirrorState) -> Result<(), sqlx::Error> {
+/// The state row, written whole from the pass's copy and committed only
+/// while `fence` is the lease's latest claim: a pass still running after
+/// another process took the lease would otherwise put back the row it read,
+/// with the cursor behind and `completed_at` before the pass its successor
+/// started, and the order book routes would answer unavailable until the
+/// next pass completes.
+async fn save_state(
+    pool: &PgPool,
+    fence: Option<&crate::jobs::Fence>,
+    s: &MirrorState,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO shop.trades_mirror \
              (id, upstream_url, pass, next_skip, started_at, completed_at, pages_fetched, rows_fetched, \
@@ -531,13 +727,15 @@ async fn save_state(pool: &PgPool, s: &MirrorState) -> Result<(), sqlx::Error> {
     .bind(s.bytes_downloaded)
     .bind(s.list_downloads)
     .bind(&s.last_error)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    super::mirrors::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
 /// The parsed body and its size in bytes.
-async fn fetch_json(
+pub(crate) async fn fetch_json(
     state: &MarketplaceState,
     url: &str,
     cap: usize,
@@ -625,8 +823,8 @@ fn list_url(base: &str, skip: i64) -> String {
 
 /// The `PAGE_SIZE` rows at `skip` of a list held in memory; empty past its end.
 fn page_of<T: Clone>(all: &[T], skip: i64) -> Vec<T> {
-    let start = (skip.max(0) as usize).min(all.len());
-    let end = (start + PAGE_SIZE as usize).min(all.len());
+    let start = crate::market::casts::page(skip).min(all.len());
+    let end = (start + crate::market::casts::page(PAGE_SIZE)).min(all.len());
     all[start..end].to_vec()
 }
 
@@ -659,16 +857,13 @@ fn held_list(state: &MarketplaceState, pass: i64, upstream: &str) -> Option<Arc<
     state
         .trades_list
         .lock()
-        .ok()?
         .as_ref()
         .filter(|l| l.matches(pass, upstream))
         .cloned()
 }
 
 fn hold_list(state: &MarketplaceState, list: Option<Arc<PassList>>) {
-    if let Ok(mut slot) = state.trades_list.lock() {
-        *slot = list;
-    }
+    *state.trades_list.lock() = list;
 }
 
 fn detail_url(base: &str, id: &str) -> String {
@@ -808,7 +1003,7 @@ pub async fn run_pass(
         s.bytes_downloaded = 0;
         s.list_downloads = 0;
         s.last_error = None;
-        save_state(pool, &s).await?;
+        save_state(pool, ctx.fence(), &s).await?;
         tracing::info!(pass = s.pass, "trades mirror: pass started");
     } else {
         tracing::info!(
@@ -820,7 +1015,7 @@ pub async fn run_pass(
 
     let page_budget = state.settings.trades_sync_pages_per_run;
     let mut details_left: Option<usize> =
-        (page_budget > 0).then_some(page_budget * PAGE_SIZE as usize);
+        (page_budget > 0).then_some(page_budget * crate::market::casts::page(PAGE_SIZE));
     let mut page_requests = 0usize;
     // An upstream that ignores `first`/`skip` (marketplace-api.decentraland.org
     // answers the whole 58 MB list to every page request, 2026-09-24) is
@@ -860,11 +1055,11 @@ pub async fn run_pass(
                     Ok(b) => b,
                     Err(e) => {
                         s.last_error = Some(format!("page at skip {}: {e}", s.next_skip));
-                        save_state(pool, &s).await?;
+                        save_state(pool, ctx.fence(), &s).await?;
                         anyhow::bail!("upstream list at skip {}: {e}", s.next_skip);
                     }
                 };
-                s.bytes_downloaded += bytes as i64;
+                s.bytes_downloaded += crate::market::casts::len_i64(bytes);
                 s.list_downloads += 1;
                 page_requests += 1;
                 // Moved out, not cloned: the whole-list answer is 74,531 rows.
@@ -875,7 +1070,7 @@ pub async fn run_pass(
                     .map(std::mem::take)
                     .ok_or_else(|| anyhow::anyhow!("upstream list missing data.data array"))?;
                 drop(body);
-                if rows.len() as i64 > PAGE_SIZE {
+                if crate::market::casts::len_i64(rows.len()) > PAGE_SIZE {
                     // The steady state against production: marketplace-server's
                     // getTradesHandler has no paging, so first/skip are sent for a
                     // v2 peer that honours them and the whole list arrives here.
@@ -902,7 +1097,7 @@ pub async fn run_pass(
         let stats = mirror_page(state, upstream, &rows, details_left)
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
-        s.bytes_downloaded += stats.bytes as i64;
+        s.bytes_downloaded += crate::market::casts::len_i64(stats.bytes);
         s.last_error = None;
         if let Some(left) = details_left.as_mut() {
             *left = left.saturating_sub(stats.attempted);
@@ -910,9 +1105,9 @@ pub async fn run_pass(
         if stats.deferred > 0 {
             // The page is only partly held: the cursor stays on it and the
             // next tick fetches the rest (the held rows then cost a scan).
-            s.rows_inserted += stats.new as i64;
-            s.rows_failed += stats.failed as i64;
-            save_state(pool, &s).await?;
+            s.rows_inserted += crate::market::casts::len_i64(stats.new);
+            s.rows_failed += crate::market::casts::len_i64(stats.failed);
+            save_state(pool, ctx.fence(), &s).await?;
             tracing::info!(
                 pass = s.pass,
                 skip = s.next_skip,
@@ -932,11 +1127,11 @@ pub async fn run_pass(
             return Ok(());
         }
         s.pages_fetched += 1;
-        s.rows_fetched += stats.fetched as i64;
-        s.rows_inserted += stats.new as i64;
-        s.rows_failed += stats.failed as i64;
-        s.next_skip += rows.len() as i64;
-        let short = (rows.len() as i64) < PAGE_SIZE;
+        s.rows_fetched += crate::market::casts::len_i64(stats.fetched);
+        s.rows_inserted += crate::market::casts::len_i64(stats.new);
+        s.rows_failed += crate::market::casts::len_i64(stats.failed);
+        s.next_skip += crate::market::casts::len_i64(rows.len());
+        let short = crate::market::casts::len_i64(rows.len()) < PAGE_SIZE;
         if short {
             s.completed_at = Some(Utc::now().naive_utc());
             s.next_skip = 0;
@@ -944,7 +1139,7 @@ pub async fn run_pass(
                 hold_list(state, None);
             }
         }
-        save_state(pool, &s).await?;
+        save_state(pool, ctx.fence(), &s).await?;
         tracing::info!(
             pass = s.pass,
             fetched = stats.fetched,
@@ -1084,30 +1279,35 @@ pub async fn list_trades(
 ) -> Result<(Vec<DbTradeListRow>, i64), sqlx::Error> {
     let limit = first.unwrap_or(100).clamp(0, 1000);
     let offset = skip.unwrap_or(0).max(0);
-    let counted = counted_sql("", "$3");
+    let counted = counted_sql("t.", "$1");
+    let served = super::catalog::served_trade_sql("t");
+    let predicate = format!("{counted} AND {served}");
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {TRADE_COLUMNS}, COUNT(*) OVER()::int8 AS total \
-         FROM shop.trades WHERE {counted} ORDER BY created_at DESC LIMIT $1 OFFSET $2"
+        "SELECT {TRADE_COLUMNS} FROM shop.trades t WHERE {predicate} \
+         ORDER BY t.created_at DESC, t.id DESC LIMIT $2 OFFSET $3"
     )))
+    .bind(since)
     .bind(limit)
     .bind(offset)
-    .bind(since)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    let total: i64 = match rows.first() {
-        Some(row) => row.try_get("total").unwrap_or(0),
-        // An empty page past the end (or a zero-row page) says nothing about the total.
-        None if offset > 0 || limit == 0 => {
-            let counted = counted_sql("", "$1");
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT COUNT(*) FROM shop.trades WHERE {counted}"
-            )))
-            .bind(since)
-            .fetch_one(pool)
-            .await?
-        }
-        None => 0,
+    let returned = super::casts::len_i64(rows.len());
+    // A nonempty short page ends at the exact total. An empty page beyond
+    // the first still needs the count, as does a zero-sized page.
+    let total = if returned < limit && (returned > 0 || offset == 0) {
+        offset + returned
+    } else {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM shop.trades t WHERE {predicate}"
+        )))
+        .bind(since)
+        .fetch_one(&mut *tx)
+        .await?
     };
+    tx.commit().await?;
     Ok((rows.iter().map(row_to_list_row).collect(), total))
 }
 
@@ -1158,13 +1358,15 @@ pub async fn trades_of_address(
     let heads = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {TRADE_COLUMNS} FROM shop.trades \
          WHERE id IN ( \
-            (SELECT id FROM shop.trades WHERE signer = $1 AND {signer_counted} ORDER BY created_at DESC LIMIT $2) \
+            (SELECT s.id FROM shop.trades s WHERE s.signer = $1 AND {signer_counted} AND {signer_served} ORDER BY s.created_at DESC LIMIT $2) \
             UNION \
             (SELECT ta.trade_id FROM shop.trade_assets ta JOIN shop.trades t ON t.id = ta.trade_id \
-             WHERE ta.beneficiary = $1 AND {beneficiary_counted} ORDER BY ta.created_at DESC LIMIT $2)) \
+             WHERE ta.beneficiary = $1 AND {beneficiary_counted} AND {beneficiary_served} ORDER BY ta.created_at DESC LIMIT $2)) \
          ORDER BY created_at DESC LIMIT $2",
-        signer_counted = counted_sql("", "$3"),
+        signer_counted = counted_sql("s.", "$3"),
         beneficiary_counted = counted_sql("t.", "$3"),
+        signer_served = super::catalog::served_trade_sql("s"),
+        beneficiary_served = super::catalog::served_trade_sql("t"),
     )))
     .bind(&address)
     .bind(limit)
@@ -1226,15 +1428,31 @@ pub async fn trades_of_address(
         .collect())
 }
 
-/// The trade `id` with its assets, when it counts at `since` ([`counted_sql`]).
+/// Which stored trades a lookup by id may answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TradeScope {
+    /// Only the trades this node serves ([`super::catalog::served_trade_sql`]):
+    /// what it lists or prices.
+    Served,
+    /// Any stored trade: cancelling or answering one must keep working.
+    Any,
+}
+
+/// The trade `id` with its assets, when it counts at `since` ([`counted_sql`])
+/// and is in `scope`.
 pub async fn get_trade_by_id(
     pool: &PgPool,
     id: &str,
     since: Option<NaiveDateTime>,
+    scope: TradeScope,
 ) -> Result<Option<Trade>, sqlx::Error> {
     let counted = counted_sql("", "$2");
+    let served = match scope {
+        TradeScope::Served => super::catalog::served_trade_sql("t"),
+        TradeScope::Any => "TRUE".to_string(),
+    };
     let Some(head) = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {TRADE_COLUMNS} FROM shop.trades WHERE id = $1::uuid AND {counted}"
+        "SELECT {TRADE_COLUMNS} FROM shop.trades t WHERE id = $1::uuid AND {counted} AND {served}"
     )))
     .bind(id)
     .bind(since)
@@ -1319,7 +1537,7 @@ pub async fn get_trades(
         Ok(v) => v,
         Err(r) => return r,
     };
-    if let Err(envelope) = require_ready(&state).await {
+    if let Err(envelope) = require_mirror_ready(&state).await {
         return envelope;
     }
     let since = mirrored_since(&state.settings, Utc::now().naive_utc());
@@ -1339,11 +1557,11 @@ pub async fn get_trade(State(state): State<SharedState>, Path(id): Path<String>)
         )
             .into_response();
     }
-    if let Err(envelope) = require_ready(&state).await {
+    if let Err(envelope) = require_mirror_ready(&state).await {
         return envelope;
     }
     let since = mirrored_since(&state.settings, Utc::now().naive_utc());
-    match get_trade_by_id(&state.pool, &id, since).await {
+    match get_trade_by_id(&state.pool, &id, since, TradeScope::Served).await {
         Ok(Some(trade)) => Json(json!({ "ok": true, "data": trade })).into_response(),
         Ok(None) => (
             axum::http::StatusCode::NOT_FOUND,
@@ -1458,8 +1676,79 @@ pub(crate) mod fixtures {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
+        clippy::cast_precision_loss,
+        reason = "test fixtures use small literal values"
+    )]
+
     use super::fixtures::{detail as fixture_detail, list_row as fixture_list_row};
     use super::*;
+
+    #[tokio::test]
+    async fn trades_page_and_exact_total_match_windowed_results() {
+        let Some(db) = crate::test_db::OwnDatabase::create("trade_window_parity").await else {
+            return;
+        };
+        // One stale mirrored bid, one bid on another chain, and three local bids.
+        sqlx::query(
+            "INSERT INTO shop.trades (chain_id, network, checks, signature, hashed_signature, signer,
+                 type, created_at, effective_since, expires_at, mirrored_from, mirrored_at)
+             SELECT CASE WHEN i = 5 THEN 0 ELSE $1::integer END, 'MATIC', '{}'::jsonb,
+                 i::text, i::text, '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bid',
+                 timestamp '2026-01-01' + i * interval '1 minute', now(), now(),
+                 CASE WHEN i = 4 THEN 'upstream' END,
+                 CASE WHEN i = 4 THEN timestamp '2025-01-01' END FROM generate_series(1,5) i",
+        )
+        .bind(i32::try_from(super::super::catalog::served_chains().1).unwrap())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let floor =
+            NaiveDateTime::parse_from_str("2026-01-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        for since in [None, Some(floor)] {
+            let counted = counted_sql("t.", "$1");
+            let served = super::super::catalog::served_trade_sql("t");
+            let reference = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT {TRADE_COLUMNS}, COUNT(*) OVER() AS total FROM shop.trades t
+                 WHERE {counted} AND {served} ORDER BY created_at DESC"
+            )))
+            .bind(since)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+            let total: i64 = reference[0].get("total");
+            assert_eq!(total, if since.is_some() { 3 } else { 4 });
+            for (limit, offset) in [(0, 0), (1, 0), (2, 1), (10, 0), (10, 2), (1, 4), (1, 20)] {
+                let (rows, count) = list_trades(&db.pool, Some(limit), Some(offset), since)
+                    .await
+                    .unwrap();
+                let expected: Vec<_> = reference
+                    .iter()
+                    .skip(offset as usize)
+                    .take(limit as usize)
+                    .map(row_to_list_row)
+                    .collect();
+                assert_eq!(count, total);
+                assert_eq!(
+                    serde_json::to_value(rows).unwrap(),
+                    serde_json::to_value(expected).unwrap()
+                );
+            }
+        }
+        sqlx::query("UPDATE shop.trades SET created_at = timestamp '2026-01-01'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let (tied, total) = list_trades(&db.pool, Some(10), None, Some(floor))
+            .await
+            .unwrap();
+        assert_eq!(total, 3);
+        assert!(tied.windows(2).all(|rows| rows[0].id > rows[1].id));
+        db.drop().await;
+    }
 
     #[test]
     fn the_list_is_inflated_here_not_by_reqwest() {
@@ -1659,6 +1948,43 @@ mod tests {
             s.in_progress(),
             "a newer start than the last completion is a running pass"
         );
+    }
+
+    /// A pass still running after another process took the lease holds the
+    /// state it read before its successor's pass completed: saved, it would
+    /// put `completed_at` back behind `started_at` and the order book routes
+    /// would answer unavailable until the next pass.
+    #[tokio::test]
+    async fn a_stale_save_leaves_the_complete_pass_marker() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let upstream = "https://marketplace.example/v1/trades";
+        let now = Utc::now().naive_utc();
+        let mut done = MirrorState::fresh(upstream);
+        done.pass = 4;
+        done.started_at = Some(now - chrono::Duration::minutes(5));
+        done.completed_at = Some(now);
+        save_state(&pool, None, &done).await.unwrap();
+        let stored = load_state(&pool).await.unwrap().unwrap();
+        assert!(!stored.in_progress());
+
+        let fence = crate::market::mirrors::tests::superseded_fence(&pool, "trades-mirror").await;
+        let mut stale = MirrorState::fresh(upstream);
+        stale.pass = 4;
+        stale.started_at = done.started_at;
+        stale.next_skip = 1000;
+        let refused = save_state(&pool, Some(&fence), &stale).await.unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("was taken again"),
+            "{refused:#}"
+        );
+        let after = load_state(&pool).await.unwrap().unwrap();
+        assert_eq!(
+            (after.completed_at, after.next_skip, after.updated_at),
+            (stored.completed_at, stored.next_skip, stored.updated_at)
+        );
+        pool.close().await;
     }
 
     #[tokio::test]

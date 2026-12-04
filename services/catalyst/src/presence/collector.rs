@@ -10,10 +10,16 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, Timelike, Utc};
 use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 
 use super::model::{self, HotScene, Island, Peer};
 use super::sources::Sources;
 use super::{PARTICIPANT_FANOUT, PresenceState, RETENTION_SWEEP_LIMIT};
+use crate::jobs::Fence;
+use crate::shared::casts::len_i32 as count;
+
+/// The error of a pass cancelled before it recorded its snapshot.
+pub const CANCELLED: &str = "the presence pass was cancelled before it recorded a snapshot";
 
 #[derive(Debug, Clone)]
 pub struct SnapshotSummary {
@@ -62,12 +68,12 @@ pub async fn fetch(
     realm: &str,
     taken_at: NaiveDateTime,
 ) -> Result<SnapshotData> {
-    let (peers, islands, hot_scenes, live) = tokio::try_join!(
-        sources.peers(),
-        sources.islands(),
-        sources.hot_scenes(),
-        sources.worlds_live_data()
-    )?;
+    let (statistics, live) = tokio::try_join!(sources.statistics(), sources.worlds_live_data())?;
+    let super::sources::Statistics {
+        peers,
+        islands,
+        hot_scenes,
+    } = statistics;
     let (active_worlds, worlds_live_total) = match live {
         Some(live) => (
             model::active_worlds(live.per_world),
@@ -136,18 +142,19 @@ pub async fn fetch(
 pub fn summarize(snapshot_id: i64, data: &SnapshotData) -> SnapshotSummary {
     SnapshotSummary {
         snapshot_id,
-        peers: data.peers.len() as i32,
-        islands: data.islands.len() as i32,
-        hot_scenes: data.hot_scenes.len() as i32,
-        scenes_polled: data.occupancy.len() as i32,
-        scene_users: data.occupancy.iter().map(|(_, _, a)| a.len() as i32).sum(),
-        worlds_polled: data.world_rows.len() as i32,
-        active_worlds: data
-            .world_rows
-            .iter()
-            .filter(|(_, a, _)| !a.is_empty())
-            .count() as i32,
-        world_users: data.world_rows.iter().map(|(_, a, _)| a.len() as i32).sum(),
+        peers: count(data.peers.len()),
+        islands: count(data.islands.len()),
+        hot_scenes: count(data.hot_scenes.len()),
+        scenes_polled: count(data.occupancy.len()),
+        scene_users: data.occupancy.iter().map(|(_, _, a)| count(a.len())).sum(),
+        worlds_polled: count(data.world_rows.len()),
+        active_worlds: count(
+            data.world_rows
+                .iter()
+                .filter(|(_, a, _)| !a.is_empty())
+                .count(),
+        ),
+        world_users: data.world_rows.iter().map(|(_, a, _)| count(a.len())).sum(),
     }
 }
 
@@ -155,6 +162,18 @@ pub fn summarize(snapshot_id: i64, data: &SnapshotData) -> SnapshotSummary {
 /// one transaction; a duplicate key within a pass keeps the first row
 /// (`ON CONFLICT DO NOTHING`), as the old writer did.
 pub async fn store_snapshot(pool: &PgPool, data: &SnapshotData) -> Result<i64> {
+    store_snapshot_fenced(pool, data, None).await
+}
+
+/// [`store_snapshot`], committed only while `fence` is the lease's latest
+/// claim: a pass that read its sources before another process took the lease
+/// does not add a second snapshot beside that process's own, which would
+/// weigh that moment twice in the day's averages.
+pub async fn store_snapshot_fenced(
+    pool: &PgPool,
+    data: &SnapshotData,
+    fence: Option<&Fence>,
+) -> Result<i64> {
     let summary = summarize(0, data);
     let mut tx = pool.begin().await.context("begin tx")?;
 
@@ -268,7 +287,7 @@ pub async fn store_snapshot(pool: &PgPool, data: &SnapshotData) -> Result<i64> {
         .bind(o.iter().map(|(_, _, a)| json!(a)).collect::<Vec<Value>>())
         .bind(
             o.iter()
-                .map(|(_, _, a)| a.len() as i32)
+                .map(|(_, _, a)| count(a.len()))
                 .collect::<Vec<i32>>(),
         )
         .execute(&mut *tx)
@@ -292,7 +311,7 @@ pub async fn store_snapshot(pool: &PgPool, data: &SnapshotData) -> Result<i64> {
         .bind(w.iter().map(|(_, a, _)| json!(a)).collect::<Vec<Value>>())
         .bind(
             w.iter()
-                .map(|(_, a, _)| a.len() as i32)
+                .map(|(_, a, _)| count(a.len()))
                 .collect::<Vec<i32>>(),
         )
         .bind(w.iter().map(|(_, _, l)| *l).collect::<Vec<i32>>())
@@ -301,6 +320,7 @@ pub async fn store_snapshot(pool: &PgPool, data: &SnapshotData) -> Result<i64> {
         .context("insert world membership")?;
     }
 
+    crate::jobs::check_fence(fence, &mut tx).await?;
     tx.commit().await.context("commit snapshot")?;
     Ok(snapshot_id)
 }
@@ -363,20 +383,35 @@ pub async fn sweep_retention(pool: &PgPool, cutoff: NaiveDateTime, limit: i64) -
 /// writes are disabled: the archive is local authority, and a pass recorded
 /// here would be lost with the node.
 pub async fn run_pass(state: &PresenceState, now: DateTime<Utc>) -> Result<SnapshotSummary> {
-    // The switch alone, not the restore stamps: a pass records this node's own regenerable observations.
+    run_leased_pass(state, now, &CancellationToken::new(), None).await
+}
+
+/// [`run_pass`] for the leased job. `cancel` is the pass's token, cancelled
+/// when this process lost the lease or is stopping: the pass then stops
+/// reading its sources and records nothing. `fence` refuses the snapshot of a
+/// pass that has not noticed the loss yet.
+pub async fn run_leased_pass(
+    state: &PresenceState,
+    now: DateTime<Utc>,
+    cancel: &CancellationToken,
+    fence: Option<&Fence>,
+) -> Result<SnapshotSummary> {
     if !state.settings.writes_enabled {
         anyhow::bail!(
             "the presence collector records nothing while {}=false",
             state.settings.switch
         );
     }
-    let data = fetch(
-        state.sources.as_ref(),
-        &state.settings.genesis_realm,
-        pass_clock(now),
-    )
-    .await?;
-    let snapshot_id = store_snapshot(&state.pool, &data).await?;
+    let data = tokio::select! {
+        biased;
+        () = cancel.cancelled() => anyhow::bail!("{CANCELLED}"),
+        data = fetch(
+            state.sources.as_ref(),
+            &state.settings.genesis_realm,
+            pass_clock(now),
+        ) => data?,
+    };
+    let snapshot_id = store_snapshot_fenced(&state.pool, &data, fence).await?;
     let summary = summarize(snapshot_id, &data);
     tracing::info!(
         snapshot_id,
@@ -390,6 +425,10 @@ pub async fn run_pass(state: &PresenceState, now: DateTime<Utc>) -> Result<Snaps
         tracing::warn!(error = %e, "presence: current memo refresh failed; serving on demand");
     }
 
+    // The rollup and the sweep belong to the process that holds the lease.
+    if cancel.is_cancelled() {
+        return Ok(summary);
+    }
     let yesterday = (now - chrono::Duration::days(1)).date_naive();
     if *state.last_aggregated.lock() != Some(yesterday) {
         match aggregate_day(&state.pool, yesterday).await {
