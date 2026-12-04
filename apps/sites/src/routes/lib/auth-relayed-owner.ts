@@ -145,6 +145,9 @@ export function ownSubmission(
     view,
     subscribe: (listener) => {
       listeners.add(listener);
+      // Shown again: the reader tells the app from the page.
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      retryTimer = null;
       return () => {
         listeners.delete(listener);
         whileUnshown();

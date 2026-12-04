@@ -97,6 +97,20 @@ describe("a relayed request's owner", () => {
     expect(readRelayedSubmission(REQUEST)).toMatchObject({ outcome: null, delivered: true });
   });
 
+  it("retries nothing on its own once a page shows it again", async () => {
+    refuseTheHash();
+    const deliver = authApi();
+    const owner = ownSubmission(REQUEST, await claim(), SENDER, deliver, RETRIES);
+    owner.settle(SENT);
+    // The refusal lands and a page shows the owner in one turn of the loop, before the first retry is due.
+    for (let turn = 0; turn < 100 && owner.view().delivery !== "failed"; turn += 1) await Promise.resolve();
+    expect(owner.view().delivery).toBe("failed");
+    owner.subscribe(() => {});
+    await new Promise((done) => setTimeout(done, 40));
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(locks.isHeld(LOCK)).toBe(true);
+  });
+
   it("lets go after a bounded number of attempts once no page shows it, so another page can recover", async () => {
     refuseTheHash();
     const deliver = authApi();
