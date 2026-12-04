@@ -23,7 +23,8 @@ use catalyst_scene_supervisor::{Setup, exit, run, telemetry};
 /// Exports end before the legacy metric queue's 10 s deadline would.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(8);
 
-#[tokio::main]
+// two workers: the default is one per core of the node, each with its own malloc arena
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("catalyst_scene_supervisor=info"));
