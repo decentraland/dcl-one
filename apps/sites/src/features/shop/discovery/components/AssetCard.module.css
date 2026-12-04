@@ -99,12 +99,11 @@
   color: #fcfcfc;
   white-space: nowrap;
 }
+/* The sale price and the price it was stay on one line; when the pair does not fit beside the tags, the meta row
+   wraps it whole under them. */
 .price[data-variant="sale"] {
-  white-space: normal;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  max-width: 58%;
-  gap: 6px 10px;
+  flex-wrap: nowrap;
+  gap: 8px;
 }
 /* The design's shop/credits-coin, 16px. */
 .coin {
@@ -174,18 +173,18 @@
 .cart[data-variant="view"],
 .addround[data-variant="view"] { text-decoration: none; }
 .addround[data-variant="view"] { background: #242129; }
-.units {
-  margin: 0;
-  font-size: 12px;
-  color: #ffbc5b;
-}
 @media (max-width: 720px) {
-  .price,
-  .price[data-variant="sale"] {
+  .price {
     max-width: 100%;
-    flex-wrap: wrap;
     justify-content: flex-start;
-    white-space: normal;
+  }
+  /* Only when the pair is wider than the whole row does the price it was go under the price, rather than past the
+     card's edge. */
+  .price[data-variant="sale"] {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+    row-gap: 0;
+    min-width: 0;
   }
   .addround {
     position: relative;
@@ -206,4 +205,10 @@
     cursor: pointer;
   }
   .addround:disabled { opacity: 0.5; cursor: default; }
+}
+/* Below 360px a compact card's row is about 114px, a hair narrower than a five-digit pair at its usual spacing:
+   the pair closes up instead of breaking. */
+@media (max-width: 359px) {
+  .price[data-variant="sale"] { gap: 4px; }
+  .pricenow { gap: 2px; }
 }

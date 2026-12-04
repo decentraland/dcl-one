@@ -71,7 +71,10 @@ CREATE TABLE ops.job_lease_fence (
 -- the sweep. Rows are disposable: losing them re-opens the budgets once. The
 -- database clock supplies the time, so processes share it. No FK: a key is
 -- a wallet, a client address or a pair the limit's owner names.
-CREATE TABLE ops.rate_limit_buckets (
+-- Unlogged: a spend then waits for no write-ahead log flush, which was most
+-- of its cost. The table is empty after a crash or a failover: a promoted
+-- replica starts with no buckets.
+CREATE UNLOGGED TABLE ops.rate_limit_buckets (
     scope text NOT NULL,
     key text NOT NULL,
     full_at timestamp without time zone NOT NULL,

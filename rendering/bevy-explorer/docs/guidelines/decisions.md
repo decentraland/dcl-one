@@ -309,11 +309,18 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     press and "Press [T] to stop speaking" otherwise, with the bound key's label. It follows
     the mic state poll, so it can trail the key by up to 1 s.
   - Don't start a call's mic from a stored setting. It goes up on the call's first connect for
-    whoever may speak (both sides of a private call, a stream's speakers). Don't turn it back on
+    both sides of a private call and a community speaker whose room metadata allows it. Don't turn it back on
     after a re-dial: what the user chose since then stands.
   - Don't keep a muted mic's track published. Muting unpublishes it, so no audio leaves a muted
     user. In a stream `MuteSpeakerFromCommunityVoiceChat` is still sent, so every client shows the
     same state (a focus pause is the exception, below).
+  - Don't leave a speaker's mic up when a moderator mutes it. The gatekeeper's mute only sets
+    `muted` in the speaker's room metadata and leaves the track published, so this client takes
+    the mic down and keeps it down across a re-dial. A speaker who raises the mic gives the
+    room two seconds to reflect the unmute. If the room still shows the speaker muted at the
+    deadline, the mic goes down again. Demotion takes effect immediately. `decentraland/unity-explorer` at
+    `9bc94865ce347f29ae47f5db907d7fa57603e42c` only shows the muted icon, so a speaker it runs
+    keeps publishing.
   - Don't play calls at the nearby-voice volume. Calls and community voice streams follow
     `Voice Chat Volume` and nearby players `Voice Volume`, both scaled by `Master`.
   - Don't rebuild a microphone route to change its input. On the web, Settings › Sounds ›

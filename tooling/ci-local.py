@@ -220,6 +220,12 @@ def pre_push_steps(changed):
         steps.append(Step('multiplayer image', None if system is None else
                           f'nix eval --raw .#packages.{system}.image-multiplayer.drvPath',
                           tools=('nix',)))
+    if touches(changed, 'infra/packages/scene-insights.nix', 'infra/packages/default.nix',
+               'infra/containers/images.nix', '.github/workflows/scene-insights-images.yml'):
+        system = image_system()
+        steps.append(Step('scene-insights image', None if system is None else
+                          f'nix eval --raw .#packages.{system}.image-scene-insights.drvPath',
+                          tools=('nix',)))
     bevy = triggered('bevy-explorer-ci.yml', changed, event='push')
     if bevy:
         steps.append(Step('bevy-explorer formatting', 'cd rendering/bevy-explorer/source && cargo fmt --all -- --check', tools=('cargo',)))
