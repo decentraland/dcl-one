@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { alphaTextureAlpha, alphaTextureGrey, decodePng, Image, lump, ribbon, TEXTURES } from '../tools/textures'
+import { alphaTextureAlpha, alphaTextureGrey, decodePng, encodePng, Image, isLfsPointer, lump, ribbon, TEXTURES } from '../tools/textures'
 
 const texel = ({ width, rgba }: Image, x: number, y: number) => rgba.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)
 
@@ -38,14 +38,25 @@ test('the lump is white, opaque out to half its size and clear at its edge', () 
   assert.equal(texel(image, 0, 0)[3], 0, 'clear in its corner')
 })
 
-// Git LFS keeps the textures; a checkout without them has pointer files, which this test skips.
+test('a Git LFS pointer is told apart from a texture and from any other file', () => {
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 703\n`
+  assert.equal(isLfsPointer(Buffer.from(pointer)), true)
+  assert.equal(isLfsPointer(encodePng(lump())), false)
+  assert.equal(isLfsPointer(Buffer.from('not a texture')), false)
+  assert.equal(isLfsPointer(Buffer.from(pointer.replace('spec/v1', 'spec/v9'))), false)
+})
+
+// Git LFS keeps the textures; a checkout without them has pointer files, for which this test skips. Any other file
+// that is not the tool's PNG fails it.
 test('the textures in assets/textures are the ones tools/textures.ts draws', (t) => {
   for (const [name, draw] of Object.entries(TEXTURES)) {
-    const file = decodePng(readFileSync(join(process.cwd(), 'assets', 'textures', name)))
-    if (file === undefined) {
-      t.skip(`${name} is not a PNG the tool wrote (a Git LFS pointer?)`)
+    const bytes = readFileSync(join(process.cwd(), 'assets', 'textures', name))
+    if (isLfsPointer(bytes)) {
+      t.skip(`${name} is a Git LFS pointer`)
       continue
     }
+    const file = decodePng(bytes)
+    assert.ok(file !== undefined, `${name} is not a PNG the tool writes`)
     assert.deepEqual(file, draw(), name)
   }
 })

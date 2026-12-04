@@ -39,8 +39,8 @@ animator's parameters as the scene derives them from the movement model, with th
 emote rules (`src/animation-parameters.ts`), the locomotion effects' events, intervals and
 emitter pool (`src/locomotion-vfx.ts`), and the texels of the textures the scene draws itself
 (`tools/textures.ts`), as the engine reads them. Where Git LFS has fetched those textures, a test
-also checks that the files in `assets/textures` are the tool's; `node tools/write-textures.ts`
-writes them again.
+also checks that the files in `assets/textures` are the tool's; it skips a Git LFS pointer and
+fails on any other file. `node tools/write-textures.ts` writes them again.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.

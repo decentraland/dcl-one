@@ -74,7 +74,15 @@ export function encodePng({ width, height, rgba }: Image): Buffer {
   return Buffer.concat([SIGNATURE, chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', new Uint8Array())])
 }
 
-// The image of a PNG that encodePng wrote; undefined for any other file, such as a Git LFS pointer.
+// The first line of a Git LFS pointer file.
+const LFS_POINTER = 'version https://git-lfs.github.com/spec/v1\n'
+
+// Whether a file is a Git LFS pointer: what a checkout without the LFS objects has in place of a texture.
+export function isLfsPointer(file: Buffer): boolean {
+  return file.toString('latin1', 0, LFS_POINTER.length) === LFS_POINTER
+}
+
+// The image of a PNG that encodePng wrote; undefined for any other file.
 export function decodePng(file: Buffer): Image | undefined {
   if (!file.subarray(0, 8).equals(SIGNATURE)) return undefined
   let width = 0, height = 0
