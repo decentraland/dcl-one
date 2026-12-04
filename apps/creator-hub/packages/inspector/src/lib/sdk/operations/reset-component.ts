@@ -52,7 +52,10 @@ export function resetComponent(engine: IEngine) {
     if (current === null) return;
     const { id, parent, src } = current;
 
-    const value = lww.createOrReplace(entity, getInitialValue(lww.componentName) as Resettable);
+    const value = lww.createOrReplace(
+      entity,
+      getInitialValue(lww.componentName, entity) as Resettable,
+    );
 
     if (COMPONENTS_WITH_ID.includes(lww.componentName)) {
       value.id = id;
