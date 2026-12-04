@@ -192,3 +192,31 @@ describe('a stream-started toast', () => {
     expect(s.notifications.toggle).not.toHaveBeenCalled()
   })
 })
+
+describe('event notification toasts', () => {
+  const event = (id: string) => notif(id, { type: 'events_started', metadata: { title: `Event ${id}`, description: 'The community event has started.' } })
+
+  it('draws an event as the floating EventEntry', () => {
+    host()
+    act(() => queueNotificationToasts([event('a')]))
+    expect(screen.getByText('Event a').closest('[data-event-entry]')).toHaveAttribute('data-event-entry', 'floating')
+  })
+
+  it('opens the notifications panel from the toast and shows the next one', () => {
+    const n = host()
+    act(() => queueNotificationToasts([event('a'), event('b')]))
+    act(() => screen.getByRole('button', { name: /^Event a/ }).click())
+    expect(vi.mocked(n.toggle)).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Event b')).toBeTruthy()
+  })
+
+  it('dismisses the toast without opening the panel and shows the next one', () => {
+    const n = host()
+    act(() => queueNotificationToasts([event('a'), event('b')]))
+    act(() => screen.getByRole('button', { name: 'Dismiss notification' }).click())
+    expect(vi.mocked(n.toggle)).not.toHaveBeenCalled()
+    expect(screen.queryByText('Event a')).toBeNull()
+    expect(screen.getByText('Event b')).toBeTruthy()
+  })
+})
+
