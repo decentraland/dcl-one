@@ -15876,11 +15876,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.module.css",
-      "sha256": "841d85426314d18d43b5dfd2fcfc067b4fb922a7c853c951a39737fbdbfc33cc"
+      "sha256": "499bdeeb8422e52227fa6f1b94b08f4f6ce8ad64c554ab5b36d453d7555f8588"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
-      "sha256": "a6b1440016e95ad7c38086bfdc0ce7c8f15183ac0ac1267818087fa3c727271b"
+      "sha256": "362ac1e30bfcc29a9572b9d82c903ba31885a7909a5037036cb9683aec36e1b0"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
