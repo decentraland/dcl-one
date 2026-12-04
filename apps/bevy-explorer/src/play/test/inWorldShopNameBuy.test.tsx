@@ -62,7 +62,7 @@ let balanceReads = 0
  * a shell from before codes), and BUY NAME refused when said, or busy (`busy`, SHOP_BUSY's coded answer unless
  * said) once `busyAfter` of them have opened (their dialog is up).
  */
-function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: number; busy?: () => Error; codedErrors?: boolean; status?: unknown[]; legacyJournal?: boolean; readJournal?: () => Promise<unknown>; ethereumMana?: 'selector' | 'credits' } = {}): void {
+function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: number; busy?: () => Error; codedErrors?: boolean; status?: unknown[]; legacyJournal?: boolean; readJournal?: () => Promise<unknown>; ethereumMana?: 'selector' | 'credits'; liveReply?: () => Promise<unknown>; refuseLive?: boolean } = {}): void {
   let opened = 0
   shell.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'shop.capabilities') {
@@ -76,6 +76,8 @@ function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: n
       if (opts.refuse) throw new Error('NAMEs are not bought here')
       if (opts.busyAfter != null && opened >= opts.busyAfter) throw (opts.busy ?? shopBusy)()
       opened++
+      if (params?.mode === 'live' && opts.refuseLive) throw new Error('This wallet can’t register a NAME with Ethereum MANA here.')
+      if (params?.mode === 'live' && opts.liveReply) return opts.liveReply()
       if (params?.mode === 'live' && opts.ethereumMana === 'credits') return { v: 1, operation: 'n1', buyer: BUYER, state: 'cancelled', items: [], name: params?.name, mode: 'live', next: 'credits' }
       return { v: 1, operation: 'n1', buyer: BUYER, state: 'reviewing', items: [], name: params?.name, mode: params?.mode }
     }
@@ -297,6 +299,65 @@ describe('CLAIM NAME in the web shell', () => {
       nameEvent({ mode: 'live', state: 'cancelled', next: 'credits' })
     }
     expect(await screen.findByText('You will be redirected to the web Shop')).toBeVisible()
+  })
+
+  const nameRequests = () => buyNameCalls().map(([, params]) => params)
+  const nameReads = () => shell.request.mock.calls.filter(([method]) => method === 'shop.nameStatus').length
+
+  it.each(['check', 'continue'] as const)('sends an allowed same-NAME web retry to its own choice even with Ethereum MANA offered: %s', async pick => {
+    serve()
+    const operation = '0b6f2d9e-3c1a-4f7e-9a2b-5c8d1e4f6a7b'
+    const allowed = { v: 1, buyer: BUYER, name: 'Carolo', mode: 'live', items: [], state: 'pending', operation, hold: 'label', retry: 'web' }
+    answerShell(undefined, { ethereumMana: 'selector', readJournal: async () => ({ v: 1, buyer: BUYER, operations: [allowed] }) })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderShop()
+    await claimName()
+    const dialog = await screen.findByRole('dialog')
+    expect(nameRequests()).toEqual([])
+    const reads = nameReads()
+    await userEvent.click(within(dialog).getByRole('button', { name: pick === 'check' ? 'CHECK EARLIER REQUEST' : 'CONTINUE' }))
+    if (pick === 'check') {
+      await waitFor(() => expect(nameRequests()).toEqual([expect.objectContaining({ mode: 'live', operation })]))
+      expect(open).not.toHaveBeenCalled()
+    } else {
+      await waitFor(() => expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop/names?name=Carolo'), '_blank', 'noopener'))
+      expect(nameReads()).toBeGreaterThan(reads)
+      expect(nameRequests()).toEqual([])
+    }
+  })
+
+  it('drops a Credits pick, as an event or as the answer, that arrives after an account change', async () => {
+    serve()
+    answerShell(undefined, { ethereumMana: 'selector' })
+    const shop = renderShop()
+    await claimName()
+    await waitFor(() => expect(nameRequests()).toHaveLength(1))
+    shop.switchBuyer('0x' + '9'.repeat(40))
+    nameEvent({ mode: 'live', state: 'cancelled', next: 'credits' })
+    await settle()
+    expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
+  })
+
+  it('drops a Credits answer delayed past an account change', async () => {
+    serve()
+    let answer!: (reply: unknown) => void
+    answerShell(undefined, { ethereumMana: 'selector', liveReply: () => new Promise(resolve => { answer = resolve }) })
+    const shop = renderShop()
+    await claimName()
+    await waitFor(() => expect(answer).toBeTypeOf('function'))
+    shop.switchBuyer('0x' + '9'.repeat(40))
+    await act(async () => answer({ v: 1, operation: 'n1', buyer: BUYER, state: 'cancelled', items: [], name: 'Carolo', mode: 'live', next: 'credits' }))
+    await settle()
+    expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
+  })
+
+  it('reads the journal again and goes on with Credits when the shell refuses the Ethereum MANA review', async () => {
+    serve()
+    answerShell(undefined, { ethereumMana: 'selector', refuseLive: true })
+    renderShop()
+    await claimName()
+    expect(await screen.findByText('You will be redirected to the web Shop')).toBeVisible()
+    expect(nameReads()).toBe(2)
   })
 
   it('narrows only the holds present in a fresh journal and rechecks on web Continue', async () => {

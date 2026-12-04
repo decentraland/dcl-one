@@ -220,6 +220,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const nameClaimSession = useRef({ buyer: journalBuyer })
   if (nameClaimSession.current.buyer !== journalBuyer) nameClaimSession.current = { buyer: journalBuyer }
   useEffect(() => () => { nameClaimSession.current = { ...nameClaimSession.current } }, [shop.open])
+  // The claim whose mainnet review the shell is showing: a Credits pick there continues only for that claim, still on screen.
+  const nameSelector = useRef<{ name: string; session: typeof nameClaimSession.current } | null>(null)
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: ['shop', 'purchase'] })
   }, [loginAddress, queryClient])
@@ -317,8 +319,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const purchase = useShopPurchase(() => onNavigate('backpack'), {
     onPreviewName: previewName,
     observed: observedNames,
-    // The buyer picked Credits in a mainnet NAME's Choose your payment method.
-    onCreditsName: (name) => void buyNameWithCredits(name, undefined, nameClaimSession.current)
+    // The buyer picked Credits in a mainnet NAME's Choose your payment method: only for the claim that opened it, for its
+    // buyer, while that claim is still the one on screen (no account change, the Shop not reopened).
+    onCreditsName: (name, buyer) => {
+      const opened = nameSelector.current
+      nameSelector.current = null
+      if (!opened || opened.name !== name.toLowerCase() || opened.session !== nameClaimSession.current || opened.session.buyer !== buyer) return
+      void buyNameWithCredits(name, undefined, opened.session)
+    }
   })
   // A guest login's cart is the signed-out one, which the account takes over once one signs in.
   const cartAccount = capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null)
@@ -656,6 +664,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }
   /** `name` bought with Credits: their simulation where this build has one, else the web Shop. */
   const buyNameWithCredits = async (name: string, input: PressedWith | undefined, session: typeof nameClaimSession.current): Promise<void> => {
+    if (nameClaimSession.current !== session) return
     const clear = (): Promise<boolean> => nameClear(name, session, input)
     if (capabilities?.namesMode === 'simulation') {
       const opening = await purchase.buyName(name, 'simulation', input)
@@ -694,10 +703,16 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     void (async () => {
       if (!await nameClear(name, session, input)) return
       // A wallet that can pay a NAME with Ethereum MANA: the shell offers Choose your payment method where that MANA pays
-      // it, and answers `credits` where it doesn't.
-      if (capabilities?.nameEthereumMana) {
+      // it, and answers `credits` where it doesn't. Not for a NAME whose web retry the buyer already allowed: that one
+      // goes to its own choice (the web, or checking the earlier request).
+      const retrying = session.buyer != null && observedNames.retryFor(session.buyer, name) !== undefined
+      if (capabilities?.nameEthereumMana && !retrying) {
+        nameSelector.current = { name: name.toLowerCase(), session }
         const opening = await purchase.buyName(name, 'live', input)
-        if (opening !== 'credits') return
+        if (opening === 'opened' || opening === 'busy') return
+        nameSelector.current = null
+        // Refused or unanswered: the journal is read again (a request that did open is found there) before Credits.
+        if (opening === 'unavailable' && !await nameClear(name, session, input)) return
       }
       await buyNameWithCredits(name, input, session)
     })()

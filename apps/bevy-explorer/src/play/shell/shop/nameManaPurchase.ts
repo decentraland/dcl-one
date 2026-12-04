@@ -414,39 +414,52 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         const [{ balance }, chain, credits] = await Promise.all([terms(buyer, name), readChainId(provider!),
           approved ? null : ctx.credits?.(buyer).catch(() => null) ?? null])
         if (!active()) return
-        const handlers = { onClose: close, ...(approved ? { onEndCheckout: endCheckout } : {}) }
-        if (chain !== CHAIN.ETHEREUM) {
-          const view = approved ? { step: 'nameApproved' as const, name, buyer }
-            : { step: 'failed' as const, message: 'Switch to Ethereum Mainnet to continue.', retry: true, switchTo: 'Ethereum Mainnet' }
-          ctx.slot.show(op, view, {
-            ...handlers, onSwitchNetwork: () => {
-              if (active() && ctx.sender(buyer) === provider) void requestChainSwitch(provider!, CHAIN.ETHEREUM).then(review).catch(() => say('Switch to Ethereum Mainnet to continue.'))
-            }
-          })
-          return
-        }
-        // An approval already confirmed for this checkout: what is left is the registration.
+        // An approval already confirmed for this checkout: what is left is the registration, on Ethereum.
         if (approved) {
-          ctx.slot.show(op, { step: 'nameApproved', name, buyer }, { ...handlers, onConfirm: () => void confirm() })
+          const handlers = { onClose: close, onEndCheckout: endCheckout }
+          if (chain !== CHAIN.ETHEREUM) {
+            ctx.slot.show(op, { step: 'nameApproved', name, buyer }, {
+              ...handlers, onSwitchNetwork: () => {
+                if (active() && ctx.sender(buyer) === provider) void requestChainSwitch(provider!, CHAIN.ETHEREUM).then(review).catch(() => say('Switch to Ethereum Mainnet to continue.'))
+              }
+            })
+          } else ctx.slot.show(op, { step: 'nameApproved', name, buyer }, { ...handlers, onConfirm: () => void confirm() })
           return
         }
-        // Ethereum MANA is offered only where it pays the NAME; otherwise the buyer goes straight to Credits.
+        // A new checkout, on whichever network the wallet is: Ethereum MANA is offered only where it pays the NAME, and
+        // otherwise the buyer goes straight to Credits.
         if (balance < NAME_PRICE_WEI) return toCredits()
         const price = credits?.price ?? null, have = credits?.balance ?? null
         ctx.slot.show(op, {
           step: 'method', items: [nameItem(price ?? 0)],
           credits: { price, balance: have, pays: price != null && have != null && have >= price },
           mana: { price: NAME_PRICE_WEI, balance, pays: true, network: 'ethereum' }
-        }, { onClose: close, onPay: method => method === 'mana' ? void confirm() : toCredits(true) })
+        }, { onClose: close, onPay: method => method === 'mana' ? void payWithMana() : toCredits() })
+      }
+      // MANA is sent on Ethereum: a wallet elsewhere is asked to switch first, and the review isn't read again.
+      async function payWithMana() {
+        if (!active() || !provider || ctx.sender(buyer) !== provider) return
+        const onEthereum = async () => await readChainId(provider).catch(() => null) === CHAIN.ETHEREUM
+        if (!await onEthereum()) {
+          const switched = await requestChainSwitch(provider, CHAIN.ETHEREUM).then(onEthereum, () => false)
+          if (!active()) return
+          if (!switched) {
+            ctx.slot.show(op, { step: 'failed', message: 'Switch to Ethereum Mainnet to continue.', retry: true, switchTo: 'Ethereum Mainnet' }, {
+              onClose: close, onSwitchNetwork: () => void payWithMana()
+            })
+            return
+          }
+        }
+        await confirm()
       }
       const nameItem = (credits: number): ShellPurchaseItem => ({ kind: 'name', name, creator: '', rarity: '', credits })
       // Credits, picked here or the only way that pays: the HUD buys it as it does a NAME with Credits (its simulation, or
-      // the web Shop). Picked later, it hears so as an event; at once, in this request's answer.
-      let toCreditsNow = false
-      function toCredits(picked = false) {
+      // the web Shop). Before this request has answered, it hears so in the answer; after, as one event.
+      let toCreditsNow = false, answered = false
+      function toCredits() {
         if (!active()) return
         op.state = 'cancelled'
-        if (picked) ctx.post({ v: 1, type: SHOP_EVENT, buyer, name, mode: 'live', operation: id, items: [], state: 'cancelled', next: 'credits' })
+        if (answered) ctx.post({ v: 1, type: SHOP_EVENT, buyer, name, mode: 'live', operation: id, items: [], state: 'cancelled', next: 'credits' })
         else toCreditsNow = true
         close()
       }
@@ -522,9 +535,11 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           name = record.name
           id = record.id
           await display(record)
+          answered = true
           return nameSnapshot(record)
         }
         await review()
+        answered = true
         return { v: 1 as const, buyer, name, mode: 'live' as const, operation: id, items: [] as [], state: op.state, ...(toCreditsNow ? { next: 'credits' as const } : {}) }
       } catch (e) {
         if (ctx.slot.holds(op)) close()

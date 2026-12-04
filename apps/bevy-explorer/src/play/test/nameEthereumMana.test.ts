@@ -1462,4 +1462,54 @@ describe('mainnet NAME registration', () => {
     await vi.waitFor(() => expect(slot.shown()?.view).toMatchObject({ step: 'namePending', message: 'Ethereum returned no receipt for this transaction.' }))
     expect(slot.shown()!.handlers.onEndCheckout).toBeTypeOf('function')
   })
+
+  // A wallet on `chain` that switches to Ethereum when asked, unless `refuse`.
+  function onChain(provider: ReturnType<typeof setup>['provider'], chain: string, refuse = () => false) {
+    const direct = provider.request.getMockImplementation()!
+    provider.request.mockImplementation(async req => {
+      if (req.method === 'eth_chainId') return chain
+      if (req.method === 'wallet_switchEthereumChain') {
+        if (refuse()) throw Object.assign(Error('User rejected the request.'), { code: 4001 })
+        chain = '0x1'
+        return chain
+      }
+      return direct(req)
+    })
+  }
+  const switches = (provider: ReturnType<typeof setup>['provider']) => provider.request.mock.calls.filter(([r]) => r.method === 'wallet_switchEthereumChain').length
+  const sends = (provider: ReturnType<typeof setup>['provider']) => provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction').length
+
+  it('goes straight to Credits without Ethereum MANA that pays the NAME on any network, in the answer alone', async () => {
+    const { rail, ctx, slot, terms, provider } = setup('direct')
+    onChain(provider, '0x89')
+    terms.mockResolvedValue({ balance: 0n, allowance: 0n })
+    await expect(rail.buy(request)).resolves.toMatchObject({ state: 'cancelled', next: 'credits' })
+    expect(slot.open()).toBe(false)
+    expect(switches(provider)).toBe(0)
+    expect(ctx.post).not.toHaveBeenCalledWith(expect.objectContaining({ next: 'credits' }))
+  })
+
+  it('offers the selector on the wallet’s network: Credits hands off once, MANA switches to Ethereum first', async () => {
+    const credits = setup('direct')
+    onChain(credits.provider, '0x89')
+    await credits.rail.buy(request)
+    expect(credits.slot.shown()?.view).toMatchObject({ step: 'method', mana: { network: 'ethereum' } })
+    credits.slot.shown()!.handlers.onPay!('credits')
+    expect(vi.mocked(credits.ctx.post).mock.calls.filter(([e]) => (e as { next?: string }).next === 'credits')).toHaveLength(1)
+    expect(switches(credits.provider)).toBe(0)
+
+    const mana = setup('direct')
+    let refuse = true
+    onChain(mana.provider, '0x89', () => refuse)
+    await mana.rail.buy(request)
+    mana.slot.shown()!.handlers.onPay!('mana')
+    // Refused: the switch is offered again, and nothing is sent.
+    await vi.waitFor(() => expect(mana.slot.shown()?.view).toMatchObject({ step: 'failed', switchTo: 'Ethereum Mainnet' }))
+    expect(sends(mana.provider)).toBe(0)
+    refuse = false
+    mana.slot.shown()!.handlers.onSwitchNetwork!()
+    await vi.waitFor(() => expect(sends(mana.provider)).toBe(1))
+    expect(switches(mana.provider)).toBe(2)
+    expect(vi.mocked(mana.ctx.post).mock.calls.filter(([e]) => (e as { next?: string }).next === 'credits')).toHaveLength(0)
+  })
 })
