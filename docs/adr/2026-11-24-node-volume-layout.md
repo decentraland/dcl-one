@@ -1,172 +1,154 @@
-# ADR: One volume root, namespaces named for their data, and access through the storage crate
+# ADR: Shared files, pod-local work and retained node state
 
 - Status: Proposed
 - Date: 2026-11-24
+- Revised: 2026-12-04
 
 ## Context
 
-The node keeps files on local disk in several places, and each grew its own
-name, setting and access code:
-
-- **The blob store.** `STORAGE_ROOT_FOLDER` holds one hash-addressed tree,
-  `contents/`, shared by every area that stores a blob (content, worlds,
-  explore, social, comms, shop and the camera reel). A `tmp/` beside it
-  holds `content-uploads` and `worlds-uploads`. The `storage` crate that
-  owns it began as the content server's store and still carries that name
-  in its layout.
-- **Path-keyed stores outside it.** The asset-bundle cache
-  (`AB_CDN_CACHE_DIR`), the imposter store (`BVIMPOSTERS_STORE_ROOT`), the
-  profile-image render scratch (`PROFILE_IMAGES_CACHE_DIR`) and badge art
-  (`BADGES_ASSETS_DIR`) are siblings of the blob root, each with its own
-  temporary-file convention. Pulse keeps a replay journal at a path relative
-  to its working directory.
-- **Readers by path.** The gateway's nginx serves `contents/<shard>/<cid>`
-  from the same mount, the snapshot writer and one worlds check resolve blob
-  paths themselves, and the import tooling repeats the layout in Python.
-
-Three problems follow:
-
-- Directory names mix what the data is (`contents`, `profile-images`) with
-  which service wrote it (`content-uploads`, `worlds-uploads`,
-  `bvimposters`). A
-  service name says nothing about how the files are served, backed up or
-  collected, and it goes stale when a responsibility moves between areas.
-- Settings that name a directory end in `_FOLDER`, `_DIR`, `_ROOT`,
-  `_WORKDIR` or `_PATH`, and the roots are independent, so a deployment that
-  mounts only the blob root silently loses the others.
-- Nothing states which directories an operator must back up and which the
-  node rebuilds.
+The Catalyst API image sets `STORAGE_ROOT_FOLDER=/data/content`. In the
+Kubernetes deployment, a pod-local gp3 volume backs `/data`. Two nested
+mounts, `/data/content/contents` and `/data/content/item-files`, use separate
+access points on Amazon S3 Files. A pod replacement preserves files under
+those two mounts and discards its local upload spools and caches. Pulse runs
+separately and needs its replay history when its pod is replaced.
+[API image](../../infra/containers/images.nix) · [Deployment and mount layout](https://github.com/decentraland/dcl-one-infra/blob/118d8a9b61e2a0c829d1479ff3f89dc9fbae7030/README.md#L790-L800)
 
 ## Decision
 
-- **One root.** Everything the node persists on disk lives under
-  `STORAGE_ROOT_FOLDER`. A deployment mounts one volume there. A setting
-  that names another directory is an optional override whose default is a
-  path under the root.
-- **Four classes at the top level, named for how the files are kept.** The
-  class decides backup, collection and who may read by path:
+Name each namespace for its data. Use four absolute prefixes in containers.
+The storage crate declares each namespace's owner, key format, readers,
+writers, required filesystem operations, cleanup policy and backing store.
+Callers receive a handle for the namespace. A shared mount gives replicas
+access to the same bytes. The domain still decides which callers may read them.
 
-  | Class | Holds | Backed up | Removed by |
-  | --- | --- | --- | --- |
-  | `blobs/` | Hash-addressed files a database row names | Yes | The collector, when no row names them |
-  | `files/` | Path-keyed files the node cannot rebuild | Yes | Their owner's own writes |
-  | `cache/` | Files the node can fetch or render again | No | Eviction, or the operator at any time |
-  | `tmp/` | Spools and scratch of work in flight | No | A sweep of anything older than its window |
+| Prefix | Placement | Lifetime |
+| --- | --- | --- |
+| `/shared` | An explicit shared, durable mount for each child namespace | Survives pod replacement. Include authoritative files in point-in-time recovery. |
+| `/cache` | Pod-local EBS | Completed artifacts with a known origin or rebuild procedure. Each pod evicts its own entries. |
+| `/scratch` | Pod-local EBS, on the same volume as the caches | Work owned by a request or job. Reclaim recognized abandoned work after its recovery window. |
+| `/state` | A retained volume bound to the logical owner | Survives replacement of its single writer. Recovery follows the owner's protocol. |
 
-- **Namespaces named for the data.** Under a class, a directory is named
-  for what it holds, in lowercase words joined by hyphens, never for the
-  crate, process or upstream service that writes it. Two areas that store
-  the same kind of data use the same namespace.
+### Where the bytes go
 
-  | Namespace | Holds | Today |
-  | --- | --- | --- |
-  | `blobs/contents` | Every area's public, content-addressed files | `contents` |
-  | `blobs/item-files` | Wearable and emote files, private until published | None yet |
-  | `files/badge-art` | Badge images and models | `BADGES_ASSETS_DIR` |
-  | `cache/asset-bundles` | Converted asset bundles | `AB_CDN_CACHE_DIR` |
-  | `cache/imposters` | Scene imposter archives | `BVIMPOSTERS_STORE_ROOT` |
-  | `tmp/entity-uploads` | Entity deployments being received | `tmp/content-uploads` |
-  | `tmp/scene-uploads` | World scene deployments being received | `tmp/worlds-uploads` |
-  | `tmp/item-videos` | Item videos being received | None yet |
-  | `tmp/avatar-renders` | Profile-image render work | `PROFILE_IMAGES_CACHE_DIR` |
-  | `files/replay-journal` | Pulse's handshake replay journal | `PULSE_REPLAY_STATE_PATH` |
+| Data | Current path or setting | Proposed container path |
+| --- | --- | --- |
+| Catalyst entities and files, world scene assets, published snapshots and content-route media | `/data/content/contents/<shard>/<cid>` | `/shared/content/<shard>/<cid>` |
+| Private Builder wearable and emote assets, including accepted item videos | `/data/content/item-files/<shard>/<cid>` | `/shared/item-files/<shard>/<cid>` |
+| Badge images and models | `BADGES_ASSETS_DIR/<catalog-path>` when configured | `/shared/badge-art/<catalog-path>` |
+| Player-report attachments | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads |
+| Asset bundles and completed imposter archives | `AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT` | `/cache/asset-bundles`, `/cache/imposters` |
+| Incoming entity, world scene and item video uploads | `/data/content/tmp/{content-uploads,worlds-uploads,item-videos}` by default | `/scratch/entity-uploads`, `/scratch/world-scene-uploads`, `/scratch/item-video-uploads` |
+| Peer snapshot download in progress | Staging file in the shared content shard | `/scratch/peer-snapshots` |
+| Avatar render work | `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting under `PROFILE_IMAGES_CACHE_DIR` | `/scratch/avatar-renders` |
+| Imposter bake work, markers and locks | Under `BVIMPOSTERS_STORE_ROOT/bake` | `/scratch/imposter-bakes`, retaining the baker's local ownership and recovery rules |
+| Pulse handshake replay journal, lock and compaction files | `PULSE_REPLAY_STATE_PATH`, currently `/tmp/pulse-replay.tsv` in Kubernetes | `/state/pulse-replay/journal.tsv` and its siblings on a retained single-writer EBS claim |
 
-- **A new blob tree needs a reason the shared one cannot meet.**
-  `blobs/contents` stays one shared, sharded tree that keeps its
-  `<shard>/<cid>` layout, with ownership recorded only in the database
-  columns the collector reads, so identical bytes are stored once.
-  A separate tree exists only where files must not be reachable by the
-  routes and the gateway alias that serve `contents`, as item files must
-  not be.
-- **Access through the storage crate.** The `storage` crate declares every
-  namespace in one list, with its class, and hands out the handle that
-  reads and writes it: a blob tree, an upload spool or a keyed file cache.
-  No other crate joins a path under the root, and none reads another
-  namespace's files by path. A test holds the list to the directories the
-  code opens, as it holds the list of blob writers.
-- **Readers outside the process are declared.** A namespace another
-  container reads by path is marked so in that list. Today that is
-  `blobs/contents` alone, which the gateway serves. Its
-  `<shard>/<cid>` shape is a contract and changes only with the gateway and
-  the import tooling in the same change.
-- **Rules for a namespace's writers and readers.** Each holds for every
-  namespace of its kind, present and new:
-  - *A hash-addressed file is named by the node.* The node hashes the bytes
-    it received and stores them under that hash; a name a client sent is
-    only compared with it. Two writers that store the same name therefore
-    store the same bytes, and neither can replace the other's.
-  - *A blob never changes.* Under `blobs/`, nothing writes into, truncates
-    or replaces a file under its final name. A changed model or image is a
-    new file under a new name, and the old one stays until no row names it.
-  - *A row gives a file its meaning.* A writer stores the bytes, then
-    commits the row that names them, holding the store's shared lock so
-    the collector can't remove them in between. Every column that names a
-    blob is in the collector's list, and only the collector unlinks a blob.
-  - *Knowing a hash grants nothing.* A file goes into a tree every route
-    serves only if anyone may read it. A file with readers goes into a tree
-    of its own, is served only after an access decision on the row that
-    names it, and its presence is never reported to a caller who may not
-    read it, including by an upload that skips bytes the node already
-    holds.
-  - *Publishing copies through the destination's writer.* A file moves
-    from one namespace to another only as an upload to the destination,
-    which hashes, validates and bounds it as any other. No namespace links
-    to, renames from or reads another's files.
-  - *A path-keyed file has one owner and a checked key.* One area writes a
-    `files/` or `cache/` namespace. The storage crate builds each path, and
-    a segment that comes from a request, as a badge art path does, is
-    validated by it before it is joined.
-  - *A path-keyed file is replaced whole.* A write under `files/` or
-    `cache/` lands under a temporary name and is renamed over its target,
-    so a reader sees the old file or the new one, never part of either.
-    `cache/` entries are also evicted. The replay journal is the one file
-    written in place: its owner appends to it, and compacts it by renaming
-    a replacement over it.
-  - *Every writer is bounded.* A write is charged to a bound on its caller
-    before its body is read. A `cache/` namespace has a size bound and
-    evicts; a `tmp/` entry belongs to one request or job and is swept once
-    older than its window.
-  - *Names are stable and unknown files stay.* A namespace is never reused
-    for other data, and no code deletes a directory or file it doesn't
-    recognize.
-- **Setting names.** A setting that names a directory ends in `_DIR` and
-  one that names a file in `_PATH`; `_FILE` stays reserved for a secret
-  read from a file. `STORAGE_ROOT_FOLDER` keeps its name, which deployments
-  already set.
-- **Existing nodes move by a recorded step.** A node that holds data under
-  a current name keeps reading it there until an operator command moves
-  each directory to its namespace with a rename on the same filesystem. No
-  startup moves files on its own, and none deletes a directory it does not
-  recognize.
+World permissions, player storage, catalog records and upload receipts stay in
+PostgreSQL. Preserve domain-specific read policies for derived media, including
+moderation on content delivery. Determine the intended delivery scope of each
+MLS payload with its owner before assigning it to a restricted tree.
 
-## Consequences
+### Write and read contracts
 
-- The snapshot writer and the worlds partial-upload check move to the
-  storage crate's handles. The keyed file cache
-  moves from `explore` into `storage`.
-- The gateway's alias, the import tooling's layout and `DATABASE.md`'s
-  backup sections change with `blobs/contents`.
-- `AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT`, `PROFILE_IMAGES_CACHE_DIR`,
-  `BADGES_ASSETS_DIR`, `UPLOAD_SPOOL_FOLDER` and `PULSE_REPLAY_STATE_PATH`
-  become overrides with defaults under the root, renamed to the suffix rule.
-  Pulse runs as its own process, so its journal is under the root only
-  where Pulse mounts the same volume.
-- Deployments that mount several volumes mount one, or keep the overrides.
-- Adding a directory to the node means adding a namespace to the list, with
-  its class, in the same change.
+- **Content-addressed files.** Hash and validate incoming bytes and compare any
+  supplied CID. Preserve the four-hex shard derived from the CID string.
+  Spool request parts locally. To publish a file from EBS, copy it to a unique
+  staging name in the destination shard, sync it, then publish the complete file
+  within that filesystem. Concurrent writers of the same CID converge on verified
+  bytes. An ordinary publish preserves an existing valid blob. A corrupt-file
+  repair verifies the replacement and coordinates with the collector.
+  [Blob writer](../../services/catalyst/storage/src/content.rs)
+- **References and collection.** Use the shared PostgreSQL advisory lock when
+  confirming bytes and committing a reference. A resumable upload acknowledges
+  a batch only once another replica can find its bytes and pending receipt.
+  Reservations carry their own pending state until publication completes. The
+  collector rechecks age and reachability under the exclusive lock, including
+  pending rows, embedded content lists and configured scene pins. Resolve
+  references by namespace and CID so each copy has its own lifetime. Publish
+  between namespaces through the destination writer, including its validation
+  and limits. Restricted routes authorize the owning record before revealing
+  bytes or existence. The optional gateway alias gets read-only access to the
+  content tree and serves only after the application's delivery decision.
+  [Collector](../../services/catalyst/storage/src/gc.rs)
+- **Badge art.** Give `/shared/badge-art` its own access point. For example,
+  `/badges/assets/traveler/starter/2d/normal.png` resolves directly to
+  `/shared/badge-art/traveler/starter/2d/normal.png`. Preserve admin
+  authorization, catalog-path checks and upload format limits. The keyed
+  writer validates each segment, creates the parent directories, writes
+  and syncs a temporary sibling, then renames it over the target. Readers
+  keep the stable URL. The importer uses the same key and replacement rules.
+  [Badge writer](../../services/catalyst/social/src/badges/assets.rs)
+- **Local work.** Charge incoming writes to caller limits before reading the
+  body. Bound combined cache, spool and renderer usage on each pod, leaving
+  room for concurrent uploads. Evict completed cache files before refusing new
+  work. Each pod sweeps its recognized abandoned work while protecting active
+  owners. Keep imposter bake demand, locks and quarantine under the existing
+  process-local ownership policy. A leased collector sweeps destination
+  staging on each shared tree. Preserve unknown files and stable namespace names.
+- **Replay state.** Fence the old Pulse instance before its successor opens
+  the same retained journal. Preserve exclusive locking, append, sync and
+  whole-file compaction. When journal continuity is uncertain, keep admission
+  closed until recovery accounts for previously accepted timestamps. A retained
+  single-AZ volume covers pod replacement. Cross-AZ or multi-active replay
+  authority requires a separate design.
+  [Journal](../../services/catalyst/comms/src/pulse/hardening.rs)
 
-## Alternatives
+## Rollout and recovery
 
-- **Flat namespaces with the class recorded only in code.** Shorter paths,
-  but an operator can't tell from the volume what to back up, and a cleanup
-  by path can't spare what the node cannot rebuild.
-- **A directory for each area.** It names the writer, not the data: it says
-  nothing about how the files are served or collected, it goes stale when a
-  responsibility moves, and under `contents` it stores identical bytes once
-  for each area and breaks the shape the gateway serves.
-- **Independent roots, one setting each.** A deployment that mounts only
-  some of them leaves the others on the container's own disk without an
-  error.
-- **Each area keeps its own file code.** Staging names, sweeps, the
-  collector's lock and the write switches then have to be repeated, and a
-  new store can skip them.
+1. Inventory actual mounts and directory overrides on each writer. Preserve
+   existing settings and standalone filesystem layouts during rollout. Keep
+   `STORAGE_ROOT_FOLDER` as a compatibility input. Bind scratch independently
+   of a blob tree's parent. Keep directory overrides ending in `_DIR`, file
+   overrides in `_PATH`, and `_FILE` for file-backed secrets. In the mounted
+   deployment verify expected durable mount identity before enabling writes.
+2. Mount the **existing** content and item-files claims at the new paths.
+   Preserve their access points, bucket prefixes, shard function and CSI
+   options. Coordinate the image settings, init container, importer and any
+   accelerated gateway. Change direct path consumers to the storage handles
+   and test the namespace registry against those consumers. A physical rename
+   of a directory in S3 Files rewrites backing objects.
+   [S3 Files synchronization](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-synchronization.html)
+3. Provision badge art before its first publication. Point the API and any
+   importer at the new mount. Nodes serving upstream badge URLs can keep that
+   setting. For an installation with locally authored art, copy and verify it
+   before switching the route. Migrate existing report attachments separately:
+   copy and verify, switch authorized readers and writers, then retire old
+   copies with the collector after checking for independent public references.
+4. Drain or retry active local work before switching scratch paths. Verify an
+   origin or rebuild for seeded caches. Transfer the latest Pulse journal with
+   the writer stopped, before the old pod loses its temporary volume. For any
+   copied authoritative data, keep a rollback source and account for writes
+   made after cutover before switching back.
+5. Align database recovery with restorable file versions. Monitor S3 Files
+   export lag and failures. A successful filesystem write can precede export.
+   Protect referenced bytes through the database recovery window, including
+   short-lived blobs. For mutable badge paths recover the version visible at
+   the chosen cutoff. Record how to restore the required credentials and keys.
+
+## Acceptance
+
+- Upload the first batch of a deployment on pod A. Replace it and complete the
+  deployment on pod B. Verify an existing CID and a new CID through both the
+  API and any configured gateway.
+- Exercise interrupted publication, concurrent same-CID writes and GC on each
+  tree. Verify authorized private reads, independent lifetimes for identical
+  public and private bytes, and cleanup on both local and shared volumes.
+- Upload and replace a badge at one URL, read it on another pod, and restore
+  the earlier file version alongside the database. Account for the URL's HTTP
+  cache lifetime when checking a replacement.
+- Replace Pulse while a previously accepted handshake is still in its freshness
+  window and verify its replay is refused. Exercise the missing-volume case.
+- Verify an absent required mount disables its writer and that bounded scratch
+  growth preserves active work. Measure recovery time and missing references
+  in an isolated database-and-files restore before enabling migrated writers.
+
+## Alternatives considered
+
+A single volume makes setup simpler on a standalone node. Extending that
+layout across replicas puts either authoritative files on disposable disks
+or process-local queues and eviction on shared storage. Per-namespace override
+paths remain useful for self-hosting when their ownership and durability are
+explicit. A service directory per writer would duplicate world and Catalyst
+content that already shares a CID. Keeping the existing shared trees preserves
+deduplication and avoids a corpus-wide migration.
