@@ -469,6 +469,10 @@ impl TextureResolver<'_, '_> {
                     .user_id
                     .as_h160()
                     .ok_or(TextureResolveError::AvatarNotFound)?;
+                // no face, or one whose image waits to be asked for again
+                if self.profiles.face_url(h160) == Some("") {
+                    return Err(TextureResolveError::AvatarNotFound);
+                }
                 let image = self
                     .profiles
                     .get_image(h160)
@@ -953,9 +957,14 @@ fn update_loading_materials(
     mut commands: Commands,
     mut mats: ResMut<Assets<SceneMaterial>>,
     asset_server: Res<AssetServer>,
-    q: Query<(Entity, &MeshMaterial3dLoading)>,
+    q: Query<(
+        Entity,
+        &MeshMaterial3dLoading,
+        Option<&AvatarMaterialSource>,
+    )>,
+    mut profiles: ProfileManager,
 ) {
-    for (entity, loading) in q.iter() {
+    for (entity, loading, avatars) in q.iter() {
         let h_mat = loading.0.id();
         let Some(mat) = mats.get(h_mat) else {
             continue;
@@ -1007,11 +1016,15 @@ fn update_loading_materials(
                         continue;
                     };
                     if asset_server.load_state(h_texture.id()).is_failed() {
-                        warn!(
-                            "{:?} removing missing texture {:?}",
-                            h_mat,
-                            asset_server.get_path(h_texture)
-                        );
+                        let path = asset_server.get_path(h_texture);
+                        warn!("{:?} removing missing texture {:?}", h_mat, path);
+                        // a face's image that is not there yet is asked for again: the
+                        // material is made again when the profile reads as having it
+                        if let (Some(avatars), Some(path)) = (avatars, &path) {
+                            for (address, _) in &avatars.0 {
+                                profiles.face_failed(*address, path.path());
+                            }
+                        }
                         *item = None;
                     }
                 }

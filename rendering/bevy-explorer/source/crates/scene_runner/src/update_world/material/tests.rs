@@ -599,6 +599,46 @@ fn a_material_changed_to_no_avatar_texture_stops_following_the_profile() {
     assert_eq!(drawn(&app, entity).0, plain);
 }
 
+/// The face url the profile cache reads for `address`.
+fn face_read(app: &mut App, address: &str) -> Option<String> {
+    let address = address.as_h160().unwrap();
+    app.world_mut()
+        .run_system_once(move |profiles: ProfileManager| {
+            profiles.face_url(address).map(str::to_owned)
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_face_image_that_fails_to_load_is_reported_and_the_material_made_without_it() {
+    // the face's image has no file here, so its load fails
+    let (mut app, root) = material_app();
+    let face = "https://cdn.example/entities/bafy/face.png";
+    publish(&mut app, OWNER, 1, face);
+    let entity = app
+        .world_mut()
+        .spawn((container(root), avatar_material(OWNER)))
+        .id();
+
+    // the profile reads as having no face while its image waits to be asked for again
+    let mut updates = 0;
+    while face_read(&mut app, OWNER).as_deref() != Some("") {
+        updates += 1;
+        assert!(updates < 2_000, "the failed image was not reported");
+        std::thread::sleep(Duration::from_millis(1));
+        app.update();
+    }
+
+    // so the material is made again as one of a profile without a face, which the end of
+    // the wait makes stale
+    app.update();
+    app.update();
+    assert!(drawn(&app, entity).1.is_none());
+    let source = app.world().get::<AvatarMaterialSource>(entity).unwrap();
+    assert_eq!(source.0, [(OWNER.as_h160().unwrap(), String::new())]);
+    assert_eq!(face_read(&mut app, OWNER).as_deref(), Some(""));
+}
+
 // the material cache
 fn material_id(materials: &mut Assets<SceneMaterial>) -> AssetId<SceneMaterial> {
     materials

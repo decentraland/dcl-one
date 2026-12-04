@@ -135,6 +135,14 @@ const PROFILE_REQUEST_BATCH: usize = 100;
 /// it). Live foreign players touch their entry every frame, so this only reaps departed
 /// peers and addresses scenes/ui asked about once.
 const PROFILE_EVICT_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+/// How many times the image of a face that failed to load is asked for again.
+const FACE_RETRIES: u8 = 3;
+/// The wait before the first of them; each later wait is twice the one before (12, 24 and 48
+/// seconds). It is longer than the 10 seconds for which the downloader answers a url that
+/// failed from memory, so each ask is a request. A profile's face url is served as soon as the
+/// profile is deployed, and its image once the server has rendered it: between 8 and 26
+/// seconds after the arrival of four first sign-ins, measured on 2026-12-04.
+const FACE_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 
 /// Where held profile data came from. Declared in ascending order of authority so the
 /// derived `Ord` ranks them: an equal-version answer only displaces held data when it
@@ -179,6 +187,17 @@ struct ProfileEntry {
     last_p2p: Option<f64>,
     /// last time anyone read, announced or wrote this entry; drives eviction
     last_access: Option<web_time::Instant>,
+    /// the image of a face failed to load and is asked for again
+    face_retry: Option<FaceRetry>,
+}
+
+struct FaceRetry {
+    /// the face url whose image failed; another face of the address starts over
+    url: String,
+    /// the asks made so far
+    retries: u8,
+    /// when the next one is due; None once it was made
+    at: Option<web_time::Instant>,
 }
 
 impl ProfileEntry {
@@ -188,13 +207,62 @@ impl ProfileEntry {
 
     /// the face url of the held data: empty when the profile has none, None while nothing is
     /// held
-    fn face_url(&self) -> Option<&str> {
+    fn held_face_url(&self) -> Option<&str> {
         match self.profile() {
             Some(profile) => Some(profile.content.face_url()),
             None => self
                 .compact
                 .as_ref()
                 .map(|compact| compact.thumbnail_url.as_str()),
+        }
+    }
+
+    /// the face a reader shows: [`Self::held_face_url`], or none (empty) while the image of
+    /// that face waits to be asked for again
+    fn face_url(&self) -> Option<&str> {
+        let url = self.held_face_url()?;
+        let waits = self
+            .face_retry
+            .as_ref()
+            .is_some_and(|retry| retry.at.is_some() && retry.url == url);
+        Some(if waits { "" } else { url })
+    }
+
+    /// The image of the held face failed to load: it is asked for again after a wait,
+    /// [`FACE_RETRIES`] times for one face. True when the face reads as none until then.
+    fn face_failed(&mut self, now: web_time::Instant) -> bool {
+        let Some(url) = self.held_face_url().filter(|url| !url.is_empty()) else {
+            return false;
+        };
+        let retries = match &self.face_retry {
+            Some(retry) if retry.url == url => {
+                if retry.at.is_some() {
+                    return false;
+                }
+                retry.retries
+            }
+            _ => 0,
+        };
+        if retries >= FACE_RETRIES {
+            return false;
+        }
+        self.face_retry = Some(FaceRetry {
+            url: url.to_owned(),
+            retries,
+            at: Some(now + FACE_RETRY_WAIT * (1 << retries)),
+        });
+        true
+    }
+
+    /// the wait for the face's image is over: true once, as the face reads as held again
+    fn face_retry_due(&mut self, now: web_time::Instant) -> bool {
+        match &mut self.face_retry {
+            Some(retry) if retry.at.is_some_and(|at| at <= now) => {
+                retry.at = None;
+                retry.retries += 1;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -535,6 +603,53 @@ impl ProfileCache {
         true
     }
 
+    /// One pass over the entries. It drops the stale ones, except `local`'s (so a same-version
+    /// local edit isn't replaced by a lagging catalyst answer), ends the waits of the face
+    /// images that are due, and marks the entries whose fetch is due: their addresses are
+    /// returned by the tier of their POST, full then compact.
+    fn sweep(
+        &mut self,
+        now: web_time::Instant,
+        local: Option<Address>,
+    ) -> (Vec<Address>, Vec<Address>) {
+        let compact_unsupported = self.compact_unsupported;
+        let mut full = Vec::new();
+        let mut compact = Vec::new();
+        let mut faces_due = 0;
+        self.entries.retain(|address, entry| {
+            if entry.evictable(now) && Some(*address) != local {
+                debug!("evicting stale profile entry for {address:#x}");
+                return false;
+            }
+            if entry.face_retry_due(now) {
+                faces_due += 1;
+            }
+            if entry.wants_fetch(now) {
+                let tier = entry.fetch_tier(compact_unsupported);
+                entry.fetching = Some(tier);
+                match tier {
+                    ProfileTier::Full => full.push(*address),
+                    ProfileTier::Compact => compact.push(*address),
+                }
+            }
+            true
+        });
+        self.revision = self.revision.wrapping_add(faces_due);
+        (full, compact)
+    }
+
+    /// See [`ProfileEntry::face_failed`]. Counted: the face the address reads as is another.
+    fn face_failed(&mut self, address: Address, now: web_time::Instant) -> bool {
+        let waits = self
+            .entries
+            .get_mut(&address)
+            .is_some_and(|entry| entry.face_failed(now));
+        if waits {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        waits
+    }
+
     /// the catalyst has no compact route: from now on every fetch is full, and the
     /// addresses of the refused POST are due again at once
     fn compact_endpoint_missing(&mut self, addresses: &[Address]) {
@@ -625,11 +740,10 @@ impl ProfileManager<'_, '_> {
         if profile.thumbnail_url.is_empty() {
             return Err(ProfileMissingError);
         }
-        // through the deployment's gateway when one serves profile images
-        let url = common::base_domain::profile_image(&profile.thumbnail_url);
-        let ipfs_path = IpfsPath::new_from_url(&url, "png");
         Ok(Some(
-            self.ipfs.asset_server().load(PathBuf::from(&ipfs_path)),
+            self.ipfs
+                .asset_server()
+                .load(face_image_path(&profile.thumbnail_url)),
         ))
     }
 
@@ -639,9 +753,27 @@ impl ProfileManager<'_, '_> {
     }
 
     /// The face url held for `address`, read without asking for the profile: empty when the
-    /// profile has no face, None while nothing is held.
+    /// profile has no face or while its image waits to be asked for again
+    /// ([`Self::face_failed`]), None while nothing is held.
     pub fn face_url(&self, address: Address) -> Option<&str> {
         self.cache.entries.get(&address)?.face_url()
+    }
+
+    /// Tells the cache that `image` failed to load. When it is the image of the face held for
+    /// `address`, as [`Self::get_image`] loads it, the face reads as none for a wait and then
+    /// as held again, for a reader that follows [`Self::revision`] to ask for the image once
+    /// more: the image of a profile that was just deployed is not there at once. True when the
+    /// wait started; false for another image and once the face's asks are spent.
+    pub fn face_failed(&mut self, address: Address, image: &std::path::Path) -> bool {
+        let held = self
+            .cache
+            .entries
+            .get(&address)
+            .and_then(ProfileEntry::held_face_url);
+        if !held.is_some_and(|url| !url.is_empty() && face_image_path(url) == image) {
+            return false;
+        }
+        self.cache.face_failed(address, web_time::Instant::now())
     }
 
     pub fn get_name(&mut self, address: Address) -> Result<Option<&String>, ProfileMissingError> {
@@ -1141,6 +1273,13 @@ impl CurrentUserProfile {
     }
 }
 
+/// The asset path of a face url's image.
+fn face_image_path(url: &str) -> PathBuf {
+    // through the deployment's gateway when one serves profile images
+    let url = common::base_domain::profile_image(url);
+    PathBuf::from(&IpfsPath::new_from_url(&url, "png"))
+}
+
 fn local_profile_fetch(
     local: Option<Address>,
     address: Address,
@@ -1221,26 +1360,8 @@ fn drive_profile_fetches(
         }
     }
 
-    // evict stale entries, except the local player's (so a same-version local edit isn't
-    // replaced by a lagging catalyst answer), and collect due entries into batches
-    let compact_unsupported = cache.compact_unsupported;
-    let mut full = Vec::new();
-    let mut compact = Vec::new();
-    cache.entries.retain(|address, entry| {
-        if entry.evictable(now) && Some(*address) != local {
-            debug!("evicting stale profile entry for {address:#x}");
-            return false;
-        }
-        if entry.wants_fetch(now) {
-            let tier = entry.fetch_tier(compact_unsupported);
-            entry.fetching = Some(tier);
-            match tier {
-                ProfileTier::Full => full.push(*address),
-                ProfileTier::Compact => compact.push(*address),
-            }
-        }
-        true
-    });
+    // evict stale entries and collect due entries into batches
+    let (full, compact) = cache.sweep(now, local);
     if full.is_empty() && compact.is_empty() {
         return;
     }
@@ -3543,5 +3664,67 @@ mod tests {
         assert!(!cache.land_compact(Address::repeat_byte(0xc3), Some(row), now));
         assert_eq!(cache.revision, 2);
         assert_eq!(cache.entries[&whole].face_url(), Some(""));
+    }
+
+    fn with_face_url(address: Address, version: u32, face: &str) -> UserProfile {
+        let mut profile = profile_of(address, version, "faced");
+        profile.content.avatar.snapshots = Some(AvatarSnapshots {
+            face256: face.to_owned(),
+            body: String::new(),
+        });
+        profile
+    }
+
+    #[test]
+    fn a_face_whose_image_failed_reads_as_none_until_it_is_asked_for_again() {
+        let own = Address::repeat_byte(0xa1);
+        let start = web_time::Instant::now();
+        let mut cache = ProfileCache::default();
+
+        // nothing held, and a profile without a face, have no image to ask for again
+        assert!(!cache.face_failed(own, start));
+        cache.update(profile_of(own, 1, "faceless"));
+        assert!(!cache.face_failed(own, start));
+
+        cache.update(with_face_url(own, 2, "face"));
+        let mut revision = cache.revision;
+        let mut now = start;
+        for retry in 0..FACE_RETRIES {
+            // the image failed: the face reads as none, which a reader is told of
+            assert!(cache.face_failed(own, now));
+            revision += 1;
+            assert_eq!(cache.revision, revision);
+            assert_eq!(cache.entries[&own].face_url(), Some(""));
+            // a second report of the same failure changes nothing
+            assert!(!cache.face_failed(own, now));
+
+            // each wait is twice the one before; until it ends the pass leaves the entry alone
+            let wait = FACE_RETRY_WAIT * (1 << retry);
+            cache.sweep(now + wait - std::time::Duration::from_millis(1), Some(own));
+            assert_eq!(cache.entries[&own].face_url(), Some(""));
+            assert_eq!(cache.revision, revision);
+
+            // then the face reads as held again, once
+            now += wait;
+            cache.sweep(now, Some(own));
+            revision += 1;
+            assert_eq!(cache.revision, revision);
+            assert_eq!(cache.entries[&own].face_url(), Some("face"));
+            cache.sweep(now, Some(own));
+            assert_eq!(cache.revision, revision);
+        }
+
+        // the asks for this face are spent: it stays as it reads, failed or not
+        assert!(!cache.face_failed(own, now));
+        assert_eq!(cache.entries[&own].face_url(), Some("face"));
+        assert_eq!(cache.revision, revision);
+
+        // another face of the same address starts over, and a wait for the previous one
+        // does not hide it
+        cache.update(with_face_url(own, 3, "next"));
+        assert!(cache.face_failed(own, now));
+        assert_eq!(cache.entries[&own].face_url(), Some(""));
+        cache.update(with_face_url(own, 4, "latest"));
+        assert_eq!(cache.entries[&own].face_url(), Some("latest"));
     }
 }
