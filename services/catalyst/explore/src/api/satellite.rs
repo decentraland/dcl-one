@@ -1120,6 +1120,16 @@ async fn mirror_region(
             touch_region(&state.pool, cx, cy, variant).await?;
             Ok(RegionOutcome::NotModified)
         }
+        // Some buckets use 403 for missing keys. A denied request cannot establish
+        // that a previously published thumbnail has been removed.
+        Conditional::Missing(StatusCode::FORBIDDEN)
+            if variant == Variant::Thumb && current.is_some() =>
+        {
+            anyhow::bail!(
+                "{} denied access to a previously mirrored thumbnail",
+                mirror::shown(&url)
+            )
+        }
         Conditional::Missing(status) if variant == Variant::Thumb => {
             sqlx::query("DELETE FROM explore.satellite_region WHERE cx = $1 AND cy = $2 AND variant = 'thumb'")
                 .bind(cx)

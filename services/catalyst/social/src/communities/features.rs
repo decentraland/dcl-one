@@ -139,23 +139,22 @@ impl super::State {
     /// One fleet writer publishes the audience-specific document. Each serving
     /// process follows committed publications and local overrides.
     pub fn spawn_flags_job(self: &Arc<Self>, jobs: &Jobs, api: crate::explore::api::Shared) {
-        if !self.flags_configured() {
-            return;
+        if self.flags_configured() {
+            let state = self.clone();
+            let interval = if state.settings.features.interval.is_zero() {
+                Duration::from_secs(240)
+            } else {
+                state.settings.features.interval
+            };
+            jobs.spawn_periodic_leased(
+                "social-dapps-flags",
+                PeriodicCfg::every(interval),
+                move |ctx| {
+                    let (state, api) = (state.clone(), api.clone());
+                    async move { state.refresh_flags_fenced(&api, ctx.fence()).await }
+                },
+            );
         }
-        let state = self.clone();
-        let interval = if state.settings.features.interval.is_zero() {
-            Duration::from_secs(240)
-        } else {
-            state.settings.features.interval
-        };
-        jobs.spawn_periodic_leased(
-            "social-dapps-flags",
-            PeriodicCfg::every(interval),
-            move |ctx| {
-                let (state, api) = (state.clone(), api.clone());
-                async move { state.refresh_flags_fenced(&api, ctx.fence()).await }
-            },
-        );
         let state = self.clone();
         jobs.spawn_periodic(
             "social-dapps-flags-reload",

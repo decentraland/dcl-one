@@ -36,6 +36,7 @@ struct Stub {
     /// "cx/cy.png" / "cx/cy.t.png" -> (bytes, last-modified)
     regions: Mutex<HashMap<String, (Vec<u8>, String)>>,
     failing: Mutex<HashSet<String>>,
+    forbidden: Mutex<HashSet<String>>,
     world: Mutex<Option<(Vec<u8>, String)>>,
     /// "poster/<file>" -> (bytes, content-type)
     posters: Mutex<HashMap<String, (Vec<u8>, String)>>,
@@ -83,6 +84,9 @@ async fn stub_handler(AxState(stub): AxState<Arc<Stub>>, req: Request) -> Respon
         .await
         .unwrap_or_default();
     stub.hit(path.clone());
+    if stub.forbidden.lock().contains(&path) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if stub.failing.lock().contains(&path) {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
@@ -497,6 +501,15 @@ async fn satellite_pass_mirrors_the_listed_regions_rechecks_conditionally_and_se
     assert_eq!(restarted.satellite.region_count(), 2);
     let (_, _, png) = call(&router(restarted), "/satellite/9/273/255", &[]).await;
     assert_eq!(pixel(&png, 128, 128), [10, 10, 200, 255]);
+
+    let thumb_path = "/sat/0/0.t.png";
+    stub.forbidden.lock().insert(thumb_path.into());
+    assert!(satellite::run_pass(&node, &ctx, now()).await.is_err());
+    let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM explore.satellite_region WHERE cx=0 AND cy=0 AND variant='thumb')")
+        .fetch_one(&db.pool).await.unwrap();
+    assert!(held, "access denial must retain the published thumbnail");
+    stub.forbidden.lock().remove(thumb_path);
+    satellite::run_pass(&node, &ctx, now()).await.unwrap();
 
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
