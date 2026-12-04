@@ -261,7 +261,7 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
     let created = match paths.fifo_ids() {
         Ok(ids) => ids,
         Err(e) => {
-            tracing::error!(error = %e, "the control FIFOs are missing at bridge start");
+            tracing::error!(error = %e, "the control FIFOs are missing or not FIFOs at bridge start");
             return;
         }
     };
@@ -278,7 +278,7 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
                 return;
             }
         }
-        let (stdout, stdin) = match open_pair(paths, Some(created)) {
+        let (stdout, stdin) = match open_pair(paths, created) {
             Ok(pair) => pair,
             Err(e) => {
                 tracing::error!(error = %e, "opening the engine's control FIFOs; retrying");
@@ -331,8 +331,8 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
 /// counterpart without blocking, so a failure leaves no thread parked on a FIFO that is still at
 /// its path. A path that stops being a FIFO, or becomes another FIFO, while an open is parked is
 /// an error at once: that open stays parked on the old inode, and the bridge ends.
-/// `created` is the pair the supervisor made; without it only a non-FIFO is noticed.
-fn open_pair(paths: &Paths, created: Option<[(u64, u64); 2]>) -> std::io::Result<(File, File)> {
+/// `created` is the pair the supervisor made.
+fn open_pair(paths: &Paths, created: [(u64, u64); 2]) -> std::io::Result<(File, File)> {
     let (tx, rx) = std::sync::mpsc::channel();
     let spawn_open = |path: PathBuf, write: bool, tx: std::sync::mpsc::Sender<_>| {
         std::thread::spawn(move || {
@@ -357,11 +357,11 @@ fn open_pair(paths: &Paths, created: Option<[(u64, u64); 2]>) -> std::io::Result
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     // a FIFO re-created at the path is still a FIFO: only its inode tells
-                    let replaced = match (paths.fifo_ids(), created) {
-                        (Ok(now), Some(before)) if now != before => {
+                    let replaced = match paths.fifo_ids() {
+                        Ok(now) if now != created => {
                             Some(std::io::Error::other("a control FIFO was re-created"))
                         }
-                        (now, _) => now.err(),
+                        now => now.err(),
                     };
                     if replaced.is_some() || failure.is_some() {
                         release(paths, stdout.is_none(), stdin.is_none());
@@ -709,12 +709,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let paths = Paths::in_dir(&dir);
         paths.create_fifos().unwrap();
+        let created = paths.fifo_ids().unwrap();
         // ctl.in gone: its open fails at once while ctl.out's reader is parked
         std::fs::remove_file(&paths.ctl_in).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let p = paths.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(open_pair(&p, p.fifo_ids().ok()).map(|_| ()));
+            let _ = tx.send(open_pair(&p, created).map(|_| ()));
         });
         let result = rx
             .recv_timeout(Duration::from_secs(5))
@@ -736,7 +737,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let p = paths.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(open_pair(&p, p.fifo_ids().ok()).map(|_| ()));
+            let _ = tx.send(open_pair(&p, p.fifo_ids().unwrap()).map(|_| ()));
         });
         // no engine yet: both opens park on the FIFOs
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
@@ -761,7 +762,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let p = paths.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(open_pair(&p, p.fifo_ids().ok()).map(|_| ()));
+            let _ = tx.send(open_pair(&p, p.fifo_ids().unwrap()).map(|_| ()));
         });
         // no engine yet: both opens park on the FIFOs
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
