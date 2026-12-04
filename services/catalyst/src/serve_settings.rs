@@ -142,6 +142,18 @@ pub(super) fn comms_settings(config: &Config) -> anyhow::Result<comms::gatekeepe
         realm_name: non_empty(&config.node.realm_name),
     })
     .context("LIVEKIT_* / COMMS_* configuration")?;
+    if config.node.comms_cleanup_standby {
+        anyhow::ensure!(
+            config.node.job_leases_enabled,
+            "COMMS_CLEANUP_STANDBY requires JOB_LEASES_ENABLED=true"
+        );
+        let api = reqwest::Url::parse(&settings.livekit.api_url);
+        anyhow::ensure!(
+            settings.livekit.configured
+                && api.is_ok_and(|url| url.has_host() && matches!(url.scheme(), "http" | "https")),
+            "COMMS_CLEANUP_STANDBY requires configured LiveKit credentials and an HTTP(S) API host"
+        );
+    }
     settings.validate_webhook_startup(config.writes.social_writes_enabled)?;
     Ok(settings)
 }
@@ -249,6 +261,41 @@ pub(super) fn referral_settings(config: &Config) -> communities::referral::Setti
 mod tests {
     use super::{builder_settings, comms_settings};
     use crate::config::Config;
+
+    #[test]
+    fn cleanup_standby_requires_leases_livekit_and_nats() {
+        let host = "http://localhost";
+        let broker = "nats://localhost";
+        let key = "standby-test-key";
+        for (leases, api_key, host, broker, expected) in [
+            ("false", key, host, broker, Some("JOB_LEASES_ENABLED")),
+            ("true", "", host, broker, Some("LiveKit")),
+            ("true", key, "", broker, Some("LiveKit")),
+            ("true", key, host, "   ", Some("NATS_URL")),
+            ("true", key, host, broker, None),
+        ] {
+            let config = Config::parse_env_for_tests([
+                ("DATABASE_URL", "postgres:///catalyst"),
+                ("FLEET_JOBS_ENABLED", "false"),
+                ("COMMS_CLEANUP_STANDBY", "true"),
+                ("NATS_URL", broker),
+                ("JOB_LEASES_ENABLED", leases),
+                ("LIVEKIT_ALLOW_DEV_CREDS", "true"),
+                ("LIVEKIT_API_KEY", api_key),
+                ("LIVEKIT_API_SECRET", "standby-test-secret"),
+                ("LIVEKIT_HOST", host),
+                ("LIVEKIT_LIVE_PARTICIPANTS_API_URL", host),
+            ])
+            .unwrap();
+            let settings = config
+                .validate_serve_messaging()
+                .and_then(|()| comms_settings(&config));
+            match expected {
+                Some(key) => assert!(format!("{:#}", settings.unwrap_err()).contains(key)),
+                None => assert!(settings.is_ok()),
+            }
+        }
+    }
 
     #[test]
     fn a_node_running_socials_slack_bot_starts_with_the_curation_notices_off_until_their_channel_is_set()

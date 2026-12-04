@@ -10,7 +10,17 @@ import type { FilterStatus } from '../../../shop/discovery/lib/urlFilters'
 import { RARITIES } from '../../../shop/discovery/lib/rarity'
 import { ShopStatusFilter } from './ShopCatalogueFilters'
 import { ShopFilterSection, ShopRarityFilter } from './ShopCategoryFilter'
+import { ShopSkeletonCards } from './ShopLoading'
 import styles from './ShopMyItemsView.module.css'
+
+/** The owned grid while it loads: the catalogue's skeleton cards in the same grid, announced by `label`. */
+export function ShopInventorySkeleton({ label, count = 10 }: { label: string; count?: number }) {
+  return (
+    <div className={styles.grid} role="status" aria-label={label} data-testid="grid-loading">
+      <ShopSkeletonCards count={count} />
+    </div>
+  )
+}
 
 export function ShopInventoryGrid({
   empty,
@@ -74,8 +84,9 @@ export function ShopInventoryGrid({
   }
   return (
     <>
-      <div className={styles.grid} data-testid="grid">
+      <div className={styles.grid} data-testid="grid" aria-busy={loadingMore || undefined}>
         {children}
+        {loadingMore ? <ShopSkeletonCards count={5} /> : null}
       </div>
       {hasMore && (
         <div className={styles.more}>
@@ -103,7 +114,8 @@ export function ShopInventorySearch({
       value={value}
       onValueChange={onChange}
       onClear={() => onChange('')}
-      leading={<GeneralSearch size={18} />}
+      leading={<GeneralSearch size={20} />}
+      inputClassName={styles.searchInput}
     />
   )
 }

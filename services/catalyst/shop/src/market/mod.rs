@@ -121,6 +121,7 @@ mod rates;
 pub mod readers;
 pub mod rentals;
 pub mod royalty_notices;
+mod category_jobs;
 pub mod sale_fold;
 pub(crate) mod sale_history;
 pub use sale_history::FAMILIES as SALES_REPAIR_METRICS;

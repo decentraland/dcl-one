@@ -25,6 +25,7 @@ import { inWorldCart } from '@dcl/one-ui/apps/shop/cartStore'
 import { beginCartReconcile, confirmCartReconcile, editCartReconcile, useCartReconciliations } from '@dcl/one-ui/apps/shop/purchaseQuery'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { dispatchCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { pending } from '@explorer-core/lib/analytics'
 import { LEGACY_SHOP_BUSY_MESSAGE, SHOP_EVENT, shopBusy } from '@dcl/one-ui/apps/shop/shopProtocol'
 import type { Wearable } from '@explorer-core/engine/protocol'
 import { fakeProfileState } from '@hud/test/harness'
@@ -74,13 +75,13 @@ const listing = (): Record<string, unknown> => ({
   chainId: row.chainId
 })
 
-/** The catalogue (the Golden Armor), and the home's outfits when given. */
-function serveCatalogue(outfits: unknown[] = []): void {
+/** The catalogue (the Golden Armor, or the rows given), and the home's outfits when given. */
+function serveCatalogue(outfits: unknown[] = [], items: Record<string, unknown>[] = [row]): void {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input instanceof Request ? input.url : input), location.href)
-      if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [row], total: 1 })
+      if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: items, total: items.length })
       if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [listing()], total: 1 })
       if (url.pathname.endsWith('/v1/outfits')) return Response.json({ outfits })
       return new Response('', { status: 404 })
@@ -166,6 +167,7 @@ describe('the in-world Shop’s cart', () => {
   })
 
   it('lists the cart: how many of each, the total, and taking one out', async () => {
+    const first = pending().length
     serveCatalogue()
     answerShell()
     renderShop()
@@ -183,6 +185,14 @@ describe('the in-world Shop’s cart', () => {
     await userEvent.click(within(cart).getAllByRole('button', { name: 'Remove Golden Armor' })[0])
     expect(within(cart).getByText('Your cart is empty.')).toBeInTheDocument()
     expect(within(cart).getByRole('button', { name: 'Checkout' })).toBeDisabled()
+    const events = pending().slice(first)
+    expect(events.filter((event) => ['Shop Added To Cart', 'shop_cart_opened', 'Shop Removed From Cart'].includes(event.event))
+      .map((event) => [event.event, event.properties.cart_size, event.properties.platform])).toEqual([
+      ['Shop Added To Cart', 1, 'explorer'],
+      ['Shop Added To Cart', 2, 'explorer'],
+      ['shop_cart_opened', 2, 'explorer'],
+      ['Shop Removed From Cart', 0, 'explorer']
+    ])
   })
 
   it('keeps a guest’s cart for the account that signs in', async () => {
@@ -320,6 +330,59 @@ describe('the in-world Shop’s cart', () => {
     await continueToWeb()
     expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop/items/outfits/o2'), '_blank', 'noopener')
     expect(shell.request).not.toHaveBeenCalledWith('shop.buy', expect.anything())
+  })
+
+  // The Ethereum item at the Golden Armor's address and ID, listed first: credits buy only the Polygon one.
+  const ethereumTwin = { ...row, name: 'Ethereum Armor', network: 'ETHEREUM', chainId: 1 }
+  const lookOn = (network?: string) => ({
+    id: 'o3',
+    name: 'Twin Look',
+    thumbnailHash: '',
+    items: [{ contractAddress: CONTRACT, itemId: '1', ...(network ? { network } : {}) }],
+    gradientFrom: '#ff0000',
+    gradientTo: '#0000ff'
+  })
+
+  for (const [order, rows] of [
+    ['listed first', [ethereumTwin, row]],
+    ['listed second', [row, ethereumTwin]]
+  ] as const) {
+    it(`sends an outfit that names the Ethereum item (${order}) to the web Shop on its BUY, though its Polygon twin sells in credits`, async () => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null)
+      serveCatalogue([lookOn('ETHEREUM')], [...rows])
+      answerShell()
+      renderShop()
+      await userEvent.click(await screen.findByRole('tab', { name: 'All' }))
+      await userEvent.click(await outfitBuy('Twin Look'))
+      await continueToWeb()
+      expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop/items/outfits/o3'), '_blank', 'noopener')
+      expect(shell.request).not.toHaveBeenCalledWith('shop.buy', expect.anything())
+    })
+  }
+
+  it('sends an outfit saved without a network to the web Shop on its BUY when both networks have its item', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    serveCatalogue([lookOn()], [row, ethereumTwin])
+    answerShell()
+    renderShop()
+    await userEvent.click(await screen.findByRole('tab', { name: 'All' }))
+    await userEvent.click(await outfitBuy('Twin Look'))
+    await continueToWeb()
+    expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop/items/outfits/o3'), '_blank', 'noopener')
+    expect(shell.request).not.toHaveBeenCalledWith('shop.buy', expect.anything())
+  })
+
+  it('buys the Polygon item an outfit names on its BUY, past the Ethereum twin listed first', async () => {
+    serveCatalogue([lookOn('MATIC')], [ethereumTwin, row])
+    answerShell()
+    renderShop()
+    await userEvent.click(await screen.findByRole('tab', { name: 'All' }))
+    const buy = await outfitBuy('Twin Look')
+    await waitFor(() => expect(within(buy.parentElement!.parentElement!).getByText('500')).toBeInTheDocument())
+    await userEvent.click(buy)
+    await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buy', expect.anything()))
+    const [, params] = shell.request.mock.calls.find(([m]) => m === 'shop.buy')!
+    expect(params).toMatchObject({ items: [{ contract: CONTRACT, itemId: '1', quantity: 1 }] })
   })
 
   it('sends an outfit to the web Shop when the shell can’t open its purchase', async () => {

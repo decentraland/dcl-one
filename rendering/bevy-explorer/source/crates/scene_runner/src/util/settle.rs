@@ -5,7 +5,8 @@
 use bevy::{diagnostic::FrameCount, prelude::*};
 use common::{
     rpc::RpcResultReceiver,
-    structs::{OutOfWorld, PrimaryUser, ReturnedToWorld},
+    runtime_analytics::LoadingEvent,
+    structs::{OutOfWorld, PrimaryUser},
 };
 use serde_json::{json, Value};
 
@@ -51,7 +52,7 @@ pub fn timeout(timeout_seconds: Option<f32>, default_seconds: f32) -> Result<f32
 
 enum Target {
     /// The parcel scene the player lands in after a teleport. `landed` once a
-    /// [`ReturnedToWorld`] was seen since the teleport.
+    /// [`LoadingEvent::Returned`] was seen since the teleport.
     Arrival { parcel: IVec2, landed: bool },
     /// A new instance of a reloaded scene: any entity for the hash but the one replaced.
     Reload { hash: String, replaced: Entity },
@@ -82,7 +83,7 @@ struct Outcome {
 struct Frame {
     count: u32,
     dt: f32,
-    /// A [`ReturnedToWorld`] arrived this frame.
+    /// A [`LoadingEvent::Returned`] arrived this frame.
     landed: bool,
     out_of_world: bool,
 }
@@ -184,7 +185,7 @@ impl SceneWaits {
 
 pub(super) fn settle_scenes(
     mut waits: ResMut<SceneWaits>,
-    mut returned: EventReader<ReturnedToWorld>,
+    mut returned: EventReader<LoadingEvent>,
     time: Res<Time<Real>>,
     frame: Res<FrameCount>,
     containing: ContainingScene,
@@ -192,7 +193,11 @@ pub(super) fn settle_scenes(
     player: Query<Has<OutOfWorld>, With<PrimaryUser>>,
     scenes: Scenes,
 ) {
-    let landed = returned.read().last().is_some();
+    let landed = returned
+        .read()
+        .filter(|event| matches!(event, LoadingEvent::Returned { .. }))
+        .last()
+        .is_some();
     if waits.0.is_empty() {
         return;
     }
@@ -435,7 +440,7 @@ mod tests {
             .init_resource::<wallet::Wallet>()
             .init_resource::<FrameCount>()
             .init_resource::<Time<Real>>()
-            .add_event::<ReturnedToWorld>()
+            .add_event::<LoadingEvent>()
             .add_systems(Update, settle_scenes);
         app.world_mut().spawn((
             PrimaryUser::default(),
@@ -726,7 +731,12 @@ mod tests {
         assert!(step(&mut app, &mut rx, 0.1).is_none());
 
         app.world_mut().entity_mut(player).remove::<OutOfWorld>();
-        app.world_mut().send_event(ReturnedToWorld::SceneReady);
+        app.world_mut().send_event(LoadingEvent::returned(
+            Entity::PLACEHOLDER,
+            Vec3::ZERO,
+            common::structs::ReturnedToWorld::SceneReady,
+            false,
+        ));
         let reply = step(&mut app, &mut rx, 0.1).unwrap();
         assert_eq!(reply["arrived"], true);
         assert_eq!(reply["sceneReady"], false);
@@ -767,7 +777,12 @@ mod tests {
         assert!(step(&mut app, &mut rx, 0.1).is_none());
 
         // the teleport's release lands the player there without a scene
-        app.world_mut().send_event(ReturnedToWorld::SceneReady);
+        app.world_mut().send_event(LoadingEvent::returned(
+            Entity::PLACEHOLDER,
+            Vec3::ZERO,
+            common::structs::ReturnedToWorld::SceneReady,
+            false,
+        ));
         let reply = step(&mut app, &mut rx, 0.1).unwrap();
         assert_eq!(reply["arrived"], true);
         assert_eq!(reply["sceneReady"], false);
@@ -794,7 +809,12 @@ mod tests {
             request,
             json!({}),
         );
-        app.world_mut().send_event(ReturnedToWorld::SceneReady);
+        app.world_mut().send_event(LoadingEvent::returned(
+            Entity::PLACEHOLDER,
+            Vec3::ZERO,
+            common::structs::ReturnedToWorld::SceneReady,
+            false,
+        ));
         scene(&mut app, "h", 2);
         assert!(step(&mut app, &mut rx, 0.1).is_none());
 
@@ -832,7 +852,12 @@ mod tests {
             request,
             json!({}),
         );
-        app.world_mut().send_event(ReturnedToWorld::SceneReady);
+        app.world_mut().send_event(LoadingEvent::returned(
+            Entity::PLACEHOLDER,
+            Vec3::ZERO,
+            common::structs::ReturnedToWorld::SceneReady,
+            false,
+        ));
         // landed, and the parcel's scene has not spawned
         assert!(step(&mut app, &mut rx, 0.1).is_none());
 
