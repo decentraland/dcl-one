@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 
 use bevy::{
     asset::{weak_handle, RenderAssetUsages},
-    pbr::{ExtendedMaterial, MaterialExtension},
+    pbr::{ExtendedMaterial, MaterialExtension, NotShadowCaster},
     platform::collections::{hash_map::Entry, HashMap},
     prelude::*,
     render::{
@@ -145,6 +145,36 @@ impl SceneMaterialExt for SceneMaterial {
             extension: SceneBound::new_unbounded(),
         }
     }
+}
+
+/// The scene material a glTF mesh is drawn with: a copy of the glTF's own material, bound by
+/// `bound`. Scene models and emote props both go through here, so both drop anisotropy and the
+/// occlusion texture the same way.
+pub fn gltf_scene_material(base: &StandardMaterial, bound: SceneBound) -> SceneMaterial {
+    let mut base = base.clone();
+    // materials with anisotropy were causing issues
+    // see https://github.com/decentraland/bevy-explorer/issues/424
+    base.anisotropy_strength = 0.;
+    // a glTF occlusion texture does not darken the ambient light:
+    // scene materials take it at full strength (see decisions.md)
+    base.occlusion_texture = None;
+    ExtendedMaterial {
+        base,
+        extension: bound,
+    }
+}
+
+/// Draws a glTF mesh with `material`, made by `gltf_scene_material`: an unlit one casts no
+/// shadow.
+pub fn insert_gltf_scene_material(
+    mesh: &mut EntityCommands,
+    material: Handle<SceneMaterial>,
+    materials: &Assets<SceneMaterial>,
+) {
+    if materials.get(&material).is_some_and(|mat| mat.base.unlit) {
+        mesh.try_insert(NotShadowCaster);
+    }
+    mesh.try_insert(MeshMaterial3d(material));
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -1362,5 +1392,52 @@ mod test {
             compiled,
             "no bound_material.wgsl pipeline compiled with a normal map and prepass normals"
         );
+    }
+
+    /// a glTF mesh's scene material, for a scene model and an emote prop alike: the glTF's own
+    /// material without anisotropy or occlusion texture, bound as asked; an unlit one casts no
+    /// shadow
+    #[test]
+    fn a_gltf_material_drops_anisotropy_and_occlusion_and_an_unlit_one_casts_no_shadow() {
+        use bevy::{
+            pbr::NotShadowCaster,
+            prelude::{Assets, Color, Entity, Handle, MeshMaterial3d, StandardMaterial, World},
+        };
+
+        use crate::{
+            gltf_scene_material, insert_gltf_scene_material, SceneBound, SceneMaterial,
+            SCENE_DITHER_CAPSULE,
+        };
+
+        let gltf_material = |unlit| StandardMaterial {
+            base_color: Color::srgb(0.0, 0.5, 1.0),
+            anisotropy_strength: 0.75,
+            occlusion_texture: Some(Handle::default()),
+            unlit,
+            ..Default::default()
+        };
+        let mut world = World::new();
+        let mut materials = Assets::<SceneMaterial>::default();
+        let mut draw = |unlit| -> Entity {
+            let material = gltf_scene_material(
+                &gltf_material(unlit),
+                SceneBound::new_unbounded().with_capsule_dither(),
+            );
+            assert_eq!(material.base.base_color, Color::srgb(0.0, 0.5, 1.0));
+            assert_eq!(material.base.anisotropy_strength, 0.0);
+            assert!(material.base.occlusion_texture.is_none());
+            assert_eq!(material.base.unlit, unlit);
+            assert_ne!(material.extension.data.flags & SCENE_DITHER_CAPSULE, 0);
+            let handle = materials.add(material);
+            let mesh = world.spawn_empty().id();
+            insert_gltf_scene_material(&mut world.commands().entity(mesh), handle, &materials);
+            world.flush();
+            assert!(world.get::<MeshMaterial3d<SceneMaterial>>(mesh).is_some());
+            mesh
+        };
+        let (lit, unlit) = (draw(false), draw(true));
+
+        assert!(world.get::<NotShadowCaster>(lit).is_none());
+        assert!(world.get::<NotShadowCaster>(unlit).is_some());
     }
 }

@@ -19,8 +19,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ShadeSH9` raw. Avatars in shade sit about 4% above a white world surface; that matches Unity
   and is not to be removed.
 - **Without the sky envmap, toon avatars take the view's flat ambient.** Such a view (the
-  Backpack preview, a photo booth) has no Trilight ambient. The Backpack is lit flat; a booth
-  carries a one-light-unit key light, or its avatars would sit at the night floor.
+  Backpack preview, a photo booth) has no Trilight ambient. The Backpack is lit flat, and so are
+  the pictures `avatar_render` takes: a booth has no light of its own, and the cameras that
+  render it carry the flat ambient.
 - **Face features are lit by the ambient alone.** As Unity's facial shader: no sun and no bands,
   so they are brighter than the body at noon and darker at night. A view without the sky envmap
   takes the noon horizon colour, since its flat ambient would light them twentyfold. They keep
@@ -37,9 +38,19 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   line never covers a mesh's emission, so a glowing mesh glows to its edge.
 - **A hovered avatar glows through the shared highlight pass.** Unity's colour, opacity, width
   and 0.1 s fade, through the pass scene entities use, so the glow shows through what stands in
-  front and ignores the camera dither and the ghost reveal. Kept differences: every opaque or
-  alpha-tested mesh under the player glows, an emote's props included, where Unity lists the
-  wearables only; an avatar shown with `ShowOnlyWearables` glows like any other.
+  front and ignores the camera dither and the ghost reveal. The avatar's opaque and alpha-tested
+  meshes glow, except those of a wearable with `outlineCompatible: false`; as in Unity, an
+  emote's props do not. Kept difference: an avatar shown with `ShowOnlyWearables` glows like any
+  other.
+- **An emote's props fade with the avatar's body.** A prop is drawn with scene materials that
+  carry its avatar's camera dither, so it fades under the same switch as the body (each mesh's
+  dither centres on that mesh's own origin): a remote player's or a scene-placed avatar's prop
+  fades when the camera comes close, and the player's own prop, like the player's own body,
+  never does. A scene-placed avatar's prop is clipped by its scene as the body is. Unity fades
+  the wearables only and leaves a prop opaque. As in Unity, a prop takes no toon shading, no
+  outline and no hover glow. The stop that keeps the avatar's hover glow off a prop also keeps
+  off a scene's own pointer-hover highlight, so a scene-placed `AvatarShape` the scene highlights
+  glows without its prop.
 - **Day and night (#1467).** The time of the scene the player stands in holds the sky: over
   the running clock, over a time set from the HUD and over `/time`, which still move the clock
   and show once no scene sets the time. The HUD's Skybox menu is locked meanwhile and says
@@ -286,6 +297,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     release closes it. In a call, a press shorter than 0.5 s leaves the mic open and a longer one
     is push-to-talk. A press while the mic is open closes it on release. A community listener's
     `T` does nothing, since a listener can't speak.
+  - With Hear others off in the nearby voice popover, nearby voice is off by the player's choice:
+    the `Microphone` key and Speak open nothing, nothing tells the player so, and a mic that was
+    open closes without the mic off sound. In a scene that turns nearby voice off, the press is
+    still the scene's refusal, with its toast. The call mic is unaffected. The choice is the
+    engine's `Hear Nearby Voice` audio setting, saved with the rest and also listed in Settings;
+    the popover switch writes it. Don't keep a copy in the HUD or mute by zeroing Voice Volume.
+  - A nearby mic the `Microphone` key opened plays the mic on/off sounds at 0.2 of the System
+    volume, so quick presses stay quiet; one Speak opened, and a call's, play them in full.
+  - While the nearby mic is open the popover says "Release [T] to stop speaking" during a key
+    press and "Press [T] to stop speaking" otherwise, with the bound key's label. It follows
+    the mic state poll, so it can trail the key by up to 1 s.
   - Don't start a call's mic from a stored setting. It goes up on the call's first connect for
     whoever may speak (both sides of a private call, a stream's speakers). Don't turn it back on
     after a re-dial: what the user chose since then stands.
@@ -1531,6 +1553,59 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   heading in one frame. Don't copy the per-frame share, and don't give a part of a step a share
   compounded from 1/6: the lerp's share does not add up over a wide gap, and an about-turn at
   144 fps runs 2° behind 60 fps after 0.1 s.
+- **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
+  on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
+  0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)
+  are those of the gait the keys ask for, as in unity-explorer, or during a timed
+  `movePlayerTo` the gait of its speed (see "A timed `movePlayerTo` is the engine's move"
+  below), so right after a gait change the clip still playing steps at the new gait's interval.
+  The interval counts between the marks, not the frames that hear them, so every foot that lands
+  steps at 20 to 60 fps and on uneven 8 and 45 ms frames, the rates its tests cover. Kept
+  differences:
+  - It reads the marks of the one clip it plays; unity-explorer fires the step events of every
+    clip in the blend and its interval collapses them, so both hear one step per foot.
+  - The jump and landing sounds have no interval; unity-explorer gives them 0.25 s.
+  - An avatar the engine animates itself, with no scene animation, keeps the engine's marks
+    (`crates/collectibles/src/emotes.rs`: walk 0.41 and 0.91 s of its 1 s clip, run 0.21 and
+    0.54 s of its 0.667 s clip), so such an avatar steps at other times than the local player.
+- **A timed `movePlayerTo` is the engine's move, and the movement scene animates it (#3353).**
+  With a `duration` the engine carries the avatar along a straight line at a constant speed
+  (`crates/restricted_actions/src/lib.rs`). The avatar faces its horizontal travel for the
+  move and turns to `avatarTarget` on arrival, each at once and not at the pace of "The local
+  player turns toward its heading at the same pace at every frame rate"; a cancelled move never
+  turns to it, and a move straight up or down keeps the facing it had. While the move holds
+  `suppress_avatar_physics` the controller scene's velocity and orientation are ignored, and the
+  move writes the avatar's horizontal velocity, which is what other clients are sent. It is at
+  most 50 m/s, the cap on a scene's own velocity (`MAX_SCENE_SPEED`); a faster move still
+  arrives on time. The move sets the velocity to zero when it arrives, is cancelled or is
+  replaced. The move is the scene's, not the player's: it does not count toward the "First Move
+  In World" event (`crates/analytics/src/in_world.rs`).
+  - The animation and the emotes stay the movement scene's, as for a walk, through the table of
+    "The local player's animation states (#2576)". On each frame of the move the engine reports
+    the velocity it applies, the rise included and capped like the horizontal part, as
+    `actual_velocity` of `AvatarMovementInfo` with no `requested_velocity`. Only such a move
+    reports that pair: a moving platform's carry and a teleport report neither, so an emote
+    plays on a platform as before.
+  - The scene keeps that velocity out of its movement models (`movement-scene/src/index.ts`),
+    so it publishes none of it. A velocity the controller publishes during the move cancels the
+    move, which is how a key press ends it.
+  - No key is held during the move, so its horizontal speed picks the gait (`engineMoveGait`,
+    `movement-scene/src/animation-parameters.ts`): walk up to 4 m/s, jog above 4 m/s, run above
+    9.5 m/s, and idle for a move with no horizontal speed. The gait and the speed then pick the
+    clip as they do under the keys, so a jog short of 6 m/s shows Walk, and the gait picks the
+    footsteps' sounds and least interval as the keys' gait does.
+  - The scene reports its animation as not idle for the whole move, whatever its speed, a move
+    straight up or down and one to where the avatar stands included
+    (`movement-scene/src/emote.ts`). A full-body emote ends when the move starts, and one
+    triggered during the move plays on arrival, as with a walk.
+  - The scene holds the grounded state it had while the engine moves the avatar
+    (`movement-scene/src/vertical.ts`), so a move that lifts a standing avatar plays its gait
+    and not the fall.
+  - Compatibility with unity-explorer: it picks walk, jog and run above the same speeds, and on
+    either client a scene cannot hold a full-body pose for the ride with `triggerSceneEmote`.
+    Kept difference from unity-explorer, which eases the position with a smoothstep and picks
+    the gait from each frame's speed: the speed here is constant, so one gait plays for the
+    whole move.
 - **Scene pushes and gravity make one vertical speed.** In the movement scene
   (`movement-scene/src/vertical.ts`) impulses, forces and gravity add into one ballistic speed.
   While it rises it fades with a 0.55 s time constant; a fall does not fade. The pushes' part is
@@ -1624,6 +1699,36 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
+- **Rich text draws part of TextMeshPro's tags.** `TextShape` and `UiText` read them in
+  `update_world/rich_text.rs`, and `TextShape`'s `lineSpacing` is applied in
+  `update_world/text_shape.rs`, in hundredths of its font size between lines, as TextMeshPro
+  does. `<link=label>` labels a `UiText` span: the label reaches the scene as the pointer
+  event's `meshName`. Differences:
+  - A tag hides only when the explorer draws it with the value given; any other tag stays in
+    the text as written. That includes the tags TextMeshPro knows but the explorer doesn't
+    draw yet (`<align>`, `<sup>`, `<font-weight>`, `<sprite>` and the rest), `<link>` with no
+    label, `<mark>` with a refused colour, and `<link>` on a `TextShape`, which has no pointer
+    label. TextMeshPro hides all of these. Showing them tells a creator what this explorer
+    draws, and keeps a tag from changing deployed content later when it starts to be drawn.
+  - A `<size>` of zero or less draws at 1/100 of the text's font size, and one that isn't a
+    finite number shows as text. On a `UiText`, which rasters each size it draws, a `<size>`
+    draws at whole units of the font size. A `TextShape` rasters its glyphs at one size and
+    scales them to the span's, as TextMeshPro does.
+  - A `lineSpacing` or `fontSize` that isn't a finite number is ignored, as there is no size to
+    draw it at.
+  - `<cr>` is stripped like every carriage return: drawing a line over itself, as TextMeshPro
+    does, isn't supported by the layout.
+  - An absolute `<size>` on an auto-sized `TextShape` is taken against its `fontSize`, not the
+    size the fit chose, because the spans are built before the fit.
+- **Loading screen tips follow `alfa-audience-loading-screen-tips` only.** The flag's `tips`
+  variant lists the tips for new players and for players on their third launch or later. The HUD
+  asks the engine for the flag and reads the payload as the engine reads one (the enabled `tips`
+  variant); keys match in any case, and keys this client has no tip for are left out. When an
+  audience's list has none left, the HUD shows its own list for that audience, which mirrors the
+  flag's value; unity-explorer falls back to its older tips there, filtered by `alfa-loading-screen-tips` or
+  `alfa-temporal-loading-screen-tip`. Neither of those flags is read, and the older tips are not
+  ported. The tips are asked once the bridge scene is up and answered once the flags are read, so
+  a loading screen that opens before then shows the built-in tips.
 
 ## Deliberate choices that look like mistakes
 
@@ -1654,6 +1759,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.
+- **A player walks out through a collider it was placed inside.** A collider the player
+  overlaps when `movePlayerTo` completes or is cancelled part way (a chair's seat), and one that
+  is put in place, or switched back on by the size and bounds checks, around the player (a level
+  built after the player was moved to its spawn), is left out of the player's collision while the
+  overlap needs correcting: it crosses the capsule's centre line or would push the player more
+  than 1 mm. The
+  player is not pushed out of it sideways, walks through it, and cannot move further into it
+  where it only partly overlaps the capsule. Once the scene moves the player, the player is
+  lifted out of one whose way out is up (a floor it was placed slightly inside), and the collider
+  is solid again. Getting out is never reported as a collision push in `AvatarMovementInfo`,
+  because the movement scene adds a push to its velocity and a 0.3 m push-out in one frame would
+  launch the player. Every other collider stays solid meanwhile. A collider that moves onto the
+  player does not join: it pushes, and the push is reported. That includes one whose scene puts
+  its `MeshCollider` again as it moves: a collider that replaces one of the same entity that was
+  in place, on and in the player's collision has moved, not appeared. One that was pointer-only
+  and becomes physical (a seat as the player sits) has appeared, and so has one of another
+  entity under the same id (a replacement glTF's). The colliders the player overlaps at
+  `movePlayerTo` are taken after the tick's collider moves, so a piece the scene brings to the
+  destination in the same tick joins. Two consequences: a collider a scene spawns on the player
+  to hold it (a cage, a door closing on it) does not hold it, and a collider switched back on by
+  removing `DisableCollisions` does not count as appeared, so it pushes and the push is reported.
 - **Colliders are bounded by the scene's rectangle, meshes by its parcels.** A scene collider is
   off as a whole while its box reaches outside the rectangle around the scene's parcels or above
   the scene's height limit; the shaders clip meshes to the parcels themselves. One large collider
