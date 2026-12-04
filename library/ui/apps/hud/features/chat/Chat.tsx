@@ -26,6 +26,7 @@ import { mentionsMe } from '@explorer-core/features/chat/chatParse'
 import { CHAT_REACTIONS_SETTING } from '@explorer-core/features/chat/reactions'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
 import { autoTranslates, clearAutoTranslate, getTranslation, hasTranslatableText, languageName, requestTranslation, showOriginal, type Translation } from '@explorer-core/features/chat/translation'
+import { track } from '@explorer-core/lib/analytics'
 import { useTranslationPrefs, useTranslations } from './useTranslation'
 import { type ChatUser } from './ProfileCardPresentation'
 import { openProfileCard } from '../profileCard/ProfileCard'
@@ -930,8 +931,10 @@ export function Chat({
   const toggleReaction = useCallback(
     (line: ChatLine, emoji: string) => {
       const mine = meAddress?.toLowerCase()
-      const remove = mine != null && (line.reactions?.find((r) => r.emoji === emoji)?.from.includes(mine) ?? false)
-      chatRef.current.react(line.messageId, emoji, remove)
+      const users = line.reactions?.find((r) => r.emoji === emoji)?.from ?? []
+      const remove = mine != null && users.includes(mine)
+      if (remove) chatRef.current.react(line.messageId, emoji, true)
+      else chatRef.current.react(line.messageId, emoji, false, users.some((address) => address !== mine))
     },
     [meAddress]
   )
@@ -981,8 +984,14 @@ export function Chat({
       chatRef.current.bubbleText(line.sender, line.messageId, t.text)
     }
   }, [nearbyAuto, chat.nearby, target, translations])
-  const translateLine = useCallback((line: ChatLine) => requestTranslation(lineKey(line), line.message, target, true), [target])
-  const showLineOriginal = useCallback((line: ChatLine, original: boolean) => showOriginal(lineKey(line), target, original), [target])
+  const translateLine = useCallback((line: ChatLine) => {
+    track('translate_message_manually', { language_chosen: languageName(target) })
+    requestTranslation(lineKey(line), line.message, target, true)
+  }, [target])
+  const showLineOriginal = useCallback((line: ChatLine, original: boolean) => {
+    if (original) track('see_original_message')
+    showOriginal(lineKey(line), target, original)
+  }, [target])
   const BAR_HEIGHT = 40
   const BAR_GAP = 4
   const openReactionBar = useCallback((line: ChatLine, anchor: HTMLElement) => {
@@ -1172,7 +1181,8 @@ export function Chat({
 
   // A click anywhere in the panel that isn't a control focuses the input — unless it selected text to copy.
   const focusFromPanel = (e: React.MouseEvent): void => {
-    if (!open || (e.target as HTMLElement).closest('button, a, input, textarea, [role="button"], [role="dialog"]')) return
+    // a press in one of the chat's menus (painted elsewhere, a child here) is the menu's: a switch row is no button
+    if (!open || (e.target as HTMLElement).closest(`button, a, input, textarea, [role="button"], [role="dialog"], [${MENU_LAYER}]`)) return
     if (window.getSelection()?.toString()) return
     inputRef.current?.focus()
   }

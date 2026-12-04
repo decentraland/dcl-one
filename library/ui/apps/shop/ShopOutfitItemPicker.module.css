@@ -1,0 +1,15 @@
+.root {
+  display: grid;
+  gap: var(--dcl-space-12);
+}
+.categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--dcl-space-8);
+}
+.grid {
+  display: grid;
+  /* The picker's catalogue cards keep the design system's shop-card minimum, 220px (a narrower panel holds one). */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+  gap: var(--dcl-space-12);
+}

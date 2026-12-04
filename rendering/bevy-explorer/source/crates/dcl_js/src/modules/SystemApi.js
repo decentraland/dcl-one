@@ -431,8 +431,9 @@ module.exports.getChatReactionStream = async function() {
 }
 
 // add or remove the local user's reaction to a chat message
-module.exports.sendChatReaction = function(channel, messageId, emoji, remove) {
-  Deno.core.ops.op_send_chat_reaction(channel, messageId, emoji, remove ?? false)
+module.exports.sendChatReaction = function(channel, messageId, emoji, remove, participated) {
+  const participation = participated === true ? 1 : participated === false ? -1 : 0
+  Deno.core.ops.op_send_chat_reaction(channel, messageId, emoji, remove ?? false, participation)
 }
 
 // get situational reactions as they play (the local user's included) as a stream; nothing
@@ -546,6 +547,26 @@ module.exports.getItemPurchaseRequestStream = async function() {
 // state: 'accepted' | 'unavailable' | 'purchased' | 'dismissed' | 'failed'
 module.exports.setItemPurchaseState = function(body) {
     Deno.core.ops.op_set_item_purchase_state(body.id, body.state);
+}
+
+// stream of scene requests to open the Shop on a section: { id, section: 'overview' | 'names' }
+module.exports.getShopRequestStream = async function() {
+  const rid = await Deno.core.ops.op_get_shop_request_stream();
+
+  async function* streamGenerator() {
+    while (true) {
+      const next = await Deno.core.ops.op_read_shop_request_stream(rid);
+      if (next === null) break;
+      yield next;
+    }
+  }
+
+  return streamGenerator();
+}
+
+// reason: 'unavailable' | 'busy'
+module.exports.setShopRequestRefused = function(body) {
+    Deno.core.ops.op_set_shop_request_refused(body.id, body.reason);
 }
 
 module.exports.setSinglePermission = function(body) {
@@ -671,6 +692,27 @@ module.exports.getPlatformBanStream = async function() {
   async function* streamGenerator() {
     while (true) {
       const next = await Deno.core.ops.op_read_platform_ban_stream(rid);
+      if (next === null) break;
+      yield next;
+    }
+  }
+
+  return streamGenerator();
+}
+
+// checks the platform ban now; resolves with what is known once that check ends
+module.exports.checkPlatformBan = async function() {
+  return await Deno.core.ops.op_check_platform_ban();
+}
+
+// the local user's scene or world ban for the current scene: now, then again on every change
+// type SceneBanNotice = { scope: "scene" | "world" | null }
+module.exports.getSceneBanStream = async function() {
+  const rid = await Deno.core.ops.op_get_scene_ban_stream();
+
+  async function* streamGenerator() {
+    while (true) {
+      const next = await Deno.core.ops.op_read_scene_ban_stream(rid);
       if (next === null) break;
       yield next;
     }

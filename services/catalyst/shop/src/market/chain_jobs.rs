@@ -1541,6 +1541,23 @@ fn visit_projections(
         );
     }
     if settings.collections_enabled && net == ChainNet::Matic && mainnet {
+        // Nothing repairs pre-upgrade curations without the subgraph: say
+        // so loudly while any remain (#2806).
+        if super::curation_attestation::source_warning_due(
+            settings.collections_owned.contains(&ChainNet::Matic),
+            state.settings.matic_collections_subgraph_url.as_deref(),
+        ) {
+            // Once a process: this is reached for the scheduler and for the
+            // metrics' expected cursors alike.
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let pool = state.pool.clone();
+                tokio::spawn(async move {
+                    super::curation_attestation::warn_without_source(&pool).await
+                });
+            }
+        }
         let url = state.chain_rpc_url(net);
         // The factories' lists (the walk's filter) and the collections'
         // creation state, read before each attempt.
@@ -1550,7 +1567,17 @@ fn visit_projections(
                 let (state, url) = (state.clone(), url.clone());
                 async move {
                     let rpc = crate::chain_index::rpc::Rpc::at(&state.http, &url);
-                    super::collections_index::gate(&state.pool, &rpc).await
+                    // The repair of pre-upgrade curations reads the
+                    // collections subgraph, where one is configured.
+                    let graph = state
+                        .settings
+                        .matic_collections_subgraph_url
+                        .as_deref()
+                        .map(|url| super::curation_attestation::Graph {
+                            index: &state.index,
+                            url,
+                        });
+                    super::collections_index::gate(&state.pool, &rpc, graph).await
                 }
                 .boxed()
             })
@@ -1642,11 +1669,24 @@ fn visit_projections(
 /// `state` enables, logging each switch that is on with no endpoint for it.
 pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
     log_switches(state, rentals);
+    // The open-trade listing legs the catalogue reads serve from (#2852):
+    // one fleet-wide drain of the journal its triggers keep.
+    super::trade_listing::spawn(jobs, state.pool.clone());
     for net in ChainNet::ALL {
         if state.settings.market.indexes.sales_enabled
             && state.settings.market.indexes.serves_mainnet(net)
             && let Some(url) = state.chain_rpc_url(net)
         {
+            let pool = state.pool.clone();
+            jobs.spawn_periodic_leased(
+                format!("sale-categories-{}", net.db_name()),
+                PeriodicCfg::every(Duration::from_secs(2))
+                    .with_error_backoff(Duration::from_secs(30)),
+                move |_| {
+                    let pool = pool.clone();
+                    async move { super::category_jobs::refresh(&pool, net).await }
+                },
+            );
             let state = state.clone();
             let cfg = PeriodicCfg::every(state.settings.market.indexes.interval)
                 .with_error_backoff(Duration::from_secs(60));
@@ -1693,6 +1733,13 @@ pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bo
                 portal: admission,
             },
         );
+    }
+    // The curation repair's status summary that `/v1/indexes` serves, on a
+    // job of its own: the collections walk never waits for it, and an RPC
+    // outage that stops the walk's gate doesn't stop it.
+    let indexes = &state.settings.market.indexes;
+    if indexes.collections_enabled && indexes.serves_mainnet(ChainNet::Matic) {
+        super::curation_attestation::spawn_summary(jobs, state.pool.clone());
     }
 }
 
