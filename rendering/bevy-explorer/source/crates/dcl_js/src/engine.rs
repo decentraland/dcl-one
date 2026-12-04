@@ -23,7 +23,7 @@ use super::State;
 
 /// `DCL_SCENE_SKIP_FILTERED_STORE=1` (opt-in): components the engine does not read are not kept.
 /// It lowers the component counts a server reports.
-pub const SKIP_FILTERED_STORE_ENV: &str = "DCL_SCENE_SKIP_FILTERED_STORE";
+const SKIP_FILTERED_STORE_ENV: &str = "DCL_SCENE_SKIP_FILTERED_STORE";
 
 fn skip_filtered_store() -> bool {
     static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

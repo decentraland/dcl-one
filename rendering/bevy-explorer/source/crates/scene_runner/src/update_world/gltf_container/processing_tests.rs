@@ -1056,13 +1056,16 @@ fn a_reloaded_mesh_a_mesh_renderer_converted_is_converted_again() {
     assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
 }
 
-/// Whether each converted mesh in the cache has its shape.
+/// Whether each converted mesh in the cache has its shape, held strongly or by a collider.
 fn cached_shapes(app: &App) -> Vec<bool> {
     app.world()
         .resource::<SharedMeshes>()
         .by_hash
         .values()
-        .map(|data| data.shape.is_some())
+        .map(|data| {
+            let held = data.weak_shape.as_ref();
+            data.shape.is_some() || held.is_some_and(|shape| shape.strong_count() > 0)
+        })
         .collect()
 }
 
@@ -1137,4 +1140,61 @@ fn a_lazy_mesh_builds_its_shape_when_a_later_model_needs_a_collider() {
         Some(pointer_only)
     );
     assert_eq!(cached_shapes(&app), vec![true]);
+}
+
+// a node that only makes a trigger builds the shape its trigger needs
+#[test]
+fn a_lazy_trigger_node_builds_its_shape() {
+    let mut app = app();
+    app.insert_resource(LazyColliderShapes);
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "zone_trigger", triangle());
+
+    assert_eq!(
+        processed_collider_mask::<CtTrigger>(&mut app, root),
+        Some(ColliderLayer::ClPlayer as u32)
+    );
+    let primitive = node(&mut app, PRIMITIVE);
+    assert!(app
+        .world()
+        .get::<MeshCollider<CtCollider>>(primitive)
+        .is_none());
+    assert_eq!(cached_shapes(&app), vec![true]);
+}
+
+// with a single collider copy the cache keeps no shape alive: the collider node does
+#[test]
+fn a_lazy_collider_node_is_the_only_holder_of_its_weakly_cached_shape() {
+    let mut app = app();
+    app.insert_resource(LazyColliderShapes);
+    app.world_mut().resource_mut::<SharedMeshes>().weak_shapes = true;
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "floor_collider", triangle());
+
+    assert!(processed_collider_mask::<CtCollider>(&mut app, root).is_some());
+    let cached = |app: &App| {
+        let shared = app.world().resource::<SharedMeshes>();
+        shared.by_hash.values().any(|data| data.shape.is_some())
+    };
+    assert!(!cached(&app));
+    assert_eq!(cached_shapes(&app), vec![true]);
+
+    let primitive = node(&mut app, PRIMITIVE);
+    app.world_mut()
+        .entity_mut(primitive)
+        .remove::<MeshCollider<CtCollider>>();
+    assert_eq!(cached_shapes(&app), vec![false]);
+}
+
+// a mesh no node made a collider from stays without a shape under weak caching too
+#[test]
+fn a_lazy_visible_mesh_builds_no_weakly_cached_shape() {
+    let mut app = app();
+    app.insert_resource(LazyColliderShapes);
+    app.world_mut().resource_mut::<SharedMeshes>().weak_shapes = true;
+    let root = scene_root(&mut app);
+    spawn_mesh_node(&mut app, root, "wall", triangle());
+
+    assert_eq!(processed_collider_mask::<CtCollider>(&mut app, root), None);
+    assert_eq!(cached_shapes(&app), vec![false]);
 }
