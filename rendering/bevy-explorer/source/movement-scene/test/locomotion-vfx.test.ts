@@ -197,13 +197,13 @@ test('a puff of dust: 2 to 5 lumps of 0.12 to 0.26 m that rise 0.3 to 0.7 m and 
   assert.deepEqual(FOOT_DUST.particles, particles, "a footstep's puff is the jump's")
 })
 
-test("the ring's lumps stay mostly opaque, then shrink away: 0.6 opaque at 0.4 of their size, 3/4 into their life", () => {
+test("the ring's lumps stay mostly opaque and keep their shape: 0.6 opaque at 3/4 of their size, 3/4 into their life", () => {
   const { particles } = RING
   assert.deepEqual(over(particles, 0), { alpha: 1, size: 1 })
   const late = over(particles, 0.75)
   assert.ok(late.alpha >= 0.6, `${late.alpha} opaque`)
-  assert.ok(Math.abs(late.size - 0.4) <= 0.1, `${late.size} of its size`)
-  assert.ok(over(particles, 1).size <= 0.25, 'shrunk away at its end')
+  assert.ok(Math.abs(late.size - 0.775) <= 0.05, `${late.size} of its size`)
+  assert.ok(Math.abs(over(particles, 1).size - 0.7) <= 0.05, 'still 0.7 of its size at its end')
   assert.deepEqual(particles.colorOverTime?.start, Color4.White(), 'white')
 })
 
@@ -218,7 +218,7 @@ function shown(color: Color4.ReadonlyColor4, ground: number): [number, number, n
 const GROUND_GREY = 0.36
 const SHADED_LUMP = [0.68, 0.82]
 
-test('a puff of dust shows as grey shaded lumps over the ground, not white, and turns light blue as it fades', () => {
+test('a puff of dust shows as grey shaded lumps over the ground, not white, and turns light blue as it fades, keeping its shape', () => {
   const { particles } = DUST
   const { start, end } = particles.colorOverTime!
   const seen = shown(start!, GROUND_GREY)
@@ -228,8 +228,8 @@ test('a puff of dust shows as grey shaded lumps over the ground, not white, and 
   assert.deepEqual([end!.r, end!.g, end!.b], [0.43, 0.83, 1], 'light blue at its end')
   const late = over(particles, 0.75)
   assert.ok(late.alpha >= 0.5 && late.alpha < start!.a, `${late.alpha} opaque three quarters into its life`)
-  assert.ok(Math.abs(late.size - 0.4) <= 0.1, `${late.size} of its size`)
-  assert.ok(over(particles, 1).size <= 0.25, 'shrunk away at its end')
+  assert.ok(Math.abs(late.size - 0.7) <= 0.05, `${late.size} of its size`)
+  assert.ok(Math.abs(over(particles, 1).size - 0.6) <= 0.05, 'still 0.6 of its size at its end: a lump, not a dot')
 })
 
 test("an air jump's ring: 20 particles thrown out level for 0.2 s, 1.15 m across while still 0.6 opaque", () => {

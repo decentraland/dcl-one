@@ -107,8 +107,8 @@ ground shows as the grey of a shaded lump rather than a white disc, and turn a l
 fade. The ring is 20 white lumps half opaque across 0.12 m thrown out level at 2.5 m/s from a disc
 of 0.2 m: it is 1.15 m across three quarters into their 0.2 s, while they are still 0.6 opaque. The
 SDK's colour over a particle's life is linear, so the lumps fade only to 0.4 opaque (the dust) or
-half opaque (the ring) and shrink to a fifth of their size instead: three quarters into their life
-the dust is still half opaque and the ring 0.6.
+half opaque (the ring). They keep their shape, shrinking only to 0.6 (the dust) or 0.7 (the ring) of
+their size: three quarters into their life the dust is still half opaque and the ring 0.6.
 
 Each burst effect has a fixed pool of emitters (dust 4, ring 3, two on each foot). The jump,
 landing and ring emitters are children of the player's entity at its feet, so the engine plays each

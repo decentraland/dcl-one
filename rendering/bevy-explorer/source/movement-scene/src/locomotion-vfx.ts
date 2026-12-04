@@ -191,17 +191,17 @@ const TO_HALF = { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0.5) 
 const DUST_COLOUR = { start: Color4.create(0.77, 0.8, 0.85, 0.85), end: Color4.create(0.43, 0.83, 1, 0.4) };
 
 // A puff of dust: two lumps, and three more at even odds each, of 0.16 to 0.34 m, half opaque across 0.12 to 0.26 m.
-// A linear colour cannot hold them and then fade, so they fade to 0.4 opaque and shrink to a fifth: three quarters into
-// their life they are still half opaque, at 0.4 of their size. They leave at 2 to 3.5 m/s within 20
-// degrees of the cone's axis, from a disc of 0.1 m, and live 0.2 s: along UP_AND_BACK they rise 0.3 to 0.55 m and drift
-// back at about 1.8 m/s, left where they were thrown.
+// A linear colour cannot hold them and then fade, so they fade to 0.4 opaque and shrink only to 0.6 of their size,
+// keeping their shape to the end: three quarters into their life they are still half opaque, at 0.7 of their size.
+// They leave at 2 to 3.5 m/s within 20 degrees of the cone's axis, from a disc of 0.1 m, and live 0.2 s: along
+// UP_AND_BACK they rise 0.3 to 0.55 m and drift back at about 1.8 m/s, left where they were thrown.
 const DUST_PARTICLES: PBParticleSystem = {
   rate: 0,
   loop: false,
   maxParticles: 5,
   lifetime: 0.2,
   initialSize: { start: 0.16, end: 0.34 },
-  sizeOverTime: { start: 1, end: 0.2 },
+  sizeOverTime: { start: 1, end: 0.6 },
   initialVelocitySpeed: { start: 2, end: 3.5 },
   colorOverTime: DUST_COLOUR,
   texture: LUMP,
@@ -212,13 +212,15 @@ const DUST_PARTICLES: PBParticleSystem = {
 };
 
 // An air jump's ring: 20 lumps of 0.16 m, half opaque across 0.12 m, thrown out at 2.5 m/s from a disc of 0.2 m, the
-// outer ones level, living 0.2 s and shrinking as the dust's, but white and fading only to half opaque: the ring is
-// 1.15 m across three quarters into its life, while its lumps are still 0.6 opaque, and 1.3 m when they are gone.
+// outer ones level, living 0.2 s, white and fading only to half opaque, and shrinking only to 0.7 of their size: the
+// ring is 1.15 m across three quarters into its life, while its lumps are still 0.6 opaque at 0.775 of their size,
+// and 1.3 m when they are gone.
 const RING_PARTICLES: PBParticleSystem = {
   ...DUST_PARTICLES,
   colorOverTime: TO_HALF,
   maxParticles: 20,
   initialSize: { start: 0.16, end: 0.16 },
+  sizeOverTime: { start: 1, end: 0.7 },
   initialVelocitySpeed: { start: 2.5, end: 2.5 },
   shape: { $case: 'cone', cone: { angle: 90, radius: 0.2 } },
   bursts: { values: [{ time: 0, count: 20 }] },

@@ -1554,8 +1554,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     0.85 opaque, so that over the ground it shows the grey of unity-explorer's shaded lumps (about
     185, 192 and 204 in sRGB) where a white start showed bright white discs; the ring stays white.
     The SDK's colour over a particle's life is linear, so they cannot stay opaque and then fade:
-    the dust fades to 0.4 opaque and the ring to half, both shrink to a fifth, and three quarters
-    into their life the dust is half opaque and the ring 0.6, at 0.4 of their size.
+    the dust fades to 0.4 opaque and the ring to half, and three quarters into their life the dust
+    is half opaque and the ring 0.6. They shrink only to 0.6 (the dust) and 0.7 (the ring) of their
+    size, so they hold their shape near the ground as unity-explorer's lumps do; shrunk to a fifth,
+    they read as dots rising from the feet within 0.1 s.
   - A landing puffs when the fall started more than 0.5 m above it, the landing sound's rule, so a
     jump onto a ledge near its top puffs nothing.
 - **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step of the
