@@ -108,8 +108,8 @@ pub struct SceneUpdates {
     pub sender: TaggedSceneResponseSender,
     // on wasm this is std's mpsc Receiver, which is !Sync; SyncCell only hands it out through &mut
     receiver: SyncCell<SceneResponseReceiver>,
-    /// Replies taken off the channel while the scene loop waited for one (`ReplyWait`).
-    stashed: VecDeque<(SceneId, SceneResponse)>,
+    /// Replies the scene loop's wait for one took off the channel (`loop_pacing`, native).
+    pub(crate) stashed: VecDeque<(SceneId, SceneResponse)>,
     pub jobs_in_flight: HashSet<Entity>,
     pub update_deadline: SystemTime,
     pub eligible_jobs: usize,
@@ -308,14 +308,9 @@ impl Default for SceneLoopSchedule {
 /// can only wait for replies.
 const SCENE_REPLY_POLL: Duration = Duration::from_micros(250);
 
-/// Without a renderer the scene loop sleeps on the reply channel instead of polling it.
-#[cfg(not(target_arch = "wasm32"))]
+/// Whether a loop pass dispatches every scene a thread is free for, not one: without a renderer.
 #[derive(Resource)]
-struct ReplyWait(tokio::runtime::Runtime);
-
-/// Without a renderer a loop pass dispatches every scene a thread is free for, not one.
-#[derive(Resource)]
-struct BatchDispatch;
+struct BatchDispatch(bool);
 
 // left px, top px, right px, bottom px
 #[derive(Default, Resource)]
@@ -475,22 +470,10 @@ impl Plugin for SceneRunnerPlugin {
                 .in_set(SceneSets::RunLoop),
         );
         app.add_plugins(loop_pacing::LoopPacingPlugin);
-        #[cfg(not(target_arch = "wasm32"))]
-        if app.world().contains_resource::<NoRenderApp>()
-            && common::util::headless_switch("BLOCKING_REPLY_WAIT")
-        {
-            app.insert_resource(ReplyWait(
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_time()
-                    .build()
-                    .expect("reply wait runtime"),
-            ));
-        }
-        if app.world().contains_resource::<NoRenderApp>()
-            && common::util::headless_switch("BATCH_DISPATCH")
-        {
-            app.insert_resource(BatchDispatch);
-        }
+        app.insert_resource(BatchDispatch(
+            app.world().contains_resource::<NoRenderApp>()
+                && common::util::headless_switch("BATCH_DISPATCH"),
+        ));
 
         let mut scene_loop = SceneLoopSchedule::default();
         let scene_schedule = &mut scene_loop.schedule;
@@ -608,23 +591,6 @@ fn run_scene_loop(world: &mut World) {
         if !updates.jobs_in_flight.is_empty()
             && updates.next_scene_to_start(scene_threads).is_none()
         {
-            #[cfg(not(target_arch = "wasm32"))]
-            if world.contains_resource::<ReplyWait>() {
-                let until = tokio::time::Instant::from_std(paced.last_wait_end);
-                world.resource_scope(|world, wait: Mut<ReplyWait>| {
-                    let mut updates = world.resource_mut::<SceneUpdates>();
-                    let reply = wait.0.block_on(async {
-                        tokio::time::timeout_at(until, updates.receiver().recv())
-                            .await
-                            .ok()
-                            .flatten()
-                    });
-                    if let Some(reply) = reply {
-                        updates.stashed.push_back(reply);
-                    }
-                });
-                continue;
-            }
             let next_pass = (pass_start + SCENE_REPLY_POLL).min(paced.last_wait_end);
             if let Some(wait) = next_pass.checked_duration_since(Instant::now()) {
                 paced.wait(world, next_pass, wait);
@@ -1836,36 +1802,42 @@ mod dispatch_dt_tests {
     }
 }
 
+/// What sending one scene its frame reads and writes ([`send_next_scene`]).
+#[derive(SystemParam)]
+struct SceneDispatch<'w, 's> {
+    scenes: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static mut RendererSceneContext,
+            &'static GlobalTransform,
+            Has<SuperUserScene>,
+            Option<&'static mut scene_traffic::SceneTraffic>,
+        ),
+    >,
+    updates: ResMut<'w, SceneUpdates>,
+    time: Res<'w, Time>,
+    engine_info: EngineInfoSource<'w, 's>,
+    player: Query<'w, 's, &'static Transform, With<PrimaryUser>>,
+    camera: Query<'w, 's, &'static Transform, With<PrimaryCamera>>,
+    config: Res<'w, AppConfig>,
+    window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    scene_rooms: comms::scene_rooms::SceneRooms<'w, 's>,
+    screen_areas: ScreenAreas<'w>,
+    buf: Local<'s, Vec<u8>>,
+}
+
 fn send_scene_updates(
-    mut scenes: Query<(
-        Entity,
-        &mut RendererSceneContext,
-        &GlobalTransform,
-        Has<SuperUserScene>,
-        Option<&mut scene_traffic::SceneTraffic>,
-    )>,
-    mut updates: ResMut<SceneUpdates>,
-    time: Res<Time>,
-    engine_info: EngineInfoSource,
-    player: Query<&Transform, With<PrimaryUser>>,
-    camera: Query<&Transform, With<PrimaryCamera>>,
-    config: Res<AppConfig>,
-    window: Query<&Window, With<PrimaryWindow>>,
+    mut dispatch: SceneDispatch,
     realm: Res<CurrentRealm>,
-    (data_channel, server_rooms, scene_rooms): (
-        Res<SceneRoomConnection>,
-        Res<comms::ServerSceneRooms>,
-        comms::scene_rooms::SceneRooms,
-    ),
+    data_channel: Res<SceneRoomConnection>,
+    server_rooms: Res<comms::ServerSceneRooms>,
     scene_realms: Res<comms::global_crdt::SceneRealms>,
-    screen_areas: ScreenAreas,
     preview_mode: Res<PreviewMode>,
-    mut buf: Local<Vec<u8>>,
     mut realm_info_cache: Local<RealmInfoCache>,
-    batch: Option<Res<BatchDispatch>>,
+    batch: Res<BatchDispatch>,
 ) {
-    let updates = &mut *updates;
-    let buf = &mut *buf;
     let realm_info_cache = &mut *realm_info_cache;
 
     // rebuild the cached realm info bytes; this must run before any early return
@@ -1927,207 +1899,232 @@ fn send_scene_updates(
             .collect();
     }
 
-    for _ in 0..if batch.is_some() {
-        config.scene_threads.max(1)
-    } else {
-        1
-    } {
-        // peek at the next scene before popping
-        let Some(ent) = updates.next_scene_to_start(config.scene_threads) else {
+    let scene_threads = dispatch.config.scene_threads;
+    let starts = if batch.0 { scene_threads.max(1) } else { 1 };
+    for _ in 0..starts {
+        if dispatch
+            .updates
+            .next_scene_to_start(scene_threads)
+            .is_none()
+        {
             break;
-        };
-
-        updates.scene_queue.pop_front();
-
-        let (_, mut context, scene_transform, is_super, traffic) = scenes.get_mut(ent).unwrap();
-
-        // only live scenes are queued, so this only fails if the scene broke this frame
-        let Some(sender) = context.sender().cloned() else {
-            continue;
-        };
-
-        // collect components
-
-        // generate updates for camera and player
-        for (mut affine, id, is_player) in [
-            (
-                player
-                    .single()
-                    .map(Transform::compute_affine)
-                    .unwrap_or_default(),
-                SceneEntityId::PLAYER,
-                true,
-            ),
-            (
-                camera
-                    .single()
-                    .map(Transform::compute_affine)
-                    .unwrap_or_default(),
-                SceneEntityId::CAMERA,
-                false,
-            ),
-        ] {
-            affine.translation -= scene_transform.affine().translation * Vec3A::new(1.0, 0.0, 1.0);
-            let relative_transform = Transform::from(GlobalTransform::from(affine));
-
-            // delta-check against the last transform we sent
-            let last_sent = if is_player {
-                &mut context.last_sent_player_transform
-            } else {
-                &mut context.last_sent_camera_transform
-            };
-            let update = last_sent
-                .map(|t| {
-                    (t.translation - relative_transform.translation).length_squared() > 0.0001
-                        || t.rotation.angle_between(relative_transform.rotation) > 0.0001
-                })
-                .unwrap_or(true);
-
-            if update {
-                *last_sent = Some(relative_transform);
-                buf.clear();
-                DclWriter::new(buf).write(&DclTransformAndParent::from_bevy_transform_and_parent(
-                    &relative_transform,
-                    SceneEntityId::ROOT,
-                ));
-                context.crdt_store.update_if_different(
-                    SceneComponentId::TRANSFORM,
-                    CrdtType::LWW_ENT,
-                    id,
-                    Some(&mut DclReader::new(buf)),
-                );
-            }
         }
+        send_next_scene(&mut dispatch, realm_info_cache);
+    }
+}
 
-        // add realm info
-        let connected = scene_rooms.connected(&context.hash);
-        let realm_bytes = realm_info_cache.for_scene(&context.hash, connected);
-        context.crdt_store.update_if_different(
-            SceneComponentId::REALM_INFO,
-            CrdtType::LWW_ANY,
-            SceneEntityId::ROOT,
-            Some(&mut DclReader::new(realm_bytes)),
-        );
+/// Sends the highest-priority scene that can start its frame, and marks it in flight.
+fn send_next_scene(dispatch: &mut SceneDispatch, realm_info_cache: &RealmInfoCache) {
+    let SceneDispatch {
+        scenes,
+        updates,
+        time,
+        engine_info,
+        player,
+        camera,
+        config,
+        window,
+        scene_rooms,
+        screen_areas,
+        buf,
+    } = dispatch;
+    let buf = &mut **buf;
 
-        // add canvas info
-        let canvas_info = if let Ok(window) = window.single() {
-            let width = window.resolution.width();
-            let height = window.resolution.height();
-            let interactable = screen_areas.interactable.get_or_default(width, height);
-            let mobile_area = screen_areas
-                .mobile
-                .interactable_area(width)
-                .filter(|_| !is_super);
+    // peek at the next scene before popping
+    let Some(ent) = updates.next_scene_to_start(config.scene_threads) else {
+        return;
+    };
 
-            if let Some(area) = mobile_area {
-                PbUiCanvasInformation {
-                    device_pixel_ratio: window.resolution.scale_factor(),
-                    width: width as i32,
-                    height: height as i32,
-                    interactable_area: Some(BorderRect {
-                        left: area.x,
-                        top: area.y,
-                        right: area.z,
-                        bottom: area.w,
-                    }),
-                    // no notch or system bars to emulate
-                    screen_inset_area: None,
-                }
-            } else if config.constrain_scene_ui && !is_super {
-                // we optionally misreport window size and constrain scene ui directly as nobody uses this info properly
-                PbUiCanvasInformation {
-                    device_pixel_ratio: window.resolution.scale_factor(),
-                    width: (width - interactable.x - interactable.z) as i32,
-                    height: (height - interactable.y - interactable.w) as i32,
-                    interactable_area: Some(BorderRect {
-                        top: 0.0,
-                        left: 0.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                    }),
-                    screen_inset_area: None,
-                }
-            } else {
-                PbUiCanvasInformation {
-                    device_pixel_ratio: window.resolution.scale_factor(),
-                    width: width as i32,
-                    height: height as i32,
-                    interactable_area: Some(BorderRect {
-                        left: interactable.x,
-                        top: interactable.y,
-                        right: interactable.z,
-                        bottom: interactable.w,
-                    }),
-                    // Desktop and web have no platform-reserved screen insets.
-                    screen_inset_area: None,
-                }
+    updates.scene_queue.pop_front();
+
+    let (_, mut context, scene_transform, is_super, traffic) = scenes.get_mut(ent).unwrap();
+
+    // only live scenes are queued, so this only fails if the scene broke this frame
+    let Some(sender) = context.sender().cloned() else {
+        return;
+    };
+
+    // collect components
+
+    // generate updates for camera and player
+    for (mut affine, id, is_player) in [
+        (
+            player
+                .single()
+                .map(Transform::compute_affine)
+                .unwrap_or_default(),
+            SceneEntityId::PLAYER,
+            true,
+        ),
+        (
+            camera
+                .single()
+                .map(Transform::compute_affine)
+                .unwrap_or_default(),
+            SceneEntityId::CAMERA,
+            false,
+        ),
+    ] {
+        affine.translation -= scene_transform.affine().translation * Vec3A::new(1.0, 0.0, 1.0);
+        let relative_transform = Transform::from(GlobalTransform::from(affine));
+
+        // delta-check against the last transform we sent
+        let last_sent = if is_player {
+            &mut context.last_sent_player_transform
+        } else {
+            &mut context.last_sent_camera_transform
+        };
+        let update = last_sent
+            .map(|t| {
+                (t.translation - relative_transform.translation).length_squared() > 0.0001
+                    || t.rotation.angle_between(relative_transform.rotation) > 0.0001
+            })
+            .unwrap_or(true);
+
+        if update {
+            *last_sent = Some(relative_transform);
+            buf.clear();
+            DclWriter::new(buf).write(&DclTransformAndParent::from_bevy_transform_and_parent(
+                &relative_transform,
+                SceneEntityId::ROOT,
+            ));
+            context.crdt_store.update_if_different(
+                SceneComponentId::TRANSFORM,
+                CrdtType::LWW_ENT,
+                id,
+                Some(&mut DclReader::new(buf)),
+            );
+        }
+    }
+
+    // add realm info
+    let connected = scene_rooms.connected(&context.hash);
+    let realm_bytes = realm_info_cache.for_scene(&context.hash, connected);
+    context.crdt_store.update_if_different(
+        SceneComponentId::REALM_INFO,
+        CrdtType::LWW_ANY,
+        SceneEntityId::ROOT,
+        Some(&mut DclReader::new(realm_bytes)),
+    );
+
+    // add canvas info
+    let canvas_info = if let Ok(window) = window.single() {
+        let width = window.resolution.width();
+        let height = window.resolution.height();
+        let interactable = screen_areas.interactable.get_or_default(width, height);
+        let mobile_area = screen_areas
+            .mobile
+            .interactable_area(width)
+            .filter(|_| !is_super);
+
+        if let Some(area) = mobile_area {
+            PbUiCanvasInformation {
+                device_pixel_ratio: window.resolution.scale_factor(),
+                width: width as i32,
+                height: height as i32,
+                interactable_area: Some(BorderRect {
+                    left: area.x,
+                    top: area.y,
+                    right: area.z,
+                    bottom: area.w,
+                }),
+                // no notch or system bars to emulate
+                screen_inset_area: None,
+            }
+        } else if config.constrain_scene_ui && !is_super {
+            // we optionally misreport window size and constrain scene ui directly as nobody uses this info properly
+            PbUiCanvasInformation {
+                device_pixel_ratio: window.resolution.scale_factor(),
+                width: (width - interactable.x - interactable.z) as i32,
+                height: (height - interactable.y - interactable.w) as i32,
+                interactable_area: Some(BorderRect {
+                    top: 0.0,
+                    left: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                }),
+                screen_inset_area: None,
             }
         } else {
             PbUiCanvasInformation {
-                device_pixel_ratio: 1.0,
-                width: 1280,
-                height: 720,
-                interactable_area: Some(BorderRect::default()),
+                device_pixel_ratio: window.resolution.scale_factor(),
+                width: width as i32,
+                height: height as i32,
+                interactable_area: Some(BorderRect {
+                    left: interactable.x,
+                    top: interactable.y,
+                    right: interactable.z,
+                    bottom: interactable.w,
+                }),
+                // Desktop and web have no platform-reserved screen insets.
                 screen_inset_area: None,
             }
-        };
-
-        buf.clear();
-        DclWriter::new(buf).write(&canvas_info);
-        context.crdt_store.update_if_different(
-            SceneComponentId::CANVAS_INFO,
-            CrdtType::LWW_ROOT,
-            SceneEntityId::ROOT,
-            Some(&mut DclReader::new(buf)),
-        );
-
-        // add engine info, only for the scene actually being sent
-        buf.clear();
-        DclWriter::new(buf).write(&PbEngineInfo {
-            frame_number: engine_info.frame.0,
-            total_runtime: context.total_runtime as f32,
-            tick_number: context.tick_number,
-            scene_hidden: engine_info.scene_hidden(),
-            total_runtime_f64: context.total_runtime,
-        });
-        context.crdt_store.force_update(
-            SceneComponentId::ENGINE_INFO,
-            CrdtType::LWW_ROOT,
-            SceneEntityId::ROOT,
-            Some(&mut DclReader::new(buf)),
-        );
-
-        // Engine-initiated census to push to the scene. Drained here (only when this
-        // scene is actually sent) rather than read from `nascent`/`death_row`, which
-        // the lifecycle pass drains for every scene before we'd get a chance to send.
-        // Holds only engine-originated changes, so it never echoes the scene's census.
-        let census = SceneCensus {
-            born: std::mem::take(&mut context.outbound_born),
-            died: std::mem::take(&mut context.outbound_died),
-        };
-
-        let now = time.elapsed_secs_f64();
-        let dt = dispatch_dt(context.tick_number, context.last_sent, now);
-
-        let crdt = context.crdt_store.take_updates();
-        if let Some(mut traffic) = traffic {
-            traffic.record_sent(&crdt);
         }
-        if let Err(e) = sender.send(RendererResponse::Ok(crdt, census, dt)) {
-            error!(
-                "failed to send updates to scene {ent:?} [{:?}]: {e:?}",
-                context.base
-            );
-            context.state = SceneState::Broken;
-        } else {
-            context.set_in_flight(true);
-            context.last_sent = now;
-            dcl_assert!(!updates.jobs_in_flight.contains(&ent));
-            updates.jobs_in_flight.insert(ent);
+    } else {
+        PbUiCanvasInformation {
+            device_pixel_ratio: 1.0,
+            width: 1280,
+            height: 720,
+            interactable_area: Some(BorderRect::default()),
+            screen_inset_area: None,
         }
+    };
 
-        updates.eligible_jobs -= 1;
+    buf.clear();
+    DclWriter::new(buf).write(&canvas_info);
+    context.crdt_store.update_if_different(
+        SceneComponentId::CANVAS_INFO,
+        CrdtType::LWW_ROOT,
+        SceneEntityId::ROOT,
+        Some(&mut DclReader::new(buf)),
+    );
+
+    // add engine info, only for the scene actually being sent
+    buf.clear();
+    DclWriter::new(buf).write(&PbEngineInfo {
+        frame_number: engine_info.frame.0,
+        total_runtime: context.total_runtime as f32,
+        tick_number: context.tick_number,
+        scene_hidden: engine_info.scene_hidden(),
+        total_runtime_f64: context.total_runtime,
+    });
+    context.crdt_store.force_update(
+        SceneComponentId::ENGINE_INFO,
+        CrdtType::LWW_ROOT,
+        SceneEntityId::ROOT,
+        Some(&mut DclReader::new(buf)),
+    );
+
+    // Engine-initiated census to push to the scene. Drained here (only when this
+    // scene is actually sent) rather than read from `nascent`/`death_row`, which
+    // the lifecycle pass drains for every scene before we'd get a chance to send.
+    // Holds only engine-originated changes, so it never echoes the scene's census.
+    let census = SceneCensus {
+        born: std::mem::take(&mut context.outbound_born),
+        died: std::mem::take(&mut context.outbound_died),
+    };
+
+    let now = time.elapsed_secs_f64();
+    let dt = dispatch_dt(context.tick_number, context.last_sent, now);
+
+    let crdt = context.crdt_store.take_updates();
+    if let Some(mut traffic) = traffic {
+        traffic.record_sent(&crdt);
     }
+    if let Err(e) = sender.send(RendererResponse::Ok(crdt, census, dt)) {
+        error!(
+            "failed to send updates to scene {ent:?} [{:?}]: {e:?}",
+            context.base
+        );
+        context.state = SceneState::Broken;
+    } else {
+        context.set_in_flight(true);
+        context.last_sent = now;
+        dcl_assert!(!updates.jobs_in_flight.contains(&ent));
+        updates.jobs_in_flight.insert(ent);
+    }
+
+    updates.eligible_jobs -= 1;
 }
 
 // system to run the current active script

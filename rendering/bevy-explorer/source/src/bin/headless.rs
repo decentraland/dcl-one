@@ -410,6 +410,12 @@ fn configure_allocators() {
     }
 }
 
+/// Threads that run scenes: `--scene-threads`, else 16 orchestrated and 4 otherwise.
+fn scene_threads(args: &Args) -> usize {
+    args.scene_threads
+        .unwrap_or(if args.orchestrated { 16 } else { 4 })
+}
+
 /// glibc keeps freed memory inside its arenas; a scene that finished loading or was removed
 /// leaves its peak behind until it is trimmed back to the OS.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -458,14 +464,14 @@ fn main() -> AppExit {
     dcl_deno_ipc::EXIT_ON_SIDECAR_LOSS.store(true, std::sync::atomic::Ordering::SeqCst);
     // V8 sizes a young generation for a browser tab; each scene isolate on a server commits its
     // semi-spaces in full while idle
-    if std::env::var_os(dcl_deno_ipc::SCENE_V8_FLAGS_ENV).is_none() {
-        std::env::set_var(dcl_deno_ipc::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
+    if std::env::var_os(dcl_deno::SCENE_V8_FLAGS_ENV).is_none() {
+        std::env::set_var(dcl_deno::SCENE_V8_FLAGS_ENV, SERVER_V8_FLAGS);
     }
     if let Some(mb) = args.scene_heap_mb {
-        std::env::set_var(dcl_deno_ipc::SCENE_HEAP_MB_ENV, mb.to_string());
+        std::env::set_var(dcl_deno::SCENE_HEAP_MB_ENV, mb.to_string());
     }
-    if std::env::var_os(dcl_deno_ipc::SCENE_DROP_SOURCE_ENV).is_none() {
-        std::env::set_var(dcl_deno_ipc::SCENE_DROP_SOURCE_ENV, "1");
+    if std::env::var_os(dcl_deno::SCENE_DROP_SOURCE_ENV).is_none() {
+        std::env::set_var(dcl_deno::SCENE_DROP_SOURCE_ENV, "1");
     }
     // V8's native allocations: capped arenas, freed memory returned as the engine's own is
     if common::util::headless_switch("SCENE_HOST_ALLOCATOR") {
@@ -480,8 +486,8 @@ fn main() -> AppExit {
         }
     }
     // one V8 background thread: idle scene isolates need little GC help
-    if std::env::var_os(dcl_deno_ipc::SCENE_V8_PLATFORM_THREADS_ENV).is_none() {
-        std::env::set_var(dcl_deno_ipc::SCENE_V8_PLATFORM_THREADS_ENV, "1");
+    if std::env::var_os(dcl_deno::SCENE_V8_PLATFORM_THREADS_ENV).is_none() {
+        std::env::set_var(dcl_deno::SCENE_V8_PLATFORM_THREADS_ENV, "1");
     }
     init_runtime().unwrap();
 
@@ -494,8 +500,7 @@ fn main() -> AppExit {
         &args.realm,
         args.location,
         args.tick_hz,
-        args.scene_threads
-            .unwrap_or(if args.orchestrated { 16 } else { 4 }),
+        scene_threads(&args),
         // orchestrated: scene console output is creator-only, served via @scene-log frames
         !args.orchestrated,
     );
@@ -511,10 +516,7 @@ fn main() -> AppExit {
     // a pod sees the node's cores, not its share of them: size the pools for the scenes it runs
     let mut task_pools = TaskPoolPlugin::default();
     if (args.orchestrated || args.server_mode) && common::util::headless_switch("BOUNDED_POOLS") {
-        let one_scene = args
-            .scene_threads
-            .unwrap_or(if args.orchestrated { 16 } else { 4 })
-            <= 2;
+        let one_scene = scene_threads(&args) <= 2;
         let (compute, async_compute, io) = if one_scene { (1, 1, 2) } else { (2, 1, 4) };
         let options = &mut task_pools.task_pool_options;
         for (policy, threads) in [
@@ -574,7 +576,7 @@ fn main() -> AppExit {
     );
     app.insert_resource(delegations);
     // a server's systems are small: running them in order beats handing each to a compute thread
-    if common::util::headless_switch("SINGLE_THREADED") {
+    if (args.orchestrated || args.server_mode) && common::util::headless_switch("SINGLE_THREADED") {
         use bevy::{
             app::{RunFixedMainLoop, SpawnScene},
             ecs::schedule::ExecutorKind,
