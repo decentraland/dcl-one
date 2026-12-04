@@ -8617,9 +8617,14 @@ builds it from its own indexes.
   names 34 ms and the trades 16 ms. Composing the grid takes 0.14 s,
   serializing it 0.19 s (a 36.5 MB body) and gzip 0.04 s (4.4 MB stored).
   A published revision then costs the guarded write (60 to 85 ms, 4.7 to
-  4.8 MB of WAL), a reload in every process (70 to 93 ms to fetch, inflate
-  and parse, 50 to 130 MB of transient memory) and, for every map client
-  that fetches `/v2/tiles` again, 36.5 MB (the node does not compress it).
+  4.8 MB of WAL) and a reload in every process (70 to 93 ms to fetch, inflate
+  and parse, 50 to 130 MB of transient memory). The build and every reload
+  also serialize and gzip the unfiltered `/v1/tiles` and `/v2/tiles` bodies
+  once, off the async workers: on the mainnet grid, about 0.5 s to serialize
+  (11 MB and 35 MB) and 0.13 s to compress them to 1.40 MB and 2.73 MB, held
+  with the grid. An unfiltered request that accepts gzip gets those bytes,
+  so no request rebuilds the grid. Other requests build their body per key
+  (cached two minutes), uncompressed: the node does not compress them.
   The 1-minute floor allows at most 60 revisions an hour (about 290 MB of
   WAL and 60 reloads per process). The live atlas published no revision in 80 minutes on
   2026-11-24 (its `landVersion` and `overlayVersion` held), so the floor

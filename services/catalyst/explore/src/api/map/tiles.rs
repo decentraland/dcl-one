@@ -1,6 +1,8 @@
 //! The tile types as api.decentraland.org serves them, and `/v2/tiles`
 //! (bbox + `include`/`exclude` projection), `/v1/tiles` (the legacy numeric
-//! shape) and `/v2/tiles/info` over the built grid.
+//! shape) and `/v2/tiles/info` over the built grid. The unfiltered
+//! `/v1/tiles` and `/v2/tiles`, what the LAND map asks for, answer a body
+//! gzipped once per grid ([`DefaultBodies`]) to clients that accept gzip.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -191,6 +193,12 @@ struct TileQuery {
 }
 
 impl TileQuery {
+    /// No bbox and no projection: every tile, whole.
+    const ALL: Self = Self {
+        bbox: None,
+        fields: None,
+    };
+
     /// The atlas's `getTilesFilter`: the bbox applies when all four bounds
     /// are non-empty and read as a JavaScript `Number` (`1.5`, `1e2`, `0x10`
     /// and ` 3 ` included); tiles sit on integer coordinates, so the mins
@@ -409,6 +417,80 @@ fn legacy_value(tile: &Tile, fields: &Option<Vec<&'static str>>) -> Value {
     Value::Object(full.into_iter().filter(|(k, _)| has(source(k))).collect())
 }
 
+/// The `{ok, data}` body of a tiles answer over the query's tiles, in the
+/// route's shape.
+fn tiles_body(tiles: &HashMap<String, Tile>, tq: &TileQuery, legacy: bool) -> Vec<u8> {
+    let mut map = Map::new();
+    for (id, tile) in filter_tiles(tiles, tq) {
+        let value = if legacy {
+            legacy_value(tile, &tq.fields)
+        } else {
+            project(tile, &tq.fields)
+        };
+        map.insert(id.clone(), value);
+    }
+    serde_json::to_vec(&json!({ "ok": true, "data": Value::Object(map) })).unwrap_or_default()
+}
+
+/// The unfiltered `/v1/tiles` and `/v2/tiles` bodies, what the LAND map
+/// asks for, gzipped once per grid when it is built or loaded
+/// ([`super::Grid`]), so no request rebuilds the ~90k tiles. `None` when
+/// compressing failed: those requests take the per-request path.
+pub struct DefaultBodies {
+    pub v1: Option<Arc<Vec<u8>>>,
+    pub v2: Option<Arc<Vec<u8>>>,
+}
+
+impl DefaultBodies {
+    /// Walks and serializes every tile twice: run it off the async workers.
+    pub(super) fn build(tiles: &HashMap<String, Tile>) -> Self {
+        // For the ~92k-tile grid: 1.40 MB for v1 and 2.73 MB for v2, about
+        // 0.5 s to serialize both and 0.13 s to compress them. The best level
+        // takes twice as long for a v1 no smaller and a v2 3% smaller.
+        let gzipped = |legacy: bool| {
+            let body = tiles_body(tiles, &TileQuery::ALL, legacy);
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            match std::io::Write::write_all(&mut enc, &body).and_then(|()| enc.finish()) {
+                Ok(gz) => Some(Arc::new(gz)),
+                Err(e) => {
+                    tracing::warn!(error = %e, legacy, "gzipping the unfiltered tiles body");
+                    None
+                }
+            }
+        };
+        Self {
+            v1: gzipped(true),
+            v2: gzipped(false),
+        }
+    }
+}
+
+/// Whether `Accept-Encoding` takes gzip (`gzip`, `x-gzip` or `*`, with a
+/// nonzero `q`); an explicit gzip entry wins over `*`. No header: no.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let (mut gzip, mut any) = (None, None);
+    for value in headers.get_all(header::ACCEPT_ENCODING) {
+        let Ok(value) = value.to_str() else { continue };
+        for entry in value.split(',') {
+            let mut params = entry.split(';');
+            let coding = params.next().unwrap_or("").trim().to_ascii_lowercase();
+            let q = params
+                .filter_map(|p| {
+                    let (k, v) = p.split_once('=')?;
+                    k.trim().eq_ignore_ascii_case("q").then(|| v.trim())
+                })
+                .next()
+                .map_or(1.0, |q| q.parse::<f32>().unwrap_or(0.0));
+            match coding.as_str() {
+                "gzip" | "x-gzip" => gzip = Some(q > 0.0),
+                "*" => any = Some(q > 0.0),
+                _ => {}
+            }
+        }
+    }
+    gzip.or(any).unwrap_or(false)
+}
+
 fn cached_json(body: Arc<Vec<u8>>, last: i64, key: &str) -> Response {
     let mut resp = (
         StatusCode::OK,
@@ -427,6 +509,16 @@ fn cached_json(body: Arc<Vec<u8>>, last: i64, key: &str) -> Response {
     resp
 }
 
+/// The unfiltered body varies by `Accept-Encoding`: a cache in front keeps
+/// the gzipped and the plain answer apart.
+fn vary_encoding(mut resp: Response) -> Response {
+    resp.headers_mut().append(
+        header::VARY,
+        axum::http::HeaderValue::from_static("accept-encoding"),
+    );
+    resp
+}
+
 async fn serve_tiles(
     state: &Shared,
     headers: &HeaderMap,
@@ -441,12 +533,17 @@ async fn serve_tiles(
     };
     let last = grid.last_updated_at;
     let tq = TileQuery::parse(q);
-    let key = canonical_key(
-        if legacy { "v1" } else { "v2" },
-        &tq,
-        grid.bounds,
-        grid.content_tag,
-    );
+    let prefix = if legacy { "v1" } else { "v2" };
+    let key = canonical_key(prefix, &tq, grid.bounds, grid.content_tag);
+    // Every spelling that selects the whole grid, unprojected.
+    let unfiltered = key == canonical_key(prefix, &TileQuery::ALL, grid.bounds, grid.content_tag);
+    let answer = |resp: Response| {
+        if unfiltered {
+            vary_encoding(resp)
+        } else {
+            resp
+        }
+    };
     if let Some(r) = http_cache::not_modified_etag(
         headers,
         last,
@@ -454,8 +551,38 @@ async fn serve_tiles(
         http_cache::DEFAULT_MAX_AGE,
         http_cache::DEFAULT_SWR,
     ) {
-        return r;
+        return answer(r);
     }
+    let pregzipped = if legacy {
+        &grid.default_tiles.v1
+    } else {
+        &grid.default_tiles.v2
+    };
+    if let (true, Some(gz)) = (unfiltered && accepts_gzip(headers), pregzipped) {
+        let mut resp = cached_json(gz.clone(), last, &key);
+        resp.headers_mut().insert(
+            header::CONTENT_ENCODING,
+            axum::http::HeaderValue::from_static("gzip"),
+        );
+        return answer(resp);
+    }
+    let resp = serve_built(state, &grid, &tq, &key, legacy).await;
+    if resp.status() == StatusCode::OK {
+        answer(resp)
+    } else {
+        resp
+    }
+}
+
+/// The body for `key` from the response cache, or built under its flight.
+async fn serve_built(
+    state: &Shared,
+    grid: &super::Grid,
+    tq: &TileQuery,
+    key: &str,
+    legacy: bool,
+) -> Response {
+    let (last, key) = (grid.last_updated_at, key.to_string());
     if let Some(body) = state.map.cached_tiles(&key) {
         return cached_json(body, last, &key);
     }
@@ -475,18 +602,7 @@ async fn serve_tiles(
         return builder_busy();
     };
     state.map.count_tiles_build();
-    let mut map = Map::new();
-    for (id, tile) in filter_tiles(&grid.tiles, &tq) {
-        let value = if legacy {
-            legacy_value(tile, &tq.fields)
-        } else {
-            project(tile, &tq.fields)
-        };
-        map.insert(id.clone(), value);
-    }
-    let body = Arc::new(
-        serde_json::to_vec(&json!({ "ok": true, "data": Value::Object(map) })).unwrap_or_default(),
-    );
+    let body = Arc::new(tiles_body(&grid.tiles, tq, legacy));
     state.map.store_tiles(key.clone(), body.clone());
     cached_json(body, last, &key)
 }
@@ -1040,6 +1156,117 @@ mod tests {
         // A repeated key keeps its first value, as URLSearchParams.get does.
         let data = get_data(&app, "/v2/tiles?x1=0&x1=5&x2=10&y1=0&y2=0").await;
         assert_eq!(data.len(), 11, "x 0..=10 on row 0");
+    }
+
+    async fn get_with(
+        state: &Shared,
+        uri: &str,
+        headers: &[(header::HeaderName, &str)],
+    ) -> (HeaderMap, Vec<u8>) {
+        use tower::ServiceExt as _;
+        let mut req = axum::http::Request::get(uri);
+        for (k, v) in headers {
+            req = req.header(k, *v);
+        }
+        let resp = super::super::routes()
+            .with_state(state.clone())
+            .oneshot(req.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let headers = resp.headers().clone();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 24)
+            .await
+            .unwrap();
+        (headers, body.to_vec())
+    }
+
+    fn gunzip(body: &[u8]) -> Vec<u8> {
+        use std::io::Read as _;
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(body)
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    }
+
+    #[tokio::test]
+    async fn the_unfiltered_routes_serve_the_gzipped_body_without_a_build() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let mut tiles = HashMap::new();
+        for x in 0..12 {
+            for y in 0..2 {
+                let mut t = owned_tile();
+                (t.id, t.x, t.y) = (coords_to_id(x, y), x, y);
+                tiles.insert(t.id.clone(), t);
+            }
+        }
+        state.map.set(super::super::Grid::from_tiles(
+            tiles,
+            1,
+            chrono::Utc::now().naive_utc(),
+        ));
+        let gzip = [(header::ACCEPT_ENCODING, "br, gzip;q=0.8")];
+        // The whole grid, also as a bbox that covers it.
+        let unfiltered = [
+            "/v1/tiles",
+            "/v2/tiles",
+            "/v2/tiles?x1=-99&x2=99&y1=-99&y2=99",
+        ];
+        let mut gzipped = Vec::new();
+        for uri in unfiltered {
+            let (zh, zbody) = get_with(&state, uri, &gzip).await;
+            assert_eq!(zh[header::CONTENT_ENCODING], "gzip", "{uri}");
+            assert_eq!(zh[header::VARY], "accept-encoding", "{uri}");
+            gzipped.push((zh, zbody));
+        }
+        assert_eq!(state.map.tiles_builds(), 0, "no gzip request builds a body");
+        for (uri, (zh, zbody)) in unfiltered.into_iter().zip(gzipped) {
+            let (ph, pbody) = get_with(&state, uri, &[]).await;
+            assert!(ph.get(header::CONTENT_ENCODING).is_none(), "{uri}");
+            assert_eq!(ph[header::VARY], "accept-encoding", "{uri}");
+            assert_eq!(gunzip(&zbody), pbody, "{uri}: the same body either way");
+            assert_eq!(zh[header::ETAG], ph[header::ETAG], "{uri}");
+
+            let etag = zh[header::ETAG].to_str().unwrap();
+            let revalidate = [
+                (header::ACCEPT_ENCODING, "gzip"),
+                (header::IF_NONE_MATCH, etag),
+            ];
+            let (nh, nbody) = get_with(&state, uri, &revalidate).await;
+            assert!(nbody.is_empty(), "{uri}: 304");
+            assert_eq!(nh[header::VARY], "accept-encoding", "{uri}");
+        }
+        assert_eq!(
+            state.map.tiles_builds(),
+            2,
+            "only the plain v1 and v2 bodies were built"
+        );
+
+        // A filtered or projected request keeps the per-request path.
+        for uri in ["/v2/tiles?x1=0&x2=3&y1=0&y2=0", "/v1/tiles?include=x,y"] {
+            let (h, body) = get_with(&state, uri, &gzip).await;
+            assert!(h.get(header::CONTENT_ENCODING).is_none(), "{uri}");
+            assert!(h.get(header::VARY).is_none(), "{uri}");
+            serde_json::from_slice::<Value>(&body).unwrap();
+        }
+    }
+
+    #[test]
+    fn gzip_is_accepted_only_with_a_nonzero_weight() {
+        let accepts = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ACCEPT_ENCODING, v.parse().unwrap());
+            accepts_gzip(&h)
+        };
+        assert!(!accepts_gzip(&HeaderMap::new()));
+        assert!(accepts("gzip"));
+        assert!(accepts("deflate, GZIP ; Q=0.5"));
+        assert!(accepts("x-gzip"));
+        assert!(accepts("*"));
+        assert!(!accepts("br, deflate"));
+        assert!(!accepts("gzip;q=0"));
+        assert!(!accepts("gzip;q=0.0, *"), "an explicit refusal wins over *");
+        assert!(!accepts("identity, *;q=0"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
