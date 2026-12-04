@@ -11,7 +11,7 @@ import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
-import { AnimationParameters, emoteWaits, engineMoveGait, LocomotionClip } from './animation-parameters';
+import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 import { AvatarSounds } from './sounds';
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
@@ -155,11 +155,9 @@ function glidePoseAnimation(horizontalSpeed: number, entered: boolean): Movement
 
 function selectAnimation(): MovementAnimation {
   const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
-  // No key drives a move the engine makes itself: its own speed picks the gait.
-  const engineSpeed = engineMoveVelocity === undefined ? undefined : Math.hypot(engineMoveVelocity.x, engineMoveVelocity.z);
-  const { params, jumpingOrFalling, newJump, locomotion } = animationParameters.update({
-    gait: engineSpeed === undefined ? gait : engineMoveGait(engineSpeed),
-    horizontalSpeed: engineSpeed ?? moveSpeed,
+  const engineMoveSpeed = engineMoveVelocity === undefined ? undefined : Math.hypot(engineMoveVelocity.x, engineMoveVelocity.z);
+  const { params, jumpingOrFalling, newJump, locomotion, gait: animatedGait } = animationParameters.update({
+    gait, horizontalSpeed: moveSpeed, engineMoveSpeed,
     verticalSpeed: velocity.y, grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
     glideProp,
     // the model may count the touchdown a frame after this one: landingStuns() tells it before
@@ -177,7 +175,7 @@ function selectAnimation(): MovementAnimation {
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
   animation.sounds = avatarSounds.update({
-    time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait,
+    time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y,
   });
   return animation;

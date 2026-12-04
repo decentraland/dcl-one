@@ -1580,7 +1580,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - No key is held during the move, so its horizontal speed picks the gait (`engineMoveGait`,
     `movement-scene/src/animation-parameters.ts`): walk up to 4 m/s, jog above 4 m/s, run above
     9.5 m/s, and idle for a move with no horizontal speed. The gait and the speed then pick the
-    clip as they do under the keys, so a jog short of 6 m/s shows Walk.
+    clip as they do under the keys, so a jog short of 6 m/s shows Walk, and the gait picks the
+    footsteps' sounds and least interval as the keys' gait does.
   - The scene reports its animation as not idle for the whole move, whatever its speed, a move
     straight up or down and one to where the avatar stands included
     (`movement-scene/src/emote.ts`). A full-body emote ends when the move starts, and one

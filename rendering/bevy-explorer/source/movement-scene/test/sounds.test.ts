@@ -53,7 +53,7 @@ class Scene {
       : pose.scene === 'locomotion' ? tick.locomotion.playbackTime : undefined
     // the sounds' clock is that of the engine's report they read, as the scene's is: the time before this tick
     const sounds = this.sounds.update({
-      time: this.time - dt, pose, locomotion: tick.locomotion, start, played: this.played, gait: m.gait,
+      time: this.time - dt, pose, locomotion: tick.locomotion, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
     })
     this.heard.push({
@@ -124,6 +124,21 @@ function markTime(h: Heard): number {
   const since = before.length > 0 ? playbackTime - before[before.length - 1] : playbackTime + duration - marks[marks.length - 1]
   return h.clock - since / speed
 }
+
+test('a move the engine makes steps with the sounds of the gait its speed plays, with no key held', () => {
+  // a timed movePlayerTo: the keys stand, the engine's speed picks the gait
+  for (const [speed, clip, sound] of [[9, LOCOMOTION.jog, LIGHT], [12, LOCOMOTION.run, RUN]] as const) {
+    const scene = new Scene()
+    for (let i = 0; i < 60; i++) scene.tick(model({ engineMoveSpeed: speed }))
+    scene.heard = []
+    for (let i = 0; i < 3 * 60; i++) scene.tick(model({ engineMoveSpeed: speed }))
+    const steps = scene.steps()
+    assert.ok(steps.length >= 3, `${speed} m/s: ${steps.length} steps`)
+    assert.ok(steps.every((s) => s.played?.src === clip), `${speed} m/s plays ${name(clip)}`)
+    const sounds = steps.flatMap((h) => h.sounds)
+    assert.ok(sounds.every((s) => sound.test(s)), `${speed} m/s: ${sounds}`)
+  }
+})
 
 test('at 60 Hz steps are never closer than the gait\'s minimum interval, even on a clip a scene speeds up', () => {
   // a scene's gait five times faster than the default: the clip's marks come every 0.1 s (walk) or so
