@@ -24,6 +24,8 @@ enabled; you rarely need to run it by hand.
 | `--base-domain <domain>` | Deployment domain the backend hosts (comms gatekeeper, worlds, ...) are composed from. Defaults to `decentraland.org`; a zone deployment passes `decentraland.zone`. |
 | `--timeout <secs>` | Exit cleanly after N seconds. |
 | `--scene-hosts <shared\|per-scene>` | `shared` (default): one scene host process runs every scene. `per-scene`: each scene runs in its own scene host process, so losing one ends only that scene. |
+| `--scene-host-spares <n>` | `per-scene` only: target count for idle scene hosts. The pool attempts a top-up at startup and when placing scenes. It also attempts to replace idle hosts that stop after starting successfully. Defaults to 1. |
+| `--scene-host-memory-mb <n>` | `per-scene` only: a scene host running a scene whose resident memory goes over this many MiB is ended and reported with reason `memory` while the scene is active. The cap continues through removal of an assigned scene. Idle spares are exempt. Memory is sampled every 2 seconds. No cap by default. |
 
 `--scene-id`, `--private-key` and `--env` are accepted for hammurabi compatibility and ignored.
 
@@ -39,19 +41,22 @@ With `--scene-hosts per-scene`, a lost scene host process (it exited, closed its
 the engine ended it over a message it could not accept) ends only its scenes. The engine prints
 
 ```
-@bevy-ctl {"type":"scene-host-exited","scenes":["<hash>"],"code":<int|null>,"signal":<int|null>,"reason":"exit"|"protocol"|"spawn"}
+@bevy-ctl {"type":"scene-host-exited","scenes":["<hash>"],"code":<int|null>,"signal":<int|null>,"reason":"exit"|"protocol"|"memory"|"spawn"}
 ```
 
 before the `scene-broken` line of each of those scenes, and keeps running; a later `add-scene`
 for the scene starts it in a new host. `reason` is `exit` when the process ended or closed its
 connection, `protocol` when the engine ended it over a message or because it read nothing the
-engine sent for 10 seconds, and `spawn` when it could not be
-started. The engine exits with status 1 only after three host starts in a row fail while no
-other host is running. The engine allows 10 seconds from scene removal before ending its host, giving the host
-time to receive the removal and finish its own 5-second grace period. A normal removal emits
-no host-loss event. With the default `shared`, losing the host exits the orchestrated engine
-with status 1. The `starting`
-event names the mode in `sceneHosts`.
+engine sent for 10 seconds, `memory` when it went over `--scene-host-memory-mb`, and `spawn` when
+it could not be started. The engine exits with status 1 only after three host starts in a row
+fail while no other host is running. A removed scene's host process is ended once the scene's
+5-second kill grace period is over, and reported to nobody. A per-scene host starts with an environment
+holding the variables it reads (logging, the scene log budget, temporary files, TLS roots, HTTP proxies,
+time zone, locale and scene storage paths). Proxy URLs are passed intact. Their credentials are
+available to the host process. On Linux the launcher sets a parent-death signal for every host
+and raises the OOM score of per-scene hosts. These settings help clean up after engine exits
+and reclaim memory from a runaway scene host. With the default `shared`, losing the one host
+process exits the engine with status 1. The `starting` event names the mode in `sceneHosts`.
 
 Orchestrators that manage the process themselves can skip the CLI and resolve the engine
 path programmatically:

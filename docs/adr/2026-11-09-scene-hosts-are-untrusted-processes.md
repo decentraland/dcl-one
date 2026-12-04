@@ -6,9 +6,10 @@
 ## Context
 
 On native platforms the Explorer engine runs scene code in a separate process, the scene host
-(`dcl_deno_ipc`), which talks to the engine over a local socket. In the default shared placement, each scene has a V8 isolate in one
-host. Losing that process ends every scene it runs. The orchestrated headless server exits on
-shared-host loss so its orchestrator can restart the engine and re-add the scenes.
+(`dcl_deno_ipc`), which talks to the engine over a local socket. Every scene ran in one scene
+host, a V8 isolate per scene. A scene that crashes V8 or escapes its isolate is in a process that
+runs every other scene, and losing that process ends all of them. The headless server exits when
+it is lost, so that its orchestrator restarts the engine and re-adds every scene.
 
 ## Decision
 
@@ -16,7 +17,7 @@ shared-host loss so its orchestrator can restart the engine and re-add the scene
   frame it cannot read, and accepts from a host only responses for the scenes it gave that host
   and `SystemApi` messages from a host it gave a system scene
   (`rendering/bevy-explorer/docs/guidelines/security.md`). It takes a host's connection only from
-  the process it started by checking the peer PID supplied by the operating system. Every host's responses
+  the process it started, on an endpoint name another process cannot guess. Every host's responses
   share one bounded renderer queue. A per-scene host waits for room. If the shared queue fills,
   shared headless drops the affected response and desktop ends the connection. Readers
   also share a budget charged at twice each inbound frame’s wire size. Smaller frames can use
@@ -27,9 +28,8 @@ shared-host loss so its orchestrator can restart the engine and re-add the scene
   orchestrator commands on stdin and sends events on stdout. A host inherits an empty stdin.
   The engine logs its stdout and stderr separately, with the host PID, up to 4 KiB per line,
   200 lines per second per stream and 1,000 per second across hosts. On Linux the launcher
-  closes inherited engine descriptors. The host shares the engine's OS identity. Where OS policy allows it,
-  native code running as that identity can signal the engine or access its open descriptors.
-  Containing native code requires an OS sandbox.
+  closes inherited engine descriptors. The processes still share an OS identity. Containment
+  of arbitrary native code requires host sandbox enforcement in addition to this IPC boundary.
 - **The server can place each scene in its own host.** The engine starts scene hosts through a
   pool (`crates/dcl_deno_ipc/src/pool.rs`). The placement is `shared`, one host for every scene,
   or `per-scene`, a host for each scene that is never given another one. The headless server
@@ -40,7 +40,15 @@ shared-host loss so its orchestrator can restart the engine and re-add the scene
   (`scene-host-exited`) and keeps running. A later `add-scene` starts the scene in a new host.
   The engine exits only after three host starts in a row fail while no other host is running:
   starts run concurrently, so the run alone says nothing about the hosts that work. A removed
-  scene's host is ended after the scene's kill grace period plus a delivery margin.
+  scene's host is ended after the scene's kill grace period.
+- **A per-scene host receives a filtered environment.** It inherits only allowlisted variables,
+  including scene storage paths and HTTP proxy settings. Proxy URLs can contain credentials that
+  the host can read. The pool starts idle hosts on a best-effort basis to reduce startup waits.
+  It can end a host assigned a scene when its sampled resident memory exceeds
+  `--scene-host-memory-mb`. This cap covers memory outside the V8 heap.
+- **Linux launch settings assist process cleanup.** The launcher sets a parent-death signal on
+  every host and raises the OOM score of per-scene hosts. These settings address process exits and
+  memory exhaustion. The sandbox is responsible for constraining hostile native code.
 
 ## Rejected options
 
@@ -54,13 +62,12 @@ shared-host loss so its orchestrator can restart the engine and re-add the scene
 
 - `crates/dcl_deno_ipc/src/engine_ipc_tests.rs` plays a scene host against the engine side of the
   connection; `src/pool_tests.rs` drives the pool with in-memory hosts (placement, loss, removal,
-  failed starts); `tests/scene_host_pool.rs` kills a real scene host and checks the other one
+  failed starts, spare replacement, sampled memory cap, and inherited environment); `tests/scene_host_pool.rs` kills a real scene host and checks the other one
   keeps running. All run in the "Test Suite" job of `.github/workflows/bevy-explorer-ci.yml`.
-- The Headless Smoke job runs the headless reporting tests. They check that a host loss precedes
-  the failed scene report and that standalone preview drains losses without emitting control events.
+- `src/headless/scene_hosts.rs` checks the shape of the `scene-host-exited` event.
 
 ## Consequences
 
 Each `per-scene` host is a process with its own V8 platform, so memory and start-up cost grow with
-the number of scenes. The orchestrator handles `scene-host-exited` and `scene-broken` as it
-handles a broken scene. With `shared`, losing the host exits the orchestrated engine.
+the number of scenes. Per-scene placement targets one idle host by default. The orchestrator handles `scene-host-exited` and `scene-broken` as it
+handles a broken scene today. With `shared`, losing the host still exits the engine.
