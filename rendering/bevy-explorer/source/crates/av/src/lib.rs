@@ -11,6 +11,7 @@ pub mod audio_sink;
 pub mod video_stream;
 
 // audio source (non-streaming audio)
+pub mod audio_command;
 #[cfg(feature = "html")]
 pub mod audio_host_wasm;
 pub mod audio_loader;

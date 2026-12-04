@@ -1,12 +1,15 @@
 use bevy::{platform::collections::HashMap, prelude::*, render::view::RenderLayers};
 use common::{
     structs::{AudioEmitter, AudioSettings, AudioType, OneShotAudio, PrimaryUser, SystemAudio},
-    util::{channel_gains, VolumePanning},
+    util::VolumePanning,
 };
 use ipfs::IpfsAssetServer;
 use scene_runner::{ContainingScene, SceneEntity};
 
-use crate::audio_host_wasm::{send, AudioCommand, InstanceId};
+use crate::{
+    audio_command::{AudioCommand, InstanceId},
+    audio_host_wasm::send,
+};
 
 pub struct AudioSourcePluginImpl;
 
@@ -78,19 +81,18 @@ impl WebAudio {
         }
     }
 
+    /// Starts the sound already at this frame's `volume` and `panning`.
     fn start(
         &mut self,
         id: AssetId<bevy_kira_audio::AudioSource>,
         offset: Option<f32>,
+        volume: f32,
+        panning: f32,
     ) -> Option<AudioGraph> {
         let duration = *self.buffers.get(&id)?;
         let instance = self.next_instance;
         self.next_instance += 1;
-        send(AudioCommand::Start {
-            instance,
-            buffer: id,
-            offset,
-        });
+        send(AudioCommand::start(instance, id, offset, volume, panning));
         Some(AudioGraph {
             instance,
             elapsed_time: 0.0,
@@ -194,6 +196,7 @@ fn manage_audio_sources(
 
         let (emitter_volume, panning) =
             pan.emitter_volume_and_panning(&emitter, maybe_gt, maybe_layers);
+        let volume = source_volume * emitter_volume;
 
         let instance = match existing {
             Some(existing) => {
@@ -203,7 +206,9 @@ fn manage_audio_sources(
             None => {
                 commands.entity(ent).try_insert(Playing);
 
-                let Some(new_instance) = audio.start(emitter.handle.id(), emitter.seek_time) else {
+                let Some(new_instance) =
+                    audio.start(emitter.handle.id(), emitter.seek_time, volume, panning)
+                else {
                     commands.entity(ent).try_insert(RetryEmitter);
                     continue;
                 };
@@ -225,12 +230,7 @@ fn manage_audio_sources(
             });
         }
 
-        let (left, right) = channel_gains(source_volume * emitter_volume, panning);
-        send(AudioCommand::Set {
-            instance: instance.instance,
-            left,
-            right,
-        });
+        send(AudioCommand::set(instance.instance, volume, panning));
     }
 
     for (_, (_, instance)) in prev_instances.drain() {

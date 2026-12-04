@@ -13,40 +13,7 @@ use web_sys::{
     AudioScheduledSourceNode, GainNode,
 };
 
-pub type InstanceId = u32;
-
-/// Engine → page.
-#[derive(Debug)]
-pub enum AudioCommand {
-    /// Decoded mono samples for a sound the engine may start later.
-    LoadBuffer {
-        id: AssetId<bevy_kira_audio::AudioSource>,
-        sample_rate: f32,
-        frames: Vec<f32>,
-    },
-    DropBuffer {
-        id: AssetId<bevy_kira_audio::AudioSource>,
-    },
-    Start {
-        instance: InstanceId,
-        buffer: AssetId<bevy_kira_audio::AudioSource>,
-        offset: Option<f32>,
-    },
-    /// Per-frame gain of each output channel (`common::util::channel_gains`).
-    Set {
-        instance: InstanceId,
-        left: f32,
-        right: f32,
-    },
-    SetPlayback {
-        instance: InstanceId,
-        looping: bool,
-        rate: f32,
-    },
-    Stop {
-        instance: InstanceId,
-    },
-}
+use crate::audio_command::{AudioCommand, InstanceId};
 
 static HOST: OnceCell<UnboundedSender<AudioCommand>> = OnceCell::new();
 
@@ -96,12 +63,14 @@ pub fn audio_host_main() {
                     instance,
                     buffer,
                     offset,
+                    left,
+                    right,
                 } => {
                     let Some(buffer) = buffers.get(&buffer) else {
                         debug!("audio {instance}: buffer {buffer:?} not loaded");
                         continue;
                     };
-                    if let Some(graph) = Graph::start(&context, buffer, offset) {
+                    if let Some(graph) = Graph::start(&context, buffer, offset, left, right) {
                         if let Some(prev) = graphs.insert(instance, graph) {
                             prev.stop(context.current_time());
                         }
@@ -146,11 +115,19 @@ struct Graph {
 }
 
 impl Graph {
-    fn start(context: &AudioContext, buffer: &AudioBuffer, offset: Option<f32>) -> Option<Self> {
+    fn start(
+        context: &AudioContext,
+        buffer: &AudioBuffer,
+        offset: Option<f32>,
+        left_gain: f32,
+        right_gain: f32,
+    ) -> Option<Self> {
         let source_node = context.create_buffer_source().ok()?;
         source_node.set_buffer(Some(buffer));
         let left = context.create_gain().ok()?;
         let right = context.create_gain().ok()?;
+        left.gain().set_value(left_gain);
+        right.gain().set_value(right_gain);
         let merger = context
             .create_channel_merger_with_number_of_inputs(2)
             .ok()?;
