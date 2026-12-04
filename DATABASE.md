@@ -6062,9 +6062,9 @@ accepts a completed legacy copy with neither a chain binding nor a pending
 testnet pin. The testnet walk selects addresses from rows the verified pass
 actually fetched. Rows retained from a graph-only source carry no proof.
 An empty verified pass covers the chain's
-fixed contracts. The Sepolia/Amoy pair omits the mainnet-only collections and MANA transfer walks, even
-when the mirror posture enables them and mainnet RPCs are available; the
-committee and third-party registry walks follow the pair's Polygon chain,
+fixed contracts. The Sepolia/Amoy pair omits the mainnet-only MANA transfer walk, even
+when the mirror posture enables it and mainnet RPCs are available; the
+collections, committee and third-party registry walks follow the pair's Polygon chain,
 each over its own contracts and start block, and their cursors carry that
 chain id. The
 separately keyed Ethereum Rentals histories keep their own endpoints.
@@ -6351,8 +6351,10 @@ still counts.
 
 The NFT and trade-events walks use the configured catalogue pair. NFT reader and
 status readiness expect mainnet publications (1/137). The
-Rentals histories have separate mainnet and Sepolia cursors. The other
-walks expect chain 1 or 137. The readers of `trade_events` expect the chain the node
+Rentals histories have separate mainnet and Sepolia cursors. The collections,
+committee and third-party registry walks follow that pair's Polygon chain and
+their cursors carry its chain id; the remaining walks expect chain 1 or 137.
+The readers of `trade_events` expect the chain the node
 configures (`MARKETPLACE_INDEX_CHAIN_ID_*`): the Rust readers and the
 notification producers pass it, and its verdict fragments in the listing
 SQL read the chains the process serves (`catalog::served_chains`). The

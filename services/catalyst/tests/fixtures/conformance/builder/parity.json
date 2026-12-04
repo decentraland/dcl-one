@@ -237,7 +237,7 @@
       ]
     },
     "rarities-read": {
-      "text": "GET /v1/rarities and GET /v1/rarities/:name: the node answers from one read of the Polygon collections subgraph's rarities and the rarities-with-oracle contract's price of each, kept one minute, and from no read of a name a request brings. When either source can't answer, or the subgraph lists no rarity, more than 100 or a malformed one, the node answers 503 {ok:false, data:{}, error:'The rarities are not available. Try again later.'} and asks again after 30 seconds. Upstream reads both on every request, answers an empty list when the subgraph fails and 404 'Could not fetch rarity from blockchain' when the oracle does.",
+      "text": "GET /v1/rarities and GET /v1/rarities/:name: the node answers from one read of the rarities-with-oracle contract over BUILDER_POLYGON_RPC_URL (raritiesCount(), then rarities(i) for each one's name, max supply and USD price, and getRarityByName for the MANA price its oracle rates it at), sorted by name as the subgraph's id order listed them, kept one minute, and from no read of a name a request brings. When that read can't answer, or the contract lists no rarity, more than 100 or a malformed one, the node answers 503 {ok:false, data:{}, error:'The rarities are not available. Try again later.'} and asks again after 30 seconds. Upstream reads the Polygon collections subgraph for the list and the same contract for each MANA price on every request, answers an empty list when the subgraph fails and 404 'Could not fetch rarity from blockchain' when the oracle does.",
       "captures": [],
       "anchors": []
     },
@@ -6081,18 +6081,18 @@
       "id": "api_http:GET:/v1/rarities",
       "owner": "small-reads",
       "status": "reviewed",
-      "result": "The unsigned read of two rarities was compared and matches: each rarity the Polygon collections subgraph lists with its USD price as price and prices.USD, and the rarities-with-oracle contract's MANA price as prices.MANA.",
+      "result": "The unsigned read of two rarities was compared and matches: each rarity with its USD price as price and prices.USD and its MANA price as prices.MANA, in name order. The node reads the list and both prices from the rarities-with-oracle contract; upstream reads the list from the Polygon collections subgraph and the MANA price from that contract.",
       "evidence": [
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/259-rarities-unsigned.json",
-          "scope": "Unsigned GET; the fake subgraph lists seed.json's rarities and the fake Polygon RPC answers their oracle prices, on both sides.",
+          "scope": "Unsigned GET; upstream's fake subgraph lists seed.json's rarities and the fake Polygon RPC answers the rarities-with-oracle contract for both sides.",
           "replay": []
         }
       ],
       "gaps": [
         "deliberate:rarities-read"
       ],
-      "remaining_verification": "The failure answers (subgraph or oracle down) are covered by the node's tests, not by a capture."
+      "remaining_verification": "The failure answers (the RPC down, a wrong chain, an empty, oversized or malformed list) are covered by the node's tests, not by a capture."
     },
     {
       "id": "api_http:GET:/v1/rarities/:name",
