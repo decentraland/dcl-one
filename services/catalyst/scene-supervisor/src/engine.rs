@@ -257,11 +257,20 @@ pub fn spawn(paths: Paths, sink: Arc<dyn TelemetrySink>, events: mpsc::Sender<Br
 fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEvent>) {
     let starts = Starts::new(paths.starts.clone());
     let mut incarnation = 0u64;
+    // the FIFOs the supervisor created: an open parked on any other inode is never released
+    let created = paths.fifo_ids().ok();
     loop {
-        // a FIFO replaced by something else ends the bridge, and the supervisor exits 1
-        if let Err(e) = paths.check_fifos() {
-            tracing::error!(error = %e, "the control FIFOs changed");
-            return;
+        // a FIFO replaced, by anything or by another FIFO, ends the bridge: the supervisor exits 1
+        match (paths.fifo_ids(), created) {
+            (Ok(now), Some(created)) if now == created => {}
+            (Err(e), _) => {
+                tracing::error!(error = %e, "the control FIFOs changed");
+                return;
+            }
+            _ => {
+                tracing::error!("a control FIFO was re-created");
+                return;
+            }
         }
         let (stdout, stdin) = match open_pair(paths) {
             Ok(pair) => pair,
@@ -313,8 +322,9 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
 
 /// Opens `ctl.out` for reading and `ctl.in` for writing at the same time; each blocks until
 /// the engine opens the other end. When one open fails, the other is released by opening its
-/// counterpart without blocking, so a failure never leaves a thread parked on a FIFO. A path
-/// that stops being a FIFO, or becomes another FIFO, while an open is parked is an error at once.
+/// counterpart without blocking, so a failure leaves no thread parked on a FIFO that is still at
+/// its path. A path that stops being a FIFO, or becomes another FIFO, while an open is parked is
+/// an error at once: that open stays parked on the old inode, and the bridge ends.
 fn open_pair(paths: &Paths) -> std::io::Result<(File, File)> {
     // a missing or wrong path is left to its open to report
     let ids = paths.fifo_ids().ok();

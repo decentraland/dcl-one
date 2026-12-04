@@ -1172,3 +1172,15 @@ async fn a_replaced_fifo_ends_the_supervisor() {
     std::fs::write(&ctl_in, "not a fifo").unwrap();
     assert_eq!(pod.exit_code().await, exit::SETUP);
 }
+
+/// A FIFO re-created at its path ends the supervisor too: nothing can reach the old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recreated_fifo_ends_the_supervisor() {
+    let pod = start(Options::default()).await;
+    let engine = pod.engine().await;
+    let ctl_in = pod.dir.join("ctl.in");
+    drop(engine);
+    std::fs::remove_file(&ctl_in).unwrap();
+    nix::unistd::mkfifo(&ctl_in, nix::sys::stat::Mode::from_bits_truncate(0o660)).unwrap();
+    assert_eq!(pod.exit_code().await, exit::SETUP);
+}
