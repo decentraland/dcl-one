@@ -1,6 +1,8 @@
 // from: shop@053885fd:app/src/pages/MyStore.tsx (the overview: the tiles, best-selling items and recent sales)
 
 import { useContext, useMemo, useState, type ReactNode } from 'react'
+import { Button } from '../../../components/Button/Button'
+import { Skeleton } from '../../../components/Skeleton/Skeleton'
 import { GeneralExternalLink } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { rarityMedia } from '../../../../shop/discovery/lib/rarity'
@@ -288,11 +290,17 @@ export function StoreRecentSales({
   itemHref,
   accountHref,
   viewAll,
+  status = 'ready',
+  onRetry,
   onTrack = () => {}
 }: {
   rows: SaleRow[]
   page: number
   pages: number
+  /** The host's read: still out with no page to show, failed with none, or ready (rows, or none in the period). */
+  status?: 'loading' | 'failed' | 'ready'
+  /** Asks the host to read the page again after a failure. */
+  onRetry?: () => void
   onPage: (page: number) => void
   collections: StoreCollection[]
   /** Buyers' names and faces by lowercased address. */
@@ -324,7 +332,18 @@ export function StoreRecentSales({
         ) : null
       }
     >
-      {rows.length === 0 ? (
+      {rows.length === 0 && status === 'loading' ? (
+        <StoreEmpty testId="store-sales-loading">{t('myStore.salesLoading')}</StoreEmpty>
+      ) : rows.length === 0 && status === 'failed' ? (
+        <div className={styles.failed} role="alert" data-testid="store-sales-error">
+          <StoreEmpty>{t('myStore.salesError')}</StoreEmpty>
+          {onRetry ? (
+            <Button size="sm" variant="secondary" onClick={onRetry}>
+              {t('myStore.retry')}
+            </Button>
+          ) : null}
+        </div>
+      ) : rows.length === 0 ? (
         <StoreEmpty>{t('myStore.noSales')}</StoreEmpty>
       ) : (
         <StoreFeed
@@ -364,7 +383,7 @@ export function StoreRecentSales({
                 <td>
                   {profilesLoading ? (
                     <span className={styles.buyer} aria-hidden>
-                      <span className={styles.face} />
+                      <Skeleton className={styles.face} tone="overlay" />
                     </span>
                   ) : (
                     <StorePerson

@@ -5,7 +5,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { forwardRef, useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLinkClickHandler, useSearchParams } from "react-router";
 
 import { Dropdown, Modal } from "@dcl/one-ui";
 import { useReviewAttempts } from "@dcl/one-ui/apps/shop/checkout/useReviewAttempts";
@@ -95,7 +95,8 @@ type StoreMock = typeof import("../lib/storeMock");
 function usePreviewMock(preview: boolean): StoreMock | null {
   const [loaded, setLoaded] = useState<StoreMock | null>(null);
   useEffect(() => {
-    if (!preview) return;
+    // Statically false in a production build, so the bundler drops the import and never emits the mock's chunk.
+    if (!import.meta.env.DEV || !preview) return;
     let live = true;
     void import("../lib/storeMock").then((module) => live && setLoaded(module));
     return () => {
@@ -121,12 +122,6 @@ function AnchorLink(props: StoreLinkProps) {
 }
 
 /** Edit store carries where it came from, so the settings page's back arrow returns here. */
-function editStoreLink(from: string) {
-  return forwardRef<HTMLAnchorElement, StoreLinkProps>(function EditStoreLink({ href, ...rest }, ref) {
-    return <Link ref={ref} to={href} state={{ from }} {...rest} />;
-  });
-}
-
 const itemHref = (contractAddress: string, itemId: string) => shopPath("itemDetail", { contractAddress, itemId });
 const accountHref = (address: string) => shopPath("account", { address: address.toLowerCase() });
 const collectionHrefs = {
@@ -361,8 +356,9 @@ export default function StoreDashboard({ address, preview = false }: { address: 
   const writable = (collection: StoreCollection, item: StoreItem) => preview || writableKeys.has(`${collection.contractAddress.toLowerCase()}-${item.itemId}`);
   const issuingItem = catalogueItem(issuing);
   const listingItem = catalogueItem(listing);
-  const fromHere = tab === "overview" ? shopPath("myStore") : `${shopPath("myStore")}?tab=${tab}`;
-  const EditLink = useMemo(() => editStoreLink(fromHere), [fromHere]);
+  // Back from the settings to this same view: the tab, the layout (`?tabs=off`) and whatever else the address holds.
+  const fromHere = params.toString() ? `${shopPath("myStore")}?${params}` : shopPath("myStore");
+  const onEdit = useLinkClickHandler<HTMLAnchorElement>(shopPath("storeSettings"), { state: { from: fromHere } });
   const storeLinks = LINK_TYPES.flatMap((type) => {
     const href = store.data?.links?.[type];
     return href ? [{ type, href }] : [];
@@ -418,7 +414,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
             links={storeLinks}
             publicHref={address && !preview ? shopPath("creator", { address }) : null}
             editHref={shopPath("storeSettings")}
-            linkComponent={EditLink}
+            onEdit={onEdit}
           />
 
           <StorePerfHead
@@ -511,6 +507,8 @@ export default function StoreDashboard({ address, preview = false }: { address: 
                         page={salesPage}
                         pages={preview ? 1 : sales.pages}
                         onPage={setSalesPage}
+                        status={preview ? "ready" : sales.isError ? "failed" : sales.isPending ? "loading" : "ready"}
+                        onRetry={sales.refetch}
                         collections={stats.collections}
                         profiles={profiles}
                         profilesLoading={false}

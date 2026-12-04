@@ -207,17 +207,35 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
   };
 }
 
-/** One page of the seller's sales over a period, and how many pages there are. */
+/**
+ * Keeps the previous page on screen while the next one of the same list loads, so a paged table does not blink
+ * empty. A list for another account or period starts empty instead: its old rows would sit under the new period.
+ * The first `listKeyLength` entries of a query key name the list; the rest only the page.
+ */
+function samePagedList<T>(listKeyLength: number) {
+  return (previous: T | undefined, previousQuery: { queryKey: readonly unknown[] } | undefined, queryKey: readonly unknown[]): T | undefined =>
+    previousQuery && previousQuery.queryKey.slice(0, listKeyLength).every((part, i) => part === queryKey[i]) ? previous : undefined;
+}
+
+/** One page of the seller's sales over a period, how many pages there are, and whether the read is still out or failed. */
 export function useStoreSalesPage(address: string | null, range: ResolvedRange, page: number, perPage: number) {
+  const queryKey = ["store-sales-page", address, range.from ?? null, range.to, perPage, page] as const;
+  const keep = samePagedList<Awaited<ReturnType<typeof fetchSalesPage>>>(5);
   const query = useQuery({
-    queryKey: ["store-sales-page", address, range.from ?? null, range.to, page, perPage],
+    queryKey,
     enabled: !!address,
-    // Keeps the previous page on screen while the next one loads, so the table does not blink empty.
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) => keep(previous, previousQuery, queryKey),
     queryFn: () => fetchSalesPage({ seller: address!, from: range.from, to: range.to }, { first: perPage, skip: page * perPage }, shopClient()),
   });
   const total = query.data?.total ?? 0;
-  return { rows: query.data?.rows ?? EMPTY_ROWS, total, pages: Math.ceil(total / perPage) };
+  return {
+    rows: query.data?.rows ?? EMPTY_ROWS,
+    total,
+    pages: Math.ceil(total / perPage),
+    isPending: query.isPending,
+    isError: query.isError,
+    refetch: () => void query.refetch(),
+  };
 }
 
 /** The sales of the window the chart compares the period against; null while there is none. */
@@ -226,7 +244,6 @@ export function useStoreComparison(address: string | null, range: ResolvedRange,
   const query = useQuery({
     queryKey: ["store-sales-compare", address, against?.from ?? null, against?.to ?? null],
     enabled: enabled && !!address && !!against,
-    placeholderData: keepPreviousData,
     queryFn: () => fetchSellerSales({ seller: address!, from: against!.from, to: against!.to }, {}, shopClient()),
   });
   return query.data ? { rows: query.data.rows, truncated: query.data.truncated, isFetching: query.isFetching } : null;
@@ -264,10 +281,12 @@ export function useTopOwners(address: string | null, sort: ColumnSort<TopOwnersS
 
 /** Each resale of the creator's items in the period and the royalty it paid, read only once the list is opened. */
 export function useStoreRoyalties(address: string | null, range: ResolvedRange, page: number, perPage: number, enabled: boolean) {
+  const queryKey = ["store-royalties", address, range.from ?? null, range.to, perPage, page] as const;
+  const keep = samePagedList<Awaited<ReturnType<typeof fetchRoyalties>>>(5);
   return useQuery({
-    queryKey: ["store-royalties", address, range.from ?? null, range.to, page, perPage],
+    queryKey,
     enabled: enabled && !!address,
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, previousQuery) => keep(previous, previousQuery, queryKey),
     queryFn: () => fetchRoyalties({ creator: address!, from: range.from, to: range.to, first: perPage, skip: page * perPage }, shopClient()),
   });
 }

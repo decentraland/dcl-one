@@ -6,6 +6,7 @@
 import type { ReactNode } from 'react'
 import { GeneralDownArrow } from '../../../foundations/icons/general'
 import { Pager } from '../../../components/Pager/Pager'
+import { ProfilePic } from '../../../components/ProfilePic/ProfilePic'
 import { t } from '../../../../shop/discovery/intl'
 import type { SortDir } from '../../../../shop/market/tableSort'
 import styles from './MyStore.module.css'
@@ -261,7 +262,7 @@ export function StorePerson({
       onClick={onOpen}
       data-testid={testId}
     >
-      <span className={styles.face} style={face ? { backgroundImage: `url(${face})` } : undefined} aria-hidden />
+      <ProfilePic name={name} alt="" src={face} size={24} ring={false} aria-hidden />
       {name}
     </a>
   )

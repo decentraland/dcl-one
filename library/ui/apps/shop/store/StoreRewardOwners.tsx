@@ -127,7 +127,7 @@ export function StoreRewardOwners({
                   type="button"
                   className={styles.item}
                   aria-pressed={item?.contractAddress === option.contractAddress && item.itemId === option.itemId}
-                  disabled={option.left < count}
+                  disabled={option.left < (loading ? count : recipients.length)}
                   onClick={() => onItem(option)}
                   data-testid="reward-item"
                 >

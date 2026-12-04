@@ -6,6 +6,7 @@
 import { useMemo, useState, type AnchorHTMLAttributes, type ComponentType } from 'react'
 import { Button } from '../../../components/Button/Button'
 import { Dropdown } from '../../../components/Dropdown/Dropdown'
+import { ProgressBar } from '../../../components/ProgressBar/ProgressBar'
 import {
   GeneralDownArrow,
   GeneralExternalLink,
@@ -194,19 +195,14 @@ function ItemRow({
             )}
           </span>
           {onList && item.state === 'unlisted' && item.left > 0 ? (
-            <button
-              type="button"
-              className={styles.issue}
-              onClick={onList}
-              data-testid="store-item-list"
-            >
+            <Button variant="inline" className={styles.issue} onClick={onList} data-testid="store-item-list">
               {t('myStore.putOnSale')}
-            </button>
+            </Button>
           ) : null}
           {onIssue && item.left > 0 ? (
-            <button type="button" className={styles.issue} onClick={onIssue} data-testid="store-item-issue">
+            <Button variant="inline" className={styles.issue} onClick={onIssue} data-testid="store-item-issue">
               {t('myStore.issueCopies')}
-            </button>
+            </Button>
           ) : null}
         </span>
       </span>
@@ -218,16 +214,12 @@ function ItemRow({
         <GeneralFavorites size={14} aria-hidden />
         {saves.toLocaleString('en-US')}
       </span>
-      <span
+      <ProgressBar
         className={styles.run}
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuemax={run}
-        aria-valuenow={item.minted}
+        value={item.minted}
+        max={Math.max(1, run)}
         aria-label={t('myStore.runAria', { minted: item.minted, total: run })}
-      >
-        <i style={{ width: `${Math.round((item.minted / Math.max(1, run)) * 100)}%` }} />
-      </span>
+      />
       <span
         className={styles.stockCell}
         title={
@@ -408,7 +400,7 @@ export function StoreCollectionsPanel({
   onCreateDiscount,
   onIssue,
   onList,
-  writable = () => true,
+  writable = () => false,
   onTrack = () => {},
   linkComponent: Link = PlainLink
 }: {
@@ -427,7 +419,7 @@ export function StoreCollectionsPanel({
   onList?: (collection: StoreCollection, item: StoreItem) => void
   /**
    * Whether an item takes writes here (issue, list). An item known only from the public feeds is shown but has no
-   * established write target, so its row stays read-only.
+   * established write target, so its row stays read-only. Without it, no row takes writes.
    */
   writable?: (collection: StoreCollection, item: StoreItem) => boolean
   onTrack?: Track

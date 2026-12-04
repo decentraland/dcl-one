@@ -8,6 +8,7 @@ import { StoreCollectionsPanel, StoreSparkline } from './StoreCollections'
 import { StoreDiscountsPanel, StoreEndConfirm, type StoreDiscountRow } from './StoreDiscounts'
 import { StoreCurrencyContext, StoreDelta } from './StoreFigures'
 import { StoreTabsBar } from './StoreHeader'
+import { StoreRecentSales } from './StoreOverview'
 import { StoreSalesPanel } from './StoreSalesPanel'
 import { tRich } from './format'
 
@@ -167,6 +168,7 @@ describe('StoreCollectionsPanel', () => {
           hrefs={hrefs}
           onList={onList}
           onIssue={onIssue}
+          writable={() => true}
         />
       )
       fireEvent.click(screen.getByRole('button', { name: /Collection 3/ }))
@@ -178,6 +180,26 @@ describe('StoreCollectionsPanel', () => {
       expect(within(rows.find(row => row.textContent?.includes('Item 3'))!).queryByTestId('store-item-list')).toBeNull()
       fireEvent.click(within(unlisted).getByTestId('store-item-issue'))
       expect(onIssue).toHaveBeenCalled()
+    })
+  })
+
+  describe('when the host says nothing about writes', () => {
+    it('should offer no item a write', () => {
+      render(
+        <StoreCollectionsPanel
+          stats={store}
+          currency="mana"
+          windowDays={30}
+          discountFor={() => null}
+          savesByKey={new Map()}
+          hrefs={hrefs}
+          onList={() => {}}
+          onIssue={() => {}}
+        />
+      )
+      fireEvent.click(screen.getByRole('button', { name: /Collection 3/ }))
+      expect(screen.queryByTestId('store-item-list')).toBeNull()
+      expect(screen.queryByTestId('store-item-issue')).toBeNull()
     })
   })
 
@@ -298,6 +320,47 @@ describe('StoreEndConfirm', () => {
       fireEvent.click(screen.getByTestId('creator-sale-end-confirm'))
       expect(await screen.findByTestId('creator-sale-end-error')).toBeInTheDocument()
       expect(screen.getByTestId('creator-sale-end-confirm')).not.toBeDisabled()
+    })
+  })
+})
+
+describe('StoreRecentSales', () => {
+  const props = {
+    rows: [] as SaleRow[],
+    page: 0,
+    pages: 0,
+    onPage: () => {},
+    collections: [],
+    profiles: undefined,
+    profilesLoading: false,
+    rateBook: new Map<string, number>(),
+    itemHref: () => '#',
+    accountHref: () => '#'
+  }
+
+  describe('when the first page is still being read', () => {
+    it('should say so rather than that nothing sold', () => {
+      render(<StoreRecentSales {...props} status="loading" />)
+      expect(screen.getByTestId('store-sales-loading')).toBeInTheDocument()
+      expect(screen.queryByText('No sales in this period yet.')).toBeNull()
+    })
+  })
+
+  describe('when the read failed', () => {
+    it('should say so and read again on retry', () => {
+      const onRetry = vi.fn()
+      render(<StoreRecentSales {...props} status="failed" onRetry={onRetry} />)
+      expect(screen.getByRole('alert')).toHaveTextContent('Sales could not be loaded right now.')
+      expect(screen.queryByText('No sales in this period yet.')).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(onRetry).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('when the period had no sales', () => {
+    it('should say nothing sold', () => {
+      render(<StoreRecentSales {...props} status="ready" />)
+      expect(screen.getByText('No sales in this period yet.')).toBeInTheDocument()
     })
   })
 })

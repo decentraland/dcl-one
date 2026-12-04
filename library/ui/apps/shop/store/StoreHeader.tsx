@@ -2,7 +2,9 @@
 // The top of the store dashboard: whose store it is with the way to its public page and its settings, then the
 // tabs and the controls every figure under them reads.
 
-import type { ReactNode } from 'react'
+import type { MouseEventHandler, ReactNode } from 'react'
+import { Button } from '../../../components/Button/Button'
+import { ProfilePic } from '../../../components/ProfilePic/ProfilePic'
 import { Tabs } from '../../../components/Tabs/Tabs'
 import { TabsBar } from '../../../components/TabsBar/TabsBar'
 import {
@@ -15,7 +17,6 @@ import { SocialDiscord, SocialFacebook, SocialLink, SocialX } from '../../../fou
 import { t } from '../../../../shop/discovery/intl'
 import type { StoreCurrency } from '../../../../shop/market/manaUsd'
 import { ShopManaMark } from '../ShopManaMark'
-import type { StoreLinkComponent } from './StoreCollections'
 import styles from './MyStore.module.css'
 
 export type StoreTab = 'overview' | 'collections' | 'discounts' | 'audience'
@@ -38,7 +39,7 @@ export function StoreMasthead({
   publicHref,
   editHref,
   onTrack = () => {},
-  linkComponent: Link
+  onEdit
 }: {
   creatorName: string | null
   face: string | null
@@ -50,14 +51,19 @@ export function StoreMasthead({
   publicHref: string | null
   editHref: string
   onTrack?: (event: string, props?: Record<string, unknown>) => void
-  linkComponent: StoreLinkComponent
+  /** The host's in-app navigation to `editHref`, for a click that should not reload the page. */
+  onEdit?: MouseEventHandler<HTMLAnchorElement>
 }) {
   return (
     <header className={styles.masthead}>
       <div className={styles.identity}>
-        <span
+        <ProfilePic
           className={styles.avatar}
-          style={face ? { backgroundImage: `url(${face})` } : undefined}
+          name={creatorName ?? ''}
+          alt=""
+          src={face ?? undefined}
+          size={76}
+          compactOnMobile
           data-testid="store-avatar"
           aria-hidden
         />
@@ -102,27 +108,32 @@ export function StoreMasthead({
       </div>
       <div className={styles.storeActions}>
         {publicHref ? (
-          <a
-            className={styles.viewPublic}
+          <Button
+            variant="text"
+            size="lg"
             href={publicHref}
             target="_blank"
             rel="noopener noreferrer"
+            trailingIcon={<GeneralExternalLink size={22} aria-hidden />}
             onClick={() => onTrack('Shop Clicked Store Action', { action: 'view_public_store' })}
             data-testid="store-view-public"
           >
             {t('myStore.viewPublicStore')}
-            <GeneralExternalLink size={22} aria-hidden />
-          </a>
+          </Button>
         ) : null}
-        <Link
-          className={styles.editStore}
+        <Button
+          variant="dark"
+          size="lg"
           href={editHref}
-          onClick={() => onTrack('Shop Clicked Store Action', { action: 'edit_store' })}
+          leadingIcon={<GeneralEdit size={20} aria-hidden />}
+          onClick={event => {
+            onTrack('Shop Clicked Store Action', { action: 'edit_store' })
+            onEdit?.(event)
+          }}
           data-testid="store-edit"
         >
-          <GeneralEdit size={20} aria-hidden />
           {t('myStore.editStore')}
-        </Link>
+        </Button>
       </div>
     </header>
   )

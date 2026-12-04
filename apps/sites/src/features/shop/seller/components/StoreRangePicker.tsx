@@ -1,11 +1,12 @@
 // from: shop@053885fd:app/src/components/RangePicker/RangePicker.tsx
-// The store dashboard's period: ready-made ranges beside a two-month calendar whose first column has month and year
-// selects (stepping a month at a time to 2022 took over a hundred clicks). Nothing changes until Apply.
+// The store dashboard's period: ready-made ranges beside a two-month calendar whose first column has a month select
+// (stepping a month at a time to 2022 took over a hundred clicks). Nothing changes until Apply.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import DatePicker, { type ReactDatePickerCustomHeaderProps } from "react-datepicker";
 import "react-datepicker/dist/react-datepicker.css";
 
+import { Button, WebSelect } from "@dcl/one-ui";
 import { t } from "@shop/discovery/intl";
 import styles from "./StoreRangePicker.module.css";
 
@@ -34,9 +35,9 @@ function openOn(date: Date, twoMonths: boolean): Date {
 const monthIndex = (date: Date) => date.getFullYear() * 12 + date.getMonth();
 
 /**
- * A month's header with month and year selects on the first column and arrows on the outer ones. The selects read
- * the column's own `monthDate`, and a pick moves the calendar by the difference, which keeps whichever column the
- * library anchors on.
+ * A month's header with a month select (each month and its year) on the first column and arrows on the outer ones.
+ * The select reads the column's own `monthDate`, and a pick moves the calendar by the difference, which keeps
+ * whichever column the library anchors on.
  */
 function MonthYearHeader({
   monthDate,
@@ -59,12 +60,9 @@ function MonthYearHeader({
     changeYear(Math.floor(target / 12));
     changeMonth(target % 12);
   };
-  const monthName = new Intl.DateTimeFormat(LOCALE, { month: "long" });
   const title = new Intl.DateTimeFormat(LOCALE, { month: "long", year: "numeric" });
-  const year = monthDate.getFullYear();
-  const years = Array.from({ length: max.getFullYear() - min.getFullYear() + 1 }, (_, i) => min.getFullYear() + i);
-  // A month counts when any of its days can be picked, so the first and last months of the range stay on offer.
-  const outOfRange = (y: number, m: number) => y * 12 + m < monthIndex(min) || y * 12 + m > monthIndex(max);
+  // Every month with a day that can be picked, newest first: one pick reaches any of them.
+  const months = Array.from({ length: monthIndex(max) - monthIndex(min) + 1 }, (_, i) => monthIndex(max) - i);
   return (
     <>
       {first && !prevMonthButtonDisabled ? (
@@ -73,31 +71,23 @@ function MonthYearHeader({
         </button>
       ) : null}
       {first ? (
-        <div className={styles.headerRow}>
-          <select aria-label={t("myStore.rangeMonth")} value={monthDate.getMonth()} onChange={(event) => go(year, Number(event.target.value))} data-testid="range-month">
-            {Array.from({ length: 12 }, (_, m) => (
-              <option key={m} value={m} disabled={outOfRange(year, m)}>
-                {monthName.format(new Date(2000, m, 1))}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label={t("myStore.rangeYear")}
-            value={year}
+        <div className={styles.headerRow} data-first="">
+          <WebSelect
+            rootClassName={styles.select}
+            aria-label={t("myStore.rangeMonth")}
+            value={monthIndex(monthDate)}
             onChange={(event) => {
-              const next = Number(event.target.value);
-              // Keeps the month, unless that month of the new year is out of range: then the nearest one in it.
-              const month = Math.min(Math.max(monthDate.getMonth(), next === min.getFullYear() ? min.getMonth() : 0), next === max.getFullYear() ? max.getMonth() : 11);
-              go(next, month);
+              const picked = Number(event.target.value);
+              go(Math.floor(picked / 12), picked % 12);
             }}
-            data-testid="range-year"
+            data-testid="range-month"
           >
-            {years.map((y) => (
-              <option key={y} value={y}>
-                {y}
+            {months.map((index) => (
+              <option key={index} value={index}>
+                {title.format(new Date(Math.floor(index / 12), index % 12, 1))}
               </option>
             ))}
-          </select>
+          </WebSelect>
         </div>
       ) : (
         <div className={`${styles.headerRow} react-datepicker__current-month`}>{title.format(monthDate)}</div>
@@ -123,7 +113,7 @@ export default function StoreRangePicker({
 }: {
   from: number;
   to: number;
-  /** The last day that can be picked; the year list ends there. */
+  /** The last day that can be picked; the month list ends there. */
   max: number;
   /** Ready-made ranges listed beside the calendar; picking one applies it straight away. */
   presets: RangePreset[];
@@ -213,12 +203,12 @@ export default function StoreRangePicker({
       <div className={styles.foot}>
         <span data-testid="store-range-summary">{summary}</span>
         <div className={styles.actions}>
-          <button type="button" className={styles.btn} onClick={close}>
+          <Button variant="outline" size="sm" onClick={close}>
             {t("myStore.rangeCancel")}
-          </button>
-          <button type="button" className={styles.btn} data-variant="primary" disabled={!start || !end} onClick={() => start && end && onApply(start.getTime(), end.getTime())} data-testid="store-range-apply">
+          </Button>
+          <Button variant="primary" size="sm" disabled={!start || !end} onClick={() => start && end && onApply(start.getTime(), end.getTime())} data-testid="store-range-apply">
             {t("myStore.rangeApply")}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

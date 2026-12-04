@@ -116,6 +116,30 @@ describe("My store", () => {
   // As upstream, the dashboard opens only while decentraland.org's `dapps-shop-my-store` rollout is on.
   beforeEach(() => primeRemoteFlags({ [MY_STORE_FLAG]: true }));
 
+  it("says Recent sales failed to load, and reads it again on Try again, rather than claiming nothing sold", async () => {
+    let failing = true;
+    mountShop({
+      path: "/shop/my-store",
+      who: "web3",
+      routes: storeRoutes([
+        {
+          method: "GET",
+          path: /^\/v1\/sales$/,
+          // Only the five-row page of Recent sales fails; the period's own read, which the figures come from, answers.
+          reply: ({ url }) =>
+            url.searchParams.get("first") === "5" && failing
+              ? { status: 503, body: { error: "Service Unavailable", message: "sales" } }
+              : { body: { data: [sale({ id: "s1" }), sale({ id: "s2", itemId: "8" })], total: 2 } },
+        },
+      ]),
+    });
+    expect(await screen.findByTestId("store-sales-error", {}, { timeout: 5000 })).toHaveTextContent("Sales could not be loaded right now.");
+    expect(screen.queryByText("No sales in this period yet.")).toBeNull();
+    failing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findAllByTestId("store-sale")).toHaveLength(2);
+  });
+
   it("shows sales and MANA earnings, the collections with each item's Shop state, and lists an unlisted item for credits", async () => {
     const wallet = fakeWallet();
     const posted: unknown[] = [];

@@ -5,7 +5,8 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '../../../components/Button/Button'
-import { GeneralClose, GeneralSync } from '../../../foundations/icons/general'
+import { CloseButton } from '../../../components/CloseButton/CloseButton'
+import { GeneralSync } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
 import { ShopCollectionMosaic } from '../ShopCollection'
 import { ShopManaMark } from '../ShopManaMark'
@@ -304,15 +305,13 @@ export function StorePricingBanner({
         <Link className={styles.bannerCta} href={href} onClick={onCta} data-testid="mana-pricing-banner-cta">
           {t('manaPricingBanner.cta')}
         </Link>
-        <button
-          type="button"
+        <CloseButton
+          variant="plain"
           className={styles.bannerDismiss}
           onClick={onDismiss}
           aria-label={t('manaPricingBanner.dismiss')}
           data-testid="mana-pricing-banner-dismiss"
-        >
-          <GeneralClose size={16} aria-hidden />
-        </button>
+        />
       </div>
     </div>
   )

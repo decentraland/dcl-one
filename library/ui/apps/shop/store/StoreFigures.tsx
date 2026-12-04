@@ -3,6 +3,7 @@
 
 import { createContext, useContext, type ReactNode } from 'react'
 import { GeneralInfoButton } from '../../../foundations/icons/general'
+import { Button } from '../../../components/Button/Button'
 import { Tooltip } from '../../../components/Tooltip/Tooltip'
 import { t } from '../../../../shop/discovery/intl'
 import { formatUsd, type StoreCurrency } from '../../../../shop/market/manaUsd'
@@ -164,15 +165,15 @@ export function StoreTileAction({
   controls,
   testId
 }: {
-  children: ReactNode
+  children: Exclude<ReactNode, null | undefined | boolean>
   onClick: () => void
   expanded?: boolean
   controls?: string
   testId?: string
 }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="inline"
       className={styles.tileAction}
       onClick={onClick}
       aria-expanded={expanded}
@@ -180,6 +181,6 @@ export function StoreTileAction({
       data-testid={testId}
     >
       {children}
-    </button>
+    </Button>
   )
 }

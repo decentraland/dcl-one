@@ -36,15 +36,6 @@
 
 .avatar {
   flex: none;
-  display: block;
-  box-sizing: border-box;
-  width: 84px;
-  height: 84px;
-  border-radius: var(--dcl-radius-full);
-  background-color: var(--dcl-transparencies-black-20);
-  background-size: cover;
-  background-position: center top;
-  border: 2px solid var(--dcl-transparencies-white-20);
 }
 
 .identityText {
@@ -129,49 +120,6 @@
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: var(--dcl-space-12);
-}
-
-.viewPublic,
-.editStore {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--dcl-space-8);
-  height: 46px;
-  border-radius: var(--dcl-radius-md);
-  color: var(--dcl-neutrals-white);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 24px;
-  letter-spacing: 0.46px;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.viewPublic {
-  padding: 0 var(--dcl-space-12);
-  text-decoration: underline;
-}
-
-.viewPublic:hover {
-  color: var(--store-violet);
-}
-
-.editStore {
-  padding: 0 var(--dcl-space-24);
-  background: var(--dcl-transparencies-black-40);
-  text-decoration: none;
-  transition: background 0.15s ease;
-}
-
-.editStore:hover {
-  background: var(--store-row-hover);
-}
-
-.viewPublic:focus-visible,
-.editStore:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow);
-  outline-offset: 2px;
 }
 
 /* ---- Tabs and controls ---- */
@@ -824,15 +772,12 @@ a.saleItem:focus-visible .saleName {
   text-decoration: underline;
 }
 
+/* The 24px disc a buyer's face holds while the names load. */
 .face {
   flex: none;
-  display: block;
   width: 24px;
   height: 24px;
   border-radius: var(--dcl-radius-full);
-  background-color: var(--dcl-transparencies-black-20);
-  background-size: cover;
-  background-position: center top;
 }
 
 .viewAll {
@@ -1258,20 +1203,8 @@ a.saleItem:focus-visible .saleName {
 }
 
 .run {
-  display: block;
   width: 96px;
-  height: 6px;
   margin-left: auto;
-  border-radius: var(--dcl-radius-full);
-  background: var(--dcl-transparencies-white-10);
-  overflow: hidden;
-}
-
-.run > i {
-  display: block;
-  height: 6px;
-  border-radius: var(--dcl-radius-full);
-  background: var(--store-violet);
 }
 
 .stockCell {
@@ -1346,6 +1279,11 @@ a.saleItem:focus-visible .saleName {
   flex: none;
 }
 
+/* The cream banner's dark text, so its close cross reads on it. */
+.bannerDismiss {
+  color: inherit;
+}
+
 .bannerCta {
   color: inherit;
   font-size: 12px;
@@ -1355,15 +1293,6 @@ a.saleItem:focus-visible .saleName {
   text-decoration: underline;
 }
 
-.bannerDismiss {
-  display: grid;
-  place-items: center;
-  padding: var(--dcl-space-4);
-  border: 0;
-  background: none;
-  color: inherit;
-  cursor: pointer;
-}
 
 /* ---- Discounts ---- */
 
@@ -1682,10 +1611,6 @@ a.saleItem:focus-visible .saleName {
 }
 
 @media (max-width: 720px) {
-  .avatar {
-    width: 56px;
-    height: 56px;
-  }
 
   .title {
     font-size: 26px;
@@ -1783,4 +1708,12 @@ a.saleItem:focus-visible .saleName {
   .sortArrow {
     transition: none;
   }
+}
+
+/* A read that failed: its message, and the retry under it. */
+.failed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--dcl-space-8);
 }
