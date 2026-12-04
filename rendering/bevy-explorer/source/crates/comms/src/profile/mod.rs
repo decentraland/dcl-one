@@ -186,6 +186,25 @@ impl ProfileEntry {
         self.data.as_ref().map(|(profile, _)| profile.as_ref())
     }
 
+    /// the face url of the held data, as `CompactProfile::from` reads it: empty when the
+    /// profile has none, None while nothing is held
+    fn face_url(&self) -> Option<&str> {
+        match self.profile() {
+            Some(profile) => Some(
+                profile
+                    .content
+                    .avatar
+                    .snapshots
+                    .as_ref()
+                    .map_or("", |snapshots| snapshots.face256.as_str()),
+            ),
+            None => self
+                .compact
+                .as_ref()
+                .map(|compact| compact.thumbnail_url.as_str()),
+        }
+    }
+
     /// nothing better to look for. A compact reader takes any data; a full reader takes
     /// the catalyst's answer, or a throwaway guest's own answer, at the announced version: a
     /// throwaway guest's profile is never on the catalyst, and says nothing about web3. A guest
@@ -347,6 +366,8 @@ pub struct ProfileCache {
     /// the compact source answered a compact POST as an unknown route: compact readers are
     /// served from full profiles for the rest of the session
     compact_unsupported: bool,
+    /// counts the writes of profile data, for a reader that keeps something made from it
+    revision: u64,
 }
 
 #[derive(Default)]
@@ -447,6 +468,7 @@ impl ProfileCache {
             entry.announced = profile.version;
             entry.data = Some((Box::new(profile), ProfileSource::Catalyst));
             entry.compact = None;
+            self.revision = self.revision.wrapping_add(1);
         }
     }
 
@@ -458,8 +480,12 @@ impl ProfileCache {
         if !is_senders_own(sender, &profile.content) {
             return false;
         }
-        self.touch(sender, ProfileTier::Full)
-            .apply(profile, ProfileSource::Peer);
+        if self
+            .touch(sender, ProfileTier::Full)
+            .apply(profile, ProfileSource::Peer)
+        {
+            self.revision = self.revision.wrapping_add(1);
+        }
         true
     }
 
@@ -559,6 +585,17 @@ impl ProfileManager<'_, '_> {
         Ok(Some(
             self.ipfs.asset_server().load(PathBuf::from(&ipfs_path)),
         ))
+    }
+
+    /// Counts the writes of profile data: unchanged means every [`Self::face_url`] is too.
+    pub fn revision(&self) -> u64 {
+        self.cache.revision
+    }
+
+    /// The face url held for `address`, read without asking for the profile: empty when the
+    /// profile has no face, None while nothing is held.
+    pub fn face_url(&self, address: Address) -> Option<&str> {
+        self.cache.entries.get(&address)?.face_url()
     }
 
     pub fn get_name(&mut self, address: Address) -> Result<Option<&String>, ProfileMissingError> {
@@ -1114,6 +1151,7 @@ fn drive_profile_fetches(
                             compact.is_some(),
                         ));
                         entry.apply_compact(compact, now);
+                        cache.revision = cache.revision.wrapping_add(1);
                     }
                 }
             }
@@ -1126,7 +1164,10 @@ fn drive_profile_fetches(
     }
 
     let ProfileCache {
-        entries, batches, ..
+        entries,
+        batches,
+        revision,
+        ..
     } = &mut **cache;
 
     // apply landed batches; the cascade concludes here either way
@@ -1149,7 +1190,9 @@ fn drive_profile_fetches(
             ));
             match result {
                 Ok(Some(profile)) => {
-                    entry.apply(profile, ProfileSource::Catalyst);
+                    if entry.apply(profile, ProfileSource::Catalyst) {
+                        *revision = revision.wrapping_add(1);
+                    }
                 }
                 Ok(None) => debug!("catalyst has no profile for {address:#x}"),
                 Err(e) => {
@@ -3378,5 +3421,58 @@ mod tests {
         entry.refetch_deployed(5);
         assert!(entry.satisfied());
         assert_eq!(entry.profile().unwrap().version, 6);
+    }
+
+    #[test]
+    fn the_face_url_is_the_held_profiles_or_the_compact_rows() {
+        let now = web_time::Instant::now();
+        let mut entry = ProfileEntry::default();
+        assert_eq!(entry.face_url(), None);
+
+        let mut row = compact("row");
+        row.thumbnail_url = "row-face".to_owned();
+        entry.apply_compact(Some(row), now);
+        assert_eq!(entry.face_url(), Some("row-face"));
+
+        // a profile made here has no face until the server's copy is read back
+        let mut full = profile(1, "full");
+        assert_eq!(CompactProfile::from(&full.content).thumbnail_url, "");
+        entry.apply(full.clone(), ProfileSource::Catalyst);
+        assert_eq!(entry.face_url(), Some(""));
+
+        full.version = 2;
+        full.content.avatar.snapshots = None;
+        entry.apply(full.clone(), ProfileSource::Catalyst);
+        assert_eq!(entry.face_url(), Some(""));
+
+        full.version = 3;
+        full.content.avatar.snapshots = Some(AvatarSnapshots {
+            face256: "face".to_owned(),
+            body: String::new(),
+        });
+        entry.apply(full, ProfileSource::Catalyst);
+        assert_eq!(entry.face_url(), Some("face"));
+    }
+
+    #[test]
+    fn the_revision_counts_the_profiles_that_are_recorded() {
+        let (own, peer) = (Address::repeat_byte(0xa1), Address::repeat_byte(0xb2));
+        let mut cache = ProfileCache::default();
+
+        cache.update(profile_of(own, 1, "own"));
+        assert_eq!(cache.revision, 1);
+
+        assert!(cache.update_from_peer(peer, profile_of(peer, 4, "peer")));
+        assert_eq!(cache.revision, 2);
+
+        // an older copy of the peer's profile, and one naming another address, record nothing
+        assert!(cache.update_from_peer(peer, profile_of(peer, 3, "stale")));
+        assert!(!cache.update_from_peer(peer, profile_of(own, 9, "forged")));
+        assert_eq!(cache.revision, 2);
+
+        // our deployed profile, published again while its read-back is due, is not recorded again
+        cache.entries.get_mut(&own).unwrap().refetch_deployed(1);
+        cache.update(profile_of(own, 1, "own"));
+        assert_eq!(cache.revision, 2);
     }
 }

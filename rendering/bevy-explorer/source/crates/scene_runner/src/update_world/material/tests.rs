@@ -2,10 +2,13 @@ use std::time::Duration;
 
 use bevy::ecs::system::RunSystemOnce;
 
-use common::structs::{OutOfWorld, PrimaryUser};
-use comms::profile::ProfileCache;
+use common::{
+    profile::{AvatarSnapshots, SerializedProfile},
+    structs::{OutOfWorld, PrimaryUser},
+};
+use comms::profile::{ProfileCache, UserProfile};
 use dcl_component::proto_components::{
-    common::{Color4, VideoTexture},
+    common::{AvatarTexture, Color4, VideoTexture},
     sdk::components::pb_material::{self, PbrMaterial},
 };
 
@@ -41,6 +44,7 @@ fn material_app_with(loading: bool) -> (App, Entity) {
             (
                 init_cache,
                 remove_freed_cached_materials,
+                follow_avatar_faces,
                 update_materials,
                 add_missing_tangents,
                 update_bias,
@@ -393,6 +397,158 @@ fn a_prepaid_material_whose_source_is_not_ready_is_gated_again() {
     assert!(material_handle(&app, entity).is_none());
     assert!(app.world().get::<PendingMaterial>(entity).is_some());
     assert!(app.world().get::<MaterialPrepaid>(entity).is_none());
+}
+
+// avatar textures
+
+const OWNER: &str = "0x00000000000000000000000000000000000000a1";
+const NEIGHBOUR: &str = "0x00000000000000000000000000000000000000b2";
+
+fn avatar_material(user_id: &str) -> PbMaterialComponent {
+    PbMaterialComponent(PbMaterial {
+        material: Some(pb_material::Material::Pbr(PbrMaterial {
+            texture: Some(TextureUnion {
+                tex: Some(texture_union::Tex::AvatarTexture(AvatarTexture {
+                    user_id: user_id.to_owned(),
+                    ..Default::default()
+                })),
+            }),
+            ..Default::default()
+        })),
+        gltf: None,
+    })
+}
+
+/// Records the profile of `address` as the local player's own is published; an empty `face`
+/// is a profile made here, whose face the server has not sent yet.
+fn publish(app: &mut App, address: &str, version: u32, face: &str) {
+    let mut content = SerializedProfile {
+        eth_address: address.to_owned(),
+        version: version.into(),
+        ..Default::default()
+    };
+    content.avatar.snapshots = Some(AvatarSnapshots {
+        face256: face.to_owned(),
+        body: String::new(),
+    });
+    let profile = UserProfile {
+        version,
+        content,
+        ..Default::default()
+    };
+    app.world_mut()
+        .run_system_once(move |mut profiles: ProfileManager| profiles.update(profile.clone()))
+        .unwrap();
+}
+
+/// The entity's material, applied or still loading, and its base colour texture.
+fn drawn(app: &App, entity: Entity) -> (AssetId<SceneMaterial>, Option<Handle<Image>>) {
+    let id = app
+        .world()
+        .get::<MeshMaterial3dLoading>(entity)
+        .map(|loading| loading.0.id())
+        .or_else(|| material_handle(app, entity))
+        .expect("the material was not created");
+    let material = app
+        .world()
+        .resource::<Assets<SceneMaterial>>()
+        .get(id)
+        .unwrap();
+    (id, material.base.base_color_texture.clone())
+}
+
+#[test]
+fn an_avatar_material_takes_the_face_its_profile_gains() {
+    let (mut app, root) = material_app_with(false);
+    publish(&mut app, OWNER, 1, "");
+    let first = app
+        .world_mut()
+        .spawn((container(root), avatar_material(OWNER)))
+        .id();
+    app.update();
+    assert!(drawn(&app, first).1.is_none());
+
+    publish(
+        &mut app,
+        OWNER,
+        1,
+        "https://cdn.example/entities/bafy/face.png",
+    );
+    // the same material on another entity is made for it, not taken from the scene's cache
+    let second = app
+        .world_mut()
+        .spawn((container(root), avatar_material(OWNER)))
+        .id();
+    app.update();
+
+    let face = drawn(&app, first).1;
+    assert!(face.is_some());
+    assert_eq!(drawn(&app, second).1, face);
+}
+
+#[test]
+fn an_avatar_material_follows_a_new_face_of_its_own_profile_only() {
+    let (mut app, root) = material_app_with(false);
+    publish(
+        &mut app,
+        OWNER,
+        1,
+        "https://cdn.example/entities/bafy1/face.png",
+    );
+    let entity = app
+        .world_mut()
+        .spawn((container(root), avatar_material(OWNER)))
+        .id();
+    app.update();
+    let (before, old_face) = drawn(&app, entity);
+    assert!(old_face.is_some());
+
+    publish(
+        &mut app,
+        NEIGHBOUR,
+        1,
+        "https://cdn.example/entities/bafy3/face.png",
+    );
+    app.update();
+    assert_eq!(drawn(&app, entity), (before, old_face.clone()));
+
+    publish(
+        &mut app,
+        OWNER,
+        2,
+        "https://cdn.example/entities/bafy2/face.png",
+    );
+    app.update();
+    let (after, new_face) = drawn(&app, entity);
+    assert_ne!(after, before);
+    assert!(new_face.is_some());
+    assert_ne!(new_face, old_face);
+}
+
+#[test]
+fn a_material_changed_to_no_avatar_texture_stops_following_the_profile() {
+    let (mut app, root) = material_app_with(false);
+    publish(&mut app, OWNER, 1, "");
+    let entity = app
+        .world_mut()
+        .spawn((container(root), avatar_material(OWNER)))
+        .id();
+    app.update();
+    assert!(app.world().get::<AvatarMaterialSource>(entity).is_some());
+
+    app.world_mut().entity_mut(entity).insert(material(1));
+    app.update();
+    assert!(app.world().get::<AvatarMaterialSource>(entity).is_none());
+    let plain = drawn(&app, entity).0;
+
+    publish(
+        &mut app,
+        OWNER,
+        1,
+        "https://cdn.example/entities/bafy/face.png",
+    );
+    app.update();
+    assert_eq!(drawn(&app, entity).0, plain);
 }
 
 // the material cache

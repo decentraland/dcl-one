@@ -17,7 +17,10 @@ use bevy::{
     prelude::*,
     render::primitives::Aabb,
 };
-use common::{structs::AppConfig, util::AsH160};
+use common::{
+    structs::{AppConfig, PlayerAddress},
+    util::AsH160,
+};
 use comms::profile::ProfileManager;
 use ipfs::{ipfs_path::IpfsPath, IpfsAssetServer};
 
@@ -298,6 +301,7 @@ impl Plugin for MaterialDefinitionPlugin {
             (
                 init_cache,
                 remove_freed_cached_materials,
+                follow_avatar_faces,
                 update_materials,
                 add_missing_tangents,
                 update_bias,
@@ -339,6 +343,12 @@ pub struct RetryMaterial(pub Vec<Handle<Image>>);
 
 #[derive(Component)]
 pub struct MaterialSource(pub Entity);
+
+/// The avatar textures of the entity's material, each with the face url it was made with
+/// (empty for none). A scene's cache never holds such a material, so it can be made again
+/// when the profile's face is another.
+#[derive(Component)]
+pub struct AvatarMaterialSource(pub Vec<(PlayerAddress, String)>);
 
 #[derive(Component)]
 pub struct VideoTextureOutput(pub Handle<Image>);
@@ -559,6 +569,32 @@ fn init_cache(
     }
 }
 
+/// Has a material made again when a profile recorded since the last run gave one of its
+/// avatars another face. Without such a record no entity is looked at.
+fn follow_avatar_faces(
+    mut commands: Commands,
+    profiles: ProfileManager,
+    sourced: Query<(Entity, &AvatarMaterialSource), With<PbMaterialComponent>>,
+    mut seen: Local<u64>,
+) {
+    let revision = profiles.revision();
+    if std::mem::replace(&mut *seen, revision) == revision {
+        return;
+    }
+    for (ent, source) in &sourced {
+        let stale = source.0.iter().any(|(address, face)| {
+            profiles
+                .face_url(address.0)
+                .is_some_and(|held| held != face)
+        });
+        if stale {
+            commands
+                .entity(ent)
+                .try_insert(RetryMaterial(Vec::default()));
+        }
+    }
+}
+
 type MaterialData = (
     Entity,
     Ref<'static, PbMaterialComponent>,
@@ -676,6 +712,7 @@ pub fn update_materials(
                     .map(|h| (h, *shadow_caster))
             });
 
+        let mut faces = Vec::new();
         let (material, shadow_caster) = match cached_data {
             Some(data) => {
                 if gated && !gate.admit(MATERIAL_COST) {
@@ -781,7 +818,24 @@ pub fn update_materials(
                 let cursor = base_color_texture
                     .as_mut()
                     .and_then(|bct| bct.camera_target.take());
-                let can_cache = source.is_none() && cursor.is_none();
+                faces.extend(
+                    [
+                        &defn.base_color_texture,
+                        &defn.emmissive_texture,
+                        &defn.normal_map,
+                        &defn.alpha_texture,
+                    ]
+                    .into_iter()
+                    .filter_map(|texture| match texture.as_ref()?.tex.as_ref()? {
+                        Tex::AvatarTexture(avatar) => avatar.user_id.as_h160(),
+                        _ => None,
+                    })
+                    .map(|address| {
+                        let face = resolver.profiles.face_url(address).unwrap_or_default();
+                        (PlayerAddress(address), face.to_owned())
+                    }),
+                );
+                let can_cache = source.is_none() && cursor.is_none() && faces.is_empty();
 
                 if gated && !gate.admit(NEW_MATERIAL_COST) {
                     mark_waiting(&mut commands, ent, PendingMaterial, pending);
@@ -839,6 +893,11 @@ pub fn update_materials(
         commands
             .remove::<(RetryMaterial, PendingMaterial, MaterialPrepaid)>()
             .try_insert(MeshMaterial3dLoading(material));
+        if faces.is_empty() {
+            commands.remove::<AvatarMaterialSource>();
+        } else {
+            commands.try_insert(AvatarMaterialSource(faces));
+        }
         if shadow_override.map_or(shadow_caster, |shadows| shadows.0) {
             commands.remove::<NotShadowCaster>();
         } else {
