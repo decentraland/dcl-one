@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -426,7 +426,8 @@ describe("EventsView", () => {
       expect(router.state.location.search).toBe("?id=up");
       const dialog = await screen.findByRole("dialog", { name: "Watch Party" });
       expect(within(dialog).getByText("Cards and chips.")).toBeTruthy();
-      await user.keyboard("{Escape}");
+      // The native dialog keeps focus inside in a browser; jsdom does not move it, so Escape goes to the dialog.
+      fireEvent.keyDown(dialog, { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(router.state.location.search).toBe("");
     });
@@ -434,12 +435,12 @@ describe("EventsView", () => {
 
   describe("when the URL deep-links an event", () => {
     describe("and the service knows it", () => {
-      it("should open it and keep focus inside the dialog", async () => {
-        const { user } = setup("/events?id=cal");
+      it("should open it in the shared modal dialog, which keeps focus inside natively", async () => {
+        setup("/events?id=cal");
         const dialog = await screen.findByRole("dialog", { name: "Poker Night" });
-        await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
-        for (let i = 0; i < 8; i++) await user.tab();
-        expect(dialog.contains(document.activeElement)).toBe(true);
+        expect(dialog.tagName).toBe("DIALOG");
+        expect(dialog.getAttribute("data-layout")).toBe("detail");
+        expect(dialog.hasAttribute("open")).toBe(true);
       });
     });
 
@@ -499,14 +500,13 @@ describe("EventsView", () => {
       calendar = [soon("cal", "Poker Night"), soon("cal2", "Dance Night", 3)];
     });
 
-    it("should show creator faces from one batched profile read per section", async () => {
-      setup("/events");
-      await waitFor(() =>
-        expect(
-          document.querySelectorAll('img[src*="/profile-images/entities/bafyface/face.png"]').length,
-        ).toBeGreaterThan(1),
-      );
-      // Upcoming and All Events share the creator: the second section asks for no wallet the first did.
+    it("should fetch the face for the detail and leave the calendar bylines as text", async () => {
+      setup("/events?id=cal");
+      const dialog = await screen.findByRole("dialog", { name: "Poker Night" });
+      await waitFor(() => expect(dialog.querySelector('img[src*="/profile-images/entities/bafyface/face.png"]')).toBeTruthy());
+      const other = (await screen.findByRole("link", { name: "Dance Night" })).closest("article")!;
+      expect(within(other).getByRole("link", { name: "OtoLam" })).toBeTruthy();
+      expect(other.querySelector('img[src*="/profile-images/"]')).toBeNull();
       expect(fetchMock).toHaveBeenCalledOnce();
       expect(JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({
         ids: [wallet],
@@ -522,12 +522,12 @@ describe("EventsView", () => {
       );
     });
 
-    it("should keep the creator's initial", async () => {
+    it("should keep the creator's name in the calendar without requesting an avatar", async () => {
       setup("/events");
-      await screen.findAllByRole("link", { name: "Watch Party" });
-      await waitFor(() => expect(fetch).toHaveBeenCalled());
-      expect(document.querySelector('img[src*="/profile-images/"]')).toBeNull();
-      expect(screen.getAllByText("O").length).toBeGreaterThan(0);
+      const card = (await screen.findByRole("link", { name: "Poker Night" })).closest("article")!;
+      expect(within(card).getByRole("link", { name: "OtoLam" })).toBeTruthy();
+      expect(card.querySelector('img[src*="/profile-images/"]')).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
     });
   });
 });
@@ -585,7 +585,34 @@ describe("when calendar occupancy is available or unknown", () => {
     it("should link the live World to its named realm", async () => {
       const jump = await screen.findByRole("link", { name: "Jump in: Live world" });
       expect(jump.getAttribute("href")).toContain("realm=gallery.dcl.eth");
+      expect(jump.closest("article")?.querySelector("time")?.textContent).toBe("Started 30 min. ago");
     });
+  });
+
+  it("should use one day and keep day navigation in sync inside a narrow desktop panel", async () => {
+    vi.stubGlobal("innerWidth", 1440);
+    let resize: (() => void) | undefined;
+    vi.stubGlobal("ResizeObserver", class {
+      readonly callback: () => void;
+      constructor(callback: () => void) {
+        this.callback = callback;
+      }
+      observe(element: Element) {
+        if (element.id === "all-events") resize = this.callback;
+      }
+      disconnect() {}
+    });
+    const { user } = setup("/events");
+    const dates = await screen.findByRole("navigation", { name: "Event days" });
+    const section = dates.closest("section")!;
+    Object.defineProperty(section, "clientWidth", { configurable: true, value: 430 });
+    act(() => resize?.());
+    expect(within(dates).getAllByRole("listitem")).toHaveLength(1);
+    const date = within(dates).getByRole("listitem").textContent;
+    await user.click(within(dates).getByRole("button", { name: "Navigate to next dates" }));
+    expect(within(dates).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(dates).getByRole("listitem").textContent).toContain("Tomorrow");
+    expect(within(dates).getByRole("listitem").textContent).not.toBe(date);
   });
 
   describe("and a live event is in the phone list", () => {
@@ -638,6 +665,12 @@ describe("when calendar occupancy is available or unknown", () => {
 });
 
 describe("columnsFor", () => {
+  describe("when the desktop layout starts at a 1024px viewport", () => {
+    it.each([896, 881])("should fit four columns at %ipx after page padding", (available) => {
+      expect(columnsFor(1024, available)).toBe(4);
+    });
+  });
+
   describe.each([
     [1920, 5],
     [1536, 5],

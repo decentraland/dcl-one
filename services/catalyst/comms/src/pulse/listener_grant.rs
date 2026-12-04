@@ -85,6 +85,17 @@ impl ListenerScope {
             .sum()
     }
 
+    /// Granted parcels `aoi` covers, a parcel counted once per rect holding it: what clipping
+    /// it costs.
+    pub fn overlap(&self, aoi: &[SceneListenerAoi]) -> i64 {
+        aoi.iter()
+            .filter(|realm_aoi| realm_aoi.realm == self.realm)
+            .flat_map(|realm_aoi| &realm_aoi.parcel_rects)
+            .filter(|r| is_ordered(r))
+            .map(|r| self.covered(r))
+            .fold(0, i64::saturating_add)
+    }
+
     /// Whether the handshake AoI is exactly this realm with every rect inside the grant.
     pub fn admits(&self, aoi: &[SceneListenerAoi]) -> bool {
         let [only] = aoi else {
@@ -98,8 +109,8 @@ impl ListenerScope {
     }
 
     /// The AoI cut down to this scope, as non-overlapping rects, and whether anything was cut.
-    /// Realms other than the grant's are dropped. Work is bounded by the granted area each rect
-    /// covers; callers price the AoI first.
+    /// Realms other than the grant's are dropped. Work is bounded by [`Self::overlap`]; callers
+    /// cap it first.
     pub fn clip(&self, aoi: &[SceneListenerAoi]) -> (Vec<SceneListenerAoi>, bool) {
         let mut clipped = false;
         let mut kept = BTreeSet::new();
@@ -169,12 +180,11 @@ pub fn decompose(parcels: &BTreeSet<(i32, i32)>) -> Vec<ParcelRect> {
     rects
 }
 
-/// Checks `grant` against the authoritative signers, the handshake's wallet and session address
-/// and the clock, and parses its scope. `signers`, `wallet` and `session` are lowercase.
+/// Checks `grant` against the authoritative signers, the handshake's session address and the
+/// clock, and parses its scope. `signers` and `session` are lowercase.
 pub fn verify(
     grant: &SceneListenerGrant,
     signers: &HashSet<String>,
-    wallet: &str,
     session: &str,
     now_ms: i64,
     encoder: &ParcelEncoder,
@@ -195,8 +205,7 @@ pub fn verify(
     {
         return Err(GrantError::Expired);
     }
-    // a signer never listens, as the session or as the wallet behind it
-    if parsed.session != session || signers.contains(session) || signers.contains(wallet) {
+    if parsed.session != session {
         return Err(GrantError::Session);
     }
     Ok(parsed.scope)
@@ -396,6 +405,17 @@ mod tests {
             !s.admits(&aoi(vec![rect(i32::MIN, i32::MIN, i32::MAX, i32::MAX)])),
             "unvalidated and far off the map"
         );
+    }
+
+    #[test]
+    fn overlap_counts_granted_parcels_once_per_rect() {
+        let s = scope(vec![rect(0, 0, 1, 1), rect(2, 0, 3, 0)]);
+        let mut sent = aoi(vec![rect(0, 0, 3, 1), rect(0, 0, 0, 0), rect(9, 9, 9, 9)]);
+        sent.push(SceneListenerAoi {
+            realm: "other".into(),
+            parcel_rects: vec![rect(0, 0, 1, 1)],
+        });
+        assert_eq!(s.overlap(&sent), 7);
     }
 
     #[test]

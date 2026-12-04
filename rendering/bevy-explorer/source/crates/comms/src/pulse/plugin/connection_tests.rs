@@ -45,6 +45,7 @@ pub(super) fn session_with_link(role: PulseRole) -> (PulseSession, PulseDriverCh
         // the jitter.
         policy: ReconnectPolicy::exact(),
         accepted: false,
+        taken_over: false,
         initial_realm: None,
         teleport_owed: false,
         placed_realm: None,
@@ -602,10 +603,13 @@ fn a_duplicate_session_ends_the_island_connection() {
     let mut harness = Harness::established(1.0);
     let [realm_room, island, scene_room] = realm_rooms(&mut harness.world);
 
+    assert!(harness.session().is_player());
     harness.report(PulseStatus::Disconnected(PulseDisconnect::DuplicateSession));
     harness.pump_at(2.0);
 
     assert!(matches!(harness.session().state, Connection::Dead));
+    // the HUD's Session Ended reads this for the rest of the session
+    assert!(harness.session().taken_over());
     for room in [realm_room, island] {
         assert_eq!(
             room_failure(&harness.world, room),
@@ -633,6 +637,7 @@ fn a_rate_limit_disconnect_leaves_the_island_connection() {
     harness.pump_at(2.0);
 
     assert!(matches!(harness.session().state, Connection::Dead));
+    assert!(!harness.session().taken_over());
     for room in rooms {
         assert_eq!(room_failure(&harness.world, room), None);
     }
@@ -643,11 +648,14 @@ fn a_rate_limit_disconnect_leaves_the_island_connection() {
 fn a_duplicate_session_on_a_listener_ends_only_pulse() {
     let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
     let rooms = realm_rooms(&mut harness.world);
+    // a scene server carries no avatar: the HUD's Multiplayer status lists no Pulse row for it
+    assert!(!harness.session().is_player());
 
     harness.report(PulseStatus::Disconnected(PulseDisconnect::DuplicateSession));
     harness.pump_at(2.0);
 
     assert!(matches!(harness.session().state, Connection::Dead));
+    assert!(!harness.session().taken_over());
     for room in rooms {
         assert_eq!(room_failure(&harness.world, room), None);
     }
@@ -1770,25 +1778,6 @@ fn the_listener_handshake_carries_the_grant() {
     assert_eq!(handshake.grant, Some(grant));
 }
 
-/// Signs a listener handshake from `Idle` and returns it.
-fn signed_listener_handshake(harness: &mut Harness) -> pulse::SceneListenerHandshakeRequest {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    harness.pump_at(1.0);
-    while matches!(harness.session().state, Connection::Signing(_)) {
-        assert!(Instant::now() < deadline, "the handshake was never sent");
-        std::thread::sleep(Duration::from_millis(1));
-        harness.pump_at(1.0);
-    }
-    let frame = harness.driver.outbound.try_recv().unwrap();
-    match pulse::ClientMessage::decode(frame.bytes.as_slice())
-        .unwrap()
-        .message
-    {
-        Some(pulse::client_message::Message::SceneListenerHandshake(handshake)) => handshake,
-        other => panic!("expected a listener handshake, got {other:?}"),
-    }
-}
-
 /// Without `--require-pulse-grant` the listener behaves as before: a stored grant is not sent.
 #[test]
 fn an_optional_grant_is_not_sent() {
@@ -1803,7 +1792,7 @@ fn an_optional_grant_is_not_sent() {
     harness.world.insert_resource(grants);
     harness.session_mut().state = Connection::Idle;
 
-    let handshake = signed_listener_handshake(&mut harness);
+    let handshake = signed_listener_handshake(&mut harness, 1.0);
     assert_eq!(handshake.grant, None);
     assert_eq!(harness.session().grant_carried, None);
 }
@@ -2130,4 +2119,91 @@ fn a_session_ended_at_grant_expiry_is_redialled() {
     harness.pump_at(2.0);
 
     assert!(matches!(harness.session().state, Connection::Down { .. }));
+}
+
+/// What a listener asks in the handshake it signs at `now`, pumping until it is sent.
+fn signed_listener_handshake(
+    harness: &mut Harness,
+    now: f64,
+) -> pulse::SceneListenerHandshakeRequest {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    harness.pump_at(now);
+    while !matches!(harness.session().state, Connection::AwaitingResponse { .. }) {
+        assert!(
+            matches!(harness.session().state, Connection::Signing(_)),
+            "the handshake was not sent: the connection is {:?}",
+            harness.session().state
+        );
+        assert!(Instant::now() < deadline, "the handshake was never sent");
+        std::thread::sleep(Duration::from_millis(1));
+        harness.pump_at(now);
+    }
+    let sent = harness.sent();
+    let [(FrameKind::Control, pulse::client_message::Message::SceneListenerHandshake(handshake))] =
+        sent.as_slice()
+    else {
+        panic!("{sent:?}")
+    };
+    handshake.clone()
+}
+
+/// The AoI of one rect from `min` to `max` in `HOME`.
+fn home_aoi(min: IVec2, max: IVec2) -> Vec<pulse::SceneListenerAoi> {
+    vec![pulse::SceneListenerAoi {
+        realm: HOME.to_owned(),
+        parcel_rects: vec![parcel_rect(min, max)],
+    }]
+}
+
+/// A listener retries a rejected announcement, and the next handshake carries the current AoI.
+#[test]
+fn a_listener_rejected_for_its_announcement_retries_with_the_current_aoi() {
+    for reason in [
+        PulseDisconnect::InvalidHandshakeField,
+        PulseDisconnect::PacketCorrupted,
+    ] {
+        let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+        harness.session_mut().state = Connection::AwaitingResponse { timeout_at: 100.0 };
+        harness.session_mut().accepted = false;
+
+        harness.report(PulseStatus::Disconnected(reason));
+        harness.pump_at(5.0);
+        assert_eq!(respawn_at(harness.session()), Some(15.0), "{reason:?}");
+
+        let smaller = home_aoi(IVec2::ZERO, IVec2::new(1, 0));
+        set_listener_aoi(&mut harness.session_mut(), smaller.clone());
+        IoTaskPool::get_or_init(TaskPool::default);
+        let mut wallet = Wallet::default();
+        wallet.finalize_as_guest();
+        harness.world.insert_resource(wallet);
+        harness.redial(Connection::Idle);
+
+        assert_eq!(signed_listener_handshake(&mut harness, 15.0).aoi, smaller);
+    }
+}
+
+/// An update the server rejects on an accepted connection is retried too.
+#[test]
+fn a_listener_rejected_for_an_update_retries() {
+    let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
+
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::InvalidSceneListenerField,
+    ));
+    harness.pump_at(5.0);
+
+    assert_eq!(respawn_at(harness.session()), Some(15.0));
+}
+
+/// A player's malformed message would only repeat: it stops.
+#[test]
+fn a_player_rejected_for_a_malformed_handshake_stops() {
+    let mut harness = Harness::player(Connection::AwaitingResponse { timeout_at: 100.0 });
+
+    harness.report(PulseStatus::Disconnected(
+        PulseDisconnect::InvalidHandshakeField,
+    ));
+    harness.pump_at(5.0);
+
+    assert!(matches!(harness.session().state, Connection::Dead));
 }

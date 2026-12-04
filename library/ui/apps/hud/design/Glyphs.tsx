@@ -8,7 +8,6 @@
 // come from tokens.css.
 
 import { useId } from 'react'
-import styles from './Glyphs.module.css'
 
 interface GlyphProps {
   size?: number
@@ -29,15 +28,6 @@ export function Coin({
       <circle cx="12" cy="12" r={ring ? 10 : 11} fill="var(--gold)" stroke="#e0a429" strokeWidth="1.5" />
       {ring && <circle cx="12" cy="12" r="6.5" fill="none" stroke="#e0a429" strokeWidth="1.2" opacity=".6" />}
       <text x="12" y="12" textAnchor="middle" dominantBaseline="central" fontFamily="var(--font-sans, system-ui, sans-serif)" fontSize={ring ? 9 : 10} fontWeight="800" fill="#8a5a00">M</text>
-    </svg>
-  )
-}
-
-export function PersonIcon({ size = 11, className }: GlyphProps): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 12 12" width={size} height={size} aria-hidden="true" className={className}>
-      <circle cx="6" cy="3.6" r="2.2" fill="currentColor" />
-      <path d="M1.6 10.5c0-2.4 2-3.8 4.4-3.8s4.4 1.4 4.4 3.8z" fill="currentColor" />
     </svg>
   )
 }
@@ -195,7 +185,7 @@ export function ChevronDownAlt({ size = 18, className, strokeWidth = 2 }: Stroke
 export function Heart({ size = 13, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" className={className}>
-      <path d="M12 2 3 12l9 10 9-10L12 2Z" fill="currentColor" />
+      <path d="M12 20.5S3.5 15.4 3.5 9.2A4.7 4.7 0 0 1 12 6.6a4.7 4.7 0 0 1 8.5 2.6c0 6.2-8.5 11.3-8.5 11.3z" fill="currentColor" />
     </svg>
   )
 }
@@ -552,27 +542,7 @@ export function SocialIcon({
   )
 }
 
-// --- StarWalletIcon (ported from StarWalletIcon.jsx) ---
-// Source relies on external CSS for fill/stroke; bundled here via Glyphs.module.css
-// so it paints with currentColor out of the box.
-
-export function StarWalletIcon({ className }: { className?: string }): React.JSX.Element {
-  return (
-    <svg
-      className={`${styles.starWallet} ${className ?? ''}`.trim()}
-      xmlns="http://www.w3.org/2000/svg"
-      width="82"
-      height="75"
-      viewBox="-10 0 115.6 97.6"
-      aria-hidden="true"
-    >
-      <path d="M93.8,72.8v14c0,4.9-3.4,9-7.5,9h-77c-4.1,0-7.5-4-7.5-9" />
-      <path d="M93.8,29.2V9.4c0-4.2-3.4-7.6-7.6-7.6H9.4c-4.2,0-7.6,3.4-7.6,7.6v76.4c0-2.3,2.1-4.8,6.1-4.8 c6.6,0,58.1,0,78.3,0c4.2,0,7.6-3.4,7.6-7.6V51.9" />
-      <path d="M48,20.5l4.6,9.3c0.4,0.9,1.3,1.5,2.3,1.7l10.3,1.5c2.5,0.4,3.5,3.4,1.7,5.2l-7.4,7.2c-0.7,0.7-1,1.7-0.9,2.7 l1.8,10.2c0.4,2.5-2.2,4.4-4.4,3.2l-9.2-4.8c-0.9-0.5-1.9-0.5-2.8,0l-9.2,4.8c-2.2,1.2-4.8-0.7-4.4-3.2L32,48c0.2-1-0.2-2-0.9-2.7 l-7.4-7.2c-1.8-1.8-0.8-4.8,1.7-5.2l10.3-1.5c1-0.1,1.8-0.8,2.3-1.7l4.6-9.3C43.7,18.2,46.9,18.2,48,20.5z" />
-      <path d="M100,50.8H86.8c-1.4,0-2.6-0.8-3.3-2l-3.3-6.2c-0.6-1.1-0.6-2.5,0-3.7l3.3-6.2c0.7-1.2,1.9-2,3.3-2H100 c2.1,0,3.8,1.7,3.8,3.8V47C103.8,49.1,102.1,50.8,100,50.8z" />
-    </svg>
-  )
-}
+export { StarWalletIcon } from '../../../components/StarWalletIcon/StarWalletIcon'
 
 // --- DclLogomark (ported from DclLogomark.jsx) ---
 

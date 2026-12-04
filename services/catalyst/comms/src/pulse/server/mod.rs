@@ -243,18 +243,20 @@ pub struct PulseServer {
 
     /// Wallets (lowercase) that may hold a scene listener without a grant; `None` admits any
     /// authenticated wallet and is for embedded use only.
-    pub scene_listener_wallets: Option<std::collections::HashSet<String>>,
+    pub scene_listener_wallets: Option<HashSet<String>>,
+
+    /// Authenticated host wallets eligible for the scene-listener parcel budget exemption.
+    pub(super) authoritative_listener_wallets: HashSet<String>,
 
     /// Addresses (lowercase) whose signature a scene-listener grant may carry; empty refuses
     /// every grant.
-    pub scene_listener_grant_signers: std::collections::HashSet<String>,
+    pub scene_listener_grant_signers: HashSet<String>,
 
     /// Granted listeners by peer, with the unix ms past which their grant no longer holds.
     listener_grant_deadlines: HashMap<u32, i64>,
 
-    /// Live connection limits and trusted source IPs. The whitelist also exempts an unscoped
-    /// listener's parcel budget and is read on every listener announcement, including
-    /// established sessions; a granted listener is always priced.
+    /// Live connection limits and trusted source IPs. The whitelist also exempts the parcel
+    /// budget and is read on every listener announcement, including established sessions.
     pub ip_limiter_options: IpLimiterOptions,
     pub ip_limiter: IpLimiter,
     pub flag_snapshots: Option<tokio::sync::watch::Receiver<IpLimiterOptions>>,
@@ -342,7 +344,8 @@ impl PulseServer {
             max_realm_length: DEFAULT_MAX_REALM_LENGTH,
             max_scene_listener_parcels: scene_listener_max_parcels_from_env(),
             scene_listener_wallets: None,
-            scene_listener_grant_signers: std::collections::HashSet::new(),
+            authoritative_listener_wallets: HashSet::new(),
+            scene_listener_grant_signers: HashSet::new(),
             listener_grant_deadlines: HashMap::new(),
             ip_limiter_options: IpLimiterOptions::default(),
             ip_limiter: IpLimiter::default(),
@@ -671,35 +674,37 @@ impl PulseServer {
             Admission::Deny(action) => return *action,
         };
 
-        // A presented grant is always verified; without one only the allow-list admits.
-        let scope =
-            match &req.grant {
-                Some(grant) => match crate::pulse::listener_grant::verify(
-                    grant,
-                    &self.scene_listener_grant_signers,
-                    &admitted.wallet.to_ascii_lowercase(),
-                    &admitted.session.to_ascii_lowercase(),
-                    now_ms,
-                    &self.encoder,
-                    self.max_scene_listener_parcels,
-                ) {
-                    Ok(scope) => Some(Arc::new(scope)),
-                    Err(error) => {
-                        crate::pulse::metrics::handshake("legacy", error.label());
-                        return self
-                            .reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
-                    }
-                },
-                None => {
-                    if self.scene_listener_wallets.as_ref().is_some_and(|allowed| {
-                        !allowed.contains(&admitted.wallet.to_ascii_lowercase())
-                    }) {
-                        crate::pulse::metrics::handshake("legacy", "listener_not_allowed");
-                        return self.reject_gameplay(peer, DisconnectReason::AuthFailed);
-                    }
-                    None
+        // A configured listener keeps its unscoped session and any grant it sends is ignored;
+        // anyone else is admitted only by a valid grant, which scopes the session.
+        let wallet = admitted.wallet.to_ascii_lowercase();
+        let configured = self.authoritative_listener_wallets.contains(&wallet)
+            || self
+                .scene_listener_wallets
+                .as_ref()
+                .is_some_and(|allowed| allowed.contains(&wallet));
+        let scope = match &req.grant {
+            _ if configured => None,
+            Some(grant) => match crate::pulse::listener_grant::verify(
+                grant,
+                &self.scene_listener_grant_signers,
+                &admitted.session.to_ascii_lowercase(),
+                now_ms,
+                &self.encoder,
+                self.max_scene_listener_parcels,
+            ) {
+                Ok(scope) => Some(Arc::new(scope)),
+                Err(error) => {
+                    crate::pulse::metrics::handshake("legacy", error.label());
+                    return self
+                        .reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
                 }
-            };
+            },
+            None if self.scene_listener_wallets.is_some() => {
+                crate::pulse::metrics::handshake("legacy", "listener_not_allowed");
+                return self.reject_gameplay(peer, DisconnectReason::AuthFailed);
+            }
+            None => None,
+        };
 
         // before pricing: an AoI outside the grant is the grant's refusal, not a field's
         if scope.as_ref().is_some_and(|scope| !scope.admits(&req.aoi)) {
@@ -707,8 +712,7 @@ impl PulseServer {
             return self.reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
         }
 
-        // a scoped listener never needs the whitelist's exemption: its AoI fits the grant
-        let enforce_budget = scope.is_some() || self.enforces_listener_budget(peer, &req.aoi);
+        let enforce_budget = self.enforces_listener_budget(peer, Some(&admitted.wallet), &req.aoi);
         let Some(listener) = self.build_listener(&req.aoi, enforce_budget) else {
             if let Some(state) = self.peers.get_mut(&peer) {
                 state.connection_state = PeerConnectionState::PendingDisconnect;
@@ -764,14 +768,22 @@ impl PulseServer {
             return self.reject_gameplay(peer, DisconnectReason::DiscreteEventRateExceeded);
         }
 
-        let scope = self
-            .peers
-            .get(&peer)
-            .and_then(|state| state.scene_listener_scope.clone());
+        let (scope, wallet) = match self.peers.get(&peer) {
+            Some(state) => (
+                state.scene_listener_scope.clone(),
+                state.wallet_id.as_deref(),
+            ),
+            None => (None, None),
+        };
+        // a scoped session is never the host's, so only a trusted IP can exempt it
+        let enforce_budget = self.enforces_listener_budget(peer, wallet, &req.aoi);
         let aoi = match &scope {
             Some(scope) => {
-                // priced as sent, whitelisted or not, so clipping work stays within the budget
-                if !self.listener_aoi_priced(&req.aoi, true) {
+                // an exempt AoI still pays for what it overlaps, which bounds the clipping
+                let max = crate::casts::len_i64(self.max_scene_listener_parcels);
+                if !self.listener_aoi_priced(&req.aoi, enforce_budget)
+                    || scope.overlap(&req.aoi) > max
+                {
                     return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
                 }
                 let (clipped, cut) = scope.clip(&req.aoi);
@@ -789,7 +801,6 @@ impl PulseServer {
                 std::collections::HashSet::new(),
             ))
         } else {
-            let enforce_budget = scope.is_some() || self.enforces_listener_budget(peer, &aoi);
             self.build_listener(&aoi, enforce_budget)
         };
         let Some(updated) = updated else {
@@ -838,7 +849,7 @@ impl PulseServer {
     /// rect is what keeps the cell set independent of rect order. No test can hold that ordering:
     /// a rect behind a world-covering union only ever contributes cells the union already holds,
     /// so moving `add_covering_cells` after the `continue` stays invisible in a single world.
-    /// With `enforce_budget` false (a whitelisted source IP) both charges, per realm and per
+    /// With `enforce_budget` false both charges, per realm and per
     /// rect area, are waived and every other rule still applies; the AoI size ceiling, the
     /// presize clamp and the world-coverage stop are then what bound the expansion.
     fn build_listener(
@@ -929,16 +940,25 @@ impl PulseServer {
         true
     }
 
-    /// Resolved once per announcement, handshake and update alike, from the address bound at
-    /// connect and the live list; a peer with no attributable address is never exempt, and an
-    /// AoI past `SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES` is priced whoever sends it.
-    fn enforces_listener_budget(&self, peer: u32, aoi: &[SceneListenerAoi]) -> bool {
-        let whitelisted = self
+    /// Both exemptions use the same encoded AoI ceiling. The handshake supplies its verified
+    /// root signer and updates use the same signer bound to the authenticated session.
+    /// `signer_address` and the configured host addresses are both normalized to lowercase.
+    fn enforces_listener_budget(
+        &self,
+        peer: u32,
+        wallet: Option<&str>,
+        aoi: &[SceneListenerAoi],
+    ) -> bool {
+        let trusted_host = wallet.is_some_and(|wallet| {
+            self.authoritative_listener_wallets
+                .contains(&wallet.to_ascii_lowercase())
+        });
+        let trusted_ip = self
             .peers
             .get(&peer)
             .and_then(|state| state.ip.as_deref())
             .is_some_and(|ip| self.ip_limiter_options.whitelist.contains(ip));
-        !whitelisted
+        !(trusted_ip || trusted_host)
             || aoi.iter().map(prost::Message::encoded_len).sum::<usize>()
                 > SCENE_LISTENER_EXEMPT_MAX_AOI_BYTES
     }

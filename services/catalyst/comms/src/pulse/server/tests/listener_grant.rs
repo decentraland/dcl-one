@@ -566,38 +566,48 @@ async fn grants_are_refused_when_no_signer_is_configured() {
     )));
 }
 
+/// A configured listener keeps its unscoped session: a grant it presents, valid or not, is
+/// ignored, so it is never narrowed, refused or given a deadline by one.
 #[tokio::test]
-async fn an_allow_listed_wallet_is_admitted_unscoped_but_a_bad_grant_still_refuses_it() {
+async fn a_configured_listener_stays_unscoped_whatever_grant_it_presents() {
     let f = Fixture::new().await;
     let area = aoi("anywhere", vec![rect(10, 10, 20, 20)]);
-
-    let mut srv = f.server();
-    srv.scene_listener_wallets = Some(HashSet::from([f.wallet.clone()]));
-    assert!(matches!(
-        srv.dispatch(
-            1,
-            channel::RELIABLE,
-            &f.handshake(area.clone(), None),
-            f.now_ms,
-            0
-        ),
-        Action::AuthenticatedListener { scope: None, .. }
-    ));
-
-    let mut srv = f.server();
-    srv.scene_listener_wallets = Some(HashSet::from([f.wallet.clone()]));
-    let action = srv.dispatch(
-        1,
-        channel::RELIABLE,
-        &f.handshake(area, Some(f.valid_grant().await)),
-        f.now_ms,
-        0,
-    );
-    assert!(is_grant_rejection(&action), "{action:?}");
+    let valid = f.valid_grant().await;
+    let forged = f
+        .sign(
+            &PrivateKeySigner::random(),
+            f.payload(REALM, &f.session, RECTS, f.now_ms + HOUR_MS),
+        )
+        .await;
+    for host in [false, true] {
+        for grant in [None, Some(valid.clone()), Some(forged.clone())] {
+            let mut srv = f.server();
+            if host {
+                srv.authoritative_listener_wallets
+                    .insert(f.wallet.to_ascii_lowercase());
+            } else {
+                srv.scene_listener_wallets = Some(HashSet::from([f.wallet.to_ascii_lowercase()]));
+            }
+            let action = srv.dispatch(
+                1,
+                channel::RELIABLE,
+                &f.handshake(area.clone(), grant),
+                f.now_ms,
+                0,
+            );
+            assert!(
+                matches!(action, Action::AuthenticatedListener { scope: None, .. }),
+                "host {host}: {action:?}"
+            );
+            Fixture::admit(&mut srv, 1, action);
+            assert!(srv.listener_grant_deadlines.is_empty());
+            assert!(srv.expired_listener_grants(i64::MAX).is_empty());
+        }
+    }
 }
 
 #[tokio::test]
-async fn the_development_wallets_open_an_unscoped_listener() {
+async fn the_listener_wallets_open_an_unscoped_listener() {
     let f = Fixture::new().await;
     let mut srv = PulseServer::new();
     let wallet = f.wallet.clone();
@@ -636,48 +646,37 @@ async fn the_authoritative_address_signs_grants() {
     ));
 }
 
-/// A signer cannot grant a listener to itself, as the handshake's session or as its wallet.
+/// The authoritative host listens as it does without grants: unscoped and over the budget, even
+/// while it presents a grant.
 #[tokio::test]
-async fn a_grant_for_a_signers_own_listener_is_refused() {
+async fn the_authoritative_host_listens_unscoped_and_exempt_with_or_without_a_grant() {
     let f = Fixture::new().await;
-    for signer in [&f.session, &f.wallet] {
-        let mut srv = f.server();
-        srv.scene_listener_grant_signers
-            .insert(signer.to_ascii_lowercase());
-        let bytes = f.handshake(
-            aoi(REALM, vec![rect(0, 0, 1, 1)]),
-            Some(f.valid_grant().await),
+    let over_budget = aoi("anywhere", vec![rect(0, 0, 9, 9)]);
+    for grant in [None, Some(f.valid_grant().await)] {
+        let mut srv = PulseServer::new();
+        let wallet = f.wallet.clone();
+        crate::pulse::env::apply_scene_listener_env(&mut srv, &|key| {
+            (key == "AUTHORITATIVE_SERVER_ADDRESS").then(|| wallet.clone())
+        })
+        .unwrap();
+        srv.max_scene_listener_parcels = 8;
+        srv.peers
+            .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
+        let action = srv.dispatch(
+            1,
+            channel::RELIABLE,
+            &f.handshake(over_budget.clone(), grant),
+            f.now_ms,
+            0,
         );
-        let mut action = Action::Ignore;
-        let metrics = crate::pulse::metrics::render_recorded(|| {
-            action = srv.dispatch(1, channel::RELIABLE, &bytes, f.now_ms, 0);
-        });
-        assert!(is_grant_rejection(&action), "{action:?}");
-        assert!(metrics.contains("outcome=\"grant_session\""), "{metrics}");
-        assert!(!srv.is_authenticated(1));
+        assert!(
+            matches!(action, Action::AuthenticatedListener { scope: None, .. }),
+            "{action:?}"
+        );
+        Fixture::admit(&mut srv, 1, action);
+        let (action, _) = update(&mut srv, aoi("elsewhere", vec![rect(0, 0, 9, 9)]), 1_000);
+        assert_eq!(action, Action::Applied, "updates stay unscoped and exempt");
     }
-}
-
-/// The authoritative address only signs grants; without one it is refused like any wallet.
-#[tokio::test]
-async fn the_authoritative_address_never_listens_without_a_grant() {
-    let f = Fixture::new().await;
-    let mut srv = PulseServer::new();
-    let wallet = f.wallet.clone();
-    crate::pulse::env::apply_scene_listener_env(&mut srv, &|key| {
-        (key == "AUTHORITATIVE_SERVER_ADDRESS").then(|| wallet.clone())
-    })
-    .unwrap();
-    srv.peers
-        .insert(1, PeerState::new(PeerConnectionState::PendingAuth, 0));
-    let action = srv.dispatch(
-        1,
-        channel::RELIABLE,
-        &f.handshake(aoi(REALM, vec![rect(0, 0, 1, 1)]), None),
-        f.now_ms,
-        0,
-    );
-    assert!(is_auth_failure(&action), "{action:?}");
 }
 
 #[tokio::test]
@@ -833,32 +832,66 @@ async fn granted_updates_over_the_budget_are_refused() {
     assert!(is_field_rejection(&action), "an inverted rect: {action:?}");
 }
 
-/// The whitelist waives the budget only for an unscoped listener: a granted one is priced as
-/// sent, so clipping never expands more than the budget.
+/// A granted listener gets no host exemption: its budget is waived only for a trusted source IP,
+/// and then an update still pays for the granted parcels it overlaps.
 #[tokio::test]
-async fn a_whitelisted_granted_listener_is_still_priced() {
+async fn a_granted_listener_is_priced_unless_its_ip_is_trusted() {
     let f = Fixture::new().await;
+    let doubled = || aoi(REALM, vec![rect(0, 0, 1, 1), rect(0, 0, 1, 1)]);
+    let dial = |srv: &mut PulseServer, grant| {
+        srv.max_scene_listener_parcels = 4 + SCENE_LISTENER_REALM_BUDGET_COST;
+        srv.dispatch(
+            1,
+            channel::RELIABLE,
+            &f.handshake(doubled(), Some(grant)),
+            f.now_ms,
+            0,
+        )
+    };
+
+    let mut srv = f.server();
+    let action = dial(&mut srv, f.valid_grant().await);
+    assert!(
+        matches!(
+            action,
+            Action::Reject {
+                reply: None,
+                reason: DisconnectReason::InvalidHandshakeField,
+            }
+        ),
+        "an untrusted address is priced: {action:?}"
+    );
+
     let mut srv = f.server();
     srv.ip_limiter_options.whitelist = IpWhitelist::parse("192.0.2.1").unwrap();
     srv.peers.get_mut(&1).unwrap().ip = Some("192.0.2.1".into());
-    srv.max_scene_listener_parcels = 4 + SCENE_LISTENER_REALM_BUDGET_COST;
-    let action = srv.dispatch(
-        1,
-        channel::RELIABLE,
-        &f.handshake(
-            aoi(REALM, vec![rect(0, 0, 1, 1)]),
-            Some(f.valid_grant().await),
-        ),
-        f.now_ms,
-        0,
+    let action = dial(&mut srv, f.valid_grant().await);
+    assert!(
+        matches!(action, Action::AuthenticatedListener { scope: Some(_), .. }),
+        "a trusted address is exempt: {action:?}"
     );
     Fixture::admit(&mut srv, 1, action);
+
+    let (action, _) = update(&mut srv, doubled(), 1_000);
+    assert_eq!(action, Action::Applied);
     let (action, _) = update(
         &mut srv,
-        aoi(REALM, vec![rect(0, 0, 1, 1), rect(0, 0, 1, 1)]),
-        1_000,
+        aoi(REALM, vec![rect(-100, -100, 100, 100)]),
+        2_000,
     );
-    assert!(is_field_rejection(&action), "{action:?}");
+    assert_eq!(
+        action,
+        Action::Applied,
+        "over the budget, clipped to the grant"
+    );
+    assert_eq!(observed(&srv).len(), 4);
+
+    let tripled = (0..3).map(|_| rect(0, 0, 1, 1)).collect();
+    let (action, _) = update(&mut srv, aoi(REALM, tripled), 3_000);
+    assert!(
+        is_field_rejection(&action),
+        "clipping work is capped: {action:?}"
+    );
 }
 
 #[tokio::test]
