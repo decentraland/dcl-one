@@ -7,6 +7,8 @@ pub enum AdapterKind {
     Websocket,
     Archipelago,
     SignedLogin,
+    /// The multiplayer-server's scene socket relay (see `scene_socket`).
+    SceneSocket,
     Offline,
 }
 
@@ -73,6 +75,7 @@ pub fn parse_adapter(mut adapter: &str) -> Result<(AdapterKind, String), Invalid
             "livekit" => AdapterKind::Livekit,
             "ws-room" => AdapterKind::Websocket,
             "signed-login" => AdapterKind::SignedLogin,
+            "scene-ws" => AdapterKind::SceneSocket,
             "archipelago" => AdapterKind::Archipelago,
             _ => return Err(InvalidAdapter),
         };
@@ -118,6 +121,18 @@ mod tests {
             assert!(validate_url(&format!("ws://{host}:7880/")).is_err());
         }
         assert!(validate_url("wss://example.org:7880/").is_ok());
+    }
+
+    #[test]
+    fn scene_socket_adapters_are_websocket_urls_with_cleartext_on_loopback_only() {
+        let relay = "ws://127.0.0.1:5000/scene-room/bafk?role=server&access_token=t";
+        assert_eq!(
+            parse_adapter(&format!("scene-ws:{relay}")),
+            Ok((AdapterKind::SceneSocket, relay.to_owned()))
+        );
+        assert!(parse_adapter("scene-ws:wss://example.org/scene-room/bafk").is_ok());
+        assert!(parse_adapter("scene-ws:ws://example.org/scene-room/bafk").is_err());
+        assert!(parse_adapter("scene-ws:https://example.org/scene-room/bafk").is_err());
     }
 
     #[test]

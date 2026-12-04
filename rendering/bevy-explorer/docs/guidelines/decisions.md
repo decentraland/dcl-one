@@ -1685,6 +1685,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   scene it is dropped. The flag is true only while that room is connected. A client's room carries
   the scene the player is in. In a local preview or a world with one scene it carries every scene
   of the realm.
+- **With `bevy-scene-socket` on, messages for an authoritative scene's server use the scene
+  socket.** The client dials `wss://multiplayer-server.<base>/scene-room/<scene>` for the scene
+  whose room it asked for and proves its wallet with a signed `dcl-` challenge. While that socket
+  is open, messages addressed to the scene's server go out on it and the server's messages are
+  accepted from it; otherwise they stay on the scene room. A headless server takes a `scene-ws:`
+  adapter from its orchestrator in place of a LiveKit one. A scene served only over the socket
+  has no scene-room moderation: bans are not enforced there and scene admins get no extra trust.
 - **Native HUD preferences are persisted by the engine** (`hud-prefs.json`), because CEF's
   `localStorage` does not survive.
 - **Web is Chrome only.**

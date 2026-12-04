@@ -81,7 +81,8 @@ The gateway flag leaves Pulse, social RPC, Ethereum RPC, storage and Credits on 
 overrides or base-domain defaults. The default base domain is `decentraland.org`.
 Pulse also accepts the `PULSE_SERVER` environment variable. Configure a private deployment with
 `--pulse-server <host[:port]>`, `--social-rpc wss://example.org/social-rpc` and
-`--ethereum-rpc wss://example.org/rpc` as appropriate for that deployment. Storage and Credits
+`--ethereum-rpc wss://example.org/rpc` as appropriate for that deployment. `--multiplayer-server`
+names the scene socket's host, which is dialled only while the `bevy-scene-socket` flag is on. Storage and Credits
 are the headless server's alone, so only the headless binary takes their flags. Storage
 delegates authorize an origin, so select the intended storage origin explicitly with
 `--storage https://storage.example.org`. A server that pays scene Credits signs its Credits

@@ -48,12 +48,15 @@ use crate::{
 /// `alfa-global-portable-experiences` lists the global portable experiences that run at startup,
 /// the quests' among them (`restricted_actions::flagged_portables`).
 /// `alfa-stop-on-duplicate-identity` turns on the HUD's Session Ended dialog (`comms::connectivity`).
+/// `bevy-scene-socket` sends authoritative-scene messages over the multiplayer server's scene
+/// socket instead of the LiveKit scene room (`comms::scene_socket`).
 pub const FLAGS: &[&str] = &[
     "bevy-test",
     "alfa-official-wallets",
     "bevy-variants-endpoint",
     "alfa-global-portable-experiences",
     "alfa-stop-on-duplicate-identity",
+    "bevy-scene-socket",
 ];
 
 /// The application's prefix on every key of the file.
