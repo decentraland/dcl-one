@@ -983,7 +983,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Fetch the movement scene's Git LFS textures
-        # The texture test compares each texture with the one tools/textures.ts draws, and skips a pointer.
+        # The texture test compares each texture with the one tools/textures.ts draws, and fails on a pointer.
         working-directory: .
         run: git lfs pull --include "rendering/bevy-explorer/source/movement-scene/assets/textures/**"
       - name: Use Node.js

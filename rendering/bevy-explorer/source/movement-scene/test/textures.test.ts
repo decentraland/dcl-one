@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { alphaTextureAlpha, alphaTextureGrey, decodePng, encodePng, Image, isLfsPointer, lump, lumpAlpha, ribbon, TEXTURES } from '../tools/textures'
@@ -39,12 +40,14 @@ test('the lump is white, a solid core half its size, half opaque across three qu
   assert.equal(lumpAlpha(0.75), 0.5, 'half opaque at three quarters of its size')
 })
 
+// A Git LFS pointer file, which a checkout without Git LFS has in place of a texture.
+const POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 703\n`
+
 test('a Git LFS pointer is told apart from a texture and from any other file', () => {
-  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 703\n`
-  assert.equal(isLfsPointer(Buffer.from(pointer)), true)
+  assert.equal(isLfsPointer(Buffer.from(POINTER)), true)
   assert.equal(isLfsPointer(encodePng(lump())), false)
   assert.equal(isLfsPointer(Buffer.from('not a texture')), false)
-  assert.equal(isLfsPointer(Buffer.from(pointer.replace('spec/v1', 'spec/v9'))), false)
+  assert.equal(isLfsPointer(Buffer.from(POINTER.replace('spec/v1', 'spec/v9'))), false)
 })
 
 // Git LFS keeps the textures; a checkout without them has pointer files. CI (GitHub Actions sets CI to true) fetches
@@ -54,21 +57,40 @@ function lfsPointer(name: string, ci: boolean): string {
   return `${name} is a Git LFS pointer`
 }
 
-test('a texture that is a Git LFS pointer fails the check in CI and is skipped elsewhere', () => {
-  assert.equal(lfsPointer('lump.png', false), 'lump.png is a Git LFS pointer')
-  assert.throws(() => lfsPointer('lump.png', true), /lump\.png is a Git LFS pointer: CI fetches/)
-})
-
-// Any file that is neither a Git LFS pointer nor the tool's PNG fails it.
-test('the textures in assets/textures are the ones tools/textures.ts draws', (t) => {
+// Checks each texture in `dir` against the one the tool draws and returns the skip messages of the Git LFS pointers it
+// found. Any file that is neither a Git LFS pointer nor the tool's PNG fails it.
+function checkTextures(dir: string, ci: boolean): string[] {
+  const skipped: string[] = []
   for (const [name, draw] of Object.entries(TEXTURES)) {
-    const bytes = readFileSync(join(process.cwd(), 'assets', 'textures', name))
+    const bytes = readFileSync(join(dir, name))
     if (isLfsPointer(bytes)) {
-      t.skip(lfsPointer(name, process.env.CI === 'true'))
+      skipped.push(lfsPointer(name, ci))
       continue
     }
     const file = decodePng(bytes)
     assert.ok(file !== undefined, `${name} is not a PNG the tool writes`)
     assert.deepEqual(file, draw(), name)
   }
+  return skipped
+}
+
+test("the check fails on a Git LFS pointer in CI, skips it elsewhere and passes the tool's textures", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'movement-scene-textures-'))
+  try {
+    const names = Object.keys(TEXTURES)
+    for (const [name, draw] of Object.entries(TEXTURES)) writeFileSync(join(dir, name), encodePng(draw()))
+    assert.deepEqual(checkTextures(dir, true), [], "the tool's textures pass in CI")
+    writeFileSync(join(dir, names[0]), POINTER)
+    assert.throws(() => checkTextures(dir, true), /is a Git LFS pointer: CI fetches/)
+    assert.deepEqual(checkTextures(dir, false), [`${names[0]} is a Git LFS pointer`])
+    writeFileSync(join(dir, names[0]), 'not a texture')
+    assert.throws(() => checkTextures(dir, false), /is not a PNG the tool writes/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the textures in assets/textures are the ones tools/textures.ts draws', (t) => {
+  const skipped = checkTextures(join(process.cwd(), 'assets', 'textures'), process.env.CI === 'true')
+  if (skipped.length > 0) t.skip(skipped.join('; '))
 })
