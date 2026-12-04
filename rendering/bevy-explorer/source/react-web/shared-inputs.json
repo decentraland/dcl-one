@@ -14841,7 +14841,7 @@
     },
     {
       "path": "library/ui/apps/hud/design/Glyphs.tsx",
-      "sha256": "18e23fc041b9d48e805b457ee2119b78a4394e07c97b80294144137dc25a3258"
+      "sha256": "f1a10e057f1124e616b9a0e9b5db02ffa929236c74ebe65970fc2617c0165b79"
     },
     {
       "path": "library/ui/apps/hud/design/HeaderButton.tsx",
@@ -18689,7 +18689,7 @@
     },
     {
       "path": "library/ui/apps/sites/help/HelpChatBanner.tsx",
-      "sha256": "9f37b6baea84059a019eaaf7c5a97aef386b93974733875a203f4be00e3b4782"
+      "sha256": "0cc491aa290a8a33625ca6907ce32f6d22f54d4ff1eeadc7b44e8200344ddd98"
     },
     {
       "path": "library/ui/apps/sites/help/HelpPage.module.css",
@@ -24532,17 +24532,17 @@
     },
     {
       "from": "library/ui/apps/hud/design/Glyphs.tsx",
-      "to": "library/ui/components/StarWalletIcon/StarWalletIcon.tsx",
+      "to": "library/ui/index.ts",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/hud/design/Glyphs.tsx",
-      "to": "library/ui/components/StarWalletIcon/StarWalletIcon.tsx",
+      "to": "library/ui/index.ts",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/hud/design/Glyphs.tsx",
-      "to": "library/ui/components/StarWalletIcon/StarWalletIcon.tsx",
+      "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -67087,17 +67087,32 @@
     },
     {
       "from": "library/ui/apps/sites/help/HelpChatBanner.tsx",
-      "to": "library/ui/index.ts",
+      "to": "library/ui/components/Button/Button.tsx",
       "kind": "native:runtime"
     },
     {
       "from": "library/ui/apps/sites/help/HelpChatBanner.tsx",
-      "to": "library/ui/index.ts",
+      "to": "library/ui/components/Button/Button.tsx",
       "kind": "production:runtime"
     },
     {
       "from": "library/ui/apps/sites/help/HelpChatBanner.tsx",
-      "to": "library/ui/index.ts",
+      "to": "library/ui/components/Button/Button.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/HelpChatBanner.tsx",
+      "to": "library/ui/components/CopyFeedback/CopyFeedback.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/HelpChatBanner.tsx",
+      "to": "library/ui/components/CopyFeedback/CopyFeedback.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/help/HelpChatBanner.tsx",
+      "to": "library/ui/components/CopyFeedback/CopyFeedback.tsx",
       "kind": "test:runtime"
     },
     {
