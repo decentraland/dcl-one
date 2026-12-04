@@ -69,7 +69,7 @@ describe('AllEvents', () => {
   })
 
   describe('when a day column renders', () => {
-    it('should keep the column keyboard scrollable and draw a web scroll handle beside it', () => {
+    it('should make the column focusable and attach a web-tone scroll thumb to it', () => {
       const { container } = mount({ days: [{ ...DAY, cards: [card()] }] })
       const column = screen.getByRole('list', { name: 'Events for Friday, November 20' })
       expect(column.getAttribute('tabindex')).toBe('0')
