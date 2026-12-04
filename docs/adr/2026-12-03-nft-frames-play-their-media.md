@@ -21,7 +21,10 @@ request to that URL:
    or less shows for 100 ms, as browsers do. Frames are composited to the full canvas and kept
    as RGBA, their longest side at most 512 px and halved while one animation's frames pass
    48 MiB. Below 64 px the animation is drawn as a still image, and while every animation
-   together would pass 256 MiB it shows its first frame. A source over 32 MiB is not fetched.
+   together would pass 256 MiB it shows its first frame. The body is read until 32 MiB, whether
+   or not the host says how long it is, and an animation whose canvas side is over 4096 px is
+   drawn as a still image before any frame is decoded. An animation advances only while the
+   camera sees its frame, and each new frame is copied into the texture it is drawn from.
 3. A still GIF or WebP, any other image, a type that is neither image nor video, and a probe
    that fails (no `http` or `https` URL, a refused `HEAD`, a timeout) keep the image loader's
    read of `image_url`.
@@ -41,16 +44,18 @@ request to that URL:
 - A video slot shared with scene screens would let an NFT nearer than a scene's screen stop it,
   with the default of one slot.
 - Decoded frames grow with frame count times size; the per-animation halving and the total
-  budget bound that memory, and a still is the fallback past either.
+  budget bound that memory, and a still is the fallback past either. A token minter controls
+  the bytes, so the declared canvas and the body length are bounded before anything is
+  allocated for them.
 
 ## Consequences
 
 - Web playback needs the media host to allow cross-origin reads (`<video crossOrigin=anonymous>`
   and a fetch for a GIF or WebP), as still NFT images already do.
-- A failed probe draws the image as before, so a host that refuses `HEAD` loses nothing.
-- Still images load as they did before, with no new size limit.
+- A failed probe draws the URL as a still image, so a host that refuses `HEAD` still shows it.
+- Still images load through the image loader with no size limit of their own.
 - Every video NFT gets a player, as every scene video does; the cap decides which play, not
   how many decoders are open.
 - The runtime debug panel's NFT frames section (`/nft_media`) counts frames by media kind, the
-  engine videos playing against their cap and the animation memory held; the Media player section
-  lists engine videos as such.
+  engine videos playing against their cap and the animation memory held. The Media player
+  section lists engine videos as such and leaves them out of the parcel counts.

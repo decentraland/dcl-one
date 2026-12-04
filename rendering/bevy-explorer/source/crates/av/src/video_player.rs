@@ -524,7 +524,6 @@ fn publish_av_player_state<T: AVPlayer>(
         {
             *sent_event = time.elapsed_secs_f64();
             *sent_state = new_state;
-            // the scene never asked for an engine video, so it never hears of one
             if is_engine_video {
                 continue;
             }

@@ -8437,6 +8437,7 @@ dependencies = [
  "console 0.1.0",
  "dcl_component",
  "dcl_types",
+ "futures-lite",
  "image",
  "ipfs",
  "num",

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::{
     media::{AnimationBudget, ANIMATION_TOTAL_BUDGET},
-    NftAnimation, NftLoading, NftMediaKind, NftProbe,
+    NftAnimation, NftAnimationShownStill, NftLoading, NftProbe, NftStill, NftVideo,
 };
 
 pub(crate) struct NftDiagnosticsPlugin;
@@ -51,30 +51,23 @@ fn nft_media_state(
     mut cmd: ConsoleCommand<NftMediaState>,
     loading: Query<(), With<NftLoading>>,
     probing: Query<(), With<NftProbe>>,
-    kinds: Query<(&NftMediaKind, Has<NftAnimation>)>,
-    videos: Query<Has<ShouldBePlaying<VideoPlayer>>, With<EngineVideo>>,
+    stills: Query<(), With<NftStill>>,
+    animated: Query<(), With<NftAnimation>>,
+    shown_still: Query<(), With<NftAnimationShownStill>>,
+    videos: Query<Has<ShouldBePlaying<VideoPlayer>>, (With<NftVideo>, With<EngineVideo>)>,
     budget: Res<AnimationBudget>,
 ) {
     let Some(Ok(_)) = cmd.take() else { return };
-    let (mut images, mut animated, mut still, mut video_count) = (0, 0, 0, 0);
-    for (kind, animating) in &kinds {
-        match kind {
-            NftMediaKind::Image => images += 1,
-            NftMediaKind::Animated if animating => animated += 1,
-            NftMediaKind::Animated => still += 1,
-            NftMediaKind::Video => video_count += 1,
-        }
-    }
     let playing = videos.iter().filter(|playing| *playing).count();
     let mib = |bytes: usize| (bytes as f64 / (1024.0 * 1024.0) * 10.0).round() / 10.0;
     cmd.reply_ok(
         json!({
             "loading": loading.iter().count(),
             "probing": probing.iter().count(),
-            "images": images,
-            "animated": animated,
-            "stillAnimations": still,
-            "videos": video_count,
+            "images": stills.iter().count(),
+            "animated": animated.iter().count(),
+            "stillAnimations": shown_still.iter().count(),
+            "videos": videos.iter().count(),
             "videosPlaying": [playing, MAX_ENGINE_VIDEOS],
             "animationMemoryMiB": [mib(budget.held()), mib(ANIMATION_TOTAL_BUDGET)],
         })

@@ -202,7 +202,6 @@ fn av_player_on_remove<T: AVPlayer>(
         );
         return;
     };
-    // the scene never asked for an engine video, so it never hears of one
     if engine_videos.contains(entity) {
         return;
     }
@@ -708,8 +707,10 @@ mod tests {
             }
             player.id()
         };
-        // the NFTs are nearer than the scene's screen, and there is one more than the cap
-        let nfts = [spawn(1., true), spawn(2., true), spawn(3., true)];
+        // the NFTs are nearer than the scene's screen, and there is one more than their cap
+        let nfts: Vec<Entity> = (0..=MAX_ENGINE_VIDEOS)
+            .map(|i| spawn(1. + i as f32, true))
+            .collect();
         let screen = spawn(10., false);
 
         world
@@ -722,10 +723,10 @@ mod tests {
                 .contains::<ShouldBePlaying<VideoPlayer>>()
         };
         assert!(playing(&world, screen));
-        assert_eq!(MAX_ENGINE_VIDEOS, 2);
-        assert!(playing(&world, nfts[0]));
-        assert!(playing(&world, nfts[1]));
-        assert!(!playing(&world, nfts[2]));
+        assert!(nfts[..MAX_ENGINE_VIDEOS]
+            .iter()
+            .all(|nft| playing(&world, *nft)));
+        assert!(!playing(&world, nfts[MAX_ENGINE_VIDEOS]));
     }
 
     #[test]

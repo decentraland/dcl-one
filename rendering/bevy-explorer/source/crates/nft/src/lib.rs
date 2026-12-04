@@ -3,11 +3,12 @@
 pub mod asset_source;
 mod diagnostics;
 mod extended_image_loader;
-pub mod media;
+mod media;
 
 use std::{
     f32::consts::{FRAC_PI_2, PI},
     path::PathBuf,
+    time::Duration,
 };
 
 use asset_source::{Nft, NftLoader};
@@ -36,8 +37,9 @@ use dcl_component::{
 use dcl_types::interface::ComponentPosition;
 use extended_image_loader::ExtendedImageLoader;
 use ipfs::ipfs_path::IpfsPath;
-use media::{AnimatedFrames, AnimationBudget, AnimationReservation, NftMedia};
+use media::{AnimatedFrames, AnimationBudget, AnimationReservation, NftMedia, ProbeError};
 use once_cell::sync::Lazy;
+use reqwest::Url;
 use scene_material::{SceneBound, SceneMaterial};
 use scene_runner::{
     renderer_context::RendererSceneContext,
@@ -275,27 +277,31 @@ pub struct NftLoading(Handle<Nft>);
 
 /// The probe of an NFT's `image_url`, and that URL.
 #[derive(Component)]
-pub struct NftProbe(Task<NftMedia>, String);
-
-/// What an NFT's `image_url` turned out to hold.
-#[derive(Component, Clone, Copy)]
-pub enum NftMediaKind {
-    Image,
-    Animated,
-    Video,
+pub(crate) struct NftProbe {
+    task: Task<Result<NftMedia, ProbeError>>,
+    image_url: Url,
 }
+
+/// An NFT drawn as a still image.
+#[derive(Component)]
+pub(crate) struct NftStill;
+
+/// An animated NFT drawn as its first frame, because the animations together would pass
+/// [`media::ANIMATION_TOTAL_BUDGET`].
+#[derive(Component)]
+pub(crate) struct NftAnimationShownStill;
 
 /// An NFT whose `image_url` is a video, played by an engine video player on this entity.
 #[derive(Component)]
-pub struct NftVideo;
+pub(crate) struct NftVideo;
 
-/// An animated GIF's frames, the image they are drawn into, and the bytes they hold.
+/// An animation's frames, the image they are drawn into, and the bytes they hold.
 #[derive(Component)]
-pub struct NftAnimation {
+pub(crate) struct NftAnimation {
     frames: AnimatedFrames,
     image: Handle<Image>,
     index: usize,
-    shown_for: std::time::Duration,
+    shown_for: Duration,
     _reservation: AnimationReservation,
 }
 
@@ -315,14 +321,21 @@ fn load_nft(
             }
             continue;
         };
+        commands.entity(ent).remove::<NftLoading>();
 
+        let image_url = match Url::parse(&nft.image_url) {
+            Ok(url) => url,
+            Err(e) => {
+                debug!("nft image url {:?}: {e}", nft.image_url);
+                continue;
+            }
+        };
         // what the image url holds decides how it is drawn
-        let url = nft.image_url.clone();
-        let task = IoTaskPool::get().spawn_compat(media::probe(reqwest_client(), url.clone()));
+        let task =
+            IoTaskPool::get().spawn_compat(media::probe(reqwest_client(), image_url.clone()));
         commands
             .entity(ent)
-            .try_insert(NftProbe(task, url))
-            .remove::<NftLoading>();
+            .try_insert(NftProbe { task, image_url });
     }
 }
 
@@ -340,10 +353,14 @@ fn apply_nft_media(
     animation_budget: Res<AnimationBudget>,
 ) {
     for (ent, scene_ent, mut probe) in q.iter_mut() {
-        let Some(media) = probe.0.complete() else {
+        let Some(media) = probe.task.complete() else {
             continue;
         };
         commands.entity(ent).remove::<NftProbe>();
+        let media = media.unwrap_or_else(|e| {
+            debug!("nft media {}: {e}; drawn as a still image", probe.image_url);
+            NftMedia::Still
+        });
 
         let Ok(bounds) = scenes
             .get(scene_ent.root)
@@ -353,43 +370,34 @@ fn apply_nft_media(
         };
 
         let (texture, base_color) = match media {
-            NftMedia::Image => {
-                commands.entity(ent).try_insert(NftMediaKind::Image);
-                let ipfs_path = IpfsPath::new_from_url(&probe.1, "image");
+            NftMedia::Still => {
+                let ipfs_path = IpfsPath::new_from_url(probe.image_url.as_str(), "image");
                 let h_image: Handle<Image> = asset_server.load(PathBuf::from(&ipfs_path));
-                commands.entity(ent).try_insert(NftResize(h_image.clone()));
+                commands
+                    .entity(ent)
+                    .try_insert((NftStill, NftResize(h_image.clone())));
                 (Some(h_image), Color::WHITE)
             }
             NftMedia::Animated(frames) => {
-                commands.entity(ent).try_insert(NftMediaKind::Animated);
-                // past the total budget an animation shows its first frame
-                let reservation = (frames.frames.len() > 1)
-                    .then(|| animation_budget.reserve(frames.bytes()))
-                    .flatten();
-                let frames = if reservation.is_some() {
-                    frames
-                } else {
-                    frames.still()
-                };
-                let h_image = images.add(animation_image(&frames));
+                let h_image = images.add(frame_image(&frames, 0));
                 commands.entity(ent).try_insert(NftResize(h_image.clone()));
-                if let Some(reservation) = reservation {
-                    commands.entity(ent).try_insert(NftAnimation {
+                match animation_budget.reserve(frames.bytes()) {
+                    Some(reservation) => commands.entity(ent).try_insert(NftAnimation {
                         frames,
                         image: h_image.clone(),
                         index: 0,
-                        shown_for: Default::default(),
+                        shown_for: Duration::ZERO,
                         _reservation: reservation,
-                    });
-                }
+                    }),
+                    None => commands.entity(ent).try_insert(NftAnimationShownStill),
+                };
                 (Some(h_image), Color::WHITE)
             }
             NftMedia::Video(url) => {
                 // an NFT plays looped at full volume; the player keeps it silent outside its scene
                 commands.entity(ent).try_insert((
-                    NftMediaKind::Video,
                     VideoPlayer::from(PbVideoPlayer {
-                        src: url,
+                        src: url.into(),
                         playing: Some(true),
                         r#loop: Some(true),
                         volume: Some(1.0),
@@ -426,21 +434,17 @@ fn apply_nft_media(
     }
 }
 
-/// The first frame of a GIF, in an image its later frames are copied into.
-fn animation_image(frames: &AnimatedFrames) -> Image {
-    let first = frames
-        .frames
-        .first()
-        .map(|(pixels, _)| pixels.clone())
-        .unwrap_or_else(|| vec![0; (frames.width * frames.height * 4) as usize]);
+/// An image holding one frame of an animation, which later frames are copied into.
+fn frame_image(frames: &AnimatedFrames, index: usize) -> Image {
+    let (width, height) = frames.size();
     Image::new(
         Extent3d {
-            width: frames.width,
-            height: frames.height,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        first,
+        frames.frame(index).to_vec(),
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::all(),
     )
@@ -474,36 +478,57 @@ fn bind_nft_video(
     }
 }
 
-/// Shows each frame of an animated GIF or WebP for its delay, looping.
+/// Shows each frame of an animation for its delay, looping, while the camera sees its NFT. An
+/// unseen animation holds its frame until it is seen again.
 fn animate_nft_images(
-    mut q: Query<&mut NftAnimation>,
+    mut q: Query<(&mut NftAnimation, &ViewVisibility)>,
     mut images: ResMut<Assets<Image>>,
     time: Res<Time>,
 ) {
-    for mut animation in q.iter_mut() {
-        let animation = &mut *animation;
-        let count = animation.frames.frames.len();
-        if count < 2 {
+    for (mut animation, visibility) in q.iter_mut() {
+        if !visibility.get() {
             continue;
         }
-        animation.shown_for += time.delta();
+        let animation = &mut *animation;
         let start = animation.index;
-        // a long hitch skips frames rather than replaying each of them
-        let mut steps = 0;
-        while animation.shown_for >= animation.frames.frames[animation.index].1 && steps < count {
-            animation.shown_for -= animation.frames.frames[animation.index].1;
-            animation.index = (animation.index + 1) % count;
-            steps += 1;
+        animation.index = advance(
+            &animation.frames,
+            animation.index,
+            &mut animation.shown_for,
+            time.delta(),
+        );
+        if animation.index == start {
+            continue;
         }
-        if steps == count {
-            animation.shown_for = Default::default();
-        }
-        if animation.index != start {
-            if let Some(image) = images.get_mut(animation.image.id()) {
-                image.data = Some(animation.frames.frames[animation.index].0.clone());
-            }
+        let Some(image) = images.get_mut(animation.image.id()) else {
+            continue;
+        };
+        let frame = animation.frames.frame(animation.index);
+        match image.data.as_mut() {
+            Some(data) if data.len() == frame.len() => data.copy_from_slice(frame),
+            _ => image.data = Some(frame.to_vec()),
         }
     }
+}
+
+/// The frame shown after `delta` more time, from `index` shown for `shown_for`. A hitch longer
+/// than the whole loop restarts the current frame rather than replaying every frame it missed.
+fn advance(
+    frames: &AnimatedFrames,
+    mut index: usize,
+    shown_for: &mut Duration,
+    delta: Duration,
+) -> usize {
+    *shown_for += delta;
+    for _ in 0..frames.len() {
+        if *shown_for < frames.delay(index) {
+            return index;
+        }
+        *shown_for -= frames.delay(index);
+        index = (index + 1) % frames.len();
+    }
+    *shown_for = Duration::ZERO;
+    index
 }
 
 #[derive(Component)]
@@ -585,3 +610,46 @@ static NFTSHAPE_LOOKUP: Lazy<HashMap<NftFrameType, Option<&'static str>>> = Lazy
         (NftNone, None),
     ])
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{codecs::gif::GifEncoder, Delay, Frame, Rgba, RgbaImage};
+
+    /// Three 4x4 frames showing 100, 200 and 300 ms.
+    fn frames() -> AnimatedFrames {
+        let mut gif = Vec::new();
+        GifEncoder::new(&mut gif)
+            .encode_frames([100, 200, 300].into_iter().enumerate().map(|(i, ms)| {
+                Frame::from_parts(
+                    RgbaImage::from_pixel(4, 4, Rgba([i as u8 * 80, 0, 0, 255])),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(ms, 1),
+                )
+            }))
+            .unwrap();
+        media::decode_animation(&gif, media::ANIMATION_FRAME_BUDGET).unwrap()
+    }
+
+    #[test]
+    fn each_frame_shows_for_its_delay_and_the_animation_loops() {
+        let frames = frames();
+        let mut shown_for = Duration::ZERO;
+        let ms = Duration::from_millis;
+        assert_eq!(advance(&frames, 0, &mut shown_for, ms(99)), 0);
+        assert_eq!(advance(&frames, 0, &mut shown_for, ms(1)), 1);
+        assert_eq!(advance(&frames, 1, &mut shown_for, ms(450)), 2);
+        assert_eq!(shown_for, ms(250));
+        assert_eq!(advance(&frames, 2, &mut shown_for, ms(50)), 0);
+    }
+
+    #[test]
+    fn a_hitch_longer_than_the_loop_restarts_the_frame_it_reached() {
+        let frames = frames();
+        let mut shown_for = Duration::ZERO;
+        let index = advance(&frames, 1, &mut shown_for, Duration::from_secs(5));
+        assert_eq!(index, 1);
+        assert_eq!(shown_for, Duration::ZERO);
+    }
+}

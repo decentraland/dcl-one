@@ -104,11 +104,12 @@ fn media_state(
                "inScene":here, "requested":config.playing(), "scheduled":scheduled, "volume":config.volume(), "loop":config.r#loop(), "rate":config.playback_rate()})
     };
     for (_ent, player, entity, here, scheduled, engine) in &video {
-        if Some(entity.root) == parcel {
+        // the parcel counts are the scene's own players; an engine video (an NFT frame's) plays
+        // under its own cap and never reports to the scene
+        if Some(entity.root) == parcel && !engine {
             parcel_video += 1;
             parcel_external += usize::from(is_external(player.url()));
         }
-        // an engine video (an NFT frame's) plays under its own cap and never reports to the scene
         let kind = if engine { "engine video" } else { "video" };
         let mut item = row(kind, entity, here, scheduled, &player.config());
         item["source"] = json!(source_label(player.url()));

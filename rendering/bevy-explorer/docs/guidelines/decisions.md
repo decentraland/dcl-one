@@ -1649,7 +1649,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   never report state to the scene. As in Unity, they loop at full volume and are silent outside
   their scene.
 - **A failed NFT media probe draws the image.** When the `HEAD` request for `image_url` fails or
-  names neither an image nor a video, the image loader reads the URL as it did before the probe;
+  names neither an image nor a video, the image loader reads the URL;
   Unity shows the frame empty. Unity's 8 MiB limit on a still NFT image, which applies only with
   its texture converter off, is not applied.
 
