@@ -1034,8 +1034,9 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
             committee_index_chain_id = committee_chain,
             builder_chain_id = builder.settings.network.chain_id,
             "builder committee: the curation committee is read from the shop's published \
-             committee index, and {gap}; every committee decision answers 503 unless another \
-             node publishes it on this database"
+             committee index, and {gap}, as this process is configured; the walk itself runs \
+             under `catalyst index`. Every committee decision answers 503 unless some node \
+             publishes the index on this database"
         );
     }
     if config.create.create_writes_enabled {

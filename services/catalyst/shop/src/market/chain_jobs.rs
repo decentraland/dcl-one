@@ -1883,7 +1883,7 @@ fn log_switches(state: &Arc<MarketplaceState>, rentals: Option<bool>) {
     if !settings.committee_enabled {
         tracing::info!(
             job = "committee-index",
-            "committee index off: builder's committee routes admit only BUILDER_ADMIN_ADDRESSES"
+            "committee index off: every builder committee decision answers 503 unless some node publishes the index on this database"
         );
     } else if state.polygon_index_rpc_url().is_none() {
         tracing::warn!(
