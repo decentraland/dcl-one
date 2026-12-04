@@ -6,10 +6,11 @@
 
 import { useSyncExternalStore } from 'react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
-import type { ChatState, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
+import type { ChatState, EngineSession, FriendsState, NotificationsState, VoiceChatSession } from '../session/useEngineSession'
+import type { OpenExternalUrl } from '../gallery/reelActions'
 import { giftOf } from '../gifting/GiftReceivedPopup'
 import { GiftToast } from '../gifting/GiftToast'
-import { communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
+import { banTarget, communityTarget, friendshipTarget, giftTarget, referralTarget, rewardTarget, tipTarget, streamTarget, summarize } from './summary'
 import styles from './NotificationToast.module.css'
 
 export const TOAST_MS = 5000
@@ -54,17 +55,21 @@ export function NotificationToastHost({
   notifications,
   friends,
   voiceChat,
-  chat
+  chat,
+  platformBan,
+  openExternalUrl
 }: {
   notifications: NotificationsState
   friends?: FriendsState
   voiceChat?: VoiceChatSession
   chat?: ChatState
+  platformBan?: Pick<EngineSession['platformBan'], 'recheck'>
+  openExternalUrl?: OpenExternalUrl
 }): React.JSX.Element | null {
   const n = useSyncExternalStore(subscribe, getSnapshot)
   if (n == null) return null
   const { title, body, image, fitImage } = summarize(n)
-  const target = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? rewardTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n)
+  const target = friendshipTarget(n, friends) ?? tipTarget(n) ?? giftTarget(n) ?? rewardTarget(n) ?? referralTarget(n) ?? streamTarget(n, voiceChat, chat) ?? communityTarget(n) ?? banTarget(n, platformBan, openExternalUrl)
   const open = (): void => {
     showNext()
     if (target != null) target()

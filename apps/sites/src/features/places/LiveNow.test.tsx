@@ -62,6 +62,14 @@ describe("when Live Now has cards", () => {
       expect(screen.queryByRole("button", { name: "More live places" })).toBeNull();
     });
 
+    it("should link each destination and its travel action from the same list item", () => {
+      const rail = within(screen.getByRole("group", { name: "Live Now" })).getByRole("list");
+      const places = within(rail).getAllByRole("listitem");
+      expect(places).toHaveLength(4);
+      expect(within(places[0]!).getByRole("link", { name: "Scene 1" }).getAttribute("href")).toBe("/places/1");
+      expect(within(places[0]!).getByRole("link", { name: "Jump in: Scene 1" }).getAttribute("href")).toBe("/play?position=1");
+    });
+
     it("should mark the first dot current", () => {
       expect(screen.getByRole("button", { name: "Show Scene 1 (1)" }).getAttribute("aria-current")).toBe("true");
     });

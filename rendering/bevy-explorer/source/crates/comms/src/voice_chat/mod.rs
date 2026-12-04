@@ -105,7 +105,6 @@ impl Plugin for VoiceChatPlugin {
                 ("Local role", "call.localRole"),
                 ("Local speaker", "call.localSpeaker"),
                 ("Hand raised", "call.localRequestingToSpeak"),
-                ("Muted (room)", "call.localMuted"),
                 ("Participants", "call.participants"),
                 ("Last error", "call.error"),
             ],
@@ -398,9 +397,8 @@ fn query(rpc: Rpc) -> (VoiceQuery, Pending) {
             address,
             muted,
         } => {
-            let (response, pending) = awaiting(move |r: Result<bool, _>| {
-                Reply::MuteSpeaker(address, muted, r.map(|_| ()))
-            });
+            let (response, pending) =
+                awaiting(|r: Result<bool, _>| Reply::Moderation(r.map(|_| ())));
             let address = hex(address);
             let query = VoiceQuery::MuteSpeaker {
                 community_id,
@@ -445,7 +443,6 @@ impl VoiceChat {
             local_speaker: state.local_speaker,
             local_role: state.local_role,
             local_requesting_to_speak: state.local_requesting_to_speak,
-            local_muted: state.local_muted(),
             error: state.error.clone(),
             error_is_notice: state.error_is_notice,
             error_seq: state.error_seq(),
@@ -596,7 +593,7 @@ fn drive_voice_chat(
     mut social_events: EventReader<VoiceEventReceived>,
     social: Res<SocialClient>,
     wallet: Res<Wallet>,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     mut rooms: VoiceRoomQuery,
     participants: CallParticipants,
     mut participant_changes: CallParticipantChanges,
@@ -780,15 +777,15 @@ fn drive_voice_chat(
         if let Some(ring) = voice.ring.as_mut() {
             ring.tick(time.delta());
             if ring.just_finished() {
-                commands.send_event(SystemAudio(
-                    sound_clip(Sound::RingStart).unwrap_or_default().to_owned(),
+                commands.send_event(SystemAudio::new(
+                    sound_clip(Sound::RingStart).unwrap_or_default(),
                 ));
             }
         }
     }
 
     // drive; an idle tick must not mark the resource changed
-    let mut effects = voice.bypass_change_detection().state.tick(now);
+    let mut effects = Vec::new();
     let had_inputs = !inputs.0.is_empty();
     if had_inputs {
         let mut queued = std::mem::take(&mut inputs.0);
@@ -796,6 +793,7 @@ fn drive_voice_chat(
             effects.extend(voice.state.apply(input, now));
         }
     }
+    effects.extend(voice.bypass_change_detection().state.tick(now));
     let changed = had_inputs || !effects.is_empty();
     // the query cannot see a room spawned by an earlier effect of this drive
     let mut spawned: Option<Entity> = None;
@@ -860,7 +858,7 @@ fn drive_voice_chat(
                     _ => {}
                 }
                 if let Some(clip) = sound_clip(sound) {
-                    commands.send_event(SystemAudio(clip.to_owned()));
+                    commands.send_event(SystemAudio::new(clip));
                 }
             }
             Effect::SetCallMic(enabled) => {
@@ -1140,7 +1138,7 @@ mod tests {
             .init_resource::<SocialClient>()
             .init_resource::<Wallet>()
             .init_resource::<DisableSceneRoomGatekeeper>()
-            .insert_resource(Time::<()>::default())
+            .insert_resource(Time::<Real>::default())
             .init_resource::<Dials>()
             .add_observer(|_: Trigger<OnAdd, Connecting>, mut dials: ResMut<Dials>| {
                 dials.0 += 1;
@@ -1246,7 +1244,7 @@ mod tests {
 
     fn refuse(app: &mut App, room: Entity) {
         app.world_mut().entity_mut(room).remove::<Connecting>();
-        let now = app.world().resource::<Time>().elapsed_secs_f64();
+        let now = app.world().resource::<Time<Real>>().elapsed_secs_f64();
         app.world_mut().get_mut::<RoomRecovery>(room).unwrap().fail(
             now,
             crate::room_connection::AdmissionError::new(
@@ -1258,7 +1256,7 @@ mod tests {
 
     fn wait(app: &mut App, secs: f64) {
         app.world_mut()
-            .resource_mut::<Time>()
+            .resource_mut::<Time<Real>>()
             .advance_by(Duration::from_secs_f64(secs));
         app.update();
     }

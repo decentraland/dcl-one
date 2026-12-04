@@ -11,6 +11,8 @@ use social::voice::{
 
 pub use system_bridge::{VoiceChatKind as Kind, VoiceChatRole as Role, VoiceChatStatus as Status};
 
+const UNMUTE_GRACE_SECS: f64 = 2.0;
+
 /// How the call's room went away, as the user reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallEnding {
@@ -169,12 +171,9 @@ pub enum Reply {
     JoinCommunity(String, u64, Result<String, VoiceRefusal>),
     /// With the community it ends: ending an abandoned start must not drop the current stream.
     EndCommunity(String, Result<(), VoiceRefusal>),
-    /// Raise hand, promote, demote, kick, reject: fire and forget, the result only shown as the
-    /// last error.
+    /// Raise hand, promote, demote, kick, reject, mute: fire and forget, the result only shown as
+    /// the last error.
     Moderation(Result<(), VoiceRefusal>),
-    /// A mute or unmute, with whom it named and whether it muted: as `Moderation`, and one that
-    /// named the local speaker also corrects the echoes the client expects.
-    MuteSpeaker(Address, bool, Result<(), VoiceRefusal>),
 }
 
 /// Everything that moves the state.
@@ -265,16 +264,12 @@ pub struct CallState {
     /// Bumped on every error (never reset), so the HUD tells a repeated message from a stale one.
     error_seq: u32,
     /// Whether the user wants the call mic up: set on the first connect of a call (a private call
-    /// or a speaker), then only by the user or a demotion, so a re-dial restores it.
+    /// or a speaker), then by the user, a room mute or a demotion, so a re-dial restores it.
     mic_wanted: bool,
     /// The room has connected once in this call; later connects are re-dials.
     connected_once: bool,
-    /// Mutes of the local speaker this client sent that turn the room muted and have not failed:
-    /// each `muted: true` that arrives while any is left is one's echo, not a moderator's mute.
-    mutes_unechoed: u8,
-    /// The last mute state requested for this speaker. A moderator mute or a failed request
-    /// makes the observed room state the baseline for the next request.
-    mute_requested: Option<bool>,
+    /// A late mute echo can arrive before the room acknowledges the speaker's unmute.
+    unmute_deadline: Option<f64>,
     deferred: Option<(Deferred, f64)>,
     /// Ends a private call the server still has open after the social link dropped while it
     /// rang; sent when the link is back.
@@ -348,35 +343,12 @@ impl CallState {
         self.error_seq
     }
 
-    pub(crate) fn local_muted(&self) -> bool {
-        self.local_muted
-    }
-
     fn set_call_mic(&mut self, enabled: bool, effects: &mut Vec<Effect>) {
+        if !enabled {
+            self.unmute_deadline = None;
+        }
         self.mic_wanted = enabled;
         effects.push(Effect::SetCallMic(enabled));
-    }
-
-    /// Asks the room to read `address` muted or not. A mute of the local speaker that turns the
-    /// room muted is echoed back in its metadata, so it is counted.
-    fn mute_speaker(
-        &mut self,
-        community_id: String,
-        address: Address,
-        muted: bool,
-        effects: &mut Vec<Effect>,
-    ) {
-        if self.me == Some(address) {
-            if muted && !self.mute_requested.unwrap_or(self.local_muted) {
-                self.mutes_unechoed = self.mutes_unechoed.saturating_add(1);
-            }
-            self.mute_requested = Some(muted);
-        }
-        effects.push(Effect::Rpc(Rpc::MuteSpeaker {
-            community_id,
-            address,
-            muted,
-        }));
     }
 
     fn fail(&mut self, status: Status, message: impl Into<String>) {
@@ -554,11 +526,14 @@ impl CallState {
             }
             Input::MuteSpeaker(address, muted) => {
                 if let Some(community_id) = self.in_community() {
-                    // muting oneself this way is the mic toggle: the echo is this client's own
                     if muted && self.me == Some(address) && self.local_speaker {
                         self.set_call_mic(false, &mut effects);
                     }
-                    self.mute_speaker(community_id, address, muted, &mut effects);
+                    effects.push(Effect::Rpc(Rpc::MuteSpeaker {
+                        community_id,
+                        address,
+                        muted,
+                    }));
                 }
             }
             Input::RejectSpeakRequest(address) => {
@@ -579,11 +554,18 @@ impl CallState {
                         if !self.local_speaker {
                             return effects;
                         }
+                        if enabled && !self.mic_wanted {
+                            self.unmute_deadline = Some(now + UNMUTE_GRACE_SECS);
+                        }
                         self.set_call_mic(enabled, &mut effects);
                         // tell the server, so the others see the speaker muted or not
                         if let (Some(community_id), Some(me)) = (self.community_id.clone(), self.me)
                         {
-                            self.mute_speaker(community_id, me, !enabled, &mut effects);
+                            effects.push(Effect::Rpc(Rpc::MuteSpeaker {
+                                community_id,
+                                address: me,
+                                muted: !enabled,
+                            }));
                         }
                     }
                     Kind::None => {}
@@ -665,12 +647,12 @@ impl CallState {
                 }
                 self.room_connected = true;
                 effects.push(Effect::Sound(Sound::Join));
-                // the first connect puts the mic up for whoever may speak; a re-dial keeps what
-                // the user chose since
+                // A re-dial preserves the mic intent established on the first connection.
                 let may_speak = self.kind == Kind::Private || self.local_speaker;
                 if !self.connected_once {
                     self.connected_once = true;
-                    self.mic_wanted = may_speak;
+                    self.mic_wanted =
+                        may_speak && (self.kind == Kind::Private || !self.local_muted);
                 }
                 if may_speak && self.mic_wanted {
                     effects.push(Effect::SetCallMic(true));
@@ -697,7 +679,7 @@ impl CallState {
                 if raised_hand {
                     effects.push(Effect::Sound(Sound::RaiseHand));
                 }
-                self.sync_local(address, &metadata, &mut effects);
+                self.sync_local(address, &metadata, now, &mut effects);
             }
             Input::CallMicChanged(enabled) => {
                 self.mic_enabled = enabled;
@@ -706,9 +688,15 @@ impl CallState {
         effects
     }
 
-    /// Time-driven work: the deferred community start after a hang-up.
+    /// Enforces the room mute after an unmute and starts deferred community calls.
     pub fn tick(&mut self, now: f64) -> Vec<Effect> {
         let mut effects = Vec::new();
+        if self.unmute_deadline.is_some_and(|deadline| now >= deadline) {
+            self.unmute_deadline = None;
+            if self.local_muted && self.mic_wanted {
+                self.set_call_mic(false, &mut effects);
+            }
+        }
         if let Some((deferred, due)) = self.deferred.clone() {
             if now >= due && self.status.is_not_connected() {
                 self.deferred = None;
@@ -780,36 +768,27 @@ impl CallState {
     }
 
     /// The local participant's own metadata names the role and whether the mic may go up.
-    fn sync_local(&mut self, address: Address, metadata: &Metadata, effects: &mut Vec<Effect>) {
+    fn sync_local(
+        &mut self,
+        address: Address,
+        metadata: &Metadata,
+        now: f64,
+        effects: &mut Vec<Effect>,
+    ) {
         if self.me != Some(address) {
             return;
         }
         let was_speaker = self.local_speaker;
-        let was_muted = self.local_muted;
         self.local_role = Role::parse(&metadata.role);
         self.local_requesting_to_speak = metadata.is_requesting_to_speak;
         self.local_speaker = self.kind == Kind::Private || metadata.is_speaker;
         self.local_muted = metadata.muted;
-        // a demoted speaker's mic goes down; a promoted one's
-        // comes up muted (here: stays down until toggled)
-        let mut mic_down = was_speaker && !self.local_speaker;
-        // The gatekeeper's mute only marks the metadata, so the client enforces it; the speaker
-        // may raise the mic again.
-        if metadata.muted && !was_muted && self.kind == Kind::Community {
-            if self.mutes_unechoed > 0 {
-                self.mutes_unechoed -= 1;
-            } else {
-                self.mute_requested = None;
-                mic_down = true;
-            }
-        }
-        if mic_down {
-            // `mic_wanted` without `mic_enabled`: a raise of this same frame is still queued, and
-            // would otherwise be applied after this
-            if self.mic_enabled || self.mic_wanted {
-                effects.push(Effect::SetCallMic(false));
-            }
-            self.mic_wanted = false;
+        let demoted = was_speaker && !self.local_speaker;
+        let muted = self.kind == Kind::Community
+            && self.local_muted
+            && self.unmute_deadline.is_none_or(|deadline| now >= deadline);
+        if (demoted || muted) && (self.mic_enabled || self.mic_wanted) {
+            self.set_call_mic(false, effects);
         }
         // the server keeps the join's `muted`; others must see the promoted speaker's mic state
         let muted = !self.mic_enabled;
@@ -820,7 +799,11 @@ impl CallState {
             && metadata.muted != muted
         {
             if let Some(community_id) = self.community_id.clone() {
-                self.mute_speaker(community_id, address, muted, effects);
+                effects.push(Effect::Rpc(Rpc::MuteSpeaker {
+                    community_id,
+                    address,
+                    muted,
+                }));
             }
         }
     }
@@ -941,29 +924,6 @@ impl CallState {
             }
             Reply::Moderation(result) => {
                 if let Err(e) = result {
-                    self.set_error(e.message());
-                }
-            }
-            Reply::MuteSpeaker(address, muted, result) => {
-                if let Err(e) = result {
-                    // a moderator's mute of someone else says nothing of the local mic
-                    if self.me == Some(address) {
-                        self.mute_requested = None;
-                        if muted {
-                            // Only this mute will not be echoed; another may still be. A request
-                            // that never answered may have been applied all the same: its echo is
-                            // then taken for a moderator's mute, which only takes the mic down.
-                            self.mutes_unechoed = self.mutes_unechoed.saturating_sub(1);
-                        } else if self.local_muted && self.kind == Kind::Community {
-                            // the room still reads muted, so a moderator's mute would change
-                            // nothing there and never reach this client: keep the mic as the room
-                            // shows it
-                            if self.mic_enabled || self.mic_wanted {
-                                effects.push(Effect::SetCallMic(false));
-                            }
-                            self.mic_wanted = false;
-                        }
-                    }
                     self.set_error(e.message());
                 }
             }
@@ -2111,7 +2071,7 @@ mod tests {
     }
 
     #[test]
-    fn a_moderator_mute_reaches_a_promoted_speaker_who_unmuted() {
+    fn first_connect_respects_a_community_speaker_already_muted_in_room_metadata() {
         let mut s = state();
         s.apply(Input::JoinCommunity("c1".to_owned()), 0.0);
         s.apply(
@@ -2122,223 +2082,90 @@ mod tests {
             )),
             0.0,
         );
-        s.apply(own_metadata(false, false), 0.0);
-        s.apply(Input::RoomConnected, 0.0);
-        // promoted: the client tells the room the mic is down, then the speaker raises it; the
-        // room echoes both, and a second unmute changes nothing there and is never echoed
-        s.apply(own_metadata(true, false), 0.0);
-        s.apply(Input::SetMic(true), 0.0);
-        s.apply(Input::CallMicChanged(true), 0.0);
-        assert!(s.apply(own_metadata(true, true), 0.0).is_empty());
-        assert!(s.apply(own_metadata(true, false), 0.0).is_empty());
-        s.apply(Input::SetMic(true), 0.0);
-        assert_eq!(
-            s.apply(own_metadata(true, true), 0.0),
-            vec![Effect::SetCallMic(false)]
-        );
-    }
-
-    /// The user mutes and unmutes; a moderator's mute lands at the server before the unmute (the
-    /// room ends unmuted) or after it (the room ends muted). The mic ends as the room does.
-    #[test]
-    fn a_moderator_mute_around_the_speakers_unmute_ends_where_the_room_does() {
-        for (mute_echoed_first, room, mic_up) in [
-            (true, &[false][..], true),
-            (true, &[false, true][..], false),
-            (false, &[true, false][..], true),
-            (false, &[true, false, true][..], false),
-        ] {
-            let mut s = state();
-            speaking(&mut s);
-            s.apply(Input::SetMic(false), 0.0);
-            s.apply(Input::CallMicChanged(false), 0.0);
-            if mute_echoed_first {
-                assert!(s.apply(own_metadata(true, true), 0.0).is_empty());
-            }
-            s.apply(Input::SetMic(true), 0.0);
-            s.apply(Input::CallMicChanged(true), 0.0);
-            for &muted in room {
-                for effect in s.apply(own_metadata(true, muted), 0.0) {
-                    if let Effect::SetCallMic(enabled) = effect {
-                        s.apply(Input::CallMicChanged(enabled), 0.0);
-                    }
-                }
-            }
-            assert_eq!(s.mic_enabled, mic_up, "{mute_echoed_first} {room:?}");
-        }
+        s.apply(own_metadata(true, true), 0.0);
+        assert!(!s
+            .apply(Input::RoomConnected, 0.0)
+            .contains(&Effect::SetCallMic(true)));
     }
 
     #[test]
-    fn a_mute_the_server_refused_does_not_hide_a_moderators() {
+    fn a_late_mute_echo_can_clear_before_the_unmute_deadline() {
         let mut s = state();
         speaking(&mut s);
         s.apply(Input::SetMic(false), 0.0);
-        s.apply(Input::CallMicChanged(false), 0.0);
-        s.apply(
-            Input::Reply(Reply::MuteSpeaker(
-                me(),
-                true,
-                Err(VoiceRefusal::Transport("down".to_owned())),
-            )),
-            0.0,
-        );
-        s.apply(Input::SetMic(true), 0.0);
-        s.apply(Input::CallMicChanged(true), 0.0);
-        assert_eq!(
-            s.apply(own_metadata(true, true), 0.0),
-            vec![Effect::SetCallMic(false)]
-        );
-    }
-
-    /// Mute #1 is accepted but not yet echoed when mute #2 is refused: #1's echo is still the
-    /// user's own, so the mic the user raised since stays up.
-    #[test]
-    fn a_refused_mute_leaves_an_earlier_mutes_echo_expected() {
-        let mut s = state();
-        speaking(&mut s);
-        for enabled in [false, true, false] {
-            s.apply(Input::SetMic(enabled), 0.0);
-            s.apply(Input::CallMicChanged(enabled), 0.0);
-        }
-        s.apply(
-            Input::Reply(Reply::MuteSpeaker(
-                me(),
-                true,
-                Err(VoiceRefusal::Transport("down".to_owned())),
-            )),
-            0.0,
-        );
-        s.apply(Input::SetMic(true), 0.0);
-        s.apply(Input::CallMicChanged(true), 0.0);
-        assert!(s.apply(own_metadata(true, true), 0.0).is_empty());
-        assert!(s.mic_enabled);
-    }
-
-    /// After a moderator's mute the speaker raises the mic, but the unmute fails: the room still
-    /// reads muted, so the mic goes back down rather than publish unseen.
-    #[test]
-    fn a_failed_unmute_after_a_moderator_mute_takes_the_mic_down_again() {
-        let mut s = state();
-        speaking(&mut s);
-        s.apply(own_metadata(true, true), 0.0);
-        s.apply(Input::CallMicChanged(false), 0.0);
-        s.apply(Input::SetMic(true), 0.0);
-        s.apply(Input::CallMicChanged(true), 0.0);
-        let effects = s.apply(
-            Input::Reply(Reply::MuteSpeaker(
-                me(),
-                false,
-                Err(VoiceRefusal::Transport("down".to_owned())),
-            )),
-            0.0,
-        );
-        assert!(effects.contains(&Effect::SetCallMic(false)), "{effects:?}");
-        assert!(s.error.is_some());
-        // a failed unmute while the room reads unmuted leaves the mic alone
-        let mut s = state();
-        speaking(&mut s);
-        let effects = s.apply(
-            Input::Reply(Reply::MuteSpeaker(
-                me(),
-                false,
-                Err(VoiceRefusal::Transport("down".to_owned())),
-            )),
-            0.0,
-        );
-        assert!(!effects.contains(&Effect::SetCallMic(false)), "{effects:?}");
-    }
-
-    /// A moderator's mute or unmute of someone else that fails says nothing of the moderator's
-    /// own mic: the echo of their own mute is still theirs, and a room that reads them muted
-    /// does not take their mic down.
-    #[test]
-    fn a_failed_mute_of_another_speaker_leaves_the_local_mic_alone() {
-        let failed = |muted| {
-            Input::Reply(Reply::MuteSpeaker(
-                addr(5),
-                muted,
-                Err(VoiceRefusal::Forbidden("no".to_owned())),
-            ))
-        };
-        let mut s = state();
-        speaking(&mut s);
-        s.apply(Input::SetMic(false), 0.0);
-        s.apply(Input::CallMicChanged(false), 0.0);
-        s.apply(Input::MuteSpeaker(addr(5), true), 0.0);
-        assert!(s.apply(failed(true), 0.0).is_empty());
-        s.apply(Input::SetMic(true), 0.0);
-        s.apply(Input::CallMicChanged(true), 0.0);
-        assert!(s.apply(own_metadata(true, true), 0.0).is_empty());
-        assert!(s.mic_enabled && s.error.is_some());
-
-        let mut s = state();
-        speaking(&mut s);
-        s.apply(own_metadata(true, true), 0.0);
-        s.apply(Input::CallMicChanged(false), 0.0);
-        s.apply(Input::SetMic(true), 0.0);
-        s.apply(Input::CallMicChanged(true), 0.0);
-        assert!(s.apply(failed(false), 0.0).is_empty());
+        s.apply(Input::SetMic(true), 1.0);
+        assert!(s.apply(own_metadata(true, true), 1.1).is_empty());
+        assert!(s.tick(2.99).is_empty());
+        assert!(s.apply(own_metadata(true, false), 2.99).is_empty());
+        assert!(s.tick(3.0).is_empty());
         assert!(s.mic_wanted);
-    }
-
-    /// Every toggle of a quick run is echoed in order; none of the echoes is a moderator's mute,
-    /// whether the run starts from an unmuted room or after a moderator's mute.
-    #[test]
-    fn quick_toggles_are_not_taken_for_a_moderator_mute() {
-        for (moderated, toggles) in [
-            (false, &[false, true, false, true][..]),
-            (true, &[true, false, true][..]),
-        ] {
-            let mut s = state();
-            speaking(&mut s);
-            if moderated {
-                s.apply(own_metadata(true, true), 0.0);
-                s.apply(Input::CallMicChanged(false), 0.0);
-            }
-            for &enabled in toggles {
-                s.apply(Input::SetMic(enabled), 0.0);
-                s.apply(Input::CallMicChanged(enabled), 0.0);
-            }
-            for &enabled in toggles {
-                let effects = s.apply(own_metadata(true, !enabled), 0.0);
-                assert!(effects.is_empty(), "{moderated} {effects:?}");
-            }
-            assert!(s.mic_enabled && !s.local_muted, "{moderated}");
-            // the echoes are spent: the next mute is a moderator's
-            assert_eq!(
-                s.apply(own_metadata(true, true), 0.0),
-                vec![Effect::SetCallMic(false)]
-            );
-        }
+        assert_eq!(
+            s.apply(own_metadata(true, true), 3.1),
+            vec![Effect::SetCallMic(false)]
+        );
     }
 
     #[test]
-    fn releasing_push_to_talk_after_a_moderator_mute_does_not_hide_the_next_mute() {
-        for release in [Input::SetMic(false), Input::MuteSpeaker(me(), true)] {
-            let mut s = state();
-            speaking(&mut s);
-            for enabled in [false, true] {
-                s.apply(Input::SetMic(enabled), 0.0);
-                s.apply(Input::CallMicChanged(enabled), 0.0);
-                s.apply(own_metadata(true, !enabled), 0.0);
-            }
+    fn a_persistent_mute_lowers_the_mic_even_if_the_unmute_never_echoes() {
+        let mut s = state();
+        speaking(&mut s);
+        s.apply(own_metadata(true, true), 0.0);
+        s.apply(Input::CallMicChanged(false), 0.0);
+        s.apply(Input::SetMic(true), 1.0);
+        // A duplicate raise cannot extend the window, even before the audio system runs.
+        s.apply(Input::SetMic(true), 2.9);
+        assert!(s.tick(2.99).is_empty());
+        assert_eq!(s.tick(3.0), vec![Effect::SetCallMic(false)]);
+        assert!(!s.mic_wanted);
+        assert!(s.tick(4.0).is_empty());
+    }
 
-            assert_eq!(
-                s.apply(own_metadata(true, true), 0.0),
-                vec![Effect::SetCallMic(false)]
-            );
-            s.apply(Input::CallMicChanged(false), 0.0);
-            // The room is already muted, so releasing the key or muting from the list has no echo.
-            s.apply(release, 0.0);
-            s.apply(Input::SetMic(true), 0.0);
-            s.apply(Input::CallMicChanged(true), 0.0);
-            s.apply(own_metadata(true, false), 0.0);
-            assert_eq!(
-                s.apply(own_metadata(true, true), 0.0),
-                vec![Effect::SetCallMic(false)]
-            );
-            assert!(!s.mic_wanted);
-        }
+    #[test]
+    fn a_moderator_mute_after_the_deadline_lowers_a_queued_raise_without_a_tick() {
+        let mut s = state();
+        speaking(&mut s);
+        s.apply(Input::SetMic(false), 0.0);
+        s.apply(Input::CallMicChanged(false), 0.0);
+        s.apply(Input::SetMic(true), 1.0);
+        assert_eq!(
+            s.apply(own_metadata(true, true), 3.0),
+            vec![Effect::SetCallMic(false)]
+        );
+        assert!(!s.mic_wanted);
+    }
+
+    #[test]
+    fn a_mute_during_the_window_survives_a_redial() {
+        let mut s = state();
+        speaking(&mut s);
+        s.apply(Input::SetMic(false), 0.0);
+        s.apply(Input::SetMic(true), 1.0);
+        assert!(s.apply(own_metadata(true, true), 1.5).is_empty());
+        s.apply(
+            Input::RoomDisconnected {
+                terminal: false,
+                ending: CallEnding::ConnectionLost,
+            },
+            2.0,
+        );
+        assert_eq!(s.tick(3.0), vec![Effect::SetCallMic(false)]);
+        assert!(!s
+            .apply(Input::RoomConnected, 4.0)
+            .contains(&Effect::SetCallMic(true)));
+    }
+
+    #[test]
+    fn a_demotion_during_the_window_lowers_the_mic_immediately() {
+        let mut s = state();
+        speaking(&mut s);
+        s.apply(Input::SetMic(false), 0.0);
+        s.apply(Input::SetMic(true), 1.0);
+        assert_eq!(
+            s.apply(own_metadata(false, true), 1.5),
+            vec![Effect::SetCallMic(false)]
+        );
+        assert!(s.tick(3.0).is_empty());
+        assert!(!s.mic_wanted);
     }
 
     /// Two changes of one frame arrive one after the other with the metadata each set.
@@ -2352,52 +2179,6 @@ mod tests {
         );
         assert!(s.apply(own_metadata(true, false), 0.0).is_empty());
         assert!(!s.local_muted && !s.mic_wanted);
-    }
-
-    /// A promotion tells the room the mic is down. The new speaker raises it before that echo
-    /// arrives: the echo is the client's own, so the mic stays up.
-    #[test]
-    fn a_promotions_own_mute_echo_leaves_a_raised_mic_up() {
-        let mut s = state();
-        s.apply(Input::JoinCommunity("c1".to_owned()), 0.0);
-        s.apply(
-            Input::Reply(Reply::JoinCommunity(
-                "c1".to_owned(),
-                s.attempt,
-                Ok("livekit:c".to_owned()),
-            )),
-            0.0,
-        );
-        s.apply(own_metadata(false, false), 0.0);
-        s.apply(Input::RoomConnected, 0.0);
-        let promoted = s.apply(own_metadata(true, false), 0.0);
-        assert_eq!(promoted.len(), 1, "{promoted:?}");
-        s.apply(Input::SetMic(true), 0.0);
-        s.apply(Input::CallMicChanged(true), 0.0);
-        assert!(s.apply(own_metadata(true, true), 0.0).is_empty());
-        assert!(s.apply(own_metadata(true, false), 0.0).is_empty());
-        assert!(s.mic_enabled);
-    }
-
-    /// The user raises the mic and a moderator's mute arrives before the raise is applied: the
-    /// mic is told down after it, so the raise does not win.
-    #[test]
-    fn a_moderator_mute_beats_a_raise_still_queued() {
-        let mut s = state();
-        speaking(&mut s);
-        s.apply(Input::SetMic(false), 0.0);
-        s.apply(Input::CallMicChanged(false), 0.0);
-        assert!(s.apply(own_metadata(true, true), 0.0).is_empty());
-        s.apply(Input::SetMic(true), 0.0);
-        s.apply(own_metadata(true, false), 0.0);
-        s.apply(Input::CallMicChanged(false), 0.0);
-        s.apply(Input::SetMic(true), 0.0);
-        assert!(!s.mic_enabled);
-        assert_eq!(
-            s.apply(own_metadata(true, true), 0.0),
-            vec![Effect::SetCallMic(false)]
-        );
-        assert!(!s.mic_wanted);
     }
 
     /// Muting oneself through the moderator's action is the mic toggle.

@@ -132,10 +132,10 @@ the mic, hanging up, raising a hand, promoting, demoting, muting, kicking and en
 A moderator's Mute (the `muteSpeaker` action, `/voice mute <address> on|off` in the console) sends
 `MuteSpeaker` over the social RPC; it is offered for a speaker not yet muted, since only the
 speaker can raise its own mic again.
-The gatekeeper's mute only sets `muted` in the participant metadata, so the client enforces it:
-when its own metadata turns muted and that is not the echo of a mute it sent, `sync_local` takes
-the mic down and keeps it down across a re-dial. The speaker may raise it again, which sends
-`muted: false`; if that unmute fails while the room still reads muted, the mic goes back down.
+The gatekeeper sets `muted` in the participant metadata. The client takes the speaker’s mic down
+and keeps it down across a re-dial. Raising the mic sends an unmute and allows two seconds for
+the room metadata to catch up. A mute observed during that window takes effect at the deadline
+if the room still shows the speaker muted. A later mute or a demotion takes effect immediately.
 
 ## Client readiness for video
 

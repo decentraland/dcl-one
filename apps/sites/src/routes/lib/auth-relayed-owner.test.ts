@@ -119,4 +119,20 @@ describe("a relayed request's owner", () => {
     expect(readRelayedSubmission(REQUEST)).toBeNull();
     expect(submissionOwner(REQUEST)).toBeNull();
   });
+
+  it("tells a page following it why it let go, so that page doesn't wait on it", async () => {
+    for (const why of ["answered", "released"] as const) {
+      const owner = ownSubmission(REQUEST, await claim(), SENDER, authApi(), RETRIES);
+      const views: OwnerView[] = [];
+      owner.subscribe((view) => views.push(view));
+      owner.abandon(why);
+      expect(views.at(-1)?.abandoned).toBe(why);
+      expect(owner.view().settlement).toBeNull();
+      await vi.waitFor(() => expect(locks.isHeld(LOCK)).toBe(false));
+      // Once let go, nothing more is recorded or told.
+      owner.settle({ outcome: { result: "0x" }, ending: "sent" });
+      expect(owner.view().settlement).toBeNull();
+      expect(readRelayedSubmission(REQUEST)).toBeNull();
+    }
+  });
 });

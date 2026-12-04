@@ -45,6 +45,7 @@ import type {
   ProximityEvent,
   ReactionData,
   SatelliteView,
+  SceneBanNotice,
   SceneLoadingUi,
   SetAvatarData,
   SetSinglePermission,
@@ -106,7 +107,7 @@ export type VoiceChatApi = {
 
 export type ChatStreamMessage = ChatMessage
 export type SceneLoadingState = SceneLoadingUi
-export type MicState = { enabled: boolean; available: boolean; scene_blocked: boolean; refusals: number }
+export type MicState = { enabled: boolean; available: boolean; scene_blocked: boolean; refusals: number; key_held?: boolean }
 
 // World-entity hover events. targetType: 0=WORLD, 1=UI, 2=AVATAR. eventType: PointerEventType.
 // eventInfo.maxPlayerDistance absent/null → the entry is range-gated by camera distance only (the
@@ -208,7 +209,7 @@ export type BevyApiInterface = {
   setAvatarShapeNametag?: (entity: number, nametag: AvatarShapeNametag | null) => void
   getChatStream: () => Promise<AsyncIterable<ChatStreamMessage>>
   /** Add or remove the local user's reaction to a chat message; echoed on getChatReactionStream. */
-  sendChatReaction: (channel: string, messageId: string, emoji: string, remove: boolean) => void
+  sendChatReaction: (channel: string, messageId: string, emoji: string, remove: boolean, participated?: boolean) => void
   /** Every reaction to a chat message, the local user's included. */
   getChatReactionStream: () => Promise<AsyncIterable<ChatReactionData>>
   /** React with an emoji, shown over the local user's avatar; an emoji the wire does not carry
@@ -259,6 +260,12 @@ export type BevyApiInterface = {
   /** The signed-in wallet's platform ban: now, then again on every change. Optional: absent on
    *  runtimes whose SystemApi predates it. */
   getPlatformBanStream?: () => Promise<AsyncIterable<PlatformBanNotice>>
+  /** Checks the platform ban now; resolves with what is known once that check ends. Optional:
+   *  absent on runtimes whose SystemApi predates it. */
+  checkPlatformBan?: () => Promise<PlatformBanNotice>
+  /** The local user's scene or world ban for the current scene: now, then again on every change.
+   *  Optional: absent on runtimes whose SystemApi predates it. */
+  getSceneBanStream?: () => Promise<AsyncIterable<SceneBanNotice>>
   /** Answer a password prompt; `password: null` = the player gave up. */
   setWorldPassword?: (body: { password: string | null }) => void
   setPermanentPermission: (body: SetPermanentPermissionBody) => void
