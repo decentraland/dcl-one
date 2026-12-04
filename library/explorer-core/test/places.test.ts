@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest'
+import { placeCardClicked, placeJumpedIn } from '../features/lobby/lobbyAnalytics'
+import { placeAnalytics } from '../features/places/placesAnalytics'
+import { pending } from '../lib/analytics'
 import {
   placeCoords,
   placeCreator,
@@ -37,6 +40,35 @@ const worldPlace: DiscoverPlace = {
   world_name: 'limmagarden.dcl.eth'
 }
 
+describe('place analytics', () => {
+  it.each([null, undefined])('tracks a public place whose title is %s', (title) => {
+    // The Places transport may return a missing title despite the declared response type.
+    const place = { ...parcelPlace, title } as unknown as DiscoverPlace
+    expect(placeAnalytics(place)).toMatchObject({ place_id: 'p1', place_name: '' })
+    const before = pending().length
+    placeCardClicked(place, 'recent')
+    placeJumpedIn(place, 'recent')
+    expect(pending().slice(before)).toMatchObject([
+      { event: 'place_card_clicked', properties: { place_id: 'p1', place_name: '', source: 'lobby' } },
+      { event: 'place_jumped_in', properties: { place_id: 'p1', place_name: '', source: 'lobby' } }
+    ])
+  })
+
+  it('limits public titles everywhere, including a multibyte character at the boundary', () => {
+    const boundedTitle = 'a'.repeat(99) + '🪐'
+    const place = { ...parcelPlace, title: boundedTitle + 'b'.repeat(1_000) }
+    expect(placeAnalytics(place)).toMatchObject({ place_id: 'p1', place_name: boundedTitle, place_coords: '-3,-2' })
+    expect(placeAnalytics(parcelPlace).place_name).toBe(parcelPlace.title)
+    const before = pending().length
+    placeCardClicked(place, 'recent')
+    placeJumpedIn(place, 'recent')
+    expect(pending().slice(before)).toMatchObject([
+      { event: 'place_card_clicked', properties: { place_id: 'p1', place_name: boundedTitle, source: 'lobby' } },
+      { event: 'place_jumped_in', properties: { place_id: 'p1', place_name: boundedTitle, source: 'lobby' } }
+    ])
+  })
+})
+
 describe('placeCoords', () => {
   it('returns the base_position for a parcel place', () => {
     expect(placeCoords(parcelPlace)).toBe('-3,-2')
@@ -53,11 +85,17 @@ describe('placeRating', () => {
   it('rounds likes/(likes+dislikes) to a percentage', () => {
     expect(placeRating(parcelPlace)).toBe(90)
   })
-  it('is 0 when there are no votes', () => {
-    expect(placeRating({ ...parcelPlace, likes: 0, dislikes: 0 })).toBe(0)
+  it('omits the rating when there are no votes', () => {
+    expect(placeRating({ ...parcelPlace, likes: 0, dislikes: 0 })).toBeUndefined()
   })
-  it('is 0 when vote data is missing (worlds)', () => {
-    expect(placeRating(worldPlace)).toBe(0)
+  it('omits the rating when vote data is missing (worlds)', () => {
+    expect(placeRating(worldPlace)).toBeUndefined()
+  })
+  it('keeps zero when all votes are dislikes', () => {
+    expect(placeRating({ ...parcelPlace, likes: 0, dislikes: 2 })).toBe(0)
+  })
+  it.each([['0.25', 25], [0, 0], ['NaN', undefined], [1.01, undefined], [' ', undefined]] as const)('reads the catalogue share %j as %j when counts are missing', (like_rate, expected) => {
+    expect(placeRating({ ...worldPlace, like_rate })).toBe(expected)
   })
 })
 

@@ -31,10 +31,11 @@ fn serve_starts_with_the_reader_or_without_chain_access() {
         "https://reader.example/subgraph",
     );
     let skip = ("IGNORE_BLOCKCHAIN_ACCESS_CHECKS", "true");
+    let standalone = ("SERVE_STANDALONE", "true");
     for pairs in [
-        &[DB][..],
-        &[DB, WRITES, reader][..],
-        &[DB, WRITES, skip][..],
+        &[DB, standalone][..],
+        &[DB, standalone, WRITES, reader][..],
+        &[DB, standalone, WRITES, skip][..],
     ] {
         run(pairs).unwrap_or_else(|e| panic!("{pairs:?}: {e}"));
     }
@@ -48,10 +49,13 @@ fn serve_keeps_the_shared_posture_refusals() {
     assert!(err.contains("SYNC_ENABLED=true"), "{err}");
 }
 
+/// A single brokerless process, so the messaging check has nothing to refuse.
+const STANDALONE: (&str, &str) = ("SERVE_STANDALONE", "true");
+
 /// The environment a mirror process parses: the pairs, then the posture's
 /// expansion for the keys they leave unset.
 fn run_mirror(pairs: &[(&str, &str)]) -> anyhow::Result<()> {
-    let map: HashMap<String, String> = [DB, ("NODE_POSTURE", "mirror")]
+    let map: HashMap<String, String> = [DB, STANDALONE, ("NODE_POSTURE", "mirror")]
         .iter()
         .chain(pairs)
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -75,5 +79,5 @@ fn serve_refuses_a_mirror_taking_user_writes_without_a_score_api() {
     let err = run_mirror(&[writes, blank]).unwrap_err().to_string();
     assert!(err.contains("SNAPSHOT_SCORE_URL is empty"), "{err}");
     // Off the mirror posture the same pair starts, with the warning.
-    run(&[DB, writes, blank]).unwrap();
+    run(&[DB, STANDALONE, writes, blank]).unwrap();
 }

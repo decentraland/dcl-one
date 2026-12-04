@@ -45,6 +45,7 @@ export {
   ShopInventoryBids,
   ShopInventoryFilters,
   ShopInventoryGrid,
+  ShopInventorySkeleton,
   ShopInventorySearch
 } from './ShopInventory'
 export { ShopFittingRoom } from './ShopFittingRoom'
