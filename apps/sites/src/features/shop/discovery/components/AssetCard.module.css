@@ -99,12 +99,11 @@
   color: #fcfcfc;
   white-space: nowrap;
 }
+/* The sale price and the price it was stay on one line; when the pair does not fit beside the tags, the meta row
+   wraps it whole under them. */
 .price[data-variant="sale"] {
-  white-space: normal;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  max-width: 58%;
-  gap: 6px 10px;
+  flex-wrap: nowrap;
+  gap: 8px;
 }
 /* The design's shop/credits-coin, 16px. */
 .coin {
@@ -174,18 +173,10 @@
 .cart[data-variant="view"],
 .addround[data-variant="view"] { text-decoration: none; }
 .addround[data-variant="view"] { background: #242129; }
-.units {
-  margin: 0;
-  font-size: 12px;
-  color: #ffbc5b;
-}
 @media (max-width: 720px) {
-  .price,
-  .price[data-variant="sale"] {
+  .price {
     max-width: 100%;
-    flex-wrap: wrap;
     justify-content: flex-start;
-    white-space: normal;
   }
   .addround {
     position: relative;
