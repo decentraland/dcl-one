@@ -28,7 +28,7 @@ use crate::{
     PreviewAvatar,
 };
 
-/// The spring-bone parameters the host set, by item urn (lower case).
+/// The spring-bone parameters the host set, by item urn (see [`param_key`]).
 #[derive(Resource, Default)]
 pub struct SpringBonesHost {
     params: HashMap<String, Arc<SpringBoneModel>>,
@@ -49,8 +49,16 @@ impl SpringBonesHost {
         let model = spring_bone_models(Some(&block), urn)
             .remove("host")
             .unwrap_or_default();
-        self.params.insert(urn.to_lowercase(), model);
+        self.params.insert(param_key(urn), model);
     }
+}
+
+/// The key params are held under: the item's urn without a token id (a profile wears an owned
+/// on-chain item as `<item urn>:<token id>`), in lower case.
+fn param_key(urn: &str) -> String {
+    CollectibleUrn::<Wearable>::new_quiet(urn)
+        .map(|urn| urn.as_str().to_lowercase())
+        .unwrap_or_else(|_| urn.to_lowercase())
 }
 
 /// The parameters of a bone of an item under `model`: the bone's own entry, else that of the
@@ -134,7 +142,7 @@ pub fn apply_spring_bone_params(
             let mut waiting = false;
             let mut changed = false;
             for urn in &shape.0.wearables {
-                let Some(model) = host.params.get(&urn.to_lowercase()) else {
+                let Some(model) = host.params.get(&param_key(urn)) else {
                     continue;
                 };
                 let Ok(urn) = CollectibleUrn::<Wearable>::new(urn) else {
@@ -271,12 +279,14 @@ impl SpringBonesSettling {
     /// holds the pose, which says nothing about rest: it starts the count again.
     fn step(&mut self, tips: Vec<[f32; 3]>, simulated: bool, dt: f32) {
         let stepped = dt <= sim::MAX_SUBSTEPS as f32 * sim::FIXED_STEP;
-        let still = simulated
-            && stepped
-            && tips.len() == self.last.len()
-            && tips.iter().zip(&self.last).all(|(a, b)| {
-                Vec3::from_array(*a).distance(Vec3::from_array(*b)) <= STILL_SPEED * dt
-            });
+        // nothing in view is at rest whatever the frame
+        let still = tips.is_empty()
+            || (simulated
+                && stepped
+                && tips.len() == self.last.len()
+                && tips.iter().zip(&self.last).all(|(a, b)| {
+                    Vec3::from_array(*a).distance(Vec3::from_array(*b)) <= STILL_SPEED * dt
+                }));
         self.still_for = if still { self.still_for + dt } else { 0.0 };
         self.last = tips;
     }
@@ -357,6 +367,19 @@ mod tests {
         assert!(!host.params["urn:a"].contains_key("Hair_1"));
         host.set("urn:a", &serde_json::json!([1, 2]));
         assert!(host.params["urn:a"].is_empty());
+    }
+
+    #[test]
+    fn params_for_an_item_reach_it_worn_with_a_token_id() {
+        let mut host = SpringBonesHost::default();
+        host.set(
+            "urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000001:0",
+            &serde_json::json!({ "Hair_1": { "drag": 0.2 } }),
+        );
+        let worn = param_key(
+            "urn:decentraland:matic:collections-v2:0x0000000000000000000000000000000000000001:0:105",
+        );
+        assert!(host.params.contains_key(&worn), "{worn}");
     }
 
     #[derive(Resource)]
@@ -456,11 +479,14 @@ mod tests {
         assert!(!hitch.settled());
         hitch.step(at(0.0), true, 0.25);
         assert!(!hitch.settled());
-        // nothing in view to wait for
+        // nothing in view to wait for, even on frames too long to simulate
         let mut empty = SpringBonesSettling::default();
         for _ in 0..20 {
             empty.step(Vec::new(), true, 1.0 / 60.0);
         }
         assert!(empty.settled());
+        let mut slow = SpringBonesSettling::default();
+        slow.step(Vec::new(), false, 0.25);
+        assert!(slow.settled());
     }
 }

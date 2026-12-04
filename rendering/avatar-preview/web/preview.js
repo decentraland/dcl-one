@@ -136,6 +136,8 @@ const state = {
   // `apply` runs not yet settled: until they have sent their commands the engine still shows the
   // earlier options, so a metrics read would count the earlier item
   applyRuns: 0,
+  // those runs themselves, which a sized capture waits for
+  runs: new Set(),
   // sized screenshots in flight that hold the item view for their capture
   itemShots: 0,
   // sized screenshots in flight (the engine renders each until its bones are at rest), and an
@@ -767,7 +769,8 @@ async function apply() {
     }
   })();
   state.applying = run;
-  try { await run; } catch (e) { console.error(e); send('error', { message: String(e?.message ?? e) }); } finally { state.applyRuns -= 1; }
+  state.runs.add(run);
+  try { await run; } catch (e) { console.error(e); send('error', { message: String(e?.message ?? e) }); } finally { state.applyRuns -= 1; state.runs.delete(run); }
 }
 
 // --- controller ---
@@ -788,15 +791,15 @@ const controller = {
         if (sized) {
           counted = true;
           state.captures += 1;
-          // an update already being applied sends its outfit and item after its lookups: the
-          // capture starts once they are sent (later updates wait for the capture, as counted),
-          // or after a request's 15 s if a lookup hangs
-          let timer;
-          const late = new Promise((resolve) => { timer = setTimeout(() => resolve('late'), 15000); });
-          while (state.applyRuns > 0) {
-            if (await Promise.race([state.applying.catch(() => {}), late]) === 'late') break;
+          // updates already being applied send their outfit and item after their lookups: the
+          // capture starts once all of them have (later updates wait for the capture, as
+          // counted), or after a request's 15 s if a lookup hangs
+          if (state.runs.size > 0) {
+            let timer;
+            const late = new Promise((resolve) => { timer = setTimeout(resolve, 15000); });
+            await Promise.race([Promise.allSettled([...state.runs]), late]);
+            clearTimeout(timer);
           }
-          clearTimeout(timer);
         }
         const o = options();
         const itemShot = sized && !o.mode && !o.type && !!state.solo && !state.locked
