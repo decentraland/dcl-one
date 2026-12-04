@@ -33,7 +33,7 @@
   },
   "apps/sites/src/features/create-landing/Carousel.module.css": {
     "primitives": 0,
-    "tokens": 10
+    "tokens": 14
   },
   "apps/sites/src/features/create-landing/CreateLanding.module.css": {
     "primitives": 0,
