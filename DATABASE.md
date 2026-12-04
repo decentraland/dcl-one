@@ -476,13 +476,35 @@ the two tiers and the failure rule.
 Workload. One statement per spend the process's own bucket admitted: a
 conditional upsert by primary key that moves `full_at` only when the spend fits,
 decided on the row version it locked, plus one keyed read of the same row for the
-wait a refusal names. A refused spend writes nothing, and a request the process's
-own bucket refuses reaches no statement, so one identity can cause at most its
-budget of writes per refill window per process. A refund is one keyed update.
-Rows live from a key's first spend until its bucket refills: one window at most,
+wait a refusal names. A refused spend leaves the row as it was but still locks it,
+and a request the process's own bucket refuses reaches no statement, so one
+identity can cause at most its budget of writes per refill window per process.
+A refund is one keyed update. Rows live from a key's first spend until its bucket refills: one window at most,
 between a minute and a day by limit. The row count is the number of identities
-that spent within their limit's window. Production rates and latency are
-unmeasured.
+that spent within their limit's window.
+
+The table is unlogged. Rows are disposable, and logged, a spend waited for the
+write-ahead log flush. It is empty after a database crash or a failover, so
+every budget re-opens once: a promoted replica starts with no buckets.
+
+Measured on one machine (PostgreSQL 18.6, Apple M3 Pro, a local server whose
+log flush waits for the drive, 16 clients for 15 seconds a case, 100,000 keys
+unless said); production rates and latency are unmeasured:
+
+| Case | Logged, p50 / p99 | Unlogged, p50 / p99 |
+| --- | --- | --- |
+| An empty round trip (`SELECT 1`) | 0.33 ms / 0.38 ms | 0.34 ms / 0.38 ms |
+| An admitted spend | 4.4 ms / 10.5 ms | 0.34 ms / 0.43 ms |
+| A refused spend | 4.1 ms / 7.7 ms | 0.34 ms / 0.42 ms |
+| A key's first spend | 5.6 ms / 9.6 ms | 0.33 ms / 0.46 ms |
+| An admitted spend, every client on one key | 24 ms / 210 ms | 1.1 ms / 11 ms |
+
+Logged, 27 of about 6,100 spends on the one key waited past the store's 250 ms
+deadline; unlogged, none did. An admitted spend wrote about 450 bytes of
+write-ahead log logged and 40 unlogged. No update is a heap-only update,
+because `full_at` is indexed: without that index 95 to 99 % are, and the sweep's
+batch of 1,000 rows takes 178 ms in place of 9.5 ms on 700,000 rows, so the
+index stays.
 
 Limits that spend here, by scope (the key in parentheses):
 
@@ -530,9 +552,33 @@ at most 1,000 full buckets a pass in `full_at` order through
 `rate_limit_buckets_full_at_idx`, skipping rows a spend holds locked. The database
 clock supplies every time the statements compare, so processes need no
 synchronized clocks. There is no foreign key: a key need not name a stored
-account. The rows are disposable; a restore or failover that loses them re-opens
-each budget once. The table arrives through the additive object pass, and the TS
+account. The rows are disposable; a database crash, a failover or a restore
+empties the table and re-opens each budget once. The table arrives through the additive object pass, and the TS
 importer does not read or write it.
+
+## Remote content deny lists
+
+`content.denylist_remote_source` (`source`, `fetched_at`) and
+`content.denylist_remote` (`source`, `id`; primary key both, the id rows deleted
+with their source) hold the lists of `DENYLIST_URLS` as the node last fetched
+them. Content owns both; no other area reads them. `source` is the SHA-256 of
+the list's URL, never the URL, whose query may carry a credential. A source row
+with no id rows is a list that answered empty; no source row is a list never
+fetched. They are a cache of upstream lists, not local authority, and never the
+operator's `content.denylist`.
+
+Workload. Writes: the leased `content-denylist-remote` job, as it takes the lease
+and every 120 seconds, replaces each URL's list in one transaction that checks
+the lease's fence before it commits (stamp the source, delete the ids the new
+list dropped, insert the ids it added: an unchanged list rewrites only the
+source row), then deletes the sources no configured URL names. A URL whose fetch
+fails keeps its rows. Reads: every `serve` process, at boot and every 30 seconds,
+one statement that returns the configured sources with their ids by the primary
+key. A list is a few hundred ids and at most 100,000 (`MAX_ENTRIES`). Invariant:
+a reader sees a list whole, the one fetch that stored it. A process that starts
+before a URL has a source row fetches that URL once into its own memory and
+stores nothing. The tables arrive through the additive object pass, and the TS
+importer does not read or write them.
 
 ## Social flags document
 
@@ -9161,8 +9207,9 @@ source that have no row yet, newest first:
   is never queued. An entity id in the operator's `content.denylist` (`id`, exact),
   or a pointer of the deployment in it (`lower(id)` against `lower(pointer)`,
   by `content_denylist_lower_id_idx`), is left out, so the hourly skip, sweep
-  and queue cycle does not run for it; the remote lists exist only in the
-  node's memory and are checked at the claim.
+  and queue cycle does not run for it; the remote lists are not read by this
+  query (`content.denylist_remote` feeds the process's projection) and are
+  checked at the claim.
 - Worlds: `worlds.world_scenes` rows with `mirror_source IS NULL`: a replaced or
   undeployed scene has no row and a mirrored one has a source. A scene of a
   world with `worlds.worlds.blocked_since` set (an operator's block) is left out

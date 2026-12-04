@@ -9,7 +9,9 @@ are external. Explorer images: pipeline.
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
+| `image-multiplayer` (`foundation-multiplayer:nix`) | `catalyst-multiplayer`: the scene pod controller and its mint endpoint (5213, `/metrics` on 5009) | none |
 | `services/catalyst/scene-supervisor/Dockerfile` | `catalyst-scene-supervisor` (9090), the scene pod's sidecar | `/run/scene-control`, `/run/scene-supervisor` |
+| `image-scene-insights` (`foundation-scene-insights:nix`) | `catalyst-scene-insights`: the creator read API over the scene telemetry store (5000; `/health/live`, `/health/ready` on 5001) | none |
 
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
 - Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
@@ -38,6 +40,16 @@ are external. Explorer images: pipeline.
   `MESSAGE_ROUTER_IDENTITY_PREFIX=message-router-prd` on decentraland.org, `message-router-dev`
   elsewhere, the identities the Explorer trusts. The image smoke test runs its `--help`
   ([message router](../../services/catalyst/docs/comms/comms-crate.md#message-router)).
+- `image-multiplayer` is built and published by `multiplayer-images.yml` for linux/amd64 and
+  linux/arm64 to `QUAY_MULTIPLAYER_REPOSITORY`; its smoke test runs `--help`. Its configuration is the
+  `MULTIPLAYER_*` environment (`services/catalyst/multiplayer/src/config.rs`) and
+  `AUTHORITATIVE_SERVER_PRIVATE_KEY` or `_FILE`; set `MULTIPLAYER_METRICS_BIND=0.0.0.0:5009` for an outside
+  probe of `/health/ready`, which fails once no reconciliation pass has completed for three intervals plus
+  5 minutes. Rollout order: the gatekeeper with the strict scene room routes (`GET /v1/scene-rooms`) and a
+  `MULTIPLAYER_ENGINE_IMAGE` digest built with `--require-pulse-grant` must be live first. Against a
+  gatekeeper without those routes no pod ever stops (every roster is unreadable); an engine without the flag
+  exits on its arguments and its pod crash-loops while its room has players. The scene namespace's admission
+  policy, RBAC and network policies are prerequisites of the mint endpoint (`mint.rs` module docs).
 - The scene supervisor image is built by Docker, not the flake: a release build of the one crate
   on Debian's distroless `cc` base (glibc, CA bundle, no shell), as `65532:65532`, entrypoint
   `/usr/local/bin/catalyst-scene-supervisor`. It needs `MINT_URL`; its other settings default to
@@ -50,6 +62,11 @@ are external. Explorer images: pipeline.
   `/etc/scene-pod/annotations` (downward API) and the projected tokens under
   `/var/run/secrets/tokens`. `scene-supervisor-images.yml` builds and smoke-tests both
   architectures and publishes to `QUAY_SCENE_SUPERVISOR_REPOSITORY`.
+- `image-scene-insights` is built and published by `scene-insights-images.yml` for linux/amd64 and linux/arm64
+  to `QUAY_SCENE_INSIGHTS_REPOSITORY`; its smoke test runs `--help`. Its configuration is the `SCENE_INSIGHTS_*`
+  environment ([crate README](../../services/catalyst/scene-insights/README.md)); it holds the telemetry store's
+  reader password and nothing else secret. Open 5000 to the gateway alone (it trusts the gateway's single
+  `X-Real-IP`, `SCENE_INSIGHTS_TRUSTED_PROXY_CIDRS`) and probe 5001.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so

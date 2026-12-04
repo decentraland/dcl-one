@@ -760,12 +760,21 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .context("loading content.denylist")?;
     content.spawn_jobs(&jobs);
     // The remote moderation lists (DENYLIST_URLS; Decentraland's on a
-    // mirror), fetched once before the routes serve and every 120 s after,
-    // into the same projection; a failed fetch is logged, never fatal.
+    // mirror): the lists the node stored are loaded before the routes
+    // serve, into the same projection. A URL with no stored list yet (the
+    // node's first start with it) is fetched once here, for this process
+    // only; the leased job stores it. A failure is logged, never fatal.
     let denylist_urls = config.content.denylist_urls()?;
     if !denylist_urls.is_empty() {
+        let unstored = match content.load_remote_denylist(&denylist_urls).await {
+            Ok((_, unstored)) => unstored,
+            Err(error) => {
+                tracing::warn!(%error, "stored remote denylists not loaded at boot; fetching them");
+                denylist_urls.clone()
+            }
+        };
         let (remote, errors) = content
-            .reload_remote_denylist(&http_client, &denylist_urls)
+            .reload_remote_denylist(&http_client, &unstored)
             .await;
         for error in &errors {
             tracing::warn!(%error, "remote denylist fetch failed at boot");

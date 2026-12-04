@@ -169,6 +169,13 @@ describe("the card's price row", () => {
     expect(now.parentElement).not.toHaveTextContent("MANA");
   });
 
+  it("on sale with few units left at the price, says nothing about them: the hint is the item page's, not the card's", async () => {
+    card(item({ ...sale, saleUnitsLeft: 3 }));
+    await settle();
+    expect(screen.getByTestId("card-price-was")).toBeTruthy();
+    expect(screen.queryByText(/left at this price/i)).toBeNull();
+  });
+
   it("a resale never shows the sale: no badge over its Resale tag and no struck price", async () => {
     card(item({ ...sale, listingType: "secondary", tokenId: "7", manaWei: "4020000000000000000" }), "web3");
     await settle();

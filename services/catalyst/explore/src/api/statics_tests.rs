@@ -563,6 +563,40 @@ async fn satellite_pass_mirrors_the_listed_regions_rechecks_conditionally_and_se
     let restored: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM explore.satellite_region WHERE cx=0 AND cy=0 AND variant='thumb')").fetch_one(&db.pool).await.unwrap();
     assert!(restored, "a recovered thumbnail is fetched again");
 
+    let (thumb_cid, restored_at): (String, chrono::NaiveDateTime) = sqlx::query_as(
+        "SELECT blob_cid, checked_at FROM explore.satellite_region WHERE cx=0 AND cy=0 AND variant='thumb'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let path = node
+        .content
+        .storage
+        .file_path(&thumb_cid)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::fs::remove_file(path).await.unwrap();
+    stub.forbidden.lock().insert(thumb_path.into());
+    satellite::run_pass(&node, &ctx, restored_at + chrono::Duration::seconds(1))
+        .await
+        .unwrap();
+    let variants: Vec<String> = sqlx::query_scalar("SELECT variant FROM explore.satellite_region")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        variants,
+        ["full"],
+        "a lost thumbnail has no usable grace period"
+    );
+    let (_, _, low) = call(&app, "/satellite/4/8/7", &[]).await;
+    assert_eq!(
+        pixel(&low, 0, 255),
+        [250, 250, 0, 255],
+        "low zoom falls back to the full render"
+    );
+
     jobs.shutdown(Duration::from_secs(1)).await;
     db.teardown().await;
 }
