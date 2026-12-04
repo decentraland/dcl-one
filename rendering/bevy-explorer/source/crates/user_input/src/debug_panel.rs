@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn a_moving_step_reports_its_actual_velocity_after_the_next_broadcast() {
         use crate::avatar_movement::{
-            apply_movement, CentralCollisions, DeliberatePenetration, GroundCollider,
+            apply_movement, CentralCollisions, GroundCollider, PenetrationBounds,
         };
         use bevy::time::{TimePlugin, TimeUpdateStrategy};
         use common::structs::EngineMovementControl;
@@ -519,7 +519,7 @@ mod tests {
             .init_resource::<AvatarMovementInfo>()
             .init_resource::<LastMovementStep>()
             .init_resource::<CentralCollisions>()
-            .init_resource::<DeliberatePenetration>()
+            .init_resource::<PenetrationBounds>()
             .init_resource::<ScenePointers>()
             .init_resource::<LiveScenes>()
             .init_resource::<PortableScenes>()

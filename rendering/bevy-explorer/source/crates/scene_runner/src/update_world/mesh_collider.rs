@@ -295,25 +295,15 @@ pub struct SceneColliderData {
     disabled: HashSet<ColliderHandle>,
     bounds: ColliderBounds,
     volume: SceneVolume,
-    /// Colliders put in place for the first time, or switched back on, since
-    /// [`Self::take_appeared`]: the ones that can have come up around a player without moving.
+    /// Colliders put in place for the first time, or switched back on by the size and bounds
+    /// checks, since [`Self::update_avatar_inside`]: the ones that can have come up around the
+    /// player without moving.
     appeared: HashSet<ColliderId>,
-}
-
-/// Which colliders an avatar query takes in.
-#[derive(Clone, Copy)]
-pub enum ColliderFilter<'a> {
-    Except(&'a HashSet<ColliderId>),
-    Only(&'a HashSet<ColliderId>),
-}
-
-impl ColliderFilter<'_> {
-    fn admits(self, id: &ColliderId) -> bool {
-        match self {
-            ColliderFilter::Except(ids) => !ids.contains(id),
-            ColliderFilter::Only(ids) => ids.contains(id),
-        }
-    }
+    /// Colliders the player is inside without having walked in: the ones `movePlayerTo` placed
+    /// it in ([`Self::place_avatar`]) and the ones that appeared around it. They are left out of
+    /// [`Self::avatar_constraints`], and the player's sweep leaves them out, until the player
+    /// no longer overlaps them enough to need correcting.
+    avatar_inside: HashSet<ColliderId>,
 }
 
 /// How a collider meets an avatar's capsule.
@@ -1315,12 +1305,15 @@ impl SceneColliderData {
     }
 
     /// The least and greatest offsets that move an avatar standing at `translation` out of the
-    /// colliders `filter` takes in. A collider across the capsule's centre line gives none.
-    pub fn avatar_constraints(
-        &mut self,
-        translation: DVec3,
-        filter: ColliderFilter,
-    ) -> (DVec3, DVec3) {
+    /// colliders it overlaps, leaving out the ones in [`Self::avatar_inside`]. A collider across
+    /// the capsule's centre line gives none.
+    pub fn avatar_constraints(&mut self, translation: DVec3) -> (DVec3, DVec3) {
+        self.constraints(translation, false)
+    }
+
+    /// [`Self::avatar_constraints`] of the colliders in [`Self::avatar_inside`] (`inside`), or
+    /// of the others.
+    fn constraints(&mut self, translation: DVec3, inside: bool) -> (DVec3, DVec3) {
         let mut constraint_min = DVec3::NEG_INFINITY;
         let mut constraint_max = DVec3::INFINITY;
 
@@ -1328,7 +1321,10 @@ impl SceneColliderData {
             translation,
             PLAYER_COLLIDER_RADIUS + PLAYER_COLLIDER_OVERLAP,
             |slf, h| {
-                if !slf.get_id(h).is_some_and(|id| filter.admits(id)) {
+                if slf
+                    .get_id(h)
+                    .is_none_or(|id| slf.avatar_inside.contains(id) != inside)
+                {
                     return;
                 }
                 if let Some(AvatarOverlap::Correction(correction)) =
@@ -1348,20 +1344,20 @@ impl SceneColliderData {
         (constraint_min, constraint_max)
     }
 
-    /// The colliders `filter` takes in that an avatar standing at `translation` overlaps enough
+    /// The colliders `among` takes in that an avatar standing at `translation` overlaps enough
     /// to need correcting: across the capsule's centre line, or with a push-out of more than
     /// [`AVATAR_EMBEDDED_CORRECTION`].
-    pub fn avatar_embedded(
+    fn avatar_embedded(
         &mut self,
         translation: DVec3,
-        filter: ColliderFilter,
+        among: impl Fn(&ColliderId) -> bool,
     ) -> HashSet<ColliderId> {
         let mut results = HashSet::new();
         self.avatar_intersections(
             translation,
             PLAYER_COLLIDER_RADIUS + PLAYER_COLLIDER_OVERLAP,
             |slf, h| {
-                let Some(id) = slf.get_id(h).filter(|id| filter.admits(id)) else {
+                let Some(id) = slf.get_id(h).filter(|id| among(id)) else {
                     return;
                 };
                 let embedded = match slf.avatar_overlap(translation, h) {
@@ -1380,28 +1376,47 @@ impl SceneColliderData {
         results
     }
 
-    /// The colliders within the push-out's reach of an avatar standing at `translation`.
-    pub fn avatar_touching(&mut self, translation: DVec3) -> HashSet<ColliderId> {
-        let mut results = HashSet::new();
-        self.avatar_intersections(
-            translation,
-            PLAYER_COLLIDER_RADIUS + PLAYER_COLLIDER_OVERLAP,
-            |slf, h| {
-                results.insert(slf.get_id(h).unwrap().clone());
-            },
-        );
-
-        results
+    /// A scene put the player at `translation`: every collider it overlaps there enough to need
+    /// correcting joins [`Self::avatar_inside`].
+    pub fn place_avatar(&mut self, translation: DVec3) {
+        let embedded = self.avatar_embedded(translation, |_| true);
+        self.avatar_inside.extend(embedded);
     }
 
-    /// Whether a collider has appeared since [`Self::take_appeared`].
-    pub fn has_appeared(&self) -> bool {
-        !self.appeared.is_empty()
+    /// Brings [`Self::avatar_inside`] up to date for a player standing at `translation`, once a
+    /// frame: a collider leaves when the player no longer overlaps it enough to need correcting,
+    /// and one that appeared since the last call joins when the player does. Returns the least
+    /// and greatest offsets the colliders left in it would push the player by.
+    pub fn update_avatar_inside(&mut self, translation: DVec3) -> (DVec3, DVec3) {
+        let appeared = std::mem::take(&mut self.appeared);
+        if self.avatar_inside.is_empty() && appeared.is_empty() {
+            return (DVec3::NEG_INFINITY, DVec3::INFINITY);
+        }
+        let inside = std::mem::take(&mut self.avatar_inside);
+        self.avatar_inside = self.avatar_embedded(translation, |id| {
+            inside.contains(id) || appeared.contains(id)
+        });
+        if self.avatar_inside.is_empty() {
+            return (DVec3::NEG_INFINITY, DVec3::INFINITY);
+        }
+        self.constraints(translation, true)
     }
 
-    /// The colliders put in place for the first time, or switched back on, since the last call.
-    pub fn take_appeared(&mut self) -> HashSet<ColliderId> {
-        std::mem::take(&mut self.appeared)
+    /// The player is out of the scene's reach: nothing of it is around the player.
+    pub fn clear_avatar_inside(&mut self) {
+        self.appeared.clear();
+        self.avatar_inside.clear();
+    }
+
+    /// A collider that appears while the player's collisions are off is not one that appeared
+    /// around a player it would have pushed.
+    pub fn forget_appeared(&mut self) {
+        self.appeared.clear();
+    }
+
+    /// The colliders the player is inside without having walked in.
+    pub fn avatar_inside(&self) -> &HashSet<ColliderId> {
+        &self.avatar_inside
     }
 
     /// Project `origin` onto a specific collider's shape and return the
@@ -1489,6 +1504,7 @@ impl SceneColliderData {
         self.scaled_collider.remove_by_left(id);
         self.collider_state.remove(id);
         self.appeared.remove(id);
+        self.avatar_inside.remove(id);
 
         if self.changes.removed.len() >= PENDING_REMOVALS_BEFORE_FLUSH {
             self.update_bvh();
