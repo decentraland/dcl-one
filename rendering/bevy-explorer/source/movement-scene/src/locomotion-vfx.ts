@@ -344,9 +344,11 @@ export const GLIDER_RIBBONS = {
   tilt: 7,
   // s: a streak's thinning out once the glider closes
   close: 0.12,
-  // the most streaks at once: `rate` a second, living up to the longest `life`
-  count: 5,
 } as const;
+// The streaks a glide holds at once, `rate` a second, on ticks of any length up to MAX_TICK_TIME, the longest the scene
+// runs: a streak holds its box for up to the longest `life` and two ticks more, as the ticks that turn it to thinning
+// and end it each come up to a tick after their time.
+export const STREAKS = Math.ceil(GLIDER_RIBBONS.rate * (GLIDER_RIBBONS.life[1] + 2 * MAX_TICK_TIME));
 // An alpha texture, which the engine loads as sRGB and reads by its linear colour's length: 0 at a streak's ends and
 // edges, 0.5 in its middle (tools/textures.ts draws it).
 const RIBBON_ALPHA = 'assets/textures/ribbon.png';
@@ -376,7 +378,7 @@ export class GliderRibbons implements Wind {
     AvatarAttach.create(avatar, { anchorPointId: AvatarAnchorPointType.AAPT_POSITION });
     this.wing = engine.addEntity();
     Transform.create(this.wing, { parent: avatar, position: { x: 0, y: GLIDER_RIBBONS.wing, z: 0 }, rotation: BACK });
-    for (let i = 0; i < GLIDER_RIBBONS.count; i++) {
+    for (let i = 0; i < STREAKS; i++) {
       const entity = engine.addEntity();
       Transform.create(entity, { parent: this.wing, scale: Vector3.Zero() });
       MeshRenderer.setBox(entity);

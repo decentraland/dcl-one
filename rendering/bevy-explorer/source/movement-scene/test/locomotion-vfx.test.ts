@@ -9,7 +9,7 @@ import { ModelState } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, DUST_TICK, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust,
   Glide, GLIDER_RIBBONS, GliderRibbons, LocomotionVfx, MovementEvents, playerInWorld, RING, RUN_DUST, slotsFor,
-  UNSEEN_SIZE, Wind,
+  STREAKS, UNSEEN_SIZE, Wind,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { AIR_JUMP_SOUND, Foot, Footstep, STEPS } from '../src/sounds'
@@ -725,7 +725,7 @@ test("the glider's ribbons wait hidden, without a Tween, in boxes under the glid
   assert.equal(AvatarAttach.get(parent!).anchorPointId, AvatarAnchorPointType.AAPT_POSITION)
   assert.deepEqual(position, Vector3.create(0, 2.6, 0))
   assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Backward()) < 1e-6, 'facing back')
-  assert.equal(ribbons.streaks.length, GLIDER_RIBBONS.count)
+  assert.equal(ribbons.streaks.length, STREAKS)
   for (const { entity } of ribbons.streaks) {
     assert.equal(Transform.get(entity).parent, ribbons.wing)
     assert.equal(MeshRenderer.get(entity).mesh?.$case, 'box')
@@ -771,7 +771,42 @@ test('a steady glide starts three streaks a second, none dropped, and shows thre
   assert.ok(started >= due - 1 && started <= due, `${started} streaks started, ${due} due`)
   const mean = counts.reduce((a, b) => a + b, 0) / counts.length
   assert.ok(mean >= 3 && mean <= 4.5, `${mean} at once`)
-  assert.ok(Math.max(...counts) <= GLIDER_RIBBONS.count)
+  assert.ok(Math.max(...counts) <= STREAKS)
+})
+
+// The streaks a 30 s glide drops on ticks of `tick()` s: those due, the first with the wind and then `rate` a second,
+// that start on no tick.
+function streaksDropped(ribbons: GliderRibbons, tick: () => number): number {
+  ribbons.init()
+  let started = 0, t = 1, last = 1
+  let before = ribbons.streaks.map(({ phase, until }) => ({ phase, until }))
+  for (; t < 31; t += tick()) {
+    ribbons.update(t, true, 6)
+    last = t
+    started += ribbons.streaks.filter((s, i) => s.phase === 'growing' && (before[i].phase !== 'growing' || before[i].until !== s.until)).length
+    before = ribbons.streaks.map(({ phase, until }) => ({ phase, until }))
+  }
+  // the scene sums the due streaks tick by tick: a streak due at the end may fall a rounding short
+  return Math.floor(1 + GLIDER_RIBBONS.rate * (last - 1) - 1e-9) - started
+}
+
+// 60 seeded patterns of 2 to 8 ticks up to `longest` s, each over and over: on some, the ticks that turn a streak to
+// thinning and end it come late for streak after streak.
+function repeating(longest: number): (() => number)[] {
+  return Array.from({ length: 60 }, (_, i) => {
+    const random = seeded(i + 1)
+    const pattern = Array.from({ length: 2 + ((i + 1) % 7) }, () => longest * random())
+    let k = 0
+    return () => pattern[k++ % pattern.length]
+  })
+}
+
+test('a glide drops none of its streaks on any ticks up to the longest the scene runs', () => {
+  for (const tick of [...ticksUpTo(MAX_TICK_TIME), ...repeating(MAX_TICK_TIME)]) {
+    // streaks that all live the longest, and streaks of a seeded life
+    assert.equal(streaksDropped(new GliderRibbons(cycle([0.999])), tick), 0, 'the longest lives')
+    assert.equal(streaksDropped(new GliderRibbons(seeded(5)), tick), 0, 'seeded lives')
+  }
 })
 
 test('a glide that stops and starts again starts its streaks afresh: the first with the wind, then three a second', () => {
@@ -961,7 +996,7 @@ test('ribbon streaks past the pool are dropped, not queued', () => {
   const visible = () => ribbons.streaks.filter((s) => streakOf(s.entity).visible).length
   ribbons.update(1, true, 6)
   ribbons.update(4, true, 6) // 9 due at once: the first streak thins out, four more start
-  assert.equal(visible(), GLIDER_RIBBONS.count)
+  assert.equal(visible(), STREAKS)
   ribbons.update(4.75, true, 6) // the first ends and starts again; the four thin out
   ribbons.update(5.5, true, 6) // the four end: the three due since the last tick start, not the ones dropped before
   assert.equal(visible(), 4)

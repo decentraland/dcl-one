@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { AvatarAnchorPointType, AvatarAttach, AvatarMovementInfo, engine, MeshRenderer, ParticleSystem, Transform } from '@dcl/sdk/ecs'
-import { EFFECT_WARM_UPS, GLIDER_RIBBONS, UNSEEN_SIZE, WARM_UP_TIME } from '../src/locomotion-vfx'
+import { EFFECT_WARM_UPS, STREAKS, UNSEEN_SIZE, WARM_UP_TIME } from '../src/locomotion-vfx'
 import { LOCOMOTION } from '../src/character-animator'
 import { main } from '../src/index'
 
@@ -55,7 +55,7 @@ test("the scene's start sets the glider's wind as streaks and warms the effects 
   Transform.create(engine.CameraEntity)
   AvatarMovementInfo.create(engine.PlayerEntity, INFO)
   main()
-  assert.equal(windStreaks(), GLIDER_RIBBONS.count, "the glider's wind is its streaks")
+  assert.equal(windStreaks(), STREAKS, "the glider's wind is its streaks")
   assert.equal(loopingEmitters(), 0, 'and no looping particles')
   const copies = unseenCopies()
   assert.equal(copies, EFFECT_WARM_UPS.length, `${copies} copies`)
