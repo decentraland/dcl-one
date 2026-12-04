@@ -838,15 +838,22 @@ async fn granted_updates_over_the_budget_are_refused() {
 async fn a_granted_listener_is_priced_unless_its_ip_is_trusted() {
     let f = Fixture::new().await;
     let doubled = || aoi(REALM, vec![rect(0, 0, 1, 1), rect(0, 0, 1, 1)]);
-    let dial = |srv: &mut PulseServer, grant| {
+    let dial_with = |srv: &mut PulseServer, area, grant| {
         srv.max_scene_listener_parcels = 4 + SCENE_LISTENER_REALM_BUDGET_COST;
         srv.dispatch(
             1,
             channel::RELIABLE,
-            &f.handshake(doubled(), Some(grant)),
+            &f.handshake(area, Some(grant)),
             f.now_ms,
             0,
         )
+    };
+    let dial = |srv: &mut PulseServer, grant| dial_with(srv, doubled(), grant);
+    let trusted = || {
+        let mut srv = f.server();
+        srv.ip_limiter_options.whitelist = IpWhitelist::parse("192.0.2.1").unwrap();
+        srv.peers.get_mut(&1).unwrap().ip = Some("192.0.2.1".into());
+        srv
     };
 
     let mut srv = f.server();
@@ -862,9 +869,15 @@ async fn a_granted_listener_is_priced_unless_its_ip_is_trusted() {
         "an untrusted address is priced: {action:?}"
     );
 
-    let mut srv = f.server();
-    srv.ip_limiter_options.whitelist = IpWhitelist::parse("192.0.2.1").unwrap();
-    srv.peers.get_mut(&1).unwrap().ip = Some("192.0.2.1".into());
+    let mut srv = trusted();
+    let tripled = (0..3).map(|_| rect(0, 0, 1, 1)).collect();
+    let action = dial_with(&mut srv, aoi(REALM, tripled), f.valid_grant().await);
+    assert!(
+        is_field_rejection(&action),
+        "a trusted handshake pays for repeats too: {action:?}"
+    );
+
+    let mut srv = trusted();
     let action = dial(&mut srv, f.valid_grant().await);
     assert!(
         matches!(action, Action::AuthenticatedListener { scope: Some(_), .. }),

@@ -2266,10 +2266,6 @@ fn a_granted_l_shaped_world_scene_is_announced_exactly() {
             ],
         }]
     );
-    let notch = IVec2::new(1, 1);
-    assert!(handshake.aoi[0].parcel_rects.iter().all(|r| {
-        !(r.min_x <= notch.x && notch.x <= r.max_x && r.min_z <= notch.y && notch.y <= r.max_z)
-    }));
 }
 
 /// The grant the session carried into its handshake.

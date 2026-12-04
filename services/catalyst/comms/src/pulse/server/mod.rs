@@ -712,6 +712,15 @@ impl PulseServer {
             return self.reject_gameplay(peer, DisconnectReason::SceneListenerGrantRejected);
         }
 
+        // as on updates: an exempt AoI still pays for the granted parcels it repeats
+        let max = crate::casts::len_i64(self.max_scene_listener_parcels);
+        if scope
+            .as_ref()
+            .is_some_and(|scope| scope.overlap(&req.aoi) > max)
+        {
+            return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
+        }
+
         let enforce_budget = self.enforces_listener_budget(peer, Some(&admitted.wallet), &req.aoi);
         let Some(listener) = self.build_listener(&req.aoi, enforce_budget) else {
             if let Some(state) = self.peers.get_mut(&peer) {

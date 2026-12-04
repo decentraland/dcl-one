@@ -261,10 +261,11 @@ struct ListenerRole {
     /// well as parcel because a parcel index only means something inside one: every world numbers
     /// its parcels from 0,0, so a server cohosting two worlds has two different scenes at `0,0`.
     transport_by_parcel: HashMap<String, HashMap<IVec2, Entity>>,
-    /// The AoI we want observed: one entry per hosted realm. A world, unless grants are required,
-    /// is its hosted parcels' bounding box ([`is_world_realm`]), which counts its whole area against the server's Σ-area
-    /// budget. Any other realm is its parcels consolidated into one rect per contiguous rectangular
-    /// block ([`scene_regions`]), which tile the parcel set exactly — no overlap, no
+    /// The AoI we want observed: one entry per hosted realm. A world is its hosted parcels'
+    /// bounding box ([`is_world_realm`]), which counts its whole area against the server's Σ-area
+    /// budget; with grants required it is its exact rects instead, since a grant admits nothing
+    /// outside its own. Any other realm is its parcels consolidated into one rect per contiguous
+    /// rectangular block ([`scene_regions`]), which tile the parcel set exactly — no overlap, no
     /// over-coverage — so for those consolidating is purely a wire-size win.
     aoi: Vec<pulse::SceneListenerAoi>,
     /// The AoI the server holds: what the handshake carried, then what the last update carried.
@@ -1967,8 +1968,9 @@ fn update_listener_aoi(
         })
         .collect();
 
-    // One entry per realm: a world as the bounding box of its hosted parcels, unless grants are
-    // required, anything else with its parcels consolidated into one rect per contiguous rectangular block — blocks from
+    // One entry per realm: a world as the bounding box of its hosted parcels (exact rects when
+    // grants are required, since a grant admits nothing outside its own rects), anything else
+    // with its parcels consolidated into one rect per contiguous rectangular block — blocks from
     // adjacent scenes in the same realm merging is fine, the AoI is only a filter. Sorted so an
     // unchanged AoI compares equal across frames (HashMap iteration order does not). A realm whose
     // scenes have no transport yet is left out: the server rejects a realm with no rects.

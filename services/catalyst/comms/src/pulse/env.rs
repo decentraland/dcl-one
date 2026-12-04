@@ -561,7 +561,7 @@ fn listener_wallets_from(
     Ok(wallets)
 }
 
-/// The scene-listener allow-list `run_from_env` gives the server.
+/// The scene-listener allow-list, exempt hosts and grant signers `run_from_env` gives the server.
 pub(crate) fn apply_scene_listener_env(
     server: &mut PulseServer,
     env: &dyn Fn(&str) -> Option<String>,
