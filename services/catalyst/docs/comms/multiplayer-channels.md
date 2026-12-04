@@ -384,9 +384,9 @@ Field 3 is `reserved`. `SceneListenerGrant` and field 5 exist only in dcl-one, n
   listener observing nothing.
 - `PULSE_SCENE_LISTENER_MAX_PARCELS` applies to a granted listener on handshakes and updates. The
   authoritative host's exemption never reaches it. `PULSE_IP_LIMITER_WHITELIST` waives the budget
-  for a granted listener as for any other, up to a 4096-byte encoded AoI; an update from such an
-  address is still refused (disconnect 19) when the granted parcels its rectangles cover, overlaps
-  counted per rectangle, exceed the budget.
+  for a granted listener as for any other, up to a 4096-byte encoded AoI; a handshake or update
+  from such an address is still refused (disconnect 19) when the granted parcels its rectangles
+  cover, overlaps counted per rectangle, exceed the budget.
 
 The engine announces its scene's exact parcels, so a one-scene listener's AoI is the grant's
 rectangles. A scene whose grant fits 1536 bytes stays well inside the engine's announcement
