@@ -533,7 +533,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     const input = purchase.available ? inWorldCartInputFor(item) : null
     if (input == null || !inWorldCart.canAdd(input)) return undefined
     return () => {
-      void inWorldCart.add(input).then((added) => {
+      // Priced at the press, not at the render: a sale that ended with the panel open adds at the price before it.
+      void inWorldCart.add(inWorldCartInputFor(item) ?? input).then((added) => {
         if (!added) return
         setToast((n) => n + 1)
         trackShop('Shop Added To Cart', { source: 'item_detail', cart_size: cartUnits(inWorldCart.getSnapshot()) })
