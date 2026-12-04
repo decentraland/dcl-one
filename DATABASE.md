@@ -499,6 +499,11 @@ Limits that spend here, by scope (the key in parentheses):
 | `shop.trades_signer` (signer) | 30 a minute | each signed trade post |
 | `shop.studio_grants` (operator) | 60 a minute | each grant request of a wallet that acts for the studio |
 | `shop.fed_calls` (signer) | 120 a minute | each signed Shop federation call |
+| `explore.place_reports_wallet` (reporter) | 20 an hour | each place report, by either route, once its place is found |
+| `explore.place_reports_network` (client network, IPv6 by its /64) | 60 an hour | the same report, after the wallet's spend, when its network is known; a refusal refunds the wallet |
+| `explore.poster_uploads` (signer) | 30 an hour | each event poster upload |
+| `comms.report_evidence_slots` (client address) | 100 a day | a player report presign, one token per evidence slot |
+| `comms.report_evidence_kib` (client address) | 500 MiB a day, in KiB | each evidence `PUT` of the declared size and type; refunded when the node failed to store it |
 
 A key-package claim spends up to three buckets and a refused or empty claim
 refunds two, each its own statement. The claim's immediate refusal, before it
@@ -9488,15 +9493,18 @@ abandoned form never locks a wallet out for good.
 A fresh key is a new wallet, so the wallet limits alone bound nothing. Each
 client address (the one `serve` pins to the socket peer or takes from a
 trusted proxy, IPv6 by its /64) therefore has two budgets that no key
-escapes, both buckets that refill over a day, held in the memory of each
-`serve` process: 100 presigned slots (`SOURCE_SLOTS_PER_DAY`, four wallets'
+escapes, both buckets that refill over a day, one of each for the node in
+`ops.rate_limit_buckets` ("Shared rate limit buckets", scopes
+`comms.report_evidence_slots` and `comms.report_evidence_kib`): 100 presigned slots (`SOURCE_SLOTS_PER_DAY`, four wallets'
 pending quotas, for the people one address stands for) and 500 MiB sent to
 the store (`SOURCE_KIB_PER_DAY`, those slots filled once at the file cap;
 every `PUT` of the declared size and type spends its size, also one the slot
 then refuses). Both refuse with `429`.
 
-A sender with many addresses has as many budgets, and a process that
-restarts forgets them, so one bound holds for the whole node, and each
+A sender with many addresses has as many budgets, and the buckets are
+disposable (a failover that loses them re-opens each once; while the store
+does not answer, each process's own bucket decides), so one bound holds for
+the whole node, and each
 client address bucket has a share of it. Workload: one more read per
 presign, after the wallet quotas and the address budget pass: the sum of
 `greatest(declared_size, 262144)` over the slots that count, for the node
