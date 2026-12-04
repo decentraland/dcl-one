@@ -2278,6 +2278,16 @@ mod lease_tests {
         }
     }
 
+    /// These tests do not wait for the keeper or a SQL timeout. Allow a cold
+    /// connection time to open on a loaded runner, while bounding a stalled
+    /// lease statement to 30 seconds.
+    fn unhurried(namespace: &str) -> LeaseSettings {
+        LeaseSettings {
+            keepalive: Duration::from_secs(30),
+            ..settings(namespace)
+        }
+    }
+
     async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !cond() {
@@ -2328,16 +2338,8 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        // The keeper waits one keepalive before its first check, so with a
-        // keepalive far beyond the 10 s `wait_until` bound it never checks
-        // during this test, and no lease statement or connect can time out
-        // under CI load. The lease-loss path is covered by the keeper tests
-        // below.
-        const KEEPALIVE_BEYOND_THE_WAITS: Duration = Duration::from_secs(300);
-        let settings = LeaseSettings {
-            keepalive: KEEPALIVE_BEYOND_THE_WAITS,
-            ..settings("failover")
-        };
+        // The lease-loss path is covered by the keeper tests below.
+        let settings = unhurried("failover");
         let a = Jobs::with_leases(pool.clone(), settings.clone());
         let b = Jobs::with_leases(pool.clone(), settings.clone());
         let (runs_a, runs_b) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -2434,7 +2436,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("visible")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("visible")));
         let guard = leases
             .try_acquire("sync")
             .await
@@ -2463,7 +2465,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("dberror")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("dberror")));
         let guard = leases
             .try_acquire("name")
             .await
@@ -2498,7 +2500,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("fatal")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("fatal")));
         let guard = leases
             .try_acquire("name")
             .await
@@ -2613,14 +2615,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        // Every lease statement here (each session's connect included) runs
-        // under the keepalive bound, and nothing here waits on it: on a
-        // loaded runner the 100 ms one timed the second session's connect
-        // out. A bound beyond any CI stall keeps the test on the guard.
-        let settings = LeaseSettings {
-            keepalive: Duration::from_secs(30),
-            ..settings("overlap")
-        };
+        let settings = unhurried("overlap");
         let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let (first, second) = tokio::join!(leases.try_acquire("name"), leases.try_acquire("name"));
         let guards: Vec<LeaseGuard> = [first.unwrap(), second.unwrap()]
@@ -2649,7 +2644,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("released")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("released")));
         let a = leases
             .try_acquire("name")
             .await
@@ -3138,7 +3133,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("missing");
+        let settings = unhurried("missing");
         let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let a = leases.try_acquire("a").await.unwrap().expect("free lease");
         let b = leases.try_acquire("b").await.unwrap().expect("free lease");
@@ -3184,7 +3179,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let leases = Arc::new(Leases::new(pool.clone(), settings("moved")));
+        let leases = Arc::new(Leases::new(pool.clone(), unhurried("moved")));
         let held = leases.try_acquire("a").await.unwrap().expect("free lease");
         for holding in leases.held.lock().values_mut() {
             holding.backend_pid += 1;
@@ -3215,7 +3210,7 @@ mod lease_tests {
             return;
         };
         let (first, second) = colliding_names(&pool).await;
-        let settings = settings("collision");
+        let settings = unhurried("collision");
         let leases = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let held = leases.try_acquire(&first).await.unwrap().expect("free");
         for _ in 0..2 {
@@ -3389,7 +3384,7 @@ mod lease_tests {
         let Some(pool) = catalyst_db::scratch::pool(8).await else {
             return;
         };
-        let settings = settings("fenced");
+        let settings = unhurried("fenced");
         let old = Arc::new(Leases::new(pool.clone(), settings.clone()));
         let stale = old.try_acquire("job").await.unwrap().expect("free");
         let mut tx = pool.begin().await.unwrap();
@@ -3546,7 +3541,7 @@ mod lease_tests {
                 }
             }
         };
-        let leased = Jobs::with_leases(pool.clone(), settings("body"));
+        let leased = Jobs::with_leases(pool.clone(), unhurried("body"));
         leased.spawn_leased("job", body(pool.clone(), tx.clone()));
         assert_eq!(rx.recv().await, Some((Some(1), true)));
         leased.shutdown(Duration::from_secs(5)).await;
@@ -3557,12 +3552,132 @@ mod lease_tests {
         unleased.shutdown(Duration::from_secs(5)).await;
     }
 
+    /// Two instances over one database, each with its own registry and lease
+    /// session. The first loses its lease session in the middle of a pass
+    /// (after its read, before its write) and has not noticed; the second
+    /// takes the lease and commits. The first pass's write is then refused,
+    /// so what stands is the second instance's.
+    #[tokio::test]
+    async fn a_pass_whose_lease_session_died_mid_pass_writes_nothing_after_the_takeover() {
+        let Some(pool) = catalyst_db::scratch::pool(8).await else {
+            return;
+        };
+        // Beyond the test, so the first instance's keeper never notices.
+        let settings = LeaseSettings {
+            keepalive: Duration::from_secs(300),
+            ..settings("takeover")
+        };
+        let table = format!("ops.lease_takeover_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TABLE {table} (writer text NOT NULL, writes integer NOT NULL)"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} VALUES ('nobody', 0)"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        #[derive(Debug, PartialEq)]
+        enum Step {
+            Read,
+            Committed,
+            Refused,
+        }
+        // One pass: read, wait for `gate`, then write and check the fence.
+        let pass = |writer: &'static str,
+                    gate: Arc<tokio::sync::Notify>,
+                    steps: tokio::sync::mpsc::UnboundedSender<Step>| {
+            let (pool, table) = (pool.clone(), table.clone());
+            move |ctx: JobContext| {
+                let (pool, table, gate, steps) =
+                    (pool.clone(), table.clone(), gate.clone(), steps.clone());
+                async move {
+                    let _read: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                        "SELECT writes FROM {table}"
+                    )))
+                    .fetch_one(&pool)
+                    .await?;
+                    let _ = steps.send(Step::Read);
+                    gate.notified().await;
+                    let mut tx = pool.begin().await?;
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "UPDATE {table} SET writer = $1, writes = writes + 1"
+                    )))
+                    .bind(writer)
+                    .execute(&mut *tx)
+                    .await?;
+                    match ctx.check_fence(&mut tx).await {
+                        Ok(()) => {
+                            tx.commit().await?;
+                            let _ = steps.send(Step::Committed);
+                        }
+                        Err(refused) => {
+                            assert!(refused.is_fenced(), "{refused}");
+                            let _ = steps.send(Step::Refused);
+                        }
+                    }
+                    ctx.cancel.cancelled().await;
+                    Ok(())
+                }
+            }
+        };
+
+        let first = Jobs::with_leases(pool.clone(), settings.clone());
+        let (first_gate, (first_tx, mut first_steps)) = (
+            Arc::new(tokio::sync::Notify::new()),
+            tokio::sync::mpsc::unbounded_channel(),
+        );
+        first.spawn_leased("pass", pass("first", first_gate.clone(), first_tx));
+        assert_eq!(first_steps.recv().await, Some(Step::Read));
+
+        end_session_silently(&pool, first.leases().unwrap()).await;
+
+        let second = Jobs::with_leases(pool.clone(), settings.clone());
+        let (second_gate, (second_tx, mut second_steps)) = (
+            Arc::new(tokio::sync::Notify::new()),
+            tokio::sync::mpsc::unbounded_channel(),
+        );
+        second_gate.notify_one();
+        second.spawn_leased("pass", pass("second", second_gate, second_tx));
+        assert_eq!(second_steps.recv().await, Some(Step::Read));
+        assert_eq!(second_steps.recv().await, Some(Step::Committed));
+
+        first_gate.notify_one();
+        assert_eq!(first_steps.recv().await, Some(Step::Refused));
+        let stands: (String, i32) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT writer, writes FROM {table}"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stands, ("second".to_string(), 1));
+        let generation: i64 = sqlx::query_scalar(
+            "SELECT generation FROM ops.job_lease_fence WHERE namespace = $1 AND name = 'pass'",
+        )
+        .bind(&settings.namespace)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(generation, 2, "one claim per instance");
+
+        first.shutdown(Duration::from_secs(5)).await;
+        second.shutdown(Duration::from_secs(5)).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn unfenced_leases_claim_nothing_and_their_fence_accepts_nothing() {
         let Some(pool) = catalyst_db::scratch::pool(6).await else {
             return;
         };
-        let settings = settings("unfenced");
+        let settings = unhurried("unfenced");
         let leases = Arc::new(Leases::unfenced(pool.clone(), settings.clone()));
         let held = leases.try_acquire("job").await.unwrap().expect("free");
         assert_eq!(held.fence().generation(), 0);

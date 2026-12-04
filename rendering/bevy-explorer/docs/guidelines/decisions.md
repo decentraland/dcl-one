@@ -1505,7 +1505,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **Scene pushes and gravity make one vertical speed.** In the movement scene
   (`movement-scene/src/vertical.ts`) impulses, forces and gravity add into one ballistic speed.
   While it rises it fades with a 0.55 s time constant; a fall does not fade. The pushes' part is
-  capped at 50 m/s over gravity's, and the speed sent at 50 m/s. While gliding the whole
+  capped at 50 m/s over gravity's, and the speed sent at 50 m/s horizontally and 50 m/s
+  vertically, apart. While gliding the whole
   vertical speed, up and down, fades toward the sink speed (`gliding_falling_speed`) with time
   constant sink / g. The engine sums a tick's impulses and forces into one push: the part of it
   up to g over the tick acts across the frame against gravity, as a force would, and only the
@@ -1524,8 +1525,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     lands the ground stops the fall first, so a pad whose trigger fires on contact launches
     alike at any landing speed, and one whose trigger fires above the surface does not (it
     varies in unity-explorer too).
-  - The 50 m/s cap on the speed sent is the only limit on a fall, so a free fall speeds up for
-    5 s, and horizontal knockbacks up to 50 m/s get through.
+  - The movement scene caps the speed it sends at 50 m/s horizontally and 50 m/s vertically,
+    apart. A fall, the player's own and the pushes' together, stops speeding up at the same
+    50 m/s, after 5 s from rest, so the model falls as far as the avatar at any sideways speed.
+    Gravity that a push balances is not part of that fall. Horizontal knockbacks up to 50 m/s
+    get through, during a fall too, so the player can move at about 71 m/s in all. An angled
+    push over 50 m/s keeps each part up to 50 m/s: a 60 m/s push at 45° sends about 42 m/s up,
+    where a cap on the whole speed would send about 35, and the model and the avatar agree on it.
     unity-explorer limits neither a fall nor the speed sent.
   - A steady upward force up to g takes that much of gravity, so at g the player holds its
     speed. Over g it lifts the player and settles at (F − g) × 0.55 m/s.
@@ -1537,6 +1543,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
   Don't copy the fall cancel or the 4× gravity on forces: a net upward acceleration should
   mirror the same net downward one.
+- **The engine moves the local player at most 50 m/s horizontally and 50 m/s vertically,
+  whatever a scene asks.** Any scene the player is in can write `AvatarMovement`, so
+  `avatar_movement.rs` caps the horizontal part of the velocity it applies at 50 m/s in the same
+  direction, and the vertical part at 50 m/s (`MAX_SCENE_SPEED`), and moves nothing for a
+  velocity that isn't finite. The two parts are capped apart so that moving horizontally doesn't
+  slow a fall: one cap on the whole velocity would, and a scene that models its fall separately
+  would then get ahead of the avatar. Moving 50 m/s horizontally while falling at 50 m/s is about
+  71 m/s in all. A scene's impulse or force that isn't finite adds nothing to the external velocity
+  the engine reports, and each component of one is bounded at 1e6 (`MAX_PUSH_COMPONENT`), so
+  their sums over entities and frames can't overflow: an infinity or NaN there would stay in the
+  movement scene's push speed. The movement scene caps the velocity it sends at the same 50 m/s
+  (`MAX_SPEED`); the two constants are kept apart on purpose, since the engine
+  and the scene can't share one. unity-explorer clamps the speed pushes give at 50 m/s
+  (`MaxExternalVelocity`).
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the

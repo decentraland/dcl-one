@@ -104,6 +104,13 @@ export interface ShopPaymentProgress {
 }
 
 export type ShopPurchaseStep =
+  /** A mainnet NAME's review; `enough`: the Ethereum MANA balance covers its price. */
+  | { step: 'nameMana'; name: string; buyer: string; balance: bigint; enough: boolean; result?: undefined }
+  | { step: 'nameMana'; name: string; buyer: string; hash: string; result: 'registered'; balance?: bigint }
+  /** A mainnet NAME's End checkout confirmation; `ended`: the checkout already ended, and this allows buying it on the web. */
+  | { step: 'nameExit'; name: string; buyer: string; stage: 'approve' | 'register'; hash: string | null; message: string; ended?: true }
+  | { step: 'namePending'; message: string; nameTransaction: { step: 'approve' | 'register'; hash: string | null; name: string; buyer: string }; ended?: true }
+  | { step: 'nameApproved'; name: string; buyer: string; message?: string }
   /** `count`: the units being bought (one unless said); `subject: 'name'`: a NAME is. */
   | ({ step: 'loading'; count?: number; subject?: 'name' } & Simulated)
   | ({ step: 'confirm'; items: ShopPurchaseItem[]; balance: number } & Simulated)
@@ -167,6 +174,10 @@ export interface ShopPurchaseDialogProps {
   view: ShopPurchaseStep
   /** CANCEL, CLOSE or CONTINUE SHOPPING. */
   onClose: () => void
+  /** END CHECKOUT, or BUY ON WEB after a mainnet NAME's checkout ended. */
+  onEndCheckout?: () => void
+  /** A mainnet NAME transaction's explorer page, from its host: null for a hash it can't link. */
+  txUrl?: (hash: string) => string | null
   onConfirm?: () => void
   onBuyCredits?: () => void
   onBackpack?: () => void
@@ -215,6 +226,8 @@ export function shopStepLeave(view: { step: ShopPurchaseStep['step']; retry?: bo
     case 'success':
     case 'pending':
       return 'Continue shopping'
+    case 'namePending':
+      return 'Close'
     case 'failed':
       return view.retry || view.switchTo != null ? 'Cancel' : 'Close'
     default:
@@ -226,6 +239,8 @@ export function ShopPurchaseDialog({
   view,
   onClose,
   onConfirm,
+  onEndCheckout,
+  txUrl,
   onBuyCredits,
   onBackpack,
   onPreview,
@@ -241,7 +256,82 @@ export function ShopPurchaseDialog({
       Cancel
     </Button>
   )
+  const endCheckout = onEndCheckout && <ArmedButton variant="dark" size="dialog" onClick={onEndCheckout}>End checkout</ArmedButton>
+  const allowanceNotice = endCheckout && <p className={styles.message}>If you end this checkout, your MANA approval may remain active.</p>
+  const txLink = (hash: string | null, label: string) => {
+    const href = hash ? txUrl?.(hash) : null
+    return href && <a className={styles.txLink} href={href} target="_blank" rel="noopener noreferrer">{label}</a>
+  }
   switch (view.step) {
+    case 'nameExit':
+      return (
+        <ShopModal label={view.ended ? 'Buy on the web?' : 'End this checkout?'} actions={<>
+          <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>
+          <ArmedButton size="dialog" onClick={onEndCheckout}>{view.ended ? 'Buy on web' : 'End checkout'}</ArmedButton>
+        </>}>
+          <ShopModalHeader><h2 className={styles.title}>{view.ended ? `Buy ${view.name}.dcl.eth on the web?` : `End checkout for ${view.name}.dcl.eth?`}</h2></ShopModalHeader>
+          <div className={styles.texts}>
+            <p className={styles.message} role="alert">{view.message}</p>
+            {txLink(view.hash, 'View transaction on Etherscan')}
+            <p className={styles.message}>If your wallet still shows the request for {view.buyer} on Ethereum Mainnet, reject it there.</p>
+            <p className={styles.message}>{view.stage === 'approve' ? 'A later approval can set your controller allowance to 100 MANA and cost ETH gas.'
+              : 'A later registration can still charge 100 MANA plus ETH gas. A failed registration can also cost gas.'}</p>
+            <p className={styles.message}>{view.ended ? 'If the original request lands first, a purchase on the web can fail and cost gas. We keep following the original request here.'
+              : 'This NAME stays on hold. Each additional checkout can incur its own charges and fees.'}</p>
+          </div>
+        </ShopModal>
+      )
+    case 'nameApproved':
+      return (
+        <ShopModal label="MANA approval confirmed" actions={<>
+          <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>
+          {endCheckout}
+          {onSwitchNetwork && <Button appearance="hud" size="dialog" onClick={onSwitchNetwork}>Switch</Button>}
+        </>}>
+          <ShopModalHeader><h2 className={styles.title}>MANA approval confirmed</h2></ShopModalHeader>
+          <div className={styles.texts}>
+            <p className={styles.message}>{view.message ?? `${onSwitchNetwork ? 'Switch to Ethereum Mainnet to continue registering' : 'Registration is currently unavailable for'} ${view.name}.dcl.eth.`}</p>
+            {allowanceNotice}
+          </div>
+        </ShopModal>
+      )
+    case 'nameMana':
+      return (
+        <ShopModal label={view.result ? 'NAME registered' : 'Register NAME'} actions={<>
+          <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>{view.result ? 'Done' : endCheckout ? 'Close' : 'Cancel'}</Button>
+          {endCheckout}
+          {!view.result && <ArmedButton size="dialog" disabled={!view.enough} onClick={onConfirm}>Register</ArmedButton>}
+        </>}>
+          <ShopModalHeader><h2 className={styles.title}>{view.result ? 'You registered' : 'Register'} {view.name}.dcl.eth</h2></ShopModalHeader>
+          {view.result ? (
+            <div className={styles.texts}>
+              {view.balance != null && <p className={styles.message}>Ethereum MANA balance: {formatMana(view.balance as ManaWei)}</p>}
+              {txLink(view.hash, 'Registration transaction')}
+            </div>
+          ) : (
+            <div className={styles.texts}>
+              <p className={styles.message}>Register to {view.buyer} for 100 MANA on Ethereum Mainnet. You pay network fees in ETH.</p>
+              <p className={styles.message}>Your Ethereum MANA balance is {formatMana(view.balance as ManaWei)}. Your wallet may ask you to approve 100 MANA before registration.</p>
+              {allowanceNotice}
+              {!view.enough && <p className={styles.message} role="alert"><strong>You need 100 MANA on Ethereum to register this NAME.</strong></p>}
+            </div>
+          )}
+        </ShopModal>
+      )
+    case 'namePending':
+      return (
+        <ShopModal label="Pending Ethereum transaction" actions={<>
+          <Button appearance="hud" variant="dark" size="dialog" onClick={onClose}>Close</Button>
+          <Button appearance="hud" size="dialog" onClick={onCheckAgain}>Check again</Button>
+          {onEndCheckout && <Button appearance="hud" variant="dark" size="dialog" onClick={onEndCheckout}>{view.ended ? 'Buy on web' : 'End checkout'}</Button>}
+        </>}>
+          <ShopModalHeader><h2 className={styles.title}>{view.message}</h2></ShopModalHeader>
+          <div className={styles.texts}>
+            <p className={styles.message}>{view.nameTransaction.name}.dcl.eth · {view.nameTransaction.step === 'approve' ? 'MANA approval' : 'Registration'} on Ethereum Mainnet for {view.nameTransaction.buyer}</p>
+            {txLink(view.nameTransaction.hash, `${view.nameTransaction.step === 'approve' ? 'Approval' : 'Registration'} transaction on Etherscan`)}
+          </div>
+        </ShopModal>
+      )
     case 'loading': {
       const count = view.count ?? 1
       const name = view.subject === 'name'

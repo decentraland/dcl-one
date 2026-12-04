@@ -8,7 +8,10 @@ use bevy::{
         graph::{AnimationMask, AnimationNodeType},
         RepeatAnimation,
     },
-    ecs::system::SystemParam,
+    ecs::{
+        schedule::ScheduleConfigs,
+        system::{ScheduleSystem, SystemParam},
+    },
     gltf::Gltf,
     math::Vec3Swizzles,
     platform::collections::{HashMap, HashSet},
@@ -31,6 +34,7 @@ use common::{
         EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, EngineMovementControl, ForeignAvatar,
         MoveKind, OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser,
         SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
+        EMOTE_TRANSITION_SECONDS,
     },
     util::TryPushChildrenEx,
 };
@@ -91,8 +95,6 @@ pub const LOWER_BODY_BONES: [&str; 9] = [
     "avatar_righttoebase",
 ];
 
-/// Upper-body emote crossfade, in and out: the triggered-emote transition time.
-const MASKED_FADE_SECS: f32 = 0.2;
 /// The evaluator blends every playing clip by weighted average, and the locomotion transitions
 /// always sum to weight 1, so an upper-body clip at weight `s / (1 - s)` gets share `s` of the
 /// bones it animates. Capped short of 1 to keep the weight finite; the remaining locomotion share
@@ -165,12 +167,7 @@ impl Plugin for AvatarAnimationPlugin {
             (
                 // `file_emote_downloads` sits between choosing this frame's emotes and starting
                 // their loads, so an emote's hash has its owner when its first request is queued
-                (
-                    animate,
-                    file_emote_downloads,
-                    play_current_emote,
-                    play_masked_emote,
-                )
+                (animate, file_emote_downloads, play_systems())
                     .chain()
                     .after(process_avatar),
                 play_scene_driven_sounds.after(process_avatar),
@@ -190,6 +187,12 @@ impl Plugin for AvatarAnimationPlugin {
             app.add_console_command::<EmoteConsoleCommand, _>(emote_console_command);
         }
     }
+}
+
+/// The play of each avatar's emote slots for the frame: the full-body slot, then the upper-body
+/// overlay over it.
+pub(crate) fn play_systems() -> ScheduleConfigs<ScheduleSystem> {
+    (play_current_emote, play_masked_emote).chain()
 }
 
 /// File each avatar's emote downloads under the avatar, as its wearables are: the entity hashes
@@ -615,7 +618,7 @@ impl Default for ActiveEmote {
         Self {
             playback: EmotePlayback::default(),
             speed: 1.0,
-            transition_seconds: 0.2,
+            transition_seconds: EMOTE_TRANSITION_SECONDS,
             initial_audio_mark: None,
             overridable: true,
             pending_seek: None,
@@ -689,7 +692,7 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
 
 // TODO this function is a POS
 // lots of magic numbers that don't even deserve to be constants, needs reworking
-fn animate(
+pub(crate) fn animate(
     mut commands: Commands,
     mut avatars: Query<(
         Entity,
@@ -1058,11 +1061,15 @@ fn animate(
                     restart: is_new_anim,
                     ..Default::default()
                 },
-                speed: req.speed,
-                transition_seconds: req.transition_seconds,
+                speed: req.usable_speed(),
+                transition_seconds: req.usable_transition_seconds(),
                 initial_audio_mark: None,
                 overridable: req.idle,
-                pending_seek: if scene_anim_changed { req.seek } else { None },
+                pending_seek: if scene_anim_changed {
+                    req.usable_seek()
+                } else {
+                    None
+                },
                 source: ActiveEmoteSource::SceneMovementAnim,
                 scene_anim_src: Some(req.src.clone()),
                 fallback: Some(Box::new(velocity_emote)),
@@ -1127,6 +1134,7 @@ fn animate(
 struct SpawnedExtras {
     urn: EmoteUrn,
     scene: Option<(Entity, InstanceId)>,
+    /// the prop is set up and shown: its clip has started
     scene_initialized: bool,
     audio: Option<(Entity, f32)>,
     clip: Option<(AnimationNodeIndex, Handle<AnimationGraph>)>,
@@ -1355,6 +1363,11 @@ fn resolve_playback<'a>(
     Ok((emote, clip, duration))
 }
 
+/// Marks an emote prop's wrapper. `find_bone` skips it, since an emote GLB carries its own copy
+/// of the avatar's armature.
+#[derive(Component)]
+pub(crate) struct EmoteProp;
+
 enum PropState {
     /// No prop, or not known yet.
     None,
@@ -1362,15 +1375,15 @@ enum PropState {
     Spawned,
     /// Still loading.
     Loading,
-    /// Up and set up (`fresh` on the frame that happened), with the prop clip on its players.
+    /// Up, with the prop clip on its players; `fresh` until it is first shown.
     Ready {
         fresh: bool,
         players: Option<(Vec<Entity>, AnimationNodeIndex)>,
     },
 }
 
-/// The emote's prop scene, spawned under `avatar` on first sight and set up once loaded, held in
-/// `extras` (keyed by avatar) across frames.
+/// The emote's prop scene, spawned under `avatar` on first sight, held in `extras` (keyed by
+/// avatar) across frames; `play_slot` shows it once its clip starts.
 fn ensure_prop(
     commands: &mut Commands,
     params: &mut PlayParams,
@@ -1386,7 +1399,12 @@ fn ensure_prop(
     };
     let Some(spawned) = extras.get_mut(&avatar) else {
         let wrapper = commands
-            .spawn((Transform::default(), Visibility::Hidden, ChildOf(avatar)))
+            .spawn((
+                EmoteProp,
+                Transform::default(),
+                Visibility::Hidden,
+                ChildOf(avatar),
+            ))
             .id();
         let scene = params.scene_spawner.spawn_as_child(props, wrapper);
         let mut spawned = SpawnedExtras::new(urn.clone());
@@ -1394,46 +1412,11 @@ fn ensure_prop(
         extras.insert(avatar, spawned);
         return PropState::Spawned;
     };
-    let Some((wrapper, instance)) = spawned.scene else {
+    let Some((_, instance)) = spawned.scene else {
         return PropState::Loading;
     };
     if !params.scene_spawner.instance_is_ready(instance) {
         return PropState::Loading;
-    }
-    let fresh = !spawned.scene_initialized;
-    if fresh {
-        for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
-            // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
-            if let Ok((mesh, material)) = params.prop_meshes.get(spawned_ent) {
-                upload_cpu_mesh(&mut params.meshes, mesh);
-                // the hover glow follows the wearables' rule: blended meshes stay unlit
-                let glows = material
-                    .and_then(|material| params.std_materials.get(material))
-                    .is_some_and(|material| can_glow(material.alpha_mode));
-                set_hover_glows(&mut commands.entity(spawned_ent), glows);
-            }
-            if let Ok((maybe_name, transform, parent)) = params.prop_details.get(spawned_ent) {
-                // Reference, base and mask geometry is not part of the visible prop.
-                if let Some(name) = maybe_name.map(Name::as_str).map(str::to_ascii_lowercase) {
-                    if name.contains("_reference")
-                        || name.ends_with("_basemesh")
-                        || name.starts_with("m_mask_")
-                    {
-                        commands.entity(spawned_ent).try_insert(Visibility::Hidden);
-                        debug!("hiding emote prop `{name}` due to name");
-                    }
-                }
-
-                if parent.parent() == wrapper {
-                    // children of root nodes -> rotate
-                    let mut rotated = *transform;
-                    rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(std::f32::consts::PI));
-                    commands.entity(spawned_ent).try_insert(rotated);
-                }
-            }
-        }
-        commands.entity(wrapper).try_insert(Visibility::Inherited);
-        spawned.scene_initialized = true;
     }
 
     let mut prop_players = None;
@@ -1464,9 +1447,48 @@ fn ensure_prop(
         }
     }
     PropState::Ready {
-        fresh,
+        fresh: !spawned.scene_initialized,
         players: prop_players,
     }
+}
+
+/// Set up a prop and show it.
+fn show_prop(
+    commands: &mut Commands,
+    params: &mut PlayParams,
+    (wrapper, instance): (Entity, InstanceId),
+) {
+    for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
+        // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
+        if let Ok((mesh, material)) = params.prop_meshes.get(spawned_ent) {
+            upload_cpu_mesh(&mut params.meshes, mesh);
+            // the hover glow follows the wearables' rule: blended meshes stay unlit
+            let glows = material
+                .and_then(|material| params.std_materials.get(material))
+                .is_some_and(|material| can_glow(material.alpha_mode));
+            set_hover_glows(&mut commands.entity(spawned_ent), glows);
+        }
+        if let Ok((maybe_name, transform, parent)) = params.prop_details.get(spawned_ent) {
+            // Reference, base and mask geometry is not part of the visible prop.
+            if let Some(name) = maybe_name.map(Name::as_str).map(str::to_ascii_lowercase) {
+                if name.contains("_reference")
+                    || name.ends_with("_basemesh")
+                    || name.starts_with("m_mask_")
+                {
+                    commands.entity(spawned_ent).try_insert(Visibility::Hidden);
+                    debug!("hiding emote prop `{name}` due to name");
+                }
+            }
+
+            if parent.parent() == wrapper {
+                // children of root nodes -> rotate
+                let mut rotated = *transform;
+                rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(std::f32::consts::PI));
+                commands.entity(spawned_ent).try_insert(rotated);
+            }
+        }
+    }
+    commands.entity(wrapper).try_insert(Visibility::Inherited);
 }
 
 /// Run the prop clip alongside the avatar's: (re)started with it and given its loop, speed and
@@ -1678,7 +1700,8 @@ fn clip_node(
 
 /// Retire the extras of a clip that stopped: its audio stops now; its prop stays up until the
 /// next clip's is visible (or that clip has none), to avoid a one-frame gap while it loads. An
-/// already-retiring prop goes first, so a rapid run of switches can't pile them up.
+/// already-retiring prop goes first, so a rapid run of switches can't pile them up. A prop never
+/// shown goes at once and leaves the retiring one up.
 fn retire_extras(
     commands: &mut Commands,
     scene_spawner: &mut SceneSpawner,
@@ -1687,7 +1710,12 @@ fn retire_extras(
     extras: SpawnedExtras,
 ) {
     if let Some((wrapper, scene)) = extras.scene {
-        if let Some((old_wrapper, old_scene)) = retiring_extras.insert(avatar, (wrapper, scene)) {
+        let gone = if extras.scene_initialized {
+            retiring_extras.insert(avatar, (wrapper, scene))
+        } else {
+            Some((wrapper, scene))
+        };
+        if let Some((old_wrapper, old_scene)) = gone {
             scene_spawner.despawn_instance(old_scene);
             if let Ok(mut commands) = commands.get_entity(old_wrapper) {
                 commands.despawn();
@@ -1718,7 +1746,7 @@ struct Played {
     clip_duration: f32,
     /// seconds into the emote, completed loops included
     elapsed: f32,
-    /// the prop was set up this frame
+    /// the prop was shown this frame
     prop_fresh: bool,
     /// the emote is known to have no prop
     no_prop: bool,
@@ -1926,6 +1954,15 @@ fn play_slot(
         }
     }
 
+    // the prop shows with its clip, not before: a clip held for its sound leaves it hidden
+    if prop_fresh {
+        if let Some(extras) = extras.get_mut(&avatar) {
+            if let Some(prop) = extras.scene {
+                show_prop(commands, params, prop);
+            }
+            extras.scene_initialized = true;
+        }
+    }
     if let Some(prop) = prop_player_and_clip {
         play_prop_clip(players, prop, restart, playback.repeat, speed, seek);
     }
@@ -2285,7 +2322,7 @@ fn play_masked_emote(
 
         // drive the fade; a fully faded-out clip is stopped
         if let Some((clip_ix, share)) = playing.as_mut() {
-            let step = params.time.delta_secs() / MASKED_FADE_SECS;
+            let step = params.time.delta_secs() / EMOTE_TRANSITION_SECONDS;
             *share = if target_share > *share {
                 (*share + step).min(target_share)
             } else {

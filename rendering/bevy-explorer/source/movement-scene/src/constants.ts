@@ -29,8 +29,8 @@ export const MAX_TICK_TIME = 0.25; // s, longest tick the model integrates
 // While the vertical speed of pushes and gravity points up, it fades with VERTICAL_DAMP_TIME (s). Outside the glide a fall is not damped.
 export const VERTICAL_DAMP_TIME = 0.55;
 
-// m/s, cap on the speed sent each frame, the player's own and pushes together. It is the only
-// limit on a fall: a free fall reaches it after 5 s.
+// m/s, cap on the speed sent each frame, the player's own and pushes together, on the horizontal
+// speed and the vertical speed apart. A fall stops speeding up at it (vertical.ts), after 5 s from rest.
 export const MAX_SPEED = 50;
 
 // Apex (m) of a jump released at once, standing and at full sprint speed. AvatarLocomotionSettings overrides both.

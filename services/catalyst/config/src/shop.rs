@@ -46,6 +46,26 @@ pub struct MarketUpstreamsConfig {
     #[arg(long, env = "TRADES_SYNC_PAGES_PER_RUN", default_value_t = 50)]
     pub trades_sync_pages_per_run: usize,
 
+    /// The marketplace API whose discounted listings carry the creator coupons
+    /// to import (`/v3/catalog/unified?discounted=true`); unset attaches no
+    /// job. Each coupon is verified as `POST /v1/coupons` verifies one, so the
+    /// upstream only carries it. Needs `DATA_WRITES_ENABLED` and a
+    /// `TRADE_RPC_URLS` entry for the coupon's chain.
+    #[arg(long, env = "COUPONS_SYNC_UPSTREAM_URL")]
+    pub coupons_sync_upstream_url: Option<String>,
+
+    /// Pause between coupon import ticks (floored to 60).
+    #[arg(long, env = "COUPONS_SYNC_INTERVAL_SECS", default_value_t = 900)]
+    pub coupons_sync_interval_secs: u64,
+
+    /// Upstream page requests one coupon import tick makes. 0 = unbounded.
+    #[arg(long, env = "COUPONS_SYNC_PAGES_PER_RUN", default_value_t = 10)]
+    pub coupons_sync_pages_per_run: usize,
+
+    /// Coupons one import tick asks their CouponManager about. 0 = unbounded.
+    #[arg(long, env = "COUPONS_SYNC_VALIDATIONS_PER_RUN", default_value_t = 50)]
+    pub coupons_sync_validations_per_run: usize,
+
     /// Development only: read `shop.trades` before the trades mirror's first
     /// complete pass, and past its freshness budget. The Shop then shows
     /// whatever part of the order book has arrived (prices missing or stale),
