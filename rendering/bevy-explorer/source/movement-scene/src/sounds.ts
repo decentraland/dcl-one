@@ -86,12 +86,13 @@ export class AvatarSounds {
   }
 
   // The step of a foot that landed since the last tick: the played clip crossed one of its marks. A clip that starts
-  // part way, at the `start` the tick publishes, counts its marks from there.
+  // part way, at the `start` a tick publishes, counts its marks from there, however many ticks the engine's report of
+  // it lags behind: the start is published on one tick only, so it is kept until the report comes.
   private footstep(t: SoundTick, marks: number[]): string[] {
-    const { locomotion: { src }, start = 0, played } = t;
+    const { locomotion: { src }, start, played } = t;
     if (played === undefined || played.src !== src) {
+      this.trackedTime = start ?? (this.trackedSrc === src ? this.trackedTime : 0);
       this.trackedSrc = src;
-      this.trackedTime = start;
       return [];
     }
     const cur = played.playbackTime;
