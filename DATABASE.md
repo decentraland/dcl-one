@@ -7341,7 +7341,8 @@ confirm_collection_sync}`, after the write's row locks) reads the index on
 that transaction's connection, never through the cache: a caller that already
 holds a connection must never wait for another, or concurrent curation writes
 starve the pool. Either way an index with no current publication, an
-unreadable one, or more than 1,000 members answers 503, never an empty
+unreadable one, one that does not answer within the 10-second bound both
+reads share, or more than 1,000 members answers 503, never an empty
 committee. Shop's walk stays optional for a node that serves no builder;
 a node that serves one needs it, so `MARKETPLACE_COMMITTEE_INDEX_ENABLED` is
 on unless turned off. The `island` and `journey` postures turn it off, so a
