@@ -582,7 +582,7 @@ module.exports.getPermanentPermissions = async function(body) {
 }
 
 module.exports.getPermissionTypes = function() {
-    return Deno.core.ops.getPermissionTypes();
+    return Deno.core.ops.op_get_permission_types();
 }
 
 module.exports.setInteractableArea = function(body) {
