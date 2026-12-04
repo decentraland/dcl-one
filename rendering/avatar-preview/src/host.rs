@@ -291,6 +291,60 @@ pub enum Event {
     },
 }
 
+/// Why a metrics request fails when no previewed item has a model in the scene.
+const NO_ITEM_LOADED: &str = "No requested item is loaded";
+/// Why a scene query fails while a load is under way; hosts ask again on this exact text.
+const RELOADING: &str = "The preview is reloading";
+
+/// One mesh of the previewed item, as the metrics count it: `triangles` is `None` while its mesh
+/// asset is not in place.
+struct MeshFacts<M, T> {
+    triangles: Option<usize>,
+    material: M,
+    textures: Vec<T>,
+}
+
+/// The metrics reply: `materials` and `textures` count distinct assets, `meshes` and `bodies` the
+/// mesh entities, `entities` the items they belong to (the preview shows at most one).
+#[derive(Debug, PartialEq, Eq)]
+struct ItemMetrics {
+    triangles: usize,
+    materials: usize,
+    textures: usize,
+    meshes: usize,
+    bodies: usize,
+    entities: usize,
+}
+
+/// Sums the previewed item's meshes. Fails with `NO_ITEM_LOADED` when it has none (no item, or
+/// its model has not loaded yet), and with `RELOADING` when a mesh asset is missing, so a count
+/// short of a mesh's triangles is never reported as final.
+fn item_metrics<M: Eq + std::hash::Hash, T: Eq + std::hash::Hash>(
+    meshes: impl IntoIterator<Item = MeshFacts<M, T>>,
+) -> Result<ItemMetrics, &'static str> {
+    let mut triangles = 0;
+    let mut count = 0;
+    let mut materials = std::collections::HashSet::new();
+    let mut textures = std::collections::HashSet::new();
+    for mesh in meshes {
+        count += 1;
+        triangles += mesh.triangles.ok_or(RELOADING)?;
+        materials.insert(mesh.material);
+        textures.extend(mesh.textures);
+    }
+    if count == 0 {
+        return Err(NO_ITEM_LOADED);
+    }
+    Ok(ItemMetrics {
+        triangles,
+        materials: materials.len(),
+        textures: textures.len(),
+        meshes: count,
+        bodies: count,
+        entities: 1,
+    })
+}
+
 /// The view's state, applied every frame. As in the Unity preview renderer the camera stays put,
 /// looking at its subject, and the subject turns in front of it under a light fixed in the world:
 /// dragging turns the avatar on yaw only, with inertia (`alpha` is that turn); the item turns on
@@ -561,7 +615,8 @@ fn apply_commands(
     windows: Query<Entity, With<PrimaryWindow>>,
     time: Res<Time>,
     metrics: (
-        Query<(&Mesh3d, &MeshMaterial3d<SceneMaterial>)>,
+        Query<(&Mesh3d, &MeshMaterial3d<SceneMaterial>), Without<avatar::AvatarBodyMesh>>,
+        Query<&Children>,
         Res<Assets<Mesh>>,
         Res<Assets<SceneMaterial>>,
     ),
@@ -579,6 +634,9 @@ fn apply_commands(
 ) {
     let queued: Vec<Command> = COMMANDS.with(|queue| queue.borrow_mut().drain(..).collect());
     let mut deferred = Vec::new();
+    // an item command despawns the item at the end of this system: a metrics request after it in
+    // the same batch must not count the item it replaced
+    let mut item_replaced = false;
     for command in queued {
         debug!("{command:?}");
         // an emote before the avatar entity exists (the outfit arrived this frame) waits a frame
@@ -633,6 +691,7 @@ fn apply_commands(
                 for item in items.iter() {
                     commands.entity(item).despawn();
                 }
+                item_replaced = true;
                 gate.item_wanted = urn.is_some();
                 gate.item_framed = false;
                 orbit.item_ready = false;
@@ -959,7 +1018,7 @@ fn apply_commands(
                 if gate.armed {
                     emit(&Event::RequestFailed {
                         id,
-                        message: "The preview is reloading".to_owned(),
+                        message: RELOADING.to_owned(),
                     });
                     continue;
                 }
@@ -1014,43 +1073,63 @@ fn apply_commands(
                 ));
             }
             Command::Metrics { id } => {
-                let (meshes, mesh_assets, materials) = &metrics;
-                let mut triangles = 0;
-                let mut material_ids = std::collections::HashSet::new();
-                let mut texture_ids = std::collections::HashSet::new();
-                let mut count = 0;
-                for (mesh, material) in meshes.iter() {
-                    count += 1;
-                    if let Some(data) = mesh_assets.get(&mesh.0) {
-                        triangles += data
-                            .indices()
-                            .map(|i| i.len() / 3)
-                            .unwrap_or(data.count_vertices() / 3);
-                    }
-                    material_ids.insert(material.0.id());
-                    if let Some(material) = materials.get(&material.0) {
-                        for texture in [
-                            &material.base.base_color_texture,
-                            &material.base.emissive_texture,
-                            &material.base.normal_map_texture,
-                            &material.base.metallic_roughness_texture,
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
-                            texture_ids.insert(texture.id());
-                        }
-                    }
+                // from an outfit command until `load` the scene still holds the earlier item, or
+                // the new one only in part: the Unity renderer's answer while it reloads
+                if gate.armed {
+                    emit(&Event::RequestFailed {
+                        id,
+                        message: RELOADING.to_owned(),
+                    });
+                    continue;
                 }
-                emit(&Event::Metrics {
-                    id,
-                    triangles,
-                    materials: material_ids.len(),
-                    textures: texture_ids.len(),
-                    meshes: count,
-                    bodies: 0,
-                    entities: count,
-                });
+                // the item subject's own meshes: what the previewed wearable's model holds, without
+                // the hidden base body under it, the avatar, or the stage
+                let (meshes, children, mesh_assets, materials) = &metrics;
+                let item_meshes = items
+                    .iter()
+                    .filter(|_| !item_replaced)
+                    .flat_map(|item| children.iter_descendants(item))
+                    .filter_map(|entity| meshes.get(entity).ok())
+                    .map(|(mesh, material)| MeshFacts {
+                        triangles: mesh_assets.get(&mesh.0).map(|data| {
+                            data.indices()
+                                .map(|i| i.len() / 3)
+                                .unwrap_or(data.count_vertices() / 3)
+                        }),
+                        material: material.0.id(),
+                        textures: materials
+                            .get(&material.0)
+                            .map(|material| {
+                                [
+                                    &material.base.base_color_texture,
+                                    &material.base.emissive_texture,
+                                    &material.base.normal_map_texture,
+                                    &material.base.metallic_roughness_texture,
+                                ]
+                                .into_iter()
+                                .flatten()
+                                .map(|texture| texture.id())
+                                .collect()
+                            })
+                            .unwrap_or_default(),
+                    });
+                match item_metrics(item_meshes) {
+                    Ok(m) => emit(&Event::Metrics {
+                        id,
+                        triangles: m.triangles,
+                        materials: m.materials,
+                        textures: m.textures,
+                        meshes: m.meshes,
+                        bodies: m.bodies,
+                        entities: m.entities,
+                    }),
+                    // with no item, the Unity renderer's answer, which hosts read as "the model is
+                    // not in yet"; with a mesh asset missing, the reload answer they ask again on
+                    Err(message) => emit(&Event::RequestFailed {
+                        id,
+                        message: message.to_owned(),
+                    }),
+                }
             }
         }
     }
@@ -2032,4 +2111,65 @@ fn encode_png(image: Image) -> Result<String, String> {
         .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|e| format!("screenshot: PNG encode failed: {e}"))?;
     Ok(BASE64_STANDARD.encode(&png))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mesh(triangles: usize, material: u32, textures: &[u32]) -> MeshFacts<u32, u32> {
+        MeshFacts {
+            triangles: Some(triangles),
+            material,
+            textures: textures.to_vec(),
+        }
+    }
+
+    #[test]
+    fn no_meshes_is_no_item() {
+        assert_eq!(
+            item_metrics(Vec::<MeshFacts<u32, u32>>::new()),
+            Err(NO_ITEM_LOADED)
+        );
+    }
+
+    #[test]
+    fn a_missing_mesh_asset_is_no_count() {
+        let missing = MeshFacts {
+            triangles: None,
+            material: 1,
+            textures: vec![],
+        };
+        assert_eq!(item_metrics([mesh(540, 1, &[7]), missing]), Err(RELOADING));
+    }
+
+    #[test]
+    fn one_mesh_counts_as_one_item() {
+        assert_eq!(
+            item_metrics([mesh(540, 1, &[7])]),
+            Ok(ItemMetrics {
+                triangles: 540,
+                materials: 1,
+                textures: 1,
+                meshes: 1,
+                bodies: 1,
+                entities: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn shared_materials_and_textures_count_once() {
+        assert_eq!(
+            item_metrics([mesh(100, 1, &[7, 8]), mesh(50, 1, &[7]), mesh(10, 2, &[])]),
+            Ok(ItemMetrics {
+                triangles: 160,
+                materials: 2,
+                textures: 2,
+                meshes: 3,
+                bodies: 3,
+                entities: 1,
+            })
+        );
+    }
 }

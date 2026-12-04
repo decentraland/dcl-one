@@ -133,6 +133,9 @@ const state = {
   overrides: {},
   engineReady: false,
   applying: null,
+  // `apply` runs not yet settled: until they have sent their commands the engine still shows the
+  // earlier options, so a metrics read would count the earlier item
+  applyRuns: 0,
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
   // emote events wait for `load`: a host expects the avatar before its animation
   loadSent: false,
@@ -155,13 +158,15 @@ function command(cmd) {
 function request(op, extra = {}) {
   // the Unity renderer's answer before the preview has loaded
   if (!state.engineReady) return Promise.reject(new Error('The preview is reloading'));
+  // and while an update is being applied; from its commands on, the engine refuses until `load`
+  if (op === 'metrics' && state.applyRuns > 0) return Promise.reject(new Error('The preview is reloading'));
   const id = nextId();
   return new Promise((resolve, reject) => {
-    state.pending.set(id, { resolve, reject });
-    command({ op, id, ...extra });
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       if (state.pending.delete(id)) reject(new Error(`${op} timed out`));
     }, 15000);
+    state.pending.set(id, { resolve, reject, timer });
+    command({ op, id, ...extra });
   });
 }
 
@@ -224,6 +229,7 @@ function onEngineEvent(json) {
       const pending = state.pending.get(event.id);
       if (!pending) break;
       state.pending.delete(event.id);
+      clearTimeout(pending.timer);
       if (event.type === 'requestFailed') pending.reject(new Error(event.message));
       else pending.resolve(event);
       break;
@@ -629,6 +635,7 @@ function sendCamera() {
 async function apply() {
   if (!state.engineReady) return;
   const o = options();
+  state.applyRuns += 1;
   const run = (async () => {
     state.loadSent = false;
     state.heldEvents = [];
@@ -677,7 +684,7 @@ async function apply() {
     }
   })();
   state.applying = run;
-  try { await run; } catch (e) { console.error(e); send('error', { message: String(e?.message ?? e) }); }
+  try { await run; } catch (e) { console.error(e); send('error', { message: String(e?.message ?? e) }); } finally { state.applyRuns -= 1; }
 }
 
 // --- controller ---
