@@ -73,15 +73,16 @@ pub fn init_runtime() {
 }
 
 /// Cap on glibc malloc arenas, which hold V8's native allocations; the headless server sets it
-/// for its JS sidecar. Unset or 0 = glibc's default of one per scene thread.
+/// for its JS sidecar. Unset or 0 = glibc's own cap, 8 per core.
 pub const SCENE_MALLOC_ARENAS_ENV: &str = "DCL_SCENE_MALLOC_ARENAS";
 
 /// Seconds between returning freed native memory to the OS; the headless server sets it for its
 /// JS sidecar. Unset or 0 = never.
 pub const SCENE_MALLOC_TRIM_SECS_ENV: &str = "DCL_SCENE_MALLOC_TRIM_SECS";
 
-/// V8 allocates its native memory with glibc malloc, whatever the Rust allocator is: a removed
-/// scene's arena stays committed and a scene added later gets a new one.
+/// V8 allocates its native memory with glibc malloc, whatever the Rust allocator is. What a
+/// scene frees stays in its arena as free pages until `malloc_trim` returns them; an arena whose
+/// thread exited is reused by the next thread.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn configure_native_allocator() {
     let number = |name: &str| {

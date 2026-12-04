@@ -9,8 +9,9 @@
 //! frame's `PacedLoop` (its deadline, the last moment a wait for replies may end, and that wait),
 //! and [`LoopPacing::end`] closes it. Natively (`native`) the loop keeps the grid deadline, waits
 //! with the spin sleeper's native sleep and, with a frame cap, sleeps to the deadline after the
-//! loop. The web (`web`) adds the deadline mode and the scene loop's waits for replies; only the
-//! wasm build reads the scene loop mode. [`LoopPacingPlugin`] sets either up.
+//! loop; without a renderer a reply ends its waits. The web (`web`) adds the deadline mode and the
+//! scene loop's waits for replies; only the wasm build reads the scene loop mode.
+//! [`LoopPacingPlugin`] sets either up.
 
 use std::time::Duration;
 
