@@ -149,7 +149,7 @@ fn an_avatar_that_stops_its_emote_releases_the_emotes_downloads() {
 
 const EQUIPPED_DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
 const EQUIPPED_CLAP: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
-const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
+pub(crate) const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
 
 /// An avatar on its idle pose with `emotes` equipped and their pointers resolved; the player
 /// when `primary`.
@@ -228,7 +228,7 @@ fn register_test_emote(world: &mut World, urn: &str, loaded: bool) {
 }
 
 /// Register `urn` as a built-in emote for the test body shape, its clip in `gltf`.
-fn register_test_emote_gltf(world: &mut World, urn: &str, gltf: Handle<Gltf>) {
+pub(crate) fn register_test_emote_gltf(world: &mut World, urn: &str, gltf: Handle<Gltf>) {
     let emote = Emote {
         gltf,
         default_repeat: false,
@@ -1128,7 +1128,7 @@ impl bevy::asset::AssetLoader for TestGltfLoader {
     }
 }
 
-fn gltf_with_scene(default_scene: Option<Handle<Scene>>) -> Gltf {
+pub(crate) fn gltf_with_scene(default_scene: Option<Handle<Scene>>) -> Gltf {
     Gltf {
         scenes: default_scene.iter().cloned().collect(),
         named_scenes: default(),
@@ -1151,7 +1151,16 @@ pub(crate) fn app_with_avatar_scenes() -> App {
     avatar_scenes_app(App::new())
 }
 
+/// `app_with_avatar_scenes`, with `extend` run on the app before it is finished.
+pub(crate) fn app_with_avatar_scenes_and(extend: impl FnOnce(&mut App)) -> App {
+    avatar_scenes_app_and(App::new(), extend)
+}
+
 fn avatar_scenes_app(app: App) -> App {
+    avatar_scenes_app_and(app, |_| ())
+}
+
+fn avatar_scenes_app_and(app: App, extend: impl FnOnce(&mut App)) -> App {
     let mut app = emote_downloads_app(app);
     app.add_plugins((TransformPlugin, ScenePlugin))
         .register_type::<Name>()
@@ -1170,8 +1179,10 @@ fn avatar_scenes_app(app: App) -> App {
         .init_asset::<AnimationGraph>()
         .init_resource::<AssetCache<AvatarMatKey, SceneMaterial>>()
         .init_resource::<AssetCache<AvatarMaskKey, MaskMaterial>>()
+        .init_resource::<AssetCache<crate::material_cache::PropMatKey, SceneMaterial>>()
         .init_resource::<crate::processing_timing::AvatarProcessingRun>()
         .init_resource::<animate::StandingIdle>();
+    extend(&mut app);
     app.finish();
     app.cleanup();
     app
@@ -1820,7 +1831,10 @@ fn a_hidden_players_avatar_takes_no_max_avatars_slot() {
     );
 }
 
-fn render_definition(avatar_outline: bool, disable_dither: bool) -> AvatarRenderDefinition {
+pub(crate) fn render_definition(
+    avatar_outline: bool,
+    disable_dither: bool,
+) -> AvatarRenderDefinition {
     AvatarRenderDefinition {
         body: Wearable {
             category: WearableCategory::BODY_SHAPE,
@@ -2467,6 +2481,77 @@ fn play_scene_walk(request: common::structs::SceneDrivenAnimationRequest) -> (Ap
         "{case}: the clip plays"
     );
     (app, player, body)
+}
+
+/// a scene animation that is not idle ends the player's emote, and holds one asked for over it
+/// until the scene's animation is idle again. It is how the movement scene ends an emote for a
+/// walk or for a move the engine makes itself, and lets the next one play on arrival.
+#[test]
+fn a_scene_animation_that_is_not_idle_ends_an_emote_and_holds_the_next() {
+    use animate::ActiveEmoteSource::{SceneMovementAnim, TriggeredEmote};
+    use common::structs::{EmoteCommand, EmoteMask, SceneDrivenAnim};
+
+    let (mut app, player, body) = play_scene_walk(common::structs::SceneDrivenAnimationRequest {
+        r#loop: true,
+        speed: 1.0,
+        transition_seconds: 0.2,
+        idle: true,
+        ..Default::default()
+    });
+    let wave = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:5").unwrap();
+    let world = app.world_mut();
+    let gltf = plain_emote_gltf(world);
+    let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+    register_test_emote_gltf(world, wave.as_str(), gltf);
+
+    let source = |app: &App| {
+        app.world()
+            .get::<animate::ActiveEmote>(player)
+            .unwrap()
+            .source()
+    };
+    let trigger = |app: &mut App, timestamp: i64| {
+        app.world_mut().entity_mut(player).insert(EmoteCommand {
+            urn: wave.as_str().to_owned(),
+            timestamp,
+            r#loop: true,
+            mask: EmoteMask::FullBody,
+        });
+    };
+    let scene_idle = |app: &mut App, idle: bool| {
+        let mut animation = app.world_mut().get_mut::<SceneDrivenAnim>(player).unwrap();
+        animation.active.as_mut().unwrap().idle = idle;
+    };
+    let run = |app: &mut App, frames: usize| {
+        for _ in 0..frames {
+            app.update();
+        }
+    };
+
+    // over the scene's idle animation an emote plays
+    trigger(&mut app, 1);
+    run(&mut app, 2);
+    assert_eq!(source(&app), TriggeredEmote);
+    assert!(body_plays(app.world(), body, &wave));
+
+    // the scene's animation is no longer idle: the emote ends, and stays ended
+    scene_idle(&mut app, false);
+    app.update();
+    assert_eq!(source(&app), SceneMovementAnim);
+    run(&mut app, 3);
+    assert_eq!(source(&app), SceneMovementAnim);
+
+    // an emote asked for now waits
+    trigger(&mut app, 2);
+    run(&mut app, 3);
+    assert_eq!(source(&app), SceneMovementAnim);
+
+    // and plays once the scene's animation is idle again
+    scene_idle(&mut app, true);
+    run(&mut app, 2);
+    assert_eq!(source(&app), TriggeredEmote);
+    app.update();
+    assert!(body_plays(app.world(), body, &wave));
 }
 
 /// a scene animation whose transition time no `Duration` holds plays with a usable one: the

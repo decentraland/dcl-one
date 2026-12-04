@@ -11,8 +11,15 @@ const EMOTE_END_INPUT = 0.1;
 // movement input, or jump input while a ground jump is allowed, makes the published animation non-idle even when it
 // moves nothing (a wall, a landing stun, a slope too steep), so the emote ends on the input, not on the motion. With
 // every gait disabled the input moves nothing and keeps the emote. Airborne clips are never idle.
-export function endEmoteOnInput(animation: MovementAnimation) {
+// A move the engine makes itself (`engineMoves`: a timed movePlayerTo) is non-idle from its start to its arrival
+// whatever its speed, one straight up or down and one that covers no ground included: it ends an emote, and one
+// requested during it plays on arrival.
+export function endEmoteOnInput(animation: MovementAnimation, engineMoves: boolean) {
   if (!animation.idle) return;
+  if (engineMoves) {
+    animation.idle = false;
+    return;
+  }
   const move = !disableOrientation && Vector3.lengthSquared(movementAxis) > EMOTE_END_INPUT * EMOTE_END_INPUT;
   const jump = maxGroundJumps > 0 && inputSystem.isPressed(InputAction.IA_JUMP);
   if (move || jump) animation.idle = false;

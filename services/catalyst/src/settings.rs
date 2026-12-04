@@ -101,6 +101,7 @@ pub(crate) fn market_settings(
             config.marketplace.trade_rpc_urls.as_deref(),
             Config::non_empty(&config.marketplace.market_admin_token),
             config.marketplace.marketplace_catalog_cache_ttl_secs,
+            config.marketplace.marketplace_feed_warmer_enabled,
             &config.social.marketplace_base_url,
             self_hosts,
         )

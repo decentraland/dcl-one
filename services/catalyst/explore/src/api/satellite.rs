@@ -288,7 +288,7 @@ struct CachedTile {
 
 pub struct SatelliteState {
     index: RwLock<Arc<Index>>,
-    reload: tokio::sync::Mutex<()>,
+    reload: tokio::sync::Mutex<Option<i64>>,
     sources: Mutex<Lru<String, Arc<Region>>>,
     decoding: crate::keyed_locks::KeyedLocks<String>,
     output: Mutex<Lru<TileKey, CachedTile>>,
@@ -307,7 +307,7 @@ impl SatelliteState {
             .and_then(|p| p.encode_png().ok())
             .unwrap_or_default();
         Self {
-            reload: tokio::sync::Mutex::new(()),
+            reload: tokio::sync::Mutex::new(None),
             index: RwLock::new(Arc::new(Index::default())),
             sources: Mutex::new(Lru::new(source_budget_bytes)),
             decoding: crate::keyed_locks::KeyedLocks::default(),
@@ -367,7 +367,11 @@ impl SatelliteState {
 
     /// The persisted index (at startup and after every pass).
     pub async fn load(&self, pool: &PgPool) -> anyhow::Result<()> {
-        let _reload = self.reload.lock().await;
+        let mut installed = self.reload.lock().await;
+        let revision = crate::shared::cache::projection_revision(pool, "satellite").await?;
+        if *installed == Some(revision) {
+            return Ok(());
+        }
         let rows: Vec<(i32, i32, String, String)> =
             sqlx::query_as("SELECT cx, cy, variant, blob_cid FROM explore.satellite_region")
                 .fetch_all(pool)
@@ -378,6 +382,7 @@ impl SatelliteState {
                 .filter_map(|(cx, cy, v, cid)| Variant::parse(&v).map(|v| (cx, cy, v, cid)))
                 .collect(),
         );
+        *installed = Some(revision);
         Ok(())
     }
 
@@ -1206,6 +1211,35 @@ async fn touch_region(pool: &PgPool, cx: i32, cy: i32, variant: Variant) -> anyh
 mod tests {
     use super::*;
     use crate::api::map::tiles::Tile;
+
+    #[tokio::test]
+    async fn an_unchanged_satellite_revision_skips_the_region_scan() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let state = SatelliteState::new(1 << 20, 64);
+        state.load(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE explore.satellite_region IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), state.load(&pool))
+            .await
+            .expect("an unchanged revision reads no region rows")
+            .unwrap();
+        tx.rollback().await.unwrap();
+        sqlx::query("INSERT INTO explore.satellite_region(cx,cy,variant,blob_cid,byte_size,width,height,fetched_at,checked_at) VALUES(0,0,'full','changed',1,1,1,now(),now())")
+            .execute(&pool).await.unwrap();
+        state.load(&pool).await.unwrap();
+        assert_eq!(state.region_count(), 1);
+        sqlx::query("TRUNCATE explore.satellite_region")
+            .execute(&pool)
+            .await
+            .unwrap();
+        state.load(&pool).await.unwrap();
+        assert_eq!(state.region_count(), 0);
+    }
 
     fn grid(tiles: &[(i32, i32, &str)], stamp: i64) -> Arc<Grid> {
         let tiles = tiles

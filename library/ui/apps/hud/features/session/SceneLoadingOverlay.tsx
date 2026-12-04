@@ -2,7 +2,7 @@
 // Driven by the bridge scene's getSceneLoadingUIStream relay. Layout follows unity-explorer's
 // SceneLoadingScreenView: a top bar with LOADING N% over a progress line, and a tips carousel.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { SceneLoadingState } from '@explorer-core/engine/protocol'
 import { keyHintFor, useBindingsSnapshot, type BindingsSnapshot } from '../../lib/bindingLabels'
 import { launchCount } from '@explorer-core/lib/launchCount'
@@ -10,7 +10,7 @@ import { bugReportUrl } from '@explorer-core/lib/bugReport'
 import { Icon, LogoPattern } from '../../design'
 import logoIcon from '../../assets/loading/logo-icon.webp'
 import wordmark from '../../assets/loading/wordmark.webp'
-import { TIP_ROTATE_MS, tipsFor, type LoadingTip } from './loadingTips'
+import { TIP_ROTATE_MS, tipsFor, type LoadingTip, type LoadingTipAudiences } from './loadingTips'
 import prevTip from '../../assets/loading/prev-tip.webp'
 import nextTip from '../../assets/loading/next-tip.webp'
 import styles from './SceneLoadingOverlay.module.css'
@@ -65,8 +65,9 @@ function TipAction({ action, snap }: { action: NonNullable<LoadingTip['action']>
   )
 }
 
-function TipsCarousel(): React.JSX.Element {
-  const tips = useMemo(() => tipsFor(launchCount()), [])
+function TipsCarousel({ flagged }: { flagged: LoadingTipAudiences | null }): React.JSX.Element {
+  // Chosen once per loading screen: tips the flags list later show from the next one.
+  const [tips] = useState(() => tipsFor(launchCount(), flagged))
   // Each loading screen picks up after the last tip shown.
   const [index, setIndex] = useState(() => (readLastTip() + 1) % tips.length)
   const [shown, setShown] = useState(index)
@@ -107,7 +108,7 @@ function TipsCarousel(): React.JSX.Element {
       <div className={styles.dots} role="tablist" aria-label="Choose a tip">
           {tips.map((t, i) => (
             <button
-              key={t.key}
+              key={`${i}:${t.key}`}
               type="button"
               role="tab"
               aria-label={t.title}
@@ -130,13 +131,16 @@ function TipsCarousel(): React.JSX.Element {
 export function SceneLoadingOverlay({
   scene,
   progress,
-  travellingTo = null
+  travellingTo = null,
+  tips = null
 }: {
   scene: SceneLoadingState | null
   /** 0–100 across every loading stage (session.loadingProgress). */
   progress: number
   /** A HUD travel is waiting on the engine: name the destination, not the scene being left. */
   travellingTo?: string | null
+  /** The tips the feature flags list (session.loadingTips); null keeps the built-in ones. */
+  tips?: LoadingTipAudiences | null
 }): React.JSX.Element {
   const connecting = scene != null && !scene.realmConnected
   const status = connecting ? 'RECONNECTING…' : `LOADING ${progress}%`
@@ -156,7 +160,7 @@ export function SceneLoadingOverlay({
         <div className={styles.track}>
           <div className={styles.fill} style={{ width: `calc(${progress}% + 67px)` }} />
         </div>
-        <TipsCarousel />
+        <TipsCarousel flagged={tips} />
         <button type="button" className={styles.bug} aria-label="Report a bug" onClick={() => window.open(bugReportUrl(), '_blank', 'noopener')}>
           <Icon name="bug" size={24} />
         </button>
