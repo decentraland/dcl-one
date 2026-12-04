@@ -5701,6 +5701,10 @@
           "kind": "regular"
         },
         {
+          "name": "lobbyRailDots.test.tsx",
+          "kind": "regular"
+        },
+        {
           "name": "loginMusic.test.tsx",
           "kind": "regular"
         },
@@ -15555,11 +15559,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyRail.module.css",
-      "sha256": "ae958b5b852403128d0df36de5f79444a5c8ec1235804aab4ed973143e5c18db"
+      "sha256": "daa6683d3b4763bfe5dc6491b982cf3d7a72488acf770f67457f7ab3813afde5"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
-      "sha256": "59475fb71af76488f418ea85b87fe42e791cad04849afc4fc9439171d9483c5b"
+      "sha256": "1b9e452426f1f8fad54af59e8472abd10049ba1ab22b7083e44f0e319211f48f"
     },
     {
       "path": "library/ui/apps/hud/features/lobby/LobbyWidgets.module.css",
@@ -16908,6 +16912,10 @@
     {
       "path": "library/ui/apps/hud/test/lobbyRail.test.ts",
       "sha256": "8b6eb110c2e2d056545ba29135e02d5e5c11de1221fe6be9ff09127554c9bc88"
+    },
+    {
+      "path": "library/ui/apps/hud/test/lobbyRailDots.test.tsx",
+      "sha256": "c51757f3659c2128f8b66eaa6d0d2f506efcfd6594692001d87b3029cd704363"
     },
     {
       "path": "library/ui/apps/hud/test/loginMusic.test.tsx",
@@ -18511,11 +18519,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/Rail.module.css",
-      "sha256": "6fc0df92b9d88dfdf231b2dac9773dccb8bbde32dae6bb78b16db32c3c457c82"
+      "sha256": "38ccb1de052a240249f9417708ac78d3dc2085dcaca899357a7ddcf47e3d098a"
     },
     {
       "path": "library/ui/apps/sites/events/Rail.tsx",
-      "sha256": "7b66cb1ad154dc56c5470c5ad6a798f58dc78b1b2d8eb9921a5415bfaa80a218"
+      "sha256": "f0cdb8161734c5540ee799d86656b7934280565b6dd671fb824f0d3239234a10"
     },
     {
       "path": "library/ui/apps/sites/events/RejectEventModal.tsx",
@@ -19467,11 +19475,11 @@
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.module.css",
-      "sha256": "143ad2f2cf20b24b482b07baadc395d0ca1f256b9af9d2b42b11aed521f2510c"
+      "sha256": "375fe7b2860cceb18bc3718ad55531cd35322d549d5df0fae2a5a921fa5f13f3"
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.tsx",
-      "sha256": "e8315f79442cc80e5a00aed2a80f9e9190734d1b145e111d02a481b7dc763660"
+      "sha256": "8d5454c606ff5ab145b2715e718b5c2c62e4811178987baa1c9c89a3059dd01b"
     },
     {
       "path": "library/ui/components/Panel/Panel.module.css",
@@ -57729,6 +57737,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/test/lobbyRailDots.test.tsx",
+      "to": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/lobbyRailDots.test.tsx",
+      "to": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/test/lobbyRailDots.test.tsx",
+      "to": "library/ui/apps/hud/features/lobby/LobbyRail.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/test/loginMusic.test.tsx",
       "to": "library/explorer-core/lib/prefs.ts",
       "kind": "native:runtime"
@@ -80441,6 +80464,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/apps/hud/test/lobbyRail.test.ts",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/apps/hud/test/lobbyRailDots.test.tsx",
       "kind": "type"
     },
     {
