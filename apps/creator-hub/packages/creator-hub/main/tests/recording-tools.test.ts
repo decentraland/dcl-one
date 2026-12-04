@@ -336,15 +336,14 @@ describe('when a speech model download is slow', () => {
 
   it('should give up once no bytes have arrived for the idle timeout, and clean up', async () => {
     const { fetchImpl, network } = pacedFetch(chunks, CHUNK_GAP_MS, { stalls: true });
-    let settled = false;
-    const outcome = download(fetchImpl).finally(() => {
-      settled = true;
-    });
+    const outcome = download(fetchImpl);
     await advanceWhileTheNetworkWaits(network, CHUNK_GAP_MS, () => network.stalled);
     expect(fs.existsSync(target)).toBe(false);
 
+    // Once stalled, the idle timer is the only one left. Count until it fires; the cleanup after it
+    // is real disk work, which takes no fake time however slow the disk is.
     let waited = 0;
-    while (!settled) {
+    while (vi.getTimerCount() > 0) {
       await new Promise(resolve => setImmediate(resolve));
       await vi.advanceTimersByTimeAsync(1000);
       waited += 1000;
