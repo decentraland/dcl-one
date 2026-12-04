@@ -937,7 +937,11 @@ async fn canonical_webhook_projects_world_scene_lobby_and_shared_identity_once()
 async fn canonical_scene_and_world_scene_join_and_leave_reach_the_bus() {
     use crate::protocol::bus::room_events::{RoomEvent, RoomEventKind, RoomType, SUBJECT};
     let bus = Arc::new(super::super::bus::InProcessBus::new());
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let mut state = canonical_state().with_bus(bus.clone());
+    state.pool = pool;
     state.livekit.configured = true;
     state.scenes = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(false)));
     let (key, secret) = (
