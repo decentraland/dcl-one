@@ -148,17 +148,15 @@ export const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
 // the dust's and the ring's lump: a solid core half its size and a soft edge, still half opaque across three quarters
 // of it (tools/textures.ts)
 const LUMP = { src: 'assets/textures/lump.png' };
-// the ring's: white throughout the particles' lifetime, fading only to 0.6 opaque
+// the ring's: white throughout the particles' lifetime, fading only part way
 const RING_COLOUR = { start: Color4.White(), end: Color4.create(1, 1, 1, 0.6) };
-// The dust's: a light grey, 0.85 opaque, turning the same light blue as it fades to 0.4 opaque. Over the ground's grey
-// it shows as the grey of a shaded lump, not a white disc.
+// The dust's: a light grey, not quite opaque, turning light blue as it fades. Over the ground's grey it shows as the
+// grey of a shaded lump, not a white disc.
 const DUST_COLOUR = { start: Color4.create(0.77, 0.8, 0.85, 0.85), end: Color4.create(0.43, 0.83, 1, 0.4) };
 
-// A puff of dust: two lumps, and three more at even odds each, of 0.16 to 0.34 m, half opaque across 0.12 to 0.26 m.
-// A linear colour cannot hold them and then fade, so they fade to 0.4 opaque and shrink only to 0.6 of their size,
-// keeping their shape to the end: three quarters into their life they are still half opaque, at 0.7 of their size.
-// They leave at 2 to 3.5 m/s within 20 degrees of the cone's axis, from a disc of 0.1 m, and live 0.2 s: along
-// UP_AND_BACK they rise 0.3 to 0.55 m and drift back at about 1.8 m/s, left where they were thrown.
+// A puff of dust: two lumps, and three more at even odds each. A linear colour cannot hold them opaque and then fade,
+// so they fade and shrink only part way, keeping their shape to the end. Thrown along UP_AND_BACK, they rise from the
+// feet and drift back behind the avatar, left where they were thrown.
 const DUST_PARTICLES: PBParticleSystem = {
   rate: 0,
   loop: false,
@@ -175,10 +173,8 @@ const DUST_PARTICLES: PBParticleSystem = {
   bursts: { values: [{ time: 0, count: 2 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
 };
 
-// An air jump's ring: 20 lumps of 0.28 m, half opaque across 0.21 m, thrown out at 2.5 m/s from a disc of 0.2 m, the
-// outer ones level, living 0.2 s, white to the end and fading only to 0.6 opaque, and shrinking only to 0.7 of their
-// size: the ring is 1.15 m across three quarters into its life, while its lumps are still 0.7 opaque at 0.775 of their
-// size, and 1.3 m when they are gone.
+// An air jump's ring: lumps of one size thrown out at one speed from a disc, the outer ones level, white to the end. As
+// the dust's, they fade and shrink only part way, so the ring spreads to its width while its lumps are still seen.
 const RING_PARTICLES: PBParticleSystem = {
   ...DUST_PARTICLES,
   colorOverTime: RING_COLOUR,
@@ -200,7 +196,8 @@ export function slotsFor(lifetime: number, interval: number, tick: number): numb
 
 // s: the longest tick on which no jump's or landing's puff is dropped. Longer ticks may drop one.
 export const DUST_TICK = 0.1;
-// A jump's and a landing's puff. Jumps come at most once a DUST_INTERVAL, as do landings, each with slots of its own.
+// A jump's and a landing's puff, from one pool for both: jumps come at most once a DUST_INTERVAL, as do landings, and
+// the pool holds the slots of each.
 export const DUST: BurstEffect = {
   particles: DUST_PARTICLES,
   rotation: UP_AND_BACK,
@@ -213,14 +210,12 @@ export const RING: BurstEffect = {
   poolSize: slotsFor(RING_PARTICLES.lifetime!, AIR_JUMP_COOLDOWN, MAX_TICK_TIME),
 };
 // A walking or jogging step's puff, the jump's, from two emitters on each foot; a running step's, from two more. A step
-// puffs as its sound plays (sounds.ts), so the steps' marks come at least a gait's interval apart (0.25 s running) and
-// are heard up to a tick closer, and the feet take turns, but a step the interval holds back may leave the same foot on
-// two steps in a row (a clip a scene speeds up): two emitters on each foot hold every puff of a gait while a puff holds
-// its slot less than two intervals less two ticks (0.43 s running at 30 fps), for ticks up to 1/15 s. A puff that finds
-// both of its foot's emitters busy is dropped.
+// puffs as its sound plays (sounds.ts), so the steps' marks come at least the gait's interval apart and are heard up to
+// a tick closer, and the feet take turns, but a step the interval holds back may leave the same foot on two steps in a
+// row (a clip a scene speeds up): two emitters on each foot hold every puff of a gait while a puff holds its slot less
+// than two intervals less two ticks. A puff that finds both of its foot's emitters busy is dropped.
 export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 2 };
-// A running step's puff: the walk's with a lump more always, three lumps and three more at even odds each, and no
-// small lumps: 0.22 to 0.34 m, half opaque across 0.165 to 0.255 m, where the walk's start at 0.12 m.
+// A running step's puff: the walk's with a lump more always, and no small lumps.
 export const RUN_DUST: BurstEffect = {
   ...FOOT_DUST,
   particles: {
@@ -332,12 +327,12 @@ export const GLIDER_WIND_SPEED = 1;
 // The wing's entity faces back: the streaks grow behind the glider.
 const BACK = Quaternion.fromEulerDegrees(0, 180, 0);
 
-// The glider's wind: thin streaks, three a second while the avatar glides faster than GLIDER_WIND_SPEED across the
-// ground, three or four at once. Each starts 0.5 to 1 m behind a line 3.5 m across the avatar at the glider's wing,
-// 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to 5 m over half its life and thins out over the
-// rest, and lives 1.2 to 1.6 s. It moves with the avatar. The streaks fan out: each turns 25 to 35 degrees out to the
-// side of the line it starts on, and up or down by up to 7 degrees. When the glider closes, each streak thins out from
-// where it is in 0.12 s; a glide too slow for the wind starts none but lets those started live on.
+// The glider's wind: thin streaks, `rate` a second while the avatar glides faster than GLIDER_WIND_SPEED across the
+// ground. Each starts `behind` a line `span` across the avatar at the glider's wing, within `height` of the wing's
+// height, grows back to its length over half its life and thins out over the rest. It moves with the avatar. The streaks
+// fan out: each turns `out` to the side of the line it starts on, and up or down by up to `tilt`. When the glider
+// closes, each streak thins out from where it is in `close`; a glide too slow for the wind starts none but lets those
+// started live on.
 export const GLIDER_RIBBONS = {
   rate: 3,
   // m: the wing's height above the feet in the glide clips
@@ -345,7 +340,7 @@ export const GLIDER_RIBBONS = {
   // m: the line across the wing the streaks start on
   span: 3.5,
   height: 0.2,
-  // m: as thin as the far streaks look; a streak 2 to 3 m from the camera stays a line, not a wide grey band
+  // m: as thin as the far streaks look, so a streak near the camera stays a line, not a wide grey band
   width: 0.03,
   length: [3, 5],
   behind: [0.5, 1],
@@ -355,7 +350,7 @@ export const GLIDER_RIBBONS = {
   tilt: 7,
   // s: a streak's thinning out once the glider closes
   close: 0.12,
-  // the most streaks at once: three a second, living up to 1.6 s
+  // the most streaks at once: `rate` a second, living up to the longest `life`
   count: 5,
 } as const;
 // An alpha texture, which the engine loads as sRGB and reads by its linear colour's length: 0 at a streak's ends and
@@ -486,7 +481,7 @@ export class GliderRibbons implements Wind {
 
 // ---------------------------------------------------------------- warm-up
 
-// The first time the engine draws an effect it compiles the effect's shaders and loads its texture; on web that froze
+// The first time the engine draws an effect it compiles the effect's shaders and loads its texture, which on web freezes
 // the page for 0.35 to 0.5 s, once for each effect. The scene draws an unseen copy of each effect from its start, and
 // removes the copies WARM_UP_TIME s of the engine's frames after its first tick with the player in the world.
 export const WARM_UP_TIME = 3;
