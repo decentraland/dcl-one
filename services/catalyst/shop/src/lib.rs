@@ -39,7 +39,6 @@ pub(crate) use catalyst_chain_index as chain_index;
 pub(crate) use catalyst_comms as comms;
 pub(crate) use catalyst_config::config;
 pub(crate) use catalyst_content as content;
-#[cfg(test)]
 pub(crate) use catalyst_db as db;
 pub(crate) use catalyst_fed as fed;
 pub(crate) use catalyst_jobs as jobs;
@@ -169,10 +168,6 @@ pub fn pending_router() -> Router {
         .route(
             "/v2/credit-program/seasons",
             pending("shop-credits-program"),
-        )
-        .route(
-            "/v1/credit-authorizations/publication",
-            pending("shop-credit-authorizations"),
         )
         .route("/v1/iap/quote", pending("shop-credits-iap"))
         .route("/v1/iap/register", pending("shop-credits-iap"))

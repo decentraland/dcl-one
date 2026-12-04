@@ -35,6 +35,9 @@ struct Mock {
     /// The `events` application's document (`events.json`), the one
     /// `events::foundation` reads: answered only to the decentraland.org Referer.
     events_flags: Mutex<Value>,
+    /// The `builder` application's document (`builder.json`); `None`
+    /// answers 404.
+    builder_flags: Mutex<Option<Value>>,
     /// The status `events.json` answers with.
     events_status: Mutex<StatusCode>,
     /// The Referer and `X-Address-Hash` of the last `events.json` request.
@@ -86,6 +89,10 @@ fn mock() -> Arc<Mock> {
                 "payload": {"type": "json", "value": "[\"0xF0000000000000000000000000000000000000F0\"]"}
             }}
         })),
+        builder_flags: Mutex::new(Some(json!({
+            "flags": {"builder-auto-curation": true},
+            "variants": {}
+        }))),
         events_status: Mutex::new(StatusCode::OK),
         events_headers: Mutex::new((None, None)),
         entities: Mutex::new(vec![
@@ -157,6 +164,13 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
             return Json(json!({"flags": {}, "variants": {}})).into_response();
         }
         Json(m.events_flags.lock().clone()).into_response()
+    }
+    async fn builder_flags(AxState(m): AxState<Arc<Mock>>) -> Response {
+        m.hit("builder-flags");
+        match m.builder_flags.lock().clone() {
+            Some(doc) => (StatusCode::OK, Json(doc)).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
     }
     async fn entities(
         AxState(m): AxState<Arc<Mock>>,
@@ -268,6 +282,7 @@ async fn serve_mock(mock: Arc<Mock>) -> SocketAddr {
         .route("/denylist.json", get(denylist))
         .route("/explorer.json", get(flags))
         .route("/events.json", get(events_flags))
+        .route("/builder.json", get(builder_flags))
         .route("/entities/active", post(entities))
         .route("/entities/versions", post(versions))
         .route("/profiles", post(profiles))
@@ -361,6 +376,7 @@ async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
         auth_sockets: Default::default(),
         land_authz: std::sync::OnceLock::new(),
         land_market: std::sync::OnceLock::new(),
+        world_layouts: std::sync::OnceLock::new(),
     });
     Node { state, _tmp: tmp }
 }
@@ -433,6 +449,22 @@ impl ScratchDb {
         PgPoolOptions::new()
             .max_connections(6)
             .connect_with(base.database(&self.name).options([("TimeZone", "UTC")]))
+            .await
+            .unwrap()
+    }
+
+    /// Another pool on the same database whose sessions start with `settings` (run-time
+    /// parameters, such as a default isolation level).
+    pub(crate) async fn pool_with_settings(&self, settings: &[(&str, &str)]) -> PgPool {
+        let url = std::env::var("CATALYST_TEST_DATABASE_URL").unwrap();
+        let base: PgConnectOptions = url.parse().unwrap();
+        PgPoolOptions::new()
+            .max_connections(6)
+            .connect_with(
+                base.database(&self.name)
+                    .options([("TimeZone", "UTC")])
+                    .options(settings.iter().copied()),
+            )
             .await
             .unwrap()
     }
@@ -522,6 +554,65 @@ async fn every_replica_reloads_the_shared_denylist() {
     .await
     .expect("and its removal");
     jobs.shutdown(std::time::Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+/// A list read before another process took the mirror's lease does not
+/// replace that process's newer one: the wallet it added stays denied.
+#[tokio::test]
+async fn a_denylist_read_before_the_lease_was_taken_replaces_nothing() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let entry = |wallet: &str| denylist::UserEntry {
+        wallet: wallet.into(),
+    };
+    let namespace = format!("denylist-fence-{}", std::process::id());
+    let leased = Jobs::with_leases(
+        db.pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let guard = leased
+        .leases()
+        .unwrap()
+        .try_acquire("explorer-denylist-mirror")
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = guard.fence().clone();
+    denylist::replace_fenced(&db.pool, &[entry("0xOlder")], Some(&fence))
+        .await
+        .unwrap();
+
+    // Another acquisition claims the lease and stores a newer list.
+    sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 \
+         WHERE namespace = $1 AND name = 'explorer-denylist-mirror'",
+    )
+    .bind(&namespace)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    denylist::replace(&db.pool, &[entry("0xOlder"), entry("0xBanned")])
+        .await
+        .unwrap();
+
+    let refused = denylist::replace_fenced(&db.pool, &[entry("0xOlder")], Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("was taken again"),
+        "{refused:#}"
+    );
+    assert!(
+        denylist::contains_authoritative(&db.pool, "0xBanned")
+            .await
+            .unwrap()
+    );
+    leased.shutdown(Duration::from_secs(2)).await;
     db.teardown().await;
 }
 
@@ -636,8 +727,8 @@ async fn denylist_reload_timeout_retains_last_snapshot_and_recovers_after_sql_un
 }
 
 #[test]
-fn production_denylist_reload_has_thirty_second_interval_and_five_second_budget() {
-    assert_eq!(denylist::RELOAD_INTERVAL, Duration::from_secs(30));
+fn production_denylist_reload_has_five_second_interval_and_budget() {
+    assert_eq!(denylist::RELOAD_INTERVAL, Duration::from_secs(5));
     assert_eq!(denylist::RELOAD_TIMEOUT, Duration::from_secs(5));
 }
 
@@ -1701,6 +1792,39 @@ async fn feature_flags_mirror_sends_the_referer_applies_overrides_and_uses_the_e
     db.teardown().await;
 }
 
+/// The pass also stores the `builder` document beside the explorer one,
+/// which the builder reads its automated review's flag from; a flags
+/// service without it fails nothing and leaves the stored one as it was.
+#[tokio::test]
+async fn feature_flags_mirror_stores_the_builder_document_and_survives_its_absence() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let mock = mock();
+    let addr = serve_mock(mock.clone()).await;
+    let node = node_with_db(Settings::for_tests(sources_at(addr)), db.pool.clone()).await;
+    let (_jobs, ctx) = job_ctx().await;
+    let stored = || async {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT document FROM explore_api.feature_flags WHERE app = 'builder'",
+        )
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap()
+    };
+    feature_flags::run_pass(&node.state, &ctx).await.unwrap();
+    let kept = mock.builder_flags.lock().clone();
+    assert_eq!(stored().await, kept);
+    *mock.builder_flags.lock() = None;
+    feature_flags::run_pass(&node.state, &ctx).await.unwrap();
+    assert_eq!(mock.hits("builder-flags"), 2);
+    assert_eq!(
+        stored().await,
+        kept,
+        "an absent document keeps the stored one"
+    );
+}
+
 /// The Foundation names follow `EVENTS_FEATURE_FLAGS_URL` with the explorer
 /// mirrors off, asked with the decentraland.org Referer.
 #[tokio::test]
@@ -1891,6 +2015,166 @@ async fn dapps_flags_refresh_preserves_the_audience_and_last_good_document() {
     db.teardown().await;
 }
 
+/// A leased fetch that lost its lease stores nothing: the fence check refuses
+/// the transaction and the row stays as the new holder left it.
+#[tokio::test]
+async fn a_fenced_flags_store_is_refused_once_the_lease_is_claimed_again() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let leases = Arc::new(crate::jobs::Leases::new(
+        db.pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    ));
+    let held = leases
+        .try_acquire("social-dapps-flags")
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = held.fence().clone();
+    let stored = |pool: sqlx::PgPool| async move {
+        sqlx::query_as::<_, (Value, chrono::NaiveDateTime)>(
+            "SELECT document, fetched_at FROM explore_api.feature_flags WHERE app = 'dapps'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+
+    let current = json!({"flags": {"dapps-a": true}, "variants": {}});
+    feature_flags::store_fenced(&db.pool, "dapps", &current, None, Some(&fence))
+        .await
+        .unwrap();
+    let before = stored(db.pool.clone()).await;
+    assert_eq!(before.0, current, "the holder stores");
+
+    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
+        .bind(&namespace)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let stale = json!({"flags": {"dapps-a": false}, "variants": {}});
+    let refused = feature_flags::store_fenced(&db.pool, "dapps", &stale, None, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .downcast_ref::<crate::jobs::FenceError>()
+            .is_some_and(crate::jobs::FenceError::is_fenced),
+        "{refused:#}"
+    );
+    assert_eq!(
+        stored(db.pool.clone()).await,
+        before,
+        "the row is unchanged"
+    );
+
+    held.release().await;
+    db.teardown().await;
+}
+
+/// The fetch a process makes at its start: none while the stored document is
+/// fresh, and what it fetched is not stored over a document another process
+/// stored after this one read the row.
+#[tokio::test]
+async fn a_start_fetch_keeps_a_fresh_document_and_one_stored_meanwhile() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = fetches.clone();
+    let server = Router::new().route(
+        "/dapps.json",
+        get(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { Json(json!({"flags": {"dapps-a": true}, "variants": {}})) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(axum::serve(listener, server).into_future());
+    let node = node_with_db(Settings::for_tests(sources_at(addr)), db.pool.clone()).await;
+    let url = format!("http://{addr}/dapps.json");
+    let snapshot = feature_flags::Snapshot::empty();
+    let hour = Duration::from_secs(3600);
+    let start = || {
+        feature_flags::refresh_app_at_start(
+            &node.state,
+            &snapshot,
+            "dapps",
+            &url,
+            "https://social.example.invalid",
+            Duration::from_secs(1),
+            hour,
+        )
+    };
+    let made = || fetches.load(std::sync::atomic::Ordering::SeqCst);
+
+    start().await.unwrap();
+    assert_eq!(made(), 1, "no document is stored: the process fetches");
+    assert!(snapshot.enabled("dapps", "a"));
+
+    start().await.unwrap();
+    assert_eq!(made(), 1, "a fresh stored document is not fetched again");
+
+    sqlx::query(
+        "UPDATE explore_api.feature_flags SET fetched_at = fetched_at - interval '2 hours'
+         WHERE app = 'dapps'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    start().await.unwrap();
+    assert_eq!(made(), 2, "an old stored document is fetched again");
+
+    // The row as a slow start fetch read it, replaced before that fetch stores.
+    let (seen, _) = feature_flags::stored_age(&db.pool, "dapps", hour)
+        .await
+        .unwrap();
+    let newer = json!({"flags": {"dapps-a": false}, "variants": {}});
+    sqlx::query(
+        "UPDATE explore_api.feature_flags
+         SET document = $1, fetched_at = fetched_at + interval '1 second' WHERE app = 'dapps'",
+    )
+    .bind(&newer)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let older = json!({"flags": {"dapps-a": true}, "variants": {}});
+    assert!(
+        !feature_flags::store_unless_replaced(&db.pool, "dapps", &older, seen)
+            .await
+            .unwrap(),
+        "the document stored meanwhile stays"
+    );
+    assert!(
+        !feature_flags::store_unless_replaced(&db.pool, "dapps", &older, None)
+            .await
+            .unwrap(),
+        "a process that read no row does not replace one inserted meanwhile"
+    );
+    feature_flags::reload(&snapshot, &db.pool, "dapps")
+        .await
+        .unwrap();
+    assert!(!snapshot.enabled("dapps", "a"));
+    let (seen, _) = feature_flags::stored_age(&db.pool, "dapps", hour)
+        .await
+        .unwrap();
+    assert!(
+        feature_flags::store_unless_replaced(&db.pool, "dapps", &older, seen)
+            .await
+            .unwrap(),
+        "an unchanged row is replaced"
+    );
+
+    task.abort();
+    db.teardown().await;
+}
+
 /// Shop's side of the map build as `serve` hands it over: a fixed snapshot,
 /// or the source it is waiting for.
 struct FixedLandMarket(Mutex<Result<map::LandMarketSnapshot, crate::chain_index::source::Source>>);
@@ -1939,6 +2223,17 @@ impl map::LandMarket for FixedLandMarket {
                 marks: format!("{answer:?}"),
             })
         })
+    }
+
+    fn parcel_data<'a>(
+        &'a self,
+        _conn: &'a mut sqlx::PgConnection,
+        _chain_id: i64,
+        _land: &'a str,
+        _token_id: &'a str,
+        _now: chrono::DateTime<chrono::Utc>,
+    ) -> futures::future::BoxFuture<'a, Result<Option<map::ParcelData>, map::LandMarketError>> {
+        Box::pin(async { Ok(None) })
     }
 }
 
@@ -1991,6 +2286,17 @@ impl map::LandMarket for RewindingLandMarket {
                 marks: "fixture".into(),
             })
         })
+    }
+
+    fn parcel_data<'a>(
+        &'a self,
+        _conn: &'a mut sqlx::PgConnection,
+        _chain_id: i64,
+        _land: &'a str,
+        _token_id: &'a str,
+        _now: chrono::DateTime<chrono::Utc>,
+    ) -> futures::future::BoxFuture<'a, Result<Option<map::ParcelData>, map::LandMarketError>> {
+        Box::pin(async { Ok(None) })
     }
 }
 
@@ -2093,6 +2399,17 @@ impl map::LandMarket for ScriptedLandMarket {
             result
         })
     }
+
+    fn parcel_data<'a>(
+        &'a self,
+        _conn: &'a mut sqlx::PgConnection,
+        _chain_id: i64,
+        _land: &'a str,
+        _token_id: &'a str,
+        _now: chrono::DateTime<chrono::Utc>,
+    ) -> futures::future::BoxFuture<'a, Result<Option<map::ParcelData>, map::LandMarketError>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 struct GatedLandMarket {
@@ -2134,6 +2451,95 @@ impl map::LandMarket for GatedLandMarket {
                 marks: "fixture".into(),
             })
         })
+    }
+
+    fn parcel_data<'a>(
+        &'a self,
+        _conn: &'a mut sqlx::PgConnection,
+        _chain_id: i64,
+        _land: &'a str,
+        _token_id: &'a str,
+        _now: chrono::DateTime<chrono::Utc>,
+    ) -> futures::future::BoxFuture<'a, Result<Option<map::ParcelData>, map::LandMarketError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// What [`ParcelDataStub`] answers.
+pub(crate) enum ParcelAnswers {
+    /// Each LAND token's data document.
+    Docs(HashMap<String, map::ParcelData>),
+    /// The nft index not published.
+    Unready,
+    /// A database error.
+    Failed,
+}
+
+/// Shop's side of the parcel metadata documents, counting its reads; the
+/// grid reads are unused.
+pub(crate) struct ParcelDataStub {
+    pub(crate) answers: ParcelAnswers,
+    pub(crate) reads: std::sync::atomic::AtomicUsize,
+}
+
+impl ParcelDataStub {
+    pub(crate) fn new(answers: ParcelAnswers) -> Arc<Self> {
+        Arc::new(Self {
+            answers,
+            reads: Default::default(),
+        })
+    }
+
+    pub(crate) fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl map::LandMarket for ParcelDataStub {
+    fn snapshot<'a>(
+        &'a self,
+        _conn: &'a mut sqlx::PgConnection,
+        _chain_id: i64,
+        _land: &'a str,
+        _estate: &'a str,
+        _now: chrono::DateTime<chrono::Utc>,
+    ) -> futures::future::BoxFuture<'a, Result<map::LandMarketSnapshot, map::LandMarketError>> {
+        unreachable!("the parcel documents never build a grid")
+    }
+
+    fn marks<'a>(
+        &'a self,
+        _conn: &'a mut sqlx::PgConnection,
+        _chain_id: i64,
+        _land: &'a str,
+        _estate: &'a str,
+        _now: chrono::DateTime<chrono::Utc>,
+    ) -> futures::future::BoxFuture<'a, Result<map::build::Marks, map::LandMarketError>> {
+        unreachable!("the parcel documents never read the marks")
+    }
+
+    fn parcel_data<'a>(
+        &'a self,
+        _conn: &'a mut sqlx::PgConnection,
+        chain_id: i64,
+        _land: &'a str,
+        token_id: &'a str,
+        _now: chrono::DateTime<chrono::Utc>,
+    ) -> futures::future::BoxFuture<'a, Result<Option<map::ParcelData>, map::LandMarketError>> {
+        assert_eq!(chain_id, 1, "the test LAND index is mainnet's");
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let answer = match &self.answers {
+            ParcelAnswers::Docs(docs) => Ok(docs.get(token_id).cloned()),
+            ParcelAnswers::Unready => Err(map::LandMarketError::Unready(
+                crate::chain_index::source::Source::NftIndex,
+                "fixture not published".into(),
+            )),
+            ParcelAnswers::Failed => Err(map::LandMarketError::Failed(anyhow::anyhow!(
+                "fixture failed"
+            ))),
+        };
+        Box::pin(async move { answer })
     }
 }
 
@@ -2401,6 +2807,7 @@ async fn map_grid_is_built_from_the_land_index_and_shop_and_waits_for_unpublishe
     map::run_pass(&node.state, &ctx).await.unwrap();
     let stamp = node.state.map.last_updated_at();
     assert!(stamp > 0);
+    let grid = node.state.map.snapshot().unwrap();
     let before = chrono::Utc::now().timestamp_millis();
     let (status, mut info) = call_json(&app, "GET", "/api/v2/tiles/info", None).await;
     let server_now = info["serverNow"].take().as_i64().expect("serverNow");
@@ -2412,7 +2819,13 @@ async fn map_grid_is_built_from_the_land_index_and_shop_and_waits_for_unpublishe
         (status, info),
         (
             StatusCode::OK,
-            json!({"lastUpdatedAt": stamp, "checkedAt": stamp, "serverNow": null}),
+            json!({
+                "lastUpdatedAt": stamp,
+                "landVersion": grid.land_version,
+                "overlayVersion": grid.overlay_version,
+                "checkedAt": stamp,
+                "serverNow": null,
+            }),
         ),
         "a build finds the grid it stores current"
     );
@@ -2862,12 +3275,13 @@ async fn a_cancelled_or_too_early_build_stores_nothing() {
     db.teardown().await;
 }
 
-/// A leased build stores on its lease's own session. With the stored row
-/// locked by another session, the guarded write waits on that session; the
-/// lease is lost there (its backend ends) with no other revision stored in
-/// between, and the write goes with it: the row keeps the earlier revision.
+/// A leased build stores in a transaction of the pool, not on its lease's
+/// session: with the stored row locked by another session the guarded write
+/// waits there, and the session that keeps this process's leases stays free.
+/// The lease is taken again while it waits, with no other revision stored in
+/// between, and the write is not committed: the row keeps the earlier revision.
 #[tokio::test]
-async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
+async fn a_lease_taken_again_while_the_write_waits_leaves_the_row_unchanged() {
     let Some(db) = scratch_database().await else {
         return;
     };
@@ -2902,11 +3316,12 @@ async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
         .await
         .unwrap();
 
-    // One leased build; after a lost lease it does not run again.
+    // One leased build.
+    let namespace = format!("map-grid-lease-{}", std::process::id());
     let leased = Jobs::with_leases(
         db.pool.clone(),
         crate::jobs::LeaseSettings {
-            namespace: format!("map-grid-lease-{}", std::process::id()),
+            namespace: namespace.clone(),
             poll: Duration::from_secs(60),
             keepalive: Duration::from_secs(30),
         },
@@ -2925,7 +3340,7 @@ async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
         }
     });
 
-    // The write waits on the row lock, on the session holding the lease.
+    // The write waits on the row lock, on a session other than the lease's.
     let mut waiting_pid = None;
     for _ in 0..600 {
         waiting_pid = sqlx::query_scalar::<_, i32>(
@@ -2950,28 +3365,29 @@ async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    assert_eq!(
+    assert_ne!(
         waiting_pid, lease_pid,
-        "the write runs on the lease's session"
+        "the write stays off the session that keeps the leases"
     );
 
-    // The lease is lost while the statement waits; no other revision is
-    // stored in between. Then the row is released.
-    let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
-        .bind(lease_pid)
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert!(ended);
+    // Another acquisition claims the lease while the statement waits; no
+    // other revision is stored in between. Then the row is released.
+    let claimed = sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 \
+         WHERE namespace = $1 AND name = 'map-grid-lease-test'",
+    )
+    .bind(&namespace)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
     locker.rollback().await.unwrap();
     let result = tokio::time::timeout(Duration::from_secs(30), outcome)
         .await
         .expect("the leased build ends")
         .unwrap();
-    assert!(
-        result.is_err(),
-        "the build fails with its lease: {result:?}"
-    );
+    let refused = result.expect_err("the build fails with its lease");
+    assert!(refused.contains("was taken again"), "{refused}");
     assert_eq!(
         revision().await,
         r0,
@@ -3085,9 +3501,17 @@ async fn the_map_grid_builds_when_its_inputs_move_and_records_checks() {
     )
     .await;
     assert!(info["serverNow"].take().as_i64().is_some());
+    let built = node.state.map.snapshot().unwrap();
     assert_eq!(
         info,
-        json!({"lastUpdatedAt": first, "checkedAt": checked_ms, "serverNow": null})
+        json!({
+            "lastUpdatedAt": first,
+            "landVersion": built.land_version,
+            "overlayVersion": built.overlay_version,
+            "checkedAt": checked_ms,
+            "serverNow": null,
+        }),
+        "a follower answers the builder's versions"
     );
     let (_, info) = call_json(&app, "GET", "/api/v2/tiles/info", None).await;
     assert!(info["checkedAt"].as_i64().unwrap() >= checked_ms);
@@ -4110,10 +4534,13 @@ async fn spawn_jobs_registers_every_explorer_job_and_stops_with_the_registry() {
             "explorer-denylist-mirror",
             "explorer-denylist-reload",
             "explorer-flags-mirror",
+            "explorer-flags-reload",
             "explorer-lists-mirror",
+            "explorer-manifest-reload",
             "explorer-map-grid",
             "explorer-map-grid-reload",
             "explorer-satellite-mirror",
+            "explorer-satellite-reload",
             "explorer-world-manifest-mirror",
             "opensea-cache-expiry",
         ]
@@ -4865,5 +5292,316 @@ async fn registry_denylist_reads_local_rows_without_a_source_and_reuses_them() {
     let (status, _, body) = call(&app, "HEAD", path, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.is_empty());
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn replica_projection_jobs_follow_committed_sql_without_mirrors_or_notifications() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let reader = PgPoolOptions::new()
+        .max_connections(3)
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.mirrors_enabled = false;
+    let replica = node_with_db(settings, reader).await;
+    let jobs = Jobs::new();
+    replica
+        .state
+        .spawn_projection_reload(&jobs, Duration::from_millis(20));
+    feature_flags::set_local_flag(&db.pool, "explorer", "fleet-test", true)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO explore.satellite_region(cx, cy, variant, blob_cid, byte_size, width, height, fetched_at, checked_at) VALUES (0,0,'full','region-one',1,1,1,now(),now())")
+        .execute(&db.pool).await.unwrap();
+    let body = bytes::Bytes::from_static(b"{\"occupied\":[[0,0]],\"roads\":[],\"empty\":[]}");
+    let cid = crate::auth::hash::hash_bytes_v1(&body);
+    replica
+        .state
+        .content
+        .storage
+        .store(&cid, body.clone())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO explore.world_manifest(id, blob_cid, byte_size, occupied_count, roads_count, empty_count, fetched_at, checked_at) VALUES (1,$1,$2,1,0,0,now(),now())")
+        .bind(&cid).bind(i64::try_from(body.len()).unwrap()).execute(&db.pool).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if replica.state.flags.document()["flags"]["fleet-test"] == true
+                && replica.state.satellite.region_count() == 1
+                && replica
+                    .state
+                    .world_manifest
+                    .snapshot()
+                    .is_some_and(|held| held.cid == cid)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("all local jobs follow SQL even without a mirror lease");
+    let generation = replica.state.satellite.generation();
+    feature_flags::set_local_flag(&db.pool, "explorer", "fleet-test", false)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE explore.satellite_region SET blob_cid='region-two'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let missing_body = bytes::Bytes::from_static(b"{\"occupied\":[[1,1]]}");
+    let missing = crate::auth::hash::hash_bytes_v1(&missing_body);
+    sqlx::query("UPDATE explore.world_manifest SET blob_cid=$1, fetched_at=now()")
+        .bind(&missing)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if replica.state.flags.document()["flags"]["fleet-test"] == false
+                && replica.state.satellite.generation() > generation
+                && replica.state.world_manifest.snapshot().is_none()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("missing replacement bytes must not leave a falsely current manifest");
+    replica
+        .state
+        .content
+        .storage
+        .store(&missing, missing_body)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !replica
+            .state
+            .world_manifest
+            .snapshot()
+            .is_some_and(|held| held.cid == missing)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a failed load retries without another write or wakeup");
+    jobs.shutdown(Duration::from_secs(2)).await;
+    replica.state.pool.close().await;
+    drop(replica);
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn manifest_startup_tolerates_missing_and_withheld_bytes() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let body = bytes::Bytes::from_static(br#"{"occupied":[[0,0]]}"#);
+    let cid = crate::auth::hash::hash_bytes_v1(&body);
+    sqlx::query("INSERT INTO explore.world_manifest(id,blob_cid,byte_size,occupied_count,roads_count,empty_count,fetched_at,checked_at) VALUES(1,$1,$2,1,0,0,now(),now())")
+        .bind(&cid).bind(i64::try_from(body.len()).unwrap()).execute(&db.pool).await.unwrap();
+    for withheld in [false, true] {
+        let (content, _tmp) = content_state(db.pool.clone()).await;
+        if withheld {
+            content.storage.store(&cid, body.clone()).await.unwrap();
+            content.storage.denylist().add(&cid);
+        }
+        let node = State::new(
+            Settings::for_tests(Sources::defaults()),
+            db.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            content.clone(),
+        )
+        .await
+        .expect("unavailable manifest bytes must not prevent startup");
+        let app = router(node.clone());
+        assert_eq!(
+            call(&app, "GET", "/world-manifest.json", None).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert!(
+            node.world_manifest
+                .load(&db.pool, &content.storage)
+                .await
+                .is_err()
+        );
+        content.storage.denylist().remove(&cid);
+        content.storage.store(&cid, body.clone()).await.unwrap();
+        node.world_manifest
+            .load(&db.pool, &content.storage)
+            .await
+            .unwrap();
+        let (status, headers, served) = call(&app, "GET", "/world-manifest.json", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(served, body);
+        assert_eq!(headers[header::ETAG], format!("\"{cid}\""));
+    }
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn manifest_swaps_without_a_gap_and_reuses_identical_bytes() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let replica = node_with_db(Settings::for_tests(Sources::defaults()), db.pool.clone()).await;
+    let state = replica.state.clone();
+    let storage = &state.content.storage;
+    let first = bytes::Bytes::from_static(br#"{"occupied":[[0,0]]}"#);
+    let second = bytes::Bytes::from_static(br#"{"occupied":[[1,1]]}"#);
+    let first_id = crate::auth::hash::hash_bytes_v1(&first);
+    let second_id = crate::auth::hash::hash_bytes_v1(&second);
+    storage.store(&first_id, first.clone()).await.unwrap();
+    storage.store(&second_id, second.clone()).await.unwrap();
+    sqlx::query("INSERT INTO explore.world_manifest(id,blob_cid,byte_size,occupied_count,roads_count,empty_count,fetched_at,checked_at) VALUES(1,$1,$2,1,0,0,now(),now())")
+        .bind(&first_id).bind(i64::try_from(first.len()).unwrap()).execute(&db.pool).await.unwrap();
+    state.world_manifest.load(&db.pool, storage).await.unwrap();
+    let authority = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&authority)
+        .await
+        .unwrap();
+    storage.denylist().bind_authority(authority.clone());
+    let app = router(state.clone());
+    for (cid, cancel) in [(&second_id, false), (&first_id, true)] {
+        sqlx::query("UPDATE explore.world_manifest SET blob_cid=$1, fetched_at=now() WHERE id=1")
+            .bind(cid)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let mut blocker = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE content.denylist IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let loading = state.clone();
+        let task = tokio::spawn(async move {
+            loading
+                .world_manifest
+                .load(&loading.pool, &loading.content.storage)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock')")
+                    .bind(pid).fetch_one(&db.pool).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("replacement must reach its blocked authority read");
+        let (status, _, served) = call(&app, "GET", "/world-manifest.json", None).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "pending replacements keep the held document available"
+        );
+        assert_eq!(
+            served.as_slice(),
+            if cancel { &second[..] } else { &first[..] }
+        );
+        if cancel {
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            assert_eq!(
+                call(&app, "GET", "/world-manifest.json", None).await.0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+            blocker.rollback().await.unwrap();
+        } else {
+            blocker.rollback().await.unwrap();
+            task.await.unwrap().unwrap();
+            let held = state.world_manifest.snapshot().unwrap();
+            assert_eq!(held.body, second);
+            let path = storage.file_path(&second_id).await.unwrap().unwrap();
+            tokio::fs::remove_file(&path).await.unwrap();
+            tokio::fs::create_dir(&path).await.unwrap();
+            sqlx::query("UPDATE explore.world_manifest SET fetched_at=fetched_at + interval '1 second' WHERE id=1")
+                .execute(&db.pool).await.unwrap();
+            state.world_manifest.load(&db.pool, storage).await.unwrap();
+            let refreshed = state.world_manifest.snapshot().unwrap();
+            assert!(refreshed.fetched_at > held.fetched_at);
+            assert_eq!(
+                refreshed.body.as_ptr(),
+                held.body.as_ptr(),
+                "metadata changes reuse the immutable bytes"
+            );
+            let (status, headers, served) = call(&app, "GET", "/world-manifest.json", None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(served, second);
+            assert_eq!(headers[header::ETAG], format!("\"{second_id}\""));
+        }
+    }
+    authority.close().await;
+    db.teardown().await;
+}
+
+#[tokio::test]
+async fn changed_manifest_discards_old_bytes_on_read_errors_and_recovers_without_sql_edit() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let mut settings = Settings::for_tests(Sources::defaults());
+    settings.mirrors_enabled = false;
+    let replica = node_with_db(settings, db.pool.clone()).await;
+    let storage = &replica.state.content.storage;
+    let manifest = &replica.state.world_manifest;
+    let first = bytes::Bytes::from_static(b"{\"occupied\":[[0,0]]}");
+    let second = bytes::Bytes::from_static(b"{\"occupied\":[[1,1]]}");
+    let first_id = crate::auth::hash::hash_bytes_v1(&first);
+    let second_id = crate::auth::hash::hash_bytes_v1(&second);
+    storage.store(&first_id, first).await.unwrap();
+    storage.store(&second_id, second.clone()).await.unwrap();
+    sqlx::query("INSERT INTO explore.world_manifest(id,blob_cid,byte_size,occupied_count,roads_count,empty_count,fetched_at,checked_at) VALUES(1,$1,1,1,0,0,now(),now())")
+        .bind(&first_id).execute(&db.pool).await.unwrap();
+    manifest.load(&db.pool, storage).await.unwrap();
+    assert_eq!(manifest.snapshot().unwrap().cid, first_id);
+    let path = storage.file_path(&second_id).await.unwrap().unwrap();
+    tokio::fs::remove_file(&path).await.unwrap();
+    tokio::fs::create_dir(&path).await.unwrap();
+    sqlx::query("UPDATE explore.world_manifest SET blob_cid=$1,fetched_at=now() WHERE id=1")
+        .bind(&second_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(manifest.load(&db.pool, storage).await.is_err());
+    assert!(manifest.snapshot().is_none());
+    tokio::fs::remove_dir(&path).await.unwrap();
+    storage.store(&second_id, second).await.unwrap();
+    manifest.load(&db.pool, storage).await.unwrap();
+    assert_eq!(manifest.snapshot().unwrap().cid, second_id);
+    let unavailable = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*db.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    unavailable.close().await;
+    assert!(manifest.load(&unavailable, storage).await.is_err());
+    assert_eq!(
+        manifest.snapshot().unwrap().cid,
+        second_id,
+        "failed SQL cannot establish a replacement"
+    );
+    storage.denylist().bind_authority(unavailable);
+    sqlx::query("UPDATE explore.world_manifest SET blob_cid=$1,fetched_at=now() WHERE id=1")
+        .bind(&first_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(manifest.load(&db.pool, storage).await.is_err());
+    assert!(
+        manifest.snapshot().is_none(),
+        "known replacement with failed authority cannot retain the old document"
+    );
     db.teardown().await;
 }

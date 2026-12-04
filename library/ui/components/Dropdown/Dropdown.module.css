@@ -235,9 +235,11 @@
     transform: rotate(180deg);
   }
 
+  /* At least the field's width; a label longer than a narrow field widens the list instead of breaking mid-word. */
   .root[data-variant='dark'] .list {
     top: 100%;
-    width: 100%;
+    width: max-content;
+    min-width: 100%;
     max-height: min(560px, 70vh);
     padding: var(--dcl-space-8) 0;
     border-radius: var(--dcl-radius-xs);
@@ -408,7 +410,7 @@
     top: calc(100% + 6px);
     right: 0;
     left: 0;
-    z-index: var(--z-overlay);
+    z-index: var(--z-overlay, 60);
     max-height: 260px;
     margin: 0;
     padding: 6px;
@@ -498,7 +500,7 @@
     top: calc(100% + 6px);
     right: 0;
     left: 0;
-    z-index: var(--z-overlay);
+    z-index: var(--z-overlay, 60);
     max-height: 240px;
     margin: 0;
     padding: 6px;

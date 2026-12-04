@@ -13,10 +13,17 @@
 //! checks there that the files each entity's rows name (its entity file and
 //! content) are still stored, one existence probe per distinct hash of the
 //! batch. Whoever unlinks under the exclusive side (the collector, the
-//! history prune, the partial-upload cleanup) then either sees the committed
-//! rows or has already unlinked the file, and the flush finds it gone: that
-//! entity is left out of the batch and recorded as a failed deployment, so
-//! the retry worker downloads it again; the rest of the batch commits.
+//! history prune, the partial-upload cleanup, a refused read-through's or a
+//! corrupt file's eviction in any process) then either sees the committed
+//! rows or has already unlinked the file, and the flush finds it gone. A
+//! missing entity file is stored again (unless the denylist withholds it)
+//! from the bytes the entity was validated from, which the buffered entity
+//! keeps until its flush ends, so
+//! an eviction in another process after validation does not send the entity
+//! to the retry worker. An entity missing
+//! a content file is left out of the batch and recorded as a failed
+//! deployment, so the retry worker downloads it again; the rest of the batch
+//! commits.
 //!
 //! [`LiveSyncDeployer::deploy_entity`] runs the content validator the local
 //! write path runs, in its synced form ([`crate::validator::synced`]): no
@@ -82,6 +89,9 @@ struct ParsedEntity {
     backlog_permit: Option<OwnedSemaphorePermit>,
     /// Marks the id as buffered ([`is_buffered`]) until the entity is dropped.
     buffered: Option<BufferedMark>,
+    /// The entity file it was validated from, stored again by the flush if another process
+    /// removed the stored copy.
+    entity_file: bytes::Bytes,
 }
 
 /// Entity ids a deployer of this process accepted and has not finished flushing.
@@ -117,7 +127,8 @@ pub(crate) fn hold_buffered(entity_id: &str) -> impl Drop + Send + use<> {
 }
 
 /// Whether any deployer of this process holds `entity_id` between its download and the end of
-/// the flush that carries it.
+/// the flush that carries it. Other processes cannot see it; their evictions rely on the flush
+/// storing a removed entity file again.
 pub fn is_buffered(entity_id: &str) -> bool {
     BUFFERED
         .lock()
@@ -238,6 +249,7 @@ fn parse_entity_for_deploy(
         backoff_ms: 0,
         backlog_permit: None,
         buffered: None,
+        entity_file: bytes::Bytes::copy_from_slice(entity_data),
     })
 }
 
@@ -298,6 +310,43 @@ const VALIDATIONS_IN_FLIGHT: usize = 64;
 const ACCESS_PASSED_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 const ACCESS_PASSED_MAX: usize = 10_000;
 const BATCH_TIMEOUT_MS: u64 = 200;
+
+/// Sets each batch row's `deleter_deployment` to its nearest successor on a
+/// shared pointer. `$1` is the batch's deployment ids.
+///
+/// The successor lookup is a materialized CTE so it runs once per batch row
+/// and the update reaches its targets by primary key. Written as a plain
+/// subquery in `FROM`, the lookup is inlined into the join three times and
+/// the planner joins by hashing the whole table.
+const RESOLVE_BATCH_DELETERS_SQL: &str = r#"
+    WITH sub AS MATERIALIZED (
+        SELECT nr.id,
+               (SELECT c.id FROM (
+                    SELECT d2.id, d2.entity_timestamp, d2.entity_id, d2.entity_type
+                    FROM content.deployments d2
+                    WHERE d2.entity_pointers && nr.entity_pointers
+                      AND d2.id <> nr.id
+                      AND (d2.entity_timestamp > nr.entity_timestamp
+                           OR (d2.entity_timestamp = nr.entity_timestamp
+                               AND lower(d2.entity_id) > lower(nr.entity_id)))
+                    OFFSET 0
+                ) c
+                -- An unpublished local scene still succeeds older ones:
+                -- its parcels stay empty.
+                WHERE c.entity_type = nr.entity_type
+                ORDER BY c.entity_timestamp, lower(c.entity_id)
+                LIMIT 1) AS newer_id
+        FROM content.deployments nr
+        WHERE nr.id = ANY($1)
+    )
+    UPDATE content.deployments AS n
+    SET deleter_deployment = sub.newer_id
+    FROM sub
+    WHERE n.id = sub.id
+      AND sub.newer_id IS NOT NULL
+      AND n.deleter_deployment IS DISTINCT FROM sub.newer_id
+"#;
+
 /// The old `SYNC_FLUSH_CONCURRENCY` default.
 pub const DEFAULT_FLUSH_CONCURRENCY: usize = 8;
 
@@ -699,6 +748,10 @@ impl LiveSyncDeployer {
         }
     }
 
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     /// The byte budget every download through this deployer's write path draws on.
     pub fn inflight_bytes(&self) -> &Arc<ByteBudget> {
         &self.inflight_bytes
@@ -764,9 +817,9 @@ impl LiveSyncDeployer {
     }
 }
 
-/// Writes a batch in one transaction. Answers the entities left out because a file their rows
-/// name is no longer stored (checked under the shared store lock when `storage` is set), each
-/// with the reason to record.
+/// Writes a batch in one transaction. Under the shared store lock (when `storage` is set) a
+/// missing entity file is stored again; answers the entities left out because a content file
+/// their rows name is no longer stored, each with the reason to record.
 async fn flush_batch(
     pool: &PgPool,
     storage: Option<&Storage>,
@@ -805,10 +858,30 @@ async fn flush_batch(
             .collect();
         named.sort_unstable();
         named.dedup();
-        let stored = storage
+        let mut stored = storage
             .exist_multiple(&named)
             .await
             .map_err(|e| SyncError::Storage(e.to_string()))?;
+        // An entity file another process removed (a refused read-through, a corrupt-file
+        // eviction) is stored again from the bytes this entity was validated from; a withheld
+        // (denylisted) one is not, and an entity whose file could not be stored is left out as
+        // a missing one is, without failing the rest of the batch.
+        for e in &entities {
+            if !stored.get(&e.entity_id).copied().unwrap_or(false)
+                && !storage.withholds(&e.entity_id)
+            {
+                match storage.store(&e.entity_id, e.entity_file.clone()).await {
+                    Ok(()) => {
+                        stored.insert(e.entity_id.clone(), true);
+                    }
+                    Err(error) => tracing::warn!(
+                        entity_id = e.entity_id,
+                        %error,
+                        "a removed entity file could not be stored again; the entity is left out"
+                    ),
+                }
+            }
+        }
         entities.retain(|e| {
             let mut gone: Vec<&str> = std::iter::once(e.entity_id.as_str())
                 .chain(e.content.iter().map(|(_, h)| h.as_str()))
@@ -1055,39 +1128,11 @@ async fn flush_batch(
     .await
     .map_err(|e| SyncError::Storage(e.to_string()))?;
 
-    sqlx::query(
-        r#"
-        UPDATE content.deployments AS n
-        SET deleter_deployment = sub.newer_id
-        FROM (
-            SELECT nr.id,
-                   (SELECT c.id FROM (
-                        SELECT d2.id, d2.entity_timestamp, d2.entity_id, d2.entity_type
-                        FROM content.deployments d2
-                        WHERE d2.entity_pointers && nr.entity_pointers
-                          AND d2.id <> nr.id
-                          AND (d2.entity_timestamp > nr.entity_timestamp
-                               OR (d2.entity_timestamp = nr.entity_timestamp
-                                   AND lower(d2.entity_id) > lower(nr.entity_id)))
-                        OFFSET 0
-                    ) c
-                    -- An unpublished local scene still succeeds older ones:
-                    -- its parcels stay empty.
-                    WHERE c.entity_type = nr.entity_type
-                    ORDER BY c.entity_timestamp, lower(c.entity_id)
-                    LIMIT 1) AS newer_id
-            FROM content.deployments nr
-            WHERE nr.id = ANY($1)
-        ) sub
-        WHERE n.id = sub.id
-          AND sub.newer_id IS NOT NULL
-          AND n.deleter_deployment IS DISTINCT FROM sub.newer_id
-        "#,
-    )
-    .bind(&ow_ids)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| SyncError::Storage(e.to_string()))?;
+    sqlx::query(RESOLVE_BATCH_DELETERS_SQL)
+        .bind(&ow_ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| SyncError::Storage(e.to_string()))?;
 
     sqlx::query(
         r#"

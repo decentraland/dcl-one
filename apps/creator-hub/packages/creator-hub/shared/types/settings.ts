@@ -94,6 +94,9 @@ export type AppSettings = {
   analyticsWatchlist?: AnalyticsWatchlistByWallet;
 };
 
+/** If the app is still running this long after the install cleanup, the install did not happen. */
+export const SKIP_CLEANUP_REARM_MS = 5000;
+
 export interface ReleaseNotes {
   version: string;
   content: string;

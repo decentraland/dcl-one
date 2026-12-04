@@ -33,7 +33,11 @@
 //! - `/v1/payments/{config,nonce,balance,verify}`: config and JSON-RPC
 //!   readers over `RPC_ENDPOINT_POLYGON` (no table); `verify` stays open
 //!   under the write gate.
-//! - `/v1/broker/*`, `/v1/escrow/*`, `/v1/admin/*`: local ledgers
+//! - `/v1/admin/relayer{,/toggle,/signer}`: `shop.relayer_control`; edits
+//!   commit with `ops.admin_audit`. The economy bearer is required even while
+//!   DATA/OPS writes are disabled. This emergency exemption affects every
+//!   replica sharing the database.
+//! - `/v1/broker/*`, `/v1/escrow/*`, other `/v1/admin/*`: local ledgers
 //!   (`broker_purchases`, `escrow_actions`, `name_transfers`, claimed by
 //!   idempotency key before any broadcast) + chain, behind the admin bearer
 //!   (`CATALYRST_ECONOMY_ADMIN_TOKEN`; the old loopback exemption is gone
@@ -44,7 +48,8 @@
 //!
 //! Every write is local authority behind `DATA_WRITES_ENABLED`
 //! (`crate::shared::writes::DataWrites`, the social switch's twin): off, every
-//! non-GET route but `/v1/payments/verify` answers the 503 envelope.
+//! non-GET route except `/v1/payments/verify` and the authenticated emergency
+//! relayer controls answers the 503 envelope.
 
 pub mod abi;
 pub mod admin;
@@ -63,6 +68,9 @@ pub mod transaction;
 pub mod transfer_shortfall;
 pub mod upstream;
 
+#[cfg(test)]
+pub(crate) mod fake_chain;
+
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -71,6 +79,9 @@ pub mod upstream;
 )]
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stored_nonce_tests;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -84,7 +95,7 @@ use sqlx::PgPool;
 use crate::http::Outbound;
 use crate::shared::writes::DataWrites;
 
-use admin::RuntimeConfig;
+use admin::RelayerControl;
 use chain::{ChainComponent, DEFAULT_RPC_TIMEOUT};
 use contracts::ContractsComponent;
 use relayer::Relayer;
@@ -100,8 +111,24 @@ pub const QUOTA_WINDOW_SECS: i64 = 24 * 60 * 60;
 
 /// The request clock every statement binds (UTC, `timestamp without time zone`).
 pub fn now() -> NaiveDateTime {
-    chrono::Utc::now().naive_utc()
+    let now = chrono::Utc::now().naive_utc();
+    #[cfg(test)]
+    let now = now + chrono::Duration::seconds(REPLICA_CLOCK_SKEW_SECS.with(std::cell::Cell::get));
+    now
 }
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only skew of [`now`] on the current thread, as a replica whose
+    /// clock runs ahead of the database's would read it. A `#[tokio::test]`
+    /// runs its handlers on its own thread, so other tests never see it.
+    pub(crate) static REPLICA_CLOCK_SKEW_SECS: std::cell::Cell<i64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// [`Settings::relay_send_ceiling`]'s room for the reads and the quota reservation around a
+/// send (the relayer-list wait, the nonce and signature checks, the RPC's own timeouts).
+pub const RELAY_SEND_MARGIN: Duration = Duration::from_secs(60);
 
 /// The old crate's env table, filled by `main.rs` from `Config` (the secrets
 /// through `<NAME>_FILE`). No `Debug`: three fields are credentials.
@@ -334,6 +361,20 @@ impl Settings {
             .filter(|_| !self.trial_relay_all_wallets)
     }
 
+    /// The longest a relay can be sending one call: the OZ relayer's status checks
+    /// (`sleep × checks`) or the upstream forward's timeout, whichever is longer, after the
+    /// first read of the relayer accounts, with [`RELAY_SEND_MARGIN`] for the reads and the
+    /// reservation around the send. A direct signer answers once its transaction is sent,
+    /// well within it. An approval request's claim still in flight past it is read as
+    /// unknown: the session that took it is no longer sending.
+    pub fn relay_send_ceiling(&self) -> Duration {
+        self.oz_sleep_between_checks
+            .saturating_mul(self.oz_max_status_checks)
+            .max(self.transactions_upstream_timeout)
+            .saturating_add(self.oz_accounts_first_wait)
+            .saturating_add(RELAY_SEND_MARGIN)
+    }
+
     pub fn has_direct_broadcast(&self) -> bool {
         self.meta_tx_broadcast_enabled && Self::has(&self.relayer_private_key) && self.has_rpc()
     }
@@ -422,7 +463,7 @@ pub struct State {
     pub contracts: ContractsComponent,
     /// The NAMEs chain signer (Ethereum), when the key and `ETH_RPC_URL` are set.
     pub eth_signer: Option<Arc<DirectSigner>>,
-    pub runtime: Arc<RuntimeConfig>,
+    pub relayer_control: Arc<RelayerControl>,
 }
 
 pub type SharedState = Arc<State>;
@@ -505,7 +546,8 @@ impl State {
                     settings.receipt_timeout,
                 )
                 .map_err(anyhow::Error::msg)?
-                .with_max_fee_per_gas(max_fee_per_gas),
+                .with_max_fee_per_gas(max_fee_per_gas)
+                .with_nonce_lock(pool.clone()),
             ))
         };
         let signer = match (&chain, key, settings.meta_tx_broadcast_enabled) {
@@ -588,14 +630,14 @@ impl State {
             settings.collections_fetch_interval,
         )
         .with_chain(chain.clone());
-        let runtime = RuntimeConfig::new();
+        let relayer_control = RelayerControl::new(pool.clone());
         let transaction = TransactionComponent::new(
             pool.clone(),
             relayer,
             signer,
             upstream,
             chain,
-            runtime.clone(),
+            relayer_control.clone(),
         );
         Ok(Self {
             pool,
@@ -604,7 +646,7 @@ impl State {
             transaction,
             contracts,
             eth_signer,
-            runtime,
+            relayer_control,
         })
     }
 }
@@ -685,8 +727,9 @@ fn writes_disabled(message: &'static str) -> axum::response::Response {
         .into_response()
 }
 
-/// The relayer controls: process-local atomics behind the admin bearer, open
-/// while the trial's gate is off, as `DataWrites` keeps them open.
+/// Emergency controls remain available behind the economy admin bearer with
+/// DATA and OPS writes disabled. They atomically write the shared control and
+/// its audit; their effect reaches every replica sharing the database.
 const RELAYER_CONTROLS: &[&str] = &["/v1/admin/relayer/toggle", "/v1/admin/relayer/signer"];
 
 /// `GET /contracts/addresses.json`, the contract map the old main vhost
