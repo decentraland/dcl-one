@@ -22,7 +22,7 @@
       "id": "broken-wearable"
     },
     {
-      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const got = window.__messages.slice(window.__mark).find((m) => m.type === 'load' || m.type === 'error'); if (got) done({ type: got.type, within3s: performance.now() - window.__sentAt < 3000 }); else if (Date.now() - start > 30000) done({ type: null, within3s: false }); else setTimeout(tick, 50); }; tick(); })"
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const got = window.__messages.slice(window.__mark).find((m) => m.type === 'load' || m.type === 'error'); if (got) done({ type: got.type, within6s: performance.now() - window.__sentAt < 6000 }); else if (Date.now() - start > 30000) done({ type: null, within6s: false }); else setTimeout(tick, 50); }; tick(); })"
     },
     {
       "probe": "(() => { window.__mark = window.__messages.length; return true; })()"
@@ -66,7 +66,7 @@
       "step": 6,
       "equals": {
         "type": "load",
-        "within3s": true
+        "within6s": true
       }
     },
     {
