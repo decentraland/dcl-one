@@ -1929,6 +1929,43 @@ mod tests {
         }
     }
 
+    /// A node that indexes a Polygon chain its catalogue does not serve holds
+    /// another chain's providers: every registry read answers the index's own
+    /// 503, as the builder's read of the same index does.
+    #[tokio::test]
+    async fn a_registry_index_of_another_chain_refuses_the_reads() {
+        let state = state_with(crate::market::Settings {
+            eth_network: "sepolia".to_string(),
+            market: crate::market::MarketSettings {
+                indexes: crate::market::chain_walk::IndexSettings {
+                    third_party_registry_enabled: true,
+                    chain_id_matic: 137,
+                    ..crate::market::chain_walk::IndexSettings::default()
+                },
+                ..crate::market::MarketSettings::default()
+            },
+            ..crate::market::Settings::for_tests()
+        });
+        let Err(error) = crate::market::third_party_registry::approved_providers(&state).await
+        else {
+            panic!("an index of another chain answers no providers");
+        };
+        let response = error.response();
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["source"], "third-party-registry-index");
+        assert!(
+            body["message"].as_str().is_some_and(|m| m.contains("137")),
+            "{body}"
+        );
+    }
+
     fn with_rpcs(rpcs: &str) -> crate::market::Settings {
         crate::market::Settings {
             market: crate::market::MarketSettings {

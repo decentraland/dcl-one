@@ -517,13 +517,14 @@ impl ChainIndex for ThirdPartyRegistryIndex {
 }
 
 fn configured(state: &MarketplaceState) -> Result<(), ReadError> {
-    state
-        .settings
-        .market
-        .indexes
-        .third_party_registry_enabled
-        .then_some(())
-        .ok_or(ReadError::Disabled)
+    if !state.settings.market.indexes.third_party_registry_enabled {
+        return Err(ReadError::Disabled);
+    }
+    let indexed = polygon_chain(state);
+    if state.settings.catalogue_chain(ChainNet::Matic) != Some(indexed) {
+        return Err(ReadError::OtherChain(indexed));
+    }
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -532,6 +533,8 @@ pub(super) enum ReadError {
     Disabled,
     #[error("The third-party registry index has no current publication")]
     Unpublished,
+    #[error("The third-party registry index walks chain {0}, which this node does not serve")]
+    OtherChain(i64),
     #[error("third-party registry index: {0}")]
     Query(#[from] anyhow::Error),
 }
@@ -544,7 +547,9 @@ impl ReadError {
                 tracing::error!(%error, "third-party registry index query failed");
                 unavailable(source, "Cannot read the third-party registry index")
             }
-            Self::Disabled | Self::Unpublished => unavailable(source, &self.to_string()),
+            Self::Disabled | Self::Unpublished | Self::OtherChain(_) => {
+                unavailable(source, &self.to_string())
+            }
         }
     }
 }
@@ -1287,6 +1292,7 @@ mod tests {
             Some(vec![])
         );
 
+        settings.eth_network = "mainnet".into();
         settings.market.indexes.chain_id_matic = POLYGON.chain;
         let on_mainnet = Arc::new(MarketplaceState::new(
             pool.clone(),
@@ -1505,16 +1511,14 @@ mod tests {
         };
         sepolia_settings.market.indexes.chain_id_matic = ChainNet::Matic.chain_id();
         let on_mainnet_chain = serving_sepolia(&sepolia_settings);
-        assert_eq!(
-            get(&on_mainnet_chain, INTEGRATIONS).await,
-            get(&state, INTEGRATIONS).await,
-            "the served API chain does not select the registry"
-        );
-        assert_eq!(
-            get(&on_mainnet_chain, &path).await,
-            get(&state, &path).await,
-            "the served API chain does not select the registry"
-        );
+        for route in [INTEGRATIONS, path.as_str()] {
+            assert_registry_unavailable(
+                &on_mainnet_chain,
+                route,
+                "The third-party registry index walks chain 137, which this node does not serve",
+            )
+            .await;
+        }
         sepolia_settings.market.indexes.chain_id_matic = AMOY.chain;
         let on_amoy = serving_sepolia(&sepolia_settings);
         for route in [INTEGRATIONS, path.as_str()] {
@@ -1547,9 +1551,9 @@ mod tests {
                     indexing_amoy,
                 ))
                 .await,
-                Err(ReadError::Unpublished)
+                Err(ReadError::OtherChain(80_002))
             ),
-            "a node indexing Amoy does not read the mainnet publication"
+            "a node serving mainnet reads no registry pinned to Amoy"
         );
         assert_eq!(approved[1].id, LEGACY_ID);
         assert_eq!(approved[1].contracts.len(), 1);
@@ -1614,17 +1618,8 @@ mod tests {
         assert_eq!(legacy.description, None);
         assert!(legacy.contracts.is_empty());
 
-        // The integrations list uses the reader's chain. The separately
-        // configured holdings route still resolves a known legacy provider.
-        let mut holdings_settings = state.settings.clone();
-        holdings_settings.eth_network = "ethereum-sepolia".into();
-        let holdings = Arc::new(MarketplaceState::new(
-            pool.clone(),
-            crate::http::Outbound::for_tests(),
-            holdings_settings,
-        ));
         let uri = format!("/lambdas/users/{MANAGER:#x}/third-party-wearables/{LEGACY_ID}");
-        let (status, body) = get(&holdings, &uri).await;
+        let (status, body) = get(&state, &uri).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["elements"], json!([]));
 
