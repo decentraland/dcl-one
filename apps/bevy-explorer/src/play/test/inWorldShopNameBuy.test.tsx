@@ -408,6 +408,22 @@ describe('CLAIM NAME in the web shell', () => {
     expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
   })
 
+  it('says nothing about a timeout once a hand-off from that review already continued', async () => {
+    serve()
+    let timeOut!: () => void
+    answerShell(undefined, { ethereumMana: 'selector', liveReply: () => new Promise((_, reject) => { timeOut = () => reject(new Error('timed out')) }) })
+    renderShop()
+    await claimName()
+    await waitFor(() => expect(timeOut).toBeTypeOf('function'))
+    nameEvent({ mode: 'live', state: 'cancelled', next: 'credits', claim: sentClaim() })
+    expect(await screen.findByText('You will be redirected to the web Shop')).toBeVisible()
+    // Toasts outlive a test (one store), so this counts the ones shown from here.
+    const notice = vi.spyOn(hudDesign, 'showToast')
+    await act(async () => timeOut())
+    await settle()
+    expect(notice).not.toHaveBeenCalled()
+  })
+
   it('binds a Credits pick to its CLAIM NAME: other claims and buyers, and a busy second claim, leave it waiting', async () => {
     serve()
     answerShell(undefined, { ethereumMana: 'selector', busyAfter: 1 })

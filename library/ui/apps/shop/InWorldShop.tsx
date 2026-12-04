@@ -725,7 +725,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         // may still be open in the shell, so nothing else starts; a hand-off from it still finds this claim.
         if (opening === 'opened') return
         if (opening === 'unavailable') {
-          showToast('We couldn’t open this NAME’s checkout. Try again in a moment.')
+          // Said only while the claim still waits: a hand-off that already arrived took it.
+          if (nameClaims.current.has(claim) && nameClaimSession.current === session) showToast('We couldn’t open this NAME’s checkout. Try again in a moment.')
           return
         }
         if (opening === 'busy') {
