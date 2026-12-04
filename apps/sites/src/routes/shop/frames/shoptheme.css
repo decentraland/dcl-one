@@ -151,7 +151,6 @@
   --shop-raised: rgba(255, 255, 255, 0.06);
   --shop-glass-text: rgba(255, 255, 255, 0.7);
   --shop-name-link: #a0abff;
-  --shop-field: radial-gradient(61.64% 109.58% at 50% 54.49%, #952dc6 0%, #7c27a8 25%, #642089 50%, #4b1a6b 75%, #32134c 100%);
   --shop-gutter: 54px;
   --shop-nav-h: var(--native-site-header-h, 92px);
   --shop-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -197,8 +196,6 @@
 [data-site-layout]:has(.shop-chrome) {
   position: relative;
   isolation: isolate;
-  background: var(--shop-field) fixed;
-  background-color: #32134c;
   color: var(--shop-soft-white);
   font-family: var(--shop-sans);
 }
@@ -231,7 +228,7 @@
   --site-nav-pad: 54px;
   font-family: Inter, system-ui, sans-serif;
 }
-body[data-shop-scrolled] [data-site-layout]:has(.shop-chrome) [data-site-layout-navigation] { --site-nav-bg: rgba(22, 21, 24, 0.8); }
+body[data-page-scrolled] [data-site-layout]:has(.shop-chrome) [data-site-layout-navigation] { --site-nav-bg: rgba(22, 21, 24, 0.8); }
 [data-site-layout]:has(.shop-chrome) .dtb {
   background: transparent;
   border-bottom: 0;

@@ -41,5 +41,9 @@ export const exclusions: readonly Exclusion[] = [
   {
     name: 'SiteLayout',
     reason: 'App chrome page layout; its content and navigation come from the host page.'
+  },
+  {
+    name: 'SectionSubnav',
+    reason: "App chrome sub nav; it paints over the host page's field and reacts to the page's scroll."
   }
 ]

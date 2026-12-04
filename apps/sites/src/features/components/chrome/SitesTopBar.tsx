@@ -143,12 +143,7 @@ export default function SitesTopBar({
   balances,
   onNavigate,
   manaReader = shopChainReader(),
-  sheer = false,
-}: ChromeTopBarProps & {
-  manaReader?: Pick<ChainReader, "call">;
-  /** The desktop bar's lighter scrim at every width, for a page whose colour shows through the bar. */
-  sheer?: boolean;
-}) {
+}: ChromeTopBarProps & { manaReader?: Pick<ChainReader, "call"> }) {
   const NavigationLink = useMemo(
     () =>
       function NavigationLink(props: NavBarLinkProps) {
@@ -298,7 +293,6 @@ export default function SitesTopBar({
         data-landing={landing || undefined}
         data-transparent={(transparent && !landing) || undefined}
         data-bare={bare || undefined}
-        data-sheer={sheer || undefined}
         style={
           avatarColor
             ? ({

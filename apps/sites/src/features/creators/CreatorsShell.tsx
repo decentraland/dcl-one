@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useSyncExternalStore, type ReactNode } from 'react'
+import { sectionField } from '@dcl/one-ui'
 import SitesLayout from '../components/chrome/SitesLayout'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { MaintenancePage } from './components/MaintenancePage'
@@ -76,7 +77,7 @@ export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: 
   else content = <Page />
 
   const body = (
-    <div className={styles.root} data-creators data-fullscreen={fullscreen || undefined}>
+    <div className={`${styles.root} ${sectionField}`} data-creators data-fullscreen={fullscreen || undefined}>
       {!fullscreen && <SubNav />}
       <main className={styles.page}>
         <ErrorBoundary>

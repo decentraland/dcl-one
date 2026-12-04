@@ -1,0 +1,17 @@
+/* The Shop's and Create's violet field, painted under Sites' top bar too while a section sub nav is on the page. */
+:global([data-site-layout]):has(.page),
+.field {
+  background: radial-gradient(61.64% 109.58% at 50% 54.49%, #952dc6 0%, #7c27a8 25%, #642089 50%, #4b1a6b 75%, #32134c 100%) fixed;
+  background-color: #32134c;
+}
+
+.wash {
+  background: rgba(0, 0, 0, 0.2);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.3);
+  transition: background 0.25s ease;
+}
+.wash[data-scrolled] {
+  background: rgba(0, 0, 0, 0.6);
+}

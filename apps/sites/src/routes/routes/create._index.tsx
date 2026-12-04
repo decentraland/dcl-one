@@ -76,7 +76,7 @@ export default function CreateRoute({ loaderData }: Route.ComponentProps) {
   useHelpChat();
   return (
     <HydrationBoundary state={loaderData?.dehydratedState}>
-      <SitesLayout active="create" overlayNav sheerNav>
+      <SitesLayout active="create" overlayNav>
         <SubNav landing />
         <CreateLanding downloads={loaderData?.downloads} sid={loaderData?.sid || rootSid} userId={userId} />
       </SitesLayout>

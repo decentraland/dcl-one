@@ -33,8 +33,6 @@ type SitesLayoutProps = {
   onSignIn?: () => void;
   overlayNav?: boolean | "mobile";
   headerSurface?: "solid" | "overlay";
-  /** Keeps the top bar's desktop scrim on small screens too, so a coloured field under it shows through. */
-  sheerNav?: boolean;
   hideNav?: boolean;
   footerCopy?: FooterCopy;
   secondaryNavigation?: { title: string; active?: string; items: readonly SitesSectionItem[] };
@@ -61,7 +59,6 @@ export default function SitesLayout({
   onSignIn,
   overlayNav = false,
   headerSurface = "solid",
-  sheerNav = false,
   hideNav = false,
   footerCopy,
   secondaryNavigation,
@@ -85,7 +82,6 @@ export default function SitesLayout({
         <SitesTopBar
           variant="sites"
           transparent={headerSurface === "overlay"}
-          sheer={sheerNav}
           active={SITES_NAV_AREAS[active]}
           signedIn={isIn}
           account={address}

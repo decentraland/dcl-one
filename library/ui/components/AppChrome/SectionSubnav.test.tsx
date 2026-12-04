@@ -1,0 +1,53 @@
+import { act, cleanup, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import SectionSubnav, { sectionField } from './SectionSubnav'
+import styles from './SectionSubnav.module.css'
+
+afterEach(cleanup)
+
+function scrollTo(y: number) {
+  act(() => {
+    vi.spyOn(window, 'scrollY', 'get').mockReturnValue(y)
+    window.dispatchEvent(new Event('scroll'))
+  })
+}
+
+describe('SectionSubnav', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('marks a scrolled page in the scroll event itself, with hysteresis, and clears the mark on unmount', () => {
+    vi.spyOn(window, 'scrollY', 'get').mockReturnValue(0)
+    const { unmount } = render(<SectionSubnav data-testid="subnav" />)
+    const subnav = screen.getByTestId('subnav')
+    const marks = () => [subnav.hasAttribute('data-scrolled'), document.body.hasAttribute('data-page-scrolled')]
+
+    expect(marks()).toEqual([false, false])
+    scrollTo(100)
+    expect(marks()).toEqual([true, true])
+    scrollTo(10)
+    expect(marks()).toEqual([true, true])
+    scrollTo(0)
+    expect(marks()).toEqual([false, false])
+    scrollTo(30)
+    unmount()
+    expect(document.body.hasAttribute('data-page-scrolled')).toBe(false)
+  })
+
+  it('starts marked on a page that opens already scrolled', () => {
+    vi.spyOn(window, 'scrollY', 'get').mockReturnValue(400)
+    render(<SectionSubnav data-testid="subnav" />)
+    expect(screen.getByTestId('subnav')).toHaveAttribute('data-scrolled')
+  })
+
+  it('paints the page field and the wash unless told not to', () => {
+    const { rerender } = render(<SectionSubnav data-testid="subnav" className="own" />)
+    expect(screen.getByTestId('subnav').className.split(' ')).toEqual([styles.page, styles.wash, 'own'])
+
+    rerender(<SectionSubnav data-testid="subnav" pageField={false} washed={false} />)
+    expect(screen.getByTestId('subnav')).not.toHaveAttribute('class')
+  })
+
+  it('names the field class for an element that paints it itself', () => {
+    expect(sectionField).toBe(styles.field)
+  })
+})
