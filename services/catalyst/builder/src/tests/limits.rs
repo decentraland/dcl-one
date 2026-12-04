@@ -1501,6 +1501,7 @@ fn the_builder_doc_states_each_bound_the_code_enforces() {
         "collections::deployment::KEPT_CONTRACTS",
         "kept::FAILURE_TTL",
         "kept::FETCH_TIMEOUT",
+        "committee::SERVER_SLACK",
         "onchain::MAX_REVIEW_ROWS",
         "onchain::FIRST_UNSETTLED_LOGGED",
         "rarities::RARITIES_TTL",
