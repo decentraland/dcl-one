@@ -516,12 +516,13 @@ test("a ribbon streak starts behind the wing's line, grows back over half its li
   assert.equal(ribbons.streaks[0].phase, 'waiting')
 })
 
-test('ribbon streaks start within their ranges: 3.5 m across, 0.5 to 1 m behind, 2 to 4 m long, living 0.8 to 1.6 s', () => {
+test('ribbon streaks start within their ranges: 3.5 m across, 0.5 to 1 m behind, 2 to 4 m long, 0.04 to 0.05 m wide, living 0.8 to 1.6 s', () => {
   const ribbons = new GliderRibbons(cycle([0, 0.13, 0.37, 0.61, 0.88, 1, 0.5]))
   ribbons.init()
   ribbons.update(1, true, 6)
   for (let t = 1.1; t < 2.6; t += 0.1) ribbons.update(t, true, 6)
   const { width, span, height, behind, length, life } = GLIDER_RIBBONS
+  assert.ok(width >= 0.04 && width <= 0.05, `${width} m wide`)
   const within = (v: number, [low, high]: readonly [number, number]) => v >= low - 1e-9 && v <= high + 1e-9
   const streaks = ribbons.streaks.map((s) => streakOf(s.entity)).filter((s) => s.tween !== undefined)
   assert.ok(streaks.length >= 10)

@@ -36,12 +36,15 @@ scene's logic through its exported functions: the vertical model's state and ste
 reply's horizontal velocity and the move speed the animation reads (`src/horizontal.ts`), the
 animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), the
 animator's parameters as the scene derives them from the movement model, with the jump, glide and
-emote rules (`src/animation-parameters.ts`), and the locomotion effects' events, intervals and
-emitter pool (`src/locomotion-vfx.ts`).
+emote rules (`src/animation-parameters.ts`), the locomotion effects' events, intervals and
+emitter pool (`src/locomotion-vfx.ts`), and the texels of the textures the scene draws itself
+(`tools/textures.ts`), as the engine reads them. Where Git LFS has fetched those textures, a test
+also checks that the files in `assets/textures` are the tool's; `node tools/write-textures.ts`
+writes them again.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
-The tests and `test/run.mjs` are not part of the deployed scene (`.dclignore`). The Explorer CI job
+The tests, `test/run.mjs` and `tools/` are not part of the deployed scene (`.dclignore`). The Explorer CI job
 *Movement scene* runs both commands when the scene's directory or that workflow changes.
 
 ## Ground handling
@@ -113,9 +116,10 @@ Two effects have an alternative in `src/locomotion-vfx.ts`, on trial against the
 - the air jump's ring as a texture (`RING_TEXTURE`): one particle lying flat,
   `assets/textures/ring.png`, whose ring grows from 0.36 to 1.2 m across in 0.18 s and fades out
   over 0.2 s;
-- the glider's wind as ribbons (`GliderRibbons`): ten thin streaks a second, boxes 0.02 m across
+- the glider's wind as ribbons (`GliderRibbons`): ten thin streaks a second, boxes 0.045 m across
   with an unlit material whose alpha texture, `assets/textures/ribbon.png`, fades them from 0 at
-  their ends and edges to 0.5 in the middle. Each starts 0.5 to 1 m behind a line 3.5 m across the
+  their ends and edges to 0.5 in the middle. The engine loads an alpha texture as sRGB and reads
+  the length of its linear colour, so the middle's texels are a grey of 146, not 74. Each starts 0.5 to 1 m behind a line 3.5 m across the
   avatar, 2 m above its feet, grows back to 2 to 4 m over half its life by a `Tween` and thins out
   over the rest, living 0.8 to 1.6 s. The streaks hang under an entity attached to the avatar, so
   they move and hide with it; a waiting streak is hidden and has no `Tween`, so it costs the engine

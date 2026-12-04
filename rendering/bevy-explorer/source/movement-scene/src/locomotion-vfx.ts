@@ -413,14 +413,16 @@ export const GLIDER_RIBBONS = {
   rate: 10,
   span: 3.5,
   height: 0.2,
-  width: 0.02,
+  // m: two pixels or more at the default camera's 4.6 m
+  width: 0.045,
   length: [2, 4],
   behind: [0.5, 1],
   life: [0.8, 1.6],
   // the most streaks at once: ten a second, living up to 1.6 s
   count: 16,
 } as const;
-// An alpha texture, read by its colour's length: 0 at a streak's ends and edges, 0.5 in its middle.
+// An alpha texture, which the engine loads as sRGB and reads by its linear colour's length: 0 at a streak's ends and
+// edges, 0.5 in its middle (tools/textures.ts draws it).
 const RIBBON_ALPHA = 'assets/textures/ribbon.png';
 
 type Streak = { entity: Entity; phase: 'waiting' | 'growing' | 'thinning'; until: number; half: number };

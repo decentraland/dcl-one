@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { alphaTextureAlpha, alphaTextureGrey, decodePng, Image, ribbon, TEXTURES } from '../tools/textures'
+
+const texel = ({ width, rgba }: Image, x: number, y: number) => rgba.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)
+
+test('a grey alpha texel reads as its alpha in the engine, which loads it as sRGB and takes its linear length', () => {
+  // 0.5 is a linear grey of 0.289 on each channel: 146 in sRGB, not 74
+  assert.equal(alphaTextureGrey(0.5), 146)
+  assert.ok(Math.abs(alphaTextureAlpha(146) - 0.5) < 0.01)
+  for (let alpha = 0; alpha <= 1; alpha += 0.05) {
+    assert.ok(Math.abs(alphaTextureAlpha(alphaTextureGrey(alpha)) - alpha) < 0.01, `${alpha}`)
+  }
+})
+
+test("the ribbon's alpha texture reads 0.5 in its middle and fades to 0 at its ends and edges", () => {
+  const image = ribbon()
+  const alpha = (x: number, y: number) => alphaTextureAlpha(texel(image, x, y)[0])
+  const middle = image.width / 2
+  assert.ok(Math.abs(alpha(middle, middle) - 0.5) < 0.01, `${alpha(middle, middle)} in its middle`)
+  for (const [x, y] of [[0, middle], [image.width - 1, middle], [middle, 0], [middle, image.height - 1]]) {
+    assert.ok(alpha(x, y) < 0.03, `${alpha(x, y)} at ${x}, ${y}`)
+  }
+  for (let x = 1; x <= middle; x++) assert.ok(alpha(x, middle) >= alpha(x - 1, middle), 'rising to its middle')
+  const [r, g, b, a] = texel(image, middle, middle)
+  assert.deepEqual([g, b, a], [r, r, 255], 'opaque grey')
+})
+
+// Git LFS keeps the textures; a checkout without them has pointer files, which this test skips.
+test('the textures in assets/textures are the ones tools/textures.ts draws', (t) => {
+  for (const [name, draw] of Object.entries(TEXTURES)) {
+    const file = decodePng(readFileSync(join(process.cwd(), 'assets', 'textures', name)))
+    if (file === undefined) {
+      t.skip(`${name} is not a PNG the tool wrote (a Git LFS pointer?)`)
+      continue
+    }
+    assert.deepEqual(file, draw(), name)
+  }
+})
