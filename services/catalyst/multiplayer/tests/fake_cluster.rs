@@ -696,6 +696,15 @@ async fn a_pod_mints_only_for_its_own_scene() {
         body["creditsDelegation"]["assignment"],
         format!("{}:0", execution.as_str().unwrap())
     );
+    let credits = base64::engine::general_purpose::STANDARD
+        .decode(body["creditsDelegation"]["delegation"].as_str().unwrap())
+        .unwrap();
+    let credits: Value = serde_json::from_slice(&credits).unwrap();
+    let claim = credits["scope"]["payload"].as_str().unwrap();
+    assert!(
+        claim.ends_with(&format!("\nAssignment: {}:0", execution.as_str().unwrap())),
+        "{claim}"
+    );
     let grant = body["pulseGrant"]["payload"].as_str().unwrap();
     assert!(grant.starts_with(&format!(
         "Decentraland scene listener grant\nVersion: 1\nRealm: main\nSceneId: bafkreiscenea\nSession: {SESSION}\nRects: 1,2,1,2;9,9,9,9\nExpiration: "

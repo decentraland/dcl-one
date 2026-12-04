@@ -215,6 +215,8 @@ fn no_store(mut response: Response) -> Response {
 /// logged and never `Debug`.
 struct Minted {
     envelope: String,
+    /// The credits assignment the claim names; empty for storage.
+    assignment: String,
     at: DateTime<Utc>,
     expires: DateTime<Utc>,
 }
@@ -445,7 +447,13 @@ impl Minter {
 
     /// For storage and credits: the delegation to hand back without minting, or a refusal, or
     /// `None` to mint a fresh one.
-    fn reuse(&self, uid: &str, kind: Kind, now: DateTime<Utc>) -> Result<Option<String>, Refusal> {
+    fn reuse(
+        &self,
+        uid: &str,
+        kind: Kind,
+        assignment: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<String>, Refusal> {
         let interval = match kind {
             Kind::StorageDelegation => STORAGE_INTERVAL,
             Kind::CreditsDelegation => CREDITS_INTERVAL,
@@ -456,6 +464,10 @@ impl Minter {
         let Some(last) = minted.get(&(uid.to_owned(), kind)) else {
             return Ok(None);
         };
+        // a claim names one assignment: another engine start gets its own
+        if kind == Kind::CreditsDelegation && last.assignment != assignment {
+            return Ok(None);
+        }
         if now - last.at >= interval {
             return Ok(None);
         }
@@ -466,13 +478,22 @@ impl Minter {
         Err(Refusal::RateLimited(u64::try_from(wait).unwrap_or(1)))
     }
 
-    fn remember(&self, uid: &str, kind: Kind, envelope: &str, now: DateTime<Utc>, ttl: Duration) {
+    fn remember(
+        &self,
+        uid: &str,
+        kind: Kind,
+        envelope: &str,
+        assignment: &str,
+        now: DateTime<Utc>,
+        ttl: Duration,
+    ) {
         let mut minted = self.minted.lock();
         minted.retain(|_, m| m.expires > now);
         minted.insert(
             (uid.to_owned(), kind),
             Minted {
                 envelope: envelope.to_owned(),
+                assignment: assignment.to_owned(),
                 at: now,
                 expires: now + chrono::Duration::from_std(ttl).unwrap_or(chrono::Duration::MAX),
             },
@@ -510,9 +531,10 @@ impl Minter {
             return Err(Refusal::NotAssigned);
         }
         let now = Utc::now();
+        let credits_assignment = format!("{}:{}", assignment.execution_id, request.engine_start);
         let mut reused = HashMap::new();
         for kind in &request.want {
-            if let Some(envelope) = self.reuse(&uid, *kind, now)? {
+            if let Some(envelope) = self.reuse(&uid, *kind, &credits_assignment, now)? {
                 reused.insert(*kind, envelope);
             }
         }
@@ -581,17 +603,21 @@ impl Minter {
         reused: &HashMap<Kind, String>,
         now: DateTime<Utc>,
     ) -> Result<(&'static str, Value), Refusal> {
+        let credits_assignment = format!("{}:{}", assignment.execution_id, request.engine_start);
         let delegation = |ttl: Duration, credits: bool| -> Result<String, Refusal> {
             if let Some(envelope) = reused.get(&kind) {
                 return Ok(envelope.clone());
             }
-            let envelope = if credits {
-                mint_credits_envelope(&self.key, scope, ttl, now)
+            let (envelope, bound) = if credits {
+                (
+                    mint_credits_envelope(&self.key, scope, &credits_assignment, ttl, now),
+                    credits_assignment.as_str(),
+                )
             } else {
-                mint_envelope(&self.key, scope, ttl, now)
-            }
-            .map_err(|_| Refusal::Upstream)?;
-            self.remember(uid, kind, &envelope, now, ttl);
+                (mint_envelope(&self.key, scope, ttl, now), "")
+            };
+            let envelope = envelope.map_err(|_| Refusal::Upstream)?;
+            self.remember(uid, kind, &envelope, bound, now, ttl);
             Ok(envelope)
         };
         Ok(match kind {
@@ -622,7 +648,7 @@ impl Minter {
             Kind::CreditsDelegation => (
                 "creditsDelegation",
                 json!({
-                    "assignment": format!("{}:{}", assignment.execution_id, request.engine_start),
+                    "assignment": credits_assignment.as_str(),
                     "delegation": delegation(self.credits_ttl, true)?,
                 }),
             ),

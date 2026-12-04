@@ -44,11 +44,13 @@ pub fn claim_payload(
 }
 
 /// The credits claim, as the legacy service builds it: each value checked against its format,
-/// so none can inject a claim line, and the expiration as JavaScript's `toISOString`.
+/// so none can inject a claim line, and the expiration as JavaScript's `toISOString`. With an
+/// `assignment`, a last `Assignment:` line binds the claim to that one run of the scene.
 pub fn audience_claim_payload(
     audience: &str,
     ephemeral_address: &str,
     scope: &DelegationScope,
+    assignment: Option<&str>,
     expiration: DateTime<Utc>,
 ) -> Result<String> {
     let world = scope.world.to_lowercase();
@@ -80,12 +82,29 @@ pub fn audience_claim_payload(
         is_claim_parcel(&scope.parcel),
         "invalid delegation claim parcel"
     );
-    Ok(format!(
+    let mut payload = format!(
         "{DELEGATION_PREFIX}\nAudience: {audience}\nEphemeral: {ephemeral}\nWorld: {world}\nSceneId: {}\nParcel: {}\nExpiration: {}",
         scope.scene_id,
         scope.parcel,
         expiration.to_rfc3339_opts(SecondsFormat::Millis, true)
-    ))
+    );
+    if let Some(assignment) = assignment {
+        anyhow::ensure!(
+            is_claim_assignment(assignment),
+            "invalid delegation claim assignment"
+        );
+        payload.push_str("\nAssignment: ");
+        payload.push_str(assignment);
+    }
+    Ok(payload)
+}
+
+/// An assignment id a claim can carry: 1 to 128 ASCII letters, digits, `:`, `_` or `-`.
+pub fn is_claim_assignment(assignment: &str) -> bool {
+    (1..=128).contains(&assignment.len())
+        && assignment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
 }
 
 /// `^[a-z0-9][a-z0-9._-]*$`, lowercase.
@@ -134,11 +153,12 @@ pub fn mint_envelope(
     envelope(authoritative, &ephemeral, payload)
 }
 
-/// A credits delegation for `scope`: its own ephemeral, never the storage one, since a signed
-/// fetch does not cover the host.
+/// A credits delegation for `scope` and one `assignment`: its own ephemeral, never the storage
+/// one, since a signed fetch does not cover the host.
 pub fn mint_credits_envelope(
     authoritative: &Wallet,
     scope: &DelegationScope,
+    assignment: &str,
     ttl: std::time::Duration,
     now: DateTime<Utc>,
 ) -> Result<String> {
@@ -147,6 +167,7 @@ pub fn mint_credits_envelope(
         CREDITS_AUDIENCE,
         &ephemeral.address(),
         scope,
+        Some(assignment),
         expires(now, ttl),
     )?;
     envelope(authoritative, &ephemeral, payload)
@@ -199,6 +220,7 @@ mod tests {
             "credits",
             "0x7E5F4552091A69125D5DFCB7B8C2659029395BDF",
             &scope(),
+            None,
             at() + chrono::Duration::minutes(15),
         )
         .unwrap();
@@ -229,23 +251,53 @@ mod tests {
                 ..scope()
             },
         ] {
-            assert!(audience_claim_payload("credits", address, &bad, at()).is_err());
+            assert!(audience_claim_payload("credits", address, &bad, None, at()).is_err());
         }
-        assert!(audience_claim_payload("Credits", address, &scope(), at()).is_err());
-        assert!(audience_claim_payload("credits", "0x12", &scope(), at()).is_err());
+        assert!(audience_claim_payload("Credits", address, &scope(), None, at()).is_err());
+        assert!(audience_claim_payload("credits", "0x12", &scope(), None, at()).is_err());
+        for bad in ["", "a\nWorld: b", "a b", &"a".repeat(129)] {
+            assert!(
+                audience_claim_payload("credits", address, &scope(), Some(bad), at()).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_assignment_is_the_claim_last_line() {
+        let payload = audience_claim_payload(
+            "credits",
+            "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf",
+            &scope(),
+            Some("6d1f7d58-0f4e-4bd0-9d8e-3c1f5f0d6b9a:1795000000000"),
+            at(),
+        )
+        .unwrap();
+        assert!(
+            payload.ends_with(
+                "\nExpiration: 2026-11-28T12:00:00.000Z\nAssignment: 6d1f7d58-0f4e-4bd0-9d8e-3c1f5f0d6b9a:1795000000000"
+            ),
+            "{payload}"
+        );
     }
 
     #[test]
     fn credits_envelope_carries_a_signed_claim_for_its_own_ephemeral() {
         let root = Wallet::from_hex(KEY).unwrap();
-        let encoded =
-            mint_credits_envelope(&root, &scope(), std::time::Duration::from_secs(900), at())
-                .unwrap();
+        let encoded = mint_credits_envelope(
+            &root,
+            &scope(),
+            "run:1",
+            std::time::Duration::from_secs(900),
+            at(),
+        )
+        .unwrap();
         let json: serde_json::Value =
             serde_json::from_slice(&BASE64.decode(encoded).unwrap()).unwrap();
         assert_eq!(json["v"], 1);
         let payload = json["scope"]["payload"].as_str().unwrap();
         assert!(payload.starts_with("Decentraland Authoritative Delegation\nAudience: credits\n"));
+        assert!(payload.ends_with("\nAssignment: run:1"));
         assert!(payload.contains(&format!(
             "Ephemeral: {}",
             json["ephemeral"]["address"].as_str().unwrap()
