@@ -69,14 +69,17 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
   height. Each tick takes the speed the avatar moved at short of what the reply moves it at, so
   a move up, down or along the face gives the slide no speed. A slide that leaves a face and
   reaches one again within 0.14s, before the ground, a jump or the glider, keeps its speed.
-  Sliding, it is in the air for the jump, and the glider stays closed.
-  Faces that hold it still (moving at most 0.19m/s, after 1/30s and two ticks or more that do
-  not rise) leave it stuck, which counts as ground: no fall speed builds up, a press jumps from
-  the ground, and the reply presses down the face at 0.3m/s so the avatar slides again once they
-  let it go. The top of a jump against a face is no stuck, so jumps into the face do not climb
-  it, at any frame rate. The edge of a step or a ledge is no steep face, except the corner of a
-  ledge over a drop deeper than the ground ray's 3.6m, touched more than about 85.5 degrees from
-  the vertical.
+  Sliding, it is in the air for the jump (the coyote time, then the air jump), and the glider
+  stays closed. Faces that hold it still leave it stuck, which counts as ground: no fall speed
+  builds up, a press jumps from the ground, and the reply presses down the face at 0.3m/s so the
+  avatar slides again once they let it go. Stuck means that over the last frame the avatar moved
+  at most 0.19m/s and at most half the speed that frame asked of it along the face, as the
+  engine reports the frame: the position the scene is sent changes only after a 0.01m move. The
+  top of a jump against a face asks for little and the avatar makes it, so it is no stuck, and
+  jumps into the face do not climb it, at any frame rate. The edge of a step or a ledge is no
+  steep face, except the corner of a ledge over a drop deeper than the ground ray's 3.6m,
+  touched more than about 85.5 degrees from the vertical; the plane of the face the avatar
+  rested on the tick before stays a face down to its foot.
 
 It reads the ground with four casts a tick: the avatar's capsule and a ray down from the feet,
 the capsule along the facing (1.3m) and a ray down onto the tread past the face that cast finds.

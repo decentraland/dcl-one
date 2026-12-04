@@ -1613,7 +1613,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     no steep face, and the avatar walks or falls off it. Don't copy the hang. The ray reaches
     3.6 m below the feet, and a face steeper than about 85.5° passes under the centre beyond
     that, so the corner of a ledge over a deeper drop, touched that steeply, reads as such a
-    face while the capsule touches it.
+    face while the capsule touches it. A hit on the plane of the face the capsule rested on the
+    tick before stays that face whatever the ray finds: a steep face passes under the centre
+    0.3 m / cos of its angle below the bottom sphere's centre (3.4 m at 85°), so near its foot the
+    ray finds the floor in front of it, and the slide would otherwise turn into a fall there.
   - unity-explorer keeps the slide's horizontal speed in its gravity speed once the avatar leaves
     the face, through a jump and the glider, until the ground: a slide off the end of a ramp flies
     on forward. Here only the tick past the edge moves along the face. The air move keeps none
@@ -1622,14 +1625,17 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - Each tick the model takes the speed the avatar moved at, short of what its reply asked, so a
     slide the faces hold back gathers no speed. unity-explorer keeps building its slide speed
     meanwhile, and a fall off the face starts at it.
-  - Stuck means moving at most 0.19 m/s over a tick, and a stuck avatar presses down the face
-    at 0.3 m/s, so it slides again once the faces let it go, at any frame rate, also over a
-    frame a quarter shorter than the tick the scene measures the move over. unity-explorer
-    counts a move of at most 3.2 mm in a frame, which depends on the frame rate. As there, a
-    rising move is no stuck: here the avatar must not have risen (at most 0.01 m/s up) for 1/30 s
-    and two ticks or more, so the top of a jump against a face, where the move stops before the
-    slide gathers speed, is no ground to jump from again at any frame rate. Two ticks alone give
-    the slide too little time above 60 fps, and 1/30 s alone fits in one tick below 30 fps.
+  - Stuck means that over the last frame the avatar moved at most 0.19 m/s and at most half the
+    speed that frame asked of it along the face (at least 0.01 m/s), as the engine reports the
+    frame: the velocity it applied and the one the avatar moved at. The position the engine
+    sends the scene changes only once the avatar has moved 0.01 m from the last one sent, so a
+    slow move reads there as none on most ticks. A stuck avatar presses down the face at 0.3 m/s,
+    so it slides again once the faces let it go. unity-explorer counts a move of at most 3.2 mm
+    in a frame, which depends on the frame rate, and its gravity always asks for a frame of
+    speed down the face. Here a slide the faces hold asks for a frame's gravity each frame, since
+    the model takes what the avatar moved at, while the top of a jump against a face, or the
+    start of a slide, asks for as little and the avatar makes it: it is no ground to jump from
+    again at any frame rate.
   - A scene's steady force down stops on the face with a push's vertical speed: the engine
     reports a frame's impulses and forces as one push, and the model tells a force from an
     impulse only for the part up to g that pushes up. unity-explorer adds that force to gravity,
