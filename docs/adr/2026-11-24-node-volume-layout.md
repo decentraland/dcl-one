@@ -16,23 +16,25 @@ separately and needs its replay history when its pod is replaced.
 
 ## Decision
 
-Name each namespace for its data. Use `/shared` for fleet-visible files and `/local` for files owned by one pod or process.
-The storage crate declares each namespace's owner, key format, readers,
-writers, required filesystem operations, cleanup policy and backing store.
-Callers receive a handle for the namespace. A shared mount gives replicas
-access to the same bytes. The domain still decides which callers may read them.
+The node uses two top-level path prefixes. Choose the prefix by who needs
+access to the same files.
 
-| Prefix | Placement | Lifetime |
+| Top-level prefix | Who uses it | Storage |
 | --- | --- | --- |
-| `/shared` | An explicit shared, durable mount for each child namespace | Survives pod replacement. Include authoritative files in point-in-time recovery. |
-| `/local/cache` | Pod-local EBS | Optional, disposable copies. Each pod may evict them without removing a published artifact. |
-| `/local/scratch` | Pod-local EBS, on the same volume as the caches | Work owned by a request or job. Reclaim recognized abandoned work after its recovery window. |
-| `/local/state` | A retained volume bound to the logical owner | Survives replacement of its single writer. Recovery follows the owner's protocol. |
+| `/shared` | Multiple replicas need the same published files. Each domain authorizes its readers. | Each child namespace has a durable shared mount. Include authoritative files in point-in-time recovery. |
+| `/local` | One pod or process owns the files at a time. | The child directory determines whether the files can be discarded or must follow the owner to a replacement pod. |
 
-Use one pod-local EBS volume and one capacity budget for scratch and any
-disposable cache. Create `/local/cache` only when a workload needs it.
-Eviction may discard completed cache entries. Scratch cleanup must protect
-in-flight work. Pulse mounts its retained claim separately under `/local/state`.
+Under `/local`, choose the directory by how long its contents must live.
+
+| Local directory | Placement | Lifetime |
+| --- | --- | --- |
+| `/local/scratch` | Pod-local EBS | Protect work in progress. Reclaim abandoned files after the request or job's recovery window. |
+| `/local/cache` | Same EBS volume and capacity budget as scratch | Create only when a workload needs disposable copies. Each pod may evict completed entries. |
+| `/local/state` | A separate retained volume bound to the logical owner | Survives replacement of its single writer. Pulse mounts its replay journal here and follows its own recovery protocol. |
+
+Name each namespace for its data. The storage crate declares its owner,
+key format, readers, writers, required filesystem operations, cleanup policy
+and backing store. Callers receive a handle for the namespace.
 
 ### Where the bytes go
 
