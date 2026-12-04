@@ -75,9 +75,9 @@ static URN_GLIDE: std::sync::LazyLock<EmoteUrn> =
 pub struct AvatarAnimState {
     damped_velocity: Vec3,
     current_emote_min_velocity: f32,
-    /// The local player's full-body emote command that a non-idle movement animation holds, with
-    /// the time (`Time::elapsed_secs_f64`) the hold began.
-    held_emote: Option<(EmoteCommand, f64)>,
+    /// The timestamp of the local player's full-body emote command that a non-idle movement
+    /// animation holds, with the time (`Time::elapsed_secs_f64`) the hold began.
+    held_emote: Option<(i64, f64)>,
 }
 
 /// Game (virtual) seconds, from the frame the hold starts, that a non-idle movement animation may
@@ -938,20 +938,19 @@ pub(crate) fn animate(
         if active_emote.source == ActiveEmoteSource::SceneMovementAnim && !active_emote.overridable
         {
             let now = time.elapsed_secs_f64();
-            anim_state.held_emote = emote
-                .filter(|_| is_player && emote_changed && requested_emote.is_some())
-                .map(|command| match anim_state.held_emote.take() {
-                    Some((held, since)) if held == *command => (held, since),
-                    _ => (command.clone(), now),
-                });
-            if let Some((command, _)) = anim_state
+            let request = emote.filter(|_| is_player && emote_changed && requested_emote.is_some());
+            let request_timestamp = request.map(|command| command.timestamp);
+            if anim_state.held_emote.map(|(timestamp, _)| timestamp) != request_timestamp {
+                anim_state.held_emote = request_timestamp.map(|timestamp| (timestamp, now));
+            }
+            let expired = anim_state
                 .held_emote
-                .take_if(|(_, since)| now - *since >= EMOTE_HOLD_LIMIT_SECS)
-            {
+                .take_if(|(_, since)| now - *since >= EMOTE_HOLD_LIMIT_SECS);
+            if let (Some(command), Some(_)) = (request, expired) {
                 debug!("held emote not taken in time {:?}", command.urn);
                 commands
                     .entity(avatar_ent)
-                    .try_insert(LastEmoteCommand(command));
+                    .try_insert(LastEmoteCommand(command.clone()));
             }
             requested_emote = None;
         } else {
