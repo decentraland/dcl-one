@@ -4,7 +4,6 @@
 // apps/bevy-explorer/src/play/test/shopUiBoundary.test.ts, with the tests of /play, its host.
 
 export { EmoteControls } from './EmoteControls'
-export { ShopEmpty, type ShopEmptyProps } from './ShopEmpty'
 export { buyableInWorld, PriceTag } from './PriceTag'
 export { ShopFilters, type ShopFilterPatch, type ShopFilterStatus, type ShopFilterValues } from './ShopFilters'
 export { ShopHome, type ShopHomeOutfit, type ShopHomeOutfitOffer, type ShopHomeRow } from './ShopHome'

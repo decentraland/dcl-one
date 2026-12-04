@@ -13,7 +13,10 @@ import type { ChainId } from '@shop/model/chain'
 export interface ShopHostContract {
   /** The page's Shop API client. */
   shopClient: () => ShopClient
-  /** A client whose signed requests are signed as exactly this account (the HUD's login), or not sent at all. */
+  /**
+   * A client whose signed requests are signed as exactly this account (the HUD's login), or not sent at all: its signer
+   * throws for any other login and never answers null, which would let a request that may be signed go unsigned.
+   */
   accountShopClient: (address: string) => ShopClient
   /** The options the Shop's reads (discovery/api, detail/api) take: the client and the creator-sales switch. */
   shopReads: (signal?: AbortSignal) => Opts

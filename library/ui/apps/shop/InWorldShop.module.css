@@ -238,7 +238,7 @@
   gap: 8px;
   height: 40px;
   margin: 0;
-  font-size: 24px;
+  font-size: var(--type-24);
   font-weight: var(--fw-semibold);
   line-height: 40px;
   color: var(--text);

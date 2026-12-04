@@ -2,13 +2,14 @@
 // and removes them from the item panel, and the section that lists them (or says nothing is saved yet). Every list read
 // and every heart is signed as the HUD's login, with the Explorer's own sign-in for it, or isn't sent.
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
 import { primeRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { DEFAULT_LIST_ID } from '@shop/market/lib/favorites'
+import { FAVORITES_KEY } from '@dcl/one-ui/apps/shop/favoritesQuery'
 import * as hudDesign from '@hud/design'
 import { PopupHost, resetPopups } from '@hud/design'
 import type { Profile } from '@explorer-core/engine/protocol'
@@ -22,11 +23,11 @@ const CREATOR = '0x2222222222222222222222222222222222222222'
 const ARMOR = `${CONTRACT}-1`
 const SALES_ON = { 'dapps-shop-creator-sales': true }
 
-/** The Explorer's sign-in for `address`, kept as the auth site keeps it (`single-sign-on-<address>`). */
-function signIn(address: string): void {
+/** The Explorer's sign-in for `address`, kept as the auth site keeps it (`single-sign-on-<address>`), for `days`. */
+function signIn(address: string, days = 7): void {
   const key = generatePrivateKey()
   const ephemeral = privateKeyToAccount(key)
-  const expiration = new Date(Date.now() + 7 * 24 * 3600_000).toISOString()
+  const expiration = new Date(Date.now() + days * 24 * 3600_000).toISOString()
   localStorage.setItem(
     `single-sign-on-${address}`,
     JSON.stringify({
@@ -145,9 +146,14 @@ const picks = (f: ReturnType<typeof vi.fn>): { key: string; body: unknown }[] =>
   requestsTo(f, /\/v1\/picks\//, 'POST').map(({ url, init }) => ({ key: decodeURIComponent(url.pathname.split('/v1/picks/')[1]!), body: JSON.parse(String(init!.body)) }))
 
 const signed = (init?: RequestInit): boolean => Object.keys((init?.headers ?? {}) as Record<string, string>).some((h) => h.toLowerCase().startsWith('x-identity-auth-chain-'))
+/** The account a request is signed as: its auth chain's SIGNER. */
+const signerOf = (init?: RequestInit): string | undefined => {
+  const headers = (init?.headers ?? {}) as Record<string, string>
+  const first = Object.entries(headers).find(([h]) => h.toLowerCase() === 'x-identity-auth-chain-0')?.[1]
+  return first == null ? undefined : (JSON.parse(first) as { payload: string }).payload.toLowerCase()
+}
 
-function renderShop(over: Partial<InWorldShopProps> = {}) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function renderShop(over: Partial<InWorldShopProps> = {}, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const props: InWorldShopProps = {
     shop: { open: true, toggle: vi.fn() },
     profile: fakeProfileState({ data: ME }),
@@ -163,12 +169,13 @@ function renderShop(over: Partial<InWorldShopProps> = {}) {
     zoom: vi.fn(),
     ...over
   }
-  render(
+  const view = render(
     <QueryClientProvider client={client}>
       <InWorldShop {...props} />
       <PopupHost />
     </QueryClientProvider>
   )
+  return { client, unmount: view.unmount }
 }
 
 const openTab = (name: 'Wearables' | 'Favourites'): Promise<void> => userEvent.click(screen.getByRole('tab', { name }))
@@ -260,6 +267,87 @@ describe('in-world shop favourites', () => {
     // Without the saved ids the heart is never offered, so nothing is picked as anybody.
     expect(heart(panel)).toBeDisabled()
     expect(picks(f)).toEqual([])
+  })
+
+  it('signs as the HUD login with its own sign-in when the browser also holds another account\'s that expires later', async () => {
+    signIn(OTHER, 30)
+    const f = serve({ saved: [ARMOR] })
+    renderShop()
+    await openTab('Favourites')
+    expect(await screen.findByRole('heading', { name: 'Favourites (1)' }, { timeout: 5000 })).toBeInTheDocument()
+    const reads = requestsTo(f, /\/v1\/lists\/.+\/picks$/)
+    expect(reads.length).toBeGreaterThan(0)
+    expect(reads.map(({ init }) => signerOf(init))).toEqual(reads.map(() => BUYER))
+  })
+
+  it('reads the list again after a save the server takes, so a read that landed while it was out leaves the heart right', async () => {
+    let answer = (): void => undefined
+    const gate = new Promise<void>((resolve) => (answer = resolve))
+    serve({ saved: [], holdPicks: () => gate })
+    const { client } = renderShop()
+    await openTab('Wearables')
+    const panel = await openPanel()
+    await waitFor(() => expect(heart(panel)).toBeEnabled())
+    await userEvent.click(heart(panel))
+    expect(heart(panel)).toHaveAccessibleName('Remove from favourites')
+    // A read of the list lands while the save is out, before the server has taken it: the heart shows that read.
+    await act(() => client.refetchQueries({ queryKey: FAVORITES_KEY }))
+    await waitFor(() => expect(heart(panel)).toHaveAccessibleName('Add to favourites'))
+    // The save is taken: the list is read again, and the heart shows what the server holds.
+    answer()
+    await waitFor(() => expect(heart(panel)).toHaveAccessibleName('Remove from favourites'))
+    await waitFor(() => expect(heart(panel)).toBeEnabled())
+  })
+
+  it('reads an account\'s list again once its last press settles, whichever Shop on the client is open then', async () => {
+    signIn(OTHER)
+    // Each account's list, and its picks held until released: the server takes a pick only then.
+    const saved: Record<string, string[]> = { [BUYER]: [], [OTHER]: [] }
+    const release: Record<string, () => void> = {}
+    const held: Record<string, Promise<void>> = Object.fromEntries([BUYER, OTHER].map((who) => [who, new Promise<void>((resolve) => (release[who] = resolve))]))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = urlOf(input)
+        const who = signerOf(init) ?? ''
+        if (url.pathname.endsWith('/v3/catalog/unified')) return Response.json({ data: [listingRow()], total: 1 })
+        if (url.pathname.endsWith('/v3/catalog/items')) return Response.json({ data: [catalogueRow()].filter((r) => url.searchParams.getAll('id').includes(String(r.id))) })
+        if (url.pathname.endsWith(`/v1/lists/${DEFAULT_LIST_ID}/picks`)) return Response.json({ ok: true, data: { results: (saved[who] ?? []).map((itemId) => ({ itemId })), total: saved[who]?.length ?? 0 } })
+        if (/\/v1\/picks\//.test(url.pathname) && init?.method === 'POST') {
+          await held[who]
+          saved[who] = [ARMOR, ...(saved[who] ?? [])]
+          return Response.json({ ok: true, data: { pickedByUser: true } })
+        }
+        return new Response('', { status: 404 })
+      })
+    )
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const asOther = { profile: fakeProfileState({ data: { ...ME, address: OTHER } }) }
+    // A saves; a read of A's list lands before the server takes it.
+    const first = renderShop({}, client)
+    await openTab('Wearables')
+    let panel = await openPanel()
+    await waitFor(() => expect(heart(panel)).toBeEnabled())
+    await userEvent.click(heart(panel))
+    await act(() => client.refetchQueries({ queryKey: FAVORITES_KEY }))
+    await waitFor(() => expect(heart(panel)).toHaveAccessibleName('Add to favourites'))
+    // The Shop goes; B's opens on the same client and saves too. A's save is taken while B's is out, then B's.
+    first.unmount()
+    const second = renderShop(asOther, client)
+    await openTab('Wearables')
+    panel = await openPanel()
+    await waitFor(() => expect(heart(panel)).toBeEnabled())
+    await userEvent.click(heart(panel))
+    release[BUYER]!()
+    await waitFor(() => expect(saved[BUYER]).toEqual([ARMOR]))
+    release[OTHER]!()
+    await waitFor(() => expect(heart(panel)).toBeEnabled())
+    second.unmount()
+    // Back to A within the list's freshness: its heart shows the save the server took.
+    renderShop({}, client)
+    await openTab('Wearables')
+    panel = await openPanel()
+    await waitFor(() => expect(heart(panel)).toHaveAccessibleName('Remove from favourites'))
   })
 
   it('takes no second press while the first is out, and turns the heart back when the server refuses it', async () => {

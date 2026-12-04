@@ -48,10 +48,10 @@ import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTok
 import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
 import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
-import { favoritePageCount, isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
+import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { LANDS_KEY, landPageCount, useLands, type ShopLand } from './landsQuery'
 import { Button, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
-import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopEmpty, ShopFilters, ShopHome, ShopNameCard, ShopNames, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
+import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopNameCard, ShopNames, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import styles from './InWorldShop.module.css'
 import { inShell } from '@explorer-core/lib/shell'
 import { trackCreditsFallback, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
@@ -264,7 +264,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const grid = useShopCatalogue(filters, page, { creatorSales, marketplace: marketplaceFlag, enabled: shop.open && flagsKnown && isCatalogue(section) })
   // The buyer's saved ids are read where a heart or Favourites shows them; only Favourites' page of them is read whole.
   const favouriteIds = useFavoriteIds(loginAddress, shop.open && (section === 'favourites' || selected != null))
-  const favouritesPages = favoritePageCount(favouriteIds.data?.length ?? 0)
+  const favouritesPages = pageCount(favouriteIds.data?.length ?? 0)
   // Removing the last items of the last page shows the page before it.
   const favouritesShown = Math.min(favouritesPage, favouritesPages - 1)
   const favourites = useFavoritePage(loginAddress, favouriteIds.data, favouritesShown, creatorSales, shop.open && section === 'favourites' && flagsKnown)
@@ -1105,11 +1105,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                     <div ref={favouritesScroller} className={styles.scroller}>
                       {loginAddress == null ? (
                         // No login to read favourites for (none yet, or signed out): nothing loads until there is one.
-                        <ShopEmpty
+                        <EmptyState
+                          size="lg"
+                          iconWash
                           icon={<GeneralFavorites size={48} />}
                           title="Sign in to see your favourites"
-                          description="The items you save show here once you're signed in."
-                          action={{ label: 'EXPLORE THE SHOP', onClick: () => enterSection('all') }}
+                          subtitle="The items you save show here once you're signed in."
+                          actions={[{ label: 'EXPLORE THE SHOP', onClick: () => enterSection('all') }]}
                         />
                       ) : favouriteIds.isError || (favourites.isError && favourites.data == null) ? (
                         <EmptyState
@@ -1120,13 +1122,17 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                           actions={[{ label: 'Retry', onClick: () => void (favouriteIds.isError ? favouriteIds.refetch() : favourites.refetch()) }]}
                         />
                       ) : favouriteIds.data != null && favouriteIds.data.length === 0 ? (
-                        <ShopEmpty
+                        <EmptyState
+                          size="lg"
+                          iconWash
                           icon={<GeneralFavorites size={48} />}
                           title="Nothing saved yet"
-                          description="Tap the heart on any item to save it here and find it later."
-                          action={{ label: 'EXPLORE THE SHOP', onClick: () => enterSection('all') }}
+                          subtitle="Tap the heart on any item to save it here and find it later."
+                          actions={[{ label: 'EXPLORE THE SHOP', onClick: () => enterSection('all') }]}
                         />
-                      ) : favouriteIds.data == null || favourites.data == null ? (
+                      ) : favouriteIds.data == null || favourites.data == null || (favourites.isPlaceholderData && favourites.items.length === 0) ? (
+                        // Still loading, or another account's or page's items held while this one loads (none of them saved
+                        // here): the skeleton, never "no longer in the Shop" for items that were never read.
                         <div className={styles.grid} role="status" aria-label="Loading your favourites">
                           {Array.from({ length: 12 }, (_, i) => (
                             <ShopCardSkeleton key={i} />
