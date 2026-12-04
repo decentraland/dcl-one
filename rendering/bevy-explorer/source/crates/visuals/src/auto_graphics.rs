@@ -468,11 +468,24 @@ fn players_settings((shadows, render_scale, bloom): Players) -> GraphicsSettings
     }
 }
 
-/// A host's render scale holds the field: it is overridden by something other than this
-/// controller.
-fn host_render_scale(config: &AppConfig) -> bool {
-    config.is_overridden(ConfigField::RenderScale)
-        && !config.is_overridden_by(ConfigField::RenderScale, OverrideOwner::AutoGraphics)
+/// Something other than this controller holds `field` for the run: a host, the console or a
+/// launch flag.
+fn held_by_another(config: &AppConfig, field: ConfigField) -> bool {
+    config.is_overridden(field) && !config.is_overridden_by(field, OverrideOwner::AutoGraphics)
+}
+
+/// The first of the fields the ladder lowers that something else holds for the run, named as
+/// `/auto_graphics_state` reports it.
+fn stopped_by(config: &AppConfig) -> Option<&'static str> {
+    if held_by_another(config, ConfigField::RenderScale) {
+        Some("hostRenderScale")
+    } else if held_by_another(config, ConfigField::Shadows)
+        || held_by_another(config, ConfigField::Bloom)
+    {
+        Some("runOverride")
+    } else {
+        None
+    }
 }
 
 /// The controller applied a value for `field` and the override is gone: something other than the
@@ -552,8 +565,8 @@ fn track_settled(
 }
 
 /// Overrides what `rung` lowers and ends what the controller overrode and `rung` does not lower.
-/// It ends an override only while the controller still owns it: one a host or the console set
-/// over it stays theirs.
+/// It ends an override only while the controller still owns it. It does not run while something
+/// else holds one of these fields: that stops the controller first.
 /// The config is written only for a value that changes.
 fn apply_rung(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics, rung: AutoGraphics) {
     match rung.shadows {
@@ -635,11 +648,20 @@ fn auto_adjust_graphics(
         give_back(&mut config, &mut state.applied);
         return;
     }
-    if host_render_scale(&config) {
-        // the host's value stays; what this controller lowered besides comes back
+    if stopped_by(&config).is_some() {
+        // a field the ladder lowers is held by something else: its value stays, and what this
+        // controller lowered besides comes back
         state.running = None;
         state.ended_outside = None;
-        state.applied.render_scale = None;
+        if held_by_another(&config, ConfigField::Shadows) {
+            state.applied.shadows = None;
+        }
+        if held_by_another(&config, ConfigField::RenderScale) {
+            state.applied.render_scale = None;
+        }
+        if held_by_another(&config, ConfigField::Bloom) {
+            state.applied.bloom = None;
+        }
         give_back(&mut config, &mut state.applied);
         return;
     }
@@ -739,8 +761,10 @@ fn auto_adjust_graphics(
 /// is the lowest graphics, the last the player's own), what the controller lowered (`shadows`,
 /// `renderScale`, `bloom`: `null` while the player's own setting is in effect), the last reading
 /// (`targetMs`, `frameMs`, `cpuMs` and `gpuMs`, the frame, CPU and GPU medians, the last `null` when
-/// no frame had a GPU time, and `displayMs`, the display's frame time, 0 until learned), `stopped` (`"hostRenderScale"` while a host's render scale keeps the
-/// controller off with the setting on, else `null`), the seconds left of the warm-up
+/// no frame had a GPU time, and `displayMs`, the display's frame time, 0 until learned), `stopped`
+/// (while something else holds a field the ladder lowers and keeps the controller off with the
+/// setting on: `"hostRenderScale"` for the render scale, `"runOverride"` for shadows or bloom;
+/// else `null`), the seconds left of the warm-up
 /// (`warmUpSeconds`, 0 after) and before the next descent may start after a kept rung
 /// (`lowerHoldSeconds`), `waitingForBoundary` (a descent in which no rung helped ended, or something
 /// else ended one of the controller's overrides, and none is tried until the next boundary) and `notices`, the number of messages the controller raised this session (the sample message is
@@ -764,8 +788,7 @@ fn auto_graphics_state(
     cmd.reply_ok(
         serde_json::json!({
             "enabled": config.graphics.auto_graphics,
-            "stopped": (config.graphics.auto_graphics && host_render_scale(&config))
-                .then_some("hostRenderScale"),
+            "stopped": stopped_by(&config).filter(|_| config.graphics.auto_graphics),
             "phase": state.phase().map_or("off", |phase| phase.name()),
             "rung": rung,
             "rungs": rungs,
@@ -1365,6 +1388,43 @@ mod tests {
         let state = app.world().resource::<AutoGraphicsState>();
         assert!(state.running.is_none());
         assert_eq!(state.applied, AutoGraphics::default());
+    }
+
+    #[test]
+    fn an_override_set_over_the_controllers_is_not_ended_when_the_setting_is_turned_off() {
+        let mut app = lowered_app();
+        // the console sets the value the controller already holds, and the setting goes off in
+        // the same frame
+        let shadows = app.world().resource::<AppConfig>().graphics.shadow_settings;
+        {
+            let mut config = app.world_mut().resource_mut::<AppConfig>();
+            assert!(config.is_overridden_by(ConfigField::Shadows, OverrideOwner::AutoGraphics));
+            config.override_for_run(ConfigValue::Shadows(shadows));
+            config.graphics.auto_graphics = false;
+        }
+        app.update();
+        let config = app.world().resource::<AppConfig>();
+        assert!(config.is_overridden_by(ConfigField::Shadows, OverrideOwner::Run));
+        assert_eq!(config.graphics.shadow_settings, shadows);
+    }
+
+    #[test]
+    fn another_owners_shadows_stop_the_controller_and_stay() {
+        let mut app = lowered_app();
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .override_for_run(ConfigValue::Shadows(ShadowSetting::High));
+        for _ in 0..100 {
+            app.update();
+        }
+        let config = app.world().resource::<AppConfig>();
+        assert!(config.is_overridden_by(ConfigField::Shadows, OverrideOwner::Run));
+        assert_eq!(config.graphics.shadow_settings, ShadowSetting::High);
+        assert!(app
+            .world()
+            .resource::<AutoGraphicsState>()
+            .running
+            .is_none());
     }
 
     #[test]

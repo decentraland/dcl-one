@@ -224,10 +224,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   9 ms, bloom off about 5 ms once shadows were off, and fog, imposters, sky reflection, depth of
   field, lens flare, avatar outline and anti-aliasing less than the run-to-run spread. Lowered
   values are run overrides of shadows, render scale and bloom: never saved, with their settings
-  shown disabled while lowered. A host's render scale for the run stops the controller and stays.
-  Each override records who set it: the controller ends only the overrides it owns, a host's or
-  the console's override of the render scale stops it (even at the value it applied), and an
-  outside end of one of its overrides (`/run_overrides clear`) stops it until the next boundary.
+  shown disabled while lowered. Each override records who set it: the controller ends only the
+  overrides it owns; a host's, the console's or a launch flag's override of the render scale,
+  shadows or bloom stops it (even at the value it applied) and stays; and an outside end of one
+  of its overrides (`/run_overrides clear`) stops it until the next boundary.
   - It reads the frame's wall time, the CPU timers and the GPU time of the frame-time
     breakdown. Where the GPU time is present, a descent needs its median over the reading to be
     at least the CPU side's; where it is absent or unreliable (a browser on macOS, an adapter
