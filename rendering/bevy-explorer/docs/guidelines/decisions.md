@@ -355,6 +355,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     unaffected.
   - Don't offer Speak there: the nearby voice popover still opens, with Speak disabled and the same
     hint, so hearing and volume stay adjustable; the minimap header lists "Nearby voice disabled".
+    A ban that turns it off is marked there too ("The minimap marks a scene or world ban").
   - A scene room that refuses the player as banned (a platform, world or scene ban, as
     `SceneAdmission` reads the refusal) turns nearby voice off the same way. The room asks again
     every 15 s, since an unban reaches only the players inside it; an admission, or a new scene,
@@ -634,10 +635,45 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   requests fresh admission; other room types retain their existing denial behavior. Preview,
   local and headless scene lifecycles are exempt from local-player unloading. Teleport arrival
   onto a refused parcel completes without waiting for the deliberately absent scene root.
-  Unloading is a deliberate divergence from Unity Explorer's minimap ban mark: it prevents
-  refused scene scripts from running while the player is nearby. A later platform refusal is
+  A ban here takes from both clients: Unity Explorer's minimap mark and closed scene room, and
+  an unloaded scene, which Unity Explorer keeps on screen. Unloading is the deliberate
+  divergence: an owner who bans a player keeps the place from them, and refused scene scripts
+  do not run while the player is nearby. The place goes whole: a refused scene has no near or
+  far stand-in (`scene_lod`), which would otherwise show its models and block the player for as
+  long as the ban stands, and the avatars of the remote players standing on its parcels are
+  hidden, nametag included (`PlayerModifiers::hide`, set in the per-player walk of
+  `update_avatar_modifier_area`), since they reach the client through the island and not
+  through the room that refused it; Unity Explorer shows both. A player who walks out of the
+  scene shows again. Only the avatar is hidden: those players still show on the map's People
+  layer, and their avatar still answers the pointer for scenes, though it offers no passport.
+  The gatekeeper keeps the banned player out of the scene room, and the island still carries
+  them both ways. Standing in the scene, the banned player hears no one, since the refusal
+  turns nearby voice off ("A scene can turn nearby voice off"), and still reads the Nearby
+  chat of the players in it; from a neighbouring parcel, where nearby voice is on again, they
+  hear the scene's players without seeing them. The clients in the scene drop the banned
+  player's voice and chat by the room's ban list (`is_addr_banned_in_scene`,
+  `BlockedOrBanned`). Imposter tiles, drawn from 100 m, still include a refused
+  scene: they are baked across scenes. The ban is learnt only from the refusal of the scene
+  the player stands on, so a banned player still sees the scene from a neighbouring parcel until
+  they first step onto it in each wallet and realm session. A later platform refusal is
   reported independently of the retained scene/world ban, so device bans reach platform status
   even while the user stays on a scene that already refused them.
+- **The minimap marks a scene or world ban.** While `SceneAdmission` reads the current scene's
+  refusal as a scene or world ban, `ban_block` streams its scope to the HUD
+  (`GetSceneBanStream`) and the minimap header shows a mark named "Banned from this scene" (or
+  "world") beside the scene restrictions, so a ban reads apart from a scene that turns nearby
+  voice off. The mark follows the current scene: it goes on a neighbouring parcel, returns with
+  the retained refusal and leaves on a fresh admission. Once the world shows, a notice says why
+  for 10 s each time the mark appears, as unity-explorer's tooltip does
+  (`SHOW_BANNED_TOOLTIP_DELAY_SEC`), and not again while it stands. The scene room the
+  refusal keeps selected reads as denied, which the multiplayer status leaves out while the
+  ban stands, so the notice is not covered by a second, vaguer one.
+  Differences: the notice is a toast, since the minimap here can be hidden and unity-explorer's
+  cannot; its text says the scene stays unloaded, which unity-explorer's does not ("You will not
+  be visible to others in this scene or be able to participate in the Nearby chat"); a world ban
+  has its own wording; the mark needs no `alfa-banned-users-from-scene` flag. A platform ban
+  shows no mark: it has its blocking notice. The text is not adapted for preview and local
+  scenes, which are exempt from unloading.
 - **Realm entry refused during a platform ban.** The realm change reads `PlatformBanStatus`
   (`common::platform_ban`) and, while a platform ban is known, refuses every request ("You are
   banned from Decentraland"), so the lobby's pick, a link held for the
