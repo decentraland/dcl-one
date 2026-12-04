@@ -424,6 +424,15 @@ unavailable envelope until an operator does. When marketplace-server
 refreshes, the node itself recovers: its next 401 refreshes once, at most
 once per 30 s.
 
+Index chain pair upgrade: unset, `MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM` and
+`MARKETPLACE_INDEX_CHAIN_ID_MATIC` name the pair `ETH_NETWORK` names, on every posture:
+1/137 on mainnet, 11155111/80002 on Sepolia. A Sepolia node outside the mirror posture whose
+database is bound to 1/137 then fails the catalogue binding check at startup, and its 137-bound
+cursors quarantine. Keep that database by setting both variables explicitly to 1 and 137, or
+rebind the database to Sepolia and Amoy. `catalyst shop notice-rewind` resolves the same two
+variables the same way, from its own `--eth-network` (`ETH_NETWORK`), so a `--since` history is
+checked against the chains the server walks.
+
 Collections index upgrade: run `catalyst schema migrate` before deploying the updated index worker.
 Step `0063_shop_collections_index` admits the `collections` index in `shop.chain_cursor`. The mirror
 posture enables `MARKETPLACE_COLLECTIONS_INDEX_ENABLED`. A Polygon RPC for the node's chain
