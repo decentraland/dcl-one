@@ -2469,6 +2469,77 @@ fn play_scene_walk(request: common::structs::SceneDrivenAnimationRequest) -> (Ap
     (app, player, body)
 }
 
+/// a scene animation that is not idle ends the player's emote, and holds one asked for over it
+/// until the scene's animation is idle again. It is how the movement scene ends an emote for a
+/// walk or for a move the engine makes itself, and lets the next one play on arrival.
+#[test]
+fn a_scene_animation_that_is_not_idle_ends_an_emote_and_holds_the_next() {
+    use animate::ActiveEmoteSource::{SceneMovementAnim, TriggeredEmote};
+    use common::structs::{EmoteCommand, EmoteMask, SceneDrivenAnim};
+
+    let (mut app, player, body) = play_scene_walk(common::structs::SceneDrivenAnimationRequest {
+        r#loop: true,
+        speed: 1.0,
+        transition_seconds: 0.2,
+        idle: true,
+        ..Default::default()
+    });
+    let wave = EmoteUrn::new("urn:decentraland:matic:collections-v2:0xabc:5").unwrap();
+    let world = app.world_mut();
+    let gltf = plain_emote_gltf(world);
+    let gltf = world.resource_mut::<Assets<Gltf>>().add(gltf);
+    register_test_emote_gltf(world, wave.as_str(), gltf);
+
+    let source = |app: &App| {
+        app.world()
+            .get::<animate::ActiveEmote>(player)
+            .unwrap()
+            .source()
+    };
+    let trigger = |app: &mut App, timestamp: i64| {
+        app.world_mut().entity_mut(player).insert(EmoteCommand {
+            urn: wave.as_str().to_owned(),
+            timestamp,
+            r#loop: true,
+            mask: EmoteMask::FullBody,
+        });
+    };
+    let scene_idle = |app: &mut App, idle: bool| {
+        let mut animation = app.world_mut().get_mut::<SceneDrivenAnim>(player).unwrap();
+        animation.active.as_mut().unwrap().idle = idle;
+    };
+    let run = |app: &mut App, frames: usize| {
+        for _ in 0..frames {
+            app.update();
+        }
+    };
+
+    // over the scene's idle animation an emote plays
+    trigger(&mut app, 1);
+    run(&mut app, 2);
+    assert_eq!(source(&app), TriggeredEmote);
+    assert!(body_plays(app.world(), body, &wave));
+
+    // the scene's animation is no longer idle: the emote ends, and stays ended
+    scene_idle(&mut app, false);
+    app.update();
+    assert_eq!(source(&app), SceneMovementAnim);
+    run(&mut app, 3);
+    assert_eq!(source(&app), SceneMovementAnim);
+
+    // an emote asked for now waits
+    trigger(&mut app, 2);
+    run(&mut app, 3);
+    assert_eq!(source(&app), SceneMovementAnim);
+
+    // and plays once the scene's animation is idle again
+    scene_idle(&mut app, true);
+    run(&mut app, 2);
+    assert_eq!(source(&app), TriggeredEmote);
+    app.update();
+    assert!(body_plays(app.world(), body, &wave));
+}
+
 /// a scene animation whose transition time no `Duration` holds plays with a usable one: the
 /// default for NaN, an infinite one or one too long to hold, a cut for a negative one; a long one
 /// is kept
