@@ -128,13 +128,19 @@ and shared through the database, or kept per process with its cost stated.
 - **The disposable email domain list.** Kept per process: one fetch of a static
   file per hour per process.
 
-Still one fetch per process: Shop's DAPPS document and the two Credits goal
-documents (every 60 seconds each), and the content deny lists of `DENYLIST_URLS`
-(every 120 seconds). Sharing them needs somewhere to store what each fetched,
-which is its own decision: the flags service answers by the asking site, so
-Shop's and Social's `dapps` documents are not one row, the Credits documents are
-dropped when their source fails, and the remote content lists are deliberately
-kept out of `content.denylist`.
+- **The content deny lists (`DENYLIST_URLS`).** One process fetches each URL under
+  a lease, as it takes the lease and every 120 seconds, and stores the list in
+  `content.denylist_remote`; every process loads the stored lists every 30
+  seconds. Each URL gets one request per interval from the node. A process that
+  does not hold the lease hides a newly listed id up to 30 seconds later. A
+  process that starts before a URL has a stored list fetches it once for itself.
+  The lists stay out of the operator's `content.denylist`, and a URL is stored as
+  its SHA-256, because its query may carry a credential.
+- **Shop's DAPPS document and the two Credits goal documents.** Kept per process,
+  by decision: one fetch of each every 60 seconds per process. Sharing them would
+  have Shop and Credits read a row another area owns, an ownership edge this
+  saving does not justify. The flags service answers by the asking site, so
+  Shop's and Social's `dapps` documents are not one row.
 
 ## Next work
 
