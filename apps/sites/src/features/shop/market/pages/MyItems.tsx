@@ -6,18 +6,18 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useHref, useLinkClickHandler, useNavigate, useSearchParams } from "react-router";
 
-import { EmptyState, ShopMyItemsView, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, ShopOpenFilters, ShopCategoryFilter as CategoryFilter, ShopFilterSidebar, ShopInventoryFilters, ShopInventoryBids, ShopInventoryGrid, ShopInventorySearch, ShopCategoryActions, ShopCategoryButton, ShopCategoryLink, ChromeLink } from "@dcl/one-ui";
+import { EmptyState, ShopMyItemsView, ShopBrowseLayout as BrowseLayout, ShopFilterBar as FilterBar, ShopOpenFilters, ShopCategoryFilter as CategoryFilter, ShopFilterSidebar, ShopInventoryFilters, ShopInventoryBids, ShopInventoryGrid, ShopInventorySkeleton, ShopInventorySearch, ShopCategoryActions, ShopCategoryButton, ShopCategoryLink, ChromeLink } from "@dcl/one-ui";
 import type { SortOption } from "@shop/discovery/lib/itemsGrid";
 import { CATEGORIES, SUBCAT_MAP, subCategoryLabel } from "@shop/discovery/lib/categories";
 import itemsEmptyIllustration from "../../components/empty-art/items-empty.svg?url";
 import salesEmptyIllustration from "../../components/empty-art/sales-empty.svg?url";
 import { shopPath } from "@shop/route-pages";
 import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
-import { useMyStoreAccess, useMarketplace, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
+import { useMyStoreAccess, useMarketplaceAccess } from "@dcl/one-ui/apps/shop/capabilities";
 import { fetchImportable } from "../../seller/lib/import";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
-import { fetchBidsByAddress, fetchMyAssets, type Bid, type MyAsset, type MyAssetsCategory } from "@shop/market/lib/api";
-import { useArchivedBids } from "@ui/shop/market/store/archivedBids";
+import { fetchBidsByAddress, fetchMyAssets, type Bid, type MyAssetsCategory } from "@shop/market/lib/api";
+import { useArchivedBids } from "../store/archivedBids";
 import AssetTile from "../components/AssetTile";
 import BidRow from "../components/BidRow";
 import { EnsureQueryClient, LoadFailure, Loading } from "../components/kit";
@@ -69,35 +69,6 @@ function sectionOf(raw: string | null): MyItemsSection {
     default:
       return "wearables";
   }
-}
-
-export function OwnedActions({ asset }: { asset: MyAsset }) {
-  const params = { contractAddress: asset.contractAddress, tokenId: asset.tokenId };
-  return (
-    <>
-      <Link className="mk-link" to={shopPath("tokenSell", params)}>
-        {asset.isOnSale ? "Update price" : "Sell"}
-      </Link>
-      {asset.isOnSale ? (
-        <Link className="mk-link" to={shopPath("tokenCancel", params)}>
-          Remove from sale
-        </Link>
-      ) : null}
-      <Link className="mk-link" to={shopPath("tokenTransfer", params)}>
-        Transfer
-      </Link>
-      {asset.category === "ens" || asset.category === "parcel" || asset.category === "estate" ? (
-        <Link className="mk-link" to={shopPath("tokenManage", params)}>
-          Manage
-        </Link>
-      ) : null}
-      {asset.category === "parcel" || asset.category === "estate" ? (
-        <Link className="mk-link" to={shopPath("tokenRent", params)}>
-          {asset.openRentalId ? "Rental" : "Rent out"}
-        </Link>
-      ) : null}
-    </>
-  );
 }
 
 function ImportNudge({ address }: { address: string }) {
@@ -178,12 +149,11 @@ function OwnedGrid({
   const itemsPath = shopPath("items");
   const itemsHref = useHref(itemsPath);
   const openItems = useLinkClickHandler<HTMLAnchorElement>(itemsPath);
-  const marketplace = useMarketplace();
   const what = SECTION_LABEL[section].toLowerCase();
-  if (query.isPending) return <Loading label={`Loading your ${what}…`} />;
+  if (query.isPending) return <ShopInventorySkeleton label={`Loading your ${what}…`} />;
   if (query.isError) return <LoadFailure error={query.error} what={`Your ${what}`} onRetry={() => void query.refetch()} />;
   return <ShopInventoryGrid empty={items.length===0} emptyArt={onSale ? salesEmptyIllustration : itemsEmptyIllustration} names={section==="names"} filtered={filtered} onClear={onClear} itemsHref={itemsHref} openItems={openItems} hasMore={query.hasNextPage} loadingMore={query.isFetchingNextPage} onLoadMore={()=>void query.fetchNextPage()}>
- {items.map(asset=><AssetTile key={asset.id} asset={asset} actions={marketplace ? <OwnedActions asset={asset}/> : undefined}/>)}
+ {items.map(asset=><AssetTile key={asset.id} asset={asset}/>)}
  </ShopInventoryGrid>
 }
 
@@ -372,7 +342,14 @@ export function MyItemsView({
     </ShopFilterSidebar>
   );
 
-  if (waiting) return <Loading label="Loading your items…" />;
+  // Whether this session may open LAND or Bids is still being read: the page's frame with the grid's skeletons.
+  if (waiting) {
+    return (
+      <BrowseLayout sidebar={renderSidebar(null)} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">
+        <ShopInventorySkeleton label="Loading your items…" />
+      </BrowseLayout>
+    );
+  }
   if (shown === "creations" || shown === "bids") {
     return (
       <BrowseLayout sidebar={renderSidebar(null)} open={filtersOpen} onClose={() => setFiltersOpen(false)} testId="my-items-browse">

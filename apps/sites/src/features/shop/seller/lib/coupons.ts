@@ -13,9 +13,9 @@ import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import { type ShopClient } from "@shop/api/shop";
 import type { ChainId } from "@shop/model/chain";
 import { COLLECTION_DISCOUNT_COUPON, COUPON_MANAGER_ABI, COUPON_MANAGERS, type ContractData } from "@shop/market/lib/contracts";
-import { readContract } from "@ui/shop/market/lib/rpc";
-import { networkOf, OFFCHAIN_MARKETPLACE_TYPES, randomSalt, type TradeChecks } from "@ui/shop/market/lib/trades";
-import { chainSalt, sendCall, signTypedData, waitForReceipt, walletAccount, type WaitOptions } from "@ui/shop/market/lib/tx";
+import { readContract } from "../../market/lib/rpc";
+import { networkOf, OFFCHAIN_MARKETPLACE_TYPES, randomSalt, type TradeChecks } from "../../market/lib/trades";
+import { chainSalt, sendCall, signTypedData, waitForReceipt, walletAccount, type WaitOptions } from "../../market/lib/tx";
 import { standardMerkleRoot } from "./merkle";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 
@@ -223,9 +223,13 @@ export async function createCollectionSale(
   };
 }
 
-/** Upstream `postCoupon`: stores the signed sale (signed fetch, intent dcl:create-coupon). */
-export async function postCoupon(payload: CouponCreation, c: ShopClient = shopClient()): Promise<CreatorSale> {
-  const json = await c.market.createCoupon<{ ok?: boolean; data?: CreatorSale; message?: string }>(payload);
+/**
+ * Upstream `postCoupon`: stores the signed sale (signed fetch, intent dcl:create-coupon). `review` is the creator's
+ * confirmation: the Shop client reads it before the request is signed and right before it is sent, so a review that
+ * ended meanwhile publishes nothing (`ReviewEndedError`).
+ */
+export async function postCoupon(payload: CouponCreation, review: ReviewToken, c: ShopClient = shopClient()): Promise<CreatorSale> {
+  const json = await c.market.createCoupon<{ ok?: boolean; data?: CreatorSale; message?: string }>(payload, "dcl:marketplace", { review });
   if (!json?.ok || !json.data) throw new Error(json?.message ?? "The Shop did not store the sale");
   return json.data;
 }

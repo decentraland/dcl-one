@@ -7,7 +7,7 @@
 
 A fleet-wide job runs in one process at a time under a PostgreSQL session advisory lock (`catalyst-jobs`, `Leases`). The lock says who may start a pass. It does not stop a pass that is already running: cancellation is cooperative, a process notices a lost lease session only at its next keeper pass, and many passes run to their end. While that pass finishes, another process can hold the lease and run its own.
 
-Some jobs already fence their writes: the chain index projections compare `shop.chain_cursor.owner_generation` ([chain index cursor ownership](2026-11-20-chain-index-cursor-ownership.md)), the map grid and the snapshot acknowledgement write on the lease session, and Pulse carries its epoch ([Pulse generation fencing](2026-11-16-pulse-generation-fencing.md)). Every other leased job had nothing, and each fence was built per table.
+Some jobs already fence their writes: the chain index projections compare `shop.chain_cursor.owner_generation` ([chain index cursor ownership](2026-11-20-chain-index-cursor-ownership.md)), the map grid and the snapshot acknowledgement wrote on the lease session before they took this fence, and Pulse carries its epoch ([Pulse generation fencing](2026-11-16-pulse-generation-fencing.md)). Every other leased job had nothing, and each fence was built per table.
 
 ## Decision
 

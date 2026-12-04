@@ -163,13 +163,13 @@ describe('the Credits balance', () => {
 })
 
 describe('where the balance shows', () => {
-  it("the navigation bar's Shop panel shows it once opened", async () => {
-    await renderSettled(<Sidebar session={fakeSession()} />)
-    expect(balance).not.toHaveBeenCalled()
+  it("the navigation bar's Shop button opens the Shop itself, and asks for no balance", async () => {
+    const session = fakeSession()
+    await renderSettled(<Sidebar session={session} />)
     await userEvent.click(screen.getByRole('button', { name: 'Shop' }))
-    const panel = within(screen.getByRole('dialog', { name: 'Shop' }))
-    expect(await panel.findByText('1250')).toBeInTheDocument()
-    expect(panel.getByRole('img', { name: 'Credits' })).toBeInTheDocument()
+    expect(session.shop.toggle).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog', { name: 'Shop' })).toBeNull()
+    expect(balance).not.toHaveBeenCalled()
   })
 
   it("the lobby's top bar shows it before Notifications, and opens the credits page", async () => {
@@ -191,28 +191,24 @@ describe('where the balance shows', () => {
     expect([target, features]).toEqual(['_blank', 'noopener'])
   })
 
-  it("BUY CREDITS and the lobby's Credits open the host's dialog where this session can buy there, and no page", async () => {
+  it("the lobby's Credits open the host's dialog where this session can buy there, and no page", async () => {
     canBuy.mockResolvedValue(true)
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     const session = fakeSession()
     render(
       <SessionProvider value={session}>
         <LobbyHome onPick={session.pickDestination} setEngineViewport={session.setEngineViewport} />
-        <Sidebar session={session} />
       </SessionProvider>
     )
     await settle()
-    await userEvent.click(await within(screen.getByRole('navigation', { name: 'Lobby' })).findByRole('button', { name: '1250 Credits. Buy Credits' }))
+    const pill = await within(screen.getByRole('navigation', { name: 'Lobby' })).findByRole('button', { name: '1250 Credits. Buy Credits' })
+    await userEvent.click(pill)
     expect(buy).toHaveBeenLastCalledWith('pointer')
-    await userEvent.click(within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('button', { name: 'Shop' }))
-    const buyButton = within(screen.getByRole('dialog', { name: 'Shop' })).getByRole('button', { name: 'BUY CREDITS' })
-    buyButton.focus()
+    pill.focus()
     await userEvent.keyboard('{Enter}')
     expect(buy).toHaveBeenLastCalledWith('keyboard')
     expect(buy).toHaveBeenCalledTimes(2)
     expect(open).not.toHaveBeenCalled()
-    // the panel closes as BUY CREDITS is pressed
-    expect(screen.queryByRole('dialog', { name: 'Shop' })).toBeNull()
   })
 
   it("the lobby's top bar has no Credits where there is none to show", async () => {

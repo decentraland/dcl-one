@@ -1669,11 +1669,24 @@ fn visit_projections(
 /// `state` enables, logging each switch that is on with no endpoint for it.
 pub fn spawn_jobs(state: &Arc<MarketplaceState>, jobs: &Jobs, rentals: Option<bool>) {
     log_switches(state, rentals);
+    // The open-trade listing legs the catalogue reads serve from (#2852):
+    // one fleet-wide drain of the journal its triggers keep.
+    super::trade_listing::spawn(jobs, state.pool.clone());
     for net in ChainNet::ALL {
         if state.settings.market.indexes.sales_enabled
             && state.settings.market.indexes.serves_mainnet(net)
             && let Some(url) = state.chain_rpc_url(net)
         {
+            let pool = state.pool.clone();
+            jobs.spawn_periodic_leased(
+                format!("sale-categories-{}", net.db_name()),
+                PeriodicCfg::every(Duration::from_secs(2))
+                    .with_error_backoff(Duration::from_secs(30)),
+                move |_| {
+                    let pool = pool.clone();
+                    async move { super::category_jobs::refresh(&pool, net).await }
+                },
+            );
             let state = state.clone();
             let cfg = PeriodicCfg::every(state.settings.market.indexes.interval)
                 .with_error_backoff(Duration::from_secs(60));
