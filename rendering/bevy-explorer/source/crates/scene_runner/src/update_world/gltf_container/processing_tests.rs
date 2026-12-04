@@ -1056,17 +1056,20 @@ fn a_reloaded_mesh_a_mesh_renderer_converted_is_converted_again() {
     assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
 }
 
-/// Whether each converted mesh in the cache has its shape, held strongly or by a collider.
+/// Whether each converted mesh in the cache has its shape.
 fn cached_shapes(app: &App) -> Vec<bool> {
     app.world()
         .resource::<SharedMeshes>()
         .by_hash
         .values()
-        .map(|data| {
-            let held = data.weak_shape.as_ref();
-            data.shape.is_some() || held.is_some_and(|shape| shape.strong_count() > 0)
-        })
+        .map(|data| data.shape.is_some())
         .collect()
+}
+
+/// Whether something still holds the unscaled shape of `mesh`.
+fn single_copy_held(app: &App, mesh: AssetId<Mesh>) -> bool {
+    let shapes = app.world().resource::<SingleColliderCopy>();
+    shapes.unscaled.get(&mesh).is_some()
 }
 
 // without a renderer a visible mesh with mask 0 builds no shape
@@ -1162,39 +1165,86 @@ fn a_lazy_trigger_node_builds_its_shape() {
     assert_eq!(cached_shapes(&app), vec![true]);
 }
 
-// with a single collider copy the cache keeps no shape alive: the collider node does
+// with a single collider copy the mesh cache keeps no shape: the collider node holds it
 #[test]
-fn a_lazy_collider_node_is_the_only_holder_of_its_weakly_cached_shape() {
+fn a_single_copy_collider_node_is_the_only_holder_of_its_shape() {
     let mut app = app();
     app.insert_resource(LazyColliderShapes);
-    app.world_mut().resource_mut::<SharedMeshes>().weak_shapes = true;
+    app.init_resource::<SingleColliderCopy>();
     let root = scene_root(&mut app);
     spawn_mesh_node(&mut app, root, "floor_collider", triangle());
 
     assert!(processed_collider_mask::<CtCollider>(&mut app, root).is_some());
-    let cached = |app: &App| {
-        let shared = app.world().resource::<SharedMeshes>();
-        shared.by_hash.values().any(|data| data.shape.is_some())
-    };
-    assert!(!cached(&app));
-    assert_eq!(cached_shapes(&app), vec![true]);
-
+    assert_eq!(cached_shapes(&app), vec![false]);
     let primitive = node(&mut app, PRIMITIVE);
+    let collider = app.world().get::<MeshCollider<CtCollider>>(primitive);
+    let Some(MeshColliderShape::Shape(_, h_mesh)) = collider.map(|c| c.shape.clone()) else {
+        panic!("the node has no mesh collider");
+    };
+    assert!(single_copy_held(&app, h_mesh.id()));
+
     app.world_mut()
         .entity_mut(primitive)
         .remove::<MeshCollider<CtCollider>>();
-    assert_eq!(cached_shapes(&app), vec![false]);
+    assert!(!single_copy_held(&app, h_mesh.id()));
 }
 
-// a mesh no node made a collider from stays without a shape under weak caching too
+// a mesh no node made a collider from builds no shape with a single collider copy either,
+// whether or not shapes are lazy
 #[test]
-fn a_lazy_visible_mesh_builds_no_weakly_cached_shape() {
-    let mut app = app();
-    app.insert_resource(LazyColliderShapes);
-    app.world_mut().resource_mut::<SharedMeshes>().weak_shapes = true;
-    let root = scene_root(&mut app);
-    spawn_mesh_node(&mut app, root, "wall", triangle());
+fn a_single_copy_visible_mesh_builds_no_shape() {
+    for lazy in [false, true] {
+        let mut app = app();
+        if lazy {
+            app.insert_resource(LazyColliderShapes);
+        }
+        app.init_resource::<SingleColliderCopy>();
+        let root = scene_root(&mut app);
+        spawn_mesh_node(&mut app, root, "wall", triangle());
 
-    assert_eq!(processed_collider_mask::<CtCollider>(&mut app, root), None);
-    assert_eq!(cached_shapes(&app), vec![false]);
+        assert_eq!(processed_collider_mask::<CtCollider>(&mut app, root), None);
+        assert_eq!(cached_shapes(&app), vec![false]);
+        let primitive = node(&mut app, PRIMITIVE);
+        let mesh = app.world().get::<Mesh3d>(primitive).unwrap().0.id();
+        assert!(!single_copy_held(&app, mesh));
+    }
+}
+
+// a model spawned after an instance rebuilt its unscaled shape takes that same copy
+#[test]
+fn a_new_instance_shares_the_shape_an_earlier_one_rebuilt() {
+    use crate::update_world::mesh_collider::{ColliderId, SceneColliderData};
+
+    let mut meshes = Assets::<Mesh>::default();
+    let h_mesh = meshes.add(triangle());
+    let mut shared = SharedMeshes::default();
+    let mut shapes = SingleColliderCopy::default();
+    let node_data = || CachedMeshData {
+        mesh: SharedMesh::Processed(ProcessedMesh(h_mesh.clone())),
+        is_skinned: false,
+        shape: None,
+        maybe_collider: None,
+    };
+
+    // instance A: its collider takes the shape its node was given
+    let mut a = node_data();
+    shared.ensure_shape(&mut a, h_mesh.id(), false, &meshes, Some(&mut shapes));
+    let shape = a.shape.take().expect("a shape for A");
+    let mut scene = SceneColliderData::default();
+    let id = ColliderId::new(SceneEntityId::new(512, 0), None, 0);
+    let collider = rapier3d_f64::prelude::ColliderBuilder::new(shape).build();
+    scene.set_collider_from(&id, collider, None, Some(h_mesh.clone()));
+
+    // its first rescale drops the unscaled shape, its second rebuilds it and keeps it
+    let scaled = |by| GlobalTransform::from(Transform::from_scale(Vec3::splat(by)));
+    scene.update_collider_transform_single_copy(&id, &scaled(2.0), &meshes, &mut shapes);
+    assert!(shapes.unscaled.get(&h_mesh.id()).is_none());
+    scene.update_collider_transform_single_copy(&id, &scaled(3.0), &meshes, &mut shapes);
+    let rebuilt = shapes.unscaled.get(&h_mesh.id());
+    let rebuilt = rebuilt.expect("A keeps the shape it rebuilt");
+
+    let mut b = node_data();
+    shared.ensure_shape(&mut b, h_mesh.id(), false, &meshes, Some(&mut shapes));
+    let shape = b.shape.expect("a shape for B");
+    assert!(std::sync::Arc::ptr_eq(&shape.0, &rebuilt.0));
 }

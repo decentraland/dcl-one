@@ -139,34 +139,61 @@ impl MeshShape {
 /// dropped after the first rescale and rebuilt from the mesh if the scale changes again.
 #[derive(Resource, Default)]
 pub struct SingleColliderCopy {
-    /// unscaled shapes by collider mesh, held weakly: colliders that need theirs again share one
-    unscaled: HashMap<AssetId<Mesh>, std::sync::Weak<dyn parry::shape::Shape>>,
+    /// the unscaled shape of each collider mesh, which only colliders and their nodes keep alive:
+    /// the one place a glTF node, a rescale and a collider added again get it from
+    pub(super) unscaled: WeakShapes<AssetId<Mesh>>,
 }
 
 impl SingleColliderCopy {
-    /// The unscaled shape of `mesh`: the copy a collider still holds, else one built from the
-    /// mesh, which the colliders asking after it share.
-    fn unscaled_shape(
+    /// The unscaled shape of the collider mesh `mesh`: the copy something still holds, else
+    /// `build`'s, which later callers share for as long as one of them holds it.
+    pub(super) fn unscaled_shape(
         &mut self,
-        mesh: &Handle<Mesh>,
-        meshes: &Assets<Mesh>,
+        mesh: AssetId<Mesh>,
+        build: impl FnOnce() -> Option<SharedShape>,
     ) -> Option<SharedShape> {
-        let held = self.unscaled.get(&mesh.id());
-        if let Some(shape) = held.and_then(std::sync::Weak::upgrade) {
-            return Some(SharedShape(shape));
+        if let Some(shape) = self.unscaled.get(&mesh) {
+            return Some(shape);
         }
-        let shape = mesh_to_parry_shape(meshes.get(mesh)?)?;
-        self.keep(mesh.id(), &shape);
+        let shape = build()?;
+        self.unscaled.insert(mesh, &shape);
         Some(shape)
     }
+}
 
-    /// `shape` is the unscaled shape of `mesh` from now on.
-    fn keep(&mut self, mesh: AssetId<Mesh>, shape: &SharedShape) {
-        if self.unscaled.len() > 256 {
-            self.unscaled.retain(|_, shape| shape.strong_count() > 0);
+/// Shapes by key, held weakly. Dead entries go when the map has doubled since the last time
+/// they went, so adding costs a scan of the map only once per doubling.
+pub(super) struct WeakShapes<K> {
+    shapes: HashMap<K, std::sync::Weak<dyn parry::shape::Shape>>,
+    /// the size at which dead entries are next dropped
+    prune_at: usize,
+}
+
+impl<K> Default for WeakShapes<K> {
+    fn default() -> Self {
+        Self {
+            shapes: HashMap::default(),
+            prune_at: Self::FIRST_PRUNE,
         }
-        self.unscaled
-            .insert(mesh, std::sync::Arc::downgrade(&shape.0));
+    }
+}
+
+impl<K> WeakShapes<K> {
+    const FIRST_PRUNE: usize = 256;
+}
+
+impl<K: std::hash::Hash + Eq> WeakShapes<K> {
+    pub(super) fn get(&self, key: &K) -> Option<SharedShape> {
+        let shape = self.shapes.get(key)?.upgrade()?;
+        Some(SharedShape(shape))
+    }
+
+    fn insert(&mut self, key: K, shape: &SharedShape) {
+        if self.shapes.len() >= self.prune_at {
+            self.shapes.retain(|_, shape| shape.strong_count() > 0);
+            self.prune_at = (self.shapes.len() * 2).max(Self::FIRST_PRUNE);
+        }
+        self.shapes.insert(key, std::sync::Arc::downgrade(&shape.0));
     }
 }
 
@@ -374,8 +401,7 @@ struct ShareScaledColliders;
 
 /// Rescaled shapes by base shape and exact scale, held weakly: instances of one mesh at one
 /// scale share a single copy.
-#[derive(Default)]
-struct ScaledShapes(HashMap<(ShapeKey, [u32; 3]), std::sync::Weak<dyn parry::shape::Shape>>);
+type ScaledShapes = WeakShapes<(ShapeKey, [u32; 3])>;
 
 /// What a scaled shape is a copy of: its mesh, which outlives a dropped unscaled shape, or else
 /// the unscaled shape itself.
@@ -401,14 +427,11 @@ fn scaled_shape(
         ),
         scale.to_array().map(f32::to_bits),
     );
-    if let Some(shape) = cache.0.get(&key).and_then(std::sync::Weak::upgrade) {
-        return SharedShape(shape);
-    }
-    if cache.0.len() > 256 {
-        cache.0.retain(|_, shape| shape.strong_count() > 0);
+    if let Some(shape) = cache.get(&key) {
+        return shape;
     }
     let shape = base.scale_ext(scale);
-    cache.0.insert(key, std::sync::Arc::downgrade(&shape.0));
+    cache.insert(key, &shape);
     shape
 }
 
@@ -762,9 +785,10 @@ impl SceneColliderData {
                         let unscaled = (size_change > COLLIDER_RESCALE_SIZE)
                             .then(|| match (&base, &mut single_copy, &source) {
                                 (Some(base), ..) => Some(base.clone()),
-                                (None, Some((meshes, shapes)), Some(source)) => {
-                                    shapes.unscaled_shape(source, meshes)
-                                }
+                                (None, Some((meshes, shapes)), Some(source)) => shapes
+                                    .unscaled_shape(source.id(), || {
+                                        meshes.get(source).and_then(mesh_to_parry_shape)
+                                    }),
                                 _ => None,
                             })
                             .flatten();
@@ -2059,9 +2083,11 @@ pub(crate) fn update_colliders<T: ColliderType>(
             MeshColliderShape::Shape(shape, h_mesh) => {
                 // a weak shape no collider holds any more is rebuilt, once for its mesh
                 let Some(shape) = shape.get().or_else(|| {
-                    single_copy
-                        .as_mut()
-                        .and_then(|shapes| shapes.unscaled_shape(h_mesh, &meshes))
+                    single_copy.as_mut().and_then(|shapes| {
+                        shapes.unscaled_shape(h_mesh.id(), || {
+                            meshes.get(h_mesh).and_then(mesh_to_parry_shape)
+                        })
+                    })
                 }) else {
                     warn!("mesh for a collider is gone from the assets; skipping");
                     continue;
@@ -2106,17 +2132,14 @@ pub(crate) fn update_colliders<T: ColliderType>(
         };
 
         // a single-copy node holds its shape weakly once the collider has it
-        let (source, weak) = match (&collider_def.shape, &mut single_copy) {
-            (MeshColliderShape::Shape(shape, h_mesh), Some(shapes)) => (
+        let (source, weak) = match &collider_def.shape {
+            MeshColliderShape::Shape(shape, h_mesh) if single_copy.is_some() => (
                 Some(h_mesh.clone()),
                 match shape {
-                    MeshShape::Strong(strong) => {
-                        shapes.keep(h_mesh.id(), strong);
-                        Some(MeshColliderShape::Shape(
-                            MeshShape::Weak(std::sync::Arc::downgrade(&strong.0)),
-                            h_mesh.clone(),
-                        ))
-                    }
+                    MeshShape::Strong(strong) => Some(MeshColliderShape::Shape(
+                        MeshShape::Weak(std::sync::Arc::downgrade(&strong.0)),
+                        h_mesh.clone(),
+                    )),
                     MeshShape::Weak(_) => None,
                 },
             ),
@@ -2716,7 +2739,7 @@ mod scaled_shape_tests {
             None,
             Vec3::splat(2.0),
         ));
-        assert!(cache.0.values().all(|shape| shape.upgrade().is_none()));
+        assert!(cache.shapes.values().all(|shape| shape.upgrade().is_none()));
         let again = scaled_shape(Some(&mut cache), &base, None, Vec3::splat(2.0));
         assert_eq!(again.as_cuboid().unwrap().half_extents.x, 2.0);
     }
@@ -2891,5 +2914,36 @@ mod scaled_shape_tests {
             let shared = std::sync::Arc::ptr_eq(&live_shape(&data, &a).0, &live_shape(&data, &b).0);
             assert_eq!(shared, share);
         }
+    }
+
+    fn ball() -> SharedShape {
+        SharedShape::ball(1.0)
+    }
+
+    // dead entries are scanned for when the map reaches its mark, which then moves to twice
+    // what is left alive
+    #[test]
+    fn dead_entries_go_when_the_map_has_doubled_since_they_last_went() {
+        let first = WeakShapes::<usize>::FIRST_PRUNE;
+        let mut cache = WeakShapes::<usize>::default();
+        let live: Vec<_> = (0..first).map(|_| ball()).collect();
+        for (key, shape) in live.iter().enumerate() {
+            cache.insert(key, shape);
+        }
+        assert_eq!(cache.prune_at, first);
+
+        // at the mark nothing is dead: the next scan waits for twice as many
+        cache.insert(first, &ball());
+        assert_eq!((cache.shapes.len(), cache.prune_at), (first + 1, 2 * first));
+        for key in first + 1..2 * first {
+            cache.insert(key, &ball());
+        }
+        assert_eq!(cache.shapes.len(), 2 * first);
+
+        // at the new mark the dead ones go, the live ones stay
+        cache.insert(2 * first, &ball());
+        assert_eq!(cache.shapes.len(), first + 1);
+        assert_eq!(cache.prune_at, 2 * first);
+        assert!(cache.get(&0).is_some());
     }
 }
