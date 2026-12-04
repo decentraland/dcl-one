@@ -5,6 +5,7 @@ import type { AutoGraphicsNotice } from '@explorer-core/engine/generated'
 import { HudApp } from '../../App'
 import { dismissToast, openPopup, resetPopups } from '../../design'
 import { AUTO_GRAPHICS_TOAST_KEY } from '../../features/autoGraphics/autoGraphicsToast'
+import { setSettingsTab } from '../../features/settings/settingsTab'
 import type { EngineSession } from '../../features/session/useEngineSession'
 import { enterAsGuest, FakeDriver, type Harness } from '../harness'
 
@@ -53,8 +54,11 @@ function renderHud(): Harness {
 const raise = (h: Harness): void => h.driver.emit({ kind: 'autoGraphics', notice: NOTICE })
 
 afterEach(() => {
-  act(() => dismissToast(AUTO_GRAPHICS_TOAST_KEY))
-  resetPopups()
+  act(() => {
+    dismissToast(AUTO_GRAPHICS_TOAST_KEY)
+    resetPopups()
+    setSettingsTab(null)
+  })
   captured.session = null
 })
 

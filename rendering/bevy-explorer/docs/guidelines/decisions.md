@@ -236,16 +236,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     cap or the present wait before it looks at the GPU time, and a GPU-bound frame shows up
     natively as present wait.
   - Descents are slow. A new controller (start, after a boundary, after a settings change)
-    reads nothing for 30 seconds. A descent starts when the median frame time over 30 seconds
-    is over 110% of the target, the CPU side is under 85% of the frame, the GPU time (where
+    reads nothing for 30 seconds. A descent starts when the median frame times of the last two 30 second readings are over
+    the target by 20% of it between them (one reading 20% over starts it alone, one marginal
+    reading does not), the CPU side is under 85% of the frame, the GPU time (where
     present) is at least the CPU side and no hold is running. Each rung is then read over 10 seconds after a 1 second settle, and
     the descent ends on the first rung whose frame is shorter than where the descent started
     (by the larger of 1.5 ms and 6%). A frame near its target is not enough by itself: after a
     descent that started just over the threshold it shows the frame eased, not that the rung
     did it. The gain is measured across rungs because frames snap to the display's refresh, so
     one rung alone may change nothing. The
-    next descent after a kept rung waits 2 minutes. A descent in which no rung helped returns
-    to where it started and is not repeated until the next boundary.
+    next descent after a kept rung waits 2 minutes. A descent in which no rung helped stays
+    on the lowest rung and none is tried until the next boundary: a trial cannot tell a rung's
+    effect from a change of load under it, and an unclear result costs quality until the next
+    teleport rather than frame time. It returns to where it started only when it shows the
+    frame pinned at the display's refresh (below).
   - It never raises graphics before a boundary: a frame held at its cap shows no headroom, so
     a climb could only be tried as a visible trial. The player's graphics come back at a
     boundary: a loading screen or teleport, leaving the world (signed out, held before it or

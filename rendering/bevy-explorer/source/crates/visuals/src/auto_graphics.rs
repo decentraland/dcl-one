@@ -1,9 +1,13 @@
 //! Auto Graphics: while the median frame time over a long reading stays over its target, the CPU
 //! does not account for it and the GPU time, where there is one, is at least the CPU side, the
-//! session's graphics are lowered one rung of a ladder at a time (`ladder`). Each rung of a
+//! session's graphics are lowered one rung of a ladder at a time (`ladder`). A descent starts when
+//! the last two readings are over the target by [`OVER_TARGET_SUM`] of it between them, so one
+//! reading that far over starts it alone and one marginal reading does not. Each rung of a
 //! descent is read over a short window, and the descent ends on the first rung that shortened the
-//! frame, measured from where it started; a descent in which no rung helped returns to where it
-//! started and is not repeated until the next boundary. The rungs, in the order measured to buy the
+//! frame, measured from where it started. A descent in which no rung helped stays on the lowest
+//! rung and none is tried until the next boundary: a trial cannot tell a rung's effect from a
+//! change of load, and an unclear result costs quality rather than frame time. It returns to where
+//! it started only when it shows the frame pinned at the display's refresh. The rungs, in the order measured to buy the
 //! most frame time on the web: shadows off (the sun's and the scene lights'), the render scale
 //! down to the player's floor (50%) in Render Resolution steps, bloom off. The lowered values are
 //! run overrides of the config (`AppConfig::override_for_run_as`, owned by
@@ -68,7 +72,10 @@ const MIN_WINDOW_FRAMES: usize = 20;
 /// A frame this long is a stall (a hidden tab, a blocked thread), not a rendering cost: it
 /// discards the reading in progress.
 const STALL_MS: f32 = 250.0;
-/// The frame is over its target, and worth a lower rung, past this multiple of the target.
+/// A descent starts when the last two readings are over the target by this share of it, summed:
+/// one reading this far over starts it alone, one marginal reading does not.
+const OVER_TARGET_SUM: f32 = 0.2;
+/// A frame pinned at a refresh period sets the display's rate past this multiple of the target.
 const OVER_TARGET: f32 = 1.1;
 /// With the CPU side at this share of the frame or more, a lower rung is not tried.
 const CPU_BOUND_SHARE: f32 = 0.85;
@@ -82,10 +89,13 @@ const RUNG_HOLD_SECONDS: f64 = 120.0;
 /// several rungs on its way down, and the message names where it ended.
 const ANNOUNCE_AFTER_SECONDS: f64 = 10.0;
 /// Where the display's refresh is not known (the web), frames pinned at one of these periods
-/// (60, 75, 90, 100, 120, 144, 165 and 240 Hz), within [`REFRESH_TOLERANCE`] and with a spread
+/// (30, 50, 60, 75, 90, 100, 120, 144, 165 and 240 Hz; a browser saving energy can hold a page to
+/// 30), within [`REFRESH_TOLERANCE`] and with a spread
 /// of at most [`PINNED_SPREAD`] of the median, are taken to be at the display's rate once a full
 /// descent of the ladder in which no rung shortened the frame has left them there.
-const REFRESH_PERIODS_HZ: [f32; 8] = [60.0, 75.0, 90.0, 100.0, 120.0, 144.0, 165.0, 240.0];
+const REFRESH_PERIODS_HZ: [f32; 10] = [
+    30.0, 50.0, 60.0, 75.0, 90.0, 100.0, 120.0, 144.0, 165.0, 240.0,
+];
 const REFRESH_TOLERANCE: f32 = 0.05;
 const PINNED_SPREAD: f32 = 0.12;
 
@@ -130,6 +140,9 @@ struct Controller {
     lower_hold_until: f64,
     /// A descent in which no rung helped has ended: none is tried again by this controller.
     gave_up: bool,
+    /// How far over the target the reading before the last was, as a share of the target; 0 when
+    /// it was not, or when no reading at this rung came right before.
+    previous_excess: f32,
     /// The frame time the display is taken to hold frames to, learned where its refresh is not
     /// known; 0 until then.
     display_ms: f32,
@@ -158,6 +171,7 @@ impl Controller {
             warm_until: now + WARMUP_SECONDS,
             lower_hold_until: 0.0,
             gave_up: false,
+            previous_excess: 0.0,
             display_ms,
             trial_spread: 0.0,
             last_target_ms: 0.0,
@@ -185,6 +199,7 @@ impl Controller {
             self.steps = from_steps;
         }
         self.phase = Phase::Steady;
+        self.previous_excess = 0.0;
         self.settle_until = now + SETTLE_SECONDS;
     }
 
@@ -249,7 +264,9 @@ impl Controller {
         let target_ms = limits.target_ms.max(self.display_ms);
         match self.phase {
             Phase::Steady => {
-                let over_target = frame_ms > target_ms * OVER_TARGET;
+                let excess = ((frame_ms - target_ms) / target_ms).max(0.0);
+                let over_target = self.previous_excess + excess >= OVER_TARGET_SUM;
+                self.previous_excess = excess;
                 let cpu_bound = cpu_ms >= frame_ms * CPU_BOUND_SHARE;
                 // with no GPU time the wall time and the CPU timers decide alone
                 let gpu_bound = gpu_ms.is_none_or(|gpu| gpu >= cpu_ms);
@@ -276,16 +293,19 @@ impl Controller {
                 // started just over it shows the frame eased, not that the rung did it
                 if helped(from_ms, frame_ms) {
                     self.phase = Phase::Steady;
+                    self.previous_excess = 0.0;
                     self.lower_hold_until = now + RUNG_HOLD_SECONDS;
                 } else if self.steps > 0 {
                     self.set_steps(self.steps - 1, now);
                 } else {
-                    // every rung was tried and none helped
+                    // every rung was tried and none helped: the load may have risen under the
+                    // trial, so the lowest rung stays, unless the frame is pinned at the
+                    // display's refresh, which no rung can move
                     self.phase = Phase::Steady;
-                    self.set_steps(from_steps, now);
+                    self.previous_excess = 0.0;
                     self.gave_up = true;
-                    if !limits.refresh_known {
-                        self.learn_display_rate(from_ms, target_ms);
+                    if !limits.refresh_known && self.learn_display_rate(from_ms, target_ms) {
+                        self.set_steps(from_steps, now);
                     }
                 }
             }
@@ -296,17 +316,19 @@ impl Controller {
     /// over the target, that a full descent of the ladder did not shorten, is taken as the
     /// display's rate, which lowering graphics cannot beat. (A frame on every second refresh of a
     /// faster display looks the same until a lower rung moves it, so the descent comes first.)
-    fn learn_display_rate(&mut self, frame_ms: f32, target_ms: f32) {
+    /// Returns whether it was.
+    fn learn_display_rate(&mut self, frame_ms: f32, target_ms: f32) -> bool {
         let pinned = REFRESH_PERIODS_HZ
             .iter()
             .any(|hz| (frame_ms * hz / 1000.0 - 1.0).abs() <= REFRESH_TOLERANCE);
-        if self.display_ms == 0.0
+        let learned = self.display_ms == 0.0
             && frame_ms > target_ms * OVER_TARGET
             && pinned
-            && self.trial_spread <= PINNED_SPREAD
-        {
+            && self.trial_spread <= PINNED_SPREAD;
+        if learned {
             self.display_ms = frame_ms;
         }
+        learned
     }
 
     /// A later frame clearly shorter than the learned period shows the display is faster.
@@ -475,7 +497,8 @@ fn held_by_another(config: &AppConfig, field: ConfigField) -> bool {
 }
 
 /// The first of the fields the ladder lowers that something else holds for the run, named as
-/// `/auto_graphics_state` reports it.
+/// `/auto_graphics_state` reports it. Only the render scale has another owner (a host, the
+/// console); the shadows and bloom arm is defensive.
 fn stopped_by(config: &AppConfig) -> Option<&'static str> {
     if held_by_another(config, ConfigField::RenderScale) {
         Some("hostRenderScale")
@@ -951,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn a_descent_in_which_nothing_helps_is_not_repeated_until_a_boundary() {
+    fn a_descent_in_which_nothing_helps_stays_on_the_lowest_rung_until_a_boundary() {
         let mut controller = controller();
         let mut now = 0.0;
         let mut previous = 10;
@@ -965,10 +988,8 @@ mod tests {
             previous = steps;
         }
         assert_eq!(descents, 1);
-        assert_eq!(
-            (controller.steps(), controller.phase()),
-            (10, Phase::Steady)
-        );
+        // the lowest rung stays: the trial cannot rule out a load that rose under it
+        assert_eq!((controller.steps(), controller.phase()), (0, Phase::Steady));
         assert!(controller.gave_up);
         // a boundary makes a new controller, which tries again
         let mut next = Controller::new(10, now, 0.0);
@@ -978,6 +999,31 @@ mod tests {
             lowered |= next.frame(now, 30.0, 10.0, None, LIMITS) < 10;
         }
         assert!(lowered);
+    }
+
+    #[test]
+    fn one_marginal_reading_does_not_start_a_descent_and_two_in_a_row_do() {
+        // 18.4 ms is 10.4% over the 60 fps target
+        let marginal = 18.4;
+        let mut controller = controller();
+        let mut now = 0.0;
+        // a marginal reading between readings at the target
+        while now < 300.0 {
+            let slow = (WARMUP_SECONDS + WINDOW_SECONDS..WARMUP_SECONDS + 2.0 * WINDOW_SECONDS)
+                .contains(&now);
+            let frame_ms = if slow { marginal } else { CAP_MS };
+            now += f64::from(frame_ms) / 1000.0;
+            assert_eq!(controller.frame(now, frame_ms, 8.0, None, LIMITS), 10);
+        }
+        let started = now;
+        let lowest = run(&mut controller, &mut now, started + 45.0, |_| {
+            (marginal, 8.0)
+        });
+        assert_eq!(lowest, 10, "lowered on the first marginal reading");
+        let lowest = run(&mut controller, &mut now, started + 75.0, |_| {
+            (marginal, 8.0)
+        });
+        assert!(lowest < 10, "not lowered on the second");
     }
 
     #[test]
