@@ -5,7 +5,10 @@ use dcl_types::{scene_response_channel, SceneResourceCounters, SceneResponseRece
 use std::{collections::HashSet, sync::atomic::AtomicU32, time::Duration};
 use tokio::{
     io::{DuplexStream, ReadHalf, WriteHalf},
-    sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
+    sync::{
+        mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
+        oneshot,
+    },
 };
 
 // a broken expectation fails the test instead of hanging it
@@ -19,6 +22,13 @@ struct FakeLauncher {
     // launches that fail before any succeeds again
     failures: AtomicU32,
     next_pid: AtomicU32,
+    paused: Mutex<Option<PausedLaunch>>,
+}
+
+struct PausedLaunch {
+    started: oneshot::Sender<()>,
+    cancelled: oneshot::Sender<()>,
+    cleaned: oneshot::Receiver<()>,
 }
 
 impl FakeLauncher {
@@ -28,6 +38,7 @@ impl FakeLauncher {
             launched,
             failures: AtomicU32::new(0),
             next_pid: AtomicU32::new(1),
+            paused: Mutex::new(None),
         };
         (Arc::new(launcher), hosts)
     }
@@ -38,7 +49,17 @@ impl Launch for FakeLauncher {
         &self,
         _endpoint: String,
         command: HostCommand,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> futures_util::future::BoxFuture<'_, anyhow::Result<HostLink>> {
+        if let Some(paused) = self.paused.lock().unwrap().take() {
+            return Box::pin(async move {
+                let _ = paused.started.send(());
+                shutdown.wait_for(|requested| *requested).await?;
+                let _ = paused.cancelled.send(());
+                paused.cleaned.await?;
+                Err(anyhow::anyhow!("cancelled host start"))
+            });
+        }
         if self
             .failures
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
@@ -182,7 +203,7 @@ fn scene_id(entity: u32) -> u64 {
 
 fn pool(placement: Placement) -> (HostPool, UnboundedReceiver<FakeHost>, Arc<FakeLauncher>) {
     let (launcher, launched) = FakeLauncher::new();
-    let pool = HostPool::new(HostOptions { placement }, launcher.clone());
+    let pool = HostPool::new(HostOptions { placement }, launcher.clone(), false);
     (pool, launched, launcher)
 }
 
@@ -419,26 +440,77 @@ async fn three_failed_spawns_with_no_host_running_report_the_pool_as_unavailable
     );
     assert!(!pool.unavailable());
 
-    // the running host is lost, and the next start fails too
+    // Failures while the other host was ready do not carry into the outage.
     drop(host);
     let (lost, _) = delivered(&mut receiver).await;
     assert_eq!(lost, scene_id(3));
-    launcher.failures.store(1, Ordering::SeqCst);
-    let _failed = place(&pool, &responses, [7]);
+    launcher.failures.store(3, Ordering::SeqCst);
+    let _first_two = place(&pool, &responses, [7, 8]);
+    assert_eq!(
+        spawn_failures(&mut receiver, 2).await,
+        [7, 8].map(scene_id).into()
+    );
+    assert!(!pool.unavailable());
+    let _third = place(&pool, &responses, [9]);
     assert_eq!(
         spawn_failures(&mut receiver, 1).await,
-        [7].map(scene_id).into()
+        [9].map(scene_id).into()
     );
     eventually(|| pool.unavailable()).await;
     let exits = pool.drain_exits();
-    assert_eq!(exits.len(), 7);
+    assert_eq!(exits.len(), 9);
     assert_eq!(
         exits
             .iter()
             .filter(|exit| exit.reason == HostExitReason::Spawn && exit.scenes.len() == 1)
             .count(),
-        6
+        8
     );
+}
+
+#[tokio::test]
+async fn per_scene_shutdown_waits_for_startup_cleanup() {
+    let (launcher, _launched) = FakeLauncher::new();
+    let pool = HostPool::new(
+        HostOptions {
+            placement: Placement::PerScene,
+        },
+        launcher.clone(),
+        true,
+    );
+    let (responses, mut receiver) = scene_response_channel();
+    let (started, wait_for_start) = oneshot::channel();
+    let (cancelled, wait_for_cancel) = oneshot::channel();
+    let (cleaned, wait_for_cleanup) = oneshot::channel();
+    *launcher.paused.lock().unwrap() = Some(PausedLaunch {
+        started,
+        cancelled,
+        cleaned: wait_for_cleanup,
+    });
+    let _starting = place(&pool, &responses, [1]);
+    tokio::time::timeout(TIMEOUT, wait_for_start)
+        .await
+        .unwrap()
+        .unwrap();
+
+    launcher.failures.store(3, Ordering::SeqCst);
+    let _failed = place(&pool, &responses, [2, 3, 4]);
+    tokio::time::timeout(TIMEOUT, wait_for_cancel)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        spawn_failures(&mut receiver, 3).await,
+        [2, 3, 4].map(scene_id).into()
+    );
+    assert!(!pool.shutdown_ready());
+    let (later, _renderer) = new_scene(5, &responses);
+    assert!(pool.place(later).is_err());
+
+    cleaned.send(()).unwrap();
+    assert_eq!(spawn_failures(&mut receiver, 1).await, [scene_id(1)].into());
+    eventually(|| pool.shutdown_ready()).await;
+    assert_eq!(pool.drain_exits().len(), 4);
 }
 
 // set in the copy of this test binary that plays the engine
@@ -469,8 +541,9 @@ fn engine_with_a_printing_host() {
             ],
         };
         // the host exits without connecting
+        let (_shutdown, receiver) = tokio::sync::watch::channel(false);
         assert!(ProcessLauncher
-            .launch(ipc_socket_name(), command)
+            .launch(ipc_socket_name(), command, receiver)
             .await
             .is_err());
     });
@@ -514,7 +587,11 @@ async fn a_host_s_output_is_cut_per_line_and_rate_limited() {
     let long = "x".repeat(10_000);
     let lines = (0..300).map(|n| format!("{n}\n")).collect::<String>();
     let output = format!("{long}\n{lines}tail");
-    let (logged, events) = capture_host_log(output.into_bytes()).await;
+    let (logged, events) = capture_host_log(log_host_output(
+        std::io::Cursor::new(output.into_bytes()),
+        7,
+    ))
+    .await;
 
     let first = &logged[0];
     assert_eq!(first.len(), "[scene host 7] ".len() + 4096);
@@ -525,8 +602,28 @@ async fn a_host_s_output_is_cut_per_line_and_rate_limited() {
     assert!(events.iter().all(|line| !line.contains('\n')));
 }
 
-/// Runs `log_host_output` over `bytes` and returns the messages it logged.
-async fn capture_host_log(bytes: Vec<u8>) -> (Vec<String>, Vec<String>) {
+#[tokio::test]
+async fn dropped_output_is_reported_while_the_stream_remains_open() {
+    let (mut writer, reader) = tokio::io::duplex(2048);
+    writer.write_all(&b"line\n".repeat(300)).await.unwrap();
+    let (_, events) = capture_host_log(async {
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), log_host_output(reader, 7))
+                .await
+                .is_err()
+        );
+    })
+    .await;
+    assert!(events
+        .iter()
+        .any(|line| line.contains("output lines dropped")));
+    drop(writer);
+}
+
+/// Captures the log messages emitted by the supplied future.
+async fn capture_host_log(
+    run: impl std::future::Future<Output = ()>,
+) -> (Vec<String>, Vec<String>) {
     use bevy::log::tracing_subscriber::{fmt::MakeWriter, layer::SubscriberExt};
     #[derive(Clone, Default)]
     struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -555,7 +652,7 @@ async fn capture_host_log(bytes: Vec<u8>) -> (Vec<String>, Vec<String>) {
             .with_target(false),
     );
     let _guard = bevy::log::tracing::subscriber::set_default(subscriber);
-    log_host_output(std::io::Cursor::new(bytes), 7).await;
+    run.await;
     let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     let events = text.lines().map(str::to_owned).collect::<Vec<_>>();
     let logged = events
@@ -577,7 +674,8 @@ async fn only_the_launched_host_s_own_connection_is_taken() {
         program: "/bin/sh".into(),
         args: vec!["-c".into(), "sleep 2".into()],
     };
-    let launching = tokio::spawn(ProcessLauncher.launch(endpoint.clone(), command));
+    let (_shutdown, receiver) = tokio::sync::watch::channel(false);
+    let launching = tokio::spawn(ProcessLauncher.launch(endpoint.clone(), command, receiver));
 
     // another process of the same user reaches the endpoint first
     let mut impostor = tokio::time::timeout(TIMEOUT, async {

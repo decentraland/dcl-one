@@ -510,6 +510,40 @@ async fn an_aged_reservation_gets_released_capacity_before_new_readers() {
 }
 
 #[tokio::test]
+async fn cancelling_an_aged_reservation_wakes_a_bypass_waiter() {
+    use std::{
+        future::Future,
+        task::{Context, Wake, Waker},
+    };
+
+    #[derive(Default)]
+    struct WakeFlag(AtomicBool);
+
+    impl Wake for WakeFlag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let budget = FrameBudget::new(3);
+    let held = budget.reserve(2, Duration::ZERO).await;
+    let mut aged = Box::pin(budget.reserve(2, Duration::ZERO));
+    assert!(futures_util::poll!(aged.as_mut()).is_pending());
+
+    let wake_flag = Arc::new(WakeFlag::default());
+    let waker = Waker::from(Arc::clone(&wake_flag));
+    let mut context = Context::from_waker(&waker);
+    let bypass = budget.reserve(1, HOST_FRAME_READ_TIMEOUT);
+    tokio::pin!(bypass);
+    assert!(bypass.as_mut().poll(&mut context).is_pending());
+
+    drop(aged);
+    assert!(wake_flag.0.load(Ordering::Relaxed));
+    assert!(bypass.as_mut().poll(&mut context).is_ready());
+    drop(held);
+}
+
+#[tokio::test]
 async fn returning_readers_cannot_overtake_a_queued_large_frame() {
     let budget = FrameBudget::new(3);
     let first = budget.reserve(2, Duration::ZERO).await;

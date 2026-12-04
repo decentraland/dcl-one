@@ -26,7 +26,8 @@ The engine validates every frame the native sidecar sends: a frame it cannot rea
 sidecar, and a sidecar speaks only for the scenes the engine gave it. Scenes that share a sidecar
 rely on V8 isolation between them. With `--scene-hosts per-scene` no two scenes share one, and
 losing a sidecar ends only its scene (`crates/dcl_deno_ipc/src/pool.rs`). Both processes run
-under the same OS identity. Restricting arbitrary native code also requires OS sandbox policy.
+under the same OS identity. Where OS policy permits it, native code in the sidecar can signal
+the engine or access its open descriptors. Restricting that access requires OS sandbox policy.
 
 ## Rules
 
@@ -52,14 +53,14 @@ its reply-channel limit or produces a response above the frame size bound.
 
 Host readers reserve twice the frame length against a 3 GiB accounting budget before reading
 its body. Capacity is released when the decoded message is handed on or its read is abandoned.
-Smaller frames can proceed while a larger reservation waits.
+Smaller frames can use available capacity for up to 10 seconds before a waiting reader joins
+the FIFO queue. Its total wait also depends on earlier holders releasing their frames.
 
 The engine accepts the connection from the process it started. It delivers responses only for
 scenes it assigned to that host and honors `SystemApi` only while the host's system scene is
 live. A killed scene's final responses can arrive for a short retention period. The engine drops
-new immediate RPCs and snapshot comparisons for that scene. It counts responses for unassigned
-scenes, unauthorized `SystemApi` messages, and IPC data from hosts in
-`dcl_deno_ipc::rejected_host_messages`, with one warning per connection.
+new immediate RPCs and snapshot comparisons for that scene. It records a warning on the first rejected host message per connection, including responses
+for unassigned scenes and unauthorized `SystemApi` messages.
 
 A per-scene host waits for space in the renderer's bounded response queue. Shared headless drops
 a response when the queue is full. Desktop ends the shared connection. The engine also ends a

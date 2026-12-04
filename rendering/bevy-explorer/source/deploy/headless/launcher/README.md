@@ -47,9 +47,10 @@ for the scene starts it in a new host. `reason` is `exit` when the process ended
 connection, `protocol` when the engine ended it over a message or because it read nothing the
 engine sent for 10 seconds, and `spawn` when it could not be
 started. The engine exits with status 1 only after three host starts in a row fail while no
-other host is running. A removed scene's host process is ended once the scene's 5-second kill
-grace period is over, and reported to nobody. With the default
-`shared`, losing the one host process exits the engine with status 1, as before. The `starting`
+other host is running. The engine allows 10 seconds from scene removal before ending its host, giving the host
+time to receive the removal and finish its own 5-second grace period. A normal removal emits
+no host-loss event. With the default `shared`, losing the host exits the orchestrated engine
+with status 1. The `starting`
 event names the mode in `sceneHosts`.
 
 Orchestrators that manage the process themselves can skip the CLI and resolve the engine

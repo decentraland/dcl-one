@@ -790,7 +790,7 @@ pub(crate) fn initialize_scene(
         }
 
         let wake = SceneWake::default();
-        let (main_sx, kill_guard) = spawn_scene(
+        let spawned = spawn_scene(
             context.crdt_store.clone(),
             scene_context,
             crdt_context.to_bits(),
@@ -804,6 +804,19 @@ pub(crate) fn initialize_scene(
             scene_origin,
             wake.clone(),
         );
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let (main_sx, kill_guard) = match spawned {
+            Ok(handle) => handle,
+            Err(error) => {
+                error!("{root:?}: failed to start scene sandbox: {error:#}");
+                context.state = SceneState::Broken;
+                commands.entity(root).remove::<SceneLoading>();
+                continue;
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (main_sx, kill_guard) = spawned;
 
         context.inspected = inspected;
         // set last_sent so the scene doesn't get extreme starvation priority
