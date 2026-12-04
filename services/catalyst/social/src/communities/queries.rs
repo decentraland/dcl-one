@@ -1420,7 +1420,7 @@ mod tests {
         for offset in [0usize, 2, 4, 6] {
             let page = Pagination {
                 limit: 2,
-                offset: offset as i64,
+                offset: i64::try_from(offset).unwrap(),
             };
             let (communities, community_total) = list(
                 &pool,
