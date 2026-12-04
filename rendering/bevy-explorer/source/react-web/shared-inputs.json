@@ -11968,7 +11968,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSession.test.ts",
-      "sha256": "3ada9a7913485a56369dae9e8b6135b7041d801135656d71237a7e43ec47d472"
+      "sha256": "1d9c429b40e76eec532ff12de98577fcc40b8375956f79965b16c7859f6a57e6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSettings.test.ts",
@@ -12357,7 +12357,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "1c8ab9b09b74afc45d7dee776630b2934680242462d664c391dec1b52edab7b9"
+      "sha256": "af16e2a2ad3a831383c269fbb2fc8c6202aacc2ba82972ebf2251edff72693d3"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",

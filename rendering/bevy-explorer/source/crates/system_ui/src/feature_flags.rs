@@ -6,7 +6,7 @@ use common::{
     feature_flags::{FeatureFlags, FlagsSource},
     rpc::RpcResultSender,
 };
-use system_bridge::{FeatureFlag, FeatureFlagPayload, FeatureFlagVariant, SystemApi};
+use system_bridge::{FeatureFlag, SystemApi};
 
 pub struct FeatureFlagsApiPlugin;
 
@@ -45,20 +45,15 @@ fn answer_feature_flags(
 fn flag(flags: &FeatureFlags, name: String) -> FeatureFlag {
     FeatureFlag {
         on: flags.is_on(&name),
-        variant: flags.variant(&name).map(|variant| FeatureFlagVariant {
-            name: variant.name,
-            enabled: variant.enabled,
-            payload: variant.payload.map(|payload| FeatureFlagPayload {
-                kind: payload.kind,
-                value: payload.value,
-            }),
-        }),
+        variant: flags.variant(&name),
         name,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use system_bridge::FeatureFlagVariant;
+
     use super::*;
 
     /// The flags as `ff` forces them once read: `-*` reads nothing and settles on the first frame.
@@ -90,7 +85,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_waits_for_the_flags_and_is_answered_once() {
+    fn a_request_waits_for_the_flags_and_is_answered_once_in_the_order_asked() {
         let mut app = App::new();
         app.add_event::<SystemApi>()
             .insert_resource(FeatureFlags::default())
@@ -101,43 +96,35 @@ mod tests {
             FlagsSource::Pending
         );
         let known = common::feature_flags::FLAGS[0];
-        let mut early = ask(&mut app, &[known]);
+        let asked = ["not-a-flag", known];
+        let mut early = ask(&mut app, &asked);
         app.update();
         app.update();
         assert!(early.try_recv().is_err());
 
-        // the flags are read: the waiting request is answered, and nothing is left waiting
-        app.world_mut().insert_resource(settled_flags("-*"));
+        // the flags are read: the waiting request is answered in the order asked, a name the
+        // client doesn't read is off, and nothing is left waiting
+        app.world_mut()
+            .insert_resource(settled_flags(&format!("-*,{known}:tips")));
         app.update();
-        assert_eq!(early.try_recv().ok(), Some(vec![off(known)]));
+        let forced = FeatureFlag {
+            name: known.to_owned(),
+            on: true,
+            variant: Some(FeatureFlagVariant {
+                name: "tips".to_owned(),
+                enabled: true,
+                payload: None,
+            }),
+        };
+        assert_eq!(
+            early.try_recv().ok(),
+            Some(vec![off("not-a-flag"), forced.clone()])
+        );
         assert!(app.world().resource::<WaitingForFlags>().0.is_empty());
 
         // once read, a request is answered on the frame it comes in
         let mut late = ask(&mut app, &[known]);
         app.update();
-        assert_eq!(late.try_recv().ok(), Some(vec![off(known)]));
-    }
-
-    #[test]
-    fn answers_each_name_in_order_as_ff_forces_it_and_a_name_not_read_is_off() {
-        let known = common::feature_flags::FLAGS[0];
-        let flags = settled_flags(&format!("-*,{known}:tips"));
-        let answer: Vec<_> = ["not-a-flag", known]
-            .into_iter()
-            .map(|name| flag(&flags, name.to_owned()))
-            .collect();
-        assert_eq!(answer[0], off("not-a-flag"));
-        assert_eq!(
-            answer[1],
-            FeatureFlag {
-                name: known.to_owned(),
-                on: true,
-                variant: Some(FeatureFlagVariant {
-                    name: "tips".to_owned(),
-                    enabled: true,
-                    payload: None,
-                }),
-            }
-        );
+        assert_eq!(late.try_recv().ok(), Some(vec![forced]));
     }
 }

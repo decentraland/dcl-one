@@ -2099,8 +2099,9 @@ export interface GetFeatureFlagsRequest {
   names: string[]
 }
 
-/** `flags` follows the order asked; a name the engine doesn't read is off with no variant. It is
- *  null when the engine could not say (an older engine, or the read failed). */
+/** `flags` follows the order asked; a name the engine doesn't read is off with no variant, and so is
+ *  every flag when the engine's flags read failed. It is null when the engine could not answer (an
+ *  older engine without the call, or the call threw). */
 export interface FeatureFlagsMessage {
   kind: 'featureFlags'
   requestId: number
