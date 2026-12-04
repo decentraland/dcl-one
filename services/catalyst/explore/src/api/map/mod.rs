@@ -135,6 +135,9 @@ pub(crate) fn busy(what: &'static str) -> Response {
 
 pub struct Grid {
     pub tiles: HashMap<String, Tile>,
+    /// Canonical UTF-8 JSON body (`{"ok":true,"data":{...}}`), shared directly
+    /// by unfiltered `/v2/tiles` responses without re-serializing the grid.
+    pub raw_v2_body: Arc<Vec<u8>>,
     /// The grid's stamp (`/v2/tiles/info`'s `lastUpdatedAt`, ms): it moves
     /// only when the body changes.
     pub last_updated_at: i64,
@@ -167,6 +170,19 @@ struct TilesDocument {
 }
 
 impl Grid {
+    fn parse_json(
+        body: &[u8],
+        etag: Option<&str>,
+    ) -> anyhow::Result<(HashMap<String, Tile>, [u8; 32])> {
+        let doc: TilesDocument = serde_json::from_slice(body).context("tiles document")?;
+        anyhow::ensure!(doc.ok, "tiles document has ok=false");
+        anyhow::ensure!(!doc.data.is_empty(), "tiles document has no tiles");
+        let digest = etag
+            .and_then(|e| <[u8; 32]>::try_from(hex::decode(e).ok()?).ok())
+            .unwrap_or_else(|| Sha256::digest(body).into());
+        Ok((doc.data, digest))
+    }
+
     /// Parses a stored `{ok, data: {"x,y": tile}}` document. Its digest is
     /// the row's `etag` when that is one (a build stored it), else the
     /// SHA-256 of `body` as stored, never a re-serialization of the grid.
@@ -176,14 +192,10 @@ impl Grid {
         fetched_at: NaiveDateTime,
         etag: Option<&str>,
     ) -> anyhow::Result<Self> {
-        let doc: TilesDocument = serde_json::from_slice(body).context("tiles document")?;
-        anyhow::ensure!(doc.ok, "tiles document has ok=false");
-        anyhow::ensure!(!doc.data.is_empty(), "tiles document has no tiles");
-        let digest = etag
-            .and_then(|e| <[u8; 32]>::try_from(hex::decode(e).ok()?).ok())
-            .unwrap_or_else(|| Sha256::digest(body).into());
+        let (tiles, digest) = Self::parse_json(body, etag)?;
         Ok(Self::from_parts(
-            doc.data,
+            tiles,
+            Arc::new(body.to_vec()),
             last_updated_at,
             fetched_at,
             digest,
@@ -195,12 +207,20 @@ impl Grid {
         last_updated_at: i64,
         fetched_at: NaiveDateTime,
     ) -> Self {
-        let digest = Sha256::digest(build::canonical_body(&tiles)).into();
-        Self::from_parts(tiles, last_updated_at, fetched_at, digest)
+        let raw_v2_body = build::canonical_body(&tiles);
+        let digest = Sha256::digest(&raw_v2_body).into();
+        Self::from_parts(
+            tiles,
+            Arc::new(raw_v2_body),
+            last_updated_at,
+            fetched_at,
+            digest,
+        )
     }
 
     fn from_parts(
         tiles: HashMap<String, Tile>,
+        raw_v2_body: Arc<Vec<u8>>,
         last_updated_at: i64,
         fetched_at: NaiveDateTime,
         digest: [u8; 32],
@@ -245,6 +265,7 @@ impl Grid {
         let overlay_version = tiles::overlay_version(&land_version, &tiles);
         Self {
             tiles,
+            raw_v2_body,
             last_updated_at,
             fetched_at,
             digest,
@@ -585,7 +606,14 @@ pub async fn fetch_stored(pool: &PgPool) -> anyhow::Result<Option<Grid>> {
         flate2::read::GzDecoder::new(body_gzip.as_slice())
             .read_to_end(&mut body)
             .context("inflating the stored grid")?;
-        Grid::from_json(&body, last_updated_at, fetched_at, etag.as_deref())
+        let (tiles, digest) = Grid::parse_json(&body, etag.as_deref())?;
+        Ok(Grid::from_parts(
+            tiles,
+            Arc::new(body),
+            last_updated_at,
+            fetched_at,
+            digest,
+        ))
     })
     .await
     .context("grid load task")??;
@@ -1021,7 +1049,9 @@ async fn publish(
         return Ok(served(state));
     }
     let stamp = next_stamp(expected.as_ref().map(|r| r.stamp), now.timestamp_millis());
-    let gz = tokio::task::spawn_blocking(move || gzip(&body))
+    let raw_v2_body = Arc::new(body);
+    let body_for_gz = Arc::clone(&raw_v2_body);
+    let gz = tokio::task::spawn_blocking(move || gzip(&body_for_gz))
         .await
         .context("grid gzip task")??;
     anyhow::ensure!(!ctx.is_cancelled(), "cancelled before storing the grid");
@@ -1069,10 +1099,11 @@ async fn publish(
     };
     // Indexing the grid and hashing its versions walks every tile: off the
     // async workers, as the load path does.
-    let grid =
-        tokio::task::spawn_blocking(move || Grid::from_parts(tiles, stamp, built_at, digest))
-            .await
-            .context("indexing the built grid")?;
+    let grid = tokio::task::spawn_blocking(move || {
+        Grid::from_parts(tiles, raw_v2_body, stamp, built_at, digest)
+    })
+    .await
+    .context("indexing the built grid")?;
     state.map.install_newer(grid);
     if state.map.last_updated_at() == stamp {
         state

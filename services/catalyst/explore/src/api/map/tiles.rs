@@ -245,6 +245,15 @@ fn js_number(s: &str) -> Option<f64> {
     (!n.is_nan()).then_some(n)
 }
 
+fn covers_all_tiles(tq: &TileQuery, bounds: Option<(i32, i32, i32, i32)>) -> bool {
+    match (tq.bbox, bounds) {
+        (None, _) | (Some(_), None) => true,
+        (Some((x1, x2, y1, y2)), Some((bx1, bx2, by1, by2))) => {
+            x1 <= bx1 && x2 >= bx2 && y1 <= by1 && y2 >= by2
+        }
+    }
+}
+
 /// `bounds` is the grid's extent: a bbox is clamped to it, so every bbox
 /// covering the grid keys as no bbox and every disjoint one as empty.
 fn canonical_key(
@@ -455,6 +464,9 @@ async fn serve_tiles(
         http_cache::DEFAULT_SWR,
     ) {
         return r;
+    }
+    if !legacy && tq.fields.is_none() && covers_all_tiles(&tq, grid.bounds) {
+        return cached_json(Arc::clone(&grid.raw_v2_body), last, &key);
     }
     if let Some(body) = state.map.cached_tiles(&key) {
         return cached_json(body, last, &key);
@@ -1061,13 +1073,15 @@ mod tests {
             chrono::Utc::now().naive_utc(),
         ));
         let barrier = Arc::new(tokio::sync::Barrier::new(16));
+        let q = Arc::new(query(&[("include", "x,y")]));
         let calls: Vec<_> = (0..16)
             .map(|_| {
                 let state = state.clone();
                 let barrier = barrier.clone();
+                let q = Arc::clone(&q);
                 tokio::spawn(async move {
                     barrier.wait().await;
-                    serve_tiles(&state, &HeaderMap::new(), &HashMap::new(), false)
+                    serve_tiles(&state, &HeaderMap::new(), &q, false)
                         .await
                         .status()
                 })
@@ -1097,7 +1111,7 @@ mod tests {
             .unwrap();
         let started = tokio::time::Instant::now();
         // Three misses on one key: two wait behind the first one's flight.
-        let (headers, q) = (HeaderMap::new(), HashMap::new());
+        let (headers, q) = (HeaderMap::new(), query(&[("include", "x,y")]));
         let misses =
             futures::future::join_all((0..3).map(|_| serve_tiles(&state, &headers, &q, false)))
                 .await;
@@ -1116,6 +1130,41 @@ mod tests {
                     && line.ends_with(" 3")),
             "{scrape}"
         );
+    }
+
+    #[tokio::test]
+    async fn unfiltered_v2_tiles_serves_raw_body_without_building() {
+        let state = crate::api::tests_support::state_without_db().await;
+        let grid =
+            super::super::Grid::from_tiles(versioned_tiles(), 42, chrono::Utc::now().naive_utc());
+        let expected = Arc::clone(&grid.raw_v2_body);
+        state.map.set(grid);
+        let _taken = state
+            .map
+            .tile_builds()
+            .acquire_many(u32::try_from(MAX_CONCURRENT_BUILDS).unwrap())
+            .await
+            .unwrap();
+        for q in [
+            HashMap::new(),
+            query(&[("include", "bogus")]),
+            query(&[("x1", "-10"), ("x2", "20"), ("y1", "-10"), ("y2", "20")]),
+        ] {
+            let resp = serve_tiles(&state, &HeaderMap::new(), &q, false).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let etag = resp.headers()[header::ETAG].clone();
+            let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), expected.as_slice());
+            let mut cond = HeaderMap::new();
+            cond.insert(header::IF_NONE_MATCH, etag);
+            assert_eq!(
+                serve_tiles(&state, &cond, &q, false).await.status(),
+                StatusCode::NOT_MODIFIED
+            );
+        }
+        assert_eq!(state.map.tiles_builds(), 0);
     }
 
     /// Two tiles whose ids sort differently as strings and as numbers.
