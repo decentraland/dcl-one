@@ -708,11 +708,14 @@ fn a_body_that_exhausted_its_fallback_reports_failure_to_the_renderer_host() {
     let reports: Vec<_> = world
         .resource_mut::<Events<AvatarLoadReport>>()
         .drain()
+        .filter(|report| report.scene_state().is_some())
         .collect();
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].owner, owner);
-    assert_eq!(reports[0].body_shape, body.as_str());
-    assert_eq!(reports[0].state, LoadingState::FinishedWithError);
+    assert_eq!(
+        reports[0].scene_state(),
+        Some((LoadingState::FinishedWithError, body.as_str()))
+    );
     assert!(world.get::<RetryRenderAvatar>(owner).is_none());
 }
 
@@ -1085,7 +1088,10 @@ fn a_body_failure_waits_for_its_fallback_before_reporting_a_terminal_error() {
 
     world.run_system_once(update_render_avatar).unwrap();
 
-    assert!(world.resource::<Events<AvatarLoadReport>>().is_empty());
+    assert!(world
+        .resource::<Events<AvatarLoadReport>>()
+        .iter_current_update_events()
+        .all(|report| report.scene_state().is_none()));
     assert!(world.get::<RetryRenderAvatar>(owner).is_some());
     assert_eq!(
         AvatarLoadFailures::body(world.get::<AvatarLoadFailures>(owner), body),
@@ -1351,6 +1357,206 @@ fn take_load_reports(
         .collect()
 }
 
+#[test]
+fn avatar_load_stages_identify_the_assembly_that_finished() {
+    let mut app = app_with_avatar_scenes();
+    let world = app.world_mut();
+    let model = usable_body_gltf(world);
+    let owner = world
+        .spawn((
+            Transform::default(),
+            PrimaryUser::default(),
+            AvatarShape(PbAvatarShape::default()),
+            AvatarSelection {
+                scene: None,
+                shape: AvatarShape(PbAvatarShape::default()),
+                automatic_delete: true,
+                disable_dither: false,
+            },
+        ))
+        .id();
+    let mut cursor = bevy::ecs::event::EventCursor::default();
+    world.run_system_once(update_render_avatar).unwrap();
+    let requested = take_load_reports(world, &mut cursor);
+    assert!(
+        matches!(requested.as_slice(), [AvatarLoadReport { owner: resolving, stage: AvatarLoadStage::Resolving, .. }] if *resolving == owner)
+    );
+
+    register_test_body(world, base_wearables::default_bodyshape_urn(), model);
+    world.run_system_once(update_render_avatar).unwrap();
+    let build = avatar_build(world, owner);
+    let loading = take_load_reports(world, &mut cursor);
+    assert!(loading.iter().any(|report| report.owner == owner
+        && matches!(report.stage, AvatarLoadStage::Loading { build: actual, outfit_key: Some(_), .. } if actual == build)));
+
+    world.run_system_once(spawn_scenes).unwrap();
+    app.update();
+    let world = app.world_mut();
+    world.run_system_once(process_avatar).unwrap();
+    assert!(world.get::<AvatarProcessed>(build).is_some());
+    let finished = take_load_reports(world, &mut cursor);
+    assert!(finished.iter().any(|report| report.owner == owner
+        && matches!(report.stage, AvatarLoadStage::Finished { build: actual, .. } if actual == build)));
+}
+
+#[cfg(feature = "explorer")]
+#[test]
+fn account_switch_reuses_the_rendered_avatar_until_an_outline_change_rebuilds_it() {
+    use scene_runner::initialize_scene::{LiveScenes, PortableScenes, ScenePointers};
+
+    let mut app = app_with_avatar_scenes();
+    app.init_resource::<LiveScenes>()
+        .init_resource::<PortableScenes>()
+        .init_resource::<ScenePointers>()
+        .add_systems(
+            Update,
+            (
+                update_base_avatar_shape,
+                select_avatar,
+                retag_avatars_on_style_change,
+                update_render_avatar,
+                spawn_scenes,
+                process_avatar,
+            )
+                .chain(),
+        );
+    let body = usable_body_gltf(app.world_mut());
+    let body_urn = base_wearables::default_bodyshape_urn();
+    register_test_body(app.world_mut(), body_urn.clone(), body);
+    let profile = |address: &str| {
+        let mut profile = UserProfile::default();
+        profile.content.eth_address = address.to_owned();
+        profile.content.user_id = Some(address.to_owned());
+        profile.content.avatar.body_shape = Some(body_urn.to_string());
+        profile.content.avatar.wearables.clear();
+        profile
+    };
+    let first = "0x0000000000000000000000000000000000000001";
+    let second = "0x0000000000000000000000000000000000000002";
+    let owner = app
+        .world_mut()
+        .spawn((Transform::default(), PrimaryUser::default(), profile(first)))
+        .id();
+    let mut cursor = Default::default();
+    let mut stages = |app: &mut App| {
+        let mut stages = Vec::new();
+        // The scene spawner instantiates the body after Update; the next Update processes it.
+        for _ in 0..3 {
+            app.update();
+            for report in take_load_reports(app.world(), &mut cursor) {
+                assert_eq!(report.owner, owner);
+                stages.push(report.stage);
+            }
+        }
+        stages
+    };
+    let completed = |stages: &[AvatarLoadStage]| match stages {
+        [AvatarLoadStage::Resolving, AvatarLoadStage::Loading {
+            build,
+            outfit_key: Some(key),
+            ..
+        }, AvatarLoadStage::Finished {
+            build: finished, ..
+        }] if build == finished => (*build, *key),
+        _ => panic!("expected one completed player build, got {stages:?}"),
+    };
+    let (original, key) = completed(&stages(&mut app));
+    app.world_mut().entity_mut(owner).remove::<UserProfile>();
+    assert!(stages(&mut app).is_empty());
+    app.world_mut().entity_mut(owner).insert(profile(second));
+    assert!(matches!(
+        stages(&mut app).as_slice(),
+        [AvatarLoadStage::Resolving, AvatarLoadStage::Unchanged]
+    ));
+    assert_eq!(app.world().get::<AvatarShape>(owner).unwrap().0.id, second);
+    assert!(app.world().get::<AvatarProcessed>(original).is_some());
+
+    let mut config = app.world_mut().resource_mut::<AppConfig>();
+    config.graphics.avatar_outline = !config.graphics.avatar_outline;
+    let (rebuilt, rebuilt_key) = completed(&stages(&mut app));
+    assert_ne!(rebuilt, original);
+    assert_eq!(rebuilt_key, key);
+    assert!(app.world().get::<AvatarProcessed>(rebuilt).is_some());
+}
+
+#[test]
+fn scene_selection_never_supplies_an_outfit_key_even_when_it_matches_the_player() {
+    let mut app = app_with_avatar_scenes();
+    let world = app.world_mut();
+    let model = usable_body_gltf(world);
+    register_test_body(world, base_wearables::default_bodyshape_urn(), model);
+    let scene = world.spawn_empty().id();
+    let owner = world
+        .spawn((
+            Transform::default(),
+            PrimaryUser::default(),
+            AvatarShape(PbAvatarShape::default()),
+            AvatarSelection {
+                scene: Some(scene),
+                shape: AvatarShape(PbAvatarShape::default()),
+                automatic_delete: true,
+                disable_dither: false,
+            },
+        ))
+        .id();
+    world.run_system_once(update_render_avatar).unwrap();
+    let reports = take_load_reports(world, &mut Default::default());
+    assert!(reports.iter().any(|report| report.owner == owner
+        && matches!(
+            report.stage,
+            AvatarLoadStage::Loading {
+                outfit_key: None,
+                ..
+            }
+        )));
+}
+
+#[test]
+fn restoring_a_refreshed_profile_reuses_the_rendered_outfit_key() {
+    let mut app = app_with_avatar_scenes();
+    let world = app.world_mut();
+    let model = usable_body_gltf(world);
+    register_test_body(world, base_wearables::default_bodyshape_urn(), model);
+    let base = AvatarShape(PbAvatarShape::default());
+    let other = AvatarShape(PbAvatarShape {
+        skin_color: Some(Color3 {
+            r: 0.1,
+            g: 0.2,
+            b: 0.3,
+        }),
+        ..default()
+    });
+    let owner = world
+        .spawn((Transform::default(), PrimaryUser::default(), base.clone()))
+        .id();
+    let scene = world.spawn_empty().id();
+    let mut cursor = Default::default();
+    let mut build = |world: &mut World, scene, shape| {
+        world.entity_mut(owner).insert(AvatarSelection {
+            scene,
+            shape,
+            automatic_delete: true,
+            disable_dither: false,
+        });
+        world.run_system_once(update_render_avatar).unwrap();
+        take_load_reports(world, &mut cursor)
+            .into_iter()
+            .find_map(|report| match report.stage {
+                AvatarLoadStage::Loading { outfit_key, .. } => Some(outfit_key),
+                _ => None,
+            })
+            .expect("the changed selection should build a new avatar")
+    };
+    let own = build(world, None, base.clone()).expect("player outfit");
+    assert_eq!(build(world, Some(scene), other.clone()), None);
+    // The profile system re-inserts AvatarShape when it refreshes, even if its contents are identical.
+    world.entity_mut(owner).insert(base.clone());
+    assert_eq!(build(world, None, base), Some(own));
+    world.entity_mut(owner).insert(other.clone());
+    let changed = build(world, None, other).expect("changed player outfit");
+    assert_ne!(changed, own);
+}
+
 fn exercise_gltf_fallback(
     failure: BodyGltfFailure,
     exhaust_fallback: bool,
@@ -1439,7 +1645,7 @@ fn exercise_gltf_fallback(
     assert!(
         reports
             .iter()
-            .all(|report| report.state != LoadingState::FinishedWithError),
+            .all(|report| !matches!(report.stage, AvatarLoadStage::Failed { .. })),
         "{failure:?}"
     );
 
@@ -1467,7 +1673,7 @@ fn exercise_gltf_fallback(
     assert!(
         reports
             .iter()
-            .all(|report| report.state != LoadingState::FinishedWithError),
+            .all(|report| !matches!(report.stage, AvatarLoadStage::Failed { .. })),
         "{failure:?}"
     );
 
@@ -1480,11 +1686,14 @@ fn exercise_gltf_fallback(
         reports.extend(take_load_reports(app.world(), &mut cursor));
         let errors: Vec<_> = reports
             .iter()
-            .filter(|report| report.state == LoadingState::FinishedWithError)
+            .filter(|report| matches!(report.stage, AvatarLoadStage::Failed { .. }))
             .collect();
         assert_eq!(errors.len(), 1, "{failure:?}");
         assert_eq!(errors[0].owner, owner);
-        assert_eq!(errors[0].body_shape, requested.as_str());
+        assert_eq!(
+            errors[0].scene_state(),
+            Some((LoadingState::FinishedWithError, requested.as_str()))
+        );
         assert!(app.world().get::<RetryRenderAvatar>(owner).is_none());
     } else {
         assert!(app.world().get::<AvatarLoaded>(fallback_build).is_some());
@@ -1505,10 +1714,9 @@ fn exercise_gltf_fallback(
         ));
         assert!(reports
             .iter()
-            .all(|report| report.state != LoadingState::FinishedWithError));
+            .all(|report| !matches!(report.stage, AvatarLoadStage::Failed { .. })));
         assert!(reports.iter().any(|report| report.owner == owner
-            && report.body_shape == default_body.as_str()
-            && report.state == LoadingState::Finished));
+            && report.scene_state() == Some((LoadingState::Finished, default_body.as_str()))));
     }
     (app, owner, reports)
 }

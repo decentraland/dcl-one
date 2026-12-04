@@ -20,6 +20,58 @@
   gap: var(--dcl-space-24);
 }
 
+.placeCards {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--dcl-space-24);
+}
+
+/* The translucent place surfaces are shown on the design canvas. */
+.placeComparison {
+  background-color: var(--dcl-neutrals-pale-black);
+  padding: var(--dcl-space-16);
+}
+
+.placeCards > div {
+  display: grid;
+  gap: var(--dcl-space-12);
+  width: min(358px, 100%);
+}
+
+.placeCards h3 {
+  margin: 0;
+}
+
+.placeFriends {
+  display: flex;
+  align-items: center;
+}
+
+.placeFriends > :not(:first-child) {
+  margin-inline-start: calc(-1 * var(--dcl-space-8));
+}
+
+.placeFriendsCount {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: var(--dcl-space-24);
+  height: var(--dcl-space-24);
+  border-radius: 50%;
+  background: var(--dcl-neutrals-shadow);
+  color: var(--dcl-neutrals-white);
+  font-size: var(--dcl-font-size-body-xs);
+}
+
+.placeFavorite {
+  color: var(--dcl-brand-ruby);
+}
+
+.placeFavorite > path {
+  stroke: var(--dcl-neutrals-white);
+}
+
 /* A stack whose items keep their own width up to the stage's, padding included: a bar too wide for the stage
    scrolls inside it instead of widening the page. */
 .rows {
