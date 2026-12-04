@@ -15332,11 +15332,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsCalendar.module.css",
-      "sha256": "1465cfae54a503c80794e3f66dac9cbcd8c6f735ed5909cacacf3cb5009da510"
+      "sha256": "81e6ca1942931cbdb49b8c6cdfccbfd0b304d3d91fa569d7295fe051317a5bcc"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsCalendar.tsx",
-      "sha256": "7fc307cd069a71190bda67032025d8ee1713d92130a482b93c41d244091ab6a5"
+      "sha256": "a607306b1d41deeae16a8f76e4c7fbfa7c476bc1b48b31bb20477e9b649d7f24"
     },
     {
       "path": "library/ui/apps/hud/features/events/EventsPage.module.css",
@@ -16000,11 +16000,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/SceneLoadingOverlay.module.css",
-      "sha256": "3b148f36c23cfd00fc11156694359f5aaaed25135b9174b09f60f04c2e68adfc"
+      "sha256": "16cb8e0fad751d63ea32c413627f8142e8c6f84ab4ccb208186a290d1dafc967"
     },
     {
       "path": "library/ui/apps/hud/features/session/SceneLoadingOverlay.tsx",
-      "sha256": "3fd4b4175d9bbf7ae880b85deefeeb264e78b2779f72ecc2be778fd060650d74"
+      "sha256": "1f282440430f7cd0ad99639fd5e87614cc27536055ad2946757e454eab0d80ca"
     },
     {
       "path": "library/ui/apps/hud/features/session/SessionContext.tsx",
@@ -16308,7 +16308,7 @@
     },
     {
       "path": "library/ui/apps/hud/styles/tokens.css",
-      "sha256": "bd129d46d6a94264c743b8fa65cc73365424665ac62f570b288c6b258f4bf4df"
+      "sha256": "87511edced79d1716452b8470bb367d36300db1d3489c67fd997968d89b34742"
     },
     {
       "path": "library/ui/apps/hud/test/armedButton.test.tsx",
@@ -16636,7 +16636,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/events.test.tsx",
-      "sha256": "f161683fb5681a56741b3839c3394c54fb6273c1b52e6dcb3b4ed6e5ea21cffd"
+      "sha256": "f8a5fd8996a1c7d2b20dbaa3784f345464dbf3b41868cd6fedfadd6cc47e7e73"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/eventsStore.test.ts",
@@ -16968,7 +16968,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/loadingScreen.test.tsx",
-      "sha256": "a571169bb1830959bd0b6bdb197c3598bab4e79acad764235c05f2398c9c733d"
+      "sha256": "68329f39fb6fc8f41f1fcf7b9e13e83bd68b91247f61fbdee0d48dc52597de43"
     },
     {
       "path": "library/ui/apps/hud/test/lobbyRail.test.ts",
@@ -44250,6 +44250,21 @@
     {
       "from": "library/ui/apps/hud/features/session/SceneLoadingOverlay.tsx",
       "to": "library/ui/apps/hud/lib/bindingLabels.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/SceneLoadingOverlay.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/SceneLoadingOverlay.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/session/SceneLoadingOverlay.tsx",
+      "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
     {

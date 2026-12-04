@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { PaginationDots } from './PaginationDots'
 
@@ -45,6 +46,19 @@ describe('PaginationDots', () => {
       render(<PaginationDots count={2} current={1} onSelect={onSelect} />)
       fireEvent.click(screen.getByRole('button', { name: 'Go to slide 2' }))
       expect(onSelect).toHaveBeenCalledWith(1)
+    })
+
+    it('should reach each dot by Tab and ask for its page with Enter or Space', async () => {
+      const user = userEvent.setup()
+      const onSelect = vi.fn()
+      render(<PaginationDots count={3} current={0} onSelect={onSelect} />)
+      await user.tab()
+      expect(screen.getByRole('button', { name: 'Go to slide 1' })).toHaveFocus()
+      await user.tab()
+      await user.keyboard('{Enter}')
+      await user.tab()
+      await user.keyboard(' ')
+      expect(onSelect.mock.calls).toEqual([[1], [2]])
     })
 
     it('should render buttons that do not submit a surrounding form', () => {
