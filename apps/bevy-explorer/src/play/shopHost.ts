@@ -7,9 +7,8 @@ import { hostApiOptions, shopClient as webShopClient } from './shop/api/host'
 import { createShopClient, type ShopClient } from '@shop/api/shop'
 import type { ShopSigner } from '@shop/api/signer'
 import { AUTH_CHAIN_HEADER_PREFIX, AUTH_METADATA_HEADER, AUTH_TIMESTAMP_HEADER, buildRequestPayload } from '@web-core/auth/signerCore'
-import { getStoredLogin, rootAddress, type StoredLogin } from '@explorer-core/features/auth/sso'
-import { localSigner, type SignMessage } from '@explorer-core/features/editorHost/host/sign'
-import { inShell, shellRequest } from '@explorer-core/lib/shell'
+import type { StoredLogin } from '@explorer-core/features/auth/sso'
+import type { SignMessage } from '@explorer-core/features/editorHost/host/sign'
 import { ShopCreditMark } from '@dcl/one-ui'
 import { shopReads as webShopReads } from '../../../sites/src/features/shop/discovery/reads'
 import { hostOr as webHostOr } from '@dcl/one-ui/apps/shop/flags'
@@ -20,15 +19,13 @@ import { readBannedNames as webReadBannedNames } from '../../../sites/src/featur
 import type { WalletKind } from '@dcl/one-ui/apps/shop/session'
 
 /**
- * The login that signs here. In the web shell it is the shell's: the shell keeps the key and signs, and hands this page
- * only the public identity. Elsewhere (a page that holds its own sign-in) it is the one stored, guest sign-out included.
+ * What signing needs: the shell, the stored login and the local signer. Sites renders this module on the server too (it
+ * is its `@shop-host`), and these read `window` as they load, so they load only once a request is signed, in a browser.
  */
-async function activeLogin(): Promise<StoredLogin | null> {
-  return inShell ? shellRequest<StoredLogin | null>('identity') : getStoredLogin()
-}
+const signing = () => Promise.all([import('@explorer-core/lib/shell'), import('@explorer-core/features/auth/sso'), import('@explorer-core/features/editorHost/host/sign')])
 
 /**
- * Signs as exactly `address`, the HUD's login, as Places' signed reads do: with the active login (activeLogin), its key
+ * Signs as exactly `address`, the HUD's login, as Places' signed reads do: with the active login (the shell's, or the stored one), its key
  * used only where it is kept (the shell signs each request; this page never reads it). A login whose chain's root
  * (SIGNER) isn't `address` signs nothing: the signer throws, so the request is never sent, signed by another account or
  * read without a signature.
@@ -36,7 +33,10 @@ async function activeLogin(): Promise<StoredLogin | null> {
 export function accountSigner(address: string): () => Promise<ShopSigner> {
   return async () => {
     const owner = address.toLowerCase()
-    const login = await activeLogin()
+    const [{ inShell, shellRequest }, { getStoredLogin, rootAddress }, { localSigner }] = await signing()
+    // The login that signs. In the web shell it is the shell's: the shell keeps the key and signs, and hands this page
+    // only the public identity. Elsewhere (a page that holds its own sign-in) it is the one stored, guest sign-out included.
+    const login = await (inShell ? shellRequest<StoredLogin | null>('identity') : getStoredLogin())
     if (!login || rootAddress(login.identity).toLowerCase() !== owner) throw new Error('Sign in again to continue.')
     const signMessage: SignMessage = inShell ? (signer, message) => shellRequest<string>('sign', { signer, message }) : localSigner(login.identity)
     return {
