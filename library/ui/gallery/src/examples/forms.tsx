@@ -710,7 +710,8 @@ export const formEntries: GalleryEntry[] = [
   {
     name: 'RangeSlider',
     group: 'Forms',
-    summary: "Figma's slider-range-bar: two handles over one track, the range between them in action/primary.",
+    summary:
+      "Figma's slider-range-bar: two handles over one track, the range between them in action/primary.",
     components: ['RangeSlider'],
     examples: [
       {
@@ -873,9 +874,16 @@ function RangeSliderExample() {
           high={range.high}
           lowLabel="Minimum"
           highLabel="Maximum"
-          onChange={(handle, value) => setRange(current => ({ ...current, [handle]: value }))}
+          onChange={(handle, value) => setRange((current) => ({ ...current, [handle]: value }))}
         />
-        <RangeSlider low={20} high={70} disabled lowLabel="Minimum, disabled" highLabel="Maximum, disabled" onChange={() => {}} />
+        <RangeSlider
+          low={20}
+          high={70}
+          disabled
+          lowLabel="Minimum, disabled"
+          highLabel="Maximum, disabled"
+          onChange={() => {}}
+        />
       </div>
     </div>
   )
