@@ -59,6 +59,17 @@ pub struct NodeConfig {
     #[arg(long, env = "INDEX_METRICS_BIND", default_value = "127.0.0.1:5008")]
     pub index_metrics_bind: String,
 
+    /// The standalone profile-images process's listener: `/metrics` and its
+    /// health checks (`/health`, `/health/live`, `/health/ready`). Loopback by
+    /// default; it also accepts another address, for a cluster that probes or
+    /// scrapes the worker from outside its pod and restricts access to it.
+    #[arg(
+        long,
+        env = "PROFILE_IMAGES_METRICS_BIND",
+        default_value = "127.0.0.1:5009"
+    )]
+    pub profile_images_metrics_bind: String,
+
     #[arg(
         long,
         env = "STORAGE_ROOT_FOLDER",

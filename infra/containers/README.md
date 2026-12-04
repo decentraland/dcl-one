@@ -9,6 +9,7 @@ are external. Explorer images: pipeline.
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
+| `image-profile-images` (`foundation-profile-images:nix`, in `legacyPackages`) | `catalyst profile-images`; `avatar_render` under lavapipe | `/data` (`serve`'s blobs), `/tmp`; PostgreSQL |
 | `services/catalyst/scene-supervisor/Dockerfile` | `catalyst-scene-supervisor` (9090), the scene pod's sidecar | `/run/scene-control`, `/run/scene-supervisor` |
 
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
@@ -51,6 +52,48 @@ are external. Explorer images: pipeline.
   `/var/run/secrets/tokens`. `scene-supervisor-images.yml` builds and smoke-tests both
   architectures and publishes to `QUAY_SCENE_SUPERVISOR_REPOSITORY`.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
+- Profile pictures are drawn by `catalyst profile-images`, a process beside `serve`
+  ([decision](../../docs/adr/2026-12-01-profile-image-worker.md)). The APIs image does not carry its
+  renderer, the Explorer's `avatar_render`; the profile-images image does (`.#image-profile-images`,
+  `infra/containers/profile-images.nix`, AMD64 and ARM64): the same `catalyst`, the renderer and its
+  scene sidecar built by `infra/packages/avatar-render.nix`, and Mesa's software Vulkan driver, lavapipe,
+  so it needs no GPU. Run it from the same commit as the APIs image. It sets
+  `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
+  and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
+  mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its entrypoint is `tini`, which runs
+  `catalyst` and reaps the renderer's script sidecar: the renderer does not wait for it, so each run would
+  otherwise leave a zombie under `catalyst`. Its home directory is `/data`, as the APIs
+  image's, and Mesa's shader cache defaults to a folder under the home directory, so the image sets
+  `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep it off `serve`'s volume. It also needs `DATABASE_URL` (after
+  `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
+  host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
+  `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
+  `PROFILE_IMAGES_METRICS_BIND` (`127.0.0.1:5009`), answers `/metrics` and its health checks: `/health`
+  and `/health/live` while the process is up, and `/health/ready` with 200 once the worker has reached
+  the database and 503 with the reason before that, while the database is unreachable and after a
+  renderer that could not start. A probe or a scraper outside the pod cannot reach a loopback address:
+  set the bind to the pod's (`0.0.0.0:5009`), as for Pulse and the message router, and restrict access
+  to that port. Set
+  `PROFILE_IMAGES_RENDER_ENABLED=true` on `serve` only where such a worker runs: `serve` then queues a
+  picture nobody stored and waits for the worker, and answers 503 while none draws it. Each such wait holds
+  one of `serve`'s 16 picture productions for up to 25 s, so with the switch on and the worker down,
+  pictures the origin could serve and the warming of listed faces answer 503 too. A drawn picture does not
+  age out, so set `PROFILE_IMAGES_CACHE_MAX_BYTES` on the worker as well as on `serve` (0, the default,
+  keeps every picture ever drawn): each process evicts only after its own writes, the worker after the
+  pictures it draws and `serve` after the origin's pictures it copies. Several workers on
+  one database are safe, and each runs one renderer process at a time: capacity is the number of workers,
+  which an autoscaler (KEDA) is to set from the backlog (the job table, or the workers' gauges
+  `profile_images_jobs_open` and `profile_images_jobs_oldest_due_seconds`). `PROFILE_IMAGES_RENDER_MAX_CONCURRENT`
+  is gone and is ignored where it is still set. Keep one worker up where `serve` has
+  `PROFILE_IMAGES_RENDER_ENABLED`: a reader waits 25 s at most, and deployments stop queuing jobs once no
+  worker was seen for seven days. `tooling/profile-images-smoke.py` runs `serve` and this image that way,
+  on one PostgreSQL and one blob volume, and draws two real profiles through `serve`'s route: one queued by
+  its deployment, one by its reader (the ARM run of `profile-images-benchmark.yml`).
+  On a host without a GPU set `PROFILE_IMAGES_RENDER_BATCH=1`: measured under software Vulkan, one avatar to
+  a run draws a backlog 2.4 to 3.6 times faster than the default runs of eight.
+  On a stop signal the worker lets its renderer finish for 20 s and then gives its jobs back, so
+  allow it at least 30 s before it is killed (scaling in included): a killed worker's jobs wait for their
+  leases, the renderer's time limit plus a minute.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
   `POST /cast-presenter-service/presentations` does not answer 503
