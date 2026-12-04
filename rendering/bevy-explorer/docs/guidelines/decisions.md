@@ -1591,18 +1591,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   landings; Unity plays the glider's at 1.0. The engine knows a movement sound only by its file,
   so it cannot tell a glider sound from a step. This holds until the volume is a protocol field
   beside `MovementAnimation.sounds`, which the scene sets per sound.
-- **Movement sounds fall as exact `1 / d` to 32 m, then on Unity's last curve segment to 50 m.**
-  unity-explorer's avatar audio sources
-  (`Explorer/Assets/DCL/Audio/Avatar/AvatarAudioController.prefab`, both `AudioSource`s:
-  `rolloffMode` 2, custom, `MinDistance` 1, `MaxDistance` 50) key
-  `rolloffCustomCurve` at each doubling of distance, time 0.02 to 0.64 (1 m to 32 m), value
-  halving from 1 to 1/32, and interpolate between keys. `Rolloff::InverseDistance` follows
-  `1 / d` itself there, the function those keys sample. From 32 m it is the same cubic Hermite as
-  the curve's last segment: the curve's time is `d / MaxDistance`, so its tangents are already in
-  gain per unit of `d / 50` and carry over unchanged. `END_SLOPE` (-0.09812785) is the in-tangent
-  of the key at time 1, value 0. `START_SLOPE` is the exact slope of `1 / d` at 32 m in those
-  units, -50 / 32² = -0.0488281, where the key at time 0.64 carries -0.04884758 (0.04% apart),
-  so the fade leaves `1 / d` without a kink.
+- **Movement sounds fall as exact `1 / d` to 32 m, then fade to silence at 50 m.**
+  unity-explorer keys the movement sounds' rolloff at each doubling of distance from 1 m to
+  32 m, gain halving from 1 to 1/32, and interpolates between the keys; here the gain between
+  them is `1 / d` itself. From 32 m both fade to 0 at 50 m on the same cubic Hermite, except its
+  starting slope: here it is the exact slope of `1 / d` at 32 m in gain per unit of `d / 50`,
+  -50 / 32² = -0.0488281, where unity-explorer's key carries -0.04884758 (0.04% apart), so the
+  fade leaves `1 / d` without a kink.
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the

@@ -2919,9 +2919,8 @@ impl Rolloff {
     /// The fade from `1 / d` to silence: a cubic Hermite from `1 / 32` at 32 m to 0 at 50 m, its
     /// slopes in gain per unit of `d / 50`. `START_SLOPE` is the slope of `1 / d` at 32 m
     /// (`-50 / 32²`), so the fade joins `1 / d` without a kink. `END_SLOPE` is the tangent of the
-    /// curve's end at 50 m in the same units (about -0.002 gain per metre), its source recorded in
-    /// `docs/guidelines/decisions.md`. The gain reaches zero at 50 m still falling, so the sound
-    /// ends there instead of lingering just above silence.
+    /// curve's end at 50 m in the same units (about -0.002 gain per metre): the gain reaches zero
+    /// at 50 m still falling, so the sound ends there instead of lingering just above silence.
     fn fade(distance: f32) -> f32 {
         const START_SLOPE: f32 = -Rolloff::MIN_DISTANCE * Rolloff::MAX_DISTANCE
             / (Rolloff::FADE_DISTANCE * Rolloff::FADE_DISTANCE);
