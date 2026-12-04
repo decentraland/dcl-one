@@ -3,10 +3,7 @@ use std::{f32::consts::FRAC_PI_2, time::Duration};
 use bevy::{
     platform::collections::HashMap,
     prelude::*,
-    render::{
-        mesh::{skinning::SkinnedMesh, VertexAttributeValues},
-        render_asset::RenderAssetUsages,
-    },
+    render::mesh::{skinning::SkinnedMesh, VertexAttributeValues},
 };
 
 use common::{sets::SceneSets, structs::AppConfig};
@@ -22,8 +19,11 @@ use crate::{
     gltf_resolver::GltfMeshResolver,
     renderer_context::RendererSceneContext,
     scene_spawn_slice::{mark_waiting, InstantiationBudget},
-    update_world::material::{
-        MaterialPrepaid, MeshMaterial3dLoading, PbMaterialComponent, NEW_MATERIAL_COST,
+    update_world::{
+        gltf_container::{SceneResourceLookup, SharedMeshes},
+        material::{
+            MaterialPrepaid, MeshMaterial3dLoading, PbMaterialComponent, NEW_MATERIAL_COST,
+        },
     },
     SceneEntity,
 };
@@ -247,7 +247,7 @@ fn with_tangents(mut mesh: Mesh) -> Mesh {
     mesh
 }
 
-pub fn update_mesh(
+pub(crate) fn update_mesh(
     mut commands: Commands,
     pending_primitives: Query<PrimitiveData, With<PendingPrimitive>>,
     new_primitives: Query<
@@ -266,6 +266,9 @@ pub fn update_mesh(
     scenes: Query<&RendererSceneContext>,
     config: Res<AppConfig>,
     mut gltf_mesh_resolver: GltfMeshResolver,
+    mut shared_meshes: ResMut<SharedMeshes>,
+    mut lookups: Query<&mut SceneResourceLookup>,
+    asset_server: Res<AssetServer>,
     mut budget: InstantiationBudget,
 ) {
     // removals first: a renderer removed and added again in one tick is attached below, and
@@ -309,15 +312,23 @@ pub fn update_mesh(
                     commands.entity(ent).remove::<PendingPrimitive>();
                     continue;
                 };
-                let Ok(maybe_mesh) = gltf_mesh_resolver.resolve_mesh(src, &scene.hash, name) else {
+                let Ok(maybe_mesh) =
+                    gltf_mesh_resolver.resolve_mesh_with_skin(src, &scene.hash, name)
+                else {
                     warn!("failed to load gltf for mesh");
                     commands.entity(ent).remove::<PendingPrimitive>();
                     continue;
                 };
-                let Some(h_mesh) = maybe_mesh else {
+                let Some((h_mesh, skinned_by_node)) = maybe_mesh else {
                     commands.entity(ent).try_insert(RetryMeshDefinition);
                     continue;
                 };
+                // its joints belong to the node's skin, which a MeshRenderer does not have
+                if skinned_by_node {
+                    warn!("mesh {name} of {src} is skinned by a node; a MeshRenderer does not draw it");
+                    commands.entity(ent).remove::<PendingPrimitive>();
+                    continue;
+                }
                 Some(h_mesh)
             }
             _ => None,
@@ -433,16 +444,29 @@ pub fn update_mesh(
                 let Some(h_mesh) = gltf_mesh.take() else {
                     continue;
                 };
-                // the shared settings load MAIN_WORLD only, since the resolver's other
-                // consumers (colliders, raycasts) read the mesh cpu-side and never upload
-                if let Some(mesh) = meshes.get_mut(h_mesh.id()) {
-                    mesh.asset_usage |= RenderAssetUsages::RENDER_WORLD;
-                }
+                let mut no_lookup = SceneResourceLookup::default();
+                let lookup = match lookups.get_mut(scene_ent.root) {
+                    Ok(lookup) => lookup.into_inner(),
+                    Err(_) => &mut no_lookup,
+                };
+                let Some((mesh, ..)) = shared_meshes.get_or_convert(
+                    &h_mesh,
+                    false,
+                    true,
+                    false,
+                    lookup,
+                    false,
+                    &mut meshes,
+                    &asset_server,
+                ) else {
+                    warn!("gltf mesh is not loaded");
+                    continue;
+                };
                 // remove skin if mesh changed
-                if maybe_existing_mesh.map(|me| &me.0) != Some(&h_mesh) {
+                if maybe_existing_mesh.map(|me| &me.0) != Some(mesh.handle()) {
                     commands.entity(ent).remove::<SkinnedMesh>();
                 }
-                h_mesh
+                mesh.handle().clone()
             }
         };
         commands.entity(ent).try_insert(Mesh3d(handle));

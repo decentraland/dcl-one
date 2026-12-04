@@ -22,9 +22,10 @@ import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
 import { itemAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
+import { LAND_NETWORKS } from "@shop/land/contracts";
 import { catalogTransport, ShopHarness, type SessionKind } from "@/features/shop/discovery/fixtures";
 import ChromeNavBridge from "@/features/components/chrome/ChromeNavBridge";
-import ShopChrome, { shopTabs } from "./ShopChrome";
+import ShopChrome, { navSetFor, shopTabs } from "./ShopChrome";
 import ShopCreditsChip from "./ShopCreditsChip";
 import { formatCreditsBalance } from "@shop/credits/balance-query";
 
@@ -74,6 +75,13 @@ describe("the Shop frame", () => {
   it("lists the unified Shop's sections, the event only when one runs, My Items not in the iOS web view", () => {
     expect(shopTabs({ iap: false, eventLabel: null }).map((t) => t.id)).toEqual(["overview", "collectibles", "my-items"]);
     expect(shopTabs({ iap: true, eventLabel: "Halloween" }).map((t) => t.id)).toEqual(["overview", "event", "collectibles"]);
+  });
+
+  it("adds LAND between Collectibles and My Items for a visitor with the Marketplace, as the design's tabs bar, never in the iOS web view", () => {
+    expect(shopTabs({ iap: false, eventLabel: null, marketplace: true }).map((t) => t.id)).toEqual(["overview", "collectibles", "lands", "my-items"]);
+    expect(shopTabs({ iap: false, eventLabel: null, marketplace: true }).find((t) => t.id === "lands")?.href).toBe("/shop/lands");
+    expect(shopTabs({ iap: true, eventLabel: null, marketplace: true }).map((t) => t.id)).not.toContain("lands");
+    expect(shopTabs({ iap: false, eventLabel: null, marketplace: false }).map((t) => t.id)).not.toContain("lands");
   });
 
   it("omits an event section when the event label contains only whitespace", () => {
@@ -178,6 +186,24 @@ describe("the Shop frame", () => {
     window.history.pushState({}, "", "/?view=mobile-iap");
     await chrome("/shop/overview");
     expect(screen.queryByRole("link", { name: /buy credits/i })).toBeNull();
+  });
+
+  it("keeps LAND's browse and token page in the Shop's row, and every token action (a LAND's too) in the Marketplace's", () => {
+    const land = Object.values(LAND_NETWORKS)[0]!.land.toLowerCase();
+    expect(navSetFor("/shop/lands")).toBe("shop");
+    expect(navSetFor(`/shop/token/${land}/123`)).toBe("shop");
+    expect(navSetFor(`/shop/token/${land}/123/sell`)).toBe("marketplace");
+    expect(navSetFor(`/shop/token/${land}/123/transfer`)).toBe("marketplace");
+    expect(navSetFor("/shop/accounts/0x1")).toBe("marketplace");
+  });
+
+  it("shows Buy Credits on LAND's browse, in the Shop's row, to a visitor with the Marketplace", async () => {
+    onTestFinished(marketplaceOn());
+    await chrome("/shop/lands", "web3");
+    const subnav = screen.getAllByTestId("subnav")[0]!;
+    expect(subnav).toHaveAttribute("data-set", "shop");
+    expect(within(subnav).getAllByRole("link", { name: /buy credits/i }).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("market-announcement")).toBeNull();
   });
 
   it("shows the Marketplace's tabs on its pages only to a visitor who has it; Settings is the Shop's", async () => {

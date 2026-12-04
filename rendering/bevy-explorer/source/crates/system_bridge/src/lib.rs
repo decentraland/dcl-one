@@ -245,6 +245,9 @@ pub enum SystemApi {
     GetPlatformBanStream(RpcStreamSender<PlatformBanNotice>),
     /// What Auto Graphics lowered, once for each time it settles on lower graphics.
     GetAutoGraphicsStream(RpcStreamSender<AutoGraphicsNotice>),
+    /// The local user's scene or world ban for the current scene: now, then again on every
+    /// change.
+    GetSceneBanStream(RpcStreamSender<SceneBanNotice>),
     SetInteractableArea(Vec4),
     GetMicState(RpcResultSender<MicState>),
     SetMicEnabled(bool),

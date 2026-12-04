@@ -608,7 +608,7 @@ function Hud({ integratedGpu, host }: { integratedGpu: GpuAdapterInfo | null; ho
           — the world <ProfileCard> — can read useSession(). */}
       <PopupHost />
       <ToastHost />
-      <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} />
+      <ConnectivityFeedback state={session.connectivity.state} retry={session.connectivity.retry} exit={exitApplication} sceneBanned={session.minimap.sceneBan != null} />
       <LoadingFailure loading={loadingShown} advances={session.loadingAdvances} state={session.connectivity.state} />
       <NotificationToastHost notifications={session.notifications} friends={session.friends} voiceChat={session.voiceChat} chat={session.chat} />
       <VoiceChatToasts />

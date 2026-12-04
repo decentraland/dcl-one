@@ -46,6 +46,7 @@ import type {
   ProximityEvent,
   ReactionData,
   SatelliteView,
+  SceneBanNotice,
   SceneLoadingUi,
   SetAvatarData,
   SetSinglePermission,
@@ -263,6 +264,9 @@ export type BevyApiInterface = {
   /** What Auto Graphics lowered, once each time it settles on lower graphics. Optional: absent on
    *  runtimes whose SystemApi predates it. */
   getAutoGraphicsStream?: () => Promise<AsyncIterable<AutoGraphicsNotice>>
+  /** The local user's scene or world ban for the current scene: now, then again on every change.
+   *  Optional: absent on runtimes whose SystemApi predates it. */
+  getSceneBanStream?: () => Promise<AsyncIterable<SceneBanNotice>>
   /** Answer a password prompt; `password: null` = the player gave up. */
   setWorldPassword?: (body: { password: string | null }) => void
   setPermanentPermission: (body: SetPermanentPermissionBody) => void
