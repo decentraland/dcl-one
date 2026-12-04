@@ -1,31 +1,48 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  animationGrounded, AnimationParameters, LocomotionClip, nextSlideBlend, PlayedClip, SLIDE_ANGLE, SLIDE_FADE, slopeContact,
+  animationGrounded, AnimationParameters, LocomotionClip, nextSlideBlend, PlayedClip, SLIDE_FADE, slopeContact,
 } from '../src/animation-parameters'
 import { Animator, Pose } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
+import { beginTick } from '../src/clock'
+import { GRAVITY, SLIDE_ANGLE, STUCK_PRESS_SPEED } from '../src/constants'
 import { GlideProp } from '../src/glide-prop'
+import { initParameters } from '../src/parameters'
+import { nextSlope, noSlope, Slope } from '../src/slope'
+import { animationVerticalSpeed, initialVState, slideResync, verticalTick } from '../src/vertical'
 
 const ANIM = 'assets/animations/'
 const DT = 1 / 60
+const G = -GRAVITY.y
 
-// One tick of what the scene knows about the ground: the angle of a steep face the capsule rests on (0: none), whether
-// the model stands on the ground, the distance moved over the tick (m) and the vertical speed (m/s).
-type Tick = { steepAngle: number; grounded: boolean; moved: number; vy: number }
+// One tick of what the scene knows: the angle of the steep face the avatar rests on (0: none), the speed (m/s) it moved
+// at since the last tick, whether the model stands on the ground, the vertical speed (m/s) the animation reads, and
+// whether a jump rises.
+type Tick = { angle: number; speed?: number; grounded: boolean; vy: number; rising?: boolean }
+
+// The slope after ticks on a face of `angle` degrees: sliding, or stuck.
+function on(angle: number, stuck = false): Slope {
+  const s = noSlope()
+  nextSlope(s, angle, 5)
+  nextSlope(s, angle, stuck ? 0 : 5)
+  return s
+}
 
 // The animation parameters and the base layer fed the slope as the scene feeds them each tick, jogging. `fall`: the
 // clip a fall state plays on the tick, as the scene picks it; `played`, the engine's last report.
 class SlopeAnimation {
   readonly parameters = new AnimationParameters()
   readonly animator = new Animator(CHARACTER_ANIMATOR)
+  readonly slope = noSlope()
   isGrounded = true
   fall: LocomotionClip | undefined = undefined
 
   update(t: Tick, played?: PlayedClip): Pose {
+    nextSlope(this.slope, t.angle, t.speed ?? 5)
     const { params } = this.parameters.update({
-      gait: 'jog', horizontalSpeed: 8, verticalSpeed: t.vy, grounded: t.grounded, jumpCount: 0, isDoubleJump: false,
-      jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, steepAngle: t.steepAngle, moved: t.moved,
+      gait: 'jog', horizontalSpeed: 8, verticalSpeed: t.vy, grounded: t.grounded, jumpCount: t.rising ? 1 : 0,
+      isDoubleJump: false, jumpStartHeight: t.rising ? 0 : undefined, glideProp: GlideProp.CLOSED, stunned: false, slope: this.slope,
     }, DT)
     this.isGrounded = params.IsGrounded === true
     const pose = this.animator.update(params, DT)
@@ -38,10 +55,10 @@ class SlopeAnimation {
 // the clip of each state the slide enters, in order.
 function slideDown(angle: number, seconds: number): [string, string][] {
   const a = new SlopeAnimation()
-  for (let i = 0; i < 30; i++) a.update({ steepAngle: 0, grounded: true, moved: 0.13, vy: 0 })
+  for (let i = 0; i < 30; i++) a.update({ angle: 0, grounded: true, vy: 0 })
   const entered: [string, string][] = []
   for (let i = 1; i <= seconds * 60; i++) {
-    const pose = a.update({ steepAngle: angle, grounded: false, moved: 0.1, vy: -10 * i * DT })
+    const pose = a.update({ angle, grounded: false, vy: -10 * i * DT })
     if (pose.entered) entered.push([pose.state, a.fall?.src ?? pose.clip ?? pose.scene!])
   }
   return entered
@@ -60,16 +77,15 @@ test('the slide blend moves 7 per second toward 1 while the avatar slides and ba
   assert.ok(nextSlideBlend(0.1, false, 0.0128) > 0.01)
 })
 
-test('the avatar slides on a face at least 80 degrees steep it rests on with no ground to stand on', () => {
-  assert.deepEqual(slopeContact(85, false, false, 0.1), { onSteepSlope: true, sliding: true, stuck: false })
-  assert.deepEqual(slopeContact(SLIDE_ANGLE, false, false, 0.1), { onSteepSlope: true, sliding: true, stuck: false })
-  assert.deepEqual(slopeContact(60, false, false, 0.1), { onSteepSlope: true, sliding: false, stuck: false })
-  // the model stands on the ground under the centre while the capsule grazes a steep corner
-  assert.equal(slopeContact(85, true, false, 0.1).onSteepSlope, false)
-  // a jump that rises past a steep face
-  assert.equal(slopeContact(85, false, true, 0.1).onSteepSlope, false)
-  assert.equal(slopeContact(0, false, false, 0.1).onSteepSlope, false)
-  assert.equal(slopeContact(85, false, false, 0.002).stuck, true, 'resting on it without moving')
+test('the animation slides on the faces the slope sets the slide pose on, stuck there or not, unless a jump rises', () => {
+  assert.deepEqual(slopeContact(on(85), false), { onSteepSlope: true, sliding: true, stuck: false })
+  assert.deepEqual(slopeContact(on(SLIDE_ANGLE), false), { onSteepSlope: true, sliding: true, stuck: false })
+  assert.deepEqual(slopeContact(on(85, true), false), { onSteepSlope: true, sliding: true, stuck: true })
+  assert.deepEqual(slopeContact(on(60), false), { onSteepSlope: true, sliding: false, stuck: false })
+  assert.deepEqual(slopeContact(on(60, true), false), { onSteepSlope: true, sliding: false, stuck: true })
+  // the tick a jump leaves a face the avatar was stuck on
+  assert.deepEqual(slopeContact(on(85, true), true), { onSteepSlope: false, sliding: false, stuck: false })
+  assert.deepEqual(slopeContact(noSlope(), false), { onSteepSlope: false, sliding: false, stuck: false })
 })
 
 test('IsGrounded is false on a steep slope unless the avatar is stuck there', () => {
@@ -77,12 +93,50 @@ test('IsGrounded is false on a steep slope unless the avatar is stuck there', ()
   assert.equal(animationGrounded(true, true, false), false)
   assert.equal(animationGrounded(false, true, false), false)
   assert.equal(animationGrounded(false, true, true), true)
-  // a stuck avatar lands out of the fall states though the model finds no ground
-  const a = new SlopeAnimation()
-  for (let i = 1; i <= 30; i++) a.update({ steepAngle: 85, grounded: false, moved: 0.1, vy: -10 * i * DT })
-  assert.equal(a.isGrounded, false)
-  assert.equal(a.animator.state, 'Down')
-  assert.equal(a.update({ steepAngle: 85, grounded: false, moved: 0, vy: -6 }).state, 'Grounded')
+  // a stuck avatar lands out of the fall states though the model finds no ground under it, on any steep face
+  for (const angle of [85, 60]) {
+    const a = new SlopeAnimation()
+    for (let i = 1; i <= 30; i++) a.update({ angle, grounded: false, vy: -10 * i * DT })
+    assert.equal(a.isGrounded, false)
+    assert.equal(a.animator.state, 'Down')
+    // stuck, the model stands still on the face
+    a.update({ angle, speed: 0, grounded: false, vy: 0 })
+    assert.equal(a.isGrounded, true, `stuck at ${angle} degrees`)
+    assert.equal(a.animator.state, 'Grounded')
+    // the tick a jump leaves the face, the slope still finds the avatar stuck there
+    a.update({ angle, speed: 0, grounded: false, vy: 5, rising: true })
+    assert.equal(a.isGrounded, false, `a jump off the face at ${angle} degrees`)
+    assert.equal(a.animator.state, 'Jump')
+  }
+})
+
+test('on a steep face the animation reads the vertical speed the avatar slides at, not the reply into the face', () => {
+  initParameters(undefined, undefined)
+  const angle = 60
+  const sin2 = Math.sin(angle * Math.PI / 180) ** 2
+  const s = initialVState()
+  const face = noSlope()
+  // the vertical speed the avatar moved at over the last tick: collide-and-slide leaves sin² of a reply into the face
+  let actual = 0
+  for (let i = 0; i < 60; i++) {
+    beginTick(DT, DT)
+    nextSlope(face, angle, 5)
+    slideResync(s, face, actual)
+    const reply = verticalTick(s, 0, false, false, false, false, false, DT, DT, face)
+    actual = reply * sin2
+    const vy = animationVerticalSpeed(reply, s, face)
+    assert.ok(Math.abs(vy - actual) <= G * DT, `tick ${i}: ${vy} m/s read, ${actual} m/s moved`)
+  }
+  assert.ok(actual < -5, `${actual} m/s after 1 s`)
+  // stuck, the model stands still while the reply presses down the face
+  const stuck = on(angle, true)
+  const held = initialVState()
+  beginTick(DT, DT)
+  const press = verticalTick(held, 0, false, false, false, false, false, DT, DT, stuck)
+  assert.ok(Math.abs(press + STUCK_PRESS_SPEED / Math.sqrt(sin2)) < 1e-9, `${press}`)
+  assert.equal(animationVerticalSpeed(press, held, stuck), 0)
+  // off a face, the reply's
+  assert.equal(animationVerticalSpeed(-4, s, noSlope()), -4)
 })
 
 test('a slide down a face too steep to stand on falls into the slide clip, which holds the long fall back', () => {
@@ -110,13 +164,13 @@ test('Down goes on to Long Fall only while the slide blend is below 0.5', () => 
 
 test('a slide that starts in Down takes over from the fall loop at half the slide blend and gives way at half', () => {
   const a = new SlopeAnimation()
-  for (let i = 0; i < 30; i++) a.update({ steepAngle: 0, grounded: true, moved: 0.13, vy: 0 })
-  for (let i = 0; i < 30; i++) a.update({ steepAngle: 0, grounded: false, moved: 0.1, vy: -4 })
+  for (let i = 0; i < 30; i++) a.update({ angle: 0, grounded: true, vy: 0 })
+  for (let i = 0; i < 30; i++) a.update({ angle: 0, grounded: false, vy: -4 })
   assert.equal(a.animator.state, 'Down')
   assert.equal(a.fall?.src, ANIM + 'Jog_Jump_Fall_Loop.glb')
   // the engine plays the fall loop a quarter of a second in
   const fallLoop: PlayedClip = { src: ANIM + 'Jog_Jump_Fall_Loop.glb', speed: 1, playbackTime: 0.25, duration: 40 / 60 }
-  const slide = { steepAngle: 85, grounded: false, moved: 0.1, vy: -4 }
+  const slide = { angle: 85, grounded: false, vy: -4 }
   const clips: string[] = []
   for (let i = 0; i < 4; i++) {
     a.update(slide, fallLoop)
@@ -132,7 +186,7 @@ test('a slide that starts in Down takes over from the fall loop at half the slid
   a.update(slide)
   assert.equal(a.fall!.playbackTime, undefined, 'set only on the tick it takes over')
   // off the face, the fall loop the state started on comes back once the slide blend drops below 0.5: 0.7, 0.58, 0.47
-  const off = { steepAngle: 0, grounded: false, moved: 0.1, vy: -4 }
+  const off = { angle: 0, grounded: false, vy: -4 }
   a.update(off)
   assert.equal(a.fall!.src, ANIM + 'Slide.glb')
   a.update(off)
@@ -143,11 +197,11 @@ test('a slide that starts in Down takes over from the fall loop at half the slid
 
 test('a slide that starts in a long fall takes over from the long fall loop', () => {
   const a = new SlopeAnimation()
-  for (let i = 0; i < 30; i++) a.update({ steepAngle: 0, grounded: true, moved: 0.13, vy: 0 })
-  for (let i = 0; i < 60; i++) a.update({ steepAngle: 0, grounded: false, moved: 0.1, vy: -10 })
+  for (let i = 0; i < 30; i++) a.update({ angle: 0, grounded: true, vy: 0 })
+  for (let i = 0; i < 60; i++) a.update({ angle: 0, grounded: false, vy: -10 })
   assert.equal(a.animator.state, 'Long Fall')
   assert.equal(a.fall?.src, ANIM + 'Long_Fall_Loop.glb')
-  for (let i = 0; i < 5; i++) a.update({ steepAngle: 85, grounded: false, moved: 0.1, vy: -10 })
+  for (let i = 0; i < 5; i++) a.update({ angle: 85, grounded: false, vy: -10 })
   assert.equal(a.animator.state, 'Long Fall')
   assert.equal(a.fall?.src, ANIM + 'Slide.glb')
 })

@@ -1,9 +1,10 @@
 import { AssetLoad, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, engine, MovementAnimation, Transform } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
-import { grounded, initGroundRaycast, recordGroundForNextTick, steepAngle } from './ground';
+import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
 import { gait, moveSpeed, orientation, relativeDegrees, updateHorizontalVelocity } from './horizontal';
-import { glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, stunned, updateVerticalVelocity } from './vertical';
+import { animationVerticalSpeed, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, stunned, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
+import { slope } from './slope';
 import { initWalkSystem, updateEngineWalk, consumeWalkResult } from './walk';
 import { MAX_SPEED, MAX_TICK_TIME, GLIDE_TILT_DAMP_TIME, GLIDE_TILT_FULL_ANGLE, VEC3_DOWN, VEC3_ZERO } from './constants';
 import { settings } from './settings';
@@ -225,11 +226,11 @@ function stepTriggered(prev: number, cur: number, duration: number, triggers: nu
 function selectAnimation(): MovementAnimation {
   const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
   const { params, jumpingOrFalling, newJump, locomotion } = animationParameters.update({
-    gait, horizontalSpeed: moveSpeed, verticalSpeed: velocity.y, grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
+    gait, horizontalSpeed: moveSpeed, verticalSpeed: animationVerticalSpeed(velocity.y), grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
     glideProp,
     // the model may count the touchdown a frame after this one: landingStuns() tells it before
     stunned: stunned() || landingStuns(),
-    steepAngle, moved: Vector3.distance(playerPosition, prevPlayerPosition),
+    slope,
   }, tickTime, activeAnimationState, stepTime);
 
   if (jumpingOrFalling) {

@@ -56,8 +56,7 @@ export class Player {
       jumpStartHeight: this.jumpStartHeight,
       glideProp: this.s.prop,
       stunned: this.s.t0 < this.s.stunEndT - 1e-6,
-      steepAngle: 0,
-      moved: 0,
+      slope: noSlope(),
       ...o,
     }
   }

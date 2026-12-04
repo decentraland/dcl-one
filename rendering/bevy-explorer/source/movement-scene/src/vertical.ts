@@ -622,6 +622,12 @@ export function stunEndTime(): number { return vstate.stunEndT; }
 export function stunned(): boolean { return vstate.t0 < vstate.stunEndT - EPS; }
 export function jumpCount(): number { return vstate.jumpCount; }
 export function landingStuns(): boolean { return landingStunTime > 0 && vstate.topY - groundY > LANDING_STUN_DROP; }
+// The vertical speed the animation reads, for a reply of `reply`: the reply's, or on a steep face the model's own. The
+// reply into a face is the speed that collide-and-slide turns into the slide (slopeReply), faster than the avatar moves
+// down; stuck there, the model stands still while the reply presses down the face.
+export function animationVerticalSpeed(reply: number, s: VState = vstate, face: Slope = slope): number {
+  return face.angle > 0 ? s.vy + s.ve : reply;
+}
 // Height the engine last placed the avatar at, while it has not touched the ground since (a landing stun's top ignores
 // heights up to it).
 var placedY = -Infinity;

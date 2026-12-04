@@ -4,6 +4,7 @@ import { Animator, dominant, Params, Tree, treeLength } from './animator';
 import { CHARACTER_ANIMATOR, LOCOMOTION, MOVEMENT_TREE, SLIDE } from './character-animator';
 import { GlideProp } from './glide-prop';
 import { settings } from './settings';
+import { Slope } from './slope';
 
 export type Gait = 'idle' | 'walk' | 'jog' | 'run';
 
@@ -18,27 +19,26 @@ const MOVE_BLEND_RATE = 5;
 const FALLING_SPEED = -3; // m/s: below it an ungrounded avatar falls
 const LONG_FALLING_SPEED = -8; // m/s: below it the fall is a long fall
 export const EMOTE_MOVE_BLEND = 0.1; // movement blend above which a requested emote waits
-// The slide blend eases toward 1 while the avatar slides, and back to 0, at SLIDE_BLEND_RATE per second. The avatar
-// slides on a face at least SLIDE_ANGLE degrees steep; it is stuck there while it moves at most STUCK_MOVE in a tick.
+// The slide blend eases toward 1 while the slide pose is the slope's target (src/slope.ts), and back to 0, at
+// SLIDE_BLEND_RATE per second.
 const SLIDE_BLEND_RATE = 7;
 // The cross-fade (s) between a fall state's loop and the slide: the time the slide blend takes over its whole range.
 export const SLIDE_FADE = 1 / SLIDE_BLEND_RATE;
-export const SLIDE_ANGLE = 80;
-const STUCK_MOVE = Math.sqrt(1e-5); // m
 
 // The movement model's state at the end of a tick, as the animation reads it.
 export type ModelState = {
   gait: Gait; // the gait the keys ask for; idle without movement input
   horizontalSpeed: number; // m/s, of the move alone: a scene's push does not change the gait
-  verticalSpeed: number; // m/s, of the published velocity
+  // m/s: of the published velocity, or on a steep face the model's own, as the reply there is the speed that
+  // collide-and-slide turns into the slide (src/vertical.ts, animationVerticalSpeed)
+  verticalSpeed: number;
   grounded: boolean;
   jumpCount: number; // jumps since the ground, as the model counts them
   isDoubleJump: boolean; // from an air jump's press until the landing or a glide
   jumpStartHeight: number | undefined; // defined while a jump rises
   glideProp: GlideProp;
   stunned: boolean; // stunned, or the landing the model is about to count stuns
-  steepAngle: number; // degrees from the vertical of a face too steep to stand on the capsule rests on; 0 for none
-  moved: number; // m the avatar moved over the tick
+  slope: Slope; // the face too steep to stand on the avatar rests on (src/slope.ts)
 };
 
 export type AnimationTick = {
@@ -90,7 +90,7 @@ export class AnimationParameters {
     if (trigger && jumps > 1) this.jumpVariation = this.random() < 0.5 ? 0 : 1;
     const startGliding = m.glideProp === GlideProp.OPENING && this.prevGlideProp !== GlideProp.OPENING;
     this.prevGlideProp = m.glideProp;
-    const slope = slopeContact(m.steepAngle, m.grounded, m.jumpStartHeight !== undefined, m.moved);
+    const slope = slopeContact(m.slope, m.jumpStartHeight !== undefined);
     this.slideBlend = nextSlideBlend(this.slideBlend, slope.sliding, dt);
     const isGrounded = animationGrounded(!jumpingOrFalling, slope.onSteepSlope, slope.stuck);
 
@@ -209,15 +209,12 @@ export function countJumps(
   return { jumps, trigger: jumps > seen || (newJump && !isDoubleJump) };
 }
 
-// The avatar on a face too steep to stand on, from what the model already knows: the capsule rests on such a face
-// (`steepAngle`, degrees, 0 for none) while the model finds no ground to stand on and no jump rises. Where the capsule
-// grazes a steep corner but the model stands on the ground under its centre, it is not on a steep slope.
-// `moved`: the distance (m) the avatar moved over the tick.
-export function slopeContact(
-  steepAngle: number, grounded: boolean, rising: boolean, moved: number,
-): { onSteepSlope: boolean; sliding: boolean; stuck: boolean } {
-  const onSteepSlope = steepAngle > 0 && !grounded && !rising;
-  return { onSteepSlope, sliding: onSteepSlope && steepAngle >= SLIDE_ANGLE, stuck: onSteepSlope && moved <= STUCK_MOVE };
+// The avatar on a face too steep to stand on as the animation reads the model's slope (src/slope.ts): on the face, the
+// slide pose's target there, and stuck there. While a jump rises it is on none, so the tick a jump leaves a face the
+// avatar was stuck on starts the jump in the air.
+export function slopeContact(slope: Slope, rising: boolean): { onSteepSlope: boolean; sliding: boolean; stuck: boolean } {
+  const onSteepSlope = slope.angle > 0 && !rising;
+  return { onSteepSlope, sliding: onSteepSlope && slope.slidePose, stuck: onSteepSlope && slope.stuck };
 }
 
 // The slide blend after `dt` s: toward 1 while sliding, else toward 0, at SLIDE_BLEND_RATE per second; 0.01 or less is 0.
@@ -226,7 +223,8 @@ export function nextSlideBlend(blend: number, sliding: boolean, dt: number): num
   return next > 0.01 ? next : 0;
 }
 
-// The animation's IsGrounded: on the ground and not on a steep slope, or stuck on one.
+// The animation's IsGrounded: on the ground and not on a steep slope, or stuck on one, where the model stands as on the
+// ground.
 export function animationGrounded(grounded: boolean, onSteepSlope: boolean, stuck: boolean): boolean {
   return (grounded && !onSteepSlope) || stuck;
 }
