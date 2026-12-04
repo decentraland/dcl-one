@@ -103,6 +103,8 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
       try {
         return await fetchPublicCatalogue(address!, shopClient(), deadline.signal);
       } catch {
+        // A failure anywhere cancels what is still in flight before the timer goes.
+        deadline.abort();
         return [] as PublishableItem[];
       } finally {
         clearTimeout(timer);

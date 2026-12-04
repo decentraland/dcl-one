@@ -1,10 +1,11 @@
+import { StrictMode } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { StoreCollection, StoreItem, StoreStats } from '../../../../shop/market/storeStats'
 import type { SaleRow } from '../../../../shop/market/sales'
 import { resolveRange } from '../../../../shop/market/storeRange'
 import { StoreCollectionsPanel, StoreSparkline } from './StoreCollections'
-import { StoreDiscountsPanel, type StoreDiscountRow } from './StoreDiscounts'
+import { StoreDiscountsPanel, StoreEndConfirm, type StoreDiscountRow } from './StoreDiscounts'
 import { StoreCurrencyContext, StoreDelta } from './StoreFigures'
 import { StoreTabsBar } from './StoreHeader'
 import { StoreSalesPanel } from './StoreSalesPanel'
@@ -282,6 +283,21 @@ describe('StoreSalesPanel', () => {
       fireEvent.click(screen.getByTestId('store-chart-metric-earnings'))
       expect(screen.getByTestId('store-chart-total')).toHaveTextContent('20')
       expect(screen.getByTestId('store-chart-previous')).toHaveTextContent('-50')
+    })
+  })
+})
+
+describe('StoreEndConfirm', () => {
+  describe('when the wallet refuses under StrictMode', () => {
+    it('should say so and let the creator try again', async () => {
+      render(
+        <StrictMode>
+          <StoreEndConfirm onConfirm={() => Promise.reject(new Error('rejected'))} onKeep={() => {}} onEnded={() => {}} />
+        </StrictMode>
+      )
+      fireEvent.click(screen.getByTestId('creator-sale-end-confirm'))
+      expect(await screen.findByTestId('creator-sale-end-error')).toBeInTheDocument()
+      expect(screen.getByTestId('creator-sale-end-confirm')).not.toBeDisabled()
     })
   })
 })

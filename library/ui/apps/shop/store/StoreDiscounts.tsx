@@ -78,13 +78,14 @@ export function StoreEndConfirm({
 }) {
   const [ending, setEnding] = useState(false)
   const [failed, setFailed] = useState(false)
-  const mounted = useRef(true)
-  useEffect(
-    () => () => {
+  // Set in the effect itself, not only at creation: StrictMode runs setup, cleanup and setup again on a mount.
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
       mounted.current = false
-    },
-    []
-  )
+    }
+  }, [])
   async function confirm() {
     onTrack?.()
     setEnding(true)

@@ -14,6 +14,8 @@ type RawRow = {
   name: string;
   contractAddress: string;
   itemId?: string | null;
+  network?: string | null;
+  chainId?: number | null;
   category: string;
   rarity?: string;
   thumbnail?: string;
@@ -22,7 +24,29 @@ type RawRow = {
   createdAt?: number;
 };
 
-type RawCollection = { contractAddress: string; name?: string | null };
+type RawCollection = { contractAddress: string; name?: string | null; chainId?: number | null; network?: string | null };
+
+function chainOf(entry: { chainId?: number | null; network?: string | null }): number {
+  if (typeof entry.chainId === "number") return entry.chainId;
+  const network = (entry.network ?? "").toUpperCase();
+  return network === "ETHEREUM" ? 1 : network === "MATIC" || network === "POLYGON" ? 137 : Number.MAX_SAFE_INTEGER;
+}
+
+/**
+ * One network per contract address. The page keys a collection by its address, so a contract the feeds return on two
+ * networks would otherwise show one network's items under the other's row. The lowest chain id wins, whatever order the
+ * feeds answer in.
+ */
+export function oneNetworkPerContract<T extends { contractAddress: string; chainId?: number | null; network?: string | null }>(rows: T[]): T[] {
+  const chosen = new Map<string, number>();
+  for (const row of rows) {
+    const contract = row.contractAddress.toLowerCase();
+    const chain = chainOf(row);
+    const kept = chosen.get(contract);
+    if (kept === undefined || chain < kept) chosen.set(contract, chain);
+  }
+  return rows.filter((row) => chosen.get(row.contractAddress.toLowerCase()) === chainOf(row));
+}
 
 /**
  * The creator's published items from the public feeds. Supply comes from `available` against the rarity's cap, which
@@ -30,12 +54,22 @@ type RawCollection = { contractAddress: string; name?: string | null };
  */
 export async function fetchPublicCatalogue(creator: string, c: ShopClient, signal?: AbortSignal): Promise<PublishableItem[]> {
   const account = creator.toLowerCase();
+  // The two reads stop together: once either fails, or the caller's signal aborts, the item pages ask for no more, so
+  // a failed name lookup cannot leave them running.
+  let failed = false;
+  const stopped = () => failed || !!signal?.aborted;
+  const settle = <T>(read: Promise<T>) =>
+    read.catch((error: unknown) => {
+      failed = true;
+      throw error;
+    });
   const [collections, rows] = await Promise.all([
-    c.market.collections<{ data?: RawCollection[] }>({ creator: account, first: PAGE, skip: 0, sortBy: "newest" }, { signal }),
-    fetchCreatorRows(account, c, signal),
+    settle(c.market.collections<{ data?: RawCollection[] }>({ creator: account, first: PAGE, skip: 0, sortBy: "newest" }, { signal })),
+    settle(fetchCreatorRows(account, c, signal, stopped)),
   ]);
-  const names = new Map((collections.data ?? []).map((collection) => [collection.contractAddress.toLowerCase(), collection.name ?? ""]));
-  return rows.map((row) => {
+  const named = oneNetworkPerContract(collections.data ?? []);
+  const names = new Map(named.map((collection) => [collection.contractAddress.toLowerCase(), collection.name ?? ""]));
+  return oneNetworkPerContract(rows).map((row) => {
     const contractAddress = row.contractAddress.toLowerCase();
     const rarity = (row.rarity ?? "common").toLowerCase();
     const max = RARITY_MAX_SUPPLY[rarity] ?? 0;
@@ -75,11 +109,11 @@ export function withMissingCollections(builder: PublishableItem[], publicItems: 
   return [...builder, ...publicItems.filter((item) => !known.has(item.contractAddress.toLowerCase()))];
 }
 
-/** Every page of the creator's rows; a cancelled read stops before asking for the next one. */
-async function fetchCreatorRows(creator: string, c: ShopClient, signal?: AbortSignal): Promise<RawRow[]> {
+/** Every page of the creator's rows; a stopped read asks for no further page. */
+async function fetchCreatorRows(creator: string, c: ShopClient, signal: AbortSignal | undefined, stopped: () => boolean): Promise<RawRow[]> {
   const all: RawRow[] = [];
   for (let skip = 0; ; skip += PAGE) {
-    if (signal?.aborted) throw new DOMException("The public catalogue read was cancelled", "AbortError");
+    if (stopped()) throw new DOMException("The public catalogue read was cancelled", "AbortError");
     const res = await c.catalog.items<{ data?: RawRow[] }>({ creator, first: PAGE, skip, includeSocialEmotes: "false" }, { signal });
     const page = res.data ?? [];
     all.push(...page);

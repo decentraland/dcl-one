@@ -244,6 +244,69 @@ describe("My store", () => {
     expect(within(builderRows[0]!).getByTestId("store-item-issue")).toBeInTheDocument();
   });
 
+  it("My Items' Creations, with My Store off, shows a public-only collection read-only and keeps the Builder's writable", async () => {
+    primeRemoteFlags({ [MY_STORE_FLAG]: false });
+    const ethereum = "0x" + "b".repeat(40);
+    mountShop({
+      path: "/shop/my-items?section=creations",
+      who: "web3",
+      routes: storeRoutes([
+        { method: "GET", path: /^\/v1\/collections$/, reply: () => ({ body: { data: [{ contractAddress: ethereum, name: "Ethereum capsule", network: "ETHEREUM", chainId: 1 }], total: 1 } }) },
+        {
+          method: "GET",
+          path: /^\/v3\/catalog\/items$/,
+          reply: ({ url }) => ({
+            body: {
+              data: url.searchParams.has("creator")
+                ? [{ id: `${ethereum}-1`, name: "Ethereum wearable", contractAddress: ethereum, itemId: "1", network: "ETHEREUM", chainId: 1, category: "upper_body", rarity: "rare", available: 2 }]
+                : [{ itemId: "7", contractAddress: BOOK.collection, isOnSale: true, price: "1" }],
+              total: 1,
+            },
+          }),
+        },
+      ]),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Ethereum capsule" }));
+    const publicRow = (await screen.findAllByTestId("store-item")).find((row) => row.textContent?.includes("Ethereum wearable"))!;
+    expect(within(publicRow).queryByRole("button", { name: "Issue copies" })).toBeNull();
+    expect(within(publicRow).queryByRole("button", { name: "Put on sale" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Neon Nights" }));
+    const builderRow = (await screen.findAllByTestId("store-item")).find((row) => row.textContent?.includes("Cyber Boots"))!;
+    expect(within(builderRow).getByRole("button", { name: "Issue copies" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["Ethereum first", [1, 137]],
+    ["Polygon first", [137, 1]],
+  ] as const)("shows one network for a public-only contract the feeds return on two (%s)", async (_order, chains) => {
+    const twin = "0x" + "b".repeat(40);
+    const label = (chain: number) => (chain === 1 ? "Ethereum" : "Polygon");
+    mountShop({
+      path: "/shop/my-store?tab=collections",
+      who: "web3",
+      routes: storeRoutes([
+        { method: "GET", path: /^\/v1\/collections$/, reply: () => ({ body: { data: chains.map((chainId) => ({ contractAddress: twin, name: `${label(chainId)} capsule`, chainId })), total: 2 } }) },
+        {
+          method: "GET",
+          path: /^\/v3\/catalog\/items$/,
+          reply: ({ url }) => ({
+            body: {
+              data: url.searchParams.has("creator")
+                ? chains.map((chainId) => ({ id: `${twin}-1-${chainId}`, name: `${label(chainId)} wearable`, contractAddress: twin, itemId: "1", chainId, category: "upper_body", rarity: "rare", available: 2 }))
+                : [{ itemId: "7", contractAddress: BOOK.collection, isOnSale: true, price: "1" }],
+              total: 2,
+            },
+          }),
+        },
+      ]),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Show the items in Ethereum capsule" }));
+    expect(screen.queryByRole("button", { name: "Show the items in Polygon capsule" })).toBeNull();
+    const rows = (await screen.findAllByTestId("store-item")).map((row) => row.textContent ?? "");
+    expect(rows.some((text) => text.includes("Ethereum wearable"))).toBe(true);
+    expect(rows.some((text) => text.includes("Polygon wearable"))).toBe(false);
+  });
+
   it("keeps the Builder's catalogue when the public feeds fail", async () => {
     mountShop({
       path: "/shop/my-store?tab=collections",

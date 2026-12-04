@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatUsd, usdBy, usdOfSale } from "./manaUsd";
 import { nextSort, sortRows } from "./tableSort";
-import { fetchPublicCatalogue, withMissingCollections } from "./storeCatalogue";
+import { fetchPublicCatalogue, oneNetworkPerContract, withMissingCollections } from "./storeCatalogue";
 import type { ShopClient } from "../api/shop";
 import type { SaleRow } from "./sales";
 
@@ -97,5 +97,44 @@ describe("fetchPublicCatalogue", () => {
       await expect(read).rejects.toThrow();
       expect(pages).toEqual([0]);
     });
+  });
+});
+
+describe("oneNetworkPerContract", () => {
+  describe("when a contract comes back on two networks", () => {
+    it("should keep the lowest chain id's rows, whatever order they came in", () => {
+      const ethereum = { contractAddress: "0xAA", chainId: 1, id: "eth" };
+      const polygon = { contractAddress: "0xaa", chainId: 137, id: "pol" };
+      const other = { contractAddress: "0xbb", network: "MATIC", id: "other" };
+      expect(oneNetworkPerContract([ethereum, polygon, other]).map((r) => r.id)).toEqual(["eth", "other"]);
+      expect(oneNetworkPerContract([polygon, other, ethereum]).map((r) => r.id)).toEqual(["other", "eth"]);
+    });
+  });
+});
+
+describe("fetchPublicCatalogue when the collection names fail first", () => {
+  it("should ask for no further item page", async () => {
+    const pages: number[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const client = {
+      market: {
+        collections: async () => {
+          throw new Error("503");
+        },
+      },
+      catalog: {
+        items: async (query: { skip: number }) => {
+          pages.push(query.skip);
+          if (query.skip === 0) await held;
+          return { data: Array.from({ length: 100 }, (_, i) => ({ id: String(i), name: "A", contractAddress: "0xc", itemId: String(i), category: "upper_body" })) };
+        },
+      },
+    } as unknown as ShopClient;
+    const read = fetchPublicCatalogue("0xA", client);
+    await expect(read).rejects.toThrow("503");
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(pages).toEqual([0]);
   });
 });
