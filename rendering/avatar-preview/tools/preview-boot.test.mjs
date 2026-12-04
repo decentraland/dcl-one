@@ -617,6 +617,31 @@ test('a sized capture asked while an update is being applied starts once its com
   assert.equal(page.response(id).ok, true);
 });
 
+test('a sized capture waits for every update in flight, the latest finishing first', async () => {
+  // update A's profile lookup stays open; update B, sent after it, has none and finishes first
+  let answerProfile;
+  const profile = new Promise((resolve) => { answerProfile = resolve; });
+  const fetchFor = async (url) => (String(url).includes(`/lambdas/profiles/${MISSING_ADDRESS}`) ? profile : hatFetch(url));
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}`, fetchFor, { PreviewAvatarShown: '1' });
+  await page.boot();
+  await page.update({ profile: MISSING_ADDRESS });
+  await page.update({});
+  for (let wait = 0; wait < 20; wait += 1) await tick();
+  const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+  // the page keeps turning: a timer still runs while the capture waits for A
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(page.commands.some((command) => command.op === 'screenshot'), false);
+  answerProfile({ ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) });
+  for (let wait = 0; !page.commands.some((command) => command.op === 'screenshot'); wait += 1) {
+    if (wait > 100) assert.fail('the capture never started');
+    await tick();
+  }
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  assert.equal(page.response(id).ok, true);
+});
+
 test('a sized capture waits for an update in flight no longer than a request does', async () => {
   // the page's 15 s timers run out at once here, and the update's profile lookup never answers
   const realSetTimeout = globalThis.setTimeout;
