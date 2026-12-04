@@ -697,6 +697,84 @@ async fn the_collector_override_is_the_switch_a_refusal_names() {
     );
 }
 
+async fn snapshots_at(pool: &sqlx::PgPool, at: DateTime<Utc>) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM presence.snapshots WHERE taken_at = $1")
+        .bind(at.naive_utc())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_cancelled_pass_records_no_snapshot() {
+    let _lock = DB_LOCK.lock().await;
+    let sources = FakeSources {
+        peers: vec![peer("0xaa", Some((1, -2)))],
+        ..Default::default()
+    };
+    let Some(state) = state(sources, true).await else {
+        return;
+    };
+    let at = now() + Duration::days(4000);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    cancel.cancel();
+    let refused = collector::run_leased_pass(&state, at, &cancel, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.to_string(), collector::CANCELLED);
+    assert_eq!(snapshots_at(&state.pool, at).await, 0);
+}
+
+#[tokio::test]
+async fn a_pass_that_lost_its_lease_records_no_snapshot() {
+    let _lock = DB_LOCK.lock().await;
+    let sources = FakeSources {
+        peers: vec![peer("0xaa", Some((1, -2)))],
+        ..Default::default()
+    };
+    let Some(state) = state(sources, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    // The lease as a pass holds it once another process has claimed past it.
+    let namespace = format!("test-{}", Uuid::new_v4().simple());
+    let leases = Arc::new(crate::jobs::Leases::new(
+        pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    ));
+    let held = leases.try_acquire(SOURCE_NAME).await.unwrap().unwrap();
+    let fence = held.fence().clone();
+    let at = now() + Duration::days(4001);
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    let current = collector::run_leased_pass(&state, at, &cancel, Some(&fence))
+        .await
+        .unwrap();
+    assert_eq!(snapshots_at(pool, at).await, 1, "the holder records");
+
+    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
+        .bind(&namespace)
+        .execute(pool)
+        .await
+        .unwrap();
+    let stale_at = at + Duration::seconds(1);
+    let refused = collector::run_leased_pass(&state, stale_at, &cancel, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .downcast_ref::<crate::jobs::FenceError>()
+            .is_some_and(crate::jobs::FenceError::is_fenced),
+        "{refused:#}"
+    );
+    assert_eq!(snapshots_at(pool, stale_at).await, 0);
+    held.release().await;
+    delete_snapshots(pool, &[current.snapshot_id]).await;
+}
+
 #[tokio::test]
 async fn the_retention_sweep_is_bounded_and_keeps_recent_snapshots() {
     let _lock = DB_LOCK.lock().await;
@@ -859,8 +937,12 @@ mod module_sources {
                 ..Default::default()
             },
         );
-        let deployer =
-            LiveSyncDeployer::new(pool.clone(), 1, SyncValidation::Content(Arc::new(sources)));
+        let deployer = LiveSyncDeployer::new(
+            pool.clone(),
+            storage.clone(),
+            1,
+            SyncValidation::Content(Arc::new(sources)),
+        );
         deployer
             .deploy_entity(
                 raw.as_bytes(),
@@ -921,20 +1003,15 @@ mod module_sources {
             async fn probe(&self, _: bool) -> stats::http::Lifecycle {
                 Default::default()
             }
-            async fn metrics(&self) -> Result<String, stats::content::Error> {
-                Ok(String::new())
-            }
             async fn diagnostics(&self) -> Result<String, stats::content::Error> {
                 Ok(String::new())
             }
-            fn observe(&self, _: stats::http::Observation) {}
         }
         let app = stats::http::standalone(stats::http::State::new(
             reader,
             source,
             Arc::new(Hooks),
             Default::default(),
-            stats::http::test_support::matcher(),
         ));
         async fn request(
             app: axum::Router,
@@ -995,7 +1072,7 @@ mod module_sources {
         let ids = [format!("allowed-{tag}"), format!("denied-{tag}")];
         // Synthetic persisted rows test the read policy, not deployment admission.
         for (i, id) in ids.iter().enumerate() {
-            let pointer = format!("{},0", coordinate + i as i32);
+            let pointer = format!("{},0", coordinate + i32::try_from(i).unwrap());
             let metadata = serde_json::json!({"v":{"scene":{"base":pointer,"parcels":[pointer]},"display":{"title":"allowed title","description":"text"},"contact":{"name":"creator"}}});
             sqlx::query("INSERT INTO content.deployments (deployer_address,version,entity_type,entity_id,entity_metadata,entity_timestamp,entity_pointers,local_timestamp,auth_chain) VALUES ('0x0000000000000000000000000000000000000001','v3','scene',$1,$2,to_timestamp(1),$3,to_timestamp(1),'[]'::json)").bind(id).bind(metadata).bind(vec![pointer.clone()]).execute(&pool).await.unwrap();
             sqlx::query("INSERT INTO content.active_pointers (pointer,entity_id,entity_type) VALUES ($1,$2,'scene')").bind(pointer).bind(id).execute(&pool).await.unwrap();
@@ -1106,7 +1183,7 @@ mod module_sources {
         assert_eq!(scene.creator, None);
         assert_eq!(scene.description, None);
         use stats::content::Source;
-        let docs = source.fetch(&[pointer.clone()]).await.unwrap();
+        let docs = source.fetch(std::slice::from_ref(&pointer)).await.unwrap();
         let http = stats::content::hot_scenes(&docs, &[(pointer, 1)], "").unwrap();
         assert!(http.contains(r#""name":{"z":1,"a":2}"#));
         assert!(http.contains(r#""usersTotalCount":2"#));
@@ -1184,7 +1261,7 @@ mod module_sources {
             .encode_to_vec(),
             discovery: ServiceDiscoveryMessage {
                 status: Some(ServiceStatus {
-                    current_time: chrono::Utc::now().timestamp_millis() as u64,
+                    current_time: u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap(),
                     user_count: u32::MAX,
                     ..Default::default()
                 }),
@@ -1543,7 +1620,7 @@ mod module_sources {
             let pass = tokio::spawn(async move {
                 super::collector::run_pass(
                     &running,
-                    pass_at + chrono::Duration::seconds(index as i64 + 1),
+                    pass_at + chrono::Duration::seconds(i64::try_from(index).unwrap() + 1),
                 )
                 .await
             });
@@ -1656,4 +1733,58 @@ fn the_schema_carries_the_snapshot_relations() {
             "{table}"
         );
     }
+}
+
+#[tokio::test]
+async fn current_bundle_retains_children_when_retention_commits_between_reads() {
+    let _lock = DB_LOCK.lock().await;
+    let Some(state) = state(FakeSources::default(), true).await else {
+        return;
+    };
+    let id = store_snapshot(&state.pool, &sample(now())).await.unwrap();
+    let mut retention = state.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE presence.scene_occupancy IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *retention)
+        .await
+        .unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *retention)
+        .await
+        .unwrap();
+    let reader = tokio::spawn({
+        let state = state.clone();
+        async move { state.queries.current_bundle().await.unwrap() }
+    });
+    // The header has been read when the child SELECT blocks on this lock.
+    assert!(
+        crate::shared::test_wait::until(async || {
+            sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(blocker)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap()
+        })
+        .await
+    );
+    sqlx::query("DELETE FROM presence.snapshots WHERE id=$1")
+        .bind(id)
+        .execute(&mut *retention)
+        .await
+        .unwrap();
+    retention.commit().await.unwrap();
+    let bundle = reader.await.unwrap();
+    assert_eq!(bundle.current.as_ref().unwrap().snapshot_id, id);
+    assert_eq!(bundle.scenes.len(), 2);
+    assert_eq!(bundle.worlds.len(), 2);
+    assert_eq!(
+        count_where(
+            &state.pool,
+            "SELECT count(*) FROM presence.snapshots WHERE id=$1",
+            id
+        )
+        .await,
+        0
+    );
 }

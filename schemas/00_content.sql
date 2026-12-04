@@ -56,6 +56,30 @@ CREATE TABLE meta.schema_steps (
 
 -- ── content: entities, pointers, files ─────────────────────────────────────
 
+-- Operator intent survives process restarts. Only table creation seeds defaults.
+CREATE TABLE content.sync_control (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    paused boolean NOT NULL DEFAULT false,
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    force_generation bigint NOT NULL DEFAULT 0 CHECK (force_generation >= 0),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp())
+);
+INSERT INTO content.sync_control (singleton) VALUES (true);
+
+CREATE TABLE content.snapshot_control (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    requested_generation bigint NOT NULL DEFAULT 0 CHECK (requested_generation >= 0),
+    completed_generation bigint NOT NULL DEFAULT 0 CHECK (completed_generation >= 0 AND completed_generation <= requested_generation),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp())
+);
+INSERT INTO content.snapshot_control (singleton) VALUES (true);
+
+CREATE TABLE content.deployment_cache_control (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0)
+);
+INSERT INTO content.deployment_cache_control (singleton) VALUES (true);
+
 CREATE SEQUENCE content.deployments_id_seq
     AS integer START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1;
 
@@ -112,6 +136,7 @@ CREATE TABLE content.failed_deployments (
 CREATE TABLE content.processed_snapshots (
     hash text NOT NULL,
     process_time timestamp without time zone NOT NULL,
+    entity_types text[] DEFAULT '{}',
     CONSTRAINT processed_snapshots_pkey PRIMARY KEY (hash)
 );
 
@@ -169,6 +194,9 @@ CREATE TABLE content.denylist (
     CONSTRAINT denylist_pkey PRIMARY KEY (id),
     CONSTRAINT denylist_id_check CHECK (id <> '' AND octet_length(id) <= 512)
 );
+
+-- Case-insensitive pointer checks use the same indexed authority as exact ids.
+CREATE INDEX content_denylist_lower_id_idx ON content.denylist (lower(id));
 
 -- The upstream forwarding outbox (src/content/forward.rs): one row per local
 -- deploy (`POST /entities`) this node sends on, unchanged, to
@@ -317,7 +345,8 @@ CREATE INDEX pending_deployment_files_hash_idx ON content.pending_deployment_fil
 
 -- ── content: cache invalidation ────────────────────────────────────────────
 
--- Every new deployment row wakes the in-process entity cache listener.
+-- Every new deployment row is announced as `<entity type>:<entity id>`; the
+-- comms gatekeeper listens for the scenes (DATABASE.md "Stream key notifications").
 CREATE FUNCTION content.notify_new_deployment() RETURNS trigger AS $$
 BEGIN
     PERFORM pg_notify('new_deployment', NEW.entity_type || ':' || NEW.entity_id);

@@ -69,16 +69,22 @@ CREATE TABLE explore_api.feature_flags_local (
     PRIMARY KEY (app, name)
 );
 
--- The api.decentraland.org /v2/tiles grid (about 92k tiles, 38 MB of JSON),
--- gzip-compressed as one row so a restart renders map.png before the first
--- pass; last_updated_at is the upstream /v2/tiles/info stamp the grid carries.
+-- The explorer map's tile grid (about 92k tiles, 37 MB of JSON), built from
+-- the land-authz and marketplace indexes (DATABASE.md "Map grid build
+-- workload") and gzip-compressed as one row so a restart renders map.png
+-- before the first pass; the row is the grid's revision: last_updated_at
+-- is the /v2/tiles/info stamp, moved only when the body changes; etag is the
+-- hex SHA-256 of the stored body; fetched_at is the build time; checked_at
+-- is when a build last found this revision current (/v2/tiles/info
+-- checkedAt, the map's age label).
 CREATE TABLE explore_api.map_grid (
     id smallint PRIMARY KEY CHECK (id = 1),
     last_updated_at bigint NOT NULL,
     etag text,
     tile_count integer NOT NULL,
     body_gzip bytea NOT NULL,
-    fetched_at timestamp without time zone NOT NULL
+    fetched_at timestamp without time zone NOT NULL,
+    checked_at timestamp without time zone
 );
 
 -- /auth-api, the sign-in relay (DATABASE.md "Auth API relay state workload"):
@@ -105,6 +111,36 @@ CREATE TABLE explore_api.auth_requests (
 );
 
 CREATE INDEX auth_requests_expiration_idx ON explore_api.auth_requests (expiration);
+
+-- The one relayed call of an approval request whose call goes through the
+-- node's transactions relay: of the posts for one request, from any device,
+-- only the one that takes this row is ever submitted. The relay writes it
+-- through catalyst-shared's auth_relays; the auth API reads it. It goes with
+-- its request, which the auth API's sweep and eviction keep while it has this
+-- row, until an hour past the later of its expiry and in_flight_until
+-- (DATABASE.md, "Auth API relay state workload").
+CREATE TABLE explore_api.auth_request_relays (
+    request_id text PRIMARY KEY
+        REFERENCES explore_api.auth_requests (request_id) ON DELETE CASCADE,
+    -- keccak256 of the signed call: its sender, contract and calldata.
+    call_hash text NOT NULL,
+    -- keccak256 of the call the request reviewed (its contract and inner
+    -- call): a later post is answered only for the same call.
+    reviewed_call text NOT NULL,
+    -- What the relay verified the call's signature against (its own
+    -- encoding), to authenticate a later post without the chain's state.
+    verified_as text NOT NULL,
+    -- The relay session that took it: only that session settles it.
+    token text NOT NULL,
+    state text NOT NULL CHECK (state IN ('in_flight', 'sent', 'unknown')),
+    tx_hash text,
+    -- When the claim was taken, for diagnosis: nothing reads it.
+    claimed_at timestamp without time zone NOT NULL,
+    -- Past it, a claim still in flight reads as unknown: the session that
+    -- took it can no longer be sending.
+    in_flight_until timestamp without time zone NOT NULL,
+    CHECK ((state = 'sent') = (tx_hash IS NOT NULL))
+);
 
 -- A signed identity parked for one pickup within an hour; the pickup deletes
 -- the row. It holds an ephemeral private key, never logged: like every row it
@@ -134,6 +170,17 @@ CREATE TABLE explore_api.auth_identity_tombstones (
 );
 
 CREATE INDEX auth_identity_tombstones_created_idx ON explore_api.auth_identity_tombstones (created_at);
+
+CREATE TABLE explore_api.magic_deletion_attempts (
+    token_key bytea PRIMARY KEY,
+    address_key bytea NOT NULL,
+    network_key bytea,
+    requested_at timestamptz NOT NULL DEFAULT now(),
+    status text NOT NULL DEFAULT 'requested'
+        CHECK (status IN ('requested', 'processed', 'unprocessed', 'rate_limited', 'upstream_error'))
+);
+
+CREATE INDEX magic_deletion_attempts_requested_idx ON explore_api.magic_deletion_attempts (requested_at);
 
 -- POST /onboarding/checkpoint: one row per (user, checkpoint 1-7), the
 -- auth server's onboarding_checkpoints. reached_at is the first `reached`

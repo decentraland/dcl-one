@@ -7,6 +7,15 @@ import {
 } from "react";
 import { useLocation } from "react-router";
 import {
+  SitesNotificationsDialog,
+  notificationMedia,
+  dclLogoUrl as logo,
+  dclNameUrl as wordmark,
+  SitesLocaleContext,
+  type ChromeTopBarProps,
+  useChromeAuth,
+  ChromeLink,
+  useSiteLayout,
   decentralandPublicNavSections,
   NavBar,
   GeneralMarketplace,
@@ -16,30 +25,29 @@ import {
   GeneralSecondaryBarSettingsOutline,
   GeneralSecondaryBarWearables,
   type NavBarLinkProps,
+  WebSelect,
 } from "@dcl/one-ui";
 import { chainLabel } from "@shop/model/chain";
 import { browserProvider, web3Usable } from "@/data/lib/auth/shop-wallet";
-import { ethereumChainId, settlementChainId } from "@ui/shop/checkout/chain/config";
-import { manaWeiToNumber } from "@ui/shop/checkout/lib/mana-format";
-import { useManaBalance } from "@ui/shop/credits/hooks";
-import { useWalletAccount, useWalletChain } from "@ui/shop/wallet/context";
-import type { Eip1193Provider } from "@ui/data/auth/wallet";
-import type { DclTopBarProps } from "@ui/web/frames/DclTopBar";
-import { useChromeAuth } from "@ui/web/frames/chrome-auth";
-import ChromeLink from "@ui/web/frames/ChromeLink";
-import { useSiteLayout } from "@ui/web/frames/SiteLayout";
+import { selectEthereumChain, selectSettlementChain } from "@shop/checkout/chain/selection";
+import { shopChainEnvironment } from "@web-core/shop-chain-env";
+import { manaWeiToNumber } from "@shop/checkout/lib/mana-format";
+import { useQuery } from "@tanstack/react-query";
+import { manaBalanceKey, readManaBalanceWei } from "@shop/credits/mana-balance-query";
+import { shopChainReader, type ChainReader } from "@/data/lib/shop/checkout/chain/rpc";
+import { useWalletAccount, useWalletChain } from "@dcl/one-ui/apps/shop/wallet-account";
+import type { Eip1193Provider } from "@web-core/auth/eip1193";
 import {
+  categoryForType,
   notificationBody,
+  notificationImage,
   notificationLink,
   notificationTitle,
   relativeTime,
   unreadCount,
-} from "@ui/data/catalyst/notificationsView";
-import SitesNotificationsDialog from "@dcl/one-ui/apps/sites/chrome/SitesNotificationsDialog";
-import logo from "@ui/atoms/assets/decentraland-logo.svg?url";
-import wordmark from "@dcl/one-ui/apps/sites/assets/dcl_name.svg?url";
-import { SitesLocaleContext } from "@ui/web/frames/sites-locale";
+} from "@web-core/notifications/notificationsView";
 import { useMarketplaceHere } from "@/data/lib/shop/marketplace-access";
+import { sitesNavigationLabel } from "./sites-navigation-copy";
 import { navProfileCopy } from "./nav-profile-copy";
 import { useChromeNotifications } from "./useChromeNotifications";
 import styles from "./SitesTopBar.module.css";
@@ -92,15 +100,12 @@ const SITE_ICONS = {
   ),
 };
 
-function ProfileNetwork({ provider, label }: { provider: Eip1193Provider; label: string }) {
+function ProfileNetwork({ provider, label, ethereum, polygon }: { provider: Eip1193Provider; label: string; ethereum: number; polygon: number }) {
   const { chainId, pendingChainId, switchTo } = useWalletChain(provider);
   if (chainId === null) return null;
-  const ethereum = ethereumChainId();
-  const polygon = settlementChainId();
   return (
-    <select
+    <WebSelect
       aria-label={label}
-      className={styles.profileNetwork}
       value={pendingChainId ?? chainId}
       disabled={pendingChainId !== null}
       onChange={(event) => void switchTo(Number(event.currentTarget.value))}
@@ -110,8 +115,17 @@ function ProfileNetwork({ provider, label }: { provider: Eip1193Provider; label:
       ) : null}
       <option value={ethereum}>{chainLabel(ethereum)}</option>
       <option value={polygon}>{chainLabel(polygon)}</option>
-    </select>
+    </WebSelect>
   );
+}
+
+function manaBalanceQuery(account: string | null, chainId: number, reader: Pick<ChainReader, "call">) {
+  return {
+    queryKey: manaBalanceKey(account, chainId),
+    enabled: account !== null,
+    staleTime: 30_000,
+    queryFn: () => readManaBalanceWei(account!, chainId, reader),
+  };
 }
 
 /** The Sites host adapts real chrome state; the shared component owns navigation UI. */
@@ -128,7 +142,8 @@ export default function SitesTopBar({
   accountControl,
   balances,
   onNavigate,
-}: DclTopBarProps) {
+  manaReader = shopChainReader(),
+}: ChromeTopBarProps & { manaReader?: Pick<ChainReader, "call"> }) {
   const NavigationLink = useMemo(
     () =>
       function NavigationLink(props: NavBarLinkProps) {
@@ -177,8 +192,11 @@ export default function SitesTopBar({
   const rows = notifications.data;
   const profileManaEligible = profileWalletAvailable && matchingWallet;
   const manaAccount = profileOpen && profileManaEligible ? identity : null;
-  const { data: mana, isPending: manaPending } = useManaBalance(manaAccount, ethereumChainId());
-  const { data: polygonMana, isPending: polygonManaPending } = useManaBalance(manaAccount, settlementChainId());
+  const chainEnvironment = shopChainEnvironment();
+  const ethereum = selectEthereumChain(chainEnvironment);
+  const polygon = selectSettlementChain(chainEnvironment);
+  const { data: mana, isPending: manaPending } = useQuery(manaBalanceQuery(manaAccount, ethereum, manaReader));
+  const { data: polygonMana, isPending: polygonManaPending } = useQuery(manaBalanceQuery(manaAccount, polygon, manaReader));
   const menuBalances = manaAccount
     ? {
         mana: mana === undefined ? undefined : manaWeiToNumber(mana),
@@ -244,6 +262,8 @@ export default function SitesTopBar({
         id: row.id,
         title: notificationTitle(row),
         description: notificationBody(row),
+        category: categoryForType(row.type),
+        ...notificationMedia(row.type, row.metadata, notificationImage(row)),
         href: notificationLink(row) ?? undefined,
         time: relativeTime(row.timestamp, Date.now()),
         unread: !row.read,
@@ -259,7 +279,11 @@ export default function SitesTopBar({
   const bare = landing && !isIn;
   const { desktop, mobile } = bare
     ? { desktop: [], mobile: [] }
-    : decentralandPublicNavSections(active, pathname, { search, marketplaceEligible });
+    : decentralandPublicNavSections(active, pathname, {
+        search,
+        marketplaceEligible,
+        translateLabel: (label) => sitesNavigationLabel(locale, label),
+      });
   const avatarColor = profileMatches ? auth.avatarColor : undefined;
   return (
     <>
@@ -312,7 +336,7 @@ export default function SitesTopBar({
           accountMenuBalances={menuBalances}
           accountMenuBalancesPending={profileManaEligible && (manaPending || polygonManaPending)}
           accountMenuNetwork={manaAccount && provider ? (
-            <ProfileNetwork provider={provider} label={walletNetwork} />
+            <ProfileNetwork provider={provider} label={walletNetwork} ethereum={ethereum} polygon={polygon} />
           ) : undefined}
           onAccountMenuOpenChange={setProfileOpen}
           labels={labels}

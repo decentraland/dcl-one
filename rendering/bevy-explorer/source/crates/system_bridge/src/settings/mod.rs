@@ -25,35 +25,37 @@ use bevy::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use cache_size::CacheSizeSetting;
-use cel_shading_setting::CelShadingSetting;
+use chat_reactions::ChatReactionsSetting;
 use common::structs::DmPrivacy;
 #[cfg(not(target_arch = "wasm32"))]
 use common::structs::SsaoSetting;
 use common::{
+    rpc::RpcStreamSender,
     sets::SceneSets,
     structs::{
         AaSetting, AppConfig, BloomSetting, CameraSmoothing, ChatBubbleVisibility, DofSetting,
-        FogSetting, GraphicsSettings, ParcelGrassConfig, ParcelGrassSetting, PlayerLanguage,
-        PointAtMarkerVisibility, PreviewMode, PrimaryCamera, SessionGraphics, ShadowSetting,
-        SkyReflectionSetting, WindowSetting,
+        FogSetting, GraphicsSettings, ParcelGrassSetting, PlayerLanguage, PointAtMarkerVisibility,
+        PreviewMode, PrimaryCamera, ShadowSetting, SkyReflectionSetting, WindowSetting,
     },
 };
 use constrain_ui::ConstrainUiSetting;
 use frame_rate::FpsTargetSetting;
 use language_setting::LanguageSetting;
-use load_distance::{LoadDistanceSetting, UnloadDistanceSetting};
+use left_drag_camera::LeftDragCameraSetting;
 use max_avatars::MaxAvatarsSetting;
+use max_avatars_unlimited::UnlimitedAvatarsSetting;
 use max_downloads::MaxDownloadsSetting;
-use max_lods::MaxNearLodsSetting;
+use mute_mic_in_background_setting::MuteMicInBackgroundSetting;
 use oob_setting::OobSetting;
 use player_settings::{JumpSetting, RunSpeedSetting, WalkSpeedSetting};
+use rings::{FarLodRingSetting, ImposterRingSetting, LiveSceneRingSetting, NearLodRingSetting};
 use scene_threads::SceneThreadsSetting;
 use shadow_settings::{LightCountSetting, ShadowCasterCountSetting, ShadowDistanceSetting};
 use spring_bones_setting::SpringBonesSetting;
 use video_threads::VideoThreadsSetting;
 use volume_settings::{
-    AvatarVolumeSetting, MasterVolumeSetting, SceneVolumeSetting, SystemVolumeSetting,
-    VoiceChatVolumeSetting, VoiceVolumeSetting,
+    AvatarVolumeSetting, MasterVolumeSetting, SceneVolumeSetting, StreamingVolumeSetting,
+    SystemVolumeSetting, VoiceChatVolumeSetting, VoiceVolumeSetting,
 };
 
 pub mod aa_settings;
@@ -63,8 +65,8 @@ pub mod avatar_outline_setting;
 pub mod bloom_settings;
 pub mod cache_size;
 pub mod camera_smoothing;
-pub mod cel_shading_setting;
 pub mod chat_bubble_visibility;
+pub mod chat_reactions;
 pub mod constrain_ui;
 mod debug_quality;
 pub mod dm_privacy;
@@ -73,15 +75,22 @@ pub mod fog_settings;
 pub mod frame_rate;
 pub mod imposter_settings;
 pub mod language_setting;
-pub mod load_distance;
+mod left_drag_camera;
+pub mod lens_flare_setting;
 pub mod max_avatars;
+pub mod max_avatars_unlimited;
 pub mod max_downloads;
-pub mod max_lods;
+// only the web host reports microphones
+#[cfg(any(target_arch = "wasm32", test))]
+mod microphone_setting;
+pub mod mute_mic_in_background_setting;
 pub mod oob_setting;
 pub mod parcel_grass_settings;
 pub mod player_settings;
 pub mod point_at_marker_visibility;
 pub mod render_scale_setting;
+mod rings;
+mod scene_control_override;
 pub mod scene_threads;
 pub mod sensitivity;
 pub mod shadow_settings;
@@ -90,7 +99,6 @@ pub mod spring_bones_setting;
 pub mod ssao_setting;
 pub mod video_threads;
 pub mod volume_settings;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod vsync_setting;
 pub mod window_settings;
 
@@ -171,7 +179,7 @@ impl Plugin for SettingBridgePlugin {
             settings: Vec::default(),
         };
         app.add_event::<NewCameraEvent>();
-        app.add_systems(Update, handle_settings);
+        add_settings_streams(app);
 
         let mut schedule = Schedule::new(ApplyAppSettingsLabel);
         let config = app.world().resource::<AppConfig>().clone();
@@ -190,9 +198,6 @@ impl Plugin for SettingBridgePlugin {
             apply_to_camera::<ShadowSetting>.in_set(SceneSets::RestrictedActions),
         );
 
-        if !is_preview {
-            add_enum_setting::<ImposterSetting>(app, &mut settings, &mut schedule, &config);
-        }
         add_enum_setting::<ParcelGrassSetting>(app, &mut settings, &mut schedule, &config);
         add_enum_setting::<FogSetting>(app, &mut settings, &mut schedule, &config);
         add_enum_setting::<BloomSetting>(app, &mut settings, &mut schedule, &config);
@@ -200,8 +205,13 @@ impl Plugin for SettingBridgePlugin {
         #[cfg(not(target_arch = "wasm32"))]
         add_enum_setting::<SsaoSetting>(app, &mut settings, &mut schedule, &config);
         add_enum_setting::<SkyReflectionSetting>(app, &mut settings, &mut schedule, &config);
+        add_enum_setting::<lens_flare_setting::LensFlareSetting>(
+            app,
+            &mut settings,
+            &mut schedule,
+            &config,
+        );
         add_enum_setting::<OobSetting>(app, &mut settings, &mut schedule, &config);
-        add_enum_setting::<CelShadingSetting>(app, &mut settings, &mut schedule, &config);
         add_enum_setting::<AvatarOutlineSetting>(app, &mut settings, &mut schedule, &config);
         add_enum_setting::<AvatarGhostsSetting>(app, &mut settings, &mut schedule, &config);
         add_enum_setting::<SpringBonesSetting>(app, &mut settings, &mut schedule, &config);
@@ -212,14 +222,24 @@ impl Plugin for SettingBridgePlugin {
         }
 
         if !is_preview {
-            add_int_setting::<LoadDistanceSetting>(app, &mut settings, &mut schedule, &config);
-            add_int_setting::<UnloadDistanceSetting>(app, &mut settings, &mut schedule, &config);
-            add_int_setting::<MaxNearLodsSetting>(app, &mut settings, &mut schedule, &config);
+            // the switch first, above the two rings it turns off, then the four bands, nearest
+            // first
+            add_enum_setting::<ImposterSetting>(app, &mut settings, &mut schedule, &config);
+            add_int_setting::<LiveSceneRingSetting>(app, &mut settings, &mut schedule, &config);
+            add_int_setting::<NearLodRingSetting>(app, &mut settings, &mut schedule, &config);
+            add_int_setting::<FarLodRingSetting>(app, &mut settings, &mut schedule, &config);
+            add_int_setting::<ImposterRingSetting>(app, &mut settings, &mut schedule, &config);
         }
 
         add_enum_setting::<FpsTargetSetting>(app, &mut settings, &mut schedule, &config);
-        #[cfg(not(target_arch = "wasm32"))]
-        add_enum_setting::<vsync_setting::VsyncSetting>(app, &mut settings, &mut schedule, &config);
+        if vsync_setting::AVAILABLE {
+            add_enum_setting::<vsync_setting::VsyncSetting>(
+                app,
+                &mut settings,
+                &mut schedule,
+                &config,
+            );
+        }
         add_int_setting::<render_scale_setting::RenderScaleSetting>(
             app,
             &mut settings,
@@ -227,19 +247,32 @@ impl Plugin for SettingBridgePlugin {
             &config,
         );
         add_int_setting::<SceneThreadsSetting>(app, &mut settings, &mut schedule, &config);
+        // before the slider it overrides, so the panel lists the switch first
+        add_enum_setting::<UnlimitedAvatarsSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<MaxAvatarsSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<MasterVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<SceneVolumeSetting>(app, &mut settings, &mut schedule, &config);
+        add_int_setting::<StreamingVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<VoiceVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<VoiceChatVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<SystemVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<AvatarVolumeSetting>(app, &mut settings, &mut schedule, &config);
+        #[cfg(target_arch = "wasm32")]
+        microphone_setting::add(app, &mut settings, &config);
+        add_enum_setting::<MuteMicInBackgroundSetting>(app, &mut settings, &mut schedule, &config);
 
         add_enum_setting::<DmPrivacy>(app, &mut settings, &mut schedule, &config);
         app.init_resource::<PlayerLanguage>();
         add_enum_setting::<LanguageSetting>(app, &mut settings, &mut schedule, &config);
 
         add_enum_setting::<ConstrainUiSetting>(app, &mut settings, &mut schedule, &config);
+        add_enum_setting::<LeftDragCameraSetting>(app, &mut settings, &mut schedule, &config);
+        add_enum_setting::<scene_control_override::SceneControlOverrideSetting>(
+            app,
+            &mut settings,
+            &mut schedule,
+            &config,
+        );
         add_int_setting::<WalkSpeedSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<JogSpeedSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<RunSpeedSetting>(app, &mut settings, &mut schedule, &config);
@@ -260,19 +293,18 @@ impl Plugin for SettingBridgePlugin {
         add_enum_setting::<CacheSizeSetting>(app, &mut settings, &mut schedule, &config);
         add_enum_setting::<PointAtMarkerVisibility>(app, &mut settings, &mut schedule, &config);
         add_enum_setting::<ChatBubbleVisibility>(app, &mut settings, &mut schedule, &config);
+        add_enum_setting::<ChatReactionsSetting>(app, &mut settings, &mut schedule, &config);
 
         app.insert_resource(settings);
         app.add_plugins(debug_quality::DebugQualityPlugin);
         app.insert_resource(ApplyAppSettingsSchedule(schedule));
         app.init_resource::<ActiveCameras>();
-        app.init_resource::<SessionGraphics>();
         app.add_systems(
             Update,
             (
                 record_cameras,
                 apply_settings.run_if(resource_changed::<AppConfig>),
                 refresh_settings.run_if(resource_changed::<AppConfig>),
-                apply_session_grass,
             )
                 .chain(),
         );
@@ -308,6 +340,10 @@ pub trait AppSetting: Eq + Send + Sync + 'static {
     fn category() -> SettingCategory;
     fn load(config: &AppConfig) -> Self;
     fn save(&self, config: &mut AppConfig);
+    /// True while another setting's value overrides this one.
+    fn is_disabled(_config: &AppConfig) -> bool {
+        false
+    }
     fn apply(
         &self,
         param: SystemParamItem<Self::Param>,
@@ -354,10 +390,20 @@ pub use system_api_types::{NamedVariant, SettingInfo};
 pub struct Setting {
     pub info: SettingInfo,
     apply: Option<
-        Box<dyn Fn(&mut AppConfig, f32) -> Result<f32, anyhow::Error> + Send + Sync + 'static>,
+        Box<dyn Fn(&mut AppConfig, f32) -> Result<(), anyhow::Error> + Send + Sync + 'static>,
     >,
     /// The displayed value for the current config, for settings changed outside `set_value`.
     load: Box<dyn Fn(&AppConfig) -> f32 + Send + Sync + 'static>,
+    /// The named choices change at runtime, so a list taken once goes stale.
+    runtime_choices: bool,
+    is_disabled: fn(&AppConfig) -> bool,
+}
+
+impl Setting {
+    /// True when the named choices change at runtime: they are the device's, not the engine's.
+    pub fn runtime_choices(&self) -> bool {
+        self.runtime_choices
+    }
 }
 
 #[derive(Resource)]
@@ -384,22 +430,27 @@ impl Settings {
             .apply
             .take()
             .unwrap();
-        let res = (apply)(config, value)?;
+        // the player's own change: an override in force keeps its value for the run
+        let applied = config.change_players(|players| (apply)(players, value));
         let setting = self
             .settings
             .iter_mut()
             .find(|s| s.info.name == name)
             .unwrap();
 
+        // restored before a failure returns, so the next change can still apply
         setting.apply = Some(apply);
-        setting.info.value = res;
+        applied?;
+        // a value can change any setting's `disabled` flag: re-read them all now
+        self.refresh(config);
         Ok(())
     }
 
-    /// Re-reads every displayed value from `config`.
+    /// Re-reads every displayed value and `disabled` flag from `config`.
     pub fn refresh(&mut self, config: &AppConfig) {
         for setting in self.settings.iter_mut() {
             setting.info.value = (setting.load)(config);
+            setting.info.disabled = (setting.is_disabled)(config);
         }
     }
 
@@ -416,31 +467,35 @@ impl Settings {
                 value: value.value() as f32 * S::scale(),
                 default: S::load(&AppConfig::default()).value() as f32 * S::scale(),
                 step_size: S::scale().abs(),
+                disabled: S::is_disabled(config),
             },
             apply: Some(Box::new(
-                |config: &mut AppConfig, value: f32| -> Result<f32, anyhow::Error> {
-                    let new_value = S::from_int((value / S::scale()).round() as i32);
-                    new_value.save(config);
-                    Ok(new_value.value() as f32 * S::scale())
+                |config: &mut AppConfig, value: f32| -> Result<(), anyhow::Error> {
+                    S::from_int((value / S::scale()).round() as i32).save(config);
+                    Ok(())
                 },
             )),
             load: Box::new(|config: &AppConfig| S::load(config).value() as f32 * S::scale()),
+            is_disabled: S::is_disabled,
+            runtime_choices: false,
         });
     }
 
     pub fn add_enum_setting<S: EnumAppSetting>(&mut self, config: &AppConfig) {
-        fn index_of<S: EnumAppSetting>(value: &S) -> usize {
-            S::variants().iter().position(|s| s == value).unwrap_or(0)
+        fn index_of<S: EnumAppSetting>(value: &S) -> Option<usize> {
+            S::variants().iter().position(|s| s == value)
         }
+        /// The variant's index, or one past the last for a value that is none of them (a run's
+        /// `--fps 1000`), which the HUD shows as "Other".
         fn displayed<S: EnumAppSetting>(config: &AppConfig) -> f32 {
             if S::is_unset(config) {
                 -1.0
             } else {
-                index_of(&S::load(config)) as f32
+                index_of(&S::load(config)).unwrap_or(S::variants().len()) as f32
             }
         }
         let value = S::load(config);
-        let default_index = index_of(&S::load(&AppConfig::default()));
+        let default_index = index_of(&S::load(&AppConfig::default())).unwrap_or(0);
         self.settings.push(Setting {
             info: SettingInfo {
                 name: S::title(),
@@ -458,19 +513,58 @@ impl Settings {
                 value: displayed::<S>(config),
                 default: default_index as f32,
                 step_size: 1.0,
+                disabled: S::is_disabled(config),
             },
             apply: Some(Box::new(
-                |config: &mut AppConfig, value: f32| -> Result<f32, anyhow::Error> {
+                |config: &mut AppConfig, value: f32| -> Result<(), anyhow::Error> {
                     S::variants()
                         .get(value as usize)
                         .ok_or(anyhow::anyhow!("invalid variant index"))?
                         .save(config);
-                    Ok(value as usize as f32)
+                    Ok(())
                 },
             )),
             load: Box::new(|config: &AppConfig| displayed::<S>(config)),
+            is_disabled: S::is_disabled,
+            runtime_choices: false,
         });
     }
+}
+
+fn add_settings_streams(app: &mut App) {
+    app.init_resource::<SettingsStreams>().add_systems(
+        Update,
+        (
+            handle_settings,
+            publish_settings.run_if(resource_changed::<Settings>),
+        )
+            .chain(),
+    );
+}
+
+/// The open settings streams and the list they last got.
+#[derive(Resource, Default)]
+struct SettingsStreams {
+    open: Vec<RpcStreamSender<Vec<SettingInfo>>>,
+    sent: Option<Vec<SettingInfo>>,
+}
+
+impl SettingsStreams {
+    /// Sends `list` to the open streams unless it is the list they last got.
+    fn publish(&mut self, list: Vec<SettingInfo>) {
+        self.open.retain(|stream| !stream.is_closed());
+        if self.sent.as_ref() == Some(&list) {
+            return;
+        }
+        for stream in &self.open {
+            let _ = stream.send(list.clone());
+        }
+        self.sent = Some(list);
+    }
+}
+
+fn publish_settings(settings: Res<Settings>, mut streams: ResMut<SettingsStreams>) {
+    streams.publish(settings.get());
 }
 
 // Gets and sets must be handled in arrival order: the scene->engine channel is FIFO, so a
@@ -480,11 +574,18 @@ fn handle_settings(
     mut ev: EventReader<SystemApi>,
     mut config: ResMut<AppConfig>,
     mut settings: ResMut<Settings>,
+    mut streams: ResMut<SettingsStreams>,
 ) {
     for ev in ev.read() {
         match ev {
             SystemApi::GetSettings(sender) => {
                 sender.send(settings.settings.iter().map(|s| s.info.clone()).collect());
+            }
+            SystemApi::GetSettingsStream(sender) => {
+                // the open streams take a pending change first, so the new one starts level
+                streams.publish(settings.get());
+                let _ = sender.send(settings.get());
+                streams.open.push(sender.clone());
             }
             SystemApi::SetSetting(name, val) => {
                 if let Err(e) = settings.set_value(&mut config, name, *val) {
@@ -493,21 +594,6 @@ fn handle_settings(
             }
             _ => (),
         }
-    }
-}
-
-// after the settings schedule, which writes the player's own grass when it changes; like
-// `apply_setting`, only a changed value is written, since every write rebuilds the grass
-fn apply_session_grass(
-    session: Res<SessionGraphics>,
-    config: Res<AppConfig>,
-    mut grass: ResMut<ParcelGrassConfig>,
-    mut applied: Local<Option<ParcelGrassSetting>>,
-) {
-    let setting = session.parcel_grass(&config);
-    if *applied != Some(setting) {
-        *applied = Some(setting);
-        *grass = *setting;
     }
 }
 
@@ -528,7 +614,7 @@ fn apply_settings(world: &mut World) {
         },
     );
 
-    platform::write_config_file(world.resource::<AppConfig>());
+    world.resource::<AppConfig>().save();
 }
 
 #[derive(Resource, Default)]
@@ -568,6 +654,18 @@ pub fn record_cameras(
     }
 }
 
+/// A setting's value as an f64, from its whole step count. Settings use whole steps (including
+/// tens, tenths and twentieths), so this converts the step count to a JSON or HTML number without
+/// widening a binary f32 approximation of e.g. 0.05 or 1/10.
+pub fn step_number(value: f32, step: f32) -> f64 {
+    let steps = f64::from((value / step).round());
+    if step >= 1.0 {
+        steps * f64::from(step)
+    } else {
+        steps / f64::from(step.recip())
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
 fn is_fullscreen_available() -> bool {
@@ -584,6 +682,109 @@ fn is_fullscreen_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // MSAA variants exist only on native
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn msaa_disables_depth_of_field() {
+        let mut config = AppConfig::default();
+        let mut settings = Settings {
+            settings: Vec::default(),
+        };
+        settings.add_enum_setting::<AaSetting>(&config);
+        settings.add_enum_setting::<DofSetting>(&config);
+        let index =
+            |names: Vec<String>, name: &str| names.iter().position(|n| n == name).unwrap() as f32;
+        let aa = |name: &str| {
+            index(
+                AaSetting::variants().iter().map(|v| v.name()).collect(),
+                name,
+            )
+        };
+        let high = index(
+            DofSetting::variants().iter().map(|v| v.name()).collect(),
+            "High",
+        );
+        let dof = |settings: &Settings| {
+            settings
+                .get()
+                .into_iter()
+                .find(|s| s.name == DofSetting::title())
+                .unwrap()
+        };
+
+        settings
+            .set_value(&mut config, &AaSetting::title(), aa("FXAA (High)"))
+            .unwrap();
+        settings
+            .set_value(&mut config, &DofSetting::title(), high)
+            .unwrap();
+        assert!(!dof(&settings).disabled);
+
+        settings
+            .set_value(&mut config, &AaSetting::title(), aa("MSAA 4x"))
+            .unwrap();
+        let info = dof(&settings);
+        assert!(info.disabled);
+        // the stored value is kept
+        assert_eq!(info.value, high);
+
+        settings
+            .set_value(&mut config, &AaSetting::title(), aa("FXAA (High)"))
+            .unwrap();
+        let info = dof(&settings);
+        assert!(!info.disabled);
+        assert_eq!(info.value, high);
+        assert_eq!(config.graphics.dof, DofSetting::High);
+    }
+
+    #[test]
+    fn a_value_none_of_the_choices_shows_one_past_them() {
+        let mut config = AppConfig::default();
+        config.override_for_run(common::structs::ConfigValue::FpsTarget(1000));
+        let mut settings = Settings {
+            settings: Vec::default(),
+        };
+        settings.add_enum_setting::<FpsTargetSetting>(&config);
+        let info = settings.get().remove(0);
+        assert_eq!(info.value, FpsTargetSetting::variants().len() as f32);
+        assert!(info.disabled);
+    }
+
+    #[test]
+    fn chat_reactions_start_off_and_follow_the_setting() {
+        let mut config = AppConfig::default();
+        let mut settings = Settings {
+            settings: Vec::default(),
+        };
+        settings.add_enum_setting::<ChatReactionsSetting>(&config);
+        let title = ChatReactionsSetting::title();
+        let value = |settings: &Settings| {
+            settings
+                .get()
+                .into_iter()
+                .find(|s| s.name == title)
+                .unwrap()
+                .value
+        };
+        assert_eq!(value(&settings), 0.0);
+        assert!(!config.chat_reactions);
+
+        settings.set_value(&mut config, &title, 1.0).unwrap();
+        assert_eq!(value(&settings), 1.0);
+        assert!(config.chat_reactions);
+    }
+
+    #[test]
+    fn chat_bubbles_are_listed_with_the_chat_settings() {
+        let config = AppConfig::default();
+        let mut settings = Settings {
+            settings: Vec::default(),
+        };
+        settings.add_enum_setting::<ChatBubbleVisibility>(&config);
+        let categories: Vec<_> = settings.get().into_iter().map(|s| s.category).collect();
+        assert_eq!(categories, ["Chat"]);
+    }
 
     #[test]
     fn prepasses_follow_the_avatar_outline() {
@@ -680,5 +881,33 @@ mod tests {
         assert!(!world.entity(primary).contains::<NormalPrepass>());
         assert!(!world.entity(texture).contains::<DepthPrepass>());
         assert!(!world.entity(texture).contains::<NormalPrepass>());
+    }
+
+    #[test]
+    fn gameplay_numbers_use_the_player_settings_decimal_steps() {
+        let mut config = AppConfig::default();
+        config.player_settings.walk_speed = 1.3;
+        let mut settings = Settings {
+            settings: Vec::new(),
+        };
+        settings.add_int_setting::<WalkSpeedSetting>(&config);
+        let info = &settings.settings[0].info;
+        assert_eq!(step_number(info.value, info.step_size), 1.3);
+        assert_eq!(step_number(info.min_value, info.step_size), 0.1);
+        assert_eq!(step_number(1.9, 0.05), 1.9);
+        assert_eq!(step_number(0.05, 0.05), 0.05);
+    }
+
+    #[test]
+    fn render_resolution_numbers_use_whole_ten_percent_steps() {
+        let mut settings = Settings {
+            settings: Vec::new(),
+        };
+        settings.add_int_setting::<render_scale_setting::RenderScaleSetting>(&AppConfig::default());
+        let info = &settings.settings[0].info;
+        assert_eq!(step_number(info.min_value, info.step_size), 50.0);
+        assert_eq!(step_number(info.max_value, info.step_size), 100.0);
+        assert_eq!(step_number(info.step_size, info.step_size), 10.0);
+        assert_eq!(step_number(70.0, info.step_size), 70.0);
     }
 }

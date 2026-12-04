@@ -21,14 +21,14 @@ use common::{
     inputs::SystemAction,
     rpc::RpcStreamSender,
     sets::SetupSets,
-    structs::{PrimaryPlayerRes, PrimaryUser, SystemAudio, ToolTips, TooltipSource},
+    structs::{PlayerAddress, PrimaryPlayerRes, PrimaryUser, SystemAudio, ToolTips, TooltipSource},
     util::{AsH160, ModifyComponentExt, RingBuffer, RingBufferReceiver, TryPushChildrenEx},
 };
 use comms::{
     broadcast_to, chat_marker_things,
     chat_reaction::{
         canonical_emoji, canonical_message_id, chat_message_id, emoji_to_atlas_index,
-        encode_wire_index, ChatReactionEvent,
+        encode_wire_index, ChatReactionEvent, ReactionOrigin,
     },
     global_crdt::{chat_wire_timestamp, ChatEvent, ForeignPlayer},
     profile::UserProfile,
@@ -40,8 +40,10 @@ use dcl_component::proto_components::kernel::comms::rfc4;
 use dcl_types::{SceneLogLevel, SceneLogMessage};
 use history::ChatHistoryPlugin;
 use input_manager::{InputManager, InputPriority};
-use scene_runner::{renderer_context::RendererSceneContext, ContainingScene};
-use shlex::Shlex;
+use scene_runner::{
+    renderer_context::{RendererSceneContext, SceneLogLine},
+    ContainingScene,
+};
 use social::FriendshipEvent;
 use system_bridge::{ChatMessage, ChatReactionData, NativeUi, SystemApi};
 use ui_core::{
@@ -131,7 +133,7 @@ pub struct ChatBox {
     chat_log: RingBuffer<DisplayChatMessage>,
     pub active_tab: &'static str,
     active_chat_sink: Option<RingBufferReceiver<DisplayChatMessage>>,
-    active_log_sink: Option<(Entity, RingBufferReceiver<SceneLogMessage>)>,
+    active_log_sink: Option<(Entity, RingBufferReceiver<SceneLogLine>)>,
 }
 
 pub const BUTTON_SCALE: f32 = 6.0;
@@ -520,23 +522,23 @@ fn display_chat(
                             },
                         ));
                     }
-                    for message in backlog.into_iter() {
-                        msgs.push(make_log(&mut commands, message));
+                    for line in backlog.into_iter() {
+                        msgs.push(make_log(&mut commands, line.log));
                     }
                     commands.entity(entity).replace_children(&msgs);
                 }
 
                 if let Some((_, ref mut rec)) = chatbox.active_log_sink.as_mut() {
-                    while let Ok(log) = rec.try_recv() {
-                        let msg = make_log(&mut commands, log);
+                    while let Ok(line) = rec.try_recv() {
+                        let msg = make_log(&mut commands, line.log);
                         commands.entity(entity).add_child(msg);
                     }
                 }
             }
         } else if let Some((_, sink)) = chatbox.active_log_sink.as_mut() {
             let mut msgs = Vec::default();
-            while let Ok(message) = sink.try_recv() {
-                msgs.push(make_log(&mut commands, message));
+            while let Ok(line) = sink.try_recv() {
+                msgs.push(make_log(&mut commands, line.log));
             }
             commands.entity(entity).try_push_children(&msgs);
         }
@@ -548,6 +550,34 @@ pub struct ChatInput;
 
 #[derive(Event)]
 pub struct PrivateChatEntered(pub String);
+
+/// Why a `/command` typed as chat did not run.
+enum CommandFault {
+    /// the line does not split: empty, or a double quote left open
+    Split(String),
+    /// the console has no such command
+    Unknown,
+}
+
+/// Run a chat line that starts with `/` as a console command, split as every console line is
+/// (`console::line`).
+fn enter_command(
+    line: &str,
+    config: &ConsoleConfiguration,
+    command_entered: &mut EventWriter<ConsoleCommandEntered>,
+) -> Result<(), CommandFault> {
+    let (command_name, args) = console::line::split(line, config).map_err(CommandFault::Split)?;
+    debug!("Command entered: `{command_name}`, with args: `{args:?}`");
+    if !config.commands.contains_key(command_name.as_str()) {
+        return Err(CommandFault::Unknown);
+    }
+    command_entered.write(ConsoleCommandEntered {
+        command_name,
+        args,
+        responder: None,
+    });
+    Ok(())
+}
 
 fn emit_user_chat(
     mut commands: Commands,
@@ -608,25 +638,29 @@ fn emit_user_chat(
                 message: message.clone(),
             });
 
+            // This panel's own send sound. A line sent from the HUD page is sounded by the
+            // page, which knows the notification ping setting.
+            if output.active_tab == "Nearby" && !message.starts_with('/') {
+                commands.send_event(SystemAudio(
+                    "embedded://sounds/ui/widget_chat_message_private_send.wav".to_owned(),
+                ));
+            }
+
             if message.starts_with('/') {
-                let mut args = Shlex::new(message).collect::<Vec<_>>();
-
-                let command_name = args.remove(0);
-                debug!("Command entered: `{command_name}`, with args: `{args:?}`");
-
-                let command = console_config.commands.get(command_name.as_str());
-
-                if command.is_some() {
-                    command_entered.write(ConsoleCommandEntered {
-                        command_name,
-                        args,
-                        responder: None,
-                    });
-                } else {
-                    debug!(
+                match enter_command(message, &console_config, &mut command_entered) {
+                    Ok(()) => {}
+                    Err(CommandFault::Unknown) => debug!(
                         "Command not recognized, recognized commands: `{:?}`",
                         console_config.commands.keys().collect::<Vec<_>>()
-                    );
+                    ),
+                    Err(CommandFault::Split(fault)) => {
+                        chats.write(ChatEvent {
+                            timestamp: time.elapsed_secs_f64(),
+                            sender: Entity::PLACEHOLDER,
+                            channel: "System".to_owned(),
+                            message: format!("Command not run: {fault}"),
+                        });
+                    }
                 }
             }
         }
@@ -643,7 +677,6 @@ fn emit_user_chat(
 }
 
 pub fn broadcast_nearby_chats(
-    mut commands: Commands,
     mut chat_events: EventReader<ChatEvent>,
     transports: Query<&Transport>,
     player: Query<Entity, With<PrimaryUser>>,
@@ -658,10 +691,6 @@ pub fn broadcast_nearby_chats(
         .filter(|ev| ev.sender == player)
         .filter(|ev| !ev.message.starts_with("/"))
     {
-        commands.send_event(SystemAudio(
-            "embedded://sounds/ui/widget_chat_message_private_send.wav".to_owned(),
-        ));
-
         // we display receive time
         let timestamp = ev.timestamp;
 
@@ -755,9 +784,7 @@ fn pipe_chats_to_scene(
     mut requests: EventReader<SystemApi>,
     mut senders: Local<Vec<RpcStreamSender<ChatMessage>>>,
     mut bubbles: EventWriter<ChatBubbleRequest>,
-    players: Query<(Entity, &ForeignPlayer)>,
-    primary_player: Res<PrimaryPlayerRes>,
-    wallet: Res<Wallet>,
+    players: Query<(Entity, &PlayerAddress, Has<ForeignPlayer>)>,
 ) {
     // a community's name for the bubble of one of its messages
     #[cfg(feature = "livekit")]
@@ -769,8 +796,8 @@ fn pipe_chats_to_scene(
     let player_of = |address: Address| {
         players
             .iter()
-            .find(|(_, player)| player.address == address)
-            .map(|(entity, _)| entity)
+            .find(|(_, player, is_foreign)| *is_foreign && player.0 == address)
+            .map(|(entity, ..)| entity)
     };
 
     senders.extend(requests.read().filter_map(|ev| {
@@ -797,14 +824,7 @@ fn pipe_chats_to_scene(
             let player_address = players
                 .get(chat_event.sender)
                 .ok()
-                .map(|(_, fp)| fp.address)
-                .or_else(|| {
-                    if chat_event.sender == primary_player.0 {
-                        wallet.address()
-                    } else {
-                        None
-                    }
-                });
+                .map(|(_, &PlayerAddress(address), _)| address);
 
             let Some(player_address) = player_address else {
                 warn!("no player for {chat_event:?}");
@@ -819,7 +839,9 @@ fn pipe_chats_to_scene(
 
             #[cfg(feature = "livekit")]
             if chat_event.channel == "Nearby"
-                && chat_event.sender != primary_player.0
+                && players
+                    .get(chat_event.sender)
+                    .is_ok_and(|(_, _, is_foreign)| is_foreign)
                 && ban_block.is_addr_banned_in_scene(player_address)
             {
                 continue;
@@ -930,6 +952,7 @@ fn emit_user_reactions(
             message_id,
             emoji,
             remove,
+            participated,
         } = request
         else {
             continue;
@@ -949,6 +972,9 @@ fn emit_user_reactions(
             continue;
         };
         reactions.write(ChatReactionEvent {
+            origin: ReactionOrigin::Local {
+                participated: *participated,
+            },
             channel: channel.clone(),
             message_id,
             emoji,
@@ -1050,6 +1076,7 @@ fn react(mut input: ConsoleCommand<ReactCommand>, mut events: EventWriter<System
             message_id: command.message_id,
             emoji: command.emoji,
             remove: command.remove,
+            participated: None,
         });
         input.reply_ok("");
     }
@@ -1073,12 +1100,15 @@ fn pipe_chats_from_scene(
             None
         }
     }) {
-        // a wallet address as the channel is a dm
+        // A wallet address as the channel is a DM.
+        let mut event = SegmentEventChatMessageSent::new(&message, channel.as_h160().is_some());
+        if let Some(comms::community_chat::PrivateChatTarget::Community(id)) =
+            comms::community_chat::PrivateChatTarget::parse(&channel)
+        {
+            event.community_id = Some(id);
+        }
         metrics.add_event(
-            SegmentEvent::ChatMessageSent(SegmentEventChatMessageSent::new(
-                &message,
-                channel.as_h160().is_some(),
-            )),
+            SegmentEvent::ChatMessageSent(event),
             segment_config.common(),
         );
 
@@ -1090,28 +1120,20 @@ fn pipe_chats_from_scene(
                 message: message.clone(),
             });
 
-            let mut args = Shlex::new(&message).collect::<Vec<_>>();
-
-            let command_name = args.remove(0);
-            debug!("Command entered: `{command_name}`, with args: `{args:?}`");
-
-            let command = console_config.commands.get(command_name.as_str());
-
-            if command.is_some() {
-                command_entered.write(ConsoleCommandEntered {
-                    command_name,
-                    args,
-                    responder: None,
-                });
-            } else {
+            let reply = match enter_command(&message, &console_config, &mut command_entered) {
+                Ok(()) => None,
+                Err(CommandFault::Unknown) => Some(format!(
+                    "Command not recognized, recognized commands: `{:?}`",
+                    console_config.commands.keys().collect::<Vec<_>>()
+                )),
+                Err(CommandFault::Split(fault)) => Some(format!("Command not run: {fault}")),
+            };
+            if let Some(message) = reply {
                 sender.write(ChatEvent {
                     timestamp: time.elapsed_secs_f64(),
                     sender: Entity::PLACEHOLDER,
                     channel: "System".to_owned(),
-                    message: format!(
-                        "Command not recognized, recognized commands: `{:?}`",
-                        console_config.commands.keys().collect::<Vec<_>>()
-                    ),
+                    message,
                 });
             }
         } else {

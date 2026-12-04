@@ -70,6 +70,7 @@ pub(crate) mod removal;
 pub mod removed_places;
 pub mod reports;
 pub mod revocation;
+pub(crate) mod room_metadata;
 pub mod streaming;
 pub mod voice;
 pub mod webhook;
@@ -77,7 +78,8 @@ pub mod webhook;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, Mutex, Weak};
+use parking_lot::Mutex;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::shared::routing::{delete, erase, get, patch, post, put};
@@ -107,6 +109,9 @@ pub struct RawSettings {
     pub livekit_host: String,
     /// `LIVEKIT_API_HOST`: the API base this process calls when it differs.
     pub livekit_api_host: Option<String>,
+    /// `LIVEKIT_LIVE_PARTICIPANTS_API_URL`: operator declaration of a live
+    /// participant reader. Default unknown; changing endpoint requires new evidence.
+    pub livekit_live_participants_api_url: Option<String>,
     /// `LIVEKIT_WS_URL`: the client-facing signaling URL when it differs.
     pub livekit_ws_url: Option<String>,
     pub livekit_api_key: String,
@@ -121,15 +126,18 @@ pub struct RawSettings {
     pub authoritative_server_address: Option<String>,
     /// `MODERATOR_TOKEN`: the bearer of the user-moderation routes.
     pub moderator_token: Option<String>,
-    /// `PLATFORM_USER_MODERATORS`: comma/space-separated moderator wallets.
+    /// `PLATFORM_USER_MODERATORS`: comma/space-separated moderator wallets,
+    /// read only while no `platform_user_moderators` flag document is held.
     pub moderator_addresses: String,
     /// `COMMS_GATEKEEPER_AUTH_TOKEN`: the platform service token in front of
     /// the voice routes and the world ban-status route; unset answers 503.
     pub gatekeeper_auth_token: Option<String>,
     /// `COMMS_LAND_OPERATORS_URL`: a lambdas base whose
     /// `/parcels/{x}/{y}/operators` protects LAND owners/operators from scene
-    /// bans (the old `LAMBDAS_URL`); unset protects none (the old degraded
-    /// mode without a places database).
+    /// bans (the old `LAMBDAS_URL`), read only when the permission core has
+    /// no land-authz index attached (`catalyst serve` always attaches it);
+    /// unset there protects none (the old degraded mode without a places
+    /// database).
     pub land_operators_url: Option<String>,
     /// `LEASE_AUTHORIZATIONS_URL`: the linker-server lease document; unset
     /// lists no lease holder.
@@ -156,6 +164,8 @@ pub struct RawSettings {
     /// `preview`/`localpreview` realm) gets a Genesis scene token without a
     /// deployed scene behind it.
     pub allow_local_preview: bool,
+    /// `REALM_NAME`: this node's Genesis City realm name (default `main`).
+    pub realm_name: Option<String>,
 }
 
 impl RawSettings {
@@ -179,6 +189,8 @@ pub use crate::shared::livekit::LiveKit;
 #[derive(Clone)]
 pub struct Settings {
     pub livekit: LiveKit,
+    /// Resolved endpoint-specific live-reader capability; never inferred from a hostname.
+    pub livekit_live_participants_api_url: Option<String>,
     pub private_messages_room_id: String,
     pub authoritative_server_address: Option<Address>,
     pub moderator_token: Option<String>,
@@ -202,6 +214,8 @@ pub struct Settings {
     pub commit_hash: Option<String>,
     /// Local preview scenes skip the Genesis deployment check (`ALLOW_LOCAL_PREVIEW`).
     pub allow_local_preview: bool,
+    /// This node's Genesis City realm name: never read as a world's label.
+    pub realm_name: String,
 }
 
 /// Masks the moderator and gatekeeper tokens (the LiveKit secret is masked
@@ -261,6 +275,30 @@ fn upstream_url(var: &str, raw: Option<&str>) -> anyhow::Result<Option<String>> 
 }
 
 impl Settings {
+    fn declares_live_participant_reads(&self, livekit: &LiveKit) -> bool {
+        livekit.configured
+            && self
+                .livekit_live_participants_api_url
+                .as_deref()
+                .is_some_and(|endpoint| {
+                    endpoint.trim_end_matches('/') == livekit.api_url.trim_end_matches('/')
+                })
+    }
+
+    /// Require the operator's endpoint-bound declaration before durable webhook
+    /// admission is enabled. This does not inspect the remote server's mode.
+    pub fn validate_webhook_startup(&self, social_writes_enabled: bool) -> anyhow::Result<()> {
+        if social_writes_enabled
+            && self.livekit.configured
+            && !self.declares_live_participant_reads(&self.livekit)
+        {
+            return Err(anyhow!(
+                "durable LiveKit webhook admission requires LIVEKIT_LIVE_PARTICIPANTS_API_URL to match the resolved RoomService API URL (LIVEKIT_API_HOST or LIVEKIT_HOST); verify api.enable_psrpc_for_get_list_participants=true on the self-hosted LiveKit deployment before declaring that endpoint (URL equality does not verify its mode)"
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the credentials the way the old binary did at startup: unset or
     /// placeholder LiveKit credentials refuse to start unless the dev opt-in
     /// is set; a non-wallet authoritative address is refused.
@@ -318,7 +356,7 @@ impl Settings {
         }
         if moderator_token.is_none() && moderator_addresses.is_empty() {
             tracing::warn!(
-                "neither MODERATOR_TOKEN nor PLATFORM_USER_MODERATORS set; the user-moderation routes reject every caller"
+                "neither MODERATOR_TOKEN nor PLATFORM_USER_MODERATORS set; until a platform_user_moderators flag document is held, the user-moderation routes reject every caller"
             );
         }
         if gatekeeper_auth_token.is_none() {
@@ -334,7 +372,12 @@ impl Settings {
             "LEASE_AUTHORIZATIONS_URL",
             raw.lease_authorizations_url.as_deref(),
         )?;
+        let livekit_live_participants_api_url = upstream_url(
+            "LIVEKIT_LIVE_PARTICIPANTS_API_URL",
+            raw.livekit_live_participants_api_url.as_deref(),
+        )?;
         Ok(Self {
+            livekit_live_participants_api_url,
             livekit: LiveKit {
                 api_key,
                 api_secret,
@@ -367,6 +410,9 @@ impl Settings {
             },
             commit_hash: raw.commit_hash,
             allow_local_preview: raw.allow_local_preview,
+            realm_name: raw
+                .realm_name
+                .unwrap_or_else(|| crate::world_identity::GENESIS_CITY_REALM.to_string()),
         })
     }
 
@@ -374,6 +420,7 @@ impl Settings {
     /// against a stub, every gate unset unless a test sets it.
     pub fn for_tests() -> Self {
         Self {
+            livekit_live_participants_api_url: None,
             livekit: LiveKit {
                 api_key: livekit::DEV_API_KEY.to_string(),
                 api_secret: livekit::DEV_API_SECRET.to_string(),
@@ -397,9 +444,13 @@ impl Settings {
             cast2_url: streaming::cast::DEFAULT_CAST2_URL.to_string(),
             commit_hash: None,
             allow_local_preview: false,
+            realm_name: crate::world_identity::GENESIS_CITY_REALM.to_string(),
         }
     }
 }
+
+/// The dapps flag whose variant payload lists the moderator wallets.
+pub const PLATFORM_USER_MODERATORS_FLAG: &str = "platform_user_moderators";
 
 crate::shared::send_sync_once! {
     pub struct CommsState {
@@ -414,12 +465,16 @@ crate::shared::send_sync_once! {
         pub bans: Arc<dyn moderation::BanStatus>,
         pub social: Arc<dyn crate::interfaces::SocialDirectory>,
         metadata_cursor: Mutex<Option<String>>,
+        authority_hints: streaming::AuthorityHints,
         pub voice_db: VoiceDb,
         /// The marketplace readers (ENS names, world-name ownership); `None`
         /// answers empty names and refuses non-admin world moderation.
         pub marketplace: Option<Arc<crate::chain_index::ChainIndex>>,
         /// Shop's source-complete names owner reader for moderation writes.
         pub name_owners: Option<Arc<dyn crate::interfaces::NameOwnerReader>>,
+        /// The node's DCL NAME source, for the display names of the scene's
+        /// participants (`scene_policy::names_for`); `None` answers empty names.
+        pub name_authority: Option<Arc<dyn crate::chain_index::names::NameAuthority>>,
         /// The worlds permission core: world access, protected wallets and
         /// scene ownership; `serve` hands in the ONE instance the worlds routes
         /// share.
@@ -447,7 +502,7 @@ crate::shared::send_sync_once! {
         pub message_router: Option<Arc<message_router::MessageRouterAuthority>>,
         /// The world comms mints' throttle and capacity (`admission::world_mint`).
         pub world_mint: admission::world_mint::MintState,
-        pub(crate) world_access_cursor: std::sync::Mutex<Option<String>>,
+        pub(crate) world_access_cursor: parking_lot::Mutex<Option<String>>,
         /// The island feed's settings (`admission::cluster`); the subscriber starts with
         /// [`Self::start_island_feed`].
         pub cluster: admission::cluster::ClusterConfig,
@@ -461,13 +516,19 @@ crate::shared::send_sync_once! {
         /// holds this state through its gateway.
         island_feed: Mutex<Weak<admission::cluster::subscriber::ClusterSubscriber>>,
         pub(crate) island_safety: admission::cluster::safety::SafetyStore,
+        /// The dapps flags document whose `platform_user_moderators` variant
+        /// lists the moderator wallets; `serve` attaches it once.
+        platform_moderator_flags: std::sync::OnceLock<Arc<crate::shared::feature_flags::Snapshot>>,
     }
 }
 
 pub type SharedState = Arc<CommsState>;
 
 impl CommsState {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the state takes each shared service it wires"
+    )]
     pub fn new(
         pool: PgPool,
         http: Outbound,
@@ -485,6 +546,7 @@ impl CommsState {
             bans: Arc::new(Moderation::new(pool.clone())),
             social,
             metadata_cursor: Mutex::new(None),
+            authority_hints: streaming::AuthorityHints::default(),
             voice_db: VoiceDb::new(pool.clone(), settings.voice),
             livekit: settings.livekit.clone(),
             policy,
@@ -496,6 +558,7 @@ impl CommsState {
             settings,
             marketplace,
             name_owners: None,
+            name_authority: None,
             eip1654,
             caches: admission::scene::SceneCaches::default(),
             content_denylist: Arc::default(),
@@ -505,12 +568,53 @@ impl CommsState {
             relay_authority: None,
             message_router: None,
             world_mint: admission::world_mint::MintState::default(),
-            world_access_cursor: std::sync::Mutex::new(None),
+            world_access_cursor: parking_lot::Mutex::new(None),
             cluster: admission::cluster::ClusterConfig::default(),
             bus: Arc::new(bus::DisabledBus),
             assignments: None,
             island_feed: Mutex::new(Weak::new()),
+            platform_moderator_flags: std::sync::OnceLock::new(),
         }
+    }
+
+    /// A committed authority hint from serve's subscription. No external or SQL
+    /// work happens here; the existing fleet lease admits key rechecks.
+    pub fn authority_changed(&self, payload: &str) {
+        self.authority_hints.changed(payload);
+    }
+
+    /// Attaches the refreshed dapps flags document the moderator gate reads (once).
+    pub fn set_platform_moderator_flags(&self, flags: Arc<crate::shared::feature_flags::Snapshot>) {
+        let _ = self.platform_moderator_flags.set(flags);
+    }
+
+    /// The wallets the moderator gate admits, read on every check: the
+    /// `platform_user_moderators` flag once a flags document is held (none
+    /// while the flag or its variant is off), `PLATFORM_USER_MODERATORS`
+    /// before that (`FF_URL` unset, or never fetched and none stored).
+    /// A failed refresh keeps the last document with no age limit, so a
+    /// revocation waits for the next successful refresh. Social's
+    /// `social_dapps_flags_last_refresh_timestamp_seconds` shows its age; it
+    /// exists only after a process's first successful refresh, so a staleness
+    /// alert must also fire while it is absent.
+    pub fn platform_moderators(&self) -> std::borrow::Cow<'_, [Address]> {
+        let held = self
+            .platform_moderator_flags
+            .get()
+            .map(|flags| flags.held());
+        let Some((doc, true)) = held else {
+            return std::borrow::Cow::Borrowed(&self.settings.moderator_addresses);
+        };
+        crate::shared::feature_flags::enabled_variant_values(
+            &doc,
+            "dapps",
+            PLATFORM_USER_MODERATORS_FLAG,
+        )
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|value| Address::parse(value).ok())
+        .collect::<Vec<_>>()
+        .into()
     }
 
     pub fn with_ban_status(mut self, bans: Arc<dyn moderation::BanStatus>) -> Self {
@@ -523,6 +627,15 @@ impl CommsState {
         reader: Arc<dyn crate::interfaces::NameOwnerReader>,
     ) -> Self {
         self.name_owners = Some(reader);
+        self
+    }
+
+    /// The node's DCL NAME source (selected once, by the shop).
+    pub fn with_name_authority(
+        mut self,
+        authority: Option<Arc<dyn crate::chain_index::names::NameAuthority>>,
+    ) -> Self {
+        self.name_authority = authority;
         self
     }
 
@@ -655,6 +768,7 @@ impl CommsState {
             identity_prefix,
             &self.settings.private_messages_room_id,
             self.livekit.clone(),
+            self.pool.clone(),
         )
         .map_err(|e| anyhow!("MESSAGE_ROUTER_KEY: {e}"))?;
         self.message_router = Some(Arc::new(authority));
@@ -701,7 +815,8 @@ impl CommsState {
                 self.bans.clone(),
                 self.settings.authoritative_server_address.clone(),
             )
-            .with_assignments(self.assignment_reader()),
+            .with_assignments(self.assignment_reader())
+            .with_local_preview(self.settings.allow_local_preview),
         );
         let authority = if generation_required {
             let audience = self.cluster.control_v4_audience.clone().ok_or_else(|| {
@@ -759,8 +874,35 @@ impl CommsState {
     /// is operator configuration, commonly a private address).
     /// Read-only local recovery runs in every serving replica, independently
     /// of fleet-wide jobs and the primary connector assignment subscriber.
+    /// Every replica applies any replica's World room events to its online view.
     pub fn spawn_presence_recovery(self: &Arc<Self>, jobs: &Jobs) {
-        self.presence.spawn_recovery(self.clone(), jobs);
+        use crate::protocol::bus::room_events::{RoomEvent, SUBJECT};
+        let presence = self.presence.clone();
+        let events = self.bus.subscribe(
+            SUBJECT,
+            None,
+            Arc::new(move |_, payload| {
+                if let Ok(event) = RoomEvent::decode(payload) {
+                    presence.apply_room_event(&event);
+                }
+            }),
+        );
+        self.presence.spawn_recovery(self.clone(), events, jobs);
+        webhook::spawn_recovery(self, jobs);
+        room_metadata::spawn_recovery(self, jobs);
+    }
+
+    /// Admission evidence requires the live room reader, not the provider's
+    /// persisted inventory. The operator declaration is bound to the API URL;
+    /// matching it does not remotely verify the server configuration.
+    pub(crate) fn require_live_participant_reads(&self) -> Result<(), errors::ApiError> {
+        if !self.settings.declares_live_participant_reads(&self.livekit) {
+            return Err(errors::ApiError::http(
+                503,
+                "Live participant observation capability is unknown",
+            ));
+        }
+        Ok(())
     }
 
     pub fn room_service(&self) -> livekit::RoomServiceClient<'_> {
@@ -795,9 +937,9 @@ impl CommsState {
             "comms-place-maintenance",
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
-            move |_ctx| {
+            move |ctx| {
                 let state = state.clone();
-                async move { moderation::maintenance::run_once(&state).await }
+                async move { moderation::maintenance::run_until(&state, &ctx.cancel).await }
             },
         );
         let pool = self.pool.clone();
@@ -858,14 +1000,14 @@ impl CommsState {
         );
         runtime.subscriber.attach_sockets(sockets);
         runtime.start(jobs);
-        *self.island_feed.lock().unwrap() = Arc::downgrade(&runtime.subscriber);
+        *self.island_feed.lock() = Arc::downgrade(&runtime.subscriber);
     }
 
     /// The connector's announcement that `session` of `wallet` holds a live socket: the running
     /// island subscriber asks Pulse for its current island and mints it. Without one (not
     /// started, idle without `NATS_URL`, or stopped) it does nothing.
     pub fn announce_session(&self, wallet: &str, session: &str) {
-        let subscriber = self.island_feed.lock().unwrap().upgrade();
+        let subscriber = self.island_feed.lock().upgrade();
         if let Some(subscriber) = subscriber {
             subscriber.announce_connect(wallet, session);
         }
@@ -874,7 +1016,7 @@ impl CommsState {
     /// The existing island subscriber authority, without extending its process lifetime.
     #[cfg(any(test, feature = "test-support"))]
     pub fn island_subscriber(&self) -> Weak<admission::cluster::subscriber::ClusterSubscriber> {
-        self.island_feed.lock().unwrap().clone()
+        self.island_feed.lock().clone()
     }
 
     /// A test-owned subscriber can exercise final delivery checks without spawning service jobs.
@@ -883,7 +1025,7 @@ impl CommsState {
         &self,
         subscriber: &Arc<admission::cluster::subscriber::ClusterSubscriber>,
     ) {
-        *self.island_feed.lock().unwrap() = Arc::downgrade(subscriber);
+        *self.island_feed.lock() = Arc::downgrade(subscriber);
     }
 }
 

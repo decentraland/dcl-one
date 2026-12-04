@@ -58,7 +58,7 @@ use tokio_util::sync::CancellationToken;
 use super::SharedState;
 use super::errors::json_error;
 use crate::http::{HttpClientCfg, Outbound, read_body_capped};
-use crate::jobs::Jobs;
+use crate::jobs::{FenceError, Jobs};
 use crate::storage::Storage;
 
 /// The longest one send may take, upload and answer included.
@@ -120,6 +120,13 @@ pub struct Lane {
 }
 
 impl Lane {
+    /// How long a claimed row keeps the other rows of its world from being
+    /// claimed: half the upstream's window, so a publish queued behind a
+    /// worker that died with its claim is still sent in time.
+    pub fn in_flight_block_ms(&self) -> i64 {
+        self.max_age_ms / 2
+    }
+
     /// Why the upstream refuses `entity` for its age, if it does: its signed
     /// `timestamp` is more than [`Lane::max_age_ms`] behind `now_ms`, the
     /// comparison both upstreams make.
@@ -164,7 +171,7 @@ pub struct Retry {
 impl Retry {
     pub fn new(max_attempts: u32, base_secs: u64) -> Self {
         Self {
-            max_attempts: max_attempts.clamp(1, i32::MAX as u32) as i32,
+            max_attempts: crate::shared::casts::sat_i32(max_attempts.max(1)),
             base: Duration::from_secs(base_secs),
         }
     }
@@ -172,7 +179,7 @@ impl Retry {
     /// The wait after the `attempts`-th send failed: the base, doubling,
     /// capped at five minutes (or the base, when that is longer).
     fn delay(&self, attempts: i32) -> Duration {
-        let doublings = attempts.saturating_sub(1).clamp(0, 16) as u32;
+        let doublings = attempts.saturating_sub(1).clamp(0, 16).unsigned_abs();
         self.base
             .saturating_mul(1u32 << doublings)
             .min(MAX_RETRY_DELAY.max(self.base))
@@ -254,6 +261,9 @@ enum Outcome {
     Superseded,
 }
 
+/// Another process took the job's lease before the deploy POST.
+struct LeaseTaken;
+
 impl Forwarder {
     /// `target` is the upstream base (a trailing `/` is dropped).
     pub fn new(
@@ -313,7 +323,7 @@ impl Forwarder {
                         }
                     }
                     use futures::FutureExt;
-                    match std::panic::AssertUnwindSafe(this.run_pass(&ctx.cancel))
+                    match std::panic::AssertUnwindSafe(this.run_pass_fenced(&ctx.cancel, ctx.fence()))
                         .catch_unwind()
                         .await
                     {
@@ -338,13 +348,33 @@ impl Forwarder {
     /// its claim given back ([`Forwarder::release`]): waiting out the lease
     /// would leave the next worker an entity past the upstream's window.
     pub async fn run_pass(&self, cancel: &CancellationToken) -> sqlx::Result<PassReport> {
+        self.run_pass_fenced(cancel, None).await
+    }
+
+    /// [`Forwarder::run_pass`] under the job's lease: `fence` is checked in
+    /// each claim's transaction and again just before the deploy POST. A
+    /// worker whose lease another process took claims nothing, gives back a
+    /// claim it holds and ends the pass. The send cannot be made atomic with
+    /// the check: a POST already on its way when the lease moves still
+    /// arrives.
+    pub async fn run_pass_fenced(
+        &self,
+        cancel: &CancellationToken,
+        fence: Option<&crate::jobs::Fence>,
+    ) -> sqlx::Result<PassReport> {
         let mut report = PassReport::default();
         for _ in 0..PASS_LIMIT {
             if cancel.is_cancelled() {
                 break;
             }
-            let Some(row) = self.claim().await? else {
-                break;
+            let row = match self.claim(fence).await {
+                Ok(Some(row)) => row,
+                Ok(None) => break,
+                Err(FenceError::Database(e)) => return Err(e),
+                Err(fenced) => {
+                    tracing::warn!(job = self.lane.job, error = %fenced, "another process took the forwarding lease; nothing claimed");
+                    break;
+                }
             };
             let outcome = if row.attempts > self.retry.max_attempts {
                 // The last allowed send never recorded its outcome (its worker
@@ -356,12 +386,17 @@ impl Forwarder {
             } else {
                 let sent = tokio::select! {
                     biased;
-                    outcome = self.send(&row) => Some(outcome),
+                    outcome = self.send(&row, fence) => Some(outcome),
                     _ = cancel.cancelled() => None,
                 };
-                let Some(outcome) = sent else {
+                let Some(sent) = sent else {
                     self.release(&row).await?;
                     tracing::info!(job = self.lane.job, entity_id = %row.entity_id, "forwarding cut short by shutdown; queued again");
+                    break;
+                };
+                let Ok(outcome) = sent else {
+                    self.release(&row).await?;
+                    tracing::warn!(job = self.lane.job, entity_id = %row.entity_id, "another process took the forwarding lease; nothing sent, queued again");
                     break;
                 };
                 outcome
@@ -379,22 +414,52 @@ impl Forwarder {
         Ok(report)
     }
 
-    async fn claim(&self) -> sqlx::Result<Option<Claimed>> {
+    /// The next due row, claimed only while `fence` is the lease's latest
+    /// claim: a worker another process replaced would otherwise keep taking
+    /// rows on every tick and hold their world back from the real holder.
+    async fn claim(
+        &self,
+        fence: Option<&crate::jobs::Fence>,
+    ) -> Result<Option<Claimed>, FenceError> {
         let now = now();
+        // A worlds upstream applies the last publish it receives. While a
+        // send of one world is in flight, no other row of that world is
+        // claimed: a worker left running by a lost lease would otherwise
+        // deliver the older scene after the newer one. A claim holds the
+        // world back for [`Lane::in_flight_block_ms`] only, well inside the
+        // upstream's window: a worker that died with its claim must not keep
+        // the world's next publish waiting until its signature is too old.
+        let one_per_world = self
+            .lane
+            .world_column
+            .map(|world| {
+                format!(
+                    " AND NOT EXISTS (SELECT 1 FROM {t} s WHERE s.{world} = o.{world} AND s.id <> o.id \
+                       AND s.target = o.target AND s.status = 'sending' AND s.next_attempt_at > $1 \
+                       AND s.updated_at > $1 - interval '{block} milliseconds')",
+                    t = self.lane.table,
+                    block = self.lane.in_flight_block_ms()
+                )
+            })
+            .unwrap_or_default();
         let sql = format!(
             "UPDATE {t} SET status = 'sending', attempts = attempts + 1, next_attempt_at = $2, updated_at = $1 \
-             WHERE id = (SELECT id FROM {t} \
-                         WHERE status IN ('queued', 'sending') AND next_attempt_at <= $1 AND target = $3 \
-                         ORDER BY next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) \
+             WHERE id = (SELECT o.id FROM {t} o \
+                         WHERE o.status IN ('queued', 'sending') AND o.next_attempt_at <= $1 AND o.target = $3{one_per_world} \
+                         ORDER BY o.next_attempt_at, o.id LIMIT 1 FOR UPDATE SKIP LOCKED) \
              RETURNING id, entity_id, attempts",
             t = self.lane.table
         );
+        let mut tx = self.pool.begin().await.map_err(FenceError::Database)?;
         let row: Option<(i64, String, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(now)
             .bind(now + chrono::Duration::from_std(SEND_LEASE).unwrap_or_default())
             .bind(&self.target)
-            .fetch_optional(&self.pool)
-            .await?;
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(FenceError::Database)?;
+        crate::jobs::check_fence(fence, &mut tx).await?;
+        tx.commit().await.map_err(FenceError::Database)?;
         Ok(row.map(|(id, entity_id, attempts)| Claimed {
             id,
             entity_id,
@@ -402,7 +467,41 @@ impl Forwarder {
         }))
     }
 
-    async fn send(&self, row: &Claimed) -> Outcome {
+    /// The outcome of sending `row`; `Err` when the lease moved before the
+    /// deploy POST, and nothing was sent.
+    async fn send(
+        &self,
+        row: &Claimed,
+        fence: Option<&crate::jobs::Fence>,
+    ) -> Result<Outcome, LeaseTaken> {
+        let form = match self.form(row).await {
+            Ok(form) => form,
+            Err(outcome) => return Ok(outcome),
+        };
+        // Last before the POST: the reads and probes of the form can take
+        // long enough for another process to take the lease and send a newer
+        // row.
+        if let Some(fence) = fence {
+            let checked = match self.pool.acquire().await {
+                Ok(mut conn) => fence.check(&mut conn).await,
+                Err(e) => Err(FenceError::Database(e)),
+            };
+            match checked {
+                Ok(()) => {}
+                Err(e) if e.is_fenced() => return Err(LeaseTaken),
+                Err(e) => {
+                    return Ok(Outcome::Retry {
+                        status: None,
+                        error: format!("checking the forwarding lease: {e}"),
+                    });
+                }
+            }
+        }
+        Ok(self.post(form).await)
+    }
+
+    /// The deploy form of `row`, or the outcome that ends it without a send.
+    async fn form(&self, row: &Claimed) -> Result<Form, Outcome> {
         let chain: Option<Value> =
             match sqlx::query_scalar(sqlx::AssertSqlSafe(self.lane.source_sql))
                 .bind(row.id)
@@ -411,39 +510,43 @@ impl Forwarder {
             {
                 Ok(chain) => chain,
                 Err(e) => {
-                    return Outcome::Retry {
+                    return Err(Outcome::Retry {
                         status: None,
                         error: format!("reading the deployment: {e}"),
-                    };
+                    });
                 }
             };
         let Some(chain) = chain else {
-            return Outcome::Superseded;
+            return Err(Outcome::Superseded);
         };
         let links = match chain_links(&chain) {
             Ok(links) => links,
-            Err(e) => return Outcome::Failed(e),
+            Err(e) => return Err(Outcome::Failed(e)),
         };
         let entity = match self.storage.retrieve(&row.entity_id).await {
             Ok(Some(bytes)) => bytes,
             Ok(None) => {
-                return Outcome::Failed(
+                return Err(Outcome::Failed(
                     "the entity file is not in the blob store (missing or denylisted)".into(),
-                );
+                ));
             }
             Err(e) => {
-                return Outcome::Retry {
+                return Err(Outcome::Retry {
                     status: None,
                     error: format!("reading the entity file: {e}"),
-                };
+                });
             }
         };
         let entity_json: Value = match serde_json::from_slice(&entity) {
             Ok(json) => json,
-            Err(e) => return Outcome::Failed(format!("the stored entity file is not JSON: {e}")),
+            Err(e) => {
+                return Err(Outcome::Failed(format!(
+                    "the stored entity file is not JSON: {e}"
+                )));
+            }
         };
         if let Some(reason) = self.lane.too_old(&entity_json, now_ms()) {
-            return Outcome::Failed(reason);
+            return Err(Outcome::Failed(reason));
         }
         let hashes = content_hashes(&entity_json, &row.entity_id);
         // A file missing here is left to the upstream: it may hold it, and
@@ -454,20 +557,26 @@ impl Forwarder {
                 Ok(Some(info)) => stored.push((hash, info.size)),
                 Ok(None) => {}
                 Err(e) => {
-                    return Outcome::Retry {
+                    return Err(Outcome::Retry {
                         status: None,
                         error: format!("reading {hash}: {e}"),
-                    };
+                    });
                 }
             }
         }
-        let held = match self.upstream_holds(&stored).await {
-            Ok(held) => held,
-            Err(outcome) => return outcome,
-        };
+        let held = self.upstream_holds(&stored).await?;
         stored.retain(|(hash, _)| !held.contains(hash));
 
-        let form = Form::new(boundary(), &row.entity_id, &links, entity, &stored);
+        Ok(Form::new(
+            boundary(),
+            &row.entity_id,
+            &links,
+            entity,
+            &stored,
+        ))
+    }
+
+    async fn post(&self, form: Form) -> Outcome {
         let length = form.content_length();
         let sent = self
             .client
@@ -594,7 +703,8 @@ impl Forwarder {
             .bind(state)
             .bind(next)
             .bind(error.map(capped))
-            .bind(upstream.map(|s| s as i16))
+            // HTTP statuses stay below 1000.
+            .bind(upstream.map(|s| i16::try_from(s).unwrap_or(i16::MAX)))
             .bind(now)
             .execute(&self.pool)
             .await?;
@@ -1053,6 +1163,7 @@ mod status;
 pub use status::*;
 
 #[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, reason = "test support")]
 pub mod test_support;
 
 #[cfg(test)]

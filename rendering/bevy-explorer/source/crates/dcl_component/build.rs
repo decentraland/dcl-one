@@ -6,7 +6,7 @@ mod build_schema;
 
 /// The one `.proto` source in the tree: `library/protocol/proto` at the repository root
 /// (`DCL_ONE_ROOT`, exported by the root `.cargo/config.toml`). `DCL_PROTOCOL_PROTO` names
-/// another checkout of it for builds outside the repository.
+/// a different proto directory for component generation.
 fn protocol_proto_root() -> PathBuf {
     println!("cargo:rerun-if-env-changed=DCL_PROTOCOL_PROTO");
     println!("cargo:rerun-if-env-changed=DCL_ONE_ROOT");
@@ -16,8 +16,8 @@ fn protocol_proto_root() -> PathBuf {
     match std::env::var("DCL_ONE_ROOT") {
         Ok(root) => PathBuf::from(root).join("library/protocol/proto"),
         Err(_) => panic!(
-            "DCL_ONE_ROOT is not set: build from inside the dcl-one repository, or set \
-             DCL_PROTOCOL_PROTO to a checkout of library/protocol/proto"
+            "set DCL_ONE_ROOT to the dcl-one repository root to build Explorer; \
+             for component generation alone, DCL_PROTOCOL_PROTO can point to library/protocol/proto"
         ),
     }
 }
@@ -205,12 +205,18 @@ fn gen_sdk_components() -> Result<()> {
         "Vector3",
         "PBAvatarBase",
         "PBAvatarEquippedData",
+        "PBAvatarEquippedData.EquippedWearable",
         "PBPointerEvents.Entry",
         "PBPointerEvents.Info",
     ];
     for component in ts_components {
         config.type_attribute(component, "#[derive(ts_rs::TS)]");
     }
+    // The engine writes this list and ignores it on input, so a setAvatar may leave it out.
+    config.field_attribute(
+        "PBAvatarEquippedData.wearables",
+        "#[serde(default)]\n#[ts(optional = nullable)]",
+    );
 
     let hash_components = [
         "PBMaterial",

@@ -56,9 +56,6 @@ const rel = (abs: string) => path.relative(SITES, abs);
 
 const WAIVED = new Set([
   "src/data/lib/auth/pair-store.test.ts -> @/routes/routes/internal.pair",
-  "src/data/lib/catalyst/creator-hub/wearable-publish-collection.ts -> @/features/creator-hub/wearable-publish-collection/machine",
-  "src/data/lib/catalyst/creator-hub/wearable-publish-collection.ts -> @/features/creator-hub/wearable-publish-collection/PublishCollectionWizard",
-  "src/data/lib/catalyst/landings/rsvp.ts -> @/features/social/rsvp-event/machine",
 ]);
 
 function importViolations(): { key: string; message: string }[] {
@@ -142,6 +139,7 @@ describe("layer boundaries", () => {
     expect(violations).toEqual([]);
   });
 
+  // Parses and prints every source file; on CI runners this passes the 5 s default.
   it("cross-layer filesystem coupling stays within the pinned inventory", () => {
     const roots = layers.map((l) => {
       const segs = path.relative(SITES, l.absRoot).split(path.sep);
@@ -169,7 +167,7 @@ describe("layer boundaries", () => {
       }
     }
     expect(found.sort()).toEqual([]);
-  });
+  }, 30_000);
 
   it("only the routes layer holds SSR entry points and route modules", () => {
     const routes = byName.get("routes")!;

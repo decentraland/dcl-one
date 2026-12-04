@@ -1,5 +1,6 @@
 //! Worlds mirror reconcile.
 use super::*;
+use crate::shared::casts::len_i64;
 
 /// A world with a local publish holds no mirrored scene: the mirror never
 /// refreshes it again, so what it wrote there before is retired and the world
@@ -103,11 +104,36 @@ struct SceneRecord {
     updated_at: Option<chrono::NaiveDateTime>,
 }
 
+/// Takes the store lock's shared side on `tx` (at most `gc::SHARED_LOCK_WAIT`), held until the
+/// pass's rows commit, and fails the pass when a blob it fetched or found stored without the lock
+/// (`named`) is gone: an unlink batch removed it, and the next pass fetches it again.
+async fn still_stored(
+    tx: &mut sqlx::PgConnection,
+    storage: &Storage,
+    name: &str,
+    named: &[String],
+) -> Result<()> {
+    if named.is_empty() {
+        return Ok(());
+    }
+    catalyst_storage::gc::lock_store_shared_within(tx, catalyst_storage::gc::SHARED_LOCK_WAIT)
+        .await
+        .context("the content store is being collected")?;
+    let present = storage.exist_multiple(named).await?;
+    if let Some(gone) = named
+        .iter()
+        .find(|h| !present.get(h.as_str()).copied().unwrap_or(false))
+    {
+        bail!("{gone} of {name} left the store during the pass; the next pass fetches it again");
+    }
+    Ok(())
+}
+
 /// Writes a source's settings answer onto a mirrored row that is not disabled, unless the owner
 /// that set its settings here still holds the name ([`mirror_keeps_local`], with [`name_holder`]). A thumbnail the pass could not fetch keeps the stored one. `settings_version` never goes back: it takes the source's counter, or this row's
 /// plus one when a copied column changes and the source's is not ahead, so a consumer ordering
 /// by it never sees an update out of order (a row bumped by earlier ingests can be ahead of its
-/// source). No write when nothing changes.
+/// source). A verified thumbnail alias is renewed even when the owner keeps local settings.
 async fn apply_settings(
     conn: &mut sqlx::PgConnection,
     world: &WorldName,
@@ -115,11 +141,28 @@ async fn apply_settings(
     holder: Option<&Address>,
 ) -> Result<()> {
     let name = world.key();
-    if mirror_keeps_local(conn, world, SetHere::Settings, holder)
+    let Some(keep_local) = mirror_keeps_local(conn, world, SetHere::Settings, holder)
         .await
         .with_context(|| format!("settings of {name}"))?
-        != Some(false)
-    {
+    else {
+        return Ok(());
+    };
+    if let (Some(sha256), Some(cid)) = (&copy.thumbnail_legacy_sha256, &copy.thumbnail_hash) {
+        // The caller holds the shared blob store lock and checked the CID is still present.
+        sqlx::query(
+            "INSERT INTO worlds.thumbnail_aliases AS alias (legacy_sha256, blob_cid, mirror_expires_at) \
+             VALUES ($1, $2, now() + interval '720 hours') \
+             ON CONFLICT (legacy_sha256) DO UPDATE SET mirror_expires_at = EXCLUDED.mirror_expires_at \
+             WHERE alias.blob_cid = EXCLUDED.blob_cid \
+               AND alias.mirror_expires_at <= EXCLUDED.mirror_expires_at - interval '24 hours'",
+        )
+        .bind(sha256)
+        .bind(cid)
+        .execute(&mut *conn)
+        .await
+        .with_context(|| format!("thumbnail alias of {name}"))?;
+    }
+    if keep_local {
         return Ok(());
     }
     sqlx::query(
@@ -245,7 +288,22 @@ async fn refresh_listed_scenes(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Last before a commit of the mirror pass: a pass still running after
+/// another process took the job's lease read an older listing than its
+/// successor, and committing it would delete the scenes that one stored and
+/// retire their storage identities. `None` (a signed import, a process
+/// without leases) checks nothing.
+async fn check_fence(
+    fence: Option<&crate::jobs::Fence>,
+    tx: &mut sqlx::PgConnection,
+) -> Result<()> {
+    Ok(crate::jobs::check_fence(fence, tx).await?)
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the mirror pass takes its client, stores, policy and catalogue"
+)]
 pub(super) async fn mirror_world(
     client: &crate::http::Outbound,
     pool: &PgPool,
@@ -255,6 +313,7 @@ pub(super) async fn mirror_world(
     name: &str,
     catalogue_scene_ids: &[String],
     verify: Option<&Verify<'_>>,
+    fence: Option<&crate::jobs::Fence>,
 ) -> Result<Outcome> {
     let source = settings.source.as_str();
     let locally_published: bool = sqlx::query_scalar(
@@ -317,6 +376,10 @@ pub(super) async fn mirror_world(
             let world = WorldName::parse(name)?;
             let holder = name_holder(pool, owners, &world).await;
             let mut tx = pool.begin().await.context("begin tx")?;
+            let thumbnail = world_settings
+                .as_ref()
+                .and_then(|c| c.thumbnail_hash.clone());
+            still_stored(&mut tx, storage, name, thumbnail.as_slice()).await?;
             if let Some(access) = &access {
                 replace_mirrored_access(&mut tx, &world, access, holder.as_ref())
                     .await
@@ -326,6 +389,7 @@ pub(super) async fn mirror_world(
                 apply_settings(&mut tx, &world, copy, holder.as_ref()).await?;
             }
             refresh_listed_scenes(&mut tx, name, &listed).await?;
+            check_fence(fence, &mut tx).await?;
             tx.commit().await.context("commit tx")?;
             return Ok(Outcome::Unchanged);
         }
@@ -429,6 +493,8 @@ pub(super) async fn mirror_world(
     let access = upstream_access(client, source, name).await?;
 
     let mut new_blobs = 0usize;
+    // Every blob the rows written below name, re-checked under the store lock.
+    let mut named: Vec<String> = Vec::new();
     let mut scene_base_spawn: Option<String> = None;
     let mut records: Vec<SceneRecord> = Vec::new();
     let blob_sem = Arc::new(Semaphore::new(settings.blob_concurrency));
@@ -463,6 +529,8 @@ pub(super) async fn mirror_world(
                     .collect()
             })
             .unwrap_or_default();
+        named.push(cid.clone());
+        named.extend(hashes.iter().cloned());
         let mut set = tokio::task::JoinSet::new();
         for hash in hashes {
             let permit = blob_sem.clone().acquire_owned().await?;
@@ -472,7 +540,7 @@ pub(super) async fn mirror_world(
                 let _permit = permit;
                 let (bytes, fetched) =
                     fetch_blob(&client, &storage, &base, &hash, downloads.as_ref()).await?;
-                Ok::<_, anyhow::Error>((bytes.len() as i64, fetched))
+                Ok::<_, anyhow::Error>((len_i64(bytes.len()), fetched))
             });
         }
         let mut size: i64 = 0;
@@ -523,6 +591,16 @@ pub(super) async fn mirror_world(
     let world = WorldName::parse(name)?;
     let holder = name_holder(pool, owners, &world).await;
     let mut tx = pool.begin().await.context("begin tx")?;
+    // The pass fetched without the store lock, so an unlink batch may have removed a blob it
+    // found stored. Under the lock's shared side, held until the rows commit, every named blob
+    // (the copied thumbnail too) is checked; a missing one fails the pass, and the next one fetches it again.
+    if let Some(thumbnail) = world_settings
+        .as_ref()
+        .and_then(|c| c.thumbnail_hash.clone())
+    {
+        named.push(thumbnail);
+    }
+    still_stored(&mut tx, storage, name, &named).await?;
     // A new row takes the source's settings (the `/about` fallback without them); a held one
     // keeps its settings here and takes the answer through `apply_settings` below.
     let copied = world_settings.unwrap_or_default();
@@ -681,10 +759,61 @@ pub(super) async fn mirror_world(
     scene_identity::retire_orphans(&mut tx, std::slice::from_ref(&world))
         .await
         .with_context(|| format!("retire the storage identities of {name}"))?;
+    check_fence(fence, &mut tx).await?;
     tx.commit().await.context("commit tx")?;
 
     Ok(Outcome::Synced {
         scenes: records.len(),
         new_blobs,
     })
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unchanged_mirror_reconcile_keeps_index_revision() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        sqlx::raw_sql("INSERT INTO worlds.worlds(name, mirror_source) VALUES ('mirror.dcl.eth','https://worlds.example');
+            INSERT INTO worlds.world_scenes(world_name,entity_id,deployment_auth_chain,entity,deployer,parcels,size,mirror_source)
+            VALUES ('mirror.dcl.eth','scene','[]','{}','owner',ARRAY['0,0'],1,'https://worlds.example');")
+            .execute(&pool).await.unwrap();
+        let before: i64 = sqlx::query_scalar("SELECT revision FROM worlds.index_revision")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let world = WorldName::parse("mirror.dcl.eth").unwrap();
+        for _ in 0..2 {
+            let mut tx = pool.begin().await.unwrap();
+            refresh_listed_scenes(
+                &mut tx,
+                world.key(),
+                &[ListedScene {
+                    id: "scene".into(),
+                    created_at: None,
+                    updated_at: None,
+                    deployer: None,
+                    chain: Value::Null,
+                    chain_bytes: 0,
+                    size: Some(1),
+                }],
+            )
+            .await
+            .unwrap();
+            apply_settings(&mut tx, &world, &WorldSettingsCopy::default(), None)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(retire_beside_local(&pool, world.key()).await.unwrap(), 0);
+            let after: i64 = sqlx::query_scalar("SELECT revision FROM worlds.index_revision")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(after, before);
+        }
+        pool.close().await;
+    }
 }

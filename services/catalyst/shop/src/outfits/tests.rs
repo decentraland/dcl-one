@@ -3,6 +3,14 @@
 //! get-outfits,...}.spec.ts and test/unit/logic/outfits.spec.ts, re-expressed
 //! through the router), plus the pure checks.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "test fixtures use small literal values"
+)]
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -21,6 +29,7 @@ fn item(contract: &str, id: &str) -> OutfitItemRef {
     OutfitItemRef {
         contract_address: contract.to_string(),
         item_id: id.to_string(),
+        network: None,
     }
 }
 
@@ -67,6 +76,73 @@ fn the_creator_allowlist_parses_like_the_flag_variant_and_fails_closed() {
         Some(vec![]),
         "set but unparsable: an empty override, not the flag"
     );
+}
+
+/// An item can name its network, so the two networks' items at a shared
+/// address stay apart. An outfit saved without one reads and writes as it was.
+#[test]
+fn an_outfit_item_names_its_network_when_it_knows_it() {
+    let ok = request("2f1c8d1e-9a6b-4c0d-8e2f-1a2b3c4d5e6f");
+    let contract = "0xabcdef0000000000000000000000000000000001";
+    let on = |network: &str| OutfitItemRef {
+        network: Some(network.to_string()),
+        ..item(contract, "7")
+    };
+    let mut named = ok.clone();
+    named.items = vec![on("ETHEREUM"), on("MATIC")];
+    assert!(validate_request(&named).is_ok());
+    assert!(has_unique_items(&named.items), "the twins are two items");
+    assert!(!has_unique_items(&[on("MATIC"), on("MATIC")]));
+    let mut bad = ok.clone();
+    bad.items = vec![on("POLYGON")];
+    assert!(validate_request(&bad).unwrap_err().contains("network"));
+
+    let wire = serde_json::to_value(&named.items).unwrap();
+    assert_eq!(wire[0]["network"], "ETHEREUM");
+    let legacy = serde_json::to_value(item(contract, "7")).unwrap();
+    assert!(
+        legacy.get("network").is_none(),
+        "an item without one is stored as before"
+    );
+    let read: OutfitItemRef = serde_json::from_str(&format!(
+        r#"{{"contractAddress":"{contract}","itemId":"7"}}"#
+    ))
+    .unwrap();
+    assert_eq!(read.network, None);
+}
+
+/// A reference without a network names whichever item exists at its contract
+/// and item ID, so it duplicates a named reference to the same item; two
+/// named networks stay two items. A padded item ID is the same item, and is
+/// stored as the catalogue writes it.
+#[test]
+fn a_reference_without_a_network_duplicates_a_named_one() {
+    let contract = "0xabcdef0000000000000000000000000000000001";
+    let on = |network: Option<&str>, id: &str| OutfitItemRef {
+        network: network.map(str::to_string),
+        ..item(contract, id)
+    };
+    assert!(!has_unique_items(&[on(None, "7"), on(Some("MATIC"), "7")]));
+    assert!(!has_unique_items(&[on(Some("ETHEREUM"), "7"), on(None, "7")]));
+    assert!(!has_unique_items(&[on(None, "7"), on(None, "7")]));
+    assert!(has_unique_items(&[on(Some("ETHEREUM"), "7"), on(Some("MATIC"), "7")]));
+    assert!(has_unique_items(&[on(None, "7"), on(Some("MATIC"), "8")]));
+    // Padded aliases of one item.
+    assert!(!has_unique_items(&[on(None, "07"), on(None, "7")]));
+    assert!(!has_unique_items(&[on(Some("MATIC"), "007"), on(None, "7")]));
+    assert!(!has_unique_items(&[on(Some("MATIC"), "0"), on(Some("MATIC"), "000")]));
+    let upper = OutfitItemRef {
+        contract_address: contract.to_ascii_uppercase().replace("0X", "0x"),
+        ..on(None, "7")
+    };
+    assert!(!has_unique_items(&[upper, on(None, "7")]));
+
+    let mut padded = request("2f1c8d1e-9a6b-4c0d-8e2f-1a2b3c4d5e6f");
+    padded.items = vec![on(Some("MATIC"), "07"), on(None, "000"), on(None, "10")];
+    assert!(validate_request(&padded).is_ok(), "a padded ID is accepted");
+    let stored = normalize(padded);
+    let ids: Vec<&str> = stored.items.iter().map(|i| i.item_id.as_str()).collect();
+    assert_eq!(ids, ["7", "0", "10"]);
 }
 
 #[test]
@@ -802,4 +878,78 @@ async fn draft_visibility_follows_the_flag() {
         StatusCode::NOT_FOUND,
         "the flag is off"
     );
+}
+
+/// A thumbnail found stored is not unlinked before its row commits: the write
+/// waits while an unlink batch holds the exclusive store lock, then stores
+/// again what the batch removed.
+#[tokio::test]
+async fn a_thumbnail_waits_for_an_unlink_batch_and_stores_what_it_removed() {
+    let Some(pool) = crate::db::scratch::pool(3).await else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "catalyst-outfit-race-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let storage = Storage::from_config(&dir).await.unwrap();
+    let mut png = PNG.to_vec();
+    png.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    let cid = crate::auth::hash_bytes_v1(&png);
+    storage.store(&cid, png.clone().into()).await.unwrap();
+    let thumbnail = store::OutfitThumbnail {
+        hash: hex::encode(Sha256::digest(&png)),
+        blob_cid: cid.clone(),
+        content_type: "image/png".into(),
+        size: png.len() as i32,
+    };
+
+    let outfits = store::Outfits::new(pool.clone());
+    let batch = crate::storage::gc::lock_store_exclusive(&pool)
+        .await
+        .unwrap();
+    {
+        let write = outfits.put_thumbnail(
+            &storage,
+            png.into(),
+            &thumbnail,
+            "0x00000000000000000000000000000000000000aa",
+        );
+        tokio::pin!(write);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), &mut write)
+                .await
+                .is_err(),
+            "the write waits for the unlink batch"
+        );
+        storage.delete_strict(&cid).await.unwrap();
+        batch.commit().await.unwrap();
+        write.await.unwrap();
+    }
+    assert!(storage.exist(&cid).await.unwrap(), "stored again");
+    let named: Option<String> =
+        sqlx::query_scalar("SELECT blob_cid FROM shop.outfit_thumbnails WHERE hash = $1")
+            .bind(&thumbnail.hash)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(named.as_deref(), Some(cid.as_str()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A contract-wallet check the client source's budget refused is a 429 to
+/// retry later, not the static 401 that reads as a bad identity.
+#[tokio::test]
+async fn a_rate_limited_signature_check_is_a_429() {
+    use crate::shared::signed_fetch::SignedFetchError;
+    let resp = signed_fetch_error(SignedFetchError::RateLimited).into_response();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+    let v: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        v,
+        json!({ "ok": false, "error": "rate_limited", "message": "Too many contract-wallet signature checks; retry later" })
+    );
+    let resp = signed_fetch_error(SignedFetchError::InvalidSignature("x".into())).into_response();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }

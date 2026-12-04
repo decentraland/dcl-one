@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use common::structs::AppConfig;
+use common::structs::{AppConfig, ConfigField};
 
 use super::{AppSetting, IntAppSetting};
 
@@ -32,7 +32,7 @@ impl AppSetting for MaxAvatarsSetting {
     }
 
     fn description(&self) -> String {
-        "Max Avatars\n\nHow many avatars to render. Limiting this can help reduce frame rate drops in busy environments. If there are more avatars nearby, only the closest will be shown. This applies to other users and to scene-created avatars.".to_string()
+        "Max Avatars\n\nHow many avatars to render. Limiting this can help reduce frame rate drops in busy environments. If there are more avatars nearby, only the closest will be shown. It has no effect while Unlimited Avatars is on. This applies to other users and to scene-created avatars.".to_string()
     }
 
     fn save(&self, config: &mut AppConfig) {
@@ -40,7 +40,18 @@ impl AppSetting for MaxAvatarsSetting {
     }
 
     fn load(config: &AppConfig) -> Self {
-        Self(config.max_avatars as i32)
+        // a run's cap may be past the slider ("all" is `NO_AVATAR_CAP`)
+        Self(
+            config
+                .max_avatars
+                .min(<Self as IntAppSetting>::max() as usize) as i32,
+        )
+    }
+
+    /// The slider rests while Unlimited Avatars is on (its value is kept), and while this run sets
+    /// the cap.
+    fn is_disabled(config: &AppConfig) -> bool {
+        config.max_avatars_unlimited || config.is_overridden(ConfigField::MaxAvatars)
     }
 
     fn category() -> super::SettingCategory {

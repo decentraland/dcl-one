@@ -5,6 +5,26 @@
 //! function takes. A flush that fails re-reports every entity it carried to
 //! `content.failed_deployments`, where the retry worker owns it.
 //!
+//! The deployer takes the store it writes for (only a test fixture that
+//! stores no files is built without one,
+//! [`without_store`](LiveSyncDeployer::without_store)) and takes the store
+//! lock's shared side in the flush transaction
+//! ([`crate::storage::gc::lock_store_shared`]), as the local deploy does, and
+//! checks there that the files each entity's rows name (its entity file and
+//! content) are still stored, one existence probe per distinct hash of the
+//! batch. Whoever unlinks under the exclusive side (the collector, the
+//! history prune, the partial-upload cleanup, a refused read-through's or a
+//! corrupt file's eviction in any process) then either sees the committed
+//! rows or has already unlinked the file, and the flush finds it gone. A
+//! missing entity file is stored again (unless the denylist withholds it)
+//! from the bytes the entity was validated from, which the buffered entity
+//! keeps until its flush ends, so
+//! an eviction in another process after validation does not send the entity
+//! to the retry worker. An entity missing
+//! a content file is left out of the batch and recorded as a failed
+//! deployment, so the retry worker downloads it again; the rest of the batch
+//! commits.
+//!
 //! [`LiveSyncDeployer::deploy_entity`] runs the content validator the local
 //! write path runs, in its synced form ([`crate::validator::synced`]): no
 //! request-recency, rate-limit or newer-entity checks, the auth chain and the
@@ -20,13 +40,17 @@
 //! to a week, and never retries a refusal.
 
 use crate::failed_deployments_store::LiveFailedDeploymentsStore;
+use crate::shared::casts::{ApproxF64, f64_to_i64};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
 use serde_json::Value;
 use sqlx::PgPool;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+
+use crate::storage::Storage;
 
 use super::batch_deployer::DeploymentReport;
 use super::deploy_remote_entity::ByteBudget;
@@ -50,6 +74,8 @@ struct ParsedEntity {
     auth_chain: Value,
     content: Vec<(String, String)>,
     report: Option<Arc<DeploymentReport>>,
+    /// What brought it here, for `total_deployments_count`.
+    context: DeploymentContext,
     /// Retry state the entity must be recorded with if the batch flush that carries it fails.
     /// The deployer is asynchronous -- `deploy_entity` returns once the entity is buffered, so
     /// the caller's attempt is already spent by the time a flush failure re-reports it, and
@@ -63,6 +89,9 @@ struct ParsedEntity {
     backlog_permit: Option<OwnedSemaphorePermit>,
     /// Marks the id as buffered ([`is_buffered`]) until the entity is dropped.
     buffered: Option<BufferedMark>,
+    /// The entity file it was validated from, stored again by the flush if another process
+    /// removed the stored copy.
+    entity_file: bytes::Bytes,
 }
 
 /// Entity ids a deployer of this process accepted and has not finished flushing.
@@ -98,7 +127,8 @@ pub(crate) fn hold_buffered(entity_id: &str) -> impl Drop + Send + use<> {
 }
 
 /// Whether any deployer of this process holds `entity_id` between its download and the end of
-/// the flush that carries it.
+/// the flush that carries it. Other processes cannot see it; their evictions rely on the flush
+/// storing a removed entity file again.
 pub fn is_buffered(entity_id: &str) -> bool {
     BUFFERED
         .lock()
@@ -122,7 +152,7 @@ fn flush_failure_record(
         failure_timestamp: now_ms,
         snapshot_hash: None,
         retry_count: retry.0,
-        next_retry_at: now_ms + retry.1 as i64,
+        next_retry_at: now_ms + crate::shared::casts::saturating_i64(retry.1),
     }
 }
 
@@ -214,10 +244,12 @@ fn parse_entity_for_deploy(
         auth_chain: auth_chain_json,
         content,
         report: None,
+        context: DeploymentContext::Synced,
         retry_count: 0,
         backoff_ms: 0,
         backlog_permit: None,
         buffered: None,
+        entity_file: bytes::Bytes::copy_from_slice(entity_data),
     })
 }
 
@@ -234,7 +266,7 @@ pub enum SyncValidation {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-async fn verify_entity_auth_chain(
+async fn verify_peer_entity_chain(
     entity_id: &str,
     auth_chain: &AuthChain,
     entity_timestamp_ms: i64,
@@ -278,6 +310,43 @@ const VALIDATIONS_IN_FLIGHT: usize = 64;
 const ACCESS_PASSED_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 const ACCESS_PASSED_MAX: usize = 10_000;
 const BATCH_TIMEOUT_MS: u64 = 200;
+
+/// Sets each batch row's `deleter_deployment` to its nearest successor on a
+/// shared pointer. `$1` is the batch's deployment ids.
+///
+/// The successor lookup is a materialized CTE so it runs once per batch row
+/// and the update reaches its targets by primary key. Written as a plain
+/// subquery in `FROM`, the lookup is inlined into the join three times and
+/// the planner joins by hashing the whole table.
+const RESOLVE_BATCH_DELETERS_SQL: &str = r#"
+    WITH sub AS MATERIALIZED (
+        SELECT nr.id,
+               (SELECT c.id FROM (
+                    SELECT d2.id, d2.entity_timestamp, d2.entity_id, d2.entity_type
+                    FROM content.deployments d2
+                    WHERE d2.entity_pointers && nr.entity_pointers
+                      AND d2.id <> nr.id
+                      AND (d2.entity_timestamp > nr.entity_timestamp
+                           OR (d2.entity_timestamp = nr.entity_timestamp
+                               AND lower(d2.entity_id) > lower(nr.entity_id)))
+                    OFFSET 0
+                ) c
+                -- An unpublished local scene still succeeds older ones:
+                -- its parcels stay empty.
+                WHERE c.entity_type = nr.entity_type
+                ORDER BY c.entity_timestamp, lower(c.entity_id)
+                LIMIT 1) AS newer_id
+        FROM content.deployments nr
+        WHERE nr.id = ANY($1)
+    )
+    UPDATE content.deployments AS n
+    SET deleter_deployment = sub.newer_id
+    FROM sub
+    WHERE n.id = sub.id
+      AND sub.newer_id IS NOT NULL
+      AND n.deleter_deployment IS DISTINCT FROM sub.newer_id
+"#;
+
 /// The old `SYNC_FLUSH_CONCURRENCY` default.
 pub const DEFAULT_FLUSH_CONCURRENCY: usize = 8;
 
@@ -313,6 +382,9 @@ impl Default for SyncMemoryLimits {
 #[derive(Clone)]
 pub struct LiveSyncDeployer {
     pool: PgPool,
+    /// The store the flush checks under the shared store lock; `None` only in test fixtures
+    /// that store no files ([`LiveSyncDeployer::without_store`]).
+    storage: Option<Arc<Storage>>,
     batch: Arc<Mutex<Vec<ParsedEntity>>>,
 
     flush_sem: Arc<Semaphore>,
@@ -334,76 +406,222 @@ pub struct LiveSyncDeployer {
     access_passed: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
 }
 
+/// A batch flush in flight: counted down, then `flush` woken, even when its task panics.
+struct FlushInFlight {
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    idle_notify: Arc<tokio::sync::Notify>,
+}
+
+impl FlushInFlight {
+    fn start(
+        in_flight: Arc<std::sync::atomic::AtomicUsize>,
+        idle_notify: Arc<tokio::sync::Notify>,
+    ) -> Self {
+        in_flight.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self {
+            in_flight,
+            idle_notify,
+        }
+    }
+}
+
+impl Drop for FlushInFlight {
+    fn drop(&mut self) {
+        self.in_flight
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.idle_notify.notify_waiters();
+    }
+}
+
 fn spawn_flush(
     pool: PgPool,
+    storage: Option<Arc<Storage>>,
     flush_sem: Arc<Semaphore>,
     in_flight: Arc<std::sync::atomic::AtomicUsize>,
     idle_notify: Arc<tokio::sync::Notify>,
     lost: Arc<std::sync::atomic::AtomicU64>,
     entities: Vec<ParsedEntity>,
 ) {
+    spawn_flush_with(
+        pool,
+        storage,
+        flush_sem,
+        in_flight,
+        idle_notify,
+        lost,
+        entities,
+        |pool, storage, entities| Box::pin(flush_batch(pool, storage, entities)),
+    );
+}
+
+/// The result of a batch flush: the entities it left out, each with the reason to record.
+type Flushed = Result<HashMap<String, String>, SyncError>;
+
+/// [`spawn_flush`] with the batch written by `flush` (the tests' seam).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the flush task owns each shared handle it updates"
+)]
+fn spawn_flush_with<F>(
+    pool: PgPool,
+    storage: Option<Arc<Storage>>,
+    flush_sem: Arc<Semaphore>,
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    idle_notify: Arc<tokio::sync::Notify>,
+    lost: Arc<std::sync::atomic::AtomicU64>,
+    entities: Vec<ParsedEntity>,
+    flush: F,
+) where
+    F: for<'a> FnOnce(
+            &'a PgPool,
+            Option<&'a Storage>,
+            &'a [ParsedEntity],
+        ) -> BoxFuture<'a, Flushed>
+        + Send
+        + 'static,
+{
     if entities.is_empty() {
         return;
     }
-    in_flight.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let flushing = FlushInFlight::start(in_flight, idle_notify);
     tokio::spawn(async move {
+        let _flushing = flushing;
         let _permit = flush_sem.acquire().await;
-        if let Err(e) = flush_batch(&pool, &entities).await {
-            tracing::error!(error = %e, count = entities.len(), "Batch flush failed");
-            let failed_store = LiveFailedDeploymentsStore::new(pool.clone());
-            let mut strongest = strongest_retry_state(&entities);
-            for entity in &entities {
-                let Some(retry) = strongest.remove(entity.entity_id.as_str()) else {
-                    continue;
-                };
-                let auth_chain: AuthChain = match serde_json::from_value(entity.auth_chain.clone())
-                {
-                    Ok(chain) => chain,
-                    Err(conv_err) => {
-                        lost.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        if let Some(report) = &entity.report {
-                            report.record_lost();
-                        }
-                        tracing::error!(
-                            entity_id = %entity.entity_id,
-                            error = %conv_err,
-                            "Entity dropped by a failed batch flush has an unconvertible auth \
-                             chain; counting it as lost instead of recording an un-retryable row"
-                        );
-                        continue;
-                    }
-                };
-                let failure = flush_failure_record(
-                    entity,
-                    auth_chain,
-                    format!("batch flush failed: {}", e),
-                    retry,
+        // A panic is a failed flush: its entities are recorded for retry.
+        let flushed =
+            crate::jobs::catch_panic(async { flush(&pool, storage.as_deref(), &entities).await })
+                .await
+                .unwrap_or_else(|panic| {
+                    Err(SyncError::Other(format!(
+                        "the batch flush panicked: {panic}"
+                    )))
+                });
+        let failed = match flushed {
+            Ok(dropped) if dropped.is_empty() => return,
+            Ok(dropped) => {
+                tracing::warn!(
+                    count = dropped.len(),
+                    "Batch flush left out entities whose files left the store; recorded for retry"
                 );
-                if let Err(record_err) = failed_store.report_failure(failure).await {
-                    lost.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    if let Some(report) = &entity.report {
-                        report.record_lost();
-                    }
-                    tracing::error!(
-                        entity_id = %entity.entity_id,
-                        error = %record_err,
-                        "Entity dropped by a failed batch flush could not be recorded as a \
-                         failed deployment; holding the sync frontier back"
-                    );
-                }
+                Ok(dropped)
             }
-        }
-        in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        idle_notify.notify_waiters();
+            Err(e) => {
+                tracing::error!(error = %e, count = entities.len(), "Batch flush failed");
+                Err(format!("batch flush failed: {e}"))
+            }
+        };
+        record_flush_failures_or_count_lost(&pool, &lost, &entities, |id| match &failed {
+            Ok(dropped) => dropped.get(id).cloned(),
+            Err(reason) => Some(reason.clone()),
+        })
+        .await;
     });
+}
+
+/// [`record_flush_failures`], and when that panics, every entity `reason` names that it had not
+/// yet recorded or counted counts lost, which holds the sync frontier back.
+async fn record_flush_failures_or_count_lost(
+    pool: &PgPool,
+    lost: &std::sync::atomic::AtomicU64,
+    entities: &[ParsedEntity],
+    reason: impl Fn(&str) -> Option<String>,
+) {
+    let mut settled = HashSet::new();
+    let recorded = crate::jobs::catch_panic(record_flush_failures(
+        pool,
+        lost,
+        entities,
+        &reason,
+        &mut settled,
+    ))
+    .await;
+    let Err(panic) = recorded else {
+        return;
+    };
+    let mut unsettled = 0;
+    for entity in entities {
+        if reason(&entity.entity_id).is_none() || !settled.insert(entity.entity_id.clone()) {
+            continue;
+        }
+        unsettled += 1;
+        lost.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(report) = &entity.report {
+            report.record_lost();
+        }
+    }
+    tracing::error!(
+        count = unsettled,
+        panic,
+        "Recording a failed batch flush panicked; holding the sync frontier back"
+    );
+}
+
+/// Records each entity `reason` names (once per id, with the strongest retry state among its
+/// copies) in `content.failed_deployments`; one that cannot be recorded counts as lost. Each id
+/// recorded or counted lost joins `settled`.
+async fn record_flush_failures(
+    pool: &PgPool,
+    lost: &std::sync::atomic::AtomicU64,
+    entities: &[ParsedEntity],
+    reason: impl Fn(&str) -> Option<String>,
+    settled: &mut HashSet<String>,
+) {
+    let failed_store = LiveFailedDeploymentsStore::new(pool.clone());
+    let mut strongest = strongest_retry_state(entities);
+    for entity in entities {
+        let Some(description) = reason(&entity.entity_id) else {
+            continue;
+        };
+        let Some(retry) = strongest.remove(entity.entity_id.as_str()) else {
+            continue;
+        };
+        let auth_chain: AuthChain = match serde_json::from_value(entity.auth_chain.clone()) {
+            Ok(chain) => chain,
+            Err(conv_err) => {
+                lost.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(report) = &entity.report {
+                    report.record_lost();
+                }
+                tracing::error!(
+                    entity_id = %entity.entity_id,
+                    error = %conv_err,
+                    "Entity dropped by a failed batch flush has an unconvertible auth \
+                     chain; counting it as lost instead of recording an un-retryable row"
+                );
+                settled.insert(entity.entity_id.clone());
+                continue;
+            }
+        };
+        let failure = flush_failure_record(entity, auth_chain, description, retry);
+        if let Err(record_err) = failed_store.report_failure(failure).await {
+            lost.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(report) = &entity.report {
+                report.record_lost();
+            }
+            tracing::error!(
+                entity_id = %entity.entity_id,
+                error = %record_err,
+                "Entity dropped by a failed batch flush could not be recorded as a \
+                 failed deployment; holding the sync frontier back"
+            );
+        }
+        settled.insert(entity.entity_id.clone());
+    }
 }
 
 impl LiveSyncDeployer {
     /// `flush_concurrency` bounds concurrent batch flushes ([`DEFAULT_FLUSH_CONCURRENCY`]);
-    /// the memory limits are the defaults.
-    pub fn new(pool: PgPool, flush_concurrency: usize, validation: SyncValidation) -> Self {
+    /// the memory limits are the defaults. `storage` is the store whose files the flush checks
+    /// under the shared store lock (see the module doc).
+    pub fn new(
+        pool: PgPool,
+        storage: Arc<Storage>,
+        flush_concurrency: usize,
+        validation: SyncValidation,
+    ) -> Self {
         Self::with_limits(
             pool,
+            storage,
             flush_concurrency,
             SyncMemoryLimits::default(),
             validation,
@@ -414,6 +632,34 @@ impl LiveSyncDeployer {
     /// content validator of the local write path, so its caches are shared).
     pub fn with_limits(
         pool: PgPool,
+        storage: Arc<Storage>,
+        flush_concurrency: usize,
+        limits: SyncMemoryLimits,
+        validation: SyncValidation,
+    ) -> Self {
+        Self::build(pool, Some(storage), flush_concurrency, limits, validation)
+    }
+
+    /// A deployer for test fixtures that store no files: its flush takes no store lock and
+    /// checks no file.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn without_store(
+        pool: PgPool,
+        flush_concurrency: usize,
+        validation: SyncValidation,
+    ) -> Self {
+        Self::build(
+            pool,
+            None,
+            flush_concurrency,
+            SyncMemoryLimits::default(),
+            validation,
+        )
+    }
+
+    fn build(
+        pool: PgPool,
+        storage: Option<Arc<Storage>>,
         flush_concurrency: usize,
         limits: SyncMemoryLimits,
         validation: SyncValidation,
@@ -421,6 +667,7 @@ impl LiveSyncDeployer {
         let flush_backlog_max = limits.flush_backlog_max.max(1);
         Self {
             pool,
+            storage,
             batch: Arc::new(Mutex::new(Vec::with_capacity(BATCH_SIZE))),
             flush_sem: Arc::new(Semaphore::new(flush_concurrency.max(1))),
             in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -495,10 +742,14 @@ impl LiveSyncDeployer {
             #[cfg(any(test, feature = "test-support"))]
             SyncValidation::AuthChainOnly => {
                 let parsed = parse_entity_for_deploy(entity_data, entity_id, auth_chain)?;
-                verify_entity_auth_chain(entity_id, auth_chain, parsed.entity_timestamp as i64)
+                verify_peer_entity_chain(entity_id, auth_chain, f64_to_i64(parsed.entity_timestamp))
                     .await
             }
         }
+    }
+
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     /// The byte budget every download through this deployer's write path draws on.
@@ -541,6 +792,7 @@ impl LiveSyncDeployer {
     fn trigger_flush(&self, entities: Vec<ParsedEntity>) {
         spawn_flush(
             self.pool.clone(),
+            self.storage.clone(),
             self.flush_sem.clone(),
             self.in_flight.clone(),
             self.idle_notify.clone(),
@@ -565,12 +817,20 @@ impl LiveSyncDeployer {
     }
 }
 
-async fn flush_batch(pool: &PgPool, entities: &[ParsedEntity]) -> Result<(), SyncError> {
+/// Writes a batch in one transaction. Under the shared store lock (when `storage` is set) a
+/// missing entity file is stored again; answers the entities left out because a content file
+/// their rows name is no longer stored, each with the reason to record.
+async fn flush_batch(
+    pool: &PgPool,
+    storage: Option<&Storage>,
+    entities: &[ParsedEntity],
+) -> Result<HashMap<String, String>, SyncError> {
+    let mut dropped = HashMap::new();
     if entities.is_empty() {
-        return Ok(());
+        return Ok(dropped);
     }
 
-    let entities: Vec<&ParsedEntity> = {
+    let mut entities: Vec<&ParsedEntity> = {
         let mut seen = std::collections::HashSet::with_capacity(entities.len());
         entities
             .iter()
@@ -578,15 +838,76 @@ async fn flush_batch(pool: &PgPool, entities: &[ParsedEntity]) -> Result<(), Syn
             .collect()
     };
 
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| SyncError::Storage(e.to_string()))?;
+
+    if let Some(storage) = storage {
+        // Held until commit: an unlink under the exclusive side either sees these rows or
+        // happened before the probe below.
+        crate::storage::gc::lock_store_shared(&mut tx)
+            .await
+            .map_err(|e| SyncError::Storage(e.to_string()))?;
+        let mut named: Vec<&str> = entities
+            .iter()
+            .flat_map(|e| {
+                std::iter::once(e.entity_id.as_str())
+                    .chain(e.content.iter().map(|(_, h)| h.as_str()))
+            })
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        let mut stored = storage
+            .exist_multiple(&named)
+            .await
+            .map_err(|e| SyncError::Storage(e.to_string()))?;
+        // An entity file another process removed (a refused read-through, a corrupt-file
+        // eviction) is stored again from the bytes this entity was validated from; a withheld
+        // (denylisted) one is not, and an entity whose file could not be stored is left out as
+        // a missing one is, without failing the rest of the batch.
+        for e in &entities {
+            if !stored.get(&e.entity_id).copied().unwrap_or(false)
+                && !storage.withholds(&e.entity_id)
+            {
+                match storage.store(&e.entity_id, e.entity_file.clone()).await {
+                    Ok(()) => {
+                        stored.insert(e.entity_id.clone(), true);
+                    }
+                    Err(error) => tracing::warn!(
+                        entity_id = e.entity_id,
+                        %error,
+                        "a removed entity file could not be stored again; the entity is left out"
+                    ),
+                }
+            }
+        }
+        entities.retain(|e| {
+            let mut gone: Vec<&str> = std::iter::once(e.entity_id.as_str())
+                .chain(e.content.iter().map(|(_, h)| h.as_str()))
+                .filter(|h| !stored.get(*h).copied().unwrap_or(false))
+                .collect();
+            if gone.is_empty() {
+                return true;
+            }
+            gone.sort_unstable();
+            gone.dedup();
+            dropped.insert(
+                e.entity_id.clone(),
+                format!("files left the store before the flush: {}", gone.join(", ")),
+            );
+            false
+        });
+        if entities.is_empty() {
+            return Ok(dropped);
+        }
+    }
+
     let count = entities.len();
     let metadatas: Vec<String> = entities
         .iter()
         .map(|e| serde_json::to_string(&e.entity_metadata))
         .collect::<Result<_, _>>()?;
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| SyncError::Storage(e.to_string()))?;
 
     {
         let all_pointers: Vec<String> = entities
@@ -654,13 +975,13 @@ async fn flush_batch(pool: &PgPool, entities: &[ParsedEntity]) -> Result<(), Syn
 
     // Every entity of the batch is in content.deployments once this commits, so its failure
     // record goes in the same transaction: the retry worker never drops one earlier.
-    crate::failed_deployments_store::remove_published(&mut tx, &entity_ids).await?;
+    crate::failed_deployments_store::remove_records(&mut *tx, &entity_ids).await?;
 
     if rows.is_empty() {
         tx.commit()
             .await
             .map_err(|e| SyncError::Storage(e.to_string()))?;
-        return Ok(());
+        return Ok(dropped);
     }
 
     let id_map: HashMap<&str, i32> = rows.iter().map(|r| (r.0.as_str(), r.1)).collect();
@@ -807,39 +1128,11 @@ async fn flush_batch(pool: &PgPool, entities: &[ParsedEntity]) -> Result<(), Syn
     .await
     .map_err(|e| SyncError::Storage(e.to_string()))?;
 
-    sqlx::query(
-        r#"
-        UPDATE content.deployments AS n
-        SET deleter_deployment = sub.newer_id
-        FROM (
-            SELECT nr.id,
-                   (SELECT c.id FROM (
-                        SELECT d2.id, d2.entity_timestamp, d2.entity_id, d2.entity_type
-                        FROM content.deployments d2
-                        WHERE d2.entity_pointers && nr.entity_pointers
-                          AND d2.id <> nr.id
-                          AND (d2.entity_timestamp > nr.entity_timestamp
-                               OR (d2.entity_timestamp = nr.entity_timestamp
-                                   AND lower(d2.entity_id) > lower(nr.entity_id)))
-                        OFFSET 0
-                    ) c
-                    -- An unpublished local scene still succeeds older ones:
-                    -- its parcels stay empty.
-                    WHERE c.entity_type = nr.entity_type
-                    ORDER BY c.entity_timestamp, lower(c.entity_id)
-                    LIMIT 1) AS newer_id
-            FROM content.deployments nr
-            WHERE nr.id = ANY($1)
-        ) sub
-        WHERE n.id = sub.id
-          AND sub.newer_id IS NOT NULL
-          AND n.deleter_deployment IS DISTINCT FROM sub.newer_id
-        "#,
-    )
-    .bind(&ow_ids)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| SyncError::Storage(e.to_string()))?;
+    sqlx::query(RESOLVE_BATCH_DELETERS_SQL)
+        .bind(&ow_ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| SyncError::Storage(e.to_string()))?;
 
     sqlx::query(
         r#"
@@ -887,33 +1180,72 @@ async fn flush_batch(pool: &PgPool, entities: &[ParsedEntity]) -> Result<(), Syn
     tx.commit()
         .await
         .map_err(|e| SyncError::Storage(e.to_string()))?;
+    for e in entities
+        .iter()
+        .filter(|e| id_map.contains_key(e.entity_id.as_str()))
+    {
+        crate::series::deployment_stored(&e.entity_type, e.context.label());
+    }
 
     tracing::info!(
         count = rows.len(),
         batch_size = count,
         "Batch flush committed"
     );
-    Ok(())
+    Ok(dropped)
 }
 
 impl LiveSyncDeployer {
-    /// Validates the entity ([`Self::verify_entity`]), then buffers it; returns once it is buffered, so the
-    /// write itself is asynchronous (see [`LiveSyncDeployer::flush`]). `retry_state` is the
-    /// (attempts spent, backoff) of the retry worker's attempt, kept for the failure record a
-    /// failed flush writes.
+    /// [`Self::deploy_entity_with_files`] with no file beyond `content[]`.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn deploy_entity(
         &self,
         entity_data: &[u8],
         entity_id: &str,
         auth_chain: &AuthChain,
-        _context: DeploymentContext,
+        context: DeploymentContext,
         report: Option<&Arc<DeploymentReport>>,
         retry_state: Option<(u32, u64)>,
+    ) -> Result<(), SyncError> {
+        self.deploy_entity_with_files(
+            entity_data,
+            entity_id,
+            auth_chain,
+            context,
+            report,
+            retry_state,
+            None,
+        )
+        .await
+    }
+
+    /// Validates the entity ([`Self::verify_entity`]), then buffers it; returns once it is buffered, so the
+    /// write itself is asynchronous (see [`LiveSyncDeployer::flush`]). `retry_state` is the
+    /// (attempts spent, backoff) of the retry worker's attempt, kept for the failure record a
+    /// failed flush writes. `renders` (`(key, hash)`, keys `content[]` does not hold: the avatar
+    /// renders a profile names only in its metadata) are recorded in `content_files` beside
+    /// `content[]` when the store holds them: each is touched
+    /// ([`crate::deploy_remote_entity::touch_renders`]) once the entity is verified and holds
+    /// its backlog slot, just before it is buffered.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the remote deploy carries its context, report, retry and renders"
+    )]
+    pub async fn deploy_entity_with_files(
+        &self,
+        entity_data: &[u8],
+        entity_id: &str,
+        auth_chain: &AuthChain,
+        context: DeploymentContext,
+        report: Option<&Arc<DeploymentReport>>,
+        retry_state: Option<(u32, u64)>,
+        renders: Option<(&crate::storage::Storage, Vec<(String, String)>)>,
     ) -> Result<(), SyncError> {
         let mut parsed = parse_entity_for_deploy(entity_data, entity_id, auth_chain)?;
         let verdict = self
             .verify_entity(entity_data, entity_id, auth_chain, SyncedContent::Fetched)
             .await?;
+        parsed.context = context;
         parsed.buffered = Some(BufferedMark::new(entity_id));
         scene_parcels::report_drift(
             &parsed.entity_type,
@@ -945,6 +1277,11 @@ impl LiveSyncDeployer {
                 .await
                 .map_err(|_| SyncError::Stopped)?,
         );
+        if let Some((storage, renders)) = renders {
+            parsed.content.extend(
+                crate::deploy_remote_entity::touch_renders(storage, entity_id, renders).await?,
+            );
+        }
 
         let mut buf = self.batch.lock().await;
         buf.push(parsed);
@@ -953,6 +1290,59 @@ impl LiveSyncDeployer {
         }
 
         Ok(())
+    }
+
+    /// Whether a newer active entity of the same type holds any pointer of `entity_data`, in the
+    /// order pointer succession uses (`entity_timestamp`, then the lowercased entity id).
+    /// Succession supersedes an entity as a whole, so such an entity can only land as a
+    /// superseded row. An entity a newer deployment of this node's own (`local_entities`) would
+    /// supersede is never overtaken: the history prune keeps the rows such a scene superseded.
+    /// A timestamp Postgres cannot hold is never overtaken, so validation judges the entity.
+    pub async fn is_overtaken(
+        &self,
+        entity_data: &[u8],
+        entity_id: &str,
+    ) -> Result<bool, SyncError> {
+        /// `to_timestamp`'s range, 4714 BC to 294276 AD, in ms.
+        const POSTGRES_TIMESTAMP_MS: std::ops::Range<f64> =
+            -210_866_803_200_000.0..9_224_318_016_000_000.0;
+        let entity = parse_entity_for_deploy(entity_data, entity_id, &Vec::new())?;
+        if entity.entity_pointers.is_empty()
+            || !POSTGRES_TIMESTAMP_MS.contains(&entity.entity_timestamp)
+        {
+            return Ok(false);
+        }
+        sqlx::query_scalar(
+            "WITH overlapping AS MATERIALIZED (
+                 -- Pointer overlap alone drives this scan, as in flush_batch: with the type and
+                 -- order conditions in it the planner ANDs the GIN index with a broad btree.
+                 SELECT d.entity_id, d.entity_type, d.entity_timestamp
+                 FROM content.deployments d
+                 WHERE d.entity_pointers && $1
+             )
+             SELECT EXISTS(
+                 SELECT 1 FROM content.active_pointers ap
+                 JOIN content.deployments d ON d.entity_id = ap.entity_id
+                 WHERE ap.pointer = ANY($1) AND d.entity_type = $4
+                   AND (d.entity_timestamp, lower(d.entity_id))
+                       > (to_timestamp($2 / 1000.0), lower($3)))
+             -- Deliberately broader than the prune, which keeps only rows a local scene is the
+             -- deleter of: any newer local deployment on a shared pointer, active or not, keeps
+             -- the entity. That errs toward storing a row the prune may later remove.
+             AND NOT EXISTS(
+                 SELECT 1 FROM overlapping o
+                 JOIN content.local_entities le ON le.entity_id = o.entity_id
+                 WHERE o.entity_type = $4
+                   AND (o.entity_timestamp, lower(o.entity_id))
+                       > (to_timestamp($2 / 1000.0), lower($3)))",
+        )
+        .bind(&entity.entity_pointers)
+        .bind(entity.entity_timestamp)
+        .bind(entity_id)
+        .bind(&entity.entity_type)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| SyncError::Storage(e.to_string()))
     }
 
     /// Flushes the buffer and waits for every in-flight flush to finish.
@@ -984,7 +1374,7 @@ pub async fn is_entity_deployed(
                        WHERE entity_id = $1 AND entity_timestamp >= to_timestamp($2 / 1000.0))",
     )
     .bind(entity_id)
-    .bind(timestamp_ms as f64)
+    .bind(timestamp_ms.approx_f64())
     .fetch_one(pool)
     .await
     .map_err(|e| SyncError::Storage(e.to_string()))?;
@@ -998,7 +1388,7 @@ pub async fn deployed_entity_ids(
     entities: &[(&str, Timestamp)],
 ) -> Result<HashSet<String>, SyncError> {
     let ids: Vec<&str> = entities.iter().map(|(id, _)| *id).collect();
-    let timestamps: Vec<f64> = entities.iter().map(|(_, ts)| *ts as f64).collect();
+    let timestamps: Vec<f64> = entities.iter().map(|(_, ts)| ts.approx_f64()).collect();
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT d.entity_id FROM unnest($1::text[], $2::float8[]) AS r(entity_id, ts)
          JOIN content.deployments d

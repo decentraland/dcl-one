@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { join } from 'path';
 import fs from 'fs/promises';
 import log from 'electron-log/main';
-import { shell } from 'electron';
+import { app, shell } from 'electron';
 
 import type { PreviewOptions } from '/shared/types/settings';
 import { PREVIEW_CLIENT } from '/shared/types/settings';
@@ -12,7 +12,6 @@ import {
   isClientNotInstalledError,
 } from '/shared/types/client';
 import type { DeployOptions, DeployServer } from '/shared/types/deploy';
-import { dynamicImport } from '/shared/dynamic-import';
 
 import { dclDeepLink, run, type Child } from './bin';
 import { getAvailablePort } from './port';
@@ -22,8 +21,20 @@ import { downloadGithubRepo } from './download-github-folder';
 import { startMobileDebugServer } from './mobile-debug-server';
 import { qrCodeDataUrl } from './qr-code';
 import { getLanIp } from './network';
-import { getRealm } from './bevy-realm';
-import { NO_SERVER_FLAG } from './realm-server-logs';
+import { realmProvidesServer } from './bevy-realm';
+import { createLineBuffer } from './bevy-realm-build-events';
+import { ensureWorkerPackage } from './downloaded-tools';
+import {
+  DEPLOY_TOKEN_ENV,
+  parseDeployRunnerLine,
+  type DeployRunnerFailure,
+} from './deploy-runner-protocol';
+import {
+  NO_SERVER_FLAG,
+  setPreviewServer,
+  spawnsMultiplayerServer,
+  usesRealmServer,
+} from './realm-server-logs';
 import {
   addDependencyOverrides,
   clearTemplateDescription,
@@ -47,10 +58,6 @@ const RAW_GLTF_PARAM = 'lsd-raw-gltf';
 // ready. sdk-commands prints it only with a LAN IP; if none is found it never comes, so
 // the mobile start settles (with no url) shortly after instead of hanging indefinitely.
 const MOBILE_DEEPLINK_GRACE_MS = 5000;
-
-// The flag as the start command's `arg` spec declares it. A bare mention of the flag in a
-// comment or a help string would match a substring check while `arg` still rejects it.
-const NO_SERVER_SPEC = /['"]--no-server['"]\s*:\s*Boolean/;
 
 const previewCache: Map<string, Preview> = new Map();
 export let deployServer: { stop: () => Promise<void> } | null = null;
@@ -348,23 +355,22 @@ export async function start(path: string, opts: StartOptions): Promise<string> {
 }
 
 /**
- * Flags that keep the preview from spawning a second Multiplayer Server for the scene.
+ * Which Multiplayer Server the preview gets: none when the scene's SDK has none, the
+ * editor realm's when it runs one, otherwise its own.
  *
  * The Bevy editor realm (bevy-realm.ts) is a `sdk-commands start` of the same project, so
  * on an SDK with the authoritative server it already runs one. A second server loses the
  * scene room to it and exits, and the preview console then reports that no server is
  * running while the realm's keeps serving. The preview reuses the realm's server instead;
- * realm-server-logs.ts relays that server's logs into the preview console.
+ * realm-server-logs.ts relays that server's logs into the preview console. A realm that is
+ * being restarted counts as running one.
  *
  * `arg` rejects unknown flags, so the flag is only passed when the scene's sdk-commands
  * declares it. Only versions that spawn a server do.
  */
-async function getServerArgs(path: string): Promise<string[]> {
-  if (!getRealm(path)) return [];
-  const startCommand = await fs
-    .readFile(join(path, 'node_modules', '@dcl/sdk-commands/dist/commands/start/index.js'), 'utf-8')
-    .catch(() => '');
-  return NO_SERVER_SPEC.test(startCommand) ? [NO_SERVER_FLAG] : [];
+async function getServerMode(path: string): Promise<'none' | 'realm' | 'own'> {
+  if (!(await spawnsMultiplayerServer(path))) return 'none';
+  return realmProvidesServer(path) ? 'realm' : 'own';
 }
 
 async function doStart(path: string, opts: StartOptions, generation: number): Promise<string> {
@@ -397,8 +403,15 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
   // Otherwise reuse a running preview only if it's the same client — switching client
   // (Unity <-> Bevy) means a different launch, so tear the old one down and start fresh
   // below — and not a mobile-QR one: it never opened the desktop client, so a desktop
-  // Preview press must restart to actually launch it.
-  if (isPreviewRunning(preview) && preview.opts.client === opts.client && !preview.mobile) {
+  // Preview press must restart to actually launch it. A preview that leaves the
+  // Multiplayer Server to an editor realm that no longer runs one (it stopped and was not
+  // restarted, or the editor left the Bevy renderer) restarts too, with its own server.
+  if (
+    isPreviewRunning(preview) &&
+    preview.opts.client === opts.client &&
+    !preview.mobile &&
+    !(usesRealmServer(preview.child) && !realmProvidesServer(path))
+  ) {
     if (opts.client === PREVIEW_CLIENT.BEVY_WEB) {
       // The Bevy web client runs in the browser; sdk-commands opened the tab on
       // launch and there's no deep-link to re-issue. Re-open the stored URL so a
@@ -433,7 +446,8 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
     // itself and prints no deeplink, so we wait for the browser URL it prints. Mobile
     // (`--mobile`): it serves the scene and prints the LAN QR deeplink, opening no client
     // at all. Both are bare.
-    const serverArgs = await getServerArgs(path);
+    const serverMode = await getServerMode(path);
+    const serverArgs = serverMode === 'realm' ? [NO_SERVER_FLAG] : [];
     const args = isMobile
       ? ['start', '--mobile', ...serverArgs]
       : isBevyWeb
@@ -464,6 +478,8 @@ async function doStart(path: string, opts: StartOptions, generation: number): Pr
 
     // registered before the deeplink resolves so a failed spawn is still killed below
     previewCache.set(path, { child: process, url: '', opts, mobile: isMobile });
+    // An editor realm that starts later leaves the server to this preview (bevy-realm.ts).
+    setPreviewServer(path, serverMode === 'own' ? process : undefined);
 
     if (isBevyWeb) {
       // No deep-link on this path — sdk-commands opens the Bevy client in the browser
@@ -645,18 +661,77 @@ export async function getDeployCommandSupport(path: string): Promise<DeployComma
   };
 }
 
-async function getComponents(path: string) {
-  const filePath = join(path, 'node_modules', '@dcl/sdk-commands/dist/components/index.js');
-  const { initComponents } = await dynamicImport(filePath);
-  const components = await initComponents();
-  return components;
+const DEPLOY_RUNNER_PKG = '@dcl-creator-hub/deploy-runner';
+const DEPLOY_RUNNER_BIN = 'deploy-runner';
+// How long a runner that exited may still deliver its failure line. A child's exit event can
+// arrive before the last of its stdout, and that line carries the error name the publish
+// dialog matches on.
+const DEPLOY_RUNNER_EXIT_GRACE_MS = 250;
+
+function deployRunnerError({ name, message }: DeployRunnerFailure): Error {
+  const error = new Error(message);
+  error.name = name;
+  return error;
 }
 
-async function runCommand(path: string, command: string, args: string[]) {
-  const components = await getComponents(path);
-  const filePath = join(path, 'node_modules', '@dcl/sdk-commands/dist/run-command.js');
-  const { runSdkCommand } = await dynamicImport(filePath);
-  return runSdkCommand(components, command, args);
+/**
+ * Starts `sdk-commands deploy --programmatic` for the scene in a fresh process (src/deploy-runner.ts)
+ * and resolves once its deploy server listens, or rejects with the CLI's error, name included.
+ *
+ * It must not run in this process. Node caches every module it loads and every path it resolves
+ * for the life of the process, so the first publish fixed where the scene's `sdk-commands` and
+ * its `@dcl/ecs` live until the app quit: after the scene's dependencies changed on disk, every
+ * later publish failed with "Could not resolve …/@dcl/sdk/node_modules/@dcl/ecs", and closing
+ * the scene did not help.
+ */
+async function runDeployCommand(
+  path: string,
+  args: string[],
+  deployToken?: string,
+): Promise<{ stop: () => Promise<void> }> {
+  const workspace = join(app.getPath('userData'), 'deploy-runner');
+  await ensureWorkerPackage({
+    toolsDir: workspace,
+    pkg: DEPLOY_RUNNER_PKG,
+    bin: DEPLOY_RUNNER_BIN,
+    bundle: 'deploy-runner.js',
+  });
+  const child = run(DEPLOY_RUNNER_PKG, DEPLOY_RUNNER_BIN, {
+    args,
+    cwd: path,
+    workspace,
+    // The runner adds `--deploy-token` itself: the spawned command line is logged in full.
+    env: { ...(await getEnv(path)), ...(deployToken ? { [DEPLOY_TOKEN_ENV]: deployToken } : {}) },
+  });
+
+  const started = new Promise<void>((resolve, reject) => {
+    const lines = createLineBuffer();
+    child.on(
+      /(.*)/,
+      data => {
+        if (!data) return;
+        for (const line of lines.push(data)) {
+          const event = parseDeployRunnerLine(line);
+          if (event?.kind === 'ready') resolve();
+          else if (event?.kind === 'failed') reject(deployRunnerError(event.error));
+        }
+      },
+      { type: 'stdout' },
+    );
+    const exited = (error: Error) => setTimeout(() => reject(error), DEPLOY_RUNNER_EXIT_GRACE_MS);
+    child.wait().then(
+      () => exited(new Error('The deploy stopped before it was ready.')),
+      error => exited(error instanceof Error ? error : new Error(String(error))),
+    );
+  });
+
+  try {
+    await started;
+  } catch (error) {
+    await child.kill().catch(() => {});
+    throw error;
+  }
+  return { stop: () => child.kill() };
 }
 
 // The deploy start in flight. The next one waits for it, so it stops that CLI once it's tracked in
@@ -694,20 +769,23 @@ async function startDeploy({
   const port = await getAvailablePort();
   const deployToken = support.deployResource && support.deployToken ? randomUUID() : undefined;
 
-  const { stop } = await runCommand(path, 'deploy', [
-    '--dir',
+  const { stop } = await runDeployCommand(
     path,
-    '--no-browser',
-    '--port',
-    port.toString(),
-    ...(target ? ['--target', target] : []),
-    ...(targetContent ? ['--target-content', targetContent] : []),
-    '--programmatic',
-    '--yes',
-    ...(support.multiScene ? ['--multi-scene'] : []),
-    ...(language ? ['--language', language] : []),
-    ...(deployToken ? ['--deploy-token', deployToken] : []),
-  ]);
+    [
+      '--dir',
+      path,
+      '--no-browser',
+      '--port',
+      port.toString(),
+      ...(target ? ['--target', target] : []),
+      ...(targetContent ? ['--target-content', targetContent] : []),
+      '--programmatic',
+      '--yes',
+      ...(support.multiScene ? ['--multi-scene'] : []),
+      ...(language ? ['--language', language] : []),
+    ],
+    deployToken,
+  );
 
   deployServer = { stop };
 

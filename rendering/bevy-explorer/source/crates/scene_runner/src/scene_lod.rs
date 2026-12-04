@@ -1,22 +1,29 @@
-//! A scene's stand-in while it is in range but not live, built from the asset pipeline's
-//! initial-scene-state descriptor, which places the scene's own glTF files. It has two parts with
-//! their own rules, each a glTF container per model on the live container path
-//! (`gltf_container`), which loads it under the scene's content path and processes it a slice a
-//! frame:
+//! A scene's stand-ins while it is in range but not live. Near: the scene's own glTF files,
+//! placed from the asset pipeline's initial-scene-state descriptor. Far: the pipeline's one
+//! simplified mesh for the scene, named by the Bevy variants client from the scene's hash and
+//! placed at the base parcel the realm listed, with no entity definition. Each model is a glTF
+//! container on the live container path (`gltf_container`), which loads it under the scene's
+//! content path and processes it a slice a frame.
+//!
+//! A near LOD has two parts with their own rules:
 //! - Colliders, for every scene within the start ring whatever the facing, so a player who
 //!   reaches a loading scene, backing in or walking in, is stopped by it. Each model loads a
 //!   second time under an asset path of its own with no textures (`GltfPart::Colliders`); its
 //!   colliders block as soon as the model is processed, whether or not anything is drawn, and the
 //!   glTF goes then, leaving the collider shapes in main-world memory. A colliders part is never
 //!   interrupted: it goes with its scene.
-//! - Visuals, for the scenes in view under "Max Near LODs" (`GltfPart::Visuals`): the same asset
-//!   the live scene loads, drawn once every model is processed. When the cap is full, one behind
-//!   the camera makes way for one in view; dropping it frees its textures and meshes once nothing
-//!   else holds the glTF, and coming back reloads from the disk cache the colliders part filled.
+//! - Visuals, for the scenes in view under the near LOD count (`AppConfig::near_lods_cap`,
+//!   `GltfPart::Visuals`): the same asset the live scene loads, drawn once every model is
+//!   processed. When the cap is full, one behind the camera makes way for one in view, then one
+//!   in view at least two rings farther than the newcomer; dropping it frees its textures and
+//!   meshes once nothing else holds the glTF, and coming back reloads from the disk cache the
+//!   colliders part filled.
 //!
-//! The stand-in goes, both parts with it, in the frame the live scene's content is first on
-//! screen; the live scene's containers made before then name the same files and share the loaded
-//! glTFs.
+//! A far LOD has visuals only, under the far LOD count (`AppConfig::far_lods_cap`) by the same
+//! rule, and no colliders. It goes
+//! when the near one shows; any stand-in goes, all its parts with it, in the frame the live
+//! scene's content is first on screen. The live scene's containers made before then name the
+//! same files and share the loaded glTFs.
 
 use bevy::{
     asset::{io::Reader, AssetLoader, LoadContext, LoadState},
@@ -30,7 +37,7 @@ use common::{
     bounds_calc::scene_regions,
     partition::{LoadPriority, Tier},
     sets::SceneSets,
-    structs::{AppConfig, PreviewMode, SceneMeta},
+    structs::{AppConfig, PreviewMode, Rings, SceneMeta, FAR_LOD_MAX_TILE_LEVEL},
 };
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use dcl_component::{
@@ -39,7 +46,10 @@ use dcl_component::{
     SceneEntityId,
 };
 use dcl_types::SceneId;
-use ipfs::{EntityDefinition, IpfsAssetServer, IpfsResource};
+use ipfs::{
+    bevy_variants::{FarLodSource, VariantEntityKind},
+    EntityDefinition, IpfsAssetServer, IpfsResource,
+};
 use scene_material::{BoundRegion, SceneBounds, SceneMaterial};
 use serde::Deserialize;
 use serde_json::json;
@@ -53,6 +63,7 @@ use crate::{
     update_world::{
         gltf_container::{
             GltfDefinition, GltfPart, GltfProcessed, SceneResourceLookup, StandInBounds,
+            StandInContent,
         },
         mesh_collider::SceneColliderData,
         ComponentTracker,
@@ -60,13 +71,83 @@ use crate::{
     vec3_to_parcel, PrimaryUser, SceneEntity,
 };
 
-/// A scene that is not live starts a near LOD when its nearest parcel is within this Chebyshev
-/// parcel ring of the player's parcel (`Partition::parcel_distance`): about 48 m.
-pub const NEAR_LOD_START_RING: u16 = 3;
+/// The imposters' tile layout around the focus, which they write when it changes.
+/// `SceneLodPlugin` registers it as `Off`, which only an app without the imposter plugin keeps;
+/// the imposter plugin replaces it with `Pending` and owns it from then on, and never writes
+/// `Off`: without imposter distances there are no far LODs (`AppConfig::far_lods_cap`).
+#[derive(Resource, Default, PartialEq)]
+pub enum ImposterTiling {
+    /// no imposter plugin: only the far ring bounds a far LOD
+    #[default]
+    Off,
+    /// the imposters run but have not laid their tiles out yet: no far LOD fits
+    Pending,
+    Known(Tiling),
+}
 
-/// A near LOD is kept until its scene's nearest parcel is past this ring (about 64 m), so a
-/// player walking along the edge does not start and drop it every few steps.
-pub const NEAR_LOD_KEEP_RING: u16 = 4;
+/// The inputs of the imposters' choice of tile level. The imposters lay their tiles out with
+/// `tile_distance` and `level_allowed`, and far LODs keep to the same rule through `level`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tiling {
+    /// the parcel whose centre the tile distances are measured from
+    pub origin_parcel: IVec2,
+    pub min_distance: f32,
+    pub distance_scale: f32,
+    /// the imposter distances setting: tiles of level `n` are drawn from `distances[n - 1]` on
+    pub distances: Vec<f32>,
+}
+
+impl Tiling {
+    /// How far away the imposters take a tile of `level` (2^level parcels a side, starting at
+    /// `tile_origin_parcel`) to be: from the focus parcel's centre to the tile's closest point,
+    /// scaled and offset as the imposter focus asks.
+    pub fn tile_distance(&self, tile_origin_parcel: IVec2, level: usize) -> f32 {
+        let origin = (self.origin_parcel.as_vec2() + 0.5) * PARCEL_SIZE;
+        let tile_min = tile_origin_parcel.as_vec2() * PARCEL_SIZE;
+        let tile_max = tile_min + (1 << level) as f32 * PARCEL_SIZE;
+        let closest = origin.clamp(tile_min, tile_max);
+        (closest - origin).length() * self.distance_scale + self.min_distance
+    }
+
+    /// Whether a tile of `level` at `distance` (`tile_distance`) is far enough away to be drawn
+    /// at that level rather than split; single parcels always are.
+    pub fn level_allowed(&self, level: usize, distance: f32) -> bool {
+        level == 0 || distance >= self.distances[level - 1]
+    }
+
+    /// The level of the imposter tile that covers `parcel` when no live scene or stand-in is near
+    /// it: the largest level whose tile around the parcel is far enough away for that level.
+    pub(crate) fn level(&self, parcel: IVec2) -> usize {
+        (1..self.distances.len())
+            .rev()
+            .find(|&level| {
+                let tile_origin_parcel = (parcel >> level as u32) * (1 << level);
+                self.level_allowed(level, self.tile_distance(tile_origin_parcel, level))
+            })
+            .unwrap_or(0)
+    }
+}
+
+/// Whether a far LOD may cover these parcels: each lies in an imposter tile no larger than
+/// `FAR_LOD_MAX_TILE_LEVEL`, so no larger tile is split around it. Without the imposter plugin
+/// only the far ring bounds it; before the imposters publish a layout none fits.
+fn far_lod_fits(tiling: &ImposterTiling, parcels: &[IVec2]) -> bool {
+    match tiling {
+        ImposterTiling::Off => true,
+        ImposterTiling::Pending => false,
+        ImposterTiling::Known(tiling) => parcels
+            .iter()
+            .all(|parcel| tiling.level(*parcel) <= FAR_LOD_MAX_TILE_LEVEL),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum LodLevel {
+    /// the scene's own models, placed from the descriptor
+    Near,
+    /// the pipeline's one mesh for the scene
+    Far,
+}
 
 /// The scene entity id of a stand-in's first container; the rest follow. A stand-in has no
 /// scene, so any id is free: they only keep its containers' colliders apart.
@@ -77,6 +158,7 @@ pub struct SceneLodPlugin;
 impl Plugin for SceneLodPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LodTint>()
+            .init_resource::<ImposterTiling>()
             .init_asset::<Descriptor>()
             .register_asset_loader(DescriptorLoader)
             .add_console_command::<LodTintCommand, _>(set_lod_tint)
@@ -85,6 +167,12 @@ impl Plugin for SceneLodPlugin {
                 title: "Scene stand-ins",
                 query: "/scene_lod_state",
                 fields: &[
+                    ("Live scene ring", "rings.live"),
+                    ("Live keep ring", "rings.live_keep"),
+                    ("Near LOD ring", "rings.near"),
+                    ("Near LOD keep ring", "rings.near_keep"),
+                    ("Far LODs start at ring", "rings.far_start"),
+                    ("Far LOD ring", "rings.far"),
                     ("Near LOD colliders", "near.colliders"),
                     ("Near LODs shown", "near.shown"),
                     ("Near LODs loading", "near.loading"),
@@ -92,12 +180,23 @@ impl Plugin for SceneLodPlugin {
                         "Near LODs not drawn (behind, out of range or over the limit)",
                         "near.waiting",
                     ),
-                    ("Max Near LODs (setting)", "near.max"),
+                    ("Near LOD count (from the ring)", "near.max"),
                     ("Scenes without a near LOD", "near.none"),
+                    ("Far LODs shown", "far.shown"),
+                    ("Far LODs loading", "far.loading"),
+                    (
+                        "Far LODs not drawn (behind, out of range or over the limit)",
+                        "far.waiting",
+                    ),
+                    ("Far LOD count (from the ring)", "far.max"),
+                    ("Scenes without a far LOD", "far.none"),
+                    ("Far LODs the server has none for", "far.missing"),
+                    ("Far LOD requests failed in a row", "far.failures"),
+                    ("Far LODs paused (seconds to the next try)", "far.paused_s"),
                 ],
                 actions: &[],
                 inputs: &[DebugInput {
-                    label: "Tint stand-ins (near LOD green)",
+                    label: "Tint stand-ins (near LOD green, far LOD blue)",
                     field: "tint",
                     command: "/lod_tint {value}",
                     kind: DebugInputKind::Toggle,
@@ -127,9 +226,15 @@ pub struct LodTint(pub bool);
 /// The near LOD's debug tint, multiplied into each model's base colour.
 const NEAR_LOD_TINT: LinearRgba = LinearRgba::new(0.3, 1.0, 0.3, 1.0);
 
-fn tinted(color: Color) -> Color {
+/// The far LOD's debug tint.
+const FAR_LOD_TINT: LinearRgba = LinearRgba::new(0.3, 0.5, 1.0, 1.0);
+
+fn tinted(color: Color, level: LodLevel) -> Color {
     let color = color.to_linear();
-    let tint = NEAR_LOD_TINT;
+    let tint = match level {
+        LodLevel::Near => NEAR_LOD_TINT,
+        LodLevel::Far => FAR_LOD_TINT,
+    };
     Color::LinearRgba(LinearRgba::new(
         color.red * tint.red,
         color.green * tint.green,
@@ -142,6 +247,7 @@ fn tinted(color: Color) -> Color {
 /// (its `SceneResourceLookup`), each made from a glTF material that keeps the untinted colour.
 fn apply_tint(
     tint: bool,
+    level: LodLevel,
     lookup: &SceneResourceLookup,
     base_materials: &Assets<StandardMaterial>,
     materials: &mut Assets<SceneMaterial>,
@@ -152,7 +258,7 @@ fn apply_tint(
             continue;
         };
         material.base.base_color = if tint {
-            tinted(base.base_color)
+            tinted(base.base_color, level)
         } else {
             base.base_color
         };
@@ -167,8 +273,8 @@ fn tint_scene_lods(
     base_materials: Res<Assets<StandardMaterial>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
 ) {
-    for (_, lookup) in lods.iter().filter(|(lod, _)| lod.shown()) {
-        apply_tint(tint.0, lookup, &base_materials, &mut materials);
+    for (lod, lookup) in lods.iter().filter(|(lod, _)| lod.shown()) {
+        apply_tint(tint.0, lod.level, lookup, &base_materials, &mut materials);
     }
 }
 
@@ -193,56 +299,84 @@ fn set_lod_tint(mut input: ConsoleCommand<LodTintCommand>, mut tint: ResMut<LodT
 #[command(name = "/scene_lod_state")]
 struct LodStateCommand;
 
-/// The stand-ins by state, for the Scene stand-ins debug section.
+/// The active rings and the stand-ins by state, for the Scene stand-ins debug section, with the
+/// far LODs' missing meshes and breaker (`IpfsIo::bevy_far_lod`): `paused_s` is null unless far LODs are paused.
+/// `colliders` counts near LODs whose colliders part has started.
 fn lod_state(
     mut input: ConsoleCommand<LodStateCommand>,
     tint: Res<LodTint>,
     config: Res<AppConfig>,
+    ipfs: Res<IpfsResource>,
     lods: Query<&SceneLod>,
 ) {
     if input.take().is_none() {
         return;
     }
-    let (mut colliders, mut waiting, mut loading, mut shown, mut none) = (0, 0, 0, 0, 0);
+    // waiting, loading, shown, none, colliders; per level
+    let mut counts = [[0u32; 5]; 2];
     for lod in &lods {
-        match (&lod.state, &lod.visuals) {
-            (LodState::Ready(_), visuals) => {
-                colliders += 1;
-                match visuals {
-                    Visuals::Off => waiting += 1,
-                    Visuals::Loading => loading += 1,
-                    Visuals::Shown => shown += 1,
-                    Visuals::Nothing => none += 1,
-                }
-            }
-            (LodState::Nothing, _) => none += 1,
-            _ => waiting += 1,
+        let level = match lod.level {
+            LodLevel::Near => 0,
+            LodLevel::Far => 1,
+        };
+        let state = match (&lod.state, &lod.visuals) {
+            (LodState::Ready(_), Visuals::Off) => 0,
+            (LodState::Ready(_), Visuals::Loading) => 1,
+            (LodState::Ready(_), Visuals::Shown) => 2,
+            (LodState::Ready(_), Visuals::Nothing) | (LodState::Nothing, _) => 3,
+            _ => 0,
+        };
+        counts[level][state] += 1;
+        if matches!(lod.state, LodState::Ready(_)) {
+            counts[level][4] += 1;
         }
     }
-    input.reply_ok(
-        json!({
-            "tint": tint.0,
-            "near": {"colliders": colliders, "waiting": waiting, "loading": loading,
-                     "shown": shown, "none": none, "max": config.max_near_lods},
-        })
-        .to_string(),
-    );
+    let mut near = level_counts(counts[0]);
+    near["max"] = json!(config.near_lods_cap());
+    near["colliders"] = json!(counts[0][4]);
+    let mut far = level_counts(counts[1]);
+    far["max"] = json!(config.far_lods_cap());
+    let health = ipfs.far_lod_status();
+    far["missing"] = json!(health.missing);
+    far["failures"] = json!(health.failures);
+    far["paused_s"] = json!(health.paused_for.map(|left| left.as_secs()));
+    let rings = config.rings();
+    let rings = json!({
+        "live": rings.live,
+        "live_keep": rings.live_keep,
+        "near": rings.near_start,
+        "near_keep": rings.near_keep,
+        "far_start": rings.far_start,
+        "far": rings.far,
+    });
+    input.reply_ok(json!({"tint": tint.0, "rings": rings, "near": near, "far": far}).to_string());
 }
 
-/// The stand-in of one scene: the root its visual containers and its colliders root
-/// ([`StandInColliders`]) hang from, at the scene's base parcel once its entity definition is
-/// loaded. While it exists the scene's hash ranks its downloads in the LOD tier (the hooks), below
-/// every live scene's; once the scene spawns, its own registration takes the hash to the scene
-/// tier.
+fn level_counts([waiting, loading, shown, none, _]: [u32; 5]) -> serde_json::Value {
+    json!({"waiting": waiting, "loading": loading, "shown": shown, "none": none})
+}
+
+/// One stand-in of one scene: the root its visual containers and, for a near LOD, its colliders
+/// root ([`StandInColliders`]) hang from, at the scene's base parcel (a near LOD's once its
+/// entity definition is loaded, a far LOD's as the realm listed it). While it exists the scene's
+/// hash ranks its downloads in the LOD tier (the hooks), below every live scene's; once the scene
+/// spawns, its own registration takes the hash to the scene tier. A scene may have a near and a
+/// far one at once; the priority registrations are counted.
 #[derive(Component)]
 #[component(on_insert = register_lod_hash, on_replace = release_lod_hash)]
 pub struct SceneLod {
     pub hash: String,
+    pub(crate) level: LodLevel,
     /// the realm's urn for the scene, when it gave one: a city loader's carries the content base
-    /// url
+    /// url. The near LOD loads the entity definition by it
     urn: Option<String>,
-    /// the scene's parcels: until its entity definition is loaded, those the realm's pointers
-    /// name within the keep ring, which are all its partition needs; then all of them
+    /// the base parcel the realm listed for the scene (`ScenePointers::base`), which a far LOD is
+    /// placed at: its mesh is relative to it
+    base: Option<IVec2>,
+    /// the scene's parcels: those the realm's pointers name within the level's ring (the near
+    /// LOD's keep ring, the scan ring), which are all its partition needs; a near LOD's become all
+    /// of them once its entity definition is loaded. A far LOD's stay those within the scan ring
+    /// (`Rings::scan`): its bounds and the parcels the imposters leave to it
     pub parcels: Vec<IVec2>,
     pub state: LodState,
     pub visuals: Visuals,
@@ -256,25 +390,27 @@ impl SceneLod {
 }
 
 pub enum LodState {
-    /// not started: no partition yet, or the scene past the start ring
+    /// not started: no partition yet, (near) the scene past the start ring, or (far) no mesh
+    /// offered yet (the GPU's BC support not reported)
     Pending,
-    /// the scene's entity definition is loading, as the live scene loads it; the root holds the
-    /// handle too (`SceneEntityDefinitionHandle`), which the containers' loads read
+    /// (near) the scene's entity definition is loading, as the live scene loads it; the root holds
+    /// the handle too (`SceneEntityDefinitionHandle`), which the containers' loads read
     Definition(Handle<EntityDefinition>),
-    /// the descriptor is loading
+    /// (near) the descriptor is loading
     Descriptor {
         definition: Handle<EntityDefinition>,
         descriptor: Handle<Descriptor>,
     },
-    /// the models are known and their colliders part is loading or built; the visuals follow
-    /// their own rule ([`Visuals`])
+    /// the models are known: a near LOD's colliders part is loading or built, a far LOD's one
+    /// model is its mesh. The visuals follow their own rule ([`Visuals`])
     Ready(Vec<StandInModel>),
-    /// nothing to stand in: no descriptor, a definition or descriptor that could not load, or
-    /// no model the scene deployed. Not asked again while the scene stays within the keep ring
+    /// nothing to stand in: no descriptor, a definition or descriptor that could not load, no
+    /// model the scene deployed, or (far) no mesh offered. Not asked again while the scene stays
+    /// in the level's band
     Nothing,
 }
 
-/// A model the descriptor places, by the scene's file name for it.
+/// A model the descriptor places, by the scene's file name for it; a far LOD's mesh, by its url.
 #[derive(Clone)]
 pub struct StandInModel {
     file: String,
@@ -283,7 +419,7 @@ pub struct StandInModel {
 
 /// The visuals of a stand-in whose models are known ([`LodState::Ready`]).
 pub enum Visuals {
-    /// not drawn: not in view, or no free place
+    /// not drawn: not in view, outside the level's band, or no free place
     Off,
     /// the visual containers are loading and processing; the root stays hidden until each is
     /// done
@@ -294,15 +430,16 @@ pub enum Visuals {
 }
 
 impl Visuals {
-    /// Takes a place under "Max Near LODs".
+    /// Takes a place under the near LOD count.
     fn started(&self) -> bool {
         matches!(self, Visuals::Loading | Visuals::Shown)
     }
 }
 
 /// The root of a stand-in's colliders part: a hidden child of the stand-in's root, with the
-/// collider data its models' colliders join and a resource lookup of its own, so its meshes, held
-/// in main-world memory only, are never handed to a visual container.
+/// collider data its models' colliders join and a resource lookup of its own. Its meshes, held in
+/// main-world memory only, are never handed to a visual container, because the shared mesh cache
+/// keys them as not drawn.
 #[derive(Component)]
 pub struct StandInColliders;
 
@@ -420,45 +557,116 @@ fn mark_shown_scenes(
     }
 }
 
-/// Which scenes have a stand-in: every scene with a parcel within the keep ring whose content
-/// has not been on screen, in a realm (never in preview). Only one within the start ring starts
-/// (`start_scene_lods`); a stand-in between the two rings is kept, or waits. A stand-in goes
-/// when its scene's content is first shown, when the scene is past the keep ring, or when the
-/// realm's pointers no longer name it.
-fn update_scene_lods(
-    mut commands: Commands,
-    preview: Res<PreviewMode>,
-    focus: Query<&GlobalTransform, With<PrimaryUser>>,
-    pointers: Res<ScenePointers>,
-    live_scenes: Res<LiveScenes>,
-    contexts: Query<(&RendererSceneContext, Has<ContentWasShown>)>,
-    mut lods: Query<(Entity, &mut SceneLod)>,
-) {
-    let Ok(focus) = focus.single() else {
-        return;
-    };
+/// The scenes within the scan ring of the player's parcel (`Rings::scan`), by hash, from the
+/// realm's pointers: the urn, the base parcel, the ring of the nearest parcel (the ring
+/// `scene_partition` measures), the parcels within the scan ring and whether a far LOD fits
+/// them. Read again only when the player's parcel, the scan ring, the pointers, the preview state
+/// or the imposters' tile layout changes.
+#[derive(Default)]
+struct ScenesInRange {
+    /// what the scenes were read for: the player's parcel, the scan ring, the pointers'
+    /// generation and preview
+    read_for: Option<(IVec2, u16, u64, bool)>,
+    scenes: HashMap<String, InRange>,
+}
 
-    // each scene within the keep ring, with its urn and its parcels there
-    let mut wanted: HashMap<&str, (Option<&str>, Vec<IVec2>)> = HashMap::new();
-    if !preview.is_preview && pointers.min() != IVec2::MAX {
-        // the parcels within the keep ring of the player's, the ring `scene_partition` measures
-        let center = vec3_to_parcel(focus.translation());
-        let ring = IVec2::splat(NEAR_LOD_KEEP_RING as i32);
+struct InRange {
+    urn: Option<String>,
+    base: Option<IVec2>,
+    ring: u16,
+    parcels: Vec<IVec2>,
+    /// a far LOD may stand in: the base parcel is known, which places its mesh, and the parcels
+    /// within the ring fit the imposter tiles (`far_lod_fits`)
+    far_fits: bool,
+}
+
+impl ScenesInRange {
+    fn read(
+        &mut self,
+        center: IVec2,
+        scan: u16,
+        is_preview: bool,
+        pointers: &ScenePointers,
+        tiling: &ImposterTiling,
+    ) {
+        self.read_for = Some((center, scan, pointers.generation(), is_preview));
+        self.scenes.clear();
+        if is_preview || pointers.min() == IVec2::MAX {
+            return;
+        }
+        let ring = IVec2::splat(scan as i32);
         let min = (center - ring).max(pointers.min());
         let max = (center + ring).min(pointers.max());
         for x in min.x..=max.x {
             for y in min.y..=max.y {
                 let parcel = IVec2::new(x, y);
                 if let Some(PointerResult::Exists { hash, urn }) = pointers.get(parcel) {
-                    wanted
-                        .entry(hash.as_str())
-                        .or_insert_with(|| (urn.as_deref(), Vec::new()))
-                        .1
-                        .push(parcel);
+                    let distance = (parcel - center).abs().max_element() as u16;
+                    let scene = self.scenes.entry(hash.clone()).or_insert_with(|| InRange {
+                        urn: urn.clone(),
+                        base: pointers.base(hash),
+                        ring: u16::MAX,
+                        parcels: Vec::new(),
+                        far_fits: false,
+                    });
+                    scene.ring = scene.ring.min(distance);
+                    scene.parcels.push(parcel);
                 }
             }
         }
+        for scene in self.scenes.values_mut() {
+            scene.far_fits = scene.base.is_some() && far_lod_fits(tiling, &scene.parcels);
+        }
     }
+}
+
+/// Which scenes have which stand-in, in a realm (never in preview), for a scene whose content
+/// has not been on screen. A near LOD while a parcel of it is within the near keep ring; only one
+/// within the start ring starts (`start_scene_lods`), and one between the two rings is kept, or
+/// waits. A far LOD while its scene is within the far ring, the realm listed its base parcel and
+/// its parcels within the scan ring fit the imposter tiles, whether or not a near LOD of the scene
+/// shows: its visuals stop while the near LOD's show, and before the far start ring they start
+/// only to stand in for a near LOD that is not drawn (`lod_visual_changes`). A stand-in goes when
+/// its scene's content is first shown, when the scene leaves its band, or when the realm's
+/// pointers no longer name it. A far LOD's parcels are those it was spawned with. The far LOD's
+/// edge follows the imposter tiles with no hysteresis: see `FAR_LOD_MAX_TILE_LEVEL`.
+/// A scene that refuses the local player as banned (`bans`) has no stand-in, near or far: it is
+/// never live, so a stand-in would show the place, and block the player, for as long as the ban
+/// stands. One it has goes with the refusal and comes back with a fresh admission.
+fn update_scene_lods(
+    mut commands: Commands,
+    preview: Res<PreviewMode>,
+    bans: comms::SceneBanGate,
+    focus: Query<&GlobalTransform, With<PrimaryUser>>,
+    pointers: Res<ScenePointers>,
+    live_scenes: Res<LiveScenes>,
+    contexts: Query<(&RendererSceneContext, Has<ContentWasShown>)>,
+    mut lods: Query<(Entity, &mut SceneLod)>,
+    tiling: Res<ImposterTiling>,
+    ipfs: Res<IpfsResource>,
+    config: Res<AppConfig>,
+    mut in_range: Local<ScenesInRange>,
+) {
+    let Ok(focus) = focus.single() else {
+        return;
+    };
+    let rings = config.rings();
+    let center = vec3_to_parcel(focus.translation());
+    if in_range.read_for
+        != Some((
+            center,
+            rings.scan(),
+            pointers.generation(),
+            preview.is_preview,
+        ))
+        || tiling.is_changed()
+    {
+        in_range.read(center, rings.scan(), preview.is_preview, &pointers, &tiling);
+    }
+    let scenes = &in_range.scenes;
+    // no far LOD can be offered this session, or none may show (Distant Scene Rendering off or
+    // a far LOD count of 0): none is kept or spawned
+    let far_off = ipfs.far_lods_off() || config.far_lods_cap() == 0;
 
     let shown = |hash: &str| {
         live_scenes
@@ -467,72 +675,134 @@ fn update_scene_lods(
             .and_then(|entity| contexts.get(*entity).ok())
             .is_some_and(|(context, was_shown)| was_shown || context.content_shown())
     };
-
-    let mut existing: HashSet<String> = HashSet::new();
+    let mut existing: HashSet<(&str, LodLevel)> = HashSet::new();
     for (entity, mut lod) in &mut lods {
-        if let Some((_, parcels)) = wanted.get(lod.hash.as_str()).filter(|_| !shown(&lod.hash)) {
-            // until its entity definition gives all of them, a stand-in's parcels are those
+        let scene = scenes.get_key_value(lod.hash.as_str());
+        let keep = !shown(&lod.hash)
+            && !bans.is_banned(&lod.hash)
+            && match lod.level {
+                LodLevel::Near => scene.is_some_and(|(_, scene)| scene.ring <= rings.near_keep),
+                LodLevel::Far => {
+                    !far_off
+                        && scene.is_some_and(|(_, scene)| scene.ring <= rings.far && scene.far_fits)
+                }
+            };
+        if let (true, Some((hash, scene))) = (keep, scene) {
+            // until its entity definition gives all of them, a near LOD's parcels are those
             // within the keep ring now: its partition, and so whether it starts, reads them
             let unknown = matches!(lod.state, LodState::Pending | LodState::Definition(_));
-            if unknown && lod.parcels != *parcels {
-                lod.parcels = parcels.clone();
+            if lod.level == LodLevel::Near && unknown {
+                let parcels = near_parcels(&scene.parcels, center, rings.near_keep);
+                if lod.parcels != parcels {
+                    lod.parcels = parcels;
+                }
             }
-            existing.insert(lod.hash.clone());
+            existing.insert((hash.as_str(), lod.level));
             continue;
         }
         // its containers go with it, and release their models (`gltf_container`'s observers)
         commands.entity(entity).despawn();
     }
 
-    for (hash, (urn, parcels)) in wanted {
-        if existing.contains(hash) || shown(hash) {
+    for (hash, scene) in scenes {
+        if shown(hash) || bans.is_banned(hash) {
             continue;
         }
-        commands.spawn((
-            SceneLod {
-                hash: hash.to_owned(),
-                urn: urn.map(ToOwned::to_owned),
-                parcels,
-                state: LodState::Pending,
-                visuals: Visuals::Off,
-            },
-            Transform::default(),
-            Visibility::Hidden,
-            // what the live container systems keep on a scene root
-            SceneResourceLookup::default(),
-            ComponentTracker::default(),
-        ));
+        let near = scene.ring <= rings.near_keep;
+        let far = !far_off && scene.ring <= rings.far && scene.far_fits;
+        for (level, wanted) in [(LodLevel::Near, near), (LodLevel::Far, far)] {
+            if !wanted || existing.contains(&(hash.as_str(), level)) {
+                continue;
+            }
+            let parcels = match level {
+                LodLevel::Near => near_parcels(&scene.parcels, center, rings.near_keep),
+                LodLevel::Far => scene.parcels.clone(),
+            };
+            commands.spawn((
+                SceneLod {
+                    hash: hash.clone(),
+                    level,
+                    urn: scene.urn.clone(),
+                    base: scene.base,
+                    parcels,
+                    state: LodState::Pending,
+                    visuals: Visuals::Off,
+                },
+                Transform::default(),
+                Visibility::Hidden,
+                // what the live container systems keep on a scene root
+                SceneResourceLookup::default(),
+                ComponentTracker::default(),
+            ));
+        }
     }
+}
+
+/// A scene's parcels within the near keep ring of `center`: a near LOD's until its entity
+/// definition gives all of them.
+fn near_parcels(parcels: &[IVec2], center: IVec2, near_keep: u16) -> Vec<IVec2> {
+    parcels
+        .iter()
+        .copied()
+        .filter(|parcel| (*parcel - center).abs().max_element() <= near_keep as i32)
+        .collect()
 }
 
 type LodRow<'a> = (Entity, &'a SceneLod, Option<&'a Partition>);
 
-/// Whether a stand-in that has not started may start: its scene within the start ring, whatever
-/// the facing. The ring bounds how many start; each loads its colliders part and nothing drawn.
-fn may_start(partition: Option<&Partition>) -> bool {
-    partition.is_some_and(|partition| partition.0.parcel_distance <= NEAR_LOD_START_RING)
+/// Whether a stand-in that has not started may start. A near LOD within the start ring,
+/// whatever the facing: the ring bounds how many start, and each loads its colliders part and
+/// nothing drawn. A far LOD wherever it exists (`update_scene_lods` keeps it to its band): starting
+/// only names its mesh.
+fn may_start(level: LodLevel, partition: Option<&Partition>, rings: &Rings) -> bool {
+    partition.is_some_and(|partition| match level {
+        LodLevel::Near => partition.0.parcel_distance <= rings.near_start,
+        LodLevel::Far => true,
+    })
 }
 
-/// Whether a stand-in's visuals may start: its models known, its scene within the start ring and
-/// not wholly behind the camera.
-fn may_draw(lod: &SceneLod, partition: Option<&Partition>) -> bool {
-    matches!(lod.state, LodState::Ready(_))
-        && matches!(lod.visuals, Visuals::Off)
-        && partition.is_some_and(|partition| {
-            partition.0.parcel_distance <= NEAR_LOD_START_RING && !partition.0.is_behind
-        })
+/// Whether a stand-in's visuals may start where its scene is, not wholly behind the camera: a
+/// near LOD's within the near start ring; a far LOD's from the far start ring, or nearer when its
+/// scene's near LOD is not drawn (`near_waiting`), which past the near start ring is whenever its
+/// visuals are not already shown: they cannot start there. `update_scene_lods` keeps far LODs
+/// within the far ring.
+fn in_draw_band(level: LodLevel, partition: &Partition, near_waiting: bool, rings: &Rings) -> bool {
+    !partition.0.is_behind
+        && match level {
+            LodLevel::Near => partition.0.parcel_distance <= rings.near_start,
+            LodLevel::Far => partition.0.parcel_distance >= rings.far_start || near_waiting,
+        }
 }
 
-/// The visuals to start and to stop this frame, keeping at most "Max Near LODs" started. Those
-/// that may start (`may_draw`) do, nearest first (by the download key: ring, then distance),
-/// while there is a free place. With none free, one started behind the camera makes way for each
-/// in view, the farthest first; one in view never does. Once the setting is lowered, the
-/// farthest over it stop, those behind the camera first. Visuals with no partition yet are kept.
-fn visual_changes(lods: &[LodRow<'_>], max: usize) -> (Vec<Entity>, Vec<Entity>) {
+/// How many rings farther than a newcomer a started stand-in in view must be to make way for it
+/// when every place is taken. More than one, so a step across a parcel edge, which moves each
+/// scene's ring by at most one, never reverses a swap: the stand-in that made way is still no
+/// nearer than the one that took its place. The margin is against parcel steps only, not facing:
+/// when the nearer one goes behind the camera the farther one takes the place back, and gives it
+/// up again once the nearer one is in view, each a reload from the cache.
+const IN_VIEW_MAKE_WAY_RINGS: u16 = 2;
+
+/// The visuals of `level` to start and to stop this frame, keeping at most `max` started. Those
+/// whose models are known and that are in the level's band (`in_draw_band`) start, nearest first
+/// (by the download key: ring, then distance), while there is a free place. With none free, one
+/// started behind the camera makes way for each in view, then one in view at least two rings
+/// farther than the newcomer ([`IN_VIEW_MAKE_WAY_RINGS`]), the farthest first. Once the count is
+/// lowered, the farthest over it stop, those behind the camera first.
+/// Visuals with no partition yet are kept. At most `max_starts` start, and those of the scenes in
+/// `blocked` never do.
+fn visual_changes(
+    lods: &[LodRow<'_>],
+    level: LodLevel,
+    max: usize,
+    near_waiting: &HashSet<&str>,
+    rings: &Rings,
+    max_starts: usize,
+    blocked: &HashSet<&str>,
+) -> (Vec<Entity>, Vec<Entity>) {
     // started visuals, those behind the camera first, then the farthest first
     let mut started = lods
         .iter()
-        .filter(|(_, lod, _)| lod.visuals.started())
+        .filter(|(_, lod, _)| lod.level == level && lod.visuals.started())
         .map(|(entity, _, partition)| {
             let key = partition.map(|partition| partition.0.load_priority(Tier::Lod));
             (key, *entity)
@@ -550,9 +820,23 @@ fn visual_changes(lods: &[LodRow<'_>], max: usize) -> (Vec<Entity>, Vec<Entity>)
 
     let mut candidates = lods
         .iter()
-        .filter(|(_, lod, partition)| may_draw(lod, *partition))
-        .filter_map(|(entity, _, partition)| {
-            partition.map(|partition| (partition.0.load_priority(Tier::Lod), *entity))
+        .filter(|(_, lod, _)| {
+            lod.level == level
+                && matches!(lod.state, LodState::Ready(_))
+                && matches!(lod.visuals, Visuals::Off)
+                && !blocked.contains(lod.hash.as_str())
+        })
+        .filter_map(|(entity, lod, partition)| {
+            partition
+                .filter(|partition| {
+                    in_draw_band(
+                        level,
+                        partition,
+                        near_waiting.contains(lod.hash.as_str()),
+                        rings,
+                    )
+                })
+                .map(|partition| (partition.0.load_priority(Tier::Lod), *entity))
         })
         .collect::<Vec<_>>();
     candidates.sort_by_key(|(key, _)| *key);
@@ -566,16 +850,24 @@ fn visual_changes(lods: &[LodRow<'_>], max: usize) -> (Vec<Entity>, Vec<Entity>)
         count -= 1;
     }
     let mut start = Vec::new();
-    for (_, entity) in candidates {
+    for (candidate_key, entity) in candidates.into_iter().take(max_starts) {
         if count < max {
             start.push(entity);
             count += 1;
             continue;
         }
-        // full: one behind the camera makes way, never one in view
-        match evictable.next_if(|(key, _)| key.is_some_and(|key| key.is_behind)) {
-            Some((_, behind)) => {
-                stop.push(behind);
+        // full: one behind the camera makes way, then one in view far enough beyond the newcomer
+        match evictable.next_if(|(key, _)| {
+            key.is_some_and(|key| {
+                key.is_behind
+                    || key.parcel_distance
+                        >= candidate_key
+                            .parcel_distance
+                            .saturating_add(IN_VIEW_MAKE_WAY_RINGS)
+            })
+        }) {
+            Some((_, made_way)) => {
+                stop.push(made_way);
                 start.push(entity);
             }
             None => break,
@@ -584,10 +876,92 @@ fn visual_changes(lods: &[LodRow<'_>], max: usize) -> (Vec<Entity>, Vec<Entity>)
     (start, stop)
 }
 
-/// Starts a stand-in once its scene is within the start ring, whatever the facing: loads the
-/// scene's entity definition as the live scene does, then the descriptor, then gives each model
-/// the descriptor names among the scene's deployed files a colliders-part container under a
-/// colliders root ([`StandInColliders`]). The visuals start apart (`update_lod_visuals`).
+/// The visuals to start and to stop this frame: near LODs under the near LOD count, then far LODs
+/// under the far LOD count, at most `far_max_starts` of them starting. A scene in the near band whose near
+/// LOD is not drawn this frame (no free place, stopped, or nothing to show) may draw its far LOD
+/// instead; while its near LOD is shown, the scene's far visuals stop and none start.
+fn lod_visual_changes(
+    lods: &[LodRow<'_>],
+    rings: &Rings,
+    (near_cap, far_cap): (usize, usize),
+    far_max_starts: usize,
+) -> (Vec<Entity>, Vec<Entity>) {
+    let none = HashSet::new();
+    let (mut start, mut stop) = visual_changes(
+        lods,
+        LodLevel::Near,
+        near_cap,
+        &none,
+        rings,
+        usize::MAX,
+        &none,
+    );
+    let near_waiting: HashSet<&str> = lods
+        .iter()
+        .filter(|(entity, lod, partition)| {
+            let Some(partition) =
+                partition.filter(|p| lod.level == LodLevel::Near && !p.0.is_behind)
+            else {
+                return false;
+            };
+            if in_draw_band(LodLevel::Near, partition, false, rings) {
+                match (&lod.state, &lod.visuals) {
+                    (LodState::Ready(_), Visuals::Off) => !start.contains(entity),
+                    (LodState::Ready(_), Visuals::Loading | Visuals::Shown) => {
+                        stop.contains(entity)
+                    }
+                    (LodState::Ready(_), Visuals::Nothing) | (LodState::Nothing, _) => true,
+                    _ => false,
+                }
+            } else {
+                // between the start and keep rings a near LOD's visuals cannot start: unless
+                // they already show, it is not drawn, so the far LOD may stand in there too
+                partition.0.parcel_distance <= rings.near_keep
+                    && !(lod.visuals.started() && !stop.contains(entity))
+            }
+        })
+        .map(|(_, lod, _)| lod.hash.as_str())
+        .collect();
+    let near_drawn: HashSet<&str> = lods
+        .iter()
+        .filter(|(entity, lod, _)| {
+            lod.level == LodLevel::Near && lod.shown() && !stop.contains(entity)
+        })
+        .map(|(_, lod, _)| lod.hash.as_str())
+        .collect();
+    let (far_start, mut far_stop) = visual_changes(
+        lods,
+        LodLevel::Far,
+        far_cap,
+        &near_waiting,
+        rings,
+        far_max_starts,
+        &near_drawn,
+    );
+    for (entity, lod, _) in lods {
+        if lod.level == LodLevel::Far
+            && lod.visuals.started()
+            && near_drawn.contains(lod.hash.as_str())
+            && !far_stop.contains(entity)
+        {
+            far_stop.push(*entity);
+        }
+    }
+    start.extend(far_start);
+    stop.extend(far_stop);
+    (start, stop)
+}
+
+/// Starts a stand-in once it may (`may_start`). A far LOD names the mesh the variants client
+/// offers for the scene's hash and goes at the base parcel the realm listed, under the scene's
+/// hash so its download ranks with the scene's: one request, with no entity definition. One the
+/// client does not offer (none on the server this session, BC support or the content context not
+/// known yet, ...) waits or has nothing to show; while one is not known yet, the others wait
+/// for the next frame without asking. The download itself starts with the visuals
+/// (`update_lod_visuals`). A near LOD loads the scene's entity definition as the live scene does, then
+/// the descriptor, then gives each model the descriptor names among the scene's deployed files a
+/// colliders-part container under a colliders root ([`StandInColliders`]). The visuals start
+/// apart (`update_lod_visuals`).
 fn start_scene_lods(
     mut commands: Commands,
     mut lods: Query<(Entity, &mut SceneLod, Option<&Partition>)>,
@@ -596,14 +970,55 @@ fn start_scene_lods(
     live_scenes: Res<LiveScenes>,
     contexts: Query<(), With<RendererSceneContext>>,
     ipfas: IpfsAssetServer,
+    config: Res<AppConfig>,
     // absent without the render storage-buffer assets (tests), as for the live scene's bounds
     mut storage_buffers: Option<ResMut<Assets<ShaderStorageBuffer>>>,
 ) {
+    let rings = config.rings();
+    // set once a far LOD's source is not known yet: the answer is the same for every scene
+    let mut far_not_yet = false;
     for (root, lod, partition) in lods.iter_mut() {
         let lod = lod.into_inner();
         match &lod.state {
             LodState::Pending => {
-                if !may_start(partition) {
+                if !may_start(lod.level, partition, &rings) {
+                    continue;
+                }
+                // a near LOD's descriptor is under the variants base, known once it settles
+                if lod.level == LodLevel::Near && ipfas.ipfs().bevy_variants_pending() {
+                    continue;
+                }
+                if lod.level == LodLevel::Far {
+                    // `update_scene_lods` makes a far LOD only for a scene with a listed base
+                    let Some(base) = lod.base else {
+                        lod.state = LodState::Nothing;
+                        continue;
+                    };
+                    if far_not_yet {
+                        continue;
+                    }
+                    let url = match ipfas.ipfs().bevy_far_lod(&lod.hash) {
+                        FarLodSource::Url(url) => url,
+                        FarLodSource::NotYet => {
+                            far_not_yet = true;
+                            continue;
+                        }
+                        FarLodSource::Unavailable(reason) => {
+                            debug!("{}: no far LOD: {reason}", lod.hash);
+                            lod.state = LodState::Nothing;
+                            continue;
+                        }
+                    };
+                    // the one mesh, a url loaded under the scene's hash so its download ranks
+                    // under it. Nothing walks on a far LOD: it has no colliders part
+                    commands.entity(root).insert((
+                        placement(base, &lod.parcels, storage_buffers.as_deref_mut()),
+                        StandInContent(lod.hash.clone()),
+                    ));
+                    lod.state = LodState::Ready(vec![StandInModel {
+                        file: url,
+                        transform: Transform::IDENTITY,
+                    }]);
                     continue;
                 }
                 // the live scene loads the same handle: the entity file is fetched once
@@ -620,7 +1035,9 @@ fn start_scene_lods(
                 };
                 // the scene's Bevy variants manifest, alongside its entity file: the stand-in
                 // loads the same converted files the live scene will
-                ipfas.ipfs().request_bevy_variants(&lod.hash);
+                ipfas
+                    .ipfs()
+                    .request_bevy_variants(&lod.hash, VariantEntityKind::Scene);
                 commands
                     .entity(root)
                     .insert(SceneEntityDefinitionHandle(definition.clone()));
@@ -663,14 +1080,10 @@ fn start_scene_lods(
                         definition.metadata.as_ref().map(ToString::to_string),
                     );
                 }
-                let regions = scene_regions(parcels.iter().copied())
-                    .into_iter()
-                    .map(|region| BoundRegion::new(region.min, region.max, region.count))
-                    .collect::<Vec<_>>();
-                let origin = base.as_vec2() * PARCEL_SIZE;
-                commands.entity(root).insert((
-                    Transform::from_translation(Vec3::new(origin.x, 0.0, -origin.y)),
-                    StandInBounds(SceneBounds::new(&regions, storage_buffers.as_deref_mut())),
+                commands.entity(root).insert(placement(
+                    base,
+                    &parcels,
+                    storage_buffers.as_deref_mut(),
                 ));
                 lod.parcels = parcels;
                 // a url the scene does not deploy, loaded under the scene's content path so it
@@ -819,10 +1232,13 @@ fn spawn_containers(
     }
 }
 
-/// Starts and stops stand-ins' visuals by `visual_changes`. Starting gives each model a visuals
+/// Starts and stops stand-ins' visuals by `lod_visual_changes`. Starting gives each model a visuals
 /// container under the stand-in's root; stopping despawns them, hides the root and empties its
 /// resource lookup, so the scene materials go and, once no live scene holds them, the glTFs with
-/// their textures and meshes. The colliders part stays.
+/// their textures and meshes. The colliders part stays. While far LODs are paused (the breaker of
+/// `IpfsIo::far_lod_may_request`) none start, and none stops to make way, except for the probe once
+/// per cool-down: then one far LOD may start, so at most one makes way for it. Those waiting keep
+/// their imposters and those shown stay.
 fn update_lod_visuals(
     mut commands: Commands,
     mut lods: Query<(
@@ -834,13 +1250,33 @@ fn update_lod_visuals(
     )>,
     parts: Query<&GltfPart>,
     config: Res<AppConfig>,
+    ipfs: Res<IpfsResource>,
+    mut seen_recoveries: Local<u32>,
 ) {
-    let (start, stop) = visual_changes(
+    let far_status = ipfs.far_lod_status();
+    if far_status.recoveries != *seen_recoveries {
+        *seen_recoveries = far_status.recoveries;
+        retry_failed_far_lods(
+            lods.iter_mut()
+                .filter(|(_, lod, ..)| matches!(lod.visuals, Visuals::Nothing))
+                .map(|(_, lod, ..)| lod.into_inner()),
+            |hash| ipfs.far_lod_missing(hash),
+        );
+    }
+    // while paused no far LOD starts; once the cool-down has run out, one: the probe
+    let far_max_starts = match far_status.paused_for {
+        None => usize::MAX,
+        Some(left) if left.is_zero() => 1,
+        Some(_) => 0,
+    };
+    let (start, stop) = lod_visual_changes(
         &lods
             .iter()
             .map(|(entity, lod, partition, ..)| (entity, lod, partition))
             .collect::<Vec<_>>(),
-        config.max_near_lods,
+        &config.rings(),
+        (config.near_lods_cap(), config.far_lods_cap()),
+        far_max_starts,
     );
     for root in stop {
         let Ok((_, mut lod, _, children, mut lookup)) = lods.get_mut(root) else {
@@ -858,8 +1294,31 @@ fn update_lod_visuals(
         let LodState::Ready(models) = &lod.state else {
             continue;
         };
+        // the download starts here: the breaker's probe is spent only by one that does
+        if lod.level == LodLevel::Far && !ipfs.far_lod_may_request() {
+            continue;
+        }
         spawn_containers(&mut commands, root, models, GltfPart::Visuals);
         lod.visuals = Visuals::Loading;
+    }
+}
+
+/// Once far LODs resume after an outage, the far LODs whose mesh did not load meanwhile
+/// ([`Visuals::Nothing`]) wait to start again, so the scenes that failed while the LOD service was
+/// down are asked for again where the player is, not only after leaving the band. A scene the
+/// server has no mesh for stays as it is.
+fn retry_failed_far_lods<'a>(
+    lods: impl Iterator<Item = &'a mut SceneLod>,
+    is_missing: impl Fn(&str) -> bool,
+) {
+    for lod in lods {
+        if lod.level == LodLevel::Far
+            && matches!(lod.state, LodState::Ready(_))
+            && matches!(lod.visuals, Visuals::Nothing)
+            && !is_missing(&lod.hash)
+        {
+            lod.visuals = Visuals::Off;
+        }
     }
 }
 
@@ -870,6 +1329,24 @@ fn despawn_visuals(commands: &mut Commands, children: Option<&Children>, parts: 
             commands.entity(child).despawn();
         }
     }
+}
+
+/// Where a stand-in's root goes: at the scene's base parcel, its models' materials clipped to
+/// `parcels`.
+fn placement(
+    base: IVec2,
+    parcels: &[IVec2],
+    storage_buffers: Option<&mut Assets<ShaderStorageBuffer>>,
+) -> (Transform, StandInBounds) {
+    let regions = scene_regions(parcels.iter().copied())
+        .into_iter()
+        .map(|region| BoundRegion::new(region.min, region.max, region.count))
+        .collect::<Vec<_>>();
+    let origin = base.as_vec2() * PARCEL_SIZE;
+    (
+        Transform::from_translation(Vec3::new(origin.x, 0.0, -origin.y)),
+        StandInBounds(SceneBounds::new(&regions, storage_buffers)),
+    )
 }
 
 /// The scene's base parcel and parcels, read from its `scene.json` as the live scene reads them.
@@ -890,8 +1367,8 @@ fn scene_placement(definition: &EntityDefinition) -> Option<(IVec2, Vec<IVec2>)>
 }
 
 /// Shows a stand-in's visuals in one frame once each of its visuals containers is processed:
-/// some model loaded, or nothing to show if none did (the parcels then stay the loading walls'
-/// and the imposters'; the colliders part stays).
+/// some model loaded, or nothing to show if none did (the parcels then stay the imposters'; the
+/// colliders part stays).
 fn show_scene_lods(
     mut commands: Commands,
     mut lods: Query<(
@@ -906,6 +1383,8 @@ fn show_scene_lods(
     base_materials: Res<Assets<StandardMaterial>>,
     mut materials: ResMut<Assets<SceneMaterial>>,
 ) {
+    // scenes whose near LOD is drawn from this frame on
+    let mut near_shown: Vec<String> = Vec::new();
     for (root, mut lod, children, lookup) in lods.iter_mut() {
         if !matches!(lod.visuals, Visuals::Loading) {
             continue;
@@ -929,13 +1408,29 @@ fn show_scene_lods(
         }
         if any_model {
             lod.visuals = Visuals::Shown;
+            if lod.level == LodLevel::Near {
+                near_shown.push(lod.hash.clone());
+            }
             commands.entity(root).insert(Visibility::Inherited);
             if tint.0 {
-                apply_tint(true, lookup, &base_materials, &mut materials);
+                apply_tint(true, lod.level, lookup, &base_materials, &mut materials);
             }
         } else {
             lod.visuals = Visuals::Nothing;
             despawn_visuals(&mut commands, Some(children), &parts);
+        }
+    }
+    // the far LOD of a scene whose near LOD just showed is hidden at once, not drawn under it
+    // until `update_lod_visuals` stops it next frame
+    if near_shown.is_empty() {
+        return;
+    }
+    for (root, lod, ..) in lods.iter() {
+        if lod.level == LodLevel::Far
+            && matches!(lod.visuals, Visuals::Loading | Visuals::Shown)
+            && near_shown.contains(&lod.hash)
+        {
+            commands.entity(root).insert(Visibility::Hidden);
         }
     }
 }
@@ -958,11 +1453,39 @@ mod tests {
     fn lod(state: LodState, visuals: Visuals) -> SceneLod {
         SceneLod {
             hash: "scene".to_owned(),
+            level: LodLevel::Near,
             urn: None,
+            base: None,
             parcels: Vec::new(),
             state,
             visuals,
         }
+    }
+
+    /// An ipfs client with no realm and nothing to read.
+    fn ipfs_resource() -> IpfsResource {
+        use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+        use ipfs::IpfsIo;
+
+        IpfsResource {
+            inner: std::sync::Arc::new(IpfsIo::new(
+                false,
+                Box::new(MemoryAssetReader {
+                    root: Dir::default(),
+                }),
+                None,
+                Default::default(),
+                1,
+                tokio::sync::mpsc::unbounded_channel().0,
+            )),
+        }
+    }
+
+    /// An ipfs client with a variants base, so far LODs can be offered.
+    fn ipfs_resource_with_base() -> IpfsResource {
+        let ipfs = ipfs_resource();
+        ipfs.set_bevy_variants_base(Some("https://abgen.example"), "test");
+        ipfs
     }
 
     /// Stand-ins with their models known at the given rings, `true` behind the camera, their
@@ -994,13 +1517,278 @@ mod tests {
             .collect()
     }
 
-    /// A stand-in starts its colliders part whatever the facing, within the start ring only.
+    fn near_changes(
+        rows: &[(Entity, SceneLod, Partition)],
+        max: usize,
+    ) -> (Vec<Entity>, Vec<Entity>) {
+        let rings = AppConfig::default().rings();
+        visual_changes(
+            &as_rows(rows),
+            LodLevel::Near,
+            max,
+            &HashSet::new(),
+            &rings,
+            usize::MAX,
+            &HashSet::new(),
+        )
+    }
+
+    /// A near LOD starts its colliders part whatever the facing, within the start ring only; a
+    /// far LOD starts wherever it exists.
     #[test]
     fn colliders_start_by_distance_alone() {
-        assert!(may_start(Some(&at_ring(1, true))));
-        assert!(may_start(Some(&at_ring(NEAR_LOD_START_RING, false))));
-        assert!(!may_start(Some(&at_ring(NEAR_LOD_KEEP_RING, false))));
-        assert!(!may_start(None));
+        let rings = AppConfig::default().rings();
+        let near = LodLevel::Near;
+        assert!(may_start(near, Some(&at_ring(1, true)), &rings));
+        assert!(may_start(
+            near,
+            Some(&at_ring(rings.near_start, false)),
+            &rings
+        ));
+        assert!(!may_start(
+            near,
+            Some(&at_ring(rings.near_keep, false)),
+            &rings
+        ));
+        assert!(!may_start(near, None, &rings));
+        assert!(may_start(LodLevel::Far, Some(&at_ring(9, true)), &rings));
+    }
+
+    fn from_settings(live_scene_ring: u16, near_lod_ring: u16, far_lod_ring: u16) -> Rings {
+        AppConfig {
+            live_scene_ring,
+            near_lod_ring,
+            far_lod_ring,
+            ..Default::default()
+        }
+        .rings()
+    }
+
+    /// At the default rings near visuals draw within ring 3; far visuals past ring 4, or nearer
+    /// only when the scene's near LOD is not drawn; neither when the scene is wholly behind the
+    /// camera.
+    #[test]
+    fn visuals_draw_in_their_bands() {
+        let rings = AppConfig::default().rings();
+        assert_eq!(rings, rings_of(1, 2, 3, 4, 5, 20));
+        let band =
+            |level, ring, behind, over| in_draw_band(level, &at_ring(ring, behind), over, &rings);
+        assert!(band(LodLevel::Near, 3, false, false));
+        assert!(!band(LodLevel::Near, 4, false, false));
+        assert!(!band(LodLevel::Near, 2, true, false));
+        assert!(band(LodLevel::Far, 5, false, false));
+        assert!(!band(LodLevel::Far, 3, false, false));
+        assert!(band(LodLevel::Far, 3, false, true));
+        assert!(!band(LodLevel::Far, 6, true, false));
+    }
+
+    fn rings_of(
+        live: u16,
+        live_keep: u16,
+        near_start: u16,
+        near_keep: u16,
+        far_start: u16,
+        far: u16,
+    ) -> Rings {
+        Rings {
+            live,
+            live_keep,
+            near_start,
+            near_keep,
+            far_start,
+            far,
+        }
+    }
+
+    /// The bands follow the ring settings: a wider near ring pushes the far LODs out with it.
+    #[test]
+    fn stand_ins_follow_the_ring_settings() {
+        let rings = from_settings(1, 6, 30);
+        assert_eq!(rings, rings_of(1, 2, 6, 7, 8, 30));
+        let band = |level, ring| in_draw_band(level, &at_ring(ring, false), false, &rings);
+        assert!(band(LodLevel::Near, 6));
+        assert!(!band(LodLevel::Near, 7));
+        assert!(!band(LodLevel::Far, 7));
+        assert!(band(LodLevel::Far, 8));
+        assert_eq!(rings.scan(), 30);
+    }
+
+    /// A near ring at or inside the live ring leaves no near band of its own, and the far LODs
+    /// start past the live keep ring; a far ring inside the near keep ring leaves no normal
+    /// far-start band (far LODs may still stand in for near LODs not drawn), and the
+    /// scan still covers the near one.
+    #[test]
+    fn overlapping_rings_stay_ordered() {
+        let rings = from_settings(3, 1, 20);
+        assert_eq!(rings, rings_of(3, 4, 1, 2, 5, 20));
+        assert!(!in_draw_band(
+            LodLevel::Far,
+            &at_ring(4, false),
+            false,
+            &rings
+        ));
+        assert!(in_draw_band(
+            LodLevel::Far,
+            &at_ring(5, false),
+            false,
+            &rings
+        ));
+
+        let rings = from_settings(1, 8, 5);
+        assert_eq!(rings, rings_of(1, 2, 8, 9, 10, 5));
+        assert_eq!(rings.scan(), 9);
+    }
+
+    /// Values past a setting's range, as a hand-edited config could hold, are clamped to it.
+    #[test]
+    fn rings_are_clamped_to_their_settings() {
+        assert_eq!(
+            from_settings(u16::MAX, 0, u16::MAX),
+            rings_of(4, 5, 1, 2, 6, 30)
+        );
+        assert_eq!(from_settings(0, u16::MAX, 0), rings_of(0, 1, 8, 9, 10, 5));
+    }
+
+    /// A scene whose near visuals find no place draws its far LOD in their stead, under the far
+    /// cap; one whose near visuals start does not.
+    #[test]
+    fn a_far_lod_stands_in_for_near_visuals_without_a_place() {
+        let mut world = World::new();
+        let mut rows = rows(&mut world, &[(1, false, false), (2, false, false)]);
+        rows[0].1.hash = "first".to_owned();
+        rows[1].1.hash = "second".to_owned();
+        let far = |world: &mut World, hash: &str| {
+            let mut lod = lod(LodState::Ready(Vec::new()), Visuals::Off);
+            lod.level = LodLevel::Far;
+            lod.hash = hash.to_owned();
+            (world.spawn_empty().id(), lod, at_ring(2, false))
+        };
+        rows.push(far(&mut world, "first"));
+        rows.push(far(&mut world, "second"));
+        let (rings, caps) = (AppConfig::default().rings(), (1, 5));
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            (vec![rows[0].0, rows[3].0], vec![])
+        );
+    }
+
+    /// While far LODs are paused none start; near LODs are unaffected.
+    #[test]
+    fn paused_far_lods_do_not_start() {
+        let mut world = World::new();
+        let mut lod = lod(LodState::Ready(Vec::new()), Visuals::Off);
+        lod.level = LodLevel::Far;
+        let rows = [(world.spawn_empty().id(), lod, at_ring(8, false))];
+        let (rings, caps) = (AppConfig::default().rings(), (1, 5));
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, caps, 0),
+            (vec![], vec![])
+        );
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            (vec![rows[0].0], vec![])
+        );
+    }
+
+    /// Between the near LOD's start and keep rings its visuals cannot start, so the far LOD stands
+    /// in there unless the near LOD already shows.
+    #[test]
+    fn a_far_lod_stands_in_between_the_near_rings() {
+        let mut world = World::new();
+        let ring = AppConfig::default().rings().near_keep;
+        let near = |world: &mut World, state, visuals| {
+            (
+                world.spawn_empty().id(),
+                lod(state, visuals),
+                at_ring(ring, false),
+            )
+        };
+        let far = |world: &mut World| {
+            let mut lod = lod(LodState::Ready(Vec::new()), Visuals::Off);
+            lod.level = LodLevel::Far;
+            (world.spawn_empty().id(), lod, at_ring(ring, false))
+        };
+        let (rings, caps) = (AppConfig::default().rings(), (1, 5));
+        // a near LOD that never started (after a teleport) or whose visuals are off
+        for (state, visuals) in [
+            (LodState::Pending, Visuals::Off),
+            (LodState::Ready(Vec::new()), Visuals::Off),
+        ] {
+            let rows = [near(&mut world, state, visuals), far(&mut world)];
+            assert_eq!(
+                lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+                (vec![rows[1].0], vec![])
+            );
+        }
+        // one that already shows keeps the scene
+        let rows = [
+            near(&mut world, LodState::Ready(Vec::new()), Visuals::Shown),
+            far(&mut world),
+        ];
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            (vec![], vec![])
+        );
+    }
+
+    /// At the probe one far LOD starts, so with every place taken one behind the camera makes way
+    /// for it, not one for each far LOD waiting in view.
+    #[test]
+    fn the_probe_starts_one_far_lod() {
+        let mut world = World::new();
+        let mut far = |visuals, ring, behind| {
+            let mut lod = lod(LodState::Ready(Vec::new()), visuals);
+            lod.level = LodLevel::Far;
+            (world.spawn_empty().id(), lod, at_ring(ring, behind))
+        };
+        let rows = [
+            far(Visuals::Shown, 8, true),
+            far(Visuals::Shown, 9, true),
+            far(Visuals::Off, 6, false),
+            far(Visuals::Off, 7, false),
+        ];
+        let (rings, caps) = (AppConfig::default().rings(), (1, 2));
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, caps, 1),
+            (vec![rows[2].0], vec![rows[1].0])
+        );
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            (vec![rows[2].0, rows[3].0], vec![rows[1].0, rows[0].0])
+        );
+    }
+
+    /// A far LOD whose scene's near LOD is shown stops its visuals and does not start them.
+    #[test]
+    fn a_far_lod_steps_aside_for_the_shown_near_lod() {
+        let mut world = World::new();
+        let far = |world: &mut World, visuals| {
+            let mut lod = lod(LodState::Ready(Vec::new()), visuals);
+            lod.level = LodLevel::Far;
+            (world.spawn_empty().id(), lod, at_ring(2, false))
+        };
+        let rows = [
+            (
+                world.spawn_empty().id(),
+                lod(LodState::Ready(Vec::new()), Visuals::Shown),
+                at_ring(2, false),
+            ),
+            far(&mut world, Visuals::Shown),
+        ];
+        let (rings, caps) = (AppConfig::default().rings(), (1, 5));
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            (vec![], vec![rows[1].0])
+        );
+        // stopped, it is not started again while the near LOD shows
+        let rows = [
+            rows.into_iter().next().unwrap(),
+            far(&mut world, Visuals::Off),
+        ];
+        assert_eq!(
+            lod_visual_changes(&as_rows(&rows), &rings, caps, usize::MAX),
+            (vec![], vec![])
+        );
     }
 
     /// Visuals start in view, nearest first, while a place is free; every started one takes a
@@ -1019,22 +1807,16 @@ mod tests {
                 (1, true, true),
             ],
         );
+        assert_eq!(near_changes(&rows, 4), (vec![rows[2].0, rows[1].0], vec![]));
         assert_eq!(
-            visual_changes(&as_rows(&rows), 4),
-            (vec![rows[2].0, rows[1].0], vec![])
-        );
-        assert_eq!(
-            visual_changes(&as_rows(&rows), 3),
+            near_changes(&rows, 3),
             (vec![rows[2].0, rows[1].0], vec![rows[4].0])
         );
-        assert_eq!(
-            visual_changes(&as_rows(&rows), 2),
-            (vec![rows[2].0], vec![rows[4].0])
-        );
+        assert_eq!(near_changes(&rows, 2), (vec![rows[2].0], vec![rows[4].0]));
     }
 
     /// With every place taken, one started behind the camera makes way for one in view, the
-    /// farthest first; one in view never does.
+    /// farthest first.
     #[test]
     fn one_behind_makes_way_for_one_in_view() {
         let mut world = World::new();
@@ -1050,12 +1832,128 @@ mod tests {
             ],
         );
         assert_eq!(
-            visual_changes(&as_rows(&rows), 3),
+            near_changes(&rows, 3),
             (vec![rows[4].0, rows[3].0], vec![rows[2].0, rows[1].0])
         );
     }
 
-    /// Lowering "Max Near LODs" stops the farthest over it, those behind the camera first.
+    /// [`near_changes`] for far LODs: the same rows, each made a far LOD.
+    fn far_changes(
+        rows: &mut [(Entity, SceneLod, Partition)],
+        max: usize,
+    ) -> (Vec<Entity>, Vec<Entity>) {
+        for (_, lod, _) in rows.iter_mut() {
+            lod.level = LodLevel::Far;
+        }
+        let rings = AppConfig::default().rings();
+        visual_changes(
+            &as_rows(rows),
+            LodLevel::Far,
+            max,
+            &HashSet::new(),
+            &rings,
+            usize::MAX,
+            &HashSet::new(),
+        )
+    }
+
+    /// With every place taken by far LODs in view (those of a place the player left), one in a
+    /// nearer ring takes the place of the farthest started one, the nearest first.
+    #[test]
+    fn a_nearer_one_in_view_takes_the_place_of_a_farther_one() {
+        let mut world = World::new();
+        let mut rows = rows(
+            &mut world,
+            &[
+                (15, false, true),
+                (16, false, true),
+                (15, false, true),
+                (6, false, false),
+                (5, false, false),
+            ],
+        );
+        let changes = far_changes(&mut rows, 3);
+        assert_eq!(
+            changes,
+            (vec![rows[4].0, rows[3].0], vec![rows[1].0, rows[0].0])
+        );
+    }
+
+    /// In view, one in the same ring as a started one, or a farther one, never takes its place.
+    #[test]
+    fn in_view_stand_ins_in_the_same_ring_never_swap() {
+        let mut world = World::new();
+        let mut rows = rows(
+            &mut world,
+            &[
+                (8, false, true),
+                (8, false, true),
+                (8, false, false),
+                (8, false, false),
+                (9, false, false),
+            ],
+        );
+        assert_eq!(far_changes(&mut rows, 2), (vec![], vec![]));
+    }
+
+    /// One ring nearer is not enough: a step across a parcel edge moves rings by one, and must not
+    /// swap two stand-ins in view back and forth.
+    #[test]
+    fn one_ring_nearer_does_not_take_a_place_in_view() {
+        let mut world = World::new();
+        let mut one_apart = rows(&mut world, &[(9, false, true), (8, false, false)]);
+        assert_eq!(far_changes(&mut one_apart, 1), (vec![], vec![]));
+        // two rings nearer takes the place
+        let mut two_apart = rows(&mut world, &[(10, false, true), (8, false, false)]);
+        assert_eq!(
+            far_changes(&mut two_apart, 1),
+            (vec![two_apart[1].0], vec![two_apart[0].0])
+        );
+    }
+
+    /// The margin does not cover facing: a nearer stand-in that took a place gives it back once
+    /// it is behind the camera, and takes it again when it returns to view.
+    #[test]
+    fn a_swap_in_view_reverses_while_the_nearer_one_is_behind() {
+        let mut world = World::new();
+        let (nearer, farther) = (world.spawn_empty().id(), world.spawn_empty().id());
+        let far = |visuals| {
+            let mut lod = lod(LodState::Ready(Vec::new()), visuals);
+            lod.level = LodLevel::Far;
+            lod
+        };
+        let changes = |nearer_behind, nearer_drawn: bool| {
+            let (near_visuals, far_visuals) = if nearer_drawn {
+                (Visuals::Shown, Visuals::Off)
+            } else {
+                (Visuals::Off, Visuals::Shown)
+            };
+            let mut rows = [
+                (nearer, far(near_visuals), at_ring(8, nearer_behind)),
+                (farther, far(far_visuals), at_ring(10, false)),
+            ];
+            far_changes(&mut rows, 1)
+        };
+        // both in view, the nearer one drawn: nothing changes
+        assert_eq!(changes(false, true), (vec![], vec![]));
+        // the nearer one goes behind the camera: the farther one takes the place
+        assert_eq!(changes(true, true), (vec![farther], vec![nearer]));
+        // while it stays behind, the farther one keeps it
+        assert_eq!(changes(true, false), (vec![], vec![]));
+        // back in view, the nearer one takes it again
+        assert_eq!(changes(false, false), (vec![nearer], vec![farther]));
+    }
+
+    /// Near LODs follow the same rule: with every place taken by one in view, a near LOD in view at
+    /// least two rings nearer takes its place.
+    #[test]
+    fn a_nearer_near_lod_in_view_takes_the_place_of_a_farther_one() {
+        let mut world = World::new();
+        let rows = rows(&mut world, &[(3, false, true), (1, false, false)]);
+        assert_eq!(near_changes(&rows, 1), (vec![rows[1].0], vec![rows[0].0]));
+    }
+
+    /// Lowering the near LOD count stops the farthest over it, those behind the camera first.
     #[test]
     fn lowering_the_cap_stops_behind_then_in_view() {
         let mut world = World::new();
@@ -1069,7 +1967,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            visual_changes(&as_rows(&rows), 1),
+            near_changes(&rows, 1),
             (vec![], vec![rows[3].0, rows[2].0, rows[1].0])
         );
     }
@@ -1087,6 +1985,40 @@ mod tests {
             container.insert(processed);
         }
         container.id()
+    }
+
+    /// Once far LODs resume, those whose mesh did not load wait to start again; a scene the
+    /// server has no mesh for, a near LOD and one drawn are left as they are.
+    #[test]
+    fn failed_far_lods_are_asked_for_again_on_recovery() {
+        let far = |visuals, hash: &str| {
+            let mut lod = lod(LodState::Ready(Vec::new()), visuals);
+            lod.level = LodLevel::Far;
+            lod.hash = hash.to_owned();
+            lod
+        };
+        let mut failed = far(Visuals::Nothing, "failed");
+        let mut missing = far(Visuals::Nothing, "missing");
+        let mut shown = far(Visuals::Shown, "shown");
+        let mut near = lod(LodState::Ready(Vec::new()), Visuals::Nothing);
+        let mut no_mesh = far(Visuals::Off, "no-mesh");
+        no_mesh.state = LodState::Nothing;
+        retry_failed_far_lods(
+            [
+                &mut failed,
+                &mut missing,
+                &mut shown,
+                &mut near,
+                &mut no_mesh,
+            ]
+            .into_iter(),
+            |hash| hash == "missing",
+        );
+        assert!(matches!(failed.visuals, Visuals::Off));
+        assert!(matches!(missing.visuals, Visuals::Nothing));
+        assert!(matches!(shown.visuals, Visuals::Shown));
+        assert!(matches!(near.visuals, Visuals::Nothing));
+        assert!(matches!(no_mesh.visuals, Visuals::Off));
     }
 
     /// Visuals whose every model failed show nothing: they wait for the last container, then
@@ -1147,7 +2079,11 @@ mod tests {
     fn a_waiting_stand_in_follows_its_parcels_in_range() {
         let mut world = World::new();
         world.init_resource::<PreviewMode>();
+        init_ban_gate(&mut world);
         world.init_resource::<LiveScenes>();
+        world.init_resource::<ImposterTiling>();
+        world.insert_resource(ipfs_resource_with_base());
+        world.init_resource::<AppConfig>();
         let mut pointers = ScenePointers::default();
         pointers.set_realm(IVec2::splat(-20), IVec2::splat(20));
         for x in 0..=10 {
@@ -1245,10 +2181,22 @@ mod tests {
         );
     }
 
-    /// A world with the player in parcel (0,0) and one scene there, live but not yet shown.
+    /// A world with the player in parcel (0,0) and one scene there, based there, live but not
+    /// yet shown.
+    /// What `SceneBanGate` reads beside the preview mode: a realm, a wallet and no refusal.
+    fn init_ban_gate(world: &mut World) {
+        world.init_resource::<common::structs::CurrentRealm>();
+        world.init_resource::<wallet::Wallet>();
+        world.init_resource::<comms::SceneAdmission>();
+    }
+
     fn world_with_live_scene() -> (World, Entity) {
         let mut world = World::new();
         world.init_resource::<PreviewMode>();
+        init_ban_gate(&mut world);
+        world.init_resource::<ImposterTiling>();
+        world.insert_resource(ipfs_resource_with_base());
+        world.init_resource::<AppConfig>();
         let mut pointers = ScenePointers::default();
         pointers.set_realm(IVec2::splat(-10), IVec2::splat(10));
         pointers.insert(
@@ -1258,6 +2206,7 @@ mod tests {
                 urn: None,
             },
         );
+        pointers.set_base("scene", IVec2::ZERO);
         world.insert_resource(pointers);
         world.spawn((
             PrimaryUser::default(),
@@ -1300,7 +2249,8 @@ mod tests {
     fn a_scene_once_shown_never_restarts_its_stand_in() {
         let (mut world, scene) = world_with_live_scene();
         world.run_system_once(update_scene_lods).unwrap();
-        assert_eq!(stand_ins(&mut world), 1);
+        // a near LOD, and a far LOD, which without imposters fits anywhere in the far ring
+        assert_eq!(stand_ins(&mut world), 2);
 
         world
             .get_mut::<RendererSceneContext>(scene)
@@ -1323,19 +2273,50 @@ mod tests {
         assert_eq!(stand_ins(&mut world), 0);
     }
 
+    /// A scene that refuses the local player as banned is never live, so it must not be shown or
+    /// made solid by a stand-in: the ones it has go with the refusal, none starts while it
+    /// stands, and they come back once the refusal is gone.
+    #[test]
+    fn a_refused_scene_has_no_stand_in() {
+        let (mut world, _) = world_with_live_scene();
+        // a refused scene is unloaded
+        world.resource_mut::<LiveScenes>().scenes.clear();
+        let mut wallet = wallet::Wallet::default();
+        wallet.finalize_as_guest_with_seed([1; 32]);
+        let address = wallet.address().unwrap();
+        world.insert_resource(wallet);
+
+        world.run_system_once(update_scene_lods).unwrap();
+        assert_eq!(stand_ins(&mut world), 2);
+
+        world.insert_resource(
+            comms::SceneAdmission::from_refusal(
+                403,
+                Some("User is banned from this scene"),
+                false,
+                "scene",
+            )
+            .for_session("", address),
+        );
+        world.run_system_once(update_scene_lods).unwrap();
+        assert_eq!(stand_ins(&mut world), 0);
+        world.run_system_once(update_scene_lods).unwrap();
+        assert_eq!(stand_ins(&mut world), 0);
+
+        world.insert_resource(comms::SceneAdmission::allowed("scene").for_session("", address));
+        world.run_system_once(update_scene_lods).unwrap();
+        assert_eq!(stand_ins(&mut world), 2);
+    }
+
     /// A stand-in's colliders block as soon as its colliders part registers them, while nothing
     /// of the stand-in is drawn: a player backing into a loading scene is stopped by it.
     #[test]
     fn a_stand_in_collides_while_nothing_is_drawn() {
-        use std::sync::Arc;
-
         use bevy::{
-            asset::io::memory::{Dir, MemoryAssetReader},
             diagnostic::FrameCount,
-            gltf::{Gltf, GltfMesh},
+            gltf::{Gltf, GltfMesh, GltfNode},
         };
         use dcl_component::proto_components::sdk::components::ColliderLayer;
-        use ipfs::{IpfsIo, IpfsResource};
 
         use crate::{
             update_world::mesh_collider::{update_colliders, CtCollider, MeshCollider},
@@ -1347,19 +2328,9 @@ mod tests {
             .init_asset::<Mesh>()
             .init_asset::<Gltf>()
             .init_asset::<GltfMesh>()
+            .init_asset::<GltfNode>()
             .init_resource::<FrameCount>()
-            .insert_resource(IpfsResource {
-                inner: Arc::new(IpfsIo::new(
-                    false,
-                    Box::new(MemoryAssetReader {
-                        root: Dir::default(),
-                    }),
-                    None,
-                    Default::default(),
-                    1,
-                    tokio::sync::mpsc::unbounded_channel().0,
-                )),
-            })
+            .insert_resource(ipfs_resource())
             .add_systems(Update, update_colliders::<CtCollider>);
 
         let stand_in = app
@@ -1407,5 +2378,152 @@ mod tests {
         assert!(!blocks(&mut app));
         app.update();
         assert!(blocks(&mut app));
+    }
+
+    /// the default imposter distances, focused on parcel (0,0)
+    fn default_tiling() -> Tiling {
+        Tiling {
+            origin_parcel: IVec2::ZERO,
+            min_distance: 0.0,
+            distance_scale: 1.0,
+            distances: vec![100.0, 200.0, 400.0, 800.0, 1600.0, 99999.0],
+        }
+    }
+
+    /// The imposters' distance to a tile: from the focus parcel's centre (8, 8) to the tile's
+    /// closest point, here a 4x4 tile west of the focus, at negative coordinates.
+    #[test]
+    fn tile_distance_is_to_the_closest_point() {
+        let tiling = default_tiling();
+        assert_eq!(tiling.tile_distance(IVec2::new(-16, 0), 2), 200.0);
+        assert!(tiling.level_allowed(2, 200.0));
+        assert!(!tiling.level_allowed(2, 199.0));
+        assert!(tiling.level_allowed(0, 0.0));
+    }
+
+    #[test]
+    fn tile_level_follows_the_imposter_distances() {
+        let tiling = default_tiling();
+        // the 2x2 tile around the focus is too close for level 1
+        assert_eq!(tiling.level(IVec2::new(1, 0)), 0);
+        // 152 m: its 4x4 tile starts 120 m away, too close for level 2; its 2x2 tile is level 1
+        assert_eq!(tiling.level(IVec2::new(10, 0)), 1);
+        assert_eq!(tiling.level(IVec2::new(-10, 0)), 1);
+        // 248 m: its 4x4 tile is far enough for level 2
+        assert_eq!(tiling.level(IVec2::new(16, 0)), 2);
+    }
+
+    #[test]
+    fn far_lod_stays_out_of_larger_tiles() {
+        let tiling = ImposterTiling::Known(default_tiling());
+        assert!(far_lod_fits(
+            &tiling,
+            &[IVec2::new(10, 0), IVec2::new(12, 0)]
+        ));
+        // one parcel in a level-2 tile keeps the whole scene to the imposters
+        assert!(!far_lod_fits(
+            &tiling,
+            &[IVec2::new(12, 0), IVec2::new(16, 0)]
+        ));
+        // without imposters only the far ring bounds it
+        assert!(far_lod_fits(&ImposterTiling::Off, &[IVec2::new(16, 0)]));
+        // before they publish a layout nothing fits
+        assert!(!far_lod_fits(&ImposterTiling::Pending, &[IVec2::new(1, 0)]));
+        assert!(!far_lod_fits(&ImposterTiling::Pending, &[]));
+    }
+
+    /// A far LOD is placed from the base parcel the realm listed for its scene: a scene listed
+    /// without one gets only its near LOD. The far LOD keeps the parcels the pointers name.
+    #[test]
+    fn a_far_lod_needs_the_listed_base() {
+        let (mut world, _) = world_with_live_scene();
+        let mut pointers = world.resource_mut::<ScenePointers>();
+        pointers.insert(
+            IVec2::new(1, 0),
+            PointerResult::Exists {
+                hash: "scene".to_owned(),
+                urn: None,
+            },
+        );
+        world.run_system_once(update_scene_lods).unwrap();
+        let far = world
+            .query::<&SceneLod>()
+            .iter(&world)
+            .find(|lod| lod.level == LodLevel::Far)
+            .unwrap();
+        assert_eq!(far.base, Some(IVec2::ZERO));
+        let mut parcels = far.parcels.clone();
+        parcels.sort_by_key(|parcel| (parcel.x, parcel.y));
+        assert_eq!(parcels, vec![IVec2::ZERO, IVec2::new(1, 0)]);
+
+        // a new realm forgets the bases with the pointers
+        let mut pointers = world.resource_mut::<ScenePointers>();
+        pointers.set_realm(IVec2::splat(-10), IVec2::splat(10));
+        assert_eq!(pointers.base("scene"), None);
+        pointers.insert(
+            IVec2::ZERO,
+            PointerResult::Exists {
+                hash: "scene".to_owned(),
+                urn: None,
+            },
+        );
+        world.run_system_once(update_scene_lods).unwrap();
+        let levels = world
+            .query::<&SceneLod>()
+            .iter(&world)
+            .map(|lod| lod.level)
+            .collect::<Vec<_>>();
+        assert_eq!(levels, vec![LodLevel::Near]);
+    }
+
+    /// A far LOD starts from its scene's hash alone and never loads the entity definition. With
+    /// no mesh offered (variants off) it has nothing to show; while none can be offered yet (the
+    /// GPU not reported) it waits.
+    #[test]
+    fn a_far_lod_never_loads_the_entity_definition() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<EntityDefinition>()
+            .init_asset::<Descriptor>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<AppConfig>()
+            .insert_resource(ipfs_resource());
+        let far = |app: &mut App| {
+            app.world_mut()
+                .spawn((
+                    SceneLod {
+                        level: LodLevel::Far,
+                        base: Some(IVec2::new(2, 3)),
+                        ..lod(LodState::Pending, Visuals::Off)
+                    },
+                    at_ring(6, false),
+                ))
+                .id()
+        };
+        let untouched = |app: &mut App, root: Entity| {
+            let root = app.world().entity(root);
+            !root.contains::<SceneEntityDefinitionHandle>()
+                && !root.contains::<StandInContent>()
+                && !root.contains::<Children>()
+        };
+
+        let off = far(&mut app);
+        app.world_mut().run_system_once(start_scene_lods).unwrap();
+        assert!(matches!(
+            app.world().get::<SceneLod>(off).unwrap().state,
+            LodState::Nothing
+        ));
+        assert!(untouched(&mut app, off));
+
+        app.world()
+            .resource::<IpfsResource>()
+            .set_bevy_variants_base(Some("https://abgen.example"), "test");
+        let waiting = far(&mut app);
+        app.world_mut().run_system_once(start_scene_lods).unwrap();
+        assert!(matches!(
+            app.world().get::<SceneLod>(waiting).unwrap().state,
+            LodState::Pending
+        ));
+        assert!(untouched(&mut app, waiting));
     }
 }

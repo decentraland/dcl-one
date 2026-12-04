@@ -230,7 +230,7 @@ fn connect_private_chat_room(
     }
     let url = common::base_domain::url(Service::CommsGatekeeper, "/private-messages/token");
     let mut metadata = serde_json::json!({"signer": "dcl:explorer"});
-    if crate::adapter::allows_device_identifier(&url) {
+    if common::base_domain::device_identifier_domain(&url).is_some() {
         metadata["deviceIdentifier"] = serde_json::json!(config.user_id);
     }
     commands.spawn((
@@ -459,6 +459,7 @@ fn participant_payload(
                 ) {
                     stats.reactions_received += 1;
                     reactions.write(ChatReactionEvent {
+                        origin: crate::chat_reaction::ReactionOrigin::Received,
                         channel: channel_for(&id),
                         message_id,
                         emoji,
@@ -497,6 +498,7 @@ fn participant_payload(
                 received_emoji(&reaction.emoji, reaction.emoji_index, reaction.remove),
             ) {
                 reactions.write(ChatReactionEvent {
+                    origin: crate::chat_reaction::ReactionOrigin::Received,
                     channel: format!("{from:#x}"),
                     message_id,
                     emoji,
@@ -944,6 +946,7 @@ mod tests {
                 .spawn(crate::global_crdt::GlobalCrdtState::new(None));
             app.world_mut().send_event(crate::SetCurrentScene {
                 realm_name: "realm".into(),
+                realm_about_url: about_url.into(),
                 scene_id: scene_id.into(),
             });
             app.update();
@@ -1022,6 +1025,7 @@ mod tests {
             .insert(RoomSender { sender, control });
         for channel in [BOB.to_owned(), channel_for(COMMUNITY)] {
             world.send_event(ChatReactionEvent {
+                origin: crate::chat_reaction::ReactionOrigin::Local { participated: None },
                 channel,
                 message_id: format!("{ALICE}:42"),
                 emoji: "\u{1f44d}".to_owned(),

@@ -10,18 +10,21 @@ use bevy::{
 };
 use bevy_console::ConsoleCommand;
 use common::structs::{
-    AppConfig, FogSetting, LandscapeDistance, PrimaryCamera, SceneLoadDistance, SessionGraphics,
-    StageLight, TimeOfDay,
+    AppConfig, FogSetting, LandscapeDistance, LensFlare, PrimaryCamera, SceneLoadDistance,
+    StageLight, TimeOfDay, MIN_HOST_RENDER_SCALE,
 };
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 use serde_json::json;
 
 use crate::{
-    shell_texturing::{Ground, ParcelGrass},
+    grass::ParcelGrass,
+    landscape_textures::{self, LandscapeTextures},
+    landscape_trees::{Tree, TreeWind},
+    lens_flare::{LensFlareSettings, DAY_FLARE},
     sky_envmap::{SkyAmbient, SkyEnvmapSettings},
-    trees::Tree,
+    terrain::Ground,
     upscale::{Compositor, SceneTarget},
-    user_cover, CloudCover, FogDensity, ShadowBiasOverride, SUN_SHADOW_BIAS,
+    CloudCover, FogDensity, ShadowBiasOverride, SUN_SHADOW_BIAS,
 };
 
 /// The Lighting section's action that puts the fog density back to the sky preset's.
@@ -87,7 +90,7 @@ impl Plugin for VisualsDebugPanelPlugin {
                 "Render scale (this session)",
                 "scale",
                 "/session_graphics render_scale {value}",
-                SessionGraphics::MIN_RENDER_SCALE as f64,
+                MIN_HOST_RENDER_SCALE as f64,
                 1.0,
                 0.05,
             )],
@@ -160,11 +163,14 @@ impl Plugin for VisualsDebugPanelPlugin {
                 ("Landscape distance (m)", "landscapeDistance"),
                 ("Loaded trees", "treeCount"),
                 ("Grass parcels", "grassParcels"),
+                ("Grass tufts", "grassTufts"),
+                ("Ground and cliff textures", "groundTextures"),
             ],
             actions: &[],
             inputs: &[
                 toggle("Ground", "ground", "/landscape ground {value}"),
                 toggle("Trees", "trees", "/landscape trees {value}"),
+                toggle("Tree wind", "treeWind", "/tree_wind {value}"),
                 toggle("Parcel grass", "grass", "/landscape grass {value}"),
             ],
         })
@@ -187,8 +193,8 @@ impl Plugin for VisualsDebugPanelPlugin {
                     kind: DebugInputKind::Select(&[
                         ("512", "512"),
                         ("1024", "1024"),
-                        ("2048", "2048"),
-                        ("4096 (default)", "4096"),
+                        ("2048 (default)", "2048"),
+                        ("4096", "4096"),
                     ]),
                 },
                 slider(
@@ -212,60 +218,48 @@ impl Plugin for VisualsDebugPanelPlugin {
         .add_debug_section(DebugSection {
             title: "Skybox",
             query: "/sky_state",
-            fields: &[],
+            fields: &[
+                ("Time set by", "timeSource"),
+                ("Held by the scene (menu locked)", "sceneLocked"),
+                ("Allow overriding scene controls", "overrideAllowed"),
+            ],
             actions: &[("Resume sky clock", "/time --resume")],
             inputs: &[
-                slider("Fixed hour", "hour", "/time {value} 0", 0.0, 23.99, 0.01),
+                slider(
+                    "Fixed hour",
+                    "hour",
+                    "/time {value} 0 --force",
+                    0.0,
+                    23.99,
+                    0.01,
+                ),
                 slider("Cloud cover", "cover", "/cloud {value}", 0.0, 1.0, 0.01),
                 slider(
-                    "Cloud density",
-                    "density",
-                    "/clouddensity {value}",
-                    0.01,
-                    3.0,
-                    0.01,
-                ),
-                slider(
-                    "Cloud shadows",
-                    "shadow",
-                    "/cloudshadow {value}",
+                    "Cloud speed",
+                    "speed",
+                    "/cloud --speed {value}",
                     0.0,
-                    1.0,
+                    4.0,
                     0.01,
-                ),
-                slider(
-                    "Cloud scale",
-                    "scale",
-                    "/cloudscale {value}",
-                    0.01,
-                    10.0,
-                    0.01,
-                ),
-                slider(
-                    "Cloud march steps",
-                    "steps",
-                    "/cloudsteps {value}",
-                    1.0,
-                    128.0,
-                    1.0,
-                ),
-                slider(
-                    "Cloud octave frequency",
-                    "lacunarity",
-                    "/cloudlacunarity {value}",
-                    1.0,
-                    5.0,
-                    0.01,
-                ),
-                slider(
-                    "Cloud edge sharpness",
-                    "sharpness",
-                    "/cloudsharp {value}",
-                    0.0,
-                    100.0,
-                    1.0,
                 ),
             ],
+        })
+        .add_console_command::<LensFlareCommand, _>(lens_flare_command)
+        .add_debug_section(DebugSection {
+            title: "Lens flare",
+            query: "/lens_flare",
+            fields: &[
+                ("Flare (day / night)", "flare"),
+                ("Intensity by time of day", "intensity"),
+                ("Light elevation (degrees)", "elevation"),
+                ("Light from view direction (degrees)", "fromView"),
+            ],
+            actions: &[],
+            inputs: &[toggle(
+                "Lens flare (this session)",
+                "enabled",
+                "/lens_flare {value}",
+            )],
         });
         if app
             .world()
@@ -315,6 +309,55 @@ impl Plugin for VisualsDebugPanelPlugin {
     }
 }
 
+/// Read the lens flare, or turn it on or off on the player's camera for this session (the Lens
+/// Flare setting applies again to a new camera).
+#[derive(clap::Parser, ConsoleCommand)]
+#[command(name = "/lens_flare")]
+struct LensFlareCommand {
+    enabled: Option<bool>,
+}
+
+fn lens_flare_command(
+    mut cmd: ConsoleCommand<LensFlareCommand>,
+    mut commands: Commands,
+    settings: Res<LensFlareSettings>,
+    camera: Query<(Entity, &GlobalTransform, Has<LensFlare>), With<PrimaryCamera>>,
+) {
+    let Some(Ok(command)) = cmd.take() else {
+        return;
+    };
+    let camera = camera.single().ok();
+    let mut enabled = camera.is_some_and(|(_, _, flare)| flare);
+    if let (Some(set), Some((entity, _, _))) = (command.enabled, camera) {
+        if set {
+            commands.entity(entity).try_insert(LensFlare);
+        } else {
+            commands.entity(entity).remove::<LensFlare>();
+        }
+        enabled = set;
+    }
+    let toward = settings.toward_light;
+    let elevation = toward.y.clamp(-1.0, 1.0).asin().to_degrees();
+    let from_view = camera.map(|(_, transform, _)| {
+        transform
+            .forward()
+            .dot(toward)
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees()
+    });
+    let flare = if std::ptr::eq(settings.elements, DAY_FLARE.as_slice()) {
+        "day"
+    } else {
+        "night"
+    };
+    cmd.reply_ok(
+        json!({"enabled": enabled, "flare": flare, "intensity": settings.intensity,
+            "elevation": elevation, "fromView": from_view})
+        .to_string(),
+    );
+}
+
 #[derive(Resource)]
 struct LandscapeLayers {
     ground: bool,
@@ -336,10 +379,10 @@ fn landscape_command(
     mut cmd: ConsoleCommand<LandscapeCommand>,
     preview: Option<Res<common::structs::PreviewMode>>,
     mut layers: ResMut<LandscapeLayers>,
-    load: Res<SceneLoadDistance>,
-    landscape: Res<LandscapeDistance>,
-    trees: Query<(), With<Tree>>,
-    grass: Query<(), With<ParcelGrass>>,
+    (load, landscape): (Res<SceneLoadDistance>, Res<LandscapeDistance>),
+    textures: Res<LandscapeTextures>,
+    (trees, wind): (Query<(), With<Tree>>, Res<TreeWind>),
+    grass: Query<&ParcelGrass>,
 ) {
     let Some(Ok(args)) = cmd.take() else { return };
     if let (Some(layer), Some(value)) = (args.layer.as_deref(), args.visible) {
@@ -353,8 +396,10 @@ fn landscape_command(
             _ => layers.grass = value,
         }
     }
+    let ground_textures = landscape_textures::load_state(&textures);
     cmd.reply_ok(json!({"ground":layers.ground, "trees":layers.trees, "grass":layers.grass,
-        "treeCount":trees.iter().len(), "grassParcels":grass.iter().len(), "loadDistance":load.load, "landscapeDistance":landscape.0}).to_string());
+        "treeCount":trees.iter().len(), "grassParcels":grass.iter().len(), "grassTufts":grass.iter().map(|grass| grass.tufts).sum::<u32>(),
+        "loadDistance":load.load, "landscapeDistance":landscape.0, "treeWind":wind.0, "groundTextures":ground_textures}).to_string());
 }
 
 type LandscapeObjects = Or<(With<Ground>, With<Tree>, With<ParcelGrass>)>;
@@ -395,11 +440,24 @@ fn apply_landscape_visibility(
 #[command(name = "/sky_state")]
 struct SkyState;
 
-fn sky_state(mut cmd: ConsoleCommand<SkyState>, time: Res<TimeOfDay>, clouds: Res<CloudCover>) {
+fn sky_state(
+    mut cmd: ConsoleCommand<SkyState>,
+    time: Res<TimeOfDay>,
+    clouds: Res<CloudCover>,
+    hold: Single<&crate::day_night::SkyHold>,
+    config: Res<AppConfig>,
+) {
     if let Some(Ok(_)) = cmd.take() {
-        cmd.reply_ok(json!({"hour":time.time / 3600., "cover":user_cover(clouds.cover), "density":clouds.density_cap,
-            "shadow":clouds.shadow, "scale":clouds.scale, "steps":clouds.steps, "lacunarity":clouds.lacunarity, "sharpness":clouds.sharpness}).to_string());
+        let mut state = sky_state_json(time.time, &clouds);
+        state["timeSource"] = hold.source.name().into();
+        state["sceneLocked"] = time.locked.into();
+        state["overrideAllowed"] = config.allow_scene_control_override.into();
+        cmd.reply_ok(state.to_string());
     }
+}
+
+fn sky_state_json(clock_secs: f32, clouds: &CloudCover) -> serde_json::Value {
+    json!({"hour": clock_secs / 3600., "cover": clouds.cover, "speed": clouds.speed})
 }
 
 /// Read the render scale in effect, the resolution the world is drawn at, and whether the FSR
@@ -605,6 +663,19 @@ fn render_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sky_state_reports_cover_and_speed() {
+        let clouds = CloudCover {
+            cover: 0.25,
+            speed: 2.0,
+        };
+        let state = sky_state_json(7.5 * 3600.0, &clouds);
+        assert_eq!(state["hour"], 7.5);
+        assert_eq!(state["cover"], 0.25);
+        assert_eq!(state["speed"], 2.0);
+        assert_eq!(state.as_object().unwrap().len(), 3);
+    }
 
     #[test]
     fn restore_action_carries_the_preset_fog_density() {

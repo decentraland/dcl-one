@@ -1,7 +1,8 @@
 //! The ONE blob store's collector. Every domain writes into the same
 //! hash-addressed store (content files and entities, world scenes and
 //! thumbnails, posters, satellite regions, world manifests, community
-//! thumbnails and federated post bodies, camera-reel photos, builder item contents, project files and asset packs,
+//! thumbnails and federated post bodies, camera-reel photos, builder item uploads
+//! (in a tree of their own, [`Storage::item_files`], walked after the main one),
 //! player-report evidence, MLS commits and ciphertexts, snapshot files), so
 //! a file may go only when no domain names it. The store is walked once;
 //! its aged files (untouched for the age floor: at least an hour and the
@@ -9,16 +10,20 @@
 //! blob and committing the row that names it) are checked in chunks
 //! against every [`REFERENCE_SOURCES`] column (`= ANY`, index-served on the
 //! large tables) and the JSON documents that embed keys (the world scenes'
-//! and pending partial uploads' content lists, the asset-pack catalogue)
+//! and pending partial uploads' content lists)
 //! plus the global scenes the configuration names, so memory holds a chunk,
 //! never the corpus. A scene
 //! whose content list cannot be read exactly aborts the run, a candidate
 //! is re-checked (references and age) right before it is unlinked, under
-//! the exclusive store lock that local content deploys and world scene deploys
-//! take shared (synced content writes and other domains rely on the age floor
-//! alone), an empty reference set with
+//! the exclusive store lock that content deploys (local and synced), world
+//! scene deploys, builder item uploads and the writers committing a row naming
+//! a blob take shared ([`store_for_row`]; read-through copies refetch), an
+//! empty reference set with
 //! candidates is refused unless asked for, and the dry run reports without
-//! deleting.
+//! deleting. A writer reclaiming the blobs it staged ([`scan_scenes`], then
+//! [`unlink_orphans_on`]) and content's eviction of a refused read-through
+//! copy run the same reference check under the same lock, without the age
+//! floor.
 //!
 //! `catalog_is_complete` (the test below) walks the schema: every column
 //! whose name says hash, cid, entity id, thumbnail or image must be listed
@@ -42,13 +47,26 @@ pub const STORE_LOCK_KEY: i64 = 0x5354_4f52_455f_4743;
 /// Advisory lock key held for the length of one collector run.
 pub const GC_RUN_LOCK_KEY: i64 = 0x5354_4f52_455f_5255;
 
-/// How long an unlink batch waits for in-flight publishes before deferring.
-pub const STORE_LOCK_TIMEOUT: &str = "30s";
+/// Exclusive store-lock waits that gave up because publishes kept the shared side busy.
+pub const LOCK_WRITER_TIMEOUTS: dcl_metrics::CounterFamily<0> = dcl_metrics::CounterFamily::new(
+    "dcl_content_lock_writer_timeouts_total",
+    "Garbage collection or cleanup runs deferred because deployments kept the content lock busy",
+    None,
+    &[],
+);
 
-/// Taken by a local content deploy or a world scene deploy before it checks that the keys it names
-/// exist: an unlink batch re-checks references and unlinks under the exclusive lock, so either the
-/// deploy sees the file gone or the batch sees the committed reference. Synced content writes and
-/// other domains do not take it.
+/// How long an unlink batch waits for in-flight publishes before deferring.
+pub const STORE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a request-path writer waits for [`lock_store_shared`] behind an unlink batch before
+/// answering 503, as a local content deploy does.
+pub const SHARED_LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Taken by a local content deploy, the peer-sync flush, a world scene deploy, a builder item
+/// upload and every writer that commits a row naming a blob it stored or found stored
+/// ([`store_for_row`]) before they check that the keys they name exist: an unlink batch re-checks
+/// references and unlinks under the exclusive lock, so either the writer sees the file gone or
+/// the batch sees the committed reference.
 pub async fn lock_store_shared(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(STORE_LOCK_KEY)
@@ -57,15 +75,83 @@ pub async fn lock_store_shared(conn: &mut sqlx::PgConnection) -> Result<(), sqlx
     Ok(())
 }
 
+/// [`lock_store_shared`] in a transaction, waiting at most `timeout` behind an unlink batch
+/// ([`GcError::LockTimeout`] after it); the transaction's later statements keep the wait they had.
+pub async fn lock_store_shared_within(
+    conn: &mut sqlx::PgConnection,
+    timeout: Duration,
+) -> Result<(), GcError> {
+    let previous: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT current_setting('lock_timeout'), set_config('lock_timeout', '{}ms', true)",
+        timeout.as_millis().max(1)
+    )))
+    .fetch_one(&mut *conn)
+    .await?;
+    match lock_store_shared(&mut *conn).await {
+        Ok(()) => {}
+        Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("55P03") => {
+            return Err(GcError::LockTimeout);
+        }
+        Err(e) => return Err(e.into()),
+    }
+    sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+        .bind(previous)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Stores `bytes` under `key` for a row the caller then writes and commits on `conn`: takes
+/// [`lock_store_shared`] (at most [`SHARED_LOCK_WAIT`], [`GcError::LockTimeout`] after it) and
+/// stores the bytes unless the key is stored, so an unlink batch either ran before the check or
+/// sees the committed row. Answers whether this call wrote the key. Hash and render before
+/// calling it: the lock holds new unlink batches until the commit.
+pub async fn store_for_row(
+    conn: &mut sqlx::PgConnection,
+    storage: &Storage,
+    key: &str,
+    bytes: bytes::Bytes,
+) -> Result<bool, GcError> {
+    lock_store_shared_within(conn, SHARED_LOCK_WAIT).await?;
+    if storage.exist(key).await? {
+        return Ok(false);
+    }
+    storage.store(key, bytes).await?;
+    Ok(true)
+}
+
 /// The exclusive side of [`lock_store_shared`], held by the returned transaction until it ends.
 pub async fn lock_store_exclusive(
     pool: &PgPool,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, GcError> {
+    lock_store_exclusive_within(pool, STORE_LOCK_TIMEOUT).await
+}
+
+/// [`lock_store_exclusive`], waiting at most `timeout` ([`GcError::LockTimeout`] after it, counted
+/// in [`LOCK_WRITER_TIMEOUTS`]).
+pub async fn lock_store_exclusive_within(
+    pool: &PgPool,
+    timeout: Duration,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, GcError> {
+    let locked = lock_store_exclusive_uncounted(pool, timeout).await;
+    if matches!(locked, Err(GcError::LockTimeout)) {
+        LOCK_WRITER_TIMEOUTS.handle([]).increment(1);
+    }
+    locked
+}
+
+/// [`lock_store_exclusive_within`] without counting a timeout in [`LOCK_WRITER_TIMEOUTS`], for a
+/// caller that counts its own (content's single-file evictions).
+pub async fn lock_store_exclusive_uncounted(
+    pool: &PgPool,
+    timeout: Duration,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, GcError> {
     let mut tx = pool.begin().await?;
     // The batch unlinks files with the transaction idle: exempt it from the pool's idle timeout.
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT set_config('lock_timeout', '{STORE_LOCK_TIMEOUT}', true), \
-         set_config('idle_in_transaction_session_timeout', '0', true)"
+        "SELECT set_config('lock_timeout', '{}ms', true), \
+         set_config('idle_in_transaction_session_timeout', '0', true)",
+        timeout.as_millis().max(1)
     )))
     .execute(&mut *tx)
     .await?;
@@ -106,8 +192,6 @@ pub const REFERENCE_SOURCES: &[&str] = &[
     "content.active_pointers.entity_id",
     "content.local_entities.entity_id",
     "content.snapshots.hash",
-    "content.processed_snapshots.hash",
-    "content.failed_deployments.snapshot_hash",
     "content.failed_deployments.entity_id",
     "content.pending_deployments.entity_id",
     "content.pending_deployment_files.hash",
@@ -115,6 +199,7 @@ pub const REFERENCE_SOURCES: &[&str] = &[
     "explore.world_manifest.blob_cid",
     "explore.poster.blob_cid",
     "worlds.worlds.thumbnail_hash",
+    "worlds.thumbnail_aliases.blob_cid",
     "worlds.federation_worlds.thumbnail_hash",
     "worlds.world_scenes.entity_id",
     "worlds.retired_world_scenes.entity_id",
@@ -127,17 +212,10 @@ pub const REFERENCE_SOURCES: &[&str] = &[
     "social.mls_commits.welcome_cid",
     "social.mls_message_refs.ciphertext_cid",
     "social.profile_images.blob_cid",
-    "builder.items.thumbnail",
     "builder.items.local_content_hash",
     "builder.items.content_hash",
     "builder.items.catalyst_content_hash",
     "builder.uploaded_contents.hash",
-    "builder.item_contents.hash",
-    "builder.projects.thumbnail",
-    "builder.project_files.hash",
-    "builder.asset_packs.thumbnail",
-    "builder.assets.thumbnail",
-    "builder.asset_contents.hash",
     "camera_reel.images.image_hash",
     "camera_reel.images.thumbnail_hash",
     "shop.outfit_thumbnails.blob_cid",
@@ -145,6 +223,24 @@ pub const REFERENCE_SOURCES: &[&str] = &[
 
 /// Columns whose names look like store keys but are not, with the reason.
 pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
+    (
+        "builder.items.thumbnail",
+        "the file name of an item's thumbnail, a key of its contents: \
+         builder.uploaded_contents.hash holds the reference to that file's bytes",
+    ),
+    (
+        "builder.item_contents.hash",
+        "a name an item gives a file: builder.uploaded_contents.hash holds the reference while an \
+         item names an uploaded file",
+    ),
+    (
+        "content.processed_snapshots.hash",
+        "a peer snapshot processing receipt; the peer snapshot file is temporary",
+    ),
+    (
+        "content.failed_deployments.snapshot_hash",
+        "the provenance of a failed deployment; retries fetch the entity by its own id",
+    ),
     (
         "content.snapshots.replaced_hashes",
         "the snapshot files a newer snapshot replaced: garbage for this collector",
@@ -162,12 +258,25 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "explore_api.auth_identity_tombstones.identity_id",
         "an /auth-api identity's random id",
     ),
+    (
+        "explore_api.auth_request_relays.call_hash",
+        "a keccak of a relayed signed call",
+    ),
+    (
+        "explore_api.auth_request_relays.tx_hash",
+        "a transaction hash",
+    ),
     ("explore.place.image_url", "a URL"),
     ("explore.place_world_local.image_url", "a URL"),
     (
         "explore.world_scene_place.entity_id",
         "a non-owning deployment link: worlds.world_scenes holds the blob reference; \
          retiring a place clears the link, while its UUID and storage remain",
+    ),
+    (
+        "explore.world_scene_binding.entity_id",
+        "retained evidence of which scene UUID a deployment held, for stream notice \
+         recovery; worlds.world_scenes and retired_world_scenes hold the blob references",
     ),
     (
         "explore.place_indexed.image_url",
@@ -215,8 +324,24 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "an envelope digest",
     ),
     ("worlds.worlds.access_secret_hash", "a bcrypt hash"),
+    (
+        "builder.item_curations.content_hash",
+        "the keccak-256 digest of a reviewed third-party item",
+    ),
+    (
+        "builder.validation_requests.content_hashes",
+        "the entity hashes of the items a validator claim named: a record of what it judged",
+    ),
     ("shop.items.image", "a URL"),
+    (
+        "shop.items.content_hash",
+        "the subgraph's copy of an item's entity hash",
+    ),
     ("shop.trades.hashed_signature", "an order digest"),
+    (
+        "shop.trade_listing_legs.hashed_signature",
+        "a copy of an order digest",
+    ),
     (
         "shop.trade_cancellations.target_hashed_signature",
         "an order digest",
@@ -225,12 +350,55 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
     ("shop.disputes.trade_hash", "an order digest"),
     ("shop.admin_audit.target_hash", "an order digest"),
     ("shop.chain_cursor.last_block_hash", "a block hash"),
+    (
+        "shop.mirror_state.pass_block_hash",
+        "a graph block hash pinned for a catalogue pass",
+    ),
+    ("shop.chain_checkpoint.block_hash", "a block hash"),
+    ("shop.legacy_order_cursor.through_hash", "a block hash"),
+    ("shop.sale_input_change.through_hash", "a block hash"),
+    ("shop.ethereum_bid_refold.end_hash", "a block hash"),
+    ("shop.legacy_order_rebuild.anchor_hash", "a block hash"),
+    ("shop.legacy_order_rebuild.upto_hash", "a block hash"),
+    ("shop.legacy_order_rebuild.visible_hash", "a block hash"),
     ("land_authz.index_cursor.last_block_hash", "a block hash"),
+    ("land_authz.index_cursor.folded_block_hash", "a block hash"),
     ("land_authz.index_cursor.checkpoint_hash", "a block hash"),
     ("shop.trade_event.hashed_signature", "an order digest"),
     ("shop.trade_event.tx_hash", "a transaction hash"),
     ("shop.sale_event.tx_hash", "a transaction hash"),
+    ("shop.sale_execution.tx_hash", "a transaction hash"),
+    ("shop.sale_publication.block_hash", "a block hash"),
+    ("shop.store_sale_line.tx_hash", "a transaction hash"),
+    (
+        "shop.verified_store_sale_line.tx_hash",
+        "a transaction hash",
+    ),
+    ("shop.name_purchase.tx_hash", "a transaction hash"),
     ("shop.nft_event.tx_hash", "a transaction hash"),
+    ("shop.collection_event_tx.tx_hash", "a transaction hash"),
+    (
+        "shop.curation_attestation.block_hash",
+        "a Polygon block hash: the scan's pin",
+    ),
+    (
+        "shop.curation_attestation_staged.tx_hash",
+        "a transaction hash",
+    ),
+    (
+        "shop.curation_attestation_height.block_hash",
+        "a Polygon block hash the subgraph proved at a height",
+    ),
+    (
+        "shop.curation_attestation_log.tx_hash",
+        "a transaction hash",
+    ),
+    (
+        "shop.collection_event.content_hash",
+        "the content hash a collection's item records on chain; the item's deployment references its blobs",
+    ),
+    ("shop.collection_hint.read_hash", "a block hash"),
+    ("shop.collection_seed.read_hash", "a block hash"),
     ("shop.mana_transfer.transaction_hash", "a transaction hash"),
     ("shop.tip_claim.transaction_hash", "a transaction hash"),
     ("shop.coupons.hashed_signature", "an order digest"),
@@ -256,7 +424,19 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "transaction hashes",
     ),
     ("shop.escrow_actions.tx_hash", "a transaction hash"),
+    (
+        "shop.escrow_actions.released_tx_hashes",
+        "transaction hashes",
+    ),
+    (
+        "shop.name_transfers.released_tx_hashes",
+        "transaction hashes",
+    ),
     ("shop.name_transfers.tx_hash", "a transaction hash"),
+    (
+        "shop.relayer_sent_nonces.tx_hash",
+        "the transaction hash a relayer sent at a nonce",
+    ),
     ("shop.rental_event.tx_hash", "a transaction hash"),
     ("shop.executions.tx_hash", "a transaction hash"),
     (
@@ -281,6 +461,11 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "a CreditsManager credit digest",
     ),
     ("credits.revocations.tx_hash", "a transaction hash"),
+    ("land_authz.authz_event.tx_hash", "a transaction hash"),
+    (
+        "credits.studio_budget_entries.request_hash",
+        "the digest of a budget request's body, which an idempotent retry must repeat",
+    ),
     (
         "social.community_signed_actions.signature_hash",
         "an envelope digest",
@@ -354,12 +539,11 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
 
 /// JSON documents that embed store keys, read by [`reference_set`] beside
 /// the plain sources: the world scene and pending upload entities'
-/// `content[].hash` and the asset-pack catalogue's thumbnails and asset contents.
+/// `content[].hash`.
 pub const JSON_SOURCES: &[&str] = &[
     "worlds.world_scenes.entity",
     "worlds.retired_world_scenes.entity",
     "worlds.pending_scenes.entity",
-    "builder.asset_catalog.packs",
 ];
 
 /// The age floor: at least an hour, and at least the widest store-then-row
@@ -444,51 +628,6 @@ fn content_hashes(
     Ok(())
 }
 
-fn catalogue_hashes(packs: &Value, out: &mut HashSet<String>) -> Result<(), GcError> {
-    let packs = match packs {
-        Value::Array(packs) => packs,
-        _ => {
-            return Err(GcError::Unreadable(
-                "builder.asset_catalog.packs is not an array".into(),
-            ));
-        }
-    };
-    for pack in packs {
-        if let Some(thumbnail) = pack
-            .get("thumbnail")
-            .and_then(Value::as_str)
-            .filter(|t| !t.is_empty())
-        {
-            out.insert(thumbnail.to_string());
-        }
-        for asset in pack
-            .get("assets")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            for hash in asset
-                .get("contents")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flat_map(|c| c.values())
-            {
-                match hash.as_str() {
-                    Some(hash) if !hash.is_empty() => {
-                        out.insert(hash.to_string());
-                    }
-                    _ => {
-                        return Err(GcError::Unreadable(
-                            "an asset-pack content entry has no usable hash".into(),
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The entity id of each `urn:decentraland:entity:<id>[?...]` the
 /// configuration names (the global scenes every world loads).
 pub fn global_scene_entity_ids(urns: &[String]) -> Vec<String> {
@@ -549,16 +688,15 @@ impl<'a> Pins<'a> {
     }
 }
 
-/// The small reference documents read whole: the asset-pack catalogue and
-/// the global scenes the configuration names (their entity file and its
-/// content list).
+/// The small reference documents read whole: the global scenes the
+/// configuration names (their entity file and its content list).
 pub async fn fixed_references(
     conn: &mut sqlx::PgConnection,
     pins: Pins<'_>,
 ) -> Result<HashSet<String>, GcError> {
-    let mut keys = catalogue_references(conn).await?;
+    let mut keys = HashSet::new();
     for entity_id in global_scene_entity_ids(pins.global_scenes_urn) {
-        if let Some(bytes) = pins.storage.retrieve(&entity_id).await? {
+        if let Some(bytes) = pins.storage.retrieve_on(&mut *conn, &entity_id).await? {
             let entity: Value = serde_json::from_slice(&bytes).map_err(|e| {
                 GcError::Unreadable(format!(
                     "global scene entity {entity_id} does not parse: {e}"
@@ -575,27 +713,23 @@ pub async fn fixed_references(
     Ok(keys)
 }
 
-/// The keys the asset-pack catalogue names (its one row).
-pub async fn catalogue_references(
-    conn: &mut sqlx::PgConnection,
-) -> Result<HashSet<String>, GcError> {
-    let mut keys = HashSet::new();
-    let catalogue: Option<Value> =
-        sqlx::query_scalar("SELECT packs FROM builder.asset_catalog WHERE id = 1")
-            .fetch_optional(&mut *conn)
-            .await?;
-    if let Some(packs) = catalogue {
-        catalogue_hashes(&packs, &mut keys)?;
+/// Plain references are durable except for mirror-observed thumbnail aliases.
+fn reference_predicate(source: &str) -> &'static str {
+    match source {
+        "worlds.thumbnail_aliases.blob_cid" => {
+            " AND (mirror_expires_at IS NULL OR mirror_expires_at > now())"
+        }
+        _ => "",
     }
-    Ok(keys)
 }
 
 /// Whether any domain names any key at all (the empty-set refusal).
 async fn any_reference(pool: &PgPool) -> Result<bool, GcError> {
     for source in REFERENCE_SOURCES {
         let (table, column) = split_source(source);
+        let live = reference_predicate(source);
         let present: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {table} WHERE {column} IS NOT NULL AND {column} <> '')"
+            "SELECT EXISTS (SELECT 1 FROM {table} WHERE {column} IS NOT NULL AND {column} <> ''{live})"
         )))
         .fetch_one(pool)
         .await?;
@@ -717,14 +851,27 @@ async fn rows_among(
             continue;
         }
         let (table, column) = split_source(source);
+        let live = reference_predicate(source);
         let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT DISTINCT {column} FROM {table} WHERE {column} = ANY($1)"
+            "SELECT DISTINCT {column} FROM {table} WHERE {column} = ANY($1){live}"
         )))
         .bind(keys)
         .fetch_all(&mut *conn)
         .await?;
         found.extend(rows);
     }
+    found.extend(scene_rows_among(conn, keys, pending, max_age).await?);
+    Ok(found)
+}
+
+/// The scene content lists' part of [`rows_among`]: a scan of every world scene (and pending
+/// upload) row at most `max_age` transactions old, served by no index.
+async fn scene_rows_among(
+    conn: &mut sqlx::PgConnection,
+    keys: &[String],
+    pending: bool,
+    max_age: i64,
+) -> Result<HashSet<String>, GcError> {
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT e ->> 'hash' FROM (SELECT entity FROM worlds.world_scenes WHERE age(xmin) <= $3 \
            UNION ALL SELECT entity FROM worlds.retired_world_scenes WHERE age(xmin) <= $3 \
@@ -737,8 +884,7 @@ async fn rows_among(
     .bind(max_age)
     .fetch_all(&mut *conn)
     .await?;
-    found.extend(rows);
-    Ok(found)
+    Ok(rows.into_iter().collect())
 }
 
 /// The partial-upload staging sources, content's and worlds' ([`published_among`] leaves them out).
@@ -772,50 +918,56 @@ async fn aged(
     ))
 }
 
-/// Unlinks those of `keys` a collection pass with `min_age` would: aged
-/// files outside the fixed references (the asset-pack catalogue, the global
-/// scenes) that no domain names, re-checked right before the unlink. For a
-/// writer reclaiming the blobs it staged; younger ones are left to the
-/// collector, which covers the same store-then-row gap. Answers how many
-/// went.
-pub async fn unlink_orphans(
-    pool: &PgPool,
-    storage: &Storage,
-    global_scenes_urn: &[String],
-    keys: &[String],
-    min_age: Duration,
-) -> Result<usize, GcError> {
-    if keys.is_empty() {
-        return Ok(0);
-    }
-    check_json_sources(pool).await?;
-    let fixed = fixed_references(
-        &mut *pool.acquire().await?,
-        Pins::new(storage, global_scenes_urn),
-    )
-    .await?;
-    let now = SystemTime::now();
-    let mut candidates: Vec<String> = Vec::new();
-    for key in keys {
-        if !fixed.contains(key) && aged(storage, key, now, min_age).await? == Some(true) {
-            candidates.push(key.clone());
-        }
-    }
-    let mut unlinked = 0;
-    for batch in candidates.chunks(CHUNK) {
-        // The fixed references were filtered out above.
-        let referenced = rows_among(&mut *pool.acquire().await?, batch, true, ALL_ROWS).await?;
-        for key in batch.iter().filter(|k| !referenced.contains(*k)) {
-            storage.delete_strict(key).await?;
-            unlinked += 1;
-        }
-    }
-    Ok(unlinked)
+/// The scene content lists that name some of a reclaim's keys, read before the store lock
+/// ([`scan_scenes`]); under it [`unlink_orphans_on`] re-reads only rows written since `fence`.
+pub struct SceneScan {
+    fence: i64,
+    referenced: HashSet<String>,
 }
 
-/// One collection pass: the store is walked in chunks of aged files, each
-/// checked against every domain's references; a candidate is re-checked
-/// right before it is unlinked (a deployment may reuse a stored blob).
+/// The unlocked half of reclaiming staged blobs, as the collector's walk: refuses unreadable
+/// content lists, then reads every scene content list naming one of `keys`. Its cost grows with
+/// the world scenes, so it runs before [`lock_store_exclusive`].
+pub async fn scan_scenes(pool: &PgPool, keys: &[String]) -> Result<SceneScan, GcError> {
+    check_json_sources(pool).await?;
+    let fence = scene_fence(pool).await?;
+    let referenced = scene_rows_among(&mut *pool.acquire().await?, keys, true, ALL_ROWS).await?;
+    Ok(SceneScan { fence, referenced })
+}
+
+/// Unlinks those of `keys` no domain names, on `lock` (a [`lock_store_exclusive`]
+/// transaction): for a writer reclaiming the blobs it staged, with no age floor. `scan` is
+/// [`scan_scenes`] over the same keys; under the lock only the indexed sources, the fixed
+/// references and the scenes written since its fence are read, as the collector does. The
+/// exclusive lock orders it against the writers that take the shared side and re-check the files
+/// they name (see [`lock_store_shared`]); other writers are not ordered. Answers the keys that
+/// could not be unlinked.
+pub async fn unlink_orphans_on(
+    lock: &mut sqlx::PgConnection,
+    pins: Pins<'_>,
+    keys: &[String],
+    scan: &SceneScan,
+) -> Result<HashSet<String>, GcError> {
+    let rest: Vec<String> = keys
+        .iter()
+        .filter(|k| !scan.referenced.contains(*k))
+        .cloned()
+        .collect();
+    let referenced = referenced_since(&mut *lock, pins, &rest, scan.fence).await?;
+    let mut failed = HashSet::new();
+    for key in rest.iter().filter(|k| !referenced.contains(*k)) {
+        if let Err(error) = pins.storage.delete_strict(key).await {
+            tracing::warn!(key, %error, "could not unlink a reclaimed staged blob");
+            failed.insert(key.clone());
+        }
+    }
+    Ok(failed)
+}
+
+/// One collection pass: the store and its item-files tree are walked in chunks
+/// of aged files, each checked against every domain's references; a
+/// candidate is re-checked right before it is unlinked (a deployment may
+/// reuse a stored blob).
 pub async fn collect(
     pool: &PgPool,
     storage: &Storage,
@@ -824,7 +976,10 @@ pub async fn collect(
 ) -> Result<GcReport, GcError> {
     check_json_sources(pool).await?;
     let pins = Pins::new(storage, global_scenes_urn);
-    let fixed = fixed_references(&mut *pool.acquire().await?, pins).await?;
+    let fixed = {
+        let mut conn = pool.acquire().await?;
+        fixed_references(&mut conn, pins).await?
+    };
     let refuse_empty =
         !options.allow_empty_reference_set && fixed.is_empty() && !any_reference(pool).await?;
     let now = SystemTime::now();
@@ -833,40 +988,41 @@ pub async fn collect(
         min_age_seconds: options.min_age.as_secs(),
         ..GcReport::default()
     };
-    let mut orphans: Vec<String> = Vec::new();
-    let mut chunk: Vec<String> = Vec::with_capacity(CHUNK);
-    let mut ids = storage.all_file_ids(None);
-    loop {
-        let next = ids.next().await?;
-        if let Some(id) = &next {
-            report.scanned += 1;
-            if let Some(aged) = aged(storage, id, now, options.min_age).await? {
-                if aged && !fixed.contains(id) {
-                    chunk.push(id.clone());
-                } else if fixed.contains(id) {
-                    report.references += 1;
+    for tree in std::iter::once(storage).chain(storage.item_files().map(|tree| &**tree)) {
+        let mut orphans: Vec<String> = Vec::new();
+        let mut chunk: Vec<String> = Vec::with_capacity(CHUNK);
+        let mut ids = tree.all_file_ids(None);
+        loop {
+            let next = ids.next().await?;
+            if let Some(id) = &next {
+                report.scanned += 1;
+                if let Some(aged) = aged(tree, id, now, options.min_age).await? {
+                    if aged && !fixed.contains(id) {
+                        chunk.push(id.clone());
+                    } else if fixed.contains(id) {
+                        report.references += 1;
+                    }
                 }
             }
+            if chunk.len() >= CHUNK || (next.is_none() && !chunk.is_empty()) {
+                chunk.sort();
+                chunk.dedup();
+                let referenced =
+                    rows_among(&mut *pool.acquire().await?, &chunk, true, ALL_ROWS).await?;
+                report.references += referenced.len();
+                orphans.extend(chunk.drain(..).filter(|id| !referenced.contains(id)));
+            }
+            if next.is_none() {
+                break;
+            }
         }
-        if chunk.len() >= CHUNK || (next.is_none() && !chunk.is_empty()) {
-            chunk.sort();
-            chunk.dedup();
-            // The fixed references never enter a chunk.
-            let referenced =
-                rows_among(&mut *pool.acquire().await?, &chunk, true, ALL_ROWS).await?;
-            report.references += referenced.len();
-            orphans.extend(chunk.drain(..).filter(|id| !referenced.contains(id)));
+        report.candidates += orphans.len();
+        if refuse_empty && !orphans.is_empty() {
+            return Err(GcError::EmptyReferenceSet);
         }
-        if next.is_none() {
-            break;
+        if !options.dry_run {
+            unlink_collected(pool, tree, pins, &orphans, options.min_age, &mut report).await?;
         }
-    }
-    report.candidates = orphans.len();
-    if refuse_empty && !orphans.is_empty() {
-        return Err(GcError::EmptyReferenceSet);
-    }
-    if !options.dry_run {
-        unlink_collected(pool, storage, pins, &orphans, options.min_age, &mut report).await?;
     }
     tracing::info!(?report, "blob store collection finished");
     Ok(report)
@@ -934,6 +1090,32 @@ mod tests {
     use bytes::Bytes;
     use serde_json::json;
 
+    #[tokio::test]
+    async fn fixed_references_reuses_the_only_held_connection_for_authority() {
+        let Some(pool) = crate::db::scratch::isolated_pool(1).await else {
+            return;
+        };
+        let directory = std::env::temp_dir().join(format!("gc-authority-{}", uuid::Uuid::new_v4()));
+        let storage = Storage::from_config(&directory).await.unwrap();
+        storage.denylist().bind_authority(pool.clone());
+        let body = Bytes::from_static(br#"{"content":[]}"#);
+        let hash = dcl_auth::hash_bytes_v1(&body);
+        storage.store(&hash, body).await.unwrap();
+        let urns = [format!("urn:decentraland:entity:{hash}")];
+        let mut conn = pool.acquire().await.unwrap();
+        let references = tokio::time::timeout(
+            Duration::from_secs(2),
+            fixed_references(&mut conn, Pins::new(&storage, &urns)),
+        )
+        .await
+        .expect("the reference reader must reuse the held connection")
+        .unwrap();
+        assert!(references.contains(&hash));
+        assert_eq!(storage.denylist().authority_statement_count(), 1);
+        drop(conn);
+        tokio::fs::remove_dir_all(directory).await.unwrap();
+    }
+
     #[test]
     fn the_floor_is_at_least_an_hour_and_the_upload_window() {
         assert_eq!(orphan_age_floor(1_000, 1_000), MIN_ORPHAN_AGE);
@@ -950,14 +1132,6 @@ mod tests {
         assert!(out.contains("h1"));
         assert!(content_hashes("s", Some(&json!([{ "file": "a" }])), &mut out).is_err());
         assert!(content_hashes("s", Some(&json!({ "a": "h" })), &mut out).is_err());
-        let mut packs = HashSet::new();
-        catalogue_hashes(
-            &json!([{ "thumbnail": "t1", "assets": [{ "contents": { "a.glb": "g1" } }] }]),
-            &mut packs,
-        )
-        .unwrap();
-        assert_eq!(packs, HashSet::from(["t1".to_string(), "g1".to_string()]));
-        assert!(catalogue_hashes(&json!({}), &mut packs).is_err());
         assert_eq!(
             global_scene_entity_ids(&[
                 "urn:decentraland:entity:bafyx?baseUrl=https://x/".into(),
@@ -965,6 +1139,143 @@ mod tests {
             ]),
             vec!["bafyx"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_name_in_an_item_protects_no_blob_and_an_upload_record_does() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let item = uuid::Uuid::new_v4();
+        let named = format!("bafkreinamed{}", item.simple());
+        let owner = "0x1111111111111111111111111111111111111111";
+        sqlx::query("INSERT INTO builder.items (id, eth_address, name, type) VALUES ($1, $2, 'Named', 'wearable')")
+            .bind(item)
+            .bind(owner)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO builder.item_contents (item_id, file, hash, named_by) VALUES ($1, 'model.glb', $2, $3)",
+        )
+        .bind(item)
+        .bind(&named)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let referenced = async || {
+            let mut conn = pool.acquire().await.unwrap();
+            referenced_rows_among_on(&mut conn, std::slice::from_ref(&named))
+                .await
+                .unwrap()
+                .contains(&named)
+        };
+        assert!(!referenced().await, "a name alone keeps the blob");
+        sqlx::query(
+            "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($1, 1, $2)",
+        )
+        .bind(&named)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(referenced().await, "an upload record keeps the blob");
+        sqlx::query("DELETE FROM builder.items WHERE id = $1")
+            .bind(item)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM builder.uploaded_contents WHERE hash = $1")
+            .bind(&named)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_hash_named_as_an_items_thumbnail_protects_no_blob() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let item = uuid::Uuid::new_v4();
+        let named = format!("bafkreithumbnail{}", item.simple());
+        sqlx::query(
+            "INSERT INTO builder.items (id, eth_address, name, type, thumbnail) \
+             VALUES ($1, '0x1111111111111111111111111111111111111111', 'Named', 'wearable', $2)",
+        )
+        .bind(item)
+        .bind(&named)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let referenced = referenced_rows_among_on(&mut conn, std::slice::from_ref(&named))
+            .await
+            .unwrap();
+        drop(conn);
+        sqlx::query("DELETE FROM builder.items WHERE id = $1")
+            .bind(item)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            !referenced.contains(&named),
+            "a thumbnail name alone keeps the blob"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_items_kept_video_protects_its_blob_only_through_an_upload_record() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        let item = uuid::Uuid::new_v4();
+        let video = format!("bafkreikeptvideo{}", item.simple());
+        let owner = "0x1111111111111111111111111111111111111111";
+        sqlx::query(
+            "INSERT INTO builder.items (id, eth_address, name, type, video, video_named_by) \
+             VALUES ($1, $2, 'Kept video', 'wearable', $3, $2)",
+        )
+        .bind(item)
+        .bind(owner)
+        .bind(&video)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let referenced = async || {
+            let mut conn = pool.acquire().await.unwrap();
+            referenced_rows_among_on(&mut conn, std::slice::from_ref(&video))
+                .await
+                .unwrap()
+                .contains(&video)
+        };
+        assert!(
+            !referenced().await,
+            "a kept video's name alone keeps the blob"
+        );
+        sqlx::query(
+            "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) VALUES ($1, 1, $2)",
+        )
+        .bind(&video)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            referenced().await,
+            "its writer's upload record keeps the blob"
+        );
+        sqlx::query("DELETE FROM builder.items WHERE id = $1")
+            .bind(item)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM builder.uploaded_contents WHERE hash = $1")
+            .bind(&video)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 
     /// Every hash/cid/entity/thumbnail/image column of the schema is either a
@@ -1007,6 +1318,40 @@ mod tests {
             .expect("every source statement runs against the schema");
     }
 
+    #[tokio::test]
+    async fn only_imported_and_unexpired_thumbnail_aliases_pin_blobs() {
+        let Some(pool) = crate::db::scratch::pool(2).await else {
+            return;
+        };
+        sqlx::query(
+            "INSERT INTO worlds.thumbnail_aliases (legacy_sha256, blob_cid, mirror_expires_at)
+             VALUES (repeat('a', 64), 'imported', NULL),
+                    (repeat('b', 64), 'current', now() + interval '1 day'),
+                    (repeat('c', 64), 'expired', now() - interval '1 day'),
+                    (repeat('d', 64), 'world-thumbnail', now() - interval '1 day')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO worlds.worlds (name, thumbnail_hash)
+             VALUES ('thumbnail.dcl.eth', 'world-thumbnail')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let keys = ["imported", "current", "expired", "world-thumbnail"].map(String::from);
+        assert_eq!(
+            referenced_rows_among_on(&mut pool.acquire().await.unwrap(), &keys)
+                .await
+                .unwrap(),
+            ["imported", "current", "world-thumbnail"]
+                .map(String::from)
+                .into_iter()
+                .collect()
+        );
+    }
+
     /// An unlink batch waits for a publish holding the shared lock, and only one run holds the run lock.
     #[tokio::test]
     async fn unlink_batches_wait_for_publishes_and_runs_are_exclusive() {
@@ -1032,6 +1377,60 @@ mod tests {
         assert!(try_lock_run(&pool).await.unwrap().is_none());
         run.commit().await.unwrap();
         assert!(try_lock_run(&pool).await.unwrap().is_some());
+    }
+
+    /// A row writer waits for an unlink batch, stores again what it removed,
+    /// keeps the wait its transaction had, and past [`SHARED_LOCK_WAIT`]
+    /// answers [`GcError::LockTimeout`].
+    #[tokio::test]
+    async fn a_row_writer_waits_for_an_unlink_batch_and_stores_what_it_removed() {
+        // A database of its own: the long hold would delay other tests' writers.
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("gc-row-writer-{}", uuid::Uuid::new_v4()));
+        let storage = Storage::from_config(&dir).await.unwrap();
+        let bytes = bytes::Bytes::from(format!("row writer {}", uuid::Uuid::new_v4()));
+        let key = dcl_auth::hash_bytes_v1(&bytes);
+        storage.store(&key, bytes.clone()).await.unwrap();
+
+        let batch = lock_store_exclusive(&pool).await.unwrap();
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout = '2s'")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        {
+            let write = store_for_row(&mut writer, &storage, &key, bytes.clone());
+            tokio::pin!(write);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(300), &mut write)
+                    .await
+                    .is_err(),
+                "the writer waits for the batch"
+            );
+            storage.delete_strict(&key).await.unwrap();
+            batch.commit().await.unwrap();
+            assert!(write.await.unwrap(), "stored again");
+        }
+        let kept: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+            .fetch_one(&mut *writer)
+            .await
+            .unwrap();
+        assert_eq!(kept, "2s");
+        writer.commit().await.unwrap();
+        assert!(storage.exist(&key).await.unwrap());
+
+        let batch = lock_store_exclusive(&pool).await.unwrap();
+        let mut writer = pool.begin().await.unwrap();
+        let waited = std::time::Instant::now();
+        assert!(matches!(
+            store_for_row(&mut writer, &storage, &key, bytes).await,
+            Err(GcError::LockTimeout)
+        ));
+        assert!(waited.elapsed() < SHARED_LOCK_WAIT + Duration::from_secs(2));
+        batch.commit().await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Under the lock only scenes and pending uploads written since the fence are read; the full check sees all.
@@ -1156,10 +1555,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// On a database of its own: an aged unreferenced file goes, a
-    /// referenced one (a content file, a poster, a scene's content, a global
-    /// scene) and a fresh one stay; the dry run deletes nothing; an empty
-    /// reference set is refused unless allowed.
     #[tokio::test]
     async fn only_aged_unreferenced_files_are_collected() {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -1205,6 +1600,14 @@ mod tests {
         let retired_file = put(b"retired scene file".to_vec()).await;
         let global_file = put(b"global file".to_vec()).await;
         let fresh = put(b"fresh".to_vec()).await;
+        let item_tree = storage.item_files().unwrap();
+        let put_item_file = |bytes: Vec<u8>| async move {
+            let key = crate::auth::hash::hash_bytes_v1(&bytes);
+            item_tree.store(&key, Bytes::from(bytes)).await.unwrap();
+            key
+        };
+        let forgotten_item_file = put_item_file(b"forgotten item file".to_vec()).await;
+        let uploaded_item_file = put_item_file(b"uploaded item file".to_vec()).await;
         let global = put(json!({ "content": [{ "file": "a", "hash": global_file }] })
             .to_string()
             .into_bytes())
@@ -1219,6 +1622,13 @@ mod tests {
             &global_file,
         ] {
             let path = storage.file_path(key).await.unwrap().unwrap();
+            std::fs::File::open(path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(two_hours_ago))
+                .unwrap();
+        }
+        for key in [&forgotten_item_file, &uploaded_item_file] {
+            let path = item_tree.file_path(key).await.unwrap().unwrap();
             std::fs::File::open(path)
                 .unwrap()
                 .set_times(std::fs::FileTimes::new().set_modified(two_hours_ago))
@@ -1265,8 +1675,17 @@ mod tests {
         .await
         .unwrap();
 
+        sqlx::query(
+            "INSERT INTO builder.uploaded_contents (hash, size, uploaded_by) \
+             VALUES ($1, 1, '0x1111111111111111111111111111111111111111')",
+        )
+        .bind(&uploaded_item_file)
+        .execute(&pool)
+        .await
+        .unwrap();
+
         let dry = collect(&pool, &storage, &globals, options).await.unwrap();
-        assert_eq!((dry.scanned, dry.candidates, dry.removed), (7, 1, 0));
+        assert_eq!((dry.scanned, dry.candidates, dry.removed), (9, 2, 0));
         assert!(
             storage.exist(&orphan).await.unwrap(),
             "the dry run deletes nothing"
@@ -1282,8 +1701,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!((wet.candidates, wet.removed, wet.failed), (1, 1, 0));
+        assert_eq!((wet.candidates, wet.removed, wet.failed), (2, 2, 0));
         assert!(!storage.exist(&orphan).await.unwrap());
+        assert!(!item_tree.exist(&forgotten_item_file).await.unwrap());
+        assert!(item_tree.exist(&uploaded_item_file).await.unwrap());
         for key in [
             &poster,
             &scene_file,
@@ -1294,17 +1715,10 @@ mod tests {
         ] {
             assert!(storage.exist(key).await.unwrap(), "{key} stays");
         }
-        // The key-level check other unlink paths run counts the fixed references too.
-        let pack_file = put(b"asset pack file".to_vec()).await;
-        sqlx::query("INSERT INTO builder.asset_catalog (id, packs, source, built_at) VALUES (1, $1, 'test', timezone('UTC', now()))")
-            .bind(json!([{ "assets": [{ "contents": { "a.glb": pack_file } }] }]))
-            .execute(&pool)
-            .await
-            .unwrap();
-        let keys = vec![global.clone(), global_file.clone(), pack_file.clone()];
+        let keys = vec![global.clone(), global_file.clone()];
         let pins = Pins::new(&storage, &globals);
-        assert_eq!(referenced_among(&pool, pins, &keys).await.unwrap().len(), 3);
-        assert_eq!(published_among(&pool, pins, &keys).await.unwrap().len(), 3);
+        assert_eq!(referenced_among(&pool, pins, &keys).await.unwrap().len(), 2);
+        assert_eq!(published_among(&pool, pins, &keys).await.unwrap().len(), 2);
         pool.close().await;
         let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE \"{name}\" WITH (FORCE)"

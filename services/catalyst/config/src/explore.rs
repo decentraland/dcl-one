@@ -51,17 +51,35 @@ pub struct ExploreConfig {
     #[arg(long, env = "EVENTS_MIRROR_INTERVAL_SECS", default_value_t = 3600)]
     pub events_mirror_interval_secs: u64,
 
+    /// The feature-flags service the Foundation event creators are read from (`<base>/events.json`, every five
+    /// minutes, whatever `EXPLORER_MIRRORS_ENABLED` says); empty reads none and labels no creator.
+    #[arg(long, env = "EVENTS_FEATURE_FLAGS_URL", default_value = "")]
+    pub events_feature_flags_url: String,
+
+    /// Optional `X-Address-Hash` that request adds beside its decentraland.org Referer (the old events service's
+    /// `FEATURE_FLAGS_USER_ID`); labelling works without it. Also accepts EVENTS_FEATURE_FLAGS_USER_ID_FILE.
+    #[arg(long, env = "EVENTS_FEATURE_FLAGS_USER_ID", hide_env_values = true)]
+    pub events_feature_flags_user_id: Option<String>,
+
     /// Adopt the rows the events mirror wrote as this node's own (`origin = 'local'`), once the old service stops and the mirror is off; `explore.mirror_state` records it, so it runs once per database.
     #[arg(long, env = "EVENTS_MIRROR_ADOPT", default_value_t = false, action = clap::ArgAction::Set)]
     pub events_mirror_adopt: bool,
 
-    /// The events site `/events/sitemap*.xml` points at.
+    /// Legacy website origin for sitemap URLs, world-event default posters and Slack links.
     #[arg(
         long,
         env = "EVENTS_BASE_URL",
         default_value = "https://events.decentraland.org"
     )]
     pub events_base_url: String,
+
+    /// Public Sites origin for event notification page links.
+    #[arg(
+        long,
+        env = "EVENTS_SITE_URL",
+        default_value = "https://decentraland.org"
+    )]
+    pub events_site_url: String,
 
     /// The jump-in site the event notifications link to
     /// (`JUMP_IN_SITE_URL/events?id=&position=&realm=`, the old service's
@@ -115,9 +133,13 @@ pub struct ExploreConfig {
 
     /// The Snapshot score API the favorite and like writes ask for the
     /// signer's voting power (upstream's `fetchScore`, `Snapshot/utils.ts:90`);
-    /// a vote under 100 VP does not weigh in `like_rate`/`like_score`. Empty,
-    /// the default, asks none and scores every voter 0; the old service asked
-    /// `https://score.snapshot.org/`.
+    /// a vote under 100 VP does not weigh in `like_rate`/`like_score`.
+    /// Only a node with `DATA_WRITES_ENABLED` records local votes and asks
+    /// this API; the mirror posture leaves those writes off by default.
+    /// `NODE_POSTURE=mirror` sets `https://score.snapshot.org/`; island,
+    /// journey and a node with no posture leave it empty. Empty asks none
+    /// and scores every voter 0, and a node with user writes on logs a
+    /// startup warning.
     #[arg(long, env = "SNAPSHOT_SCORE_URL", default_value = "")]
     pub snapshot_score_url: String,
 
@@ -126,6 +148,15 @@ pub struct ExploreConfig {
     /// OPS_WRITES_ENABLED. Also accepts PLACES_MODERATION_WEBHOOK_FILE.
     #[arg(long, env = "PLACES_MODERATION_WEBHOOK", hide_env_values = true)]
     pub places_moderation_webhook: Option<String>,
+
+    /// Optional Slack-compatible webhook for the place ingestion notices of
+    /// the `places-derive` job (a new place, an updated place, places
+    /// overwritten by a deployment, a scene whose metadata cannot be read,
+    /// repeated failed passes). Unset, the default, queues and posts none;
+    /// set, it also runs the `moderation-hook` delivery job without
+    /// OPS_WRITES_ENABLED. Also accepts PLACES_INGESTION_WEBHOOK_FILE.
+    #[arg(long, env = "PLACES_INGESTION_WEBHOOK", hide_env_values = true)]
+    pub places_ingestion_webhook: Option<String>,
 
     /// Origins the explore `/api` CORS allows beside upstream's lists
     /// (places and events alike): comma-separated JavaScript-style regular
@@ -145,7 +176,9 @@ pub struct ExploreConfig {
     pub explorer_mirrors_enabled: bool,
 
     /// The bounded on-disk cache behind `/ab-cdn/*` (`explore::api::ab_cdn`);
-    /// a dev `serve` points it at a writable directory.
+    /// a dev `serve` points it at a writable directory. Each process sweeps
+    /// and evicts it on its own, so it is kept local to the process; a
+    /// shared one would need that maintenance run as one leased job.
     #[arg(
         long,
         env = "AB_CDN_CACHE_DIR",
@@ -174,13 +207,6 @@ pub struct ExploreConfig {
     /// always served from this node's own entities.
     #[arg(long, env = "EXPLORER_REGISTRY_SOURCE_URL", default_value = "")]
     pub explorer_registry_source_url: String,
-
-    #[arg(long, env = "EXPLORER_MAP_SOURCE_URL", default_value = "")]
-    pub explorer_map_source_url: String,
-
-    /// Floor between two downloads of the 38 MB tile grid.
-    #[arg(long, env = "EXPLORER_MAP_MIN_REFRESH_SECS", default_value_t = 3600)]
-    pub explorer_map_min_refresh_secs: u64,
 
     /// The render directory `/satellite/{z}/{x}/{y}` is painted from
     /// (`manifest.json`, `<cx>/<cy>.png`, `<cx>/<cy>.t.png`), mirrored into
@@ -260,8 +286,16 @@ pub struct ExploreConfig {
 /// The imposter store and its bakes.
 #[derive(Args, Clone, Debug)]
 pub struct ImpostersConfig {
-    // explore/imposters (the old catalyrst-bvimposters): the zip supply's
-    // bounded directory beside the ONE store, filled by this node's own bakes.
+    /// The imposter zip store (`explore::imposters`): a bounded directory
+    /// beside the ONE store, filled by this node's own bakes, seeds and
+    /// reads through the optional upstream (`BVIMPOSTERS_UPSTREAM_URL`, the
+    /// community imposter CDN in the mirror posture), with the bake queue
+    /// under `bake/`. Each process sweeps and evicts it on its own, so it is
+    /// kept local to the process, and a local store refills from the
+    /// upstream when one is set. A store shared between processes is not
+    /// supported: it would need that maintenance run as one leased job, and
+    /// the baker a guard against running without job leases, and neither
+    /// exists.
     #[arg(
         long,
         env = "BVIMPOSTERS_STORE_ROOT",
@@ -282,6 +316,20 @@ pub struct ImpostersConfig {
         default_value_t = 268_435_456
     )]
     pub bvimposters_mem_cache_bytes: u64,
+
+    /// The imposter CDN a missed tile is read through from (verified, then kept
+    /// in the store); empty, no upstream. A mirror posture names the community
+    /// imposter CDN. Temporary, until this node bakes its own tiles
+    /// (decentraland/dcl-one#1711).
+    #[arg(long, env = "BVIMPOSTERS_UPSTREAM_URL", default_value = "")]
+    pub bvimposters_upstream_url: String,
+
+    /// The realm key the upstream's tiles are stored under (a tile's crc is
+    /// realm-independent, so this node asks under it whatever realm the client
+    /// sent); empty, the Decentraland main realm's about URL. A key, never dialed.
+    /// Temporary, with `BVIMPOSTERS_UPSTREAM_URL` (decentraland/dcl-one#1711).
+    #[arg(long, env = "BVIMPOSTERS_UPSTREAM_REALM", default_value = "")]
+    pub bvimposters_upstream_realm: String,
 
     /// Bake a missed tile with the engine's `impost` renderer (off: the store serves only
     /// what was seeded).
@@ -354,6 +402,15 @@ pub struct AbCdnConfig {
     /// The marketplace the metadata's `external_url` links to; unset yields no link.
     #[arg(long, env = "MAP_EXTERNAL_BASE_URL")]
     pub map_external_base_url: Option<String>,
+
+    /// Where an estate's `map.png` redirects when the grid holds none of its
+    /// parcels (a dissolved or unknown estate), as the atlas does.
+    #[arg(
+        long,
+        env = "MAP_DISSOLVED_ESTATE_IMAGE_URL",
+        default_value = "https://ui.decentraland.org/dissolved_estate.png"
+    )]
+    pub map_dissolved_estate_image_url: String,
 }
 
 #[cfg(test)]

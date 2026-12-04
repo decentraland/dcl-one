@@ -15,14 +15,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
+use uuid::Uuid;
 
 mod recovery;
 pub use recovery::RecoveryFailure;
 #[cfg(test)]
 mod recovery_tests;
 
-const PUBLIC_TTL: Duration = Duration::from_secs(90);
-const ADMISSION_TTL: Duration = Duration::from_secs(5);
+pub(crate) const PUBLIC_TTL: Duration = Duration::from_secs(90);
+pub(crate) const ADMISSION_TTL: Duration = Duration::from_secs(5);
+const AUTHORITATIVE_SERVER_IDENTITY: &str = "authoritative-server";
 
 #[derive(Debug, Clone, Copy)]
 pub struct CommsStats {
@@ -31,8 +33,8 @@ pub struct CommsStats {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("wallet has memberships in several distinct worlds")]
-pub struct AmbiguousWorld;
+#[error("world presence observation is unavailable or stale")]
+pub struct PresenceUnavailable;
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -62,14 +64,18 @@ impl Scope {
             return owner.key() == world;
         }
         let room = room.to_lowercase();
-        ["world-scene-room-", "world-", "scene-"]
-            .iter()
-            .any(|prefix| {
-                room.strip_prefix(prefix).is_some_and(|rest| {
-                    rest.strip_prefix(world)
-                        .is_some_and(|tail| tail.is_empty() || tail.starts_with('-'))
-                })
+        [
+            crate::rooms::LEGACY_WORLD_SCENE_ROOM_PREFIX,
+            crate::rooms::WORLD_ROOM_PREFIX,
+            "scene-",
+        ]
+        .iter()
+        .any(|prefix| {
+            room.strip_prefix(prefix).is_some_and(|rest| {
+                rest.strip_prefix(world)
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with('-'))
             })
+        })
     }
 }
 
@@ -96,30 +102,242 @@ struct RecoveredRoom {
     sid: String,
     realm: String,
     is_world: bool,
+    legacy: bool,
     scene: Option<String>,
     participants: Vec<crate::shared::livekit::OccupancyParticipant>,
     observed: Observation,
     generation: u64,
 }
 impl RecoveredRoom {
+    fn decoded_bytes(&self) -> usize {
+        self.name.len()
+            + self.sid.len()
+            + self.realm.len()
+            + self.scene.as_ref().map_or(0, String::len)
+            + self
+                .participants
+                .iter()
+                .map(|p| p.identity.len() + p.sid.len() + p.world_admission_grant.map_or(0, |_| 16))
+                .sum::<usize>()
+    }
+
     fn count(&self) -> i64 {
-        self.participants
-            .iter()
-            .filter(|p| counts_as_player(&p.identity))
-            .count() as i64
+        crate::casts::len_i64(
+            self.participants
+                .iter()
+                .filter(|p| counts_as_player(&p.identity))
+                .count(),
+        )
     }
 }
 #[derive(Clone, Default)]
 struct Complete {
     rooms: Vec<RecoveredRoom>,
+    /// Start of room enumeration used to date admission evidence.
+    started: Option<Instant>,
     /// Relevant rooms left out because this node refuses their names.
     refused: Vec<String>,
     observed: Option<Observation>,
     unknown_generation: u64,
 }
+impl Complete {
+    fn uncertain_for(&self, scope: &Scope) -> bool {
+        self.refused.iter().any(|room| scope.may_hold(room))
+            || self
+                .rooms
+                .iter()
+                .any(|room| room.legacy && scope.may_hold(&room.name))
+    }
+}
+/// Both kinds of observation borrow identities from the immutable complete view.
+pub(crate) struct AdmissionRoster {
+    pub(crate) count: i64,
+    view: Arc<Complete>,
+    members: AdmissionMembers,
+    started: Instant,
+}
+
+enum AdmissionMembers {
+    Complete(Scope),
+    Scoped(ScopedMembers),
+}
+
+#[derive(Default)]
+struct ScopedMembers {
+    /// Room index in the complete view and the participants still present.
+    /// An empty mask includes every player in that room.
+    reused: Vec<(usize, Box<[u8]>)>,
+    /// Players seen only in the newer scoped read, grouped by room.
+    added: Vec<AddedRoom>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ObservedGrant {
+    id: Uuid,
+    joined_at_ms: i64,
+}
+
+impl ObservedGrant {
+    fn from_participant(p: &crate::shared::livekit::OccupancyParticipant) -> Option<Self> {
+        Some(Self {
+            id: p.world_admission_grant.filter(|_| p.joined_at_ms > 0)?,
+            joined_at_ms: p.joined_at_ms,
+        })
+    }
+}
+
+struct AddedRoom {
+    name: String,
+    players: Vec<(String, Option<ObservedGrant>)>,
+}
+
+impl ScopedMembers {
+    fn from_rooms(view: &Complete, rooms: Vec<RecoveredRoom>) -> Self {
+        let mut members = Self::default();
+        if rooms.is_empty() {
+            return members;
+        }
+        let indices: HashMap<_, _> = view
+            .rooms
+            .iter()
+            .enumerate()
+            .map(|(index, room)| (room.name.as_str(), index))
+            .collect();
+        for room in rooms {
+            let mut players: HashMap<_, _> = room
+                .participants
+                .into_iter()
+                .filter(|p| counts_as_player(&p.identity))
+                .map(|p| {
+                    let grant = ObservedGrant::from_participant(&p);
+                    (p.identity, grant)
+                })
+                .collect();
+            if let Some(&index) = indices.get(room.name.as_str()) {
+                let previous = &view.rooms[index].participants;
+                let mut reused = 0;
+                let mut mask = vec![0_u8; previous.len().div_ceil(8)];
+                for (i, p) in previous.iter().enumerate() {
+                    if players.get(&p.identity) == Some(&ObservedGrant::from_participant(p)) {
+                        players.remove(&p.identity);
+                        mask[i / 8] |= 1 << (i % 8);
+                        reused += 1;
+                    }
+                }
+                if reused != 0 {
+                    let all = previous
+                        .iter()
+                        .filter(|p| counts_as_player(&p.identity))
+                        .count();
+                    members.reused.push((
+                        index,
+                        if reused == all {
+                            Box::default()
+                        } else {
+                            mask.into_boxed_slice()
+                        },
+                    ));
+                }
+            }
+            if !players.is_empty() {
+                members.added.push(AddedRoom {
+                    name: room.name,
+                    players: players.into_iter().collect(),
+                });
+            }
+        }
+        members
+    }
+
+    /// Decoded participant records and bytes held in addition to the complete inventory.
+    fn retained(&self) -> (usize, usize) {
+        let mut bytes = std::mem::size_of_val(self.reused.as_slice())
+            + self
+                .reused
+                .iter()
+                .map(|(_, mask)| mask.len())
+                .sum::<usize>();
+        let mut records = 0;
+        for AddedRoom { name, players } in &self.added {
+            records += players.len();
+            bytes += name.len()
+                + players
+                    .iter()
+                    .map(|(id, grant)| {
+                        id.len() + grant.map_or(0, |_| std::mem::size_of::<ObservedGrant>())
+                    })
+                    .sum::<usize>();
+        }
+        (records, bytes)
+    }
+}
+
+impl AdmissionRoster {
+    pub(crate) fn fresh(&self) -> bool {
+        self.age() < ADMISSION_TTL
+    }
+
+    pub(crate) fn age(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    pub(crate) fn occupants(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries().map(|(room, identity, _)| (room, identity))
+    }
+
+    pub(crate) fn redemptions(&self) -> impl Iterator<Item = (&str, &str, Uuid, i64)> {
+        self.entries().filter_map(|(room, identity, grant)| {
+            grant.map(|g| (room, identity, g.id, g.joined_at_ms))
+        })
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (&str, &str, Option<ObservedGrant>)> {
+        let (scope, reused, added) = match &self.members {
+            AdmissionMembers::Complete(scope) => (Some(scope), &[][..], &[][..]),
+            AdmissionMembers::Scoped(members) => {
+                (None, members.reused.as_slice(), members.added.as_slice())
+            }
+        };
+        let complete_rooms = scope.into_iter().flat_map(|scope| {
+            self.view
+                .rooms
+                .iter()
+                .filter(move |room| scope.includes(room))
+                .map(|room| (room, &[][..]))
+        });
+        let shared_rooms = reused
+            .iter()
+            .map(|(index, mask)| (&self.view.rooms[*index], mask.as_ref()));
+        complete_rooms
+            .chain(shared_rooms)
+            .flat_map(|(room, mask)| {
+                room.participants
+                    .iter()
+                    .enumerate()
+                    .filter(move |(index, p)| {
+                        (mask.is_empty() || mask[*index / 8] & (1 << (*index % 8)) != 0)
+                            && counts_as_player(&p.identity)
+                    })
+                    .map(move |(_, p)| {
+                        (
+                            room.name.as_str(),
+                            p.identity.as_str(),
+                            ObservedGrant::from_participant(p),
+                        )
+                    })
+            })
+            .chain(added.iter().flat_map(|AddedRoom { name, players }| {
+                players
+                    .iter()
+                    .map(move |(id, grant)| (name.as_str(), id.as_str(), *grant))
+            }))
+    }
+}
+
 struct AdmissionSample {
-    count: i64,
-    observed: Observation,
+    membership_records: usize,
+    membership_bytes: usize,
+    roster: Arc<AdmissionRoster>,
     unknown_generation: u64,
     generations: HashMap<String, u64>,
 }
@@ -139,7 +357,14 @@ pub struct Presence {
     admission_flight: tokio::sync::Semaphore,
     waiters: tokio::sync::Semaphore,
     dirty: tokio::sync::Notify,
+    // Social's online view: World room events and every read's World participants.
+    topology: std::sync::OnceLock<Arc<crate::topology::Topology>>,
+    // The World participants the background read in flight has listed so far.
+    partial: Mutex<Option<PartialRead>>,
 }
+
+/// A read's start and the `(sid, identity)` World participants it has listed.
+type PartialRead = (Instant, Vec<(String, String)>);
 impl Default for Presence {
     fn default() -> Self {
         Self {
@@ -149,12 +374,14 @@ impl Default for Presence {
             admission_flight: tokio::sync::Semaphore::new(1),
             waiters: tokio::sync::Semaphore::new(64),
             dirty: tokio::sync::Notify::new(),
+            topology: std::sync::OnceLock::new(),
+            partial: Mutex::new(None),
         }
     }
 }
 
 pub(crate) fn counts_as_player(identity: &str) -> bool {
-    identity != "authoritative-server"
+    identity != AUTHORITATIVE_SERVER_IDENTITY
 }
 
 impl Presence {
@@ -179,6 +406,49 @@ impl Presence {
         self.dirty.notify_one();
     }
 
+    /// Feeds World room events and every complete observation's World participants
+    /// to `topology` (once).
+    pub fn attach_topology(&self, topology: Arc<crate::topology::Topology>) {
+        if self.topology.set(topology).is_ok() {
+            let complete = self.complete();
+            if let Some(observed) = &complete.observed {
+                self.observe_world(&complete.rooms, observed.mono, true);
+            }
+        }
+    }
+
+    /// One verified World join or leave, from this replica's webhook or another's.
+    /// Genesis presence comes from Pulse islands, so other rooms are ignored.
+    pub fn apply_room_event(&self, event: &crate::protocol::bus::room_events::RoomEvent) {
+        use crate::protocol::bus::room_events::{RoomEventKind, RoomType};
+        let joined = match RoomEventKind::try_from(event.kind) {
+            Ok(RoomEventKind::Joined) => true,
+            Ok(RoomEventKind::Left) => false,
+            _ => return,
+        };
+        self.invalidate_room(&event.room);
+        let Some(topology) = self.topology.get() else {
+            return;
+        };
+        if event.room_type == RoomType::World as i32 && counts_as_player(&event.identity) {
+            topology.apply_world_event(&event.participant_sid, &event.identity, joined);
+        }
+    }
+
+    /// A complete read of every World room that started at `started`.
+    fn observe_world(&self, rooms: &[RecoveredRoom], started: Instant, complete: bool) {
+        let Some(topology) = self.topology.get() else {
+            return;
+        };
+        let participants = rooms
+            .iter()
+            .filter(|r| r.is_world && !r.legacy)
+            .flat_map(|r| &r.participants)
+            .filter(|p| counts_as_player(&p.identity))
+            .map(|p| (p.sid.as_str(), p.identity.as_str()));
+        topology.observe_world(started, participants, complete);
+    }
+
     fn complete(&self) -> Arc<Complete> {
         self.state.lock().complete.clone()
     }
@@ -190,56 +460,45 @@ impl Presence {
             .unwrap_or(chrono::DateTime::UNIX_EPOCH)
             .to_rfc3339_opts(SecondsFormat::Millis, true)
     }
-    fn visible(&self) -> Arc<Complete> {
+    fn visible(&self) -> Result<Arc<Complete>, PresenceUnavailable> {
         let complete = self.complete();
         if complete
             .observed
             .as_ref()
             .is_some_and(|o| o.fresh(PUBLIC_TTL))
         {
-            complete
+            Ok(complete)
         } else {
-            Arc::new(Complete::default())
+            Err(PresenceUnavailable)
         }
     }
-    /// The world of the wallet's latest join, as upstream's peers registry
-    /// keeps the last join; memberships in several worlds joined at the same
-    /// instant (or with no join time) are undecided.
-    pub fn get_peer_world(&self, wallet: &str) -> Result<Option<String>, AmbiguousWorld> {
-        if !counts_as_player(wallet) {
+    /// The world of the wallet's latest join. Equal join times, including
+    /// missing timestamps, select the first world in name order.
+    pub fn get_peer_world(&self, wallet: &str) -> Result<Option<String>, PresenceUnavailable> {
+        let view = self.visible()?;
+        if wallet.eq_ignore_ascii_case(AUTHORITATIVE_SERVER_IDENTITY) {
             return Ok(None);
         }
-        let view = self.visible();
-        let mut latest: HashMap<&str, i64> = HashMap::new();
-        for room in view.rooms.iter().filter(|r| r.is_world) {
-            for p in &room.participants {
-                if counts_as_player(&p.identity) && p.identity.eq_ignore_ascii_case(wallet) {
-                    let at = latest.entry(room.realm.as_str()).or_insert(i64::MIN);
-                    *at = (*at).max(p.joined_at_ms);
-                }
-            }
-        }
-        let Some(newest) = latest.values().copied().max() else {
-            return Ok(None);
-        };
-        let mut winners = latest.into_iter().filter(|(_, at)| *at == newest);
-        let (world, _) = winners.next().expect("the maximum is one of the values");
-        if winners.next().is_some() {
-            return Err(AmbiguousWorld);
-        }
-        Ok(Some(world.to_owned()))
+        Ok(view
+            .rooms
+            .iter()
+            .filter(|room| room.is_world)
+            .flat_map(|room| {
+                room.participants
+                    .iter()
+                    .filter(|p| {
+                        counts_as_player(&p.identity) && p.identity.eq_ignore_ascii_case(wallet)
+                    })
+                    .map(|p| (p.joined_at_ms, std::cmp::Reverse(room.realm.as_str())))
+            })
+            .max()
+            .map(|(_, world)| world.0.to_owned()))
     }
     pub fn world_counts(&self) -> Vec<(String, i64)> {
-        Self::counts_of(&self.complete())
+        self.visible()
+            .map_or_else(|_| Vec::new(), |view| Self::counts_of(&view))
     }
     fn counts_of(complete: &Complete) -> Vec<(String, i64)> {
-        if !complete
-            .observed
-            .as_ref()
-            .is_some_and(|o| o.fresh(PUBLIC_TTL))
-        {
-            return vec![];
-        }
         let mut counts = HashMap::new();
         for room in &complete.rooms {
             if room.is_world && room.scene.is_none() && room.count() > 0 {
@@ -251,9 +510,12 @@ impl Presence {
         out
     }
     pub fn comms_stats(&self) -> CommsStats {
-        let view = self.visible();
+        let Ok(view) = self.visible() else {
+            return CommsStats { rooms: 0, users: 0 };
+        };
+        let rooms = view.rooms.iter().filter(|r| r.is_world && !r.legacy);
         let mut identities = HashSet::new();
-        for room in view.rooms.iter().filter(|r| r.is_world) {
+        for room in rooms.clone() {
             for p in &room.participants {
                 if counts_as_player(&p.identity) {
                     identities.insert(p.identity.as_str());
@@ -261,12 +523,8 @@ impl Presence {
             }
         }
         CommsStats {
-            rooms: view
-                .rooms
-                .iter()
-                .filter(|r| r.is_world && r.count() > 0)
-                .count() as i64,
-            users: identities.len() as i64,
+            rooms: crate::casts::len_i64(rooms.filter(|r| r.count() > 0).count()),
+            users: crate::casts::len_i64(identities.len()),
         }
     }
     /// Public lobby projection only. Admission must use the bounded async API.
@@ -287,15 +545,9 @@ impl Presence {
         realm: &str,
         scene: Option<&str>,
     ) -> Option<(chrono::DateTime<chrono::Utc>, HashSet<String>)> {
-        let view = self.visible();
-        view.observed.as_ref()?;
+        let view = self.visible().ok()?;
         let realm = realm.to_lowercase();
-        if scene.is_none()
-            && view
-                .refused
-                .iter()
-                .any(|r| Scope::Lobby(realm.clone()).may_hold(r))
-        {
+        if scene.is_none() && view.uncertain_for(&Scope::Lobby(realm.clone())) {
             return None;
         }
         let rooms: Vec<_> = view
@@ -319,25 +571,48 @@ impl Presence {
             .collect();
         Some((read_at, wallets))
     }
+    /// Positive evidence of a specific session from a fresh, complete
+    /// LiveKit roster. Webhook invalidation makes an older roster unusable.
+    pub fn session_observed_at(
+        &self,
+        room: &str,
+        participant_sid: &str,
+        wallet: &str,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        let state = self.state.lock();
+        let roster = state.complete.rooms.iter().find(|r| r.name == room)?;
+        (roster.observed.fresh(PUBLIC_TTL)
+            && state.complete.unknown_generation == state.unknown_generation
+            && state.generations.get(room) == Some(&roster.generation)
+            && roster
+                .participants
+                .iter()
+                .any(|p| p.sid == participant_sid && p.identity.eq_ignore_ascii_case(wallet)))
+        .then_some(roster.observed.utc)
+    }
+
+    #[cfg(test)]
     fn admission_count(&self, scope: &Scope) -> Option<i64> {
+        self.cached_admission(scope).map(|roster| roster.count)
+    }
+
+    pub(crate) fn cached_admission(&self, scope: &Scope) -> Option<Arc<AdmissionRoster>> {
         let state = self.state.lock();
         if let Some(sample) = state.admission.get(scope).filter(|sample| {
-            sample.observed.fresh(ADMISSION_TTL)
+            sample.roster.fresh()
                 && sample.unknown_generation == state.unknown_generation
                 && sample
                     .generations
                     .iter()
                     .all(|(name, generation)| state.generations.get(name) == Some(generation))
         }) {
-            return Some(sample.count);
+            return Some(sample.roster.clone());
         }
         let complete = &state.complete;
+        let started = complete.started?;
         if complete.unknown_generation != state.unknown_generation
-            || complete.refused.iter().any(|room| scope.may_hold(room))
-            || !complete
-                .observed
-                .as_ref()
-                .is_some_and(|o| o.fresh(ADMISSION_TTL))
+            || complete.uncertain_for(scope)
+            || started.elapsed() >= ADMISSION_TTL
         {
             return None;
         }
@@ -349,7 +624,14 @@ impl Presence {
         selected
             .iter()
             .all(|r| state.generations.get(&r.name) == Some(&r.generation))
-            .then(|| selected.iter().map(|r| r.count()).sum())
+            .then(|| {
+                Arc::new(AdmissionRoster {
+                    count: selected.iter().map(|room| room.count()).sum(),
+                    view: complete.clone(),
+                    members: AdmissionMembers::Complete(scope.clone()),
+                    started,
+                })
+            })
     }
 
     // Compatibility fixtures for cross-crate route tests. Production webhooks
@@ -359,6 +641,7 @@ impl Presence {
         let mut state = self.state.lock();
         state.complete = Arc::new(Complete {
             rooms: vec![],
+            started: Some(Instant::now()),
             refused: vec![],
             observed: Some(Observation::now()),
             unknown_generation: state.unknown_generation,
@@ -383,6 +666,7 @@ impl Presence {
                     sid: format!("fixture:{room}"),
                     realm: world.to_lowercase(),
                     is_world: true,
+                    legacy: false,
                     scene: scene.then(|| "fixture-scene".into()),
                     participants: vec![],
                     observed: observed.clone(),
@@ -397,11 +681,38 @@ impl Presence {
                 identity: identity.into(),
                 sid: format!("fixture:{identity}"),
                 joined_at_ms: 0,
+                world_admission_grant: None,
             });
         }
+        view.started = Some(observed.mono);
         view.observed = Some(observed);
         state.generations.entry(room.into()).or_insert(0);
+        let complete = state.complete.clone();
+        drop(state);
+        self.observe_world(&complete.rooms, Instant::now(), true);
     }
+    #[cfg(test)]
+    pub(crate) fn peer_joined_with_grant(
+        &self,
+        identity: &str,
+        world: &str,
+        room: &str,
+        scene: bool,
+        grant: Uuid,
+        joined_at_ms: i64,
+    ) {
+        self.peer_joined(identity, world, room, scene);
+        let mut state = self.state.lock();
+        let player = Arc::make_mut(&mut state.complete)
+            .rooms
+            .iter_mut()
+            .find(|r| r.name == room)
+            .and_then(|r| r.participants.iter_mut().find(|p| p.identity == identity))
+            .expect("the fixture joined the player to the room");
+        player.world_admission_grant = Some(grant);
+        player.joined_at_ms = joined_at_ms;
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn peer_left(&self, identity: &str, room: &str, _: bool) {
         let mut state = self.state.lock();
@@ -409,6 +720,11 @@ impl Presence {
             if r.name == room {
                 r.participants.retain(|p| p.identity != identity);
             }
+        }
+        let complete = state.complete.clone();
+        drop(state);
+        if complete.observed.is_some() {
+            self.observe_world(&complete.rooms, Instant::now(), true);
         }
     }
 }
@@ -433,14 +749,16 @@ pub async fn connected_world(
     State(presence): State<Arc<Presence>>,
     Path(wallet): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    match presence.get_peer_world(&wallet).map_err(|_| {
-        ApiError::service_unavailable("Connected world could not be decided; retry shortly.")
-    })? {
+    match presence.get_peer_world(&wallet).map_err(unavailable)? {
         Some(world) => Ok(Json(json!({ "wallet": wallet, "world": world }))),
         None => Err(ApiError::not_found(format!(
             "Wallet {wallet} is not connected to any world"
         ))),
     }
+}
+
+fn unavailable(_: PresenceUnavailable) -> ApiError {
+    ApiError::service_unavailable("World presence is unavailable. Retry shortly.")
 }
 
 /// One world's instantaneous occupancy. `worldName` is camelCase on the wire
@@ -476,28 +794,30 @@ pub struct LiveDataResponse {
 }
 
 /// GET /live-data
-pub async fn live_data(State(presence): State<Arc<Presence>>) -> Json<LiveDataResponse> {
+pub async fn live_data(
+    State(presence): State<Arc<Presence>>,
+) -> Result<Json<LiveDataResponse>, ApiError> {
     // Capture membership and source clock from the same immutable generation.
-    let complete = presence.complete();
+    let complete = presence.visible().map_err(unavailable)?;
     let counts = Presence::counts_of(&complete);
     let last_updated = complete
         .observed
         .as_ref()
-        .map(|o| o.utc)
-        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
+        .ok_or_else(|| unavailable(PresenceUnavailable))?
+        .utc
         .to_rfc3339_opts(SecondsFormat::Millis, true);
     let total: i64 = counts.iter().map(|(_, c)| c).sum();
     let per_world = counts
         .into_iter()
         .map(|(world_name, users)| WorldOccupancy { world_name, users })
         .collect();
-    Json(LiveDataResponse {
+    Ok(Json(LiveDataResponse {
         data: LiveDataPayload {
             total_users: total,
             per_world,
         },
         last_updated,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -535,6 +855,34 @@ mod occupants_tests {
             .room_occupants("party.dcl.eth", Some("bafyscene"))
             .unwrap();
         assert!(none.is_empty(), "no Genesis scene room of that realm");
+    }
+
+    #[test]
+    fn session_proof_requires_the_exact_participant_and_current_room_generation() {
+        let presence = Presence::new();
+        let room = "world-party.dcl.eth";
+        presence.complete_empty_fixture();
+        presence.peer_joined("0xAB", "party.dcl.eth", room, false);
+        let (session, at) = {
+            let mut state = presence.state.lock();
+            let roster = &state.complete.rooms[0];
+            let session = roster.participants[0].sid.clone();
+            let at = roster.observed.utc;
+            let generation = roster.generation;
+            state.generations.insert(room.to_owned(), generation);
+            (session, at)
+        };
+        assert_eq!(
+            presence.session_observed_at(room, &session, "0xab"),
+            Some(at)
+        );
+        assert_eq!(
+            presence.session_observed_at(room, "wrong-session", "0xab"),
+            None
+        );
+        assert_eq!(presence.session_observed_at(room, &session, "0xcd"), None);
+        presence.invalidate_room(room);
+        assert_eq!(presence.session_observed_at(room, &session, "0xab"), None);
     }
 
     #[test]

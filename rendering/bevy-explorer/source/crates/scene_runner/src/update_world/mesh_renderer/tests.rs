@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use bevy::{
     asset::io::memory::{Dir, MemoryAssetReader},
     ecs::component::Tick,
-    gltf::{Gltf, GltfMesh},
+    gltf::{Gltf, GltfMesh, GltfNode},
     platform::collections::HashSet,
     scene::{scene_spawner_system, ScenePlugin},
 };
@@ -42,6 +42,8 @@ pub(crate) fn test_app() -> (App, Entity) {
         .init_asset::<SceneMaterial>()
         .init_asset::<Gltf>()
         .init_asset::<GltfMesh>()
+        .init_asset::<GltfNode>()
+        .init_resource::<crate::update_world::gltf_container::SharedMeshes>()
         .init_resource::<AppConfig>()
         .init_resource::<InstantiationCharges>()
         .init_resource::<ProcessingDeadline>()
@@ -258,7 +260,9 @@ fn behind_the_loading_backdrop_every_primitive_is_attached() {
         .query_filtered::<Entity, With<PrimaryUser>>()
         .single(app.world())
         .unwrap();
-    app.world_mut().entity_mut(player).insert(OutOfWorld);
+    app.world_mut()
+        .entity_mut(player)
+        .insert(OutOfWorld::default());
     let boxes = spawn_boxes(&mut app, root, fit(PRIMITIVE_COST) + 100);
 
     app.update();
@@ -419,7 +423,9 @@ fn waiting_primitives_are_attached_when_the_player_goes_behind_the_backdrop() {
         .query_filtered::<Entity, With<PrimaryUser>>()
         .single(app.world())
         .unwrap();
-    app.world_mut().entity_mut(player).insert(OutOfWorld);
+    app.world_mut()
+        .entity_mut(player)
+        .insert(OutOfWorld::default());
     preset_charges(&mut app, Duration::from_millis(10));
     app.update();
 

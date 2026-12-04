@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { SettingsPanel, resetSettingsTab } from '../../features/settings/SettingsPanel'
 import type { Setting } from '@explorer-core/engine/protocol'
@@ -19,6 +19,7 @@ const base = (over: Partial<Setting>): Setting => ({
   value: 0,
   default: 0,
   stepSize: 1,
+  disabled: false,
   ...over
 })
 
@@ -123,6 +124,123 @@ describe('settings panel unset controls', () => {
   })
 })
 
+// The engine's Microphone lists only System Default until the browser reveals the inputs.
+describe('settings panel microphone', () => {
+  const DEFAULT_ONLY = base({ name: 'Microphone', category: 'Audio', namedVariants: [{ name: 'System Default', description: '' }], maxValue: 1 })
+  const panel = (settings: SettingsState): React.JSX.Element => (
+    <SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />
+  )
+
+  beforeEach(() => resetSettingsTab())
+
+  it('a lone choice opens as a list with it selected, and picking it sets it', async () => {
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list: [DEFAULT_ONLY], set: vi.fn() }
+    render(panel(settings))
+    await userEvent.click(screen.getByRole('button', { name: 'Microphone' }))
+    const option = screen.getByRole('option', { name: 'System Default' })
+    expect(option).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(option)
+    expect(vi.mocked(settings.set)).toHaveBeenCalledWith('Microphone', 0)
+  })
+
+  it('choices re-read under the same value can be picked', async () => {
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list: [DEFAULT_ONLY], set: vi.fn() }
+    const { rerender } = render(panel(settings))
+    const reported = { ...DEFAULT_ONLY, namedVariants: [...DEFAULT_ONLY.namedVariants, { name: 'USB Headset', description: '' }], maxValue: 2 }
+    rerender(panel({ ...settings, list: [reported] }))
+    await userEvent.click(screen.getByRole('button', { name: 'Microphone' }))
+    await userEvent.click(screen.getByRole('option', { name: 'USB Headset' }))
+    expect(vi.mocked(settings.set)).toHaveBeenCalledWith('Microphone', 1)
+  })
+
+  it('a choice renamed under the same value shows its new name', () => {
+    const headset = (name: string): Setting => ({ ...DEFAULT_ONLY, namedVariants: [...DEFAULT_ONLY.namedVariants, { name, description: '' }], maxValue: 2, value: 1 })
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list: [headset('USB Headset')], set: vi.fn() }
+    const { rerender } = render(panel(settings))
+    expect(screen.getByRole('button', { name: 'Microphone' })).toHaveTextContent('USB Headset')
+    rerender(panel({ ...settings, list: [headset('USB Headset (unplugged)')] }))
+    expect(screen.getByRole('button', { name: 'Microphone' })).toHaveTextContent('USB Headset (unplugged)')
+  })
+})
+
+// A disabled setting keeps its value visible; its control does not change it.
+describe('settings panel disabled controls', () => {
+  it('a disabled select keeps its value and does not set', async () => {
+    const FPS = base({ name: 'Target Frame Rate', category: 'graphics', namedVariants: [{ name: '30 fps', description: 'Overridden by another setting.' }, { name: '60 fps', description: 'Overridden by another setting.' }], value: 1, default: 1, maxValue: 2, disabled: true })
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list: [FPS], set: vi.fn() }
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    const select = screen.getByRole('button', { name: 'Target Frame Rate' })
+    expect(select).toBeDisabled()
+    expect(select.textContent).toContain('60 fps')
+    expect(select).toHaveAccessibleDescription('Overridden by another setting.')
+    await userEvent.click(select)
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(settings.set).not.toHaveBeenCalled()
+  })
+
+  it('a value none of the choices is (one past them) reads Other', () => {
+    const FPS = base({ name: 'Target Frame Rate', category: 'graphics', namedVariants: [{ name: '30 fps', description: '' }, { name: '60 fps', description: '' }], value: 2, default: 1, maxValue: 2, disabled: true })
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list: [FPS], set: vi.fn() }
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Target Frame Rate' }).textContent).toContain('Other')
+  })
+
+  it('a disabled toggle and slider do not set', async () => {
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list: [{ ...TOGGLE, category: 'graphics', disabled: true }, { ...SLIDER, category: 'graphics', disabled: true }], set: vi.fn() }
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    const toggle = screen.getByRole('switch', { name: 'fullscreen' })
+    expect(toggle).toBeDisabled()
+    await userEvent.click(toggle)
+    expect(screen.getByRole('slider', { name: 'fov' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'decrease' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'increase' })).toBeDisabled()
+    expect(settings.set).not.toHaveBeenCalled()
+  })
+
+  it('greys out a shown control when only its disabled flag changes', () => {
+    const FPS = base({ name: 'Target Frame Rate', category: 'graphics', namedVariants: [{ name: '30 fps', description: '' }, { name: '60 fps', description: '' }], value: 1, default: 1, maxValue: 2 })
+    const panel = (s: Setting): React.JSX.Element => (
+      <SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={{ ...fakeSession().settings, open: true, list: [s] }} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />
+    )
+    const { rerender } = render(panel(FPS))
+    expect(screen.getByRole('button', { name: 'Target Frame Rate' })).toBeEnabled()
+    rerender(panel({ ...FPS, disabled: true }))
+    expect(screen.getByRole('button', { name: 'Target Frame Rate' })).toBeDisabled()
+  })
+})
+
+describe('performance tab sections', () => {
+  beforeEach(() => resetSettingsTab())
+
+  it('groups the rows under General, Avatars and Scene Loading, in that order', async () => {
+    const distant = base({ name: 'Distant Scene Rendering', category: 'performance', namedVariants: ['Off', 'Normal', 'Ultra'].map((name) => ({ name, description: '' })), value: 1, maxValue: 2 })
+    const list = [distant, ...['Far LOD Ring', 'Scene Threads', 'Max Avatars'].map((name) => base({ name, category: 'performance' }))]
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list, set: vi.fn() }
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Performance' }))
+    const card = screen.getByRole('group', { name: 'Performance settings' })
+    expect(within(card).getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['General', 'Avatars', 'Scene Loading'])
+    // each row sits in the section under its heading, and only there
+    const section = (title: string): HTMLElement => screen.getByRole('heading', { level: 2, name: title }).closest('section') as HTMLElement
+    for (const [title, name] of [['General', 'Scene Threads'], ['Avatars', 'Max Avatars'], ['Scene Loading', 'Far LOD Ring']]) {
+      expect(within(section(title)).getAllByRole('slider')).toEqual([screen.getByRole('slider', { name })])
+    }
+    // the switch that turns the far rings off sits with them
+    expect(within(section('Scene Loading')).getByRole('button', { name: 'Distant Scene Rendering' })).toBeTruthy()
+  })
+
+  it('a scene loading ring counts parcels, and the imposter ring\'s last value reads No limit', async () => {
+    const ring = (name: string, value: number): Setting => base({ name, category: 'performance', value, minValue: 0, maxValue: 150 })
+    const list = [ring('Live Scene Ring', 1), ring('Near LOD Ring', 3), ring('Imposter Ring', 150)]
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list, set: vi.fn() }
+    render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
+    await userEvent.click(screen.getByRole('tab', { name: 'Performance' }))
+    expect(screen.getByText('1 parcel')).toBeTruthy()
+    expect(screen.getByText('3 parcels')).toBeTruthy()
+    expect(screen.getByText('No limit')).toBeTruthy()
+  })
+})
+
 describe('compact settings', () => {
   beforeEach(() => resetSettingsTab())
 
@@ -153,7 +271,7 @@ describe('ask before leaving the page', () => {
   beforeEach(() => resetSettingsTab())
 
   it('is off, only in the Gameplay tab, stored when turned on, and off again after the tab reset', async () => {
-    const settings: SettingsState = { ...fakeSession().settings, open: true, list: [SELECT, base({ name: 'chat_bubbles', category: 'Gameplay' })], set: vi.fn() }
+    const settings: SettingsState = { ...fakeSession().settings, open: true, list: [SELECT, base({ name: 'Constrain Scene Uis', category: 'Gameplay' })], set: vi.fn() }
     render(<SettingsPanel lobbyStage={{ preset: 'halloween-2026', set: vi.fn() }} settings={settings} bindings={fakeSession().bindings} profile={fakeProfileState()} onNavigate={vi.fn()} />)
     const name = 'Ask Before Leaving the Page'
     expect(screen.queryByRole('switch', { name })).toBeNull()

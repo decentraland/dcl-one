@@ -2,8 +2,9 @@
 // help. The bar places it and closes it; the page actions and their keys come in by props, and a
 // row whose action the bar does not pass is not drawn. The help rows open their page in a new tab.
 
-import { Icon, MenuDivider, MenuList, MenuPanel, MenuRow } from '../../../design'
+import { Icon } from '../../../design'
 import { bugReportUrl } from '@explorer-core/lib/bugReport'
+import { track } from '@explorer-core/lib/analytics'
 import { siteUrl } from '@hud-host'
 import settingsIcon from '../../../assets/sidebar-rail/system-settings.svg?no-inline'
 import controlsIcon from '../../../assets/sidebar-rail/system-controls.svg?no-inline'
@@ -11,6 +12,7 @@ import faqIcon from '../../../assets/sidebar-rail/system-faq.svg?no-inline'
 import reportBugIcon from '../../../assets/sidebar-rail/system-report-bug.svg?no-inline'
 import supportIcon from '../../../assets/sidebar-rail/system-support.svg?no-inline'
 import discordIcon from '../../../assets/sidebar-rail/system-discord.svg?no-inline'
+import { MenuDivider, MenuList, MenuPanel, MenuRow } from '@dcl/one-ui'
 
 export interface SystemPanelProps {
   /** The key bound to the Settings page, drawn as "[P]" after the label. */
@@ -52,7 +54,10 @@ export function SystemPanel({ settingsKey, controlsKey, onSettings, onControls, 
       <MenuList>
         <MenuRow icon={art(faqIcon)} label="FAQ" onClick={pick(() => openTab(siteUrl('/help/')))} />
         <MenuRow icon={art(reportBugIcon)} label="Report Bug" onClick={pick(() => openTab(bugReportUrl()))} />
-        <MenuRow icon={art(supportIcon)} label="Contact Support" onClick={pick(() => openTab(siteUrl('/help/')))} />
+        <MenuRow icon={art(supportIcon)} label="Contact Support" onClick={pick(() => {
+          track('open_support')
+          openTab(siteUrl('/help/'))
+        })} />
         <MenuRow icon={art(discordIcon)} label="Discord" onClick={pick(() => openTab(DISCORD_URL))} />
       </MenuList>
     </MenuPanel>

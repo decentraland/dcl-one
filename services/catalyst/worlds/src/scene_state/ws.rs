@@ -97,9 +97,19 @@ pub async fn admit(
             Access::InvalidSecret => Err(AdmissionRefused::InvalidSecret),
             Access::NotAllowed => Err(AdmissionRefused::NotAllowed),
         },
+        // A Genesis scene's bans are on its place, which a redeploy keeps.
         SceneKey::Genesis(_) | SceneKey::GenesisParcel(_) => match state
             .policy
-            .is_banned(address, scene_id, None, now)
+            .is_banned(
+                address,
+                scene
+                    .deployment
+                    .as_ref()
+                    .map(crate::comms::access::SceneBanKey::genesis)
+                    .as_ref(),
+                None,
+                now,
+            )
             .await
             .map_err(undetermined)?
         {
@@ -107,6 +117,58 @@ pub async fn admit(
             None => Ok(None),
         },
     }
+}
+
+/// The grant and the access revision observed on both sides of its policy read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Admission {
+    pub grant: Option<AccessGrant>,
+    pub revision: Option<uuid::Uuid>,
+}
+
+pub(crate) async fn access_revision(
+    state: &SceneHostState,
+    scene: &SceneIdentity,
+) -> Result<Option<uuid::Uuid>, AdmissionRefused> {
+    let SceneKey::World(world) = &scene.key else {
+        return Ok(None);
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        sqlx::query_scalar("SELECT worlds.scene_host_access_revision($1)")
+            .bind(world.key())
+            .fetch_one(&state.pool),
+    )
+    .await
+    .map_err(|_| AdmissionRefused::Undetermined("access revision timed out".into()))?
+    .map_err(|e| AdmissionRefused::Undetermined(e.to_string()))
+}
+
+pub(crate) async fn admit_current(
+    state: &SceneHostState,
+    scene: &SceneIdentity,
+    address: &Address,
+    secret: Option<&str>,
+    prior: Option<Admission>,
+    now: NaiveDateTime,
+) -> Result<Admission, AdmissionRefused> {
+    let before = access_revision(state, scene).await?;
+    let carried = prior.and_then(|prior| {
+        prior
+            .grant
+            .filter(|grant| *grant != AccessGrant::SharedSecret || prior.revision == before)
+    });
+    let grant = admit(state, scene, address, secret, carried, now).await?;
+    let after = access_revision(state, scene).await?;
+    if before != after {
+        return Err(AdmissionRefused::Undetermined(
+            "access changed during admission".into(),
+        ));
+    }
+    Ok(Admission {
+        grant,
+        revision: after,
+    })
 }
 
 pub async fn ws_upgrade(
@@ -125,6 +187,7 @@ pub async fn ws_upgrade(
         Some(scene) => Target::Hosted(scene),
         None if state.settings.autoload && key != SceneKey::Local => {
             if state.scenes.len() >= state.settings.max_scenes {
+                dcl_metrics::ws::rejected("scene_state", "capacity");
                 return (
                     StatusCode::SERVICE_UNAVAILABLE,
                     format!(
@@ -161,15 +224,17 @@ pub async fn ws_upgrade(
         .max_message_size(state.settings.ws_max_frame_bytes);
     let caller_ip = crate::shared::client_ip::client_ip(&headers);
     let mgr = Arc::clone(&state);
-    ws.on_upgrade(move |socket| async move {
+    // The socket verifies its auth frame after the upgrade, in the task it
+    // spawns: it keeps the request's client source for the EIP-1654 budget.
+    crate::shared::eip1654_budget::on_upgrade(ws, move |socket| async move {
         mgr.scenes.on_ws_connected();
         handle_socket(&mgr, socket, target, paths, caller_ip).await;
         mgr.scenes.on_ws_closed();
     })
-    .into_response()
 }
 
 fn not_loaded(scene_name: &str, why: Option<&str>) -> axum::response::Response {
+    dcl_metrics::ws::rejected("scene_state", "unavailable");
     let body = match why {
         Some(why) => format!("{scene_name} is not currently loaded in the server: {why}"),
         None => format!("{scene_name} is not currently loaded in the server"),
@@ -184,7 +249,7 @@ async fn handle_socket(
     paths: Vec<String>,
     caller_ip: String,
 ) {
-    let (mut sink, mut stream) = socket.split();
+    let (mut sink, mut stream) = dcl_metrics::ws::Socket::new(socket, "scene_state").split();
     let identity = target.identity().clone();
     drop(target);
     let name = identity.key.room_key();
@@ -195,6 +260,7 @@ async fn handle_socket(
                 && let Some((MessageType::Auth, body)) = decode_message(&bytes)
             {
                 let now = chrono::Utc::now().timestamp();
+                crate::shared::eip1654_budget::debug_assert_scoped("the scene-state socket");
                 return Some(verify_auth_frame(body, "GET", &paths, now, state.eip1654()).await);
             }
         }
@@ -224,7 +290,7 @@ async fn handle_socket(
     let now = chrono::Utc::now().naive_utc();
     // Resolve authority without a secret first. Store failures close below, and a
     // world that changes to shared-secret access cannot skip its attempt budget.
-    let mut admission = admit(state, &identity, &authed.signer, None, None, now).await;
+    let mut admission = admit_current(state, &identity, &authed.signer, None, None, now).await;
     if matches!(admission, Err(AdmissionRefused::InvalidSecret))
         || (matches!(admission, Err(AdmissionRefused::Undetermined(_)))
             && authed.presented_secret().is_some())
@@ -246,7 +312,7 @@ async fn handle_socket(
                 return;
             }
         };
-        admission = admit(
+        admission = admit_current(
             state,
             &identity,
             &authed.signer,
@@ -262,8 +328,8 @@ async fn handle_socket(
             )
             .await;
     }
-    let grant = match admission {
-        Ok(grant) => grant,
+    let admission = match admission {
+        Ok(admission) => admission,
         Err(reason) => {
             tracing::info!(scene = %name, address = %authed.signer, %reason, "ws admission refused");
             let _ = sink.close().await;
@@ -275,7 +341,7 @@ async fn handle_socket(
     let address = authed.signer.as_str().to_string();
     let joined = state
         .join(&identity, |scene| {
-            scene.add_client_admitted(address, tx, grant)
+            scene.add_client_admitted(address, tx, admission.grant, admission.revision)
         })
         .await;
     let (scene, (client, init)) = match joined {
@@ -306,7 +372,7 @@ async fn handle_socket(
         scene.remove_connection(index, client.id);
         return;
     }
-    tracing::info!(scene = %scene.name, index, address = %authed.signer, ?grant, "ws authenticated");
+    tracing::info!(scene = %scene.name, index, address = %authed.signer, grant = ?admission.grant, "ws authenticated");
 
     loop {
         tokio::select! {

@@ -3,14 +3,12 @@
 //! subscriber by call, so what crosses the broker for them is the subscriber's lookup of each
 //! announced session (`peer.{wallet}.cluster_lookup`): an observer subscribed to it stands in
 //! for Pulse.
-#[path = "support/archipelago.rs"]
-mod archipelago;
+use crate::archipelago;
 #[path = "support/db.rs"]
 mod db;
 #[path = "support/gate.rs"]
 mod gate;
-#[path = "support/nats_broker.rs"]
-mod nats_broker;
+use crate::nats_broker;
 #[path = "support/pulse_tracker.rs"]
 mod pulse_tracker;
 use alloy::signers::{SignerSync, local::PrivateKeySigner};
@@ -51,6 +49,7 @@ async fn state_over(
     let state = catalyst::comms::archipelago::build_state(
         cfg,
         archipelago::gatekeeper(Some(link.clone())),
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
         jobs,
     )
     .await
@@ -580,9 +579,14 @@ async fn real_state(
         )
         .unwrap()
         .with_bus(bus);
-    catalyst::comms::archipelago::build_state(config(), Arc::new(state), jobs)
-        .await
-        .unwrap()
+    catalyst::comms::archipelago::build_state(
+        config(),
+        Arc::new(state),
+        std::sync::Arc::new(catalyst::comms::interfaces::test_support::RecordedLogins::default()),
+        jobs,
+    )
+    .await
+    .unwrap()
 }
 
 async fn real_lookup(
@@ -994,7 +998,7 @@ async fn real_pulse_configured_legacy_owner_completes_durable_fenced_takeover() 
     .await
     .unwrap();
     assert!(generation > 1 && floor > 0);
-    assert!(claims["nbf"].as_u64().unwrap() >= floor as u64);
+    assert!(claims["nbf"].as_u64().unwrap() >= u64::try_from(floor).unwrap());
     let client = async_nats::connect(broker.url()).await.unwrap();
     assert!(
         real_lookup(&client, &address, &session_b)

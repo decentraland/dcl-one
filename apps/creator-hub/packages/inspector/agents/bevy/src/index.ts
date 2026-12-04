@@ -1,6 +1,7 @@
 import { engine } from '@dcl/sdk/ecs';
 import { getPlayer } from '@dcl/sdk/players';
 
+import { setActivityReporting, setActivitySceneFrozen, setupActivityReporting } from './activity';
 import { bus } from './bus';
 import { getBevyApi } from './bevy-api';
 import { setAvatarVisible } from './avatar-visibility';
@@ -15,14 +16,19 @@ import {
 } from './camera';
 import {
   getGroundPointAtPointer,
+  getSceneOffset,
   setSpawnGizmo,
   setupGizmo,
   setSelectedEntity,
   setSceneOffset,
   setEditingEnabled,
 } from './gizmo';
-import { getDefaultSpawnWorld, setSpawnAreas } from './spawn-areas';
-import { setBrokenAssets } from './broken-assets';
+import { getDefaultSpawnWorld, redrawSpawnAreas, setSpawnAreas } from './spawn-areas';
+import { redrawBrokenAssets, setBrokenAssets } from './broken-assets';
+import { redrawAvatarHitboxes, setAvatarHitboxes } from './avatar-hitboxes';
+import { nextSceneOffset } from './scene-origin';
+import type { ParcelCoords } from './scene-origin';
+import { createSceneUiVisibility, sceneUiVisibleAfter } from './scene-ui-visibility';
 
 /**
  * Super-user editor agent for the inspector's Bevy renderer.
@@ -49,6 +55,40 @@ import { setBrokenAssets } from './broken-assets';
  * the editor-agent portable. */
 let pinnedSceneHash: string | null = null;
 
+/** The pinned scene's parcels, as the engine lists them (set by pinInspectedScene). */
+let inspectedParcels: ParcelCoords[] = [];
+
+/** The inspected scene's base parcel, as the inspector sends it (`set-scene-base`).
+ * Null until it arrives. */
+let inspectedBase: ParcelCoords | null = null;
+
+/**
+ * Point the scene-local → engine-world offset at the inspected scene's origin
+ * parcel (see scene-origin.ts) and redraw the markers placed with the previous
+ * one. The base and the parcels arrive separately and in either order.
+ */
+function applySceneOrigin(): void {
+  const next = nextSceneOffset(inspectedParcels, inspectedBase, getSceneOffset());
+  if (!next) return;
+  setSceneOffset(next.offset);
+  setCameraSceneOffset(next.offset);
+  if (!next.changed) return;
+  redrawSpawnAreas();
+  redrawBrokenAssets();
+  redrawAvatarHitboxes();
+}
+
+/** The inspected scene's UI: hidden while stopped, shown from Play on (a Pause
+ * keeps it). Needs no pinned hash, so it can be applied before the scene is even
+ * loaded. */
+const sceneUi = createSceneUiVisibility({
+  getRunner: () => {
+    const api = getBevyApi();
+    return api ? (command, args) => api.consoleCommand(command, args) : null;
+  },
+  onError: e => console.error('[bevy-agent] show_ui failed:', e),
+});
+
 /**
  * The engine auto-freezes an editor scene after main() runs once (bevy-explorer
  * #1015 — `refreeze_at_tick`), gated on the `editor: true` boot flag we pass in
@@ -57,9 +97,8 @@ let pinnedSceneHash: string | null = null;
  * the deterministic "main ran once").
  *
  * TRUE since the engine pin was bumped to a build that includes #1015
- * (packages/inspector/package.json). Both call sites keep the
- * `else await setSceneUiVisible(false)` branch: the engine owns freezing, but
- * hiding the scene's UI while frozen is still ours. The play/stop toggle still
+ * (packages/inspector/package.json). The engine owns freezing, but hiding the
+ * scene's UI while stopped is still ours (`sceneUi`). The play/stop toggle still
  * rides /freeze_scene · /unfreeze_scene.
  */
 const ENGINE_AUTO_FREEZES_EDITOR_SCENE = true;
@@ -115,6 +154,12 @@ export function main(): void {
       setSpawnGizmo(msg.position);
       return;
     }
+    // The inspected scene's base parcel: the origin of every scene-local position.
+    if (msg.kind === 'set-scene-base') {
+      inspectedBase = { x: msg.base.x, y: msg.base.y };
+      applySceneOrigin();
+      return;
+    }
     // Draw the scene's spawn areas (translucent boxes; #1374).
     if (msg.kind === 'set-spawn-areas') {
       setSpawnAreas(msg.areas);
@@ -124,8 +169,13 @@ export function main(): void {
       setBrokenAssets(msg.assets);
       return;
     }
+    if (msg.kind === 'set-avatar-hitboxes') {
+      setAvatarHitboxes(msg.hitboxes);
+      return;
+    }
     // Freeze (static) or run the inspected scene (the toolbar's run/freeze toggle).
     if (msg.kind === 'set-scene-frozen') {
+      setActivitySceneFrozen(msg.frozen);
       void setSceneFrozen(msg.frozen);
       return;
     }
@@ -152,12 +202,19 @@ export function main(): void {
       setEditingEnabled(msg.enabled);
       return;
     }
+    // Session recorder: report pointer target / scene clicks / player moves.
+    if (msg.kind === 'set-activity-reporting') {
+      setActivityReporting(msg.enabled);
+      return;
+    }
   });
 
   // setupGizmo installs the pointer-down handler (grab-or-pick) + drag system.
   setupGizmo();
   // setupCamera installs the (initially inactive) editor fly-camera.
   setupCamera();
+  // setupActivityReporting installs the player-move sampler (idle until reporting).
+  setupActivityReporting(getSceneOffset);
   // Watch the inspected scene's logs for a runtime error (#1448). The SDK wraps
   // main() (and each system) in a try/catch that `console.error(e)`s the throw, so
   // an uncaught scene error surfaces as a SceneError log entry (prefixed "ERROR ")
@@ -187,23 +244,33 @@ async function reportSceneErrors(): Promise<void> {
   } catch {
     return; // no pinned scene yet / command failed — nothing to report
   }
-  // Each entry is `[<ts>] <Level>: <message>`. SceneError = a scene-side throw the
-  // SDK caught and console.error'd (prefixed "ERROR "); SystemError = an engine-level
-  // failure. Report either — both mean the scene is broken.
+  // Each entry is `<seq> [<ts>] [scene] <severity> <message>` after a header line; a
+  // scene-side throw the SDK caught and console.error'd (prefixed "ERROR ") and an
+  // engine-level failure are both `error`, and both mean the scene is broken.
   for (const line of reply.split('\n')) {
-    const match = line.match(/^\[[\d.]+\]\s+(SceneError|SystemError):\s*(.*)$/);
-    if (!match) continue;
-    if (reportedErrors.has(line)) continue;
-    reportedErrors.add(line);
+    const error = sceneError(line);
+    if (!error) continue;
+    if (reportedErrors.has(error.key)) continue;
+    reportedErrors.add(error.key);
     // Skip benign DEV WARNINGS: React (and react-ecs) log warnings via console.error,
     // so they arrive as SceneError entries (e.g. "ERROR Warning: Each child in a list
     // should have a unique key prop"). These aren't fatal — the scene keeps running —
     // so they must NOT trigger the "runtime error, can't run" toast + stop the scene.
     // A real error never carries the framework's "Warning:" tag.
-    const stripped = match[2].replace(/^ERROR\s+/, '').trim();
+    const stripped = error.message.replace(/^ERROR\s+/, '').trim();
     if (/^Warning:/i.test(stripped)) continue;
-    bus.postToPage({ kind: 'scene-error', message: cleanErrorMessage(match[2]) });
+    bus.postToPage({ kind: 'scene-error', message: cleanErrorMessage(error.message) });
   }
+}
+
+/** A scene error in a `/scene_logs` line, keyed on its seq. An engine without the log
+ * cursor writes `[<ts>] SceneError|SystemError: <message>` with no seq; that entry is
+ * keyed on the whole line. `s`: a message may carry a `\r`, which `.` alone does not match. */
+function sceneError(line: string): { key: string; message: string } | undefined {
+  const entry = line.match(/^(\d+) \[[\d.]+\] \[scene\] error (.*)$/s);
+  if (entry) return { key: entry[1], message: entry[2] };
+  const older = line.match(/^\[[\d.]+\]\s+(?:SceneError|SystemError):\s*(.*)$/s);
+  return older ? { key: line, message: older[1] } : undefined;
 }
 
 /** Turn a raw log message into a short, single-line summary for the toast, or '' if
@@ -235,8 +302,20 @@ function setupSceneErrorWatch(): void {
 }
 
 async function boot(): Promise<void> {
+  // Hide the inspected scene's UI before it exists: the engine applies the hidden
+  // default to the UI root it creates once the player settles into the scene, so
+  // the UI never shows in the initial stopped state. Not awaited, so login never
+  // waits on the console; sent again after the pin below in case this first send
+  // failed.
+  void sceneUi.reassert();
   await autoLogin();
-  const sceneLocalCenter = await pinInspectedScene();
+  await pinInspectedScene();
+  // Freeze the day/night clock at noon so the skybox doesn't drift into night
+  // while the scene sits open (the day/night clock advances with the wall clock
+  // even while the scene is frozen — freezing the SCENE doesn't freeze TIME).
+  // Before `editor-ready`: the host answers that with the clock a running scene
+  // needs (syncSceneClock in forward-edits.ts), which this pin must not undo.
+  await pinSkyboxTime();
   // Announce we're listening + the scene offset is known, so the host (re)sends
   // one-shot pushed state — the spawn areas especially. This MUST come AFTER
   // pinInspectedScene: it sets the scene→world offset the agent adds when placing
@@ -257,20 +336,17 @@ async function boot(): Promise<void> {
   // re-triggers the input-disable regression). In avatar mode the native camera
   // follows the player, so no framing is needed; resetCamera is used by the F /
   // toolbar "reset view" action once the user is in the fly camera.
-  void sceneLocalCenter;
   // Editor default: the inspected scene is FROZEN (static — no SDK7 systems /
   // timers / onUpdate run), so it's a stable subject to edit. The engine's editor
   // auto-freeze (#1015) owns this now, so the agent stays out of its way and only
-  // hides the scene's UI (setSceneFrozen's other half). See
+  // restates the scene UI state (setSceneFrozen's other half). It restates what
+  // is WANTED rather than forcing hidden: a Play pressed while boot was still
+  // logging in has already asked for the UI to show. See
   // ENGINE_AUTO_FREEZES_EDITOR_SCENE. The toolbar toggle still unfreezes to run
   // live; the agent itself keeps ticking (super scene, exempt); freeze does NOT
   // block avatar walking (bevy-editor walks while frozen).
   if (!ENGINE_AUTO_FREEZES_EDITOR_SCENE) await setSceneFrozen(true);
-  else await setSceneUiVisible(false);
-  // Freeze the day/night clock at noon so the skybox doesn't drift into night
-  // while the scene sits open (the day/night clock advances with the wall clock
-  // even while the scene is frozen — freezing the SCENE doesn't freeze TIME).
-  await pinSkyboxTime();
+  else await sceneUi.reassert();
 }
 
 /**
@@ -293,17 +369,17 @@ function highlightEntities(entities: number[]): void {
 /**
  * Freeze (static) or run the pinned inspection scene, and keep its UI in step.
  *
- * Frozen ⇔ scene UI hidden is one invariant, owned here. A scene's react-ecs UI
- * is created by its first render pass, before the engine's auto-freeze lands, and
- * freezing stops the SDK7 tick — not entities that already exist. So
- * without this the authored UI sits full-screen over the editor viewport (above
- * picking) the whole time you are editing. It should only appear on Play.
+ * A scene's react-ecs UI is created by its first render pass, before the engine's
+ * auto-freeze lands, and freezing stops the SDK7 tick, not entities that already
+ * exist. So without the boot and Stop hide the authored UI would sit full-screen
+ * over the editor viewport (above picking) while you edit. Play shows it; a Pause
+ * keeps the scene as it was, UI included (see sceneUiVisibleAfter).
  */
 async function setSceneFrozen(frozen: boolean): Promise<void> {
   const api = getBevyApi();
   if (!api) return;
   await applyFreeze(frozen);
-  await setSceneUiVisible(!frozen);
+  await sceneUi.set(sceneUiVisibleAfter(sceneUi.isVisible(), frozen ? 'pause' : 'play'));
 }
 
 /**
@@ -335,42 +411,23 @@ async function applyFreeze(frozen: boolean): Promise<void> {
 }
 
 /**
- * Show or hide the INSPECTED scene's own UI, via the engine's `/show_ui`
- * console command (`show_ui <hash|all> <true|false>`).
- *
- * Scoped to the pinned hash rather than `all`: the engine exempts the system UI
- * scene — which is where this agent's gizmo overlay lives — but leaning on that
- * exemption costs more than passing the hash we already track.
- *
- * Best-effort. A failure must not fail the freeze it rides along with; the worst
- * case is the old behaviour (UI visible while frozen).
- */
-async function setSceneUiVisible(visible: boolean): Promise<void> {
-  const api = getBevyApi();
-  if (!api || !pinnedSceneHash) return;
-  try {
-    await api.consoleCommand('show_ui', [pinnedSceneHash, visible ? 'true' : 'false']);
-  } catch (e) {
-    console.error('[bevy-agent] show_ui failed:', e);
-  }
-}
-
-/**
  * Pin the skybox to a fixed daytime and STOP the day/night clock. The engine's
  * TimeKeeper advances the time of day with the wall clock, so a scene left open
  * for a while drifts into dusk/night — distracting while editing. The `/time`
  * console command sets the running clock (`time` in hours) and its `speed`
  * (real-seconds → in-world advance); `speed 0` freezes it. Noon (12h) gives even,
  * neutral lighting. This targets the shared global TimeKeeper, so it affects the
- * whole editor view; a scene that pins its own SkyboxTime/SceneTime still wins
- * (the engine's `has_scene_time` path), which is correct — the editor only fixes
- * the DEFAULT drift. Best-effort: a failure just leaves the clock running.
+ * whole editor view. `--force` makes this time beat a scene's SkyboxTime and
+ * scene.json fixed time; the host's forward bridge runs the clock again on Play,
+ * or when this boot finds the scene already running, and pins it on Stop/Pause
+ * (applySceneLighting and syncSceneClock in forward-edits.ts). Best-effort:
+ * a failure just leaves the clock running.
  */
 async function pinSkyboxTime(): Promise<void> {
   const api = getBevyApi();
   if (!api) return;
   try {
-    await api.consoleCommand('time', ['12', '0']);
+    await api.consoleCommand('time', ['12', '0', '--force']);
   } catch (e) {
     console.error('[bevy-agent] pin skybox time failed:', e);
   }
@@ -398,6 +455,9 @@ async function resetScene(): Promise<void> {
   // The reload starts a fresh scene instance with a fresh log — drop the reported
   // signatures so a re-thrown error surfaces again (#1448).
   reportedErrors.clear();
+  // Stop lands stopped: hide the UI before the reload, so the fresh instance's UI
+  // root is created hidden instead of showing until the re-pin below.
+  await sceneUi.set(sceneUiVisibleAfter(sceneUi.isVisible(), 'stop'));
   try {
     await api.consoleCommand('reload', [hash]);
   } catch (e) {
@@ -424,9 +484,10 @@ async function resetScene(): Promise<void> {
     try {
       const reply = await api.consoleCommand('set_scene', [hash]);
       if (!/could not find|not found|no longer exists/i.test(reply)) {
-        // A reloaded scene is a fresh instance: it ran main() again, so its UI is
-        // back and visible. Re-hide it here (the `else` for the same reason as on
-        // boot — setSceneFrozen owns both halves, auto-freeze owns only one).
+        // A reloaded scene is a fresh instance that ran main() again. Its UI root
+        // is created hidden (sceneUi above); restate the wanted state anyway (the
+        // `else` for the same reason as on boot — setSceneFrozen owns both halves,
+        // auto-freeze owns only one).
         if (!ENGINE_AUTO_FREEZES_EDITOR_SCENE) {
           await setSceneFrozen(true);
         } else {
@@ -436,7 +497,7 @@ async function resetScene(): Promise<void> {
           // on a large bundle is well after the re-pin; an unfreeze sent before it
           // gets overridden and the scene comes back paused. So wait for it.
           await waitForEngineAutoFreeze();
-          await setSceneUiVisible(false);
+          await sceneUi.reassert();
         }
         bus.postToPage({ kind: 'reset-complete', ok: true });
         return;
@@ -561,13 +622,10 @@ async function autoLogin(): Promise<void> {
  * whatever scene is pinned — WITHOUT this the ray hits nothing. Picks the
  * non-portable, non-super scene (the project scene; the agent itself is the
  * super/portable one). Retries: liveSceneInfo can be empty right after boot.
- *
- * Returns the scene's SCENE-LOCAL center (parcel span midpoint, in the origin
- * frame the inspector uses) so boot can frame it, or null if no scene was found.
  */
-async function pinInspectedScene(): Promise<{ x: number; y: number; z: number } | null> {
+async function pinInspectedScene(): Promise<void> {
   const api = getBevyApi();
-  if (!api) return null;
+  if (!api) return;
   for (let attempt = 0; attempt < 10; attempt++) {
     try {
       const scenes = (await api.liveSceneInfo()) ?? [];
@@ -575,23 +633,15 @@ async function pinInspectedScene(): Promise<{ x: number; y: number; z: number } 
       if (target) {
         pinnedSceneHash = target.hash;
         await api.consoleCommand('set_scene', [target.hash]);
-        // Base parcel = min corner of the scene's parcels; drives the
-        // scene-local → engine-world offset that BOTH the gizmo and the focus
-        // camera need to place things where the scene actually is.
+        // The parcels drive the scene-local → engine-world offset that the gizmo,
+        // the focus camera and the markers need to place things where the scene
+        // actually is (until the inspector's `set-scene-base` names the base).
         const ps = target.parcels ?? [];
-        if (ps.length === 0) return null;
-        const xs = ps.map(p => p.x);
-        const ys = ps.map(p => p.y);
-        const baseX = Math.min(...xs);
-        const baseY = Math.min(...ys);
-        setSceneOffset(baseX, baseY);
-        setCameraSceneOffset(baseX, baseY);
-        // Scene-LOCAL center: the parcel span's midpoint relative to the base,
-        // in metres (16m/parcel), centred within the parcel (+8). The offset is
-        // re-added by resetCamera, so this stays in the inspector's origin frame.
-        const spanX = (Math.max(...xs) - baseX) * 16 + 16;
-        const spanY = (Math.max(...ys) - baseY) * 16 + 16;
-        return { x: spanX / 2, y: 0, z: spanY / 2 };
+        if (ps.length > 0) {
+          inspectedParcels = ps.map(p => ({ x: p.x, y: p.y }));
+          applySceneOrigin();
+        }
+        return;
       }
     } catch (e) {
       console.error('[bevy-agent] pin attempt failed:', e);
@@ -599,5 +649,4 @@ async function pinInspectedScene(): Promise<{ x: number; y: number; z: number } 
     await new Promise<void>(resolve => setTimeout(() => resolve(), 500));
   }
   console.error('[bevy-agent] no inspectable scene found to pin — picking will not work');
-  return null;
 }

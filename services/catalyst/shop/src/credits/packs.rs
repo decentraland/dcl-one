@@ -4,6 +4,8 @@
 //! (bounded by the PURCHASE through `revoked_credits <= credits`, never by
 //! spend rows) and the completion-based event de-duplication.
 
+use std::time::Duration;
+
 use serde_json::Value as JsonValue;
 use sqlx::Row;
 
@@ -29,6 +31,8 @@ pub(crate) fn validate_sku(raw: &str) -> Result<String, ApiError> {
 /// reversals go by, whichever Stripe event settled it.
 #[derive(Debug, Clone)]
 pub struct SettledPurchase {
+    /// `credits.purchases.id`, the key of its receipt.
+    pub id: i64,
     pub address: String,
     pub credits: String,
     pub sku: String,
@@ -38,6 +42,11 @@ pub struct SettledPurchase {
     /// The payment intent the purchase holds after the flip: the one it
     /// already had (an unpaid completion records it), else the event's.
     pub payment_intent: Option<String>,
+    /// What the payment charged, in cents of `currency`, and how many
+    /// packs it bought (the credits and the cents are already the totals).
+    pub amount_cents: i64,
+    pub currency: String,
+    pub quantity: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +88,8 @@ pub enum ReversalOutcome {
         shortfall: String,
         /// Whether `shortfall` is strictly positive (decided in NUMERIC).
         has_shortfall: bool,
+        /// A dispute's reversal; else a refund's.
+        dispute: bool,
     },
     NothingToReverse,
     NoPaidPurchase,
@@ -152,6 +163,11 @@ impl PackOrder<'_> {
     }
 }
 
+#[allow(clippy::cast_possible_truncation, reason = "d % 10 is below 10")]
+fn digit_char(d: u64) -> char {
+    char::from(b'0' + (d % 10) as u8)
+}
+
 /// `text × factor`, exactly, for PostgreSQL's plain `numeric::text` output
 /// (`[-]digits[.digits]`); `None` for anything else.
 fn multiply_decimal(text: &str, factor: u32) -> Option<String> {
@@ -187,20 +203,14 @@ fn multiply_decimal(text: &str, factor: u32) -> Option<String> {
     head.reverse();
     head.extend(digits);
     let split = head.len() - frac_part.len();
-    let int_digits: String = head[..split]
-        .iter()
-        .map(|d| char::from(b'0' + *d as u8))
-        .collect();
+    let int_digits: String = head[..split].iter().map(|d| digit_char(*d)).collect();
     let int_digits = int_digits.trim_start_matches('0');
     let int_digits = if int_digits.is_empty() {
         "0"
     } else {
         int_digits
     };
-    let frac_digits: String = head[split..]
-        .iter()
-        .map(|d| char::from(b'0' + *d as u8))
-        .collect();
+    let frac_digits: String = head[split..].iter().map(|d| digit_char(*d)).collect();
     let mut out = String::new();
     if negative {
         out.push('-');
@@ -224,34 +234,139 @@ pub struct OrderRow {
     pub failure_reason: Option<String>,
 }
 
+macro_rules! active_pack_sql {
+    ($tail:literal) => {
+        concat!(
+            "SELECT sku, title, credits::text AS credits, price_cents, currency, sort_order \
+             FROM credits.packs WHERE active = TRUE ",
+            $tail
+        )
+    };
+}
+const PACK_AUTHORITY_DEADLINE: Duration = Duration::from_secs(3);
+
 impl Credits {
     pub async fn list_active_packs(&self) -> Result<Vec<PackRow>, ApiError> {
-        self.packs
-            .get_or_fetch((), || self.list_active_packs_uncached())
-            .await
+        if let Some(packs) = self.packs.get_fresh(&()) {
+            return Ok(packs);
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let _reload = self.packs_reload.lock().await;
+            if let Some(packs) = self.packs.get_fresh(&()) {
+                return Ok(packs);
+            }
+            let packs = self.list_active_packs_uncached().await?;
+            self.packs.insert((), packs.clone());
+            Ok(packs)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(ApiError::service_unavailable(
+                "pack display refresh timed out",
+            ))
+        })
+    }
+
+    pub(crate) async fn list_active_packs_display(&self) -> Result<Vec<PackRow>, ApiError> {
+        match self.list_active_packs().await {
+            Ok(packs) => Ok(packs),
+            Err(error) => self.packs.get_stale(&()).ok_or(error),
+        }
+    }
+
+    pub fn spawn_packs_reload(&self, jobs: &crate::jobs::Jobs) {
+        let state = self.clone();
+        jobs.spawn_periodic(
+            "credits-packs-reload",
+            crate::jobs::PeriodicCfg::every(std::time::Duration::from_secs(5))
+                .after_first_interval(),
+            move |_ctx| {
+                let state = state.clone();
+                async move { state.reload_packs().await }
+            },
+        );
+    }
+
+    async fn reload_packs(&self) -> anyhow::Result<()> {
+        let _reload = self.packs_reload.lock().await;
+        let revision: i64 = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            sqlx::query_scalar(
+                "SELECT COALESCE((SELECT revision FROM credits.packs_revision WHERE singleton), 0)",
+            )
+            .fetch_one(&self.pool),
+        )
+        .await??;
+        if revision
+            == self
+                .packs_revision
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(());
+        }
+        let packs = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.list_active_packs_uncached(),
+        )
+        .await??;
+        self.packs.insert((), packs);
+        self.packs_revision
+            .store(revision, std::sync::atomic::Ordering::Release);
+        Ok(())
     }
 
     async fn list_active_packs_uncached(&self) -> Result<Vec<PackRow>, ApiError> {
-        let rows = sqlx::query(
-            "SELECT sku, title, credits::text AS credits, price_cents, currency, sort_order \
-             FROM credits.packs WHERE active = TRUE \
-             ORDER BY sort_order, price_cents, sku",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let mut tx = self.pool.begin().await?;
+        // Finish a blocked server read even when the display caller drops its
+        // future. Preserve any tighter configured statement budget.
+        sqlx::query("SELECT set_config('statement_timeout', CASE
+            WHEN current_setting('statement_timeout')::interval = interval '0' THEN '2500ms'
+            ELSE LEAST(EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000, 2500)::bigint::text || 'ms'
+            END, true)").execute(&mut *tx).await?;
+        let rows = sqlx::query(active_pack_sql!("ORDER BY sort_order, price_cents, sku"))
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(rows.into_iter().map(map_pack).collect())
     }
 
-    /// An active pack by sku, served from the same memoized row set as the listing.
+    /// The current active offer at purchase admission. Display lists may be
+    /// cached; a new purchase always reads its terms from PostgreSQL.
+    /// Changes committed after this read do not alter the admitted terms.
     pub async fn get_pack(&self, sku: &str) -> Result<Option<PackRow>, ApiError> {
-        Ok(self
-            .list_active_packs()
-            .await?
-            .into_iter()
-            .find(|p| p.sku == sku))
+        let read = async {
+            let mut tx = self.pool.begin().await?;
+            // Server bounds also release a backend after client cancellation.
+            // Transaction-local settings never change the next pool borrower's limits.
+            sqlx::query("SET LOCAL statement_timeout = '2500ms'")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("SET LOCAL lock_timeout = '2000ms'")
+                .execute(&mut *tx)
+                .await?;
+            let row = sqlx::query(active_pack_sql!("AND sku = $1"))
+                .bind(sku)
+                .fetch_optional(&mut *tx)
+                .await?;
+            // Release the connection before contacting the payment provider.
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(row.map(map_pack))
+        };
+        match tokio::time::timeout(PACK_AUTHORITY_DEADLINE, read).await {
+            Ok(Ok(pack)) => Ok(pack),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "pack authority read failed");
+                Err(ApiError::service_unavailable("pack authority unavailable"))
+            }
+            Err(_) => {
+                tracing::warn!("pack authority read timed out");
+                Err(ApiError::service_unavailable("pack authority timed out"))
+            }
+        }
     }
 
-    pub(crate) fn invalidate_packs(&self) {
+    pub(crate) async fn invalidate_packs(&self) {
+        let _reload = self.packs_reload.lock().await;
         self.packs.clear();
     }
 
@@ -295,7 +410,10 @@ impl Credits {
         .bind(&order.pack.sku)
         .bind(&order.credits)
         .bind(order.amount_cents)
-        .bind(order.quantity as i32)
+        .bind(
+            i32::try_from(order.quantity)
+                .map_err(|_| ApiError::Internal(format!("pack quantity {} is past i32", order.quantity)))?,
+        )
         .bind(order.source)
         .bind(&order.pack.currency)
         .bind(checkout_session_id)
@@ -516,12 +634,16 @@ impl Credits {
 
         if updated || (status == "paid" && existing_event.as_deref() == Some(event_id)) {
             return Ok(MarkPaidOutcome::Granted(SettledPurchase {
+                id: row.get("id"),
                 address: row.get("address"),
                 credits: row.get("credits"),
                 sku: row.get("sku"),
                 order_id: row.get("order_id"),
                 checkout_session: row.get("stripe_checkout_session"),
                 payment_intent: row.get("payment_intent"),
+                amount_cents,
+                currency: currency.clone(),
+                quantity: row.get("quantity"),
             }));
         }
         if !SETTLEABLE_STATUSES.contains(&status.as_str()) {
@@ -772,6 +894,7 @@ impl Credits {
             removed: outcome.removed,
             shortfall: outcome.shortfall,
             has_shortfall: outcome.has_shortfall,
+            dispute: status_label == Some("disputed"),
         })
     }
 
@@ -821,7 +944,7 @@ macro_rules! mark_paid_sql {
     ($column:literal) => {
         concat!(
             "WITH cur AS ( \
-                 SELECT id, address, credits::text AS credits, amount_cents, currency, status, stripe_event_id, \
+                 SELECT id, address, credits::text AS credits, amount_cents, quantity, currency, status, stripe_event_id, \
                         sku, order_id, stripe_checkout_session, stripe_payment_intent \
                  FROM credits.purchases WHERE ",
             $column,
@@ -834,7 +957,7 @@ macro_rules! mark_paid_sql {
                      AND cur.amount_cents = $3 AND lower(cur.currency) = lower($5::text) \
                  RETURNING p.id \
              ) \
-             SELECT cur.address, cur.credits, cur.amount_cents, cur.currency, cur.status, cur.stripe_event_id, \
+             SELECT cur.id, cur.address, cur.credits, cur.amount_cents, cur.quantity, cur.currency, cur.status, cur.stripe_event_id, \
                     cur.sku, cur.order_id, cur.stripe_checkout_session, \
                     COALESCE(cur.stripe_payment_intent, $4::text) AS payment_intent, \
                     EXISTS (SELECT 1 FROM upd) AS updated \
@@ -871,6 +994,140 @@ fn map_pack(r: sqlx::postgres::PgRow) -> PackRow {
 #[cfg(test)]
 mod order_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pack_display_follows_independent_writes_and_survives_pool_loss() {
+        let Some(db) = crate::test_db::OwnDatabase::create("pack_display").await else {
+            return;
+        };
+        let reader = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*db.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let replica = Credits::new(reader.clone());
+        sqlx::query("INSERT INTO credits.packs(sku,title,credits,price_cents,currency,active) VALUES ('fleet','First',10,100,'usd',true)")
+            .execute(&db.pool).await.unwrap();
+        replica.reload_packs().await.unwrap();
+        assert_eq!(
+            replica.list_active_packs_display().await.unwrap()[0].title,
+            "First"
+        );
+        let held = reader.acquire().await.unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            replica.list_active_packs_display(),
+        )
+        .await
+        .expect("cached display must not acquire SQL")
+        .unwrap();
+        drop(held);
+        sqlx::query("UPDATE credits.packs SET title='Second' WHERE sku='fleet'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        replica.reload_packs().await.unwrap();
+        assert_eq!(
+            replica.list_active_packs_display().await.unwrap()[0].title,
+            "Second"
+        );
+        // A reload already in progress holds the same gate as manual invalidation.
+        let gate = replica.packs_reload.lock().await;
+        let refreshing = {
+            let replica = replica.clone();
+            tokio::spawn(async move { replica.reload_packs().await })
+        };
+        sqlx::query("UPDATE credits.packs SET title='Third' WHERE sku='fleet'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        drop(gate);
+        refreshing.await.unwrap().unwrap();
+        assert_eq!(
+            replica.list_active_packs_display().await.unwrap()[0].title,
+            "Third"
+        );
+        reader.close().await;
+        assert!(replica.reload_packs().await.is_err());
+        replica
+            .packs
+            .backdate(&(), std::time::Duration::from_secs(120));
+        assert_eq!(
+            replica.list_active_packs_display().await.unwrap()[0].title,
+            "Third"
+        );
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn expired_pack_display_bounds_locked_refills_and_concurrent_waiters() {
+        let Some(db) = crate::test_db::OwnDatabase::create("pack_display_lock").await else {
+            return;
+        };
+        let reader = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with((*db.pool.connect_options()).clone())
+            .await
+            .unwrap();
+        let replica = Credits::new(reader.clone());
+        sqlx::query("INSERT INTO credits.packs(sku,title,credits,price_cents,currency,active) VALUES ('fleet','Last display',10,100,'usd',true)")
+            .execute(&db.pool).await.unwrap();
+        replica.list_active_packs_display().await.unwrap();
+        replica.packs.backdate(&(), Duration::from_secs(120));
+        let mut lock = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE credits.packs IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(5));
+        let mut requests = Vec::new();
+        for _ in 0..4 {
+            let replica = replica.clone();
+            let barrier = barrier.clone();
+            requests.push(tokio::spawn(async move {
+                barrier.wait().await;
+                replica.list_active_packs_display().await.unwrap()
+            }));
+        }
+        barrier.wait().await;
+        tokio::time::timeout(Duration::from_secs(6), async {
+            for request in requests {
+                let packs = request.await.unwrap();
+                assert_eq!(
+                    packs.iter().find(|p| p.sku == "fleet").unwrap().title,
+                    "Last display"
+                );
+            }
+        })
+        .await
+        .expect("all concurrent waiters must reach stale fallback within one total budget");
+        tokio::time::timeout(
+            Duration::from_secs(4),
+            sqlx::query("SELECT 1").execute(&reader),
+        )
+        .await
+        .expect("a dropped pack refill must release its backend while the table stays locked")
+        .unwrap();
+        replica.packs.clear();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(6), replica.list_active_packs_display())
+                .await
+                .expect("an uncached refill is also bounded")
+                .is_err()
+        );
+        lock.rollback().await.unwrap();
+        sqlx::query("UPDATE credits.packs SET title='Recovered' WHERE sku='fleet'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let packs = replica.list_active_packs_display().await.unwrap();
+        assert_eq!(
+            packs.iter().find(|p| p.sku == "fleet").unwrap().title,
+            "Recovered"
+        );
+        reader.close().await;
+        db.drop().await;
+    }
 
     fn pack(credits: &str, price_cents: i64) -> PackRow {
         PackRow {

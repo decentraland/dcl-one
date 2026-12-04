@@ -8,7 +8,6 @@
 // come from tokens.css.
 
 import { useId } from 'react'
-import styles from './Glyphs.module.css'
 
 interface GlyphProps {
   size?: number
@@ -195,7 +194,7 @@ export function ChevronDownAlt({ size = 18, className, strokeWidth = 2 }: Stroke
 export function Heart({ size = 13, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" className={className}>
-      <path d="M12 2 3 12l9 10 9-10L12 2Z" fill="currentColor" />
+      <path d="M12 20.5S3.5 15.4 3.5 9.2A4.7 4.7 0 0 1 12 6.6a4.7 4.7 0 0 1 8.5 2.6c0 6.2-8.5 11.3-8.5 11.3z" fill="currentColor" />
     </svg>
   )
 }
@@ -301,6 +300,43 @@ export function Translate({ size = 18, className }: GlyphProps): React.JSX.Eleme
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" aria-hidden="true" className={className}>
       <path d="m12.87 15.07-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7 1.62-4.33L19.12 17h-3.24z" />
+    </svg>
+  )
+}
+
+export function Message({ size = 20, className, strokeWidth = 1.8, lines = false }: StrokeGlyphProps & { lines?: boolean }): React.JSX.Element {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
+      <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H9l-4.2 3.2A.5.5 0 0 1 4 19.8V6.5Z" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" />
+      {lines && <path d="M8 8.6h8M8 12.2h5.5" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" />}
+    </svg>
+  )
+}
+
+/** A person with a mark at the shoulder: a plus, a heart, a cross, a clock or a no-entry sign. */
+export function FriendshipIcon({ kind, size = 20, className }: GlyphProps & { kind: 'add' | 'friend' | 'remove' | 'pending' | 'blocked' }): React.JSX.Element {
+  const stroke = { stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const }
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
+      <circle cx="10" cy="7.5" r="3.4" {...stroke} />
+      <path d="M4 19.5c0-3.2 2.7-5.2 6-5.2.8 0 1.6.1 2.3.4" {...stroke} />
+      {kind === 'add' && <path d="M17.5 13.5v6M14.5 16.5h6" {...stroke} />}
+      {kind === 'remove' && <path d="M15.2 14.2l4.6 4.6M19.8 14.2l-4.6 4.6" {...stroke} />}
+      {kind === 'friend' && (
+        <path d="M17.5 20.2s-3.6-2-3.6-4.3a1.9 1.9 0 0 1 3.6-.9 1.9 1.9 0 0 1 3.6.9c0 2.3-3.6 4.3-3.6 4.3Z" fill="currentColor" />
+      )}
+      {kind === 'pending' && (
+        <>
+          <circle cx="17.5" cy="16.5" r="3.8" {...stroke} />
+          <path d="M17.5 14.8v1.9l1.2.8" {...stroke} strokeWidth={1.4} />
+        </>
+      )}
+      {kind === 'blocked' && (
+        <>
+          <circle cx="17.5" cy="16.5" r="3.8" {...stroke} />
+          <path d="M15 14l5 5" {...stroke} />
+        </>
+      )}
     </svg>
   )
 }
@@ -515,27 +551,7 @@ export function SocialIcon({
   )
 }
 
-// --- StarWalletIcon (ported from StarWalletIcon.jsx) ---
-// Source relies on external CSS for fill/stroke; bundled here via Glyphs.module.css
-// so it paints with currentColor out of the box.
-
-export function StarWalletIcon({ className }: { className?: string }): React.JSX.Element {
-  return (
-    <svg
-      className={`${styles.starWallet} ${className ?? ''}`.trim()}
-      xmlns="http://www.w3.org/2000/svg"
-      width="82"
-      height="75"
-      viewBox="-10 0 115.6 97.6"
-      aria-hidden="true"
-    >
-      <path d="M93.8,72.8v14c0,4.9-3.4,9-7.5,9h-77c-4.1,0-7.5-4-7.5-9" />
-      <path d="M93.8,29.2V9.4c0-4.2-3.4-7.6-7.6-7.6H9.4c-4.2,0-7.6,3.4-7.6,7.6v76.4c0-2.3,2.1-4.8,6.1-4.8 c6.6,0,58.1,0,78.3,0c4.2,0,7.6-3.4,7.6-7.6V51.9" />
-      <path d="M48,20.5l4.6,9.3c0.4,0.9,1.3,1.5,2.3,1.7l10.3,1.5c2.5,0.4,3.5,3.4,1.7,5.2l-7.4,7.2c-0.7,0.7-1,1.7-0.9,2.7 l1.8,10.2c0.4,2.5-2.2,4.4-4.4,3.2l-9.2-4.8c-0.9-0.5-1.9-0.5-2.8,0l-9.2,4.8c-2.2,1.2-4.8-0.7-4.4-3.2L32,48c0.2-1-0.2-2-0.9-2.7 l-7.4-7.2c-1.8-1.8-0.8-4.8,1.7-5.2l10.3-1.5c1-0.1,1.8-0.8,2.3-1.7l4.6-9.3C43.7,18.2,46.9,18.2,48,20.5z" />
-      <path d="M100,50.8H86.8c-1.4,0-2.6-0.8-3.3-2l-3.3-6.2c-0.6-1.1-0.6-2.5,0-3.7l3.3-6.2c0.7-1.2,1.9-2,3.3-2H100 c2.1,0,3.8,1.7,3.8,3.8V47C103.8,49.1,102.1,50.8,100,50.8z" />
-    </svg>
-  )
-}
+export { StarWalletIcon } from '../../../components/StarWalletIcon/StarWalletIcon'
 
 // --- DclLogomark (ported from DclLogomark.jsx) ---
 

@@ -111,6 +111,30 @@ impl SceneIdentity for Catalogue {
                         .await?,
                 )
             }
+            // One Genesis scene; any other is not deployed here.
+            RoomRequest::Adapter {
+                realm: realm @ RealmId::Shared(_),
+                scene,
+            } if scene.as_str() == "GenesisA" => {
+                let base = Parcel::parse("5,5").unwrap();
+                return Ok(ResolvedRoom {
+                    room: crate::rooms::gatekeeper_scene_room(realm.as_str(), scene.as_str()),
+                    scene_id: Some(scene.clone()),
+                    deployment: Some(ActiveDeployment {
+                        title: None,
+                        scene_id: scene.clone(),
+                        parcels: [base].into_iter().collect(),
+                        base,
+                        namespace: crate::world_identity::SceneNamespace::new(realm, base, None),
+                        local: true,
+                    }),
+                    realm: realm.clone(),
+                });
+            }
+            RoomRequest::Adapter {
+                realm: RealmId::Shared(_),
+                scene,
+            } => return Err(ResolveError::UnresolvedRoom(scene.to_string())),
             _ => panic!("this fixture resolves world rooms only"),
         };
         let room = match &dep {
@@ -152,6 +176,12 @@ impl SceneIdentity for Catalogue {
         )
         .await
     }
+    async fn world_scene_count(
+        &self,
+        world: &crate::world_identity::WorldName,
+    ) -> Result<usize, crate::rooms::ResolveError> {
+        Ok(usize::from(self.world_active_scene(world).await?.is_some()))
+    }
 }
 
 fn canonical_state() -> CommsState {
@@ -164,9 +194,17 @@ fn canonical_state() -> CommsState {
     state
 }
 
-// Mints order their signed authorization stamp against the durable world row.
 async fn canonical_stored_state(worlds: &[&str]) -> Option<CommsState> {
-    let pool = scratch().await?;
+    Some(canonical_worlds(scratch().await?, worlds).await)
+}
+
+// Boundary cases share world names and signers; each independent mint starts
+// with its own grant inventory.
+async fn isolated_mint_state(world: &str) -> Option<CommsState> {
+    Some(canonical_worlds(crate::db::scratch::isolated_pool(4).await?, &[world]).await)
+}
+
+async fn canonical_worlds(pool: PgPool, worlds: &[&str]) -> CommsState {
     for world in worlds {
         sqlx::query("INSERT INTO worlds.worlds (name) VALUES ($1) ON CONFLICT DO NOTHING")
             .bind(WorldName::parse(world).unwrap().key())
@@ -176,7 +214,284 @@ async fn canonical_stored_state(worlds: &[&str]) -> Option<CommsState> {
     }
     let mut state = canonical_state();
     state.pool = pool;
-    Some(state)
+    state
+}
+
+async fn signed_mint_request(key: &str, path: &str, metadata: &str) -> Request<Body> {
+    let mut req = Request::post(path).body(Body::empty()).unwrap();
+    req.headers_mut()
+        .extend(signed(key, "post", path, metadata).await);
+    req
+}
+
+#[tokio::test]
+async fn world_scene_mints_share_the_last_slot_across_replicas() {
+    use super::super::admission::world_mint;
+
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO worlds.worlds (name) VALUES ('mixed.dcl.eth')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Both replicas read the same empty provider inventory, including after a token is issued.
+    let fixture = axum::Router::new().route(
+        "/twirp/livekit.RoomService/ListRooms",
+        axum::routing::post(|| async { Json(serde_json::json!({"rooms": []})) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut settings = Settings::for_tests();
+    settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let replica = || async {
+        let independent_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap();
+        let mut state = comms_state(independent_pool, settings.clone()).with_max_users_per_world(1);
+        state.scenes = Arc::new(Catalogue);
+        let state = Arc::new(state);
+        assert_eq!(
+            state
+                .presence
+                .admission_occupancy(&state, "mixed.dcl.eth", true)
+                .await
+                .unwrap(),
+            0
+        );
+        super::super::router(state.clone()).merge(world_mint::router(state))
+    };
+    let (first, second) = tokio::join!(replica(), replica());
+
+    let a = signed_mint_request(KEY, "/worlds/mixed.dcl.eth/scenes/SceneA/comms", "{}").await;
+    let b = signed_mint_request(
+        OUTSIDER_KEY,
+        "/get-scene-adapter",
+        &meta("mixed.dcl.eth", "SceneB", None),
+    )
+    .await;
+    let (a, b) = tokio::join!(first.oneshot(a), second.oneshot(b));
+    let a = a.unwrap();
+    let b = b.unwrap();
+    let wcs_won = a.status() == StatusCode::OK;
+    let (winner, field, loser, scene, key) = if wcs_won {
+        (a, "fixedAdapter", b, "SceneA", KEY)
+    } else {
+        (b, "adapter", a, "SceneB", OUTSIDER_KEY)
+    };
+    let (status, body) = body_json(winner).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let claims = jwt_claims(body[field].as_str().unwrap());
+    assert_eq!(
+        claims["video"]["room"],
+        format!("w1:d:mixed.dcl.eth{scene}")
+    );
+    assert_eq!(claims["sub"], address_of(key));
+    assert_eq!(loser.headers().get("retry-after").unwrap(), "1");
+    let (status, body) = body_json(loser).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let full = r#"World "mixed.dcl.eth" has reached its maximum capacity."#;
+    let wcs_full = serde_json::json!({"error": full, "message": full});
+    let explorer_full = serde_json::json!({"error": full});
+    assert_eq!(&body, if wcs_won { &explorer_full } else { &wcs_full });
+
+    // A new process reads the reservation even if the winner has never reached LiveKit.
+    let restarted = replica().await;
+    let reissue = signed_mint_request(
+        key,
+        "/get-scene-adapter",
+        &meta("mixed.dcl.eth", scene, None),
+    )
+    .await;
+    let (status, body) = body_json(restarted.clone().oneshot(reissue).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let replacement = jwt_claims(body["adapter"].as_str().unwrap());
+    assert_eq!(replacement["sub"], claims["sub"]);
+    assert_eq!(replacement["video"]["room"], claims["video"]["room"]);
+
+    let scene_request = signed_mint_request(
+        AUTHORITATIVE_KEY,
+        "/get-scene-adapter",
+        &meta("mixed.dcl.eth", "SceneA", None),
+    )
+    .await;
+    let (status, body) = body_json(restarted.clone().oneshot(scene_request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body, explorer_full);
+    let world_request = signed_mint_request(
+        AUTHORITATIVE_KEY,
+        "/worlds/mixed.dcl.eth/scenes/SceneB/comms",
+        "{}",
+    )
+    .await;
+    let response = restarted.clone().oneshot(world_request).await.unwrap();
+    assert_eq!(response.headers().get("retry-after").unwrap(), "1");
+    let (status, body) = body_json(response).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body, wcs_full);
+
+    let lobby = signed_mint_request(AUTHORITATIVE_KEY, "/worlds/mixed.dcl.eth/comms", "{}").await;
+    let (status, body) = body_json(restarted.oneshot(lobby).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        jwt_claims(body["fixedAdapter"].as_str().unwrap())["video"]["room"],
+        "world-mixed.dcl.eth"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_world_mint_refreshes_occupancy_invalidated_while_waiting_for_the_world_lock() {
+    use super::super::admission::world_mint;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let world = "mixed.dcl.eth";
+    sqlx::query("INSERT INTO worlds.worlds(name) VALUES ($1)")
+        .bind(world)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let occupied = Arc::new(AtomicBool::new(false));
+    let visible = occupied.clone();
+    let fixture = axum::Router::new().route(
+        "/twirp/livekit.RoomService/ListRooms",
+        axum::routing::post(move || {
+            let rooms = if visible.load(Ordering::SeqCst) {
+                serde_json::json!([{"name":"world-mixed.dcl.eth","sid":"RM_lobby"}])
+            } else { serde_json::json!([]) };
+            async move { Json(serde_json::json!({"rooms":rooms})) }
+        })
+    ).route(
+        "/twirp/livekit.RoomService/ListParticipants",
+        axum::routing::post(|| async { Json(serde_json::json!({"participants":[{"identity":"player-in-lobby","sid":"PA_player","state":"ACTIVE"}]})) })
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut settings = Settings::for_tests();
+    settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let mut state = comms_state(pool.clone(), settings).with_max_users_per_world(1);
+    state.scenes = Arc::new(Catalogue);
+    let state = Arc::new(state);
+    assert_eq!(
+        state
+            .presence
+            .admission_occupancy(&state, world, false)
+            .await
+            .unwrap(),
+        0
+    );
+    let req = signed_mint_request(KEY, "/worlds/mixed.dcl.eth/comms", "{}").await;
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('world-admission:' || $1, 0))")
+        .bind(world)
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    let mut pending = tokio::spawn(world_mint::router(state.clone()).oneshot(req));
+    tokio::select! {
+        result = &mut pending => panic!("mint finished before invalidation: {result:?}"),
+        () = async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))").bind(pid).fetch_one(&pool).await.unwrap();
+                if waiting { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        } => {}
+    }
+    occupied.store(true, Ordering::SeqCst);
+    state.presence.invalidate_room("world-mixed.dcl.eth");
+    blocker.commit().await.unwrap();
+    let (status, body) = body_json(pending.await.unwrap().unwrap()).await;
+    let full = r#"World "mixed.dcl.eth" has reached its maximum capacity."#;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body, serde_json::json!({"error": full, "message": full}));
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_complete_provider_read_redeems_a_world_grant_before_a_scene_change() {
+    use super::super::admission::world_mint;
+    use crate::shared::livekit::WORLD_ADMISSION_GRANT;
+    const ROOM: &str = "w1:d:mixed.dcl.ethSceneA";
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    sqlx::query("INSERT INTO worlds.worlds(name) VALUES ('mixed.dcl.eth')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let players = Arc::new(parking_lot::Mutex::new(Vec::<serde_json::Value>::new()));
+    let source = players.clone();
+    let fixture = axum::Router::new()
+        .route(
+            "/twirp/livekit.RoomService/ListRooms",
+            axum::routing::post(|| async {
+                Json(serde_json::json!({"rooms":[{"name":ROOM, "sid":"RM_A"}]}))
+            }),
+        )
+        .route(
+            "/twirp/livekit.RoomService/ListParticipants",
+            axum::routing::post(move || {
+                let participants = source.lock().clone();
+                async move { Json(serde_json::json!({"participants":participants})) }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut settings = Settings::for_tests();
+    settings.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
+    settings.livekit_live_participants_api_url = Some(settings.livekit.api_url.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let mut state = comms_state(pool.clone(), settings).with_max_users_per_world(1);
+    state.scenes = Arc::new(Catalogue);
+    let state = Arc::new(state);
+    let app = world_mint::router(state.clone());
+    let first = signed_mint_request(KEY, "/worlds/mixed.dcl.eth/scenes/SceneA/comms", "{}").await;
+    let (status, body) = body_json(app.clone().oneshot(first).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = jwt_claims(body["fixedAdapter"].as_str().unwrap());
+    let id = Uuid::parse_str(token["attributes"][WORLD_ADMISSION_GRANT].as_str().unwrap()).unwrap();
+    let joined: i64 =
+        sqlx::query_scalar("SELECT ceil(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let redeemed = || {
+        sqlx::query_scalar::<_, bool>("SELECT redeemed_at IS NOT NULL FROM social.world_admission_reservations WHERE grant_id=$1").bind(id).fetch_one(&pool)
+    };
+
+    players.lock().push(
+        serde_json::json!({"identity":address_of(KEY), "sid":"PA_player", "state":"JOINING",
+        "attributes":token["attributes"], "joinedAtMs":joined.to_string()}),
+    );
+    state.presence.recover_complete(&state).await.unwrap();
+    assert!(!redeemed().await.unwrap());
+    players.lock()[0]["state"] = serde_json::json!("ACTIVE");
+    state.presence.recover_complete(&state).await.unwrap();
+    assert!(redeemed().await.unwrap());
+
+    players.lock().clear();
+    state.presence.recover_complete(&state).await.unwrap();
+    let next = signed_mint_request(KEY, "/worlds/mixed.dcl.eth/scenes/SceneB/comms", "{}").await;
+    let (status, body) = body_json(app.oneshot(next).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let next_token = jwt_claims(body["fixedAdapter"].as_str().unwrap());
+    assert_eq!(next_token["sub"], address_of(KEY));
+    assert_eq!(next_token["video"]["room"], "w1:d:mixed.dcl.ethSceneB");
+    assert_ne!(
+        next_token["attributes"][WORLD_ADMISSION_GRANT],
+        token["attributes"][WORLD_ADMISSION_GRANT]
+    );
+    server.abort();
 }
 
 fn jwt_claims(adapter: &str) -> serde_json::Value {
@@ -231,10 +546,16 @@ impl SceneIdentity for BoundaryCatalogue {
     ) -> Result<Option<ActiveDeployment>, ResolveError> {
         self.world_scene(world, &self.scene).await
     }
+    async fn world_scene_count(
+        &self,
+        world: &crate::world_identity::WorldName,
+    ) -> Result<usize, crate::rooms::ResolveError> {
+        Ok(usize::from(self.world_active_scene(world).await?.is_some()))
+    }
 }
 
 async fn mint_boundary_token(world: &str, scene: &str) -> Option<(Arc<CommsState>, String)> {
-    let mut state = canonical_stored_state(&[world]).await?;
+    let mut state = isolated_mint_state(world).await?;
     state.livekit.configured = true;
     state.livekit.api_secret = "s".repeat(32);
     state.scenes = Arc::new(BoundaryCatalogue {
@@ -302,7 +623,7 @@ fn verify_boundary_proof(
         &nonce,
         &wallet,
         &wallet,
-        chrono::Utc::now().timestamp() as u64,
+        crate::casts::unix_secs(),
     )
 }
 
@@ -353,7 +674,7 @@ async fn canonical_mint_preserves_previously_valid_webhook_room_byte_budgets() {
             .as_str()
             .unwrap()
             .to_owned();
-        let raw = serde_json::to_vec(&serde_json::json!({"id":"EV_boundary","createdAt":1718900000,"event":"participant_joined","room":{"name":room},"participant":{"identity":address_of(KEY),"sid":"PA_boundary"}})).unwrap();
+        let raw = serde_json::to_vec(&serde_json::json!({"id":format!("EV_boundary_{}",tag()),"createdAt":1718900000,"event":"participant_joined","room":{"name":room},"participant":{"identity":address_of(KEY),"sid":"PA_boundary"}})).unwrap();
         let bearer = super::super::webhook::test_support::webhook_jwt(
             &raw,
             &state.livekit.api_key,
@@ -378,13 +699,13 @@ async fn canonical_escape_rooms_reach_twirp_metadata_kicks_and_ingress_verbatim(
         .unwrap()
         .to_owned();
     assert_eq!(room, "w1:1:w/ A");
-    let observed = Arc::new(std::sync::Mutex::new(
+    let observed = Arc::new(parking_lot::Mutex::new(
         Vec::<(String, serde_json::Value)>::new(),
     ));
     let capture = observed.clone();
     let fixture = axum::Router::new().route("/twirp/{service}/{method}",axum::routing::post(move |Path((service,method)):Path<(String,String)>,Json(body):Json<serde_json::Value>| {
         let capture=capture.clone(); async move {
-            capture.lock().unwrap().push((format!("{service}/{method}"),body.clone()));
+            capture.lock().push((format!("{service}/{method}"),body.clone()));
             match method.as_str() {
                 "ListRooms" => Json(serde_json::json!({"rooms":[{"name":body["names"][0],"metadata":"{\"presenters\":[\"kept\"]}"}]})),
                 "ListParticipants" => Json(serde_json::json!({"participants":[]})),
@@ -419,7 +740,7 @@ async fn canonical_escape_rooms_reach_twirp_metadata_kicks_and_ingress_verbatim(
         .create_ingress(&room, "streamer")
         .await
         .unwrap();
-    let requests = observed.lock().unwrap();
+    let requests = observed.lock();
     assert_eq!(requests.len(), 5);
     for (method, body) in requests.iter() {
         let sent = body
@@ -449,16 +770,16 @@ async fn canonical_escape_rooms_reach_twirp_metadata_kicks_and_ingress_verbatim(
 
 #[tokio::test]
 async fn canonical_world_client_and_authoritative_tokens_are_byte_identical() {
-    let Some(state) = canonical_stored_state(&["mixed.dcl.eth", "single.eth"]).await else {
-        return;
-    };
-    let state = Arc::new(state);
     for (realm, scene, expected) in [
         ("MiXeD.dcl.eth", "SceneA", "w1:d:mixed.dcl.ethSceneA"),
         ("MIXED.DCL.ETH", "SceneB", "w1:d:mixed.dcl.ethSceneB"),
         ("Single.eth", "SingleHash", "w1:a:single.ethSingleHash"),
         ("MiXeD.dcl.eth", "MiXeD.dcl.eth", "w1:d:mixed.dcl.ethSceneA"),
     ] {
+        let Some(state) = isolated_mint_state(realm).await else {
+            return;
+        };
+        let state = Arc::new(state);
         let metadata = serde_json::json!({"realmName":realm,"sceneId":scene});
         let Json(host) = handlers::get_server_scene_adapter(
             State(state.clone()),
@@ -506,11 +827,11 @@ async fn canonical_world_client_and_authoritative_tokens_are_byte_identical() {
 }
 
 #[derive(Default)]
-struct ProjectedSink(std::sync::Mutex<Vec<crate::protocol::bus::room_events::RoomEvent>>);
+struct ProjectedSink(parking_lot::Mutex<Vec<crate::protocol::bus::room_events::RoomEvent>>);
 
 impl super::super::events::RoomEventSink for ProjectedSink {
     fn observe_room_event(&self, event: &crate::protocol::bus::room_events::RoomEvent) {
-        self.0.lock().unwrap().push(event.clone());
+        self.0.lock().push(event.clone());
     }
 }
 
@@ -518,7 +839,11 @@ impl super::super::events::RoomEventSink for ProjectedSink {
 async fn canonical_webhook_projects_world_scene_lobby_and_shared_identity_once() {
     use crate::protocol::bus::room_events::{RoomEventKind, RoomType};
     let sink = Arc::new(ProjectedSink::default());
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let mut state = canonical_state().with_room_event_sink(sink.clone());
+    state.pool = pool;
     state.livekit.configured = true;
     // This fixture projects identity without a current moderation footprint.
     // Initial metadata writes have their own SQL/SFU-backed conformance tests.
@@ -572,7 +897,7 @@ async fn canonical_webhook_projects_world_scene_lobby_and_shared_identity_once()
         let jwt = super::super::webhook::test_support::webhook_jwt(&raw, &key, &secret);
         assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
         assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
-        let events = sink.0.lock().unwrap();
+        let events = sink.0.lock();
         assert_eq!(events.len(), n + 1, "deduplication holds");
         let projected = &events[n];
         assert_eq!(
@@ -617,7 +942,7 @@ impl SceneIdentity for RetryCatalogue {
     }
 
     async fn resolve(&self, request: RoomRequest<'_>) -> Result<ResolvedRoom, ResolveError> {
-        if self.0.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(ResolveError::Db(sqlx::Error::PoolClosed));
         }
         let mut resolved = match request {
@@ -648,14 +973,25 @@ impl SceneIdentity for RetryCatalogue {
     ) -> Result<Option<ActiveDeployment>, ResolveError> {
         Catalogue.world_active_scene(world).await
     }
+    async fn world_scene_count(
+        &self,
+        world: &crate::world_identity::WorldName,
+    ) -> Result<usize, crate::rooms::ResolveError> {
+        Ok(usize::from(self.world_active_scene(world).await?.is_some()))
+    }
 }
 
 #[tokio::test]
 async fn canonical_webhook_catalogue_fault_retries_before_marking_applied() {
     let sink = Arc::new(ProjectedSink::default());
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let mut state = canonical_state().with_room_event_sink(sink.clone());
+    state.pool = pool.clone();
     state.livekit.configured = true;
-    state.scenes = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(true)));
+    let catalogue = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(true)));
+    state.scenes = catalogue.clone();
     let raw=serde_json::to_vec(&serde_json::json!({"id":"EV_retry","createdAt":1718900000,"event":"participant_joined","room":{"name":"w1:d:mixed.dcl.ethSceneA"},"participant":{"identity":"0xAaAa","sid":"PA_retry"}})).unwrap();
     let jwt = super::super::webhook::test_support::webhook_jwt(
         &raw,
@@ -667,16 +1003,29 @@ async fn canonical_webhook_catalogue_fault_retries_before_marking_applied() {
         post_webhook(&app, Some(&jwt), &raw).await,
         StatusCode::SERVICE_UNAVAILABLE
     );
-    assert!(sink.0.lock().unwrap().is_empty());
+    assert!(sink.0.lock().is_empty());
+    catalogue
+        .0
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        post_webhook(&app, Some(&jwt), &raw).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(sink.0.lock().is_empty());
+    sqlx::query("UPDATE social.livekit_webhook_events SET retry_at=clock_timestamp() WHERE event_id='EV_retry'").execute(&pool).await.unwrap();
     assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
     assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
-    assert_eq!(sink.0.lock().unwrap().len(), 1);
+    assert_eq!(sink.0.lock().len(), 1);
 }
 
 #[tokio::test]
 async fn canonical_webhook_removed_deployment_leave_invalidates_without_inventing_observation() {
     let sink = Arc::new(ProjectedSink::default());
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let mut state = canonical_state().with_room_event_sink(sink.clone());
+    state.pool = pool;
     state.livekit.configured = true;
     state.presence.peer_joined(
         "0xAaAa",
@@ -699,7 +1048,7 @@ async fn canonical_webhook_removed_deployment_leave_invalidates_without_inventin
         "a delayed leave cannot overwrite complete membership; recovery owns replacement"
     );
     assert!(
-        sink.0.lock().unwrap().is_empty(),
+        sink.0.lock().is_empty(),
         "unknown deployment cannot invent a hosting event"
     );
 }
@@ -761,6 +1110,27 @@ async fn canonical_relay_world_rooms_keep_world_policy_deployment_bans_and_host_
             .await,
         Ok(()),
         "shared scenes preserve their own authority path"
+    );
+    // A Genesis room no deployment stands behind is refused, and a store
+    // fault is unavailable, never a ban list on the entity id.
+    assert_eq!(
+        policy
+            .authorize(&verified_room("scene:main:GenesisGone"))
+            .await,
+        Err(DenialReason::NotAuthorized)
+    );
+    let down = CurrentRoomPolicy::new(
+        Arc::new(crate::interfaces::test_support::StubScenes {
+            room: Err(ResolveError::Db(sqlx::Error::PoolClosed)),
+            ..Default::default()
+        }),
+        Arc::new(StubPolicy::default()),
+        Arc::new(StubBanStatus(Ok(None))),
+        None,
+    );
+    assert_eq!(
+        down.authorize(&verified_room("scene:main:GenesisA")).await,
+        Err(DenialReason::Unavailable)
     );
     for ban in [crate::access::Ban::Platform, crate::access::Ban::Scene] {
         let banned = CurrentRoomPolicy::new(
@@ -879,12 +1249,12 @@ async fn canonical_adapter_rejects_malformed_signed_keys_and_cross_world_deploym
 
 #[tokio::test]
 async fn canonical_participant_lookup_targets_the_deployment_and_distinct_lobby() {
-    let observed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let observed = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
     let capture = observed.clone();
     let fixture = axum::Router::new().route("/twirp/livekit.RoomService/ListParticipants", axum::routing::post(move |Json(body): Json<serde_json::Value>| {
         let capture = capture.clone();
         async move {
-            capture.lock().unwrap().push(body["room"].as_str().unwrap().to_string());
+            capture.lock().push(body["room"].as_str().unwrap().to_string());
             Json(serde_json::json!({"participants":[{"identity":"authoritative-server"},{"identity":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}))
         }
     }));
@@ -910,7 +1280,7 @@ async fn canonical_participant_lookup_targets_the_deployment_and_distinct_lobby(
         );
     }
     assert_eq!(
-        *observed.lock().unwrap(),
+        *observed.lock(),
         [
             "w1:d:mixed.dcl.ethSceneA",
             "w1:d:mixed.dcl.ethSceneB",
@@ -944,14 +1314,17 @@ async fn canonical_world_scene_name_resolves_original_case_before_relay_authoriz
 
 #[tokio::test]
 async fn canonical_moderation_metadata_and_kick_target_the_joined_scene_and_lobby() {
-    let observed = Arc::new(std::sync::Mutex::new(
+    let Some(pool) = crate::db::scratch::isolated_pool(8).await else {
+        return;
+    };
+    let observed = Arc::new(parking_lot::Mutex::new(
         Vec::<(String, serde_json::Value)>::new(),
     ));
     let capture = observed.clone();
     let api=axum::Router::new().route("/twirp/livekit.RoomService/{method}",axum::routing::post(move |Path(method):Path<String>,Json(body):Json<serde_json::Value>|{
         let capture=capture.clone(); async move {
-            capture.lock().unwrap().push((method.clone(),body.clone()));
-            if method=="ListRooms" { Json(serde_json::json!({"rooms":[{"name":body["names"][0],"metadata":"{\"presenters\":[\"retained\"]}"}]})) }
+            capture.lock().push((method.clone(),body.clone()));
+            if method=="ListRooms" { Json(serde_json::json!({"rooms":[{"name":body["names"][0],"sid":"RM_canonical","metadata":"{\"presenters\":[\"retained\"]}"}]})) }
             else if method=="ListParticipants" {
                 // The banned wallet's Cast watcher and another viewer's.
                 let room = body["room"].as_str().unwrap();
@@ -960,11 +1333,17 @@ async fn canonical_moderation_metadata_and_kick_target_the_joined_scene_and_lobb
                     {"identity":format!("watch:{room}:other"),"sid":"PA_w2","attributes":{"dcl.castWatcher":address_of(OUTSIDER_KEY)}},
                 ]}))
             }
-            else { Json(serde_json::json!({})) }
+            else { Json(serde_json::json!({"name":body["room"],"sid":"RM_canonical"})) }
         }
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut state = canonical_state();
+    let mut state = comms_state(pool.clone(), Settings::for_tests());
+    state.scenes = Arc::new(Catalogue);
+    state.policy = Arc::new(super::toolkit_moderation::ActorPolicy {
+        pool: Some(pool.clone()),
+        unavailable: false,
+        protected: Default::default(),
+    });
     state.livekit.configured = true;
     state.livekit.api_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
@@ -987,9 +1366,21 @@ async fn canonical_moderation_metadata_and_kick_target_the_joined_scene_and_lobb
     let rooms = scene::resolve_rooms(&state, &ctx, &place).await.unwrap();
     assert_eq!(rooms, ["world-mixed.dcl.eth", "w1:d:mixed.dcl.ethSceneB"]);
     let actor = Address::parse(&address_of(KEY)).unwrap();
+    state
+        .moderation
+        .scene_ban(
+            "mixed.dcl.eth:1,1",
+            &actor,
+            &actor,
+            &rooms,
+            "Scene",
+            Some("world-mixed.dcl.eth"),
+        )
+        .await
+        .unwrap();
     scene::add_ban(&state, &rooms, &actor).await;
     scene::kick(&state, &rooms, &actor).await;
-    let requests = observed.lock().unwrap();
+    let requests = observed.lock();
     for room in ["world-mixed.dcl.eth", "w1:d:mixed.dcl.ethSceneB"] {
         let metadata = &requests
             .iter()
@@ -1033,10 +1424,10 @@ async fn canonical_stream_route_creates_and_persists_ingress_for_the_joined_scen
     let Some(pool) = scratch().await else { return };
     let place_id = format!("canonical-stream-{}", tag());
     seed_place(&pool,&place_id,serde_json::json!({"world":true,"world_name":"mixed.dcl.eth","positions":["1,1"],"owner":address_of(KEY)}),"1,1").await;
-    let observed = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let observed = Arc::new(parking_lot::Mutex::new(Vec::<serde_json::Value>::new()));
     let capture = observed.clone();
     let fixture=axum::Router::new().route("/twirp/livekit.Ingress/CreateIngress",axum::routing::post(move|Json(body):Json<serde_json::Value>|{
-        let capture=capture.clone();async move{capture.lock().unwrap().push(body);Json(serde_json::json!({"ingressId":"IN_canonical","url":"rtmp://ingress.example/live","streamKey":"fixture-key"}))}
+        let capture=capture.clone();async move{capture.lock().push(body);Json(serde_json::json!({"ingressId":"IN_canonical","url":"rtmp://ingress.example/live","streamKey":"fixture-key"}))}
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut state = comms_state(pool.clone(), with_authoritative(AUTHORITATIVE_KEY))
@@ -1068,19 +1459,22 @@ async fn canonical_stream_route_creates_and_persists_ingress_for_the_joined_scen
         .unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{metadata}");
         assert_eq!(
-            observed.lock().unwrap().last().unwrap()["roomName"],
+            observed.lock().last().unwrap()["roomName"],
             "w1:d:mixed.dcl.ethSceneB"
         );
+        // The key is the scene's, stored under its place.
+        let world = WorldName::parse("mixed.dcl.eth").unwrap();
+        let scene_place = deployment(&world, "SceneB").place_key();
         let stored: String = sqlx::query_scalar(
             "SELECT room_id FROM social.scene_stream_access WHERE place_id = $1 AND active",
         )
-        .bind(&place_id)
+        .bind(&scene_place)
         .fetch_one(&pool)
         .await
         .unwrap();
         assert_eq!(stored, "w1:d:mixed.dcl.ethSceneB");
         sqlx::query("DELETE FROM social.scene_stream_access WHERE place_id = $1")
-            .bind(&place_id)
+            .bind(&scene_place)
             .execute(&pool)
             .await
             .unwrap();
@@ -1096,7 +1490,7 @@ async fn canonical_stream_route_creates_and_persists_ingress_for_the_joined_scen
     .await
     .unwrap_err();
     assert_eq!(error.code, 400);
-    assert_eq!(observed.lock().unwrap().len(), 2);
+    assert_eq!(observed.lock().len(), 2);
     sqlx::query("DELETE FROM explore.place WHERE id = $1")
         .bind(&place_id)
         .execute(&pool)
@@ -1131,7 +1525,11 @@ async fn canonical_world_revocation_inventory_rejects_another_worlds_shared_pref
 #[tokio::test]
 async fn refused_complete_rooms_never_project_webhook_identity_or_host_events() {
     let sink = Arc::new(ProjectedSink::default());
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
     let mut state = canonical_state().with_room_event_sink(sink.clone());
+    state.pool = pool;
     state.livekit.configured = true;
     let presence = state.presence.clone();
     let key = state.livekit.api_key.clone();
@@ -1150,7 +1548,7 @@ async fn refused_complete_rooms_never_project_webhook_identity_or_host_events() 
         let jwt = super::super::webhook::test_support::webhook_jwt(&raw, &key, &secret);
         assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
     }
-    assert!(sink.0.lock().unwrap().is_empty());
+    assert!(sink.0.lock().is_empty());
     assert_eq!(presence.get_peer_world("0xAaAa").unwrap(), None);
 }
 
@@ -1190,7 +1588,7 @@ async fn relay_classifier_store_fault_is_unavailable() {
 
 #[tokio::test]
 async fn world_inventory_is_target_scoped_and_independent_of_catalogue_authority() {
-    let responses = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+    let responses = Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::from([
         (StatusCode::OK, serde_json::json!({"rooms":[]})),
         (
             StatusCode::OK,
@@ -1210,7 +1608,7 @@ async fn world_inventory_is_target_scoped_and_independent_of_catalogue_authority
         axum::routing::post(move || {
             let responses = responses.clone();
             async move {
-                let (status, value) = responses.lock().unwrap().pop_front().unwrap();
+                let (status, value) = responses.lock().pop_front().unwrap();
                 (status, Json(value))
             }
         }),
@@ -1234,7 +1632,8 @@ async fn world_inventory_is_target_scoped_and_independent_of_catalogue_authority
             .is_empty()
     );
     assert!(scene::live_world_rooms(&state, &world).await.is_err());
-    state.scenes = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(true)));
+    let catalogue = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(true)));
+    state.scenes = catalogue.clone();
     assert_eq!(
         scene::live_world_rooms(&state, &world).await.unwrap(),
         vec!["world-mixed.dcl.eth"]
@@ -1287,13 +1686,19 @@ impl SceneIdentity for RedeployCatalogue {
         }
         Catalogue.world_active_scene(world).await
     }
+    async fn world_scene_count(
+        &self,
+        world: &crate::world_identity::WorldName,
+    ) -> Result<usize, crate::rooms::ResolveError> {
+        Ok(usize::from(self.world_active_scene(world).await?.is_some()))
+    }
 }
 
 #[tokio::test]
 async fn canonical_world_revocation_reaches_a_connected_room_after_redeployment() {
     use super::super::RoomRevocation;
     for access_changed in [false, true] {
-        let requests = Arc::new(std::sync::Mutex::new(
+        let requests = Arc::new(parking_lot::Mutex::new(
             Vec::<(String, serde_json::Value)>::new(),
         ));
         let capture = requests.clone();
@@ -1302,7 +1707,7 @@ async fn canonical_world_revocation_reaches_a_connected_room_after_redeployment(
         let (removal, mut removals) = tokio::sync::mpsc::unbounded_channel::<String>();
         let fixture = axum::Router::new().route("/twirp/livekit.RoomService/{method}",axum::routing::post(move |Path(method):Path<String>,Json(body):Json<serde_json::Value>| {
             let (capture,removal)=(capture.clone(),removal.clone()); async move {
-                capture.lock().unwrap().push((method.clone(),body.clone()));
+                capture.lock().push((method.clone(),body.clone()));
                 if method == "RemoveParticipant" {
                     let _ = removal.send(body["room"].as_str().unwrap_or_default().to_owned());
                 }
@@ -1394,7 +1799,6 @@ async fn canonical_world_revocation_reaches_a_connected_room_after_redeployment(
         assert!(
             !requests
                 .lock()
-                .unwrap()
                 .iter()
                 .any(|(method, body)| method == "RemoveParticipant"
                     && body["room"] == "w1:j:mixed.dcl.eth-otherSceneA"),
@@ -1409,9 +1813,9 @@ async fn canonical_world_revocation_reaches_a_connected_room_after_redeployment(
 /// is refused, everyone else admitted.
 struct PerWalletPolicy {
     inner: StubPolicy,
-    denied: Address,
+    denied: Vec<Address>,
     undetermined: Address,
-    undetermined_failures: std::sync::Mutex<usize>,
+    undetermined_failures: parking_lot::Mutex<usize>,
 }
 
 #[async_trait::async_trait]
@@ -1467,15 +1871,24 @@ impl crate::interfaces::AccessPolicy for PerWalletPolicy {
             ));
         }
         let undetermined = *actor == self.undetermined && {
-            let mut left = self.undetermined_failures.lock().unwrap();
+            let mut left = self.undetermined_failures.lock();
             let fails = *left > 0;
             if fails && *left != usize::MAX {
                 *left -= 1;
             }
             fails
         };
-        if *actor == self.denied || (*actor == self.undetermined && !undetermined) {
-            Ok(crate::access::Access::InvalidSecret)
+        if self.denied.contains(actor) || (*actor == self.undetermined && !undetermined) {
+            if matches!(
+                self.inner.admission,
+                Some(crate::access::WorldAdmission::Open(
+                    crate::access::AccessType::AllowList
+                ))
+            ) {
+                Ok(crate::access::Access::NotAllowed)
+            } else {
+                Ok(crate::access::Access::InvalidSecret)
+            }
         } else if undetermined {
             Err(
                 crate::AuthorityNotEstablished::UndeterminedStoreUnavailable {
@@ -1519,29 +1932,41 @@ impl crate::interfaces::AccessPolicy for PerWalletPolicy {
 async fn an_access_change_evicts_only_who_lost_access_and_never_the_protected() {
     use crate::access::{AccessType, WorldAdmission};
     let wallet = |n: u8| Address::parse(&format!("0x{n:040x}")).unwrap();
-    let (owner, deployer, denied, undetermined, admitted) =
-        (wallet(1), wallet(2), wallet(3), wallet(4), wallet(5));
+    let (owner, deployer, streamer, denied, undetermined, admitted) = (
+        wallet(1),
+        wallet(2),
+        wallet(6),
+        wallet(3),
+        wallet(4),
+        wallet(5),
+    );
     for (admission, expected) in [
         (AccessType::Unrestricted, vec![]),
         (AccessType::SharedSecret, vec![denied.clone()]),
         (AccessType::AllowList, vec![denied.clone()]),
     ] {
-        let requests = Arc::new(std::sync::Mutex::new(
+        let requests = Arc::new(parking_lot::Mutex::new(
             Vec::<(String, serde_json::Value)>::new(),
         ));
         let capture = requests.clone();
-        let everyone: Vec<serde_json::Value> =
-            [&owner, &deployer, &denied, &undetermined, &admitted]
-                .iter()
-                .map(|a| serde_json::json!({"identity": a.as_str(), "sid": "PA", "metadata": "{}"}))
-                .collect();
+        let everyone: Vec<serde_json::Value> = [
+            &owner,
+            &deployer,
+            &streamer,
+            &denied,
+            &undetermined,
+            &admitted,
+        ]
+        .iter()
+        .map(|a| serde_json::json!({"identity": a.as_str(), "sid": "PA", "metadata": "{}"}))
+        .collect();
         let fixture = axum::Router::new().route(
             "/twirp/livekit.RoomService/{method}",
             axum::routing::post(
                 move |Path(method): Path<String>, Json(body): Json<serde_json::Value>| {
                     let (capture, everyone) = (capture.clone(), everyone.clone());
                     async move {
-                        capture.lock().unwrap().push((method.clone(), body));
+                        capture.lock().push((method.clone(), body));
                         match method.as_str() {
                             "ListRooms" => Json(
                                 serde_json::json!({"rooms": [{"name": "w1:d:mixed.dcl.ethSceneA", "sid": "RM_a", "metadata": "{}"}]}),
@@ -1562,10 +1987,12 @@ async fn an_access_change_evicts_only_who_lost_access_and_never_the_protected() 
         state.policy = Arc::new(PerWalletPolicy {
             inner: StubPolicy {
                 admission: Some(WorldAdmission::Open(admission)),
-                protected: Ok([owner.clone(), deployer.clone()].into_iter().collect()),
+                protected: Ok([owner.clone(), deployer.clone(), streamer.clone()]
+                    .into_iter()
+                    .collect()),
                 ..Default::default()
             },
-            denied: denied.clone(),
+            denied: vec![deployer.clone(), streamer.clone(), denied.clone()],
             undetermined: undetermined.clone(),
             undetermined_failures: usize::MAX.into(),
         });
@@ -1584,7 +2011,6 @@ async fn an_access_change_evicts_only_who_lost_access_and_never_the_protected() 
         );
         let removed: Vec<Address> = requests
             .lock()
-            .unwrap()
             .iter()
             .filter(|(method, _)| method == "RemoveParticipant")
             .map(|(_, body)| Address::parse(body["identity"].as_str().unwrap()).unwrap())
@@ -1624,6 +2050,12 @@ impl SceneIdentity for FlakySceneB {
     ) -> Result<Option<ActiveDeployment>, ResolveError> {
         Catalogue.world_active_scene(world).await
     }
+    async fn world_scene_count(
+        &self,
+        world: &crate::world_identity::WorldName,
+    ) -> Result<usize, crate::rooms::ResolveError> {
+        Ok(usize::from(self.world_active_scene(world).await?.is_some()))
+    }
 }
 
 #[tokio::test]
@@ -1631,7 +2063,7 @@ async fn a_failed_scene_lookup_keeps_that_room_and_the_pass_goes_on() {
     use crate::access::{AccessType, WorldAdmission};
     let wallet = |n: u8| Address::parse(&format!("0x{n:040x}")).unwrap();
     let (owner, denied) = (wallet(1), wallet(3));
-    let requests = Arc::new(std::sync::Mutex::new(
+    let requests = Arc::new(parking_lot::Mutex::new(
         Vec::<(String, serde_json::Value)>::new(),
     ));
     let capture = requests.clone();
@@ -1653,7 +2085,7 @@ async fn a_failed_scene_lookup_keeps_that_room_and_the_pass_goes_on() {
             move |Path(method): Path<String>, Json(body): Json<serde_json::Value>| {
                 let (capture, everyone) = (capture.clone(), everyone.clone());
                 async move {
-                    capture.lock().unwrap().push((method.clone(), body));
+                    capture.lock().push((method.clone(), body));
                     match method.as_str() {
                         "ListRooms" => Json(serde_json::json!({"rooms": [
                             {"name": "w1:d:mixed.dcl.ethSceneA", "sid": "RM_a", "metadata": "{}"},
@@ -1677,7 +2109,7 @@ async fn a_failed_scene_lookup_keeps_that_room_and_the_pass_goes_on() {
             protected: Ok([owner.clone()].into_iter().collect()),
             ..Default::default()
         },
-        denied: denied.clone(),
+        denied: vec![denied.clone()],
         undetermined: wallet(4),
         undetermined_failures: usize::MAX.into(),
     });
@@ -1694,7 +2126,6 @@ async fn a_failed_scene_lookup_keeps_that_room_and_the_pass_goes_on() {
     );
     let removed: Vec<(String, String)> = requests
         .lock()
-        .unwrap()
         .iter()
         .filter(|(method, _)| method == "RemoveParticipant")
         .map(|(_, body)| {
@@ -1725,7 +2156,7 @@ async fn an_undetermined_access_decision_is_retried_until_it_evicts() {
     use crate::access::{AccessType, WorldAdmission};
     let wallet = |n: u8| Address::parse(&format!("0x{n:040x}")).unwrap();
     let (owner, flaky) = (wallet(1), wallet(4));
-    let requests = Arc::new(std::sync::Mutex::new(
+    let requests = Arc::new(parking_lot::Mutex::new(
         Vec::<(String, serde_json::Value)>::new(),
     ));
     let capture = requests.clone();
@@ -1739,7 +2170,7 @@ async fn an_undetermined_access_decision_is_retried_until_it_evicts() {
             move |Path(method): Path<String>, Json(body): Json<serde_json::Value>| {
                 let (capture, everyone) = (capture.clone(), everyone.clone());
                 async move {
-                    capture.lock().unwrap().push((method.clone(), body));
+                    capture.lock().push((method.clone(), body));
                     match method.as_str() {
                         "ListRooms" => Json(serde_json::json!({"rooms": [
                             {"name": "w1:d:mixed.dcl.ethSceneA", "sid": "RM_a", "metadata": "{}"}
@@ -1761,7 +2192,7 @@ async fn an_undetermined_access_decision_is_retried_until_it_evicts() {
             protected: Ok([owner.clone()].into_iter().collect()),
             ..Default::default()
         },
-        denied: wallet(3),
+        denied: vec![wallet(3)],
         undetermined: flaky.clone(),
         undetermined_failures: 2.into(),
     });
@@ -1770,7 +2201,6 @@ async fn an_undetermined_access_decision_is_retried_until_it_evicts() {
     let removed = || -> Vec<String> {
         requests
             .lock()
-            .unwrap()
             .iter()
             .filter(|(method, _)| method == "RemoveParticipant")
             .map(|(_, body)| body["identity"].as_str().unwrap().to_string())
@@ -1819,7 +2249,7 @@ async fn readmission_requires_signed_freshness_and_retains_failed_rosters() {
             )
         })
         .to_string();
-        let requests = Arc::new(std::sync::Mutex::new(
+        let requests = Arc::new(parking_lot::Mutex::new(
             Vec::<(String, serde_json::Value)>::new(),
         ));
         let capture = requests.clone();
@@ -1855,7 +2285,7 @@ async fn readmission_requires_signed_freshness_and_retains_failed_rosters() {
                 move |Path(method): Path<String>, Json(body): Json<serde_json::Value>| {
                     let (capture, roster) = (capture.clone(), roster.clone());
                     async move {
-                        capture.lock().unwrap().push((method.clone(), body.clone()));
+                        capture.lock().push((method.clone(), body.clone()));
                         match method.as_str() {
                         "ListRooms" => Json(serde_json::json!({"rooms": [
                             {"name": "w1:d:mixed.dcl.ethSceneA", "sid": "RM_a", "metadata": "{}"},
@@ -1881,7 +2311,7 @@ async fn readmission_requires_signed_freshness_and_retains_failed_rosters() {
                 protected: Ok(Default::default()),
                 ..Default::default()
             },
-            denied: rejoined.clone(),
+            denied: vec![rejoined.clone()],
             undetermined: stale.clone(),
             undetermined_failures: 0.into(),
         });
@@ -1895,7 +2325,6 @@ async fn readmission_requires_signed_freshness_and_retains_failed_rosters() {
         assert!(!complete, "a failed roster leaves the pass incomplete");
         let removed: Vec<String> = requests
             .lock()
-            .unwrap()
             .iter()
             .filter(|(method, _)| method == "RemoveParticipant")
             .map(|(_, body)| body["identity"].as_str().unwrap().to_string())
@@ -1928,7 +2357,7 @@ async fn independent_access_bypasses_exhausted_ip_budget_but_secret_retry_does_n
             admission: Some(WorldAdmission::Open(AccessType::SharedSecret)),
             ..Default::default()
         },
-        denied: ordinary.clone(),
+        denied: vec![ordinary.clone()],
         undetermined: uncertain.clone(),
         undetermined_failures: usize::MAX.into(),
     });

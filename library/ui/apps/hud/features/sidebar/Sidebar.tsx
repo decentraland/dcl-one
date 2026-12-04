@@ -1,11 +1,12 @@
 // The HUD's navigation column: loose 42px circles down the left edge. The top group holds the
 // "..." handle, Me, Map, Discover, Shop, System and the notifications bell; the bottom group holds
 // the world tools (scene permissions, portable experiences, skybox), Volume, Emotes, Friends,
-// Camera, Nearby Voice and Chat. Me, Discover, Shop, System, Volume and Camera each open a panel
-// beside the column, one at a time; Map shows and hides the minimap.
+// Camera, Nearby Voice and Chat. Me, Discover, System, Volume and Camera each open a panel beside
+// the column, one at a time; Map shows and hides the minimap, and Shop opens the Shop itself.
 
-import { useCallback, useContext, useEffect, useState } from 'react'
-import { ControlButton, IconButton, MaskIcon, MenuList, MenuPanel, MenuRow, Panel, Slider, Toggle } from '../../design'
+import { MaskIcon, MenuList, MenuPanel, MenuRow, Panel, Slider, Switch } from '@dcl/one-ui'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { ControlButton, IconButton } from '../../design'
 import { toggleDebugPanel, useDebugPanelState } from '../debug/useDebugPanel'
 import { debugPanelLauncherEnabled } from '@explorer-core/lib/debugPanelLauncher'
 import { keyHintFor, useBindingsSnapshot } from '../../lib/bindingLabels'
@@ -27,7 +28,6 @@ import { MePanel } from './panels/MePanel'
 import { inviteLink } from './inviteLink'
 import { MapPanel } from './panels/MapPanel'
 import { DiscoverPanel } from './panels/DiscoverPanel'
-import { ShopPanel } from './panels/ShopPanel'
 import { SystemPanel } from './panels/SystemPanel'
 import mapArt from '../../assets/sidebar-rail/map.svg?no-inline'
 import mapOnArt from '../../assets/sidebar-rail/map-on.svg?no-inline'
@@ -58,25 +58,21 @@ import { NearbyVoiceWidget } from '../voice/NearbyVoiceWidget'
 import { PermissionsPopover } from '../permissions/PermissionsPopover'
 import { PortablesPopover, portablesTooltip, showPortables } from '../portables/PortablesPopover'
 import { useNearbyVoice } from '../voice/useNearbyVoice'
-import { withUtm } from '@explorer-core/lib/utm'
-import { IN_WORLD_SHOP, isNativeHud, siteUrl } from '@hud-host'
+import { isNativeHud } from '@hud-host'
+import { openWebShop, shopInWorld } from '../shop/whereShopOpens'
 
 /** A glyph of the design, drawn as it is in the 32px box inside the circle. */
 const glyph = (src: string): { src: string; size: number; color: true } => ({ src, size: 32, color: true })
 
 /** The panels the column opens beside itself, one at a time. */
-type PanelId = 'me' | 'discover' | 'shop' | 'system' | 'volume' | 'camera'
+type PanelId = 'me' | 'discover' | 'system' | 'volume' | 'camera'
 
 /** How far above its button's top a panel's top lies, in reference px (the design's frames).
  *  Volume has none: its popover is centred on the button. */
-const PANEL_RISE: Record<PanelId, number | undefined> = { me: 13, discover: 3, shop: 151, system: 3, volume: undefined, camera: 1 }
+const PANEL_RISE: Record<PanelId, number | undefined> = { me: 13, discover: 3, system: 3, volume: undefined, camera: 1 }
 
 /** The panels that open over the place the minimap takes. */
-const OVER_MAP: ReadonlySet<PanelId> = new Set<PanelId>(['me', 'discover', 'shop', 'system'])
-
-/** The mock HUD (`?mock=1`: no engine, no session to shop with) draws the Shop panel on a host
- *  without the in-world Shop too, so the panel can be seen beside the bar. */
-const mockHud = (): boolean => new URLSearchParams(location.search).get('mock') === '1'
+const OVER_MAP: ReadonlySet<PanelId> = new Set<PanelId>(['me', 'discover', 'system'])
 
 /** The engine's name for the setting the Volume popover moves (`volume_settings.rs`: "<name> Volume"). */
 const MASTER_VOLUME = 'Master Volume'
@@ -162,9 +158,21 @@ export function Sidebar({
   const closePanel = useCallback(() => setPanel(null), [])
   const closeVoice = useCallback(() => setVoiceAnchor(null), [])
   const closePermissions = useCallback(() => setPermissionsAnchor(null), [])
+  // The rules are the current scene's and are dropped when the player crosses into another one:
+  // with the list open they are asked for again on every crossing, or its "In force now" rows
+  // would stay off. Keyed on the scene, so a second crossing before the first answer asks again.
+  const { scene: permissionsScene, loadRules: loadPermissionRules } = session.permissions
+  const permissionsOpen = useRef(false)
+  permissionsOpen.current = permissionsAnchor != null
+  const rulesScene = useRef(permissionsScene)
+  useEffect(() => {
+    if (rulesScene.current === permissionsScene) return
+    rulesScene.current = permissionsScene
+    if (permissionsOpen.current) loadPermissionRules()
+  }, [permissionsScene, loadPermissionRules])
   const closePortables = useCallback(() => setPortablesAnchor(null), [])
   const isOpen = (id: PanelId): boolean => panel?.id === id
-  const [shopPanel] = useState(() => IN_WORLD_SHOP || mockHud())
+  const [shopHere] = useState(shopInWorld)
   // The notifications lie where the top panels and the minimap open, and no outside press closes
   // them: whichever of those opens next takes their place.
   const closeNotifications = (): void => {
@@ -174,6 +182,11 @@ export function Sidebar({
     const anchor = e.currentTarget
     if (panel?.id !== id && OVER_MAP.has(id)) closeNotifications()
     setPanel((p) => (p?.id === id ? null : { id, anchor }))
+  }
+  // The Shop opens over everything, so a panel open beside the column closes first.
+  const toggleShop = (): void => {
+    setPanel(null)
+    session.shop.toggle()
   }
   // The minimap gives its place to a panel that opens over it, and to the notifications.
   const mapVisible = mapShown && !(panel != null && OVER_MAP.has(panel.id)) && !session.notifications.open
@@ -260,11 +273,11 @@ export function Sidebar({
             quiet={isOpen('discover')}
             onClick={togglePanel('discover')}
           />
-          {/* The Shop panel where this HUD runs the in-world Shop (always, unless `?shop=old`) and in the mock HUD; otherwise the web Shop in a new tab. */}
-          {shopPanel ? (
-            <IconButton icon="marketplace" art={glyph(isOpen('shop') ? shopOnArt : shopArt)} label="Shop" active={isOpen('shop')} quiet={isOpen('shop')} onClick={togglePanel('shop')} />
+          {/* The in-world Shop where this HUD runs it (always, unless `?shop=old`) and in the mock HUD, pressed while it is open; otherwise the web Shop in a new tab. */}
+          {shopHere ? (
+            <IconButton icon="marketplace" art={glyph(session.shop.open ? shopOnArt : shopArt)} label="Shop" active={session.shop.open} quiet={session.shop.open} onClick={toggleShop} />
           ) : (
-            <IconButton icon="marketplace" art={glyph(shopArt)} label="Shop" onClick={() => window.open(withUtm(siteUrl('/shop')), '_blank', 'noopener')} />
+            <IconButton icon="marketplace" art={glyph(shopArt)} label="Shop" onClick={openWebShop} />
           )}
           <IconButton
             icon="settings"
@@ -314,7 +327,7 @@ export function Sidebar({
               }}
             />
           )}
-          <RasterButton icon="skybox" src={skyboxArt} size={30} label="Skybox" active={session.skybox.open} quiet={session.skybox.open} onClick={session.skybox.toggle} />
+          <RasterButton icon="skybox" src={skyboxArt} size={30} label="Skybox" active={session.skybox.open} quiet={session.skybox.open} onClick={session.skybox.toggle} data-rail-skybox="" />
           <IconButton
             icon="settings"
             art={glyph(volumeArt)}
@@ -338,6 +351,7 @@ export function Sidebar({
             active={session.friends.open}
             quiet={session.friends.open}
             onClick={session.friends.toggle}
+            data-rail-friends=""
           />
           <IconButton
             icon="camera"
@@ -407,12 +421,11 @@ export function Sidebar({
               liveEvents={liveEvents}
               communityStreamLive={session.voiceChat.active.some((c) => c.isMember)}
               onEvents={() => session.events.toggle('sidebar')}
-              onPlaces={session.places.toggle}
+              onPlaces={() => session.places.toggle('sidebar')}
               onCommunities={session.communities.toggle}
               onClose={closePanel}
             />
           )}
-          {panel.id === 'shop' && <ShopPanel explore={{ wearables: session.shop.toggle }} onClose={closePanel} />}
           {panel.id === 'system' && (
             <SystemPanel
               settingsKey={keyHintFor(snap, 'Settings')}
@@ -472,6 +485,7 @@ export function Sidebar({
           anchor={permissionsAnchor}
           visit={session.permissions.visit}
           triggered={session.permissions.triggered}
+          inForce={session.permissions.inForce}
           rules={session.permissions.rules}
           sceneName={session.minimap.sceneTitle}
           setRule={session.permissions.setRule}
@@ -494,7 +508,7 @@ export function Sidebar({
         <Panel className={styles.config} role="dialog" aria-label="Sidebar settings">
           <div className={styles.configRow}>
             <span>Hide Sidebar Automatically</span>
-            <Toggle size="sm" checked={autoHide.enabled} onChange={autoHide.setEnabled} aria-label="Hide Sidebar Automatically" />
+            <Switch appearance="hud" size="sm" checked={autoHide.enabled} onCheckedChange={autoHide.setEnabled} label="Hide Sidebar Automatically" labelHidden />
           </div>
           {/* `/debug` in the chat opens the same panel. */}
           <button type="button" className={styles.configExtra} onClick={() => {

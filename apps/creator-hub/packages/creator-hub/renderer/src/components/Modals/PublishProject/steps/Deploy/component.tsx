@@ -1,10 +1,10 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { cx } from '/@/lib/cx';
-import Checkbox from '@ui/atoms/Checkbox';
-import Text from '@ui/atoms/Text';
+import Checkbox from '/@/atoms/Checkbox';
+import Text from '/@/atoms/Text';
 
-import { misc } from '#preload';
+import { analytics, misc } from '#preload';
 import { useDispatch, useSelector } from '#store';
 
 import { type File, type Info, type Status } from '/@/lib/deploy';
@@ -36,12 +36,12 @@ import { formatSize } from '/@/modules/file';
 
 import { PublishModal } from '/@/components/Modals/PublishProject/PublishModal';
 import { ConnectedSteps } from '/@/components/Step';
-import Button from '@ui/atoms/Button';
+import Button from '/@/atoms/Button';
 import { Loader } from '/@/components/Loader';
 import { ExpandMore } from '/@/components/ExpandMore';
 import { ReportIssue } from '/@/components/Modals/ReportIssue';
 import { ExternalLink } from '/@/components/ExternalLink';
-import { CheckBoxIcon, CheckBoxOutlineBlankIcon } from '@ui/atoms/icons-material';
+import { CheckBoxIcon, CheckBoxOutlineBlankIcon } from '/@/atoms/icons-material';
 
 import type { Step } from '/@/components/Step/types';
 import type { Props } from '/@/components/Modals/PublishProject/types';
@@ -207,7 +207,12 @@ export function Deploy(props: Props) {
       .openDeepLink(getSceneJumpInDeeplink(jumpInLocation))
       .catch(() => false);
     if (!opened) void misc.openExternal(shareUrl);
-  }, [jumpInLocation, shareUrl]);
+    void analytics.track('Jump In Published Scene', {
+      project_id: project.id,
+      is_world: !!jumpInLocation.world,
+      opened_in: opened ? 'client' : 'web',
+    });
+  }, [jumpInLocation, shareUrl, project.id]);
 
   const handleReportIssue = useCallback(() => setReportOpen(true), []);
 

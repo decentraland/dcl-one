@@ -11,9 +11,10 @@ import { catalystBase, getJson, serviceBase } from '../http'
 import { resolveEquippedSet, resolveWearables } from './wearables'
 import { resolveEquippedEmotes } from './emotes'
 import { equippedSlots } from './emoteSlots'
-import { profileSaveSettled } from './avatarDraft'
+import { officialWallets } from './gallery'
 import type { Badge, Profile, ProfileInfo, SaveProfileRequest } from '@explorer-core/engine/protocol'
 import type { SetAvatarData } from '@explorer-core/engine/generated'
+import type { AvatarLook } from '@explorer-core/engine/avatarEquip'
 // Not via the generated barrel: it only re-exports the top-level files, not serde_json/.
 import type { JsonValue } from '@explorer-core/engine/generated/serde_json/JsonValue'
 import { BevyApi } from '../bevy-api'
@@ -24,6 +25,7 @@ import type { Ctx } from '../bridge'
 /** A deployed profile as the engine holds it (`common::profile::SerializedProfile`, serde JSON).
  *  Only the keys the passport reads are typed here; anything else rides along untyped. */
 export type SerializedProfile = {
+  ethAddress?: string
   version?: number
   name?: string
   hasClaimedName?: boolean
@@ -54,6 +56,12 @@ export type SerializedProfile = {
   birthdate?: number
   avatar?: {
     snapshots?: { face256?: string; body?: string }
+    /** What the avatar is drawn from (`common::profile::AvatarWireFormat`). */
+    bodyShape?: string
+    eyes?: { color?: { r: number; g: number; b: number } }
+    hair?: { color?: { r: number; g: number; b: number } }
+    skin?: { color?: { r: number; g: number; b: number } }
+    forceRender?: string[]
     /** Deployed equipped-wearables urns — resolved into the passport's Equipped Wearables section. */
     wearables?: string[]
     /** Deployed equipped-emotes wheel slots — resolved into the passport's Equipped Emotes section. */
@@ -124,6 +132,21 @@ export const httpOrUndef = (s?: string | null): string | undefined => (typeof s 
 const withAddressTag = (name: string, address: string, claimed: boolean): string =>
   claimed || name.includes('#') ? name : `${name}#${address.slice(-4)}`
 
+/** What a profile's avatar wears, as the passport's avatar is drawn from it; none without a body shape. */
+export function lookOf(av: SerializedProfile | undefined): AvatarLook | undefined {
+  const avatar = av?.avatar
+  if (avatar?.bodyShape == null || avatar.bodyShape === '') return undefined
+  return {
+    bodyShape: avatar.bodyShape,
+    eyes: avatar.eyes?.color ?? null,
+    hair: avatar.hair?.color ?? null,
+    skin: avatar.skin?.color ?? null,
+    wearables: avatar.wearables ?? [],
+    emotes: (avatar.emotes ?? []).map(({ urn }) => urn),
+    forceRender: avatar.forceRender ?? []
+  }
+}
+
 function toProfile(av: SerializedProfile | undefined, address: string, isGuest: boolean, fallbackName: string): Profile {
   const snaps = av?.avatar?.snapshots
   const claimed = av?.hasClaimedName ?? !fallbackName.includes('#')
@@ -132,6 +155,7 @@ function toProfile(av: SerializedProfile | undefined, address: string, isGuest: 
     name: withAddressTag(av?.name != null && av.name !== '' ? av.name : fallbackName, address, claimed),
     picture: httpOrUndef(snaps?.face256),
     bodyImage: httpOrUndef(snaps?.body),
+    look: lookOf(av),
     hasClaimedName: claimed,
     nameColor: claimed ? av?.nameColor : undefined,
     isGuest,
@@ -353,14 +377,15 @@ function toProfileExtras(msg: SaveProfileRequest): Record<string, JsonValue> {
     const links = msg.links.filter((l) => l.url !== '')
     extras.links = links.length > 0 ? links : null
   }
-  if (msg.info !== undefined) {
+  const info = msg.infoPatch ?? msg.info
+  if (info !== undefined) {
     for (const [wireKey, profileKey] of Object.entries(INFO_KEYS) as Array<[keyof ProfileInfo, string]>) {
-      set(profileKey, msg.info[wireKey]?.trim())
+      if (msg.infoPatch === undefined || info[wireKey] !== undefined) set(profileKey, info[wireKey]?.trim())
     }
-    set('birthDate', fromIsoDate(msg.info.birthdate))
-    // Drop the all-lowercase key an earlier build of this HUD may have written, so a stale value
-    // can't sit alongside the one unity-explorer reads.
-    extras.birthdate = null
+    if (msg.infoPatch === undefined || info.birthdate !== undefined) {
+      set('birthDate', fromIsoDate(info.birthdate))
+      extras.birthdate = null // Also clear the legacy spelling when editing the birthday.
+    }
   }
   return extras
 }
@@ -373,18 +398,25 @@ export function registerProfile(ctx: Ctx): void {
   })
 
   ctx.on('saveProfile', async (msg) => {
+    const accountChanged = (): void => ctx.send({
+      kind: 'profileSaved', requestId: msg.requestId, ok: false, accountChanged: true, error: 'The active account changed.'
+    })
     const player = getPlayer()
     if (player == null) {
-      ctx.send({ kind: 'profileSaved', ok: false, error: 'Not signed in yet.' })
+      if (msg.address !== undefined) return accountChanged()
+      ctx.send({ kind: 'profileSaved', requestId: msg.requestId, ok: false, error: 'Not signed in yet.' })
       return
     }
 
+    if (msg.address !== undefined && profileKey(msg.address) !== profileKey(player.userId)) {
+      return accountChanged()
+    }
     // the account can change while this waits; the edit and its answers belong to this one only
-    const signedOut = (): boolean => getPlayer()?.userId !== player.userId
+    const isCurrent = identity.session(() => getPlayer()?.userId ?? null)
     const data: SetAvatarData = {}
-    if (msg.name !== undefined) {
+    if (msg.name) {
       const owned = await fetchOwnedNames(player.userId).catch(() => [])
-      if (signedOut()) return
+      if (!isCurrent()) return accountChanged()
       // An empty bodyShapeUrn and null colors mean "leave the avatar alone" — the name is the only
       // thing this edit touches, and the Backpack owns the rest.
       data.base = { skinColor: null, eyesColor: null, hairColor: null, bodyShapeUrn: '', name: msg.name, talking: null }
@@ -394,58 +426,68 @@ export function registerProfile(ctx: Ctx): void {
     if (Object.keys(extras).length > 0) data.profileExtras = extras
     if (msg.nameColor !== undefined) data.nameColor = { ...msg.nameColor, clear: false }
     if (data.base == null && data.profileExtras == null && data.nameColor == null) {
-      ctx.send({ kind: 'profileSaved', ok: true })
+      ctx.send({ kind: 'profileSaved', requestId: msg.requestId, ok: true })
       return
     }
 
     try {
-      // setAvatar resolves only once the engine has deployed the new profile version (guests
-      // resolve immediately — they have no catalyst presence to deploy to), so a rejection here
-      // is a genuinely failed save and the HUD must not keep showing the edit as if it stuck.
       await BevyApi.setAvatar(data)
     } catch (e) {
-      if (signedOut()) return
-      // a save that a later one replaced settles nothing: the later one carries it
-      if (!String(e).includes('cancelled')) profileSaveSettled(false)
+      if (!isCurrent() || (e != null && typeof e === 'object' && 'accountChanged' in e && e.accountChanged === true)) return accountChanged()
       console.error('[profile] save failed', e)
-      ctx.send({ kind: 'profileSaved', ok: false, error: e instanceof Error ? e.message : String(e) })
+      const snapshot = e != null && typeof e === 'object' && 'profile' in e ? e.profile : undefined
+      const matchesOwner = (profile: unknown): profile is SerializedProfile =>
+        profile != null && typeof profile === 'object' && 'ethAddress' in profile &&
+        typeof profile.ethAddress === 'string' && profileKey(profile.ethAddress) === profileKey(player.userId)
+      const committed = snapshot === null || matchesOwner(snapshot) ? snapshot : await fetchProfile(player.userId)
+      if (!isCurrent()) return accountChanged()
+      ctx.send({
+        kind: 'profileSaved', requestId: msg.requestId, ok: false, error: e instanceof Error ? e.message : String(e),
+        profile: committed && toProfile(committed, player.userId, player.isGuest, player.name)
+      })
       return
     }
 
-    if (signedOut()) return
-    profileSaveSettled(true)
-    ctx.send({ kind: 'profileSaved', ok: true })
-    // setAvatar amends the engine's own copy of the profile before it resolves, so re-reading it
-    // is the post-save state — no need to fold the edit in by hand.
+    if (!isCurrent()) return accountChanged()
     const av = await fetchProfile(player.userId)
-    if (signedOut()) return
-    ctx.send({ kind: 'profile', profile: toProfile(av, player.userId, player.isGuest, player.name) })
+    if (!isCurrent()) return accountChanged()
+    ctx.send({
+      kind: 'profileSaved', requestId: msg.requestId, ok: true, profile: av && toProfile(av, player.userId, player.isGuest, player.name)
+    })
   })
 
   // The page marks its world-entry profile fetch done as soon as it ASKS, so an answer of `null`
   // costs it the profile for the whole session. `getPlayer()` is the scene's view of the player
   // CRDT, which lags world entry by a good few hundred frames, so a request that arrives in that
   // window is held rather than answered — the page only ever hears a profile it can use.
-  let wanted = false
+  const playerAddress = (): string | null => getPlayer()?.userId ?? null
+  let wanted: (() => boolean) | undefined
+  // A read invalidated by logout can serve a different player. Reading the same wallet again
+  // requires an explicit request from its new login, because the scene can still see it on logout.
+  let retryAfter: string | undefined
   let inFlight = false
   const answerProfile = async (): Promise<void> => {
     const player = getPlayer()
     if (player == null || inFlight) return
-    wanted = false
+    if (!wanted?.() && (retryAfter === undefined || retryAfter === profileKey(player.userId))) return
+    wanted = undefined
+    retryAfter = undefined
     inFlight = true
     try {
+      const isCurrent = identity.session(playerAddress)
       const av = await fetchProfile(player.userId)
-      ctx.send({ kind: 'profile', profile: toProfile(av, player.userId, player.isGuest, player.name) })
+      if (isCurrent()) ctx.send({ kind: 'profile', profile: toProfile(av, player.userId, player.isGuest, player.name) })
+      else retryAfter = profileKey(player.userId)
     } finally {
       inFlight = false
     }
   }
   ctx.on('getProfile', () => {
-    wanted = true
-    void answerProfile()
+    wanted = identity.session(playerAddress)
+    return answerProfile()
   })
   ctx.push(() => {
-    if (wanted) void answerProfile()
+    if (wanted || retryAfter !== undefined) void answerProfile()
   })
 
   // The engine tells us when any profile it holds moves to a new version; the page decides what
@@ -467,32 +509,31 @@ export function registerProfile(ctx: Ctx): void {
     }
     const me = getPlayer()
     const isSelf = me != null && me.userId.toLowerCase() === msg.address.toLowerCase()
-    const [av, badges] = await Promise.all([
+    const [av, badges, official] = await Promise.all([
       fetchProfile(msg.address),
-      fetchBadges(msg.address, isSelf).catch(() => undefined)
+      fetchBadges(msg.address, isSelf).catch(() => undefined),
+      officialWallets()
     ])
     if (av == null && badges == null) {
       reply(null)
       return
     }
-    // Your OWN passport: read the live avatar (getPlayer()) so it matches the Backpack exactly.
-    // Other users have no live source (getPlayer(userId) only resolves nearby avatars), so they
-    // read the equipment their deployed profile lists.
-    const wearableUrns = isSelf ? (me.wearables ?? []).map(String) : (av?.avatar?.wearables ?? [])
-    // Through equippedSlots, not me.emotes: the bevy runtime leaves a fresh profile's wheel empty
-    // and the emote wheel fills it with the 10 base emotes, so reading the raw array would show an
-    // empty Equipped Emotes section in your own passport while the wheel shows ten.
-    const emoteEntries = isSelf
-      ? equippedSlots(me.emotes).map((urn, slot) => ({ slot, urn }))
-      : (av?.avatar?.emotes ?? [])
+    const wearableUrns = av?.avatar?.wearables ?? []
+    // A fresh player's empty wheel shows the base emotes. Use the committed slots even while
+    // the live avatar previews an equipment change.
+    const slots = av?.avatar?.emotes ?? []
+    const emoteEntries = isSelf && !slots.some(({ urn }) => urn !== '')
+      ? equippedSlots([]).map((urn, slot) => ({ slot, urn }))
+      : slots
     const [equippedWearables, equippedEmotes] = await Promise.all([
       // Only our OWN urns go through resolveEquippedSet (it indexes tokens for the equip handler);
       // shopUrls because the passport is the only surface that renders a SHOP action.
-      (isSelf ? resolveEquippedSet : resolveWearables)(wearableUrns, { shopUrls: true }).catch(() => undefined),
+      (isSelf ? resolveEquippedSet : resolveWearables)(wearableUrns, { shopUrls: true, dropFailed: true }).catch(() => undefined),
       resolveEquippedEmotes(emoteEntries).catch(() => undefined)
     ])
     const profile: Profile = {
       ...toProfile(av, msg.address, false, av?.name ?? msg.address),
+      official: official.has(msg.address.toLowerCase()),
       badges: badges?.badges,
       equippedWearables,
       equippedEmotes

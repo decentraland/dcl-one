@@ -77,9 +77,9 @@ pub fn parse_verification(v: &Value) -> Result<ManaPaymentVerification, ApiError
                 to: field("to")?,
                 value_wei: field("valueWei")?,
                 block: TransferBlock {
-                    number: number("blockNumber")?.max(0) as u64,
+                    number: u64::try_from(number("blockNumber")?).unwrap_or(0),
                     timestamp: number("blockTimestamp")?,
-                    confirmations: number("confirmations")?.max(0) as u64,
+                    confirmations: u64::try_from(number("confirmations")?).unwrap_or(0),
                 },
             })
         }
@@ -486,25 +486,7 @@ impl ReleaseWorker {
         if !self.broker.configured() {
             return Ok(0);
         }
-        let due: Vec<DueGrant> = sqlx::query(
-            "SELECT id, grantee_address, urn, token_id, collection \
-             FROM shop.usage_grants \
-             WHERE status = 'active' AND unlock_at <= $1 \
-             ORDER BY id LIMIT $2",
-        )
-        .bind(now())
-        .bind(RELEASE_BATCH_LIMIT)
-        .fetch_all(&self.credits.pool)
-        .await?
-        .into_iter()
-        .map(|r| DueGrant {
-            id: r.get("id"),
-            buyer: r.get("grantee_address"),
-            urn: r.get("urn"),
-            token_id: r.get("token_id"),
-            collection: r.get("collection"),
-        })
-        .collect();
+        let due = release_batch(&self.credits.pool, now()).await?;
 
         let mut released = 0usize;
         for g in due {
@@ -538,19 +520,13 @@ impl ReleaseWorker {
             }
         };
 
-        let flipped = sqlx::query(
-            "UPDATE shop.usage_grants SET status = 'released' WHERE id = $1 AND status = 'active'",
-        )
-        .bind(g.id)
-        .execute(&self.credits.pool)
-        .await;
-        match flipped {
-            Ok(res) if res.rows_affected() > 0 => {
+        match mark_grant_released(&self.credits.pool, g.id, &idem).await {
+            Ok(marked) if marked > 0 => {
                 tracing::info!(grant_id = g.id, urn = %g.urn, tx_hash = %tx_hash, "escrow grant released to buyer at unlock");
                 true
             }
             Ok(_) => {
-                tracing::info!(grant_id = g.id, urn = %g.urn, "release: grant already released or revoked; idempotent no-op");
+                tracing::info!(grant_id = g.id, urn = %g.urn, "release: grant already released or revoked, or its release no longer stands; nothing to mark");
                 true
             }
             Err(e) => {
@@ -559,6 +535,27 @@ impl ReleaseWorker {
             }
         }
     }
+}
+
+/// Marks the grant `released` once its release under `idem` is sent. Fenced
+/// on that release still standing (`sent` or `confirmed`): a release the
+/// reconciler released as dead between the send and this mark leaves the
+/// grant `active`, and the next tick sends it again.
+async fn mark_grant_released(
+    pool: &sqlx::PgPool,
+    grant_id: i64,
+    idem: &str,
+) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE shop.usage_grants SET status = 'released' WHERE id = $1 AND status = 'active' \
+         AND EXISTS (SELECT 1 FROM shop.escrow_actions \
+                     WHERE idempotency_key = $2 AND status IN ('sent', 'confirmed'))",
+    )
+    .bind(grant_id)
+    .bind(idem)
+    .execute(pool)
+    .await?
+    .rows_affected())
 }
 
 #[cfg(test)]
@@ -662,5 +659,107 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ApiError::NotImplemented(_)), "{err:?}");
+    }
+}
+
+async fn release_batch(
+    pool: &sqlx::PgPool,
+    clock: chrono::NaiveDateTime,
+) -> Result<Vec<DueGrant>, sqlx::Error> {
+    let mut sweep = crate::worker_progress::Sweep::begin(pool, "escrow_release", 0).await?;
+    let mut rows = Vec::new();
+    for _ in 0..2 {
+        if sweep.position >= sweep.ceiling {
+            sweep.position = 0;
+            sweep.ceiling = sqlx::query_scalar("SELECT COALESCE(max(id), 0) FROM shop.usage_grants WHERE status = 'active' AND unlock_at <= $1")
+                .bind(clock).fetch_one(&mut *sweep.tx).await?;
+        }
+        rows = sqlx::query("SELECT id, grantee_address, urn, token_id, collection FROM shop.usage_grants WHERE status = 'active' AND unlock_at <= $1 AND id > $2 AND id <= $3 ORDER BY id LIMIT $4")
+            .bind(clock).bind(sweep.position).bind(sweep.ceiling).bind(RELEASE_BATCH_LIMIT).fetch_all(&mut *sweep.tx).await?;
+        if let Some(last) = rows.last() {
+            sweep.position = last.get("id");
+            break;
+        }
+        sweep.position = sweep.ceiling;
+    }
+    sweep.commit().await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| DueGrant {
+            id: r.get("id"),
+            buyer: r.get("grantee_address"),
+            urn: r.get("urn"),
+            token_id: r.get("token_id"),
+            collection: r.get("collection"),
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    /// A release the reconciler released as dead before the worker marks its
+    /// grant leaves the grant `active`, so the next tick sends it again.
+    #[tokio::test]
+    async fn a_grant_is_marked_released_only_while_its_release_stands() {
+        let Some(db) = crate::test_db::OwnDatabase::create("grant_release_fence").await else {
+            return;
+        };
+        let grant: i64 = sqlx::query_scalar("INSERT INTO shop.usage_grants (grantee_address, urn, category, unlock_at, token_id, collection) VALUES ('0x0000000000000000000000000000000000000001', 'urn:fence', 'wearable', timezone('UTC', now()) - interval '1 hour', '1', '0x0000000000000000000000000000000000000002') RETURNING id").fetch_one(&db.pool).await.unwrap();
+        let idem = format!("release:grant:{grant}");
+        sqlx::query("INSERT INTO shop.escrow_actions (idempotency_key, action, chain_id, status) VALUES ($1, 'release', 137, 'error')").bind(&idem).execute(&db.pool).await.unwrap();
+        assert_eq!(
+            mark_grant_released(&db.pool, grant, &idem).await.unwrap(),
+            0
+        );
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM shop.usage_grants WHERE id = $1")
+                .bind(grant)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            status, "active",
+            "a released-as-dead release does not mark the grant"
+        );
+        sqlx::query("UPDATE shop.escrow_actions SET status = 'sent' WHERE idempotency_key = $1")
+            .bind(&idem)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            mark_grant_released(&db.pool, grant, &idem).await.unwrap(),
+            1
+        );
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn release_sweep_reaches_ready_tail_and_retries_after_continuous_arrivals() {
+        let Some(db) = crate::test_db::OwnDatabase::create("release_sweep").await else {
+            return;
+        };
+        sqlx::query("INSERT INTO shop.usage_grants (grantee_address, urn, category, unlock_at, token_id, collection) SELECT '0x0000000000000000000000000000000000000001', 'urn:' || n, 'wearable', timezone('UTC', now()) - interval '1 hour', CASE WHEN n = 51 THEN '1' END, '0x0000000000000000000000000000000000000001' FROM generate_series(1, 51) n").execute(&db.pool).await.unwrap();
+        let first = release_batch(&db.pool, now()).await.unwrap();
+        assert_eq!(first.len(), 50);
+        assert!(first.iter().all(|g| g.token_id.is_none()));
+        // Selection committed, process died before attempting the prefix.
+        // New arrivals must not keep pushing its retry horizon away.
+        for expected in [51, 1, 51] {
+            sqlx::query("INSERT INTO shop.usage_grants (grantee_address, urn, category, unlock_at) SELECT '0x0000000000000000000000000000000000000001', 'new:' || n, 'wearable', timezone('UTC', now()) - interval '1 hour' FROM generate_series(1, 60) n").execute(&db.pool).await.unwrap();
+            let next = release_batch(&db.pool, now()).await.unwrap();
+            assert_eq!(next[0].id, expected);
+            if expected == 51 {
+                assert_eq!(next[0].token_id.as_deref(), Some("1"));
+            }
+        }
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM shop.usage_grants WHERE status = 'active'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 231, "selection must retain every pending obligation");
+        db.drop().await;
     }
 }

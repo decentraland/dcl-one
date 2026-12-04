@@ -21,9 +21,10 @@ use bevy_console::ConsoleCommand;
 use common::structs::AudioSettings;
 use common::{
     rpc::RpcStreamSender,
+    scrub::credentials,
     sets::SceneSets,
     structs::{ClientWindowFocus, SystemAudio},
-    util::{redact_access_token, AsH160},
+    util::AsH160,
 };
 use console::{AddDebugSection, DebugInput, DebugInputKind, DebugSection, DoAddConsoleCommand};
 #[cfg(not(target_arch = "wasm32"))]
@@ -422,7 +423,7 @@ pub struct VoiceChat {
 }
 
 impl VoiceChat {
-    /// The state as the HUD sees it; the mic shows off while the client window lacks focus.
+    /// The call's state; `mic_enabled` is false while `focus` is `NoFocus`.
     pub fn snapshot(
         &self,
         mic: &CallMic,
@@ -528,6 +529,9 @@ fn action_input(action: &VoiceChatAction) -> Result<Input, String> {
         VoiceChatAction::PromoteSpeaker { address: a } => Input::PromoteSpeaker(address(a)?),
         VoiceChatAction::DemoteSpeaker { address: a } => Input::DemoteSpeaker(address(a)?),
         VoiceChatAction::KickPlayer { address: a } => Input::KickPlayer(address(a)?),
+        VoiceChatAction::MuteSpeaker { address: a, muted } => {
+            Input::MuteSpeaker(address(a)?, *muted)
+        }
         VoiceChatAction::RejectSpeakRequest { address: a } => {
             Input::RejectSpeakRequest(address(a)?)
         }
@@ -582,7 +586,8 @@ fn drive_voice_chat(
     mut commands: Commands,
     mut voice: ResMut<VoiceChat>,
     mut call_mic: ResMut<CallMic>,
-    focus: Res<ClientWindowFocus>,
+    focus: crate::livekit::mic::MicrophoneFocus,
+    mut last_focus: Local<Option<ClientWindowFocus>>,
     mut inputs: ResMut<VoiceInputs>,
     mut system_api: EventReader<SystemApi>,
     mut social_events: EventReader<VoiceEventReceived>,
@@ -639,7 +644,7 @@ fn drive_voice_chat(
 
     // the social service
     for VoiceEventReceived(event) in social_events.read() {
-        debug!(target: "comms::voice_chat", "social event {}", redact_access_token(&format!("{event:?}")));
+        debug!(target: "comms::voice_chat", "social event {}", credentials(&format!("{event:?}")));
         match event {
             VoiceEvent::Connected => inputs.0.push_back(Input::SocialConnected),
             VoiceEvent::Disconnected => inputs.0.push_back(Input::SocialDisconnected),
@@ -670,7 +675,7 @@ fn drive_voice_chat(
         let mut pending = std::mem::take(&mut voice.pending);
         pending.retain_mut(|p| match (p.0)() {
             Some(reply) => {
-                debug!(target: "comms::voice_chat", "reply {}", redact_access_token(&format!("{reply:?}")));
+                debug!(target: "comms::voice_chat", "reply {}", credentials(&format!("{reply:?}")));
                 inputs.0.push_back(Input::Reply(reply));
                 false
             }
@@ -792,7 +797,7 @@ fn drive_voice_chat(
     // the query cannot see a room spawned by an earlier effect of this drive
     let mut spawned: Option<Entity> = None;
     for effect in effects {
-        debug!(target: "comms::voice_chat", "effect {}", redact_access_token(&format!("{effect:?}")));
+        debug!(target: "comms::voice_chat", "effect {}", credentials(&format!("{effect:?}")));
         match effect {
             Effect::Rpc(rpc) => {
                 let (query, pending) = query(rpc);
@@ -814,7 +819,7 @@ fn drive_voice_chat(
                     commands.entity(entity).despawn();
                 }
                 let Some(("livekit", address)) = url.split_once(':') else {
-                    warn!(target: "comms::voice_chat", "unsupported voice adapter `{}`", redact_access_token(&url));
+                    warn!(target: "comms::voice_chat", "unsupported voice adapter `{}`", credentials(&url));
                     inputs.0.push_back(Input::RoomDisconnected {
                         terminal: true,
                         ending: CallEnding::Refused,
@@ -891,15 +896,14 @@ fn drive_voice_chat(
     if voice.state_streams.iter().any(|s| s.is_closed()) {
         voice.state_streams.retain(|s| !s.is_closed());
     }
-    let dirty = force_snapshot
-        || changed
-        || connection_changed
-        || call_mic.is_changed()
-        || focus.is_changed();
+    let mic_focus = focus.get();
+    let focus_changed = last_focus.replace(mic_focus) != Some(mic_focus);
+    let dirty =
+        force_snapshot || changed || connection_changed || call_mic.is_changed() || focus_changed;
     if voice.state_streams.is_empty() || !dirty {
         return;
     }
-    let snapshot = voice.snapshot(&call_mic, *focus, &participants);
+    let snapshot = voice.snapshot(&call_mic, mic_focus, &participants);
     for sender in &voice.state_streams {
         let _ = sender.send(snapshot.clone());
     }
@@ -1044,6 +1048,8 @@ enum VoiceSubcommand {
     Demote { address: String },
     /// Remove a participant from the stream.
     Kick { address: String },
+    /// Mark a speaker muted (`on`) or unmuted (`off`).
+    Mute { address: String, state: String },
     /// Turn down a request to speak.
     Deny { address: String },
 }
@@ -1090,6 +1096,9 @@ fn voice_command(mut input: ConsoleCommand<VoiceCommand>, mut events: EventWrite
         VoiceSubcommand::Kick { address: a } => {
             address(a).map(|address| VoiceChatAction::KickPlayer { address })
         }
+        VoiceSubcommand::Mute { address: a, state } => address(a).and_then(|address| {
+            switch(&state, "on", "off").map(|muted| VoiceChatAction::MuteSpeaker { address, muted })
+        }),
         VoiceSubcommand::Deny { address: a } => {
             address(a).map(|address| VoiceChatAction::RejectSpeakRequest { address })
         }
@@ -1107,6 +1116,8 @@ fn voice_command(mut input: ConsoleCommand<VoiceCommand>, mut events: EventWrite
 mod tests {
     use std::time::Duration;
 
+    use common::structs::AudioSettings;
+
     use super::*;
 
     fn app() -> App {
@@ -1117,6 +1128,7 @@ mod tests {
             .init_resource::<VoiceChat>()
             .init_resource::<CallMic>()
             .insert_resource(ClientWindowFocus::Focused)
+            .init_resource::<AudioSettings>()
             .init_resource::<VoiceInputs>()
             .init_resource::<SocialClient>()
             .init_resource::<Wallet>()
@@ -1242,6 +1254,23 @@ mod tests {
             .resource_mut::<Time>()
             .advance_by(Duration::from_secs_f64(secs));
         app.update();
+    }
+
+    #[test]
+    fn a_mute_speaker_action_names_the_speaker_and_the_flag() {
+        let speaker = "0x0000000000000000000000000000000000000005";
+        assert_eq!(
+            action_input(&VoiceChatAction::MuteSpeaker {
+                address: speaker.to_owned(),
+                muted: true,
+            }),
+            Ok(Input::MuteSpeaker(speaker.as_h160().unwrap(), true))
+        );
+        assert!(action_input(&VoiceChatAction::MuteSpeaker {
+            address: "nobody".to_owned(),
+            muted: false,
+        })
+        .is_err());
     }
 
     #[test]

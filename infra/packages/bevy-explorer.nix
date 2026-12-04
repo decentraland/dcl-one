@@ -25,6 +25,7 @@ let
   # their dummy, with the third-party trees laid over them by directory.
   ownFiles = [
     workspace
+    (root + /library/explorer-core/features/shop/commerceWire.json)
     (root + /library/protocol/proto)
     (root + /library/vendor/rusty_enet)
     (root + "/${explorerDir}/vendor")
@@ -48,7 +49,6 @@ let
     "${workspaceDir}/vendor/basisu"
     "${explorerDir}/vendor/rpc-rust"
     "${explorerDir}/vendor/bevy_dui"
-    "${explorerDir}/vendor/boimp"
   ] tree;
   thirdParty = patchedSources // inTree;
 

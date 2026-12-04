@@ -72,8 +72,18 @@ export async function showSaveDialog(opts: Partial<SaveDialogOptions>): Promise<
   return canceled || !filePath ? null : filePath;
 }
 
+const EXTERNAL_SCHEMES = new Set(['https:', 'mailto:', 'decentraland:']);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
+
+const isOpenable = ({ protocol, hostname }: URL) =>
+  EXTERNAL_SCHEMES.has(protocol) || (protocol === 'http:' && LOOPBACK_HOSTS.has(hostname));
+
+/** Opens an https, mailto, `decentraland://` or loopback http link with the OS; rejects any other. */
 export async function openExternal(url: string) {
-  shell.openExternal(url);
+  if (!URL.canParse(url) || !isOpenable(new URL(url))) {
+    throw new Error('Refused to open a link outside the allowed schemes');
+  }
+  await shell.openExternal(url);
 }
 
 /**
@@ -96,11 +106,24 @@ export async function copyToClipboard(text: string) {
   await clipboard.writeText(text);
 }
 
+// A dialog opened in one window by a press in another (the detached chat's Record button) is
+// otherwise behind the window the user is looking at.
+export async function focusWindow(sender: Electron.WebContents) {
+  const window = BrowserWindow.fromWebContents(sender);
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.focus();
+}
+
 export async function logDeployment(entry: DeploymentLogEntry): Promise<void> {
   if (entry.outcome === 'published') {
     log.info(
       `[Deploy] Published "${entry.title}" to ${entry.target} at ${entry.baseParcel}: ${entry.rootCID}`,
     );
+  } else if (entry.outcome === 'status') {
+    const message = `[Deploy] Asset bundle status of ${entry.rootCID} from ${entry.registry}: ${entry.result}`;
+    if (entry.result === 'polling' || entry.result === 'complete') log.info(message);
+    else log.warn(message);
   } else {
     log.warn(`[Deploy] Publish failed: ${entry.error}`);
   }
@@ -119,4 +142,32 @@ export async function logRendererError(entry: RendererErrorLogEntry): Promise<vo
   const error = cap(String(entry.error));
   const componentStack = entry.componentStack && cap(String(entry.componentStack));
   log.error(`[ErrorBoundary:${boundary}] ${error}${componentStack ? `\n${componentStack}` : ''}`);
+}
+
+/** Picks up an identity through the desktop process, which has no browser Origin. */
+export async function fetchAuthIdentity(baseUrl: string, id: string, verifier: string) {
+  const url = new URL(baseUrl);
+  const path = url.pathname.replace(/\/+$/, '');
+  const relayHost = /^auth-api\.decentraland\.(org|zone|today)$/.test(url.hostname) && !path;
+  const oneGateway = url.hostname === 'dcl.dev' && path === '/auth-api';
+  if (
+    url.protocol !== 'https:' ||
+    url.port ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !(relayHost || oneGateway) ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ||
+    !/^[a-zA-Z0-9_-]{43}$/.test(verifier)
+  ) {
+    throw new Error('Invalid identity pickup');
+  }
+  url.pathname = `${path}/identities/${id}`;
+  const response = await fetch(url, {
+    headers: { 'x-identity-verifier': verifier },
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
+  });
+  return { status: response.status, body: response.ok ? await response.text() : '' };
 }

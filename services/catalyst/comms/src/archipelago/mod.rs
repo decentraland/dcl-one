@@ -13,6 +13,8 @@ pub mod control_v4;
 pub mod enforcement;
 pub mod feed;
 pub mod handlers;
+pub mod logins;
+pub mod metrics;
 pub mod observations;
 mod reconciliation;
 pub mod registry;
@@ -48,9 +50,11 @@ pub fn hash_dynamic(bytes: &[u8]) -> [u8; 32] {
 /// with the rest. A test hands in a gatekeeper over an in-process bus and drives the feed
 /// through it. The gatekeeper's island subscriber starts afterwards, with the returned state
 /// as its sockets (`CommsState::start_island_feed`).
+/// `logins` is credited for every wallet that completes the challenge handshake.
 pub async fn build_state(
     settings: Settings,
     gatekeeper: crate::gatekeeper::SharedState,
+    logins: Arc<dyn crate::interfaces::LoginRecorder>,
     jobs: &Jobs,
 ) -> Result<AppState> {
     let pool = gatekeeper.pool.clone();
@@ -104,7 +108,6 @@ pub async fn build_state(
         statistics,
         _statistics_subscription: statistics_subscription,
         observations,
-        connector_metrics: crate::stats::runtime::Metrics::from_env(),
         started_at: std::time::Instant::now(),
         started: std::sync::atomic::AtomicBool::new(false),
         sockets: Arc::new(tokio::sync::Semaphore::new(
@@ -135,6 +138,7 @@ pub async fn build_state(
         replica_id,
         ban_checker,
         deny_list,
+        logins: logins::LoginCredits::start(logins, jobs),
     });
     feed::start(&state, jobs);
     Ok(state)
@@ -143,6 +147,7 @@ pub async fn build_state(
 /// The connected-wallet moderation sweep.
 pub fn spawn_jobs(state: &AppState, jobs: &Jobs) {
     state.enforcement.spawn_jobs(jobs);
+    metrics::start_metrics(state, jobs);
 }
 
 /// Routes for the shared root, complete Stats host, and distinct connector host.
@@ -156,7 +161,6 @@ pub fn mounts(
     state: AppState,
     primary: bool,
     settings: crate::stats::http::Settings,
-    matcher: Arc<dyn crate::stats::http::MetricsMatcher>,
     denylist: Arc<crate::content::Denylist>,
 ) -> Mounts {
     let statistics = crate::stats::http::State::new(
@@ -167,7 +171,6 @@ pub fn mounts(
         }),
         crate::stats::runtime::Runtime::new(state.clone()),
         settings,
-        matcher,
     );
     let sockets = if primary {
         socket_router(state.clone())
@@ -226,9 +229,14 @@ pub(crate) mod test_support {
         let gatekeeper = Arc::new(comms_state(pool).with_bus(bus).with_ban_status(Arc::new(
             crate::gatekeeper::moderation::test_support::StubBanStatus::default(),
         )));
-        build_state(settings, gatekeeper, jobs)
-            .await
-            .expect("state")
+        build_state(
+            settings,
+            gatekeeper,
+            std::sync::Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
+            jobs,
+        )
+        .await
+        .expect("state")
     }
 
     /// `settings` over `bus` with the gatekeeper's island subscriber running on `jobs` and
@@ -344,7 +352,7 @@ mod tests {
         let ids = [format!("allowed-{tag}"), format!("denied-{tag}")];
         // Synthetic binder rows isolate selected-source policy and metadata rendering.
         for (i, id) in ids.iter().enumerate() {
-            let pointer = format!("{},0", coordinate + i as i32);
+            let pointer = format!("{},0", coordinate + i32::try_from(i).unwrap());
             let metadata = format!(
                 r#"{{"v":{{"scene":{{"base":"{pointer}","parcels":["{pointer}"]}},"display":{{"title":{{"z":1,"a":2}}}}}}}}"#
             );
@@ -355,9 +363,14 @@ mod tests {
         let jobs = crate::jobs::Jobs::new();
         let gatekeeper =
             Arc::new(super::test_support::comms_state(pool.clone()).with_bus(bus.clone()));
-        let state = super::build_state(Settings::for_tests(), gatekeeper, &jobs)
-            .await
-            .unwrap();
+        let state = super::build_state(
+            Settings::for_tests(),
+            gatekeeper,
+            std::sync::Arc::new(crate::interfaces::test_support::RecordedLogins::default()),
+            &jobs,
+        )
+        .await
+        .unwrap();
         let snapshot = Snapshot {
             peers: (0..2)
                 .map(|i| Peer {
@@ -373,13 +386,7 @@ mod tests {
         }
         let denylist = Arc::new(crate::content::Denylist::default());
         denylist.set_operator([ids[1].clone()]);
-        let mounted = mounts(
-            state,
-            false,
-            Default::default(),
-            crate::stats::http::test_support::matcher(),
-            denylist.clone(),
-        );
+        let mounted = mounts(state, false, Default::default(), denylist.clone());
         async fn request(app: Router, method: &str) -> (StatusCode, axum::http::HeaderMap, String) {
             let response = app
                 .oneshot(
@@ -504,7 +511,6 @@ mod tests {
             state,
             false,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         let response = mounts
@@ -545,7 +551,6 @@ mod tests {
             state,
             true,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         let response = mounts
@@ -606,7 +611,6 @@ mod tests {
             state.clone(),
             true,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         let shared = Router::new()
@@ -770,7 +774,6 @@ mod tests {
             known_peer_and_island().await,
             true,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         for (mount, router) in [("root", &mounts.root), ("stats", &mounts.stats)] {
@@ -811,7 +814,6 @@ mod tests {
             known_peer_and_island().await,
             true,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         for (mount, router) in [("root", &mounts.root), ("stats", &mounts.stats)] {
@@ -833,7 +835,6 @@ mod tests {
             known_peer_and_island().await,
             false,
             Default::default(),
-            crate::stats::http::test_support::matcher(),
             Arc::new(crate::content::Denylist::default()),
         );
         assert_eq!(
