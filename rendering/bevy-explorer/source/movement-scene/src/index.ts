@@ -62,7 +62,7 @@ function pickRandom(pool: string[]): string {
 // a footstep. Native config: walk.(0.41, 0.91), run.(0.21, 0.54).
 const WALK_STEP_TIMES = [0.41, 0.91];
 const RUN_STEP_TIMES = [0.21, 0.54];
-const FOOTSTEPS: Record<string, [number[], string[]]> = {
+export const FOOTSTEPS: Record<string, [number[], string[]]> = {
   [LOCOMOTION.walk]: [WALK_STEP_TIMES, WALK_STEP_SOUNDS],
   [LOCOMOTION.jog]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
   [LOCOMOTION.run]: [RUN_STEP_TIMES, RUN_STEP_SOUNDS],
@@ -230,7 +230,7 @@ function glidePoseAnimation(horizontalSpeed: number, entered: boolean): Movement
 // ignored so a scrubbing clip can't fire a storm of sounds. A genuine loop
 // wrap is distinguished from backward play by requiring the apparent reverse
 // jump to span more than half the clip.
-function stepTriggered(prev: number, cur: number, duration: number, triggers: number[]): boolean {
+export function stepTriggered(prev: number, cur: number, duration: number, triggers: number[]): boolean {
   if (cur === prev) return false;
   const isLoopWrap = cur < prev && duration > 0 && prev - cur > duration * 0.5;
   if (cur < prev && !isLoopWrap) return false;

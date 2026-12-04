@@ -78,10 +78,13 @@ movement model:
   sound's event), each at most once every 0.25 s;
 - a ring where an air jump starts, on its press, as its clip starts;
 - dust at a foot on each step of the walk, jog and run clips, on the footstep sound's event, at
-  most once every 0.37 s walking, 0.26 s jogging and 0.2 s running: a jog and a run put a foot
-  down every 0.333 and 0.267 s, and on ticks of 1/30 s that vary by up to 33 ms either way two
-  steps may be heard 66 ms closer than that. Where the puffs fall also depends on the clip times
-  of the footstep sounds. Each foot has two emitters
+  most once every 0.37 s walking, 0.26 s jogging and 0.2 s running. On ticks of 1/30 s that vary
+  by up to 33 ms either way, two steps may be heard 66 ms closer than their clip times. The jog's
+  footstep times, 0.21 and 0.54 s, put its feet down 0.33 and 0.337 s apart, so every jog step
+  puffs. The run plays the same times on its 0.533 s clip, so its feet come down 0.21 and 0.323 s
+  apart, and the 0.2 s least time drops some of the steps 0.21 s after the last: about 14% of the
+  run's steps (8 to 17% over seeded 20 s runs), until the run has footstep times of its own.
+  Each foot has two emitters
   under an entity attached to its bone (`AvatarAttach`), so the dust follows the foot. The step's
   event does not name its foot, so the scene takes the foot further forward along the avatar's
   facing, in the pose the engine writes back to those entities, for the one that comes down; at a
@@ -123,8 +126,9 @@ of the engine's frames after its first tick with the player in the world: the fi
 the engine reports playing an animation that any scene, this one or another, publishes for the
 player. The copies live on while the engine plays none.
 
-Every emitter hangs under the player's entity or under an entity attached to the avatar, so the
-effects hide with the avatar, as where an avatar modifier area hides it.
+Every emitter hangs under the player's entity or under an entity attached to the avatar. Where an
+avatar modifier area hides the avatar, the effects still show; hiding them with it needs an engine
+change.
 
 Other players get no effects: the scene does not see when they jump, land, step or glide.
 
@@ -140,7 +144,7 @@ Two effects have an alternative in `src/locomotion-vfx.ts`, on trial against the
   texels are a grey of 146, not 74. Each starts 0.5 to 1 m behind a line 2 m across the avatar at
   the glider's wing, 2.6 m above its feet, grows back to 3 to 5 m over half its life by a `Tween`
   and thins out over the rest, living 1.2 to 1.6 s. The streaks hang under an entity attached to the
-  avatar, so they move and hide with it; a waiting streak is hidden and has no `Tween`, so it costs
+  avatar, so they move with it; a waiting streak is hidden and has no `Tween`, so it costs
   the engine nothing. While a streak tweens, the engine writes its `Transform` and `TweenState` back
   to the scene every frame: up to 5 streaks at once.
 

@@ -16,10 +16,13 @@ import { LOCOMOTION } from './character-animator'
 export const LANDING_EFFECT_DROP = 0.5
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
 export const DUST_INTERVAL = 0.25
-// s: the least time between two footstep puffs, by the gait of the clip that steps. A jog and a run put a foot down every
-// half of their clip (0.333 and 0.267 s at their gait's speed), and the scene hears a step on the first tick after it:
-// with ticks of 1/30 s that vary by up to 33 ms, a step heard up to 66 ms late and the next heard on time come half a
-// clip less 66 ms apart. Each gait's least time stays under that, so it holds back no step of the clip.
+// s: the least time between two footstep puffs, by the gait of the clip that steps. The scene hears a step on the first
+// tick after its clip time, and with ticks of 1/30 s that vary by up to 33 ms, a step heard up to 66 ms late and the
+// next heard on time come 66 ms closer than their clip times. The jog's steps, at 0.21 and 0.54 s of its 0.667 s clip,
+// come 0.33 and 0.337 s apart, and its least time stays under 0.33 s less 66 ms, so it holds back no jog step. The run
+// plays the same step times on its 0.533 s clip, so its feet come down 0.21 and 0.323 s apart: its least time holds back
+// some of the steps 0.21 s after the last (about 14% of the run's steps on uneven ticks) until the run's footstep times
+// are its own.
 export const STEP_INTERVAL: Record<string, number> = {
   [LOCOMOTION.walk]: 0.37, [LOCOMOTION.jog]: 0.26, [LOCOMOTION.run]: 0.2,
 }
@@ -230,7 +233,7 @@ export const DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_B
 // Air jumps come at least AIR_JUMP_COOLDOWN (0.32 s) apart, so three slots hold every ring while a ring holds its slot
 // less than 0.96 s: 0.2 s plus at most three ticks stays under that for ticks up to 0.25 s, the longest the scene runs.
 export const RING: BurstEffect = { particles: RING_PARTICLES, rotation: UP, poolSize: 3 };
-// A footstep's puff, the jump's, from two emitters on each foot. Steps come at least a STEP_INTERVAL apart (0.2 s
+// A footstep's puff, the jump's, from two emitters on each foot. Puffs come at least a STEP_INTERVAL apart (0.2 s
 // running), and the scene usually picks the feet in turn, but it may pick the same foot on two steps in a row (a sharp
 // turn, a stair): two emitters on each foot hold every puff while a puff holds its slot less than two STEP_INTERVALs
 // (0.4 s), for ticks up to 1/15 s. A puff that finds both of its foot's emitters busy is dropped.
@@ -355,7 +358,7 @@ export const GLIDER_WIND: PBParticleSystem = {
 const BACK = Quaternion.fromEulerDegrees(0, 180, 0);
 
 // The glider's wind: one looping emitter 2 m above the feet, on an entity the engine attaches to the avatar's position, so it
-// follows the avatar and hides with it. It emits while the avatar glides faster than GLIDER_WIND_SPEED across the
+// follows the avatar. It emits while the avatar glides faster than GLIDER_WIND_SPEED across the
 // ground. Once it stops emitting, it stops playing when its last particles are gone: a playing emitter costs the engine
 // a simulation step every frame, even with no particles.
 export class GliderWind implements Wind {

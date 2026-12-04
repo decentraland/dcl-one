@@ -9,10 +9,12 @@ import { AnimationParameters } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
   GLIDER_WIND, GLIDER_WING_HEIGHT, GliderRibbons, GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents,
+  STEP_INTERVAL,
   MovementTick, movementTick, playerInWorld, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, WARM_UP_TIME, warmUpEffects, Wind,
 } from '../src/locomotion-vfx'
 import { UNSEEN_SIZE, unseenRibbon } from '../src/locomotion-vfx' // vfx-ab
-import { LOCOMOTION } from '../src/character-animator'
+import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
+import { FOOTSTEPS, stepTriggered } from '../src/index'
 import { lumpAlpha } from '../tools/textures'
 import { DT, Player } from './player'
 
@@ -272,33 +274,49 @@ test("footstep dust puffs on the footstep's event, at most once a gait's interva
   assert.deepEqual(feet.bursts, [2, 2.38, 2.64, 2.85])
 })
 
-// The ticks of `seconds` of steady stepping, ticks of 1/30 s that vary by up to 33 ms either way, with a foot down
-// every `half` s from `first`: whether each tick hears a step, as the scene hears it from the clip's playback time. The
-// `held` ticks, at a tick's foot-down time, last the longest a tick can (66 ms), and the tick after the next foot-down
-// time comes on it: that step is heard as late as it can be, and the next as early.
+// The ticks of `seconds` of steady stepping in the `src` clip, played at its own rate from its start, the rate of its
+// gait's default speed: whether each tick hears a step, as the scene hears it (index.ts), from the clip's playback time
+// on the last tick and on this one and the clip's footstep times. `dt` gives each tick's length; ticks of 1/30 s vary by
+// up to 33 ms either way.
 const TICK = 1 / 30, JITTER = 0.033
-function stepTicks(half: number, first: number, seconds: number, random: () => number, worst = false): [number, boolean][] {
+function stepTicks(src: string, seconds: number, dt: (now: number) => number): [number, boolean][] {
+  const [times] = FOOTSTEPS[src]
+  const duration = CHARACTER_ANIMATOR.clips[src].length
   const ticks: [number, boolean][] = []
-  let now = 0, next = first
+  let now = 0
   while (now < seconds) {
-    let dt = TICK + (2 * random() - 1) * JITTER
-    if (worst) {
-      const k = Math.round((next - first) / half)
-      // even steps: a tick ends just before the foot-down and the next is the longest; odd steps: a tick ends on it
-      if (k % 2 === 0 && now < next - 1e-4 && now + dt >= next - 1e-4) dt = next - 1e-4 - now
-      else if (k % 2 === 0 && Math.abs(now - (next - 1e-4)) < 1e-9) dt = TICK + JITTER
-      else if (k % 2 === 1 && now < next && now + dt > next) dt = next - now
-    }
-    dt = Math.min(Math.max(dt, TICK - JITTER), TICK + JITTER)
-    now += dt
-    let heard = false
-    while (next <= now) {
-      heard = true
-      next += half
-    }
+    const length = Math.min(Math.max(dt(now), TICK - JITTER), TICK + JITTER)
+    const heard = stepTriggered(now % duration, (now + length) % duration, duration, times)
+    now += length
     ticks.push([now, heard])
   }
   return ticks
+}
+
+// s: when a foot comes down in the `src` clip, from its start, over `seconds`: at each footstep time of each loop, and
+// at the loop's end for a time past it.
+function footDowns(src: string, seconds: number): number[] {
+  const [times] = FOOTSTEPS[src]
+  const duration = CHARACTER_ANIMATOR.clips[src].length
+  const downs: number[] = []
+  for (let loop = 0; loop * duration < seconds; loop++) {
+    for (const t of times) downs.push(loop * duration + Math.min(t, duration))
+  }
+  return downs.sort((a, b) => a - b)
+}
+
+// Ticks of 1/30 s with each step of `parity` heard as late as it can be and the next as early: a tick ends just before
+// the first foot-down and the next lasts the longest a tick can (66 ms); a tick ends on the second foot-down.
+function latestThenEarliest(src: string, seconds: number, parity: number): (now: number) => number {
+  const downs = footDowns(src, seconds + 1)
+  return (now) => {
+    const k = downs.findIndex((d) => d > now + 1e-9)
+    const late = k % 2 === parity, before = downs[k] - 1e-4
+    if (late && Math.abs(now - before) < 1e-9) return TICK + JITTER
+    if (late && now < before && now + TICK >= before) return before - now
+    if (!late && now + TICK > downs[k]) return downs[k] + 1e-6 - now
+    return TICK
+  }
 }
 
 // A seeded random source, the same draws on every run.
@@ -310,26 +328,73 @@ function seeded(seed: number): () => number {
   }
 }
 
-test('steady jogging and running puff at every step, on ticks that vary by up to 33 ms', () => {
-  // a foot comes down every half of the clip: Jog (0.667 s) and Run (0.533 s) at their gait's speed
-  for (const [src, half] of [[LOCOMOTION.jog, 2 / 3 / 2], [LOCOMOTION.run, 32 / 60 / 2]] as const) {
-    for (const [name, ticks] of [
-      ...[1, 2, 3, 4, 5].map((seed) => [`seed ${seed}`, stepTicks(half, 0.1, 20, seeded(seed))] as const),
-      ['the latest step, then the earliest', stepTicks(half, 0.1, 20, () => 0.5, true)] as const,
-    ]) {
-      const feet = new Recorder()
-      const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
-      const heard = ticks.filter(([, h]) => h).map(([now]) => now)
-      const steps = heard.length
-      const closest = Math.min(...heard.slice(1).map((now, i) => now - heard[i]))
-      if (name === 'the latest step, then the earliest') {
-        assert.ok(Math.abs(closest - (half - TICK - JITTER)) < 0.001, `the closest steps, ${closest} s apart`)
-      }
-      for (const [now, heard] of ticks) vfx.update(now, NONE, heard ? step(src) : { src, sounds: [] }, GROUND)
-      assert.ok(steps > 0.9 * 20 / half, `${name}: ${steps} steps heard`)
-      assert.equal(feet.bursts.length, steps, `${src}, ${name}: a puff at each of the ${steps} steps`)
+// Steady stepping in `src` for 20 s, on ticks of 20 seeded draws (`latest: undefined`) and on the two schedules that
+// hear each first or each second step of a pair as late as it can be and the next as early (`latest`: 0 or 1): the
+// steps heard, the puffs and the closest two steps heard.
+type SteadyRun = { name: string; latest?: number; steps: number; puffs: number; closest: number }
+function steadySteps(src: string): SteadyRun[] {
+  const seconds = 20
+  return [
+    ...Array.from({ length: 20 }, (_, i) => {
+      const random = seeded(i + 1)
+      const ticks = stepTicks(src, seconds, () => TICK + (2 * random() - 1) * JITTER)
+      return { name: `seed ${i + 1}`, latest: undefined as number | undefined, ticks }
+    }),
+    ...[0, 1].map((latest) => ({
+      name: `the latest step, then the earliest (${latest})`, latest,
+      ticks: stepTicks(src, seconds, latestThenEarliest(src, seconds, latest)),
+    })),
+  ].map(({ name, latest, ticks }) => {
+    const feet = new Recorder()
+    const vfx = new LocomotionVfx(new Recorder(), new Recorder(), feet, new WindRecorder())
+    for (const [now, heard] of ticks) vfx.update(now, NONE, heard ? step(src) : { src, sounds: [] }, GROUND)
+    const heard = ticks.filter(([, h]) => h).map(([now]) => now)
+    const closest = Math.min(...heard.slice(1).map((now, i) => now - heard[i]))
+    return { name, latest, steps: heard.length, puffs: feet.bursts.length, closest }
+  })
+}
+
+// The closest two steps a `latest` schedule hears: its pair's foot-downs, less the longest a tick can last.
+function closestHeard(src: string, latest: number): number {
+  const downs = footDowns(src, 1)
+  return downs[latest + 1] - downs[latest] - (TICK + JITTER)
+}
+
+test("steady jogging puffs at every step of the scene's footstep times, on ticks that vary by up to 33 ms", () => {
+  // Jog (0.667 s) steps at 0.21 and 0.54 s of its clip: 0.33 and 0.337 s apart
+  assert.deepEqual(footDowns(LOCOMOTION.jog, 1).slice(0, 3).map((d) => Math.round(d * 1000)), [210, 540, 877])
+  for (const { name, latest, steps, puffs, closest } of steadySteps(LOCOMOTION.jog)) {
+    assert.ok(steps > 0.95 * 20 / 0.3335, `${name}: ${steps} steps heard`)
+    if (latest !== undefined) {
+      const expected = closestHeard(LOCOMOTION.jog, latest)
+      assert.ok(Math.abs(closest - expected) < 0.001, `${name}: the closest steps, ${closest} s apart`)
+    }
+    assert.equal(puffs, steps, `${name}: a puff at each of the ${steps} steps`)
+  }
+})
+
+// The run's footstep times are the jog's, 0.21 and 0.54 s, and Run (0.533 s) ends before 0.54 s, so that step plays at
+// the loop's end: its feet come down 0.21 and 0.323 s apart. On uneven ticks the 0.2 s least time holds back some of
+// the steps that come 0.21 s after the last, up to all of them when each is heard as early as it can be after one
+// heard as late; it holds back none of the others.
+test("steady running on the scene's footstep times puffs at 80% of the steps or more, at every other step at the least", () => {
+  assert.deepEqual(footDowns(LOCOMOTION.run, 1).slice(0, 3).map((d) => Math.round(d * 1000)), [210, 533, 743])
+  let steps = 0, puffs = 0
+  for (const run of steadySteps(LOCOMOTION.run)) {
+    assert.ok(run.steps > 0.95 * 20 / (0.533 / 2), `${run.name}: ${run.steps} steps heard`)
+    if (run.latest === undefined) {
+      assert.ok(run.puffs >= 0.8 * run.steps, `${run.name}: ${run.puffs} puffs of ${run.steps} steps`)
+      steps += run.steps
+      puffs += run.puffs
+    } else {
+      const closest = closestHeard(LOCOMOTION.run, run.latest)
+      assert.ok(Math.abs(run.closest - closest) < 0.001, `${run.name}: the closest steps, ${run.closest} s apart`)
+      const least = run.closest < STEP_INTERVAL[LOCOMOTION.run] ? Math.ceil(run.steps / 2) : run.steps
+      assert.ok(run.puffs >= least, `${run.name}: ${run.puffs} puffs of ${run.steps} steps`)
     }
   }
+  // measured: 1287 puffs of 1500 steps, 14% dropped
+  assert.ok(puffs >= 0.85 * steps, `${puffs} puffs of ${steps} steps over the seeds`)
 })
 
 test("a footstep puff the foot's emitter drops does not hold the next step's back", () => {
