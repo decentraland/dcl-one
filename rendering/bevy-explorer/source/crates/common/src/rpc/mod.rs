@@ -514,14 +514,15 @@ pub struct ReadFileResponse {
     pub hash: String,
 }
 
-/// `binary_bytes` for CRDT component payloads, unless `DCL_IPC_BINARY_CRDT=0` (engine and sidecar
-/// share the environment, so both ends agree).
+/// The IPC encoding of a CRDT component payload, for `LWWEntry::data`, `CrdtGOEntry::data` and
+/// any CRDT entry type added beside them: `binary_bytes`, unless `DCL_IPC_BINARY_CRDT=0` (engine
+/// and sidecar share the environment, so both ends agree).
 pub mod crdt_bytes {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     fn binary() -> bool {
         static BINARY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *BINARY.get_or_init(|| std::env::var("DCL_IPC_BINARY_CRDT").map_or(true, |v| v != "0"))
+        crate::util::cached_env_switch(&BINARY, "DCL_IPC_BINARY_CRDT")
     }
 
     pub fn serialize<S: Serializer>(bytes: &Vec<u8>, serializer: S) -> Result<S::Ok, S::Error> {

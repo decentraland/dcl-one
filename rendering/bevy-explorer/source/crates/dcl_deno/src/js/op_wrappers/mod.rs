@@ -23,8 +23,7 @@ pub enum Payload {
 
 pub fn payloads(items: Vec<Vec<u8>>) -> Vec<Payload> {
     static BUFFERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let buffers =
-        *BUFFERS.get_or_init(|| std::env::var("DCL_SCENE_BINARY_OPS").map_or(true, |v| v != "0"));
+    let buffers = common::util::cached_env_switch(&BUFFERS, "DCL_SCENE_BINARY_OPS");
     items
         .into_iter()
         .map(|item| {

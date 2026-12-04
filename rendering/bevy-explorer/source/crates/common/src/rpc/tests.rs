@@ -453,3 +453,25 @@ fn crdt_payload_is_binary_on_the_ipc() {
     let decoded: Entry = rmp_serde::from_slice(&bytes).unwrap();
     assert_eq!(decoded.data, [0, 127, 128, 255]);
 }
+
+// a receiver that expects binary still reads a payload its peer encoded as a list of numbers
+#[test]
+fn a_binary_crdt_receiver_reads_a_payload_encoded_as_a_number_list() {
+    #[derive(Serialize)]
+    struct Numbers {
+        data: Vec<u8>,
+    }
+    #[derive(Deserialize)]
+    struct Binary {
+        #[serde(with = "super::crdt_bytes")]
+        data: Vec<u8>,
+    }
+    let bytes = rmp_encode(&Numbers {
+        data: vec![0, 127, 128, 255],
+    })
+    .unwrap();
+    // fixarray of 1, then a fixarray of 4 integers: 128 and 255 take two bytes each
+    assert_eq!(bytes, [0x91, 0x94, 0, 127, 0xcc, 128, 0xcc, 255]);
+    let decoded: Binary = rmp_serde::from_slice(&bytes).unwrap();
+    assert_eq!(decoded.data, [0, 127, 128, 255]);
+}

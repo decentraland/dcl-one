@@ -1233,6 +1233,22 @@ mod tests {
         assert_eq!(ticks.uint32_value(scope), Some(2));
     }
 
+    // an op's byte payloads reach JS as Uint8Arrays through serde_v8, as a `#[serde]` result does
+    #[test]
+    fn byte_payloads_reach_js_as_uint8arrays() {
+        let (mut runtime, _) = create_runtime(false, false, "test-payloads", Default::default());
+        deno_core::scope!(scope, runtime);
+        let payloads = super::op_wrappers::payloads(vec![vec![1, 2, 255]]);
+        let value = deno_core::serde_v8::to_v8(scope, payloads).unwrap();
+        let array = deno_core::v8::Local::<deno_core::v8::Array>::try_from(value).unwrap();
+        assert_eq!(array.length(), 1);
+        let item = array.get_index(scope, 0).unwrap();
+        let bytes = deno_core::v8::Local::<deno_core::v8::Uint8Array>::try_from(item).unwrap();
+        let mut copy = [0; 3];
+        assert_eq!(bytes.copy_contents(&mut copy), 3);
+        assert_eq!(copy, [1, 2, 255]);
+    }
+
     /// The seal is scoped to the authoritative server on purpose: the desktop client runs on
     /// the user's own machine, and narrowing the change keeps preview and every deployed
     /// scene behaving exactly as they do today. Pinned so the scoping is a decision rather

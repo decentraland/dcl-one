@@ -1175,8 +1175,18 @@ mod join_relative_tests {
     }
 }
 
+/// A switch read from the environment variable `name`: on unless it is set to `0`.
+fn env_switch(name: &str) -> bool {
+    std::env::var(name).map_or(true, |v| v != "0")
+}
+
+/// [`env_switch`] read once into `cached`, for a switch on a hot path.
+pub fn cached_env_switch(cached: &std::sync::OnceLock<bool>, name: &str) -> bool {
+    *cached.get_or_init(|| env_switch(name))
+}
+
 /// A headless server tuning switch, `DCL_HEADLESS_<name>`: on unless set to `0`. Callers gate it
 /// on running without a renderer.
 pub fn headless_switch(name: &str) -> bool {
-    std::env::var(format!("DCL_HEADLESS_{name}")).map_or(true, |v| v != "0")
+    env_switch(&format!("DCL_HEADLESS_{name}"))
 }
