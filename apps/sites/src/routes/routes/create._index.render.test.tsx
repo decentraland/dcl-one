@@ -17,11 +17,13 @@ const landing = vi.hoisted(() => vi.fn((_props: { sid?: string; userId?: string 
 vi.mock("@/features/create-landing/CreateLanding", () => ({ default: landing }));
 vi.mock("@/data/lib/shop/marketplace-access", () => ({ useMarketplaceHere: () => false }));
 vi.mock("@/features/creators/components/SubNav", () => ({ SubNav: () => null }));
+vi.mock("@/data/lib/creators/idle", () => ({ afterLoadIdle: (callback: () => void) => (callback(), () => {}) }));
 
 import CreateRoute from "./create._index";
 
 afterEach(() => {
   cleanup();
+  for (const script of document.querySelectorAll("script[data-intercom]")) script.remove();
   landing.mockClear();
 });
 
@@ -31,7 +33,7 @@ function renderCreate(routeData: { sid?: string } | null) {
       {
         id: "root",
         path: "/",
-        loader: () => ({ sid: "root-sid", analyticsUserId: "0xabc" }),
+        loader: () => ({ sid: "root-sid", analyticsUserId: "0xabc", intercomAppId: "app-example123" }),
         Component: Outlet,
         HydrateFallback: () => null,
         children: [
@@ -80,4 +82,11 @@ it("floats the top bar over the landing's hero", async () => {
 it("renders the site footer", async () => {
   renderCreate(null);
   expect(await screen.findByRole("contentinfo")).toBeTruthy();
+});
+
+it("loads the help chat launcher once the page is idle, also after a client navigation", async () => {
+  renderCreate(null);
+  await waitFor(() =>
+    expect([...document.querySelectorAll<HTMLScriptElement>("script[data-intercom]")].map((script) => script.dataset.intercom)).toEqual(["app-example123"]),
+  );
 });

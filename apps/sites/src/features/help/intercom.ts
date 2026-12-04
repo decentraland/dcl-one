@@ -7,6 +7,8 @@ import { useEffect, useMemo, useState } from "react";
 
 export type IntercomSettings = {
   readonly alignment?: "left" | "right";
+  /** The launcher's distance from the bottom of the window, in pixels. */
+  readonly vertical_padding?: number;
 };
 
 type IntercomFn = (...args: unknown[]) => void;
@@ -90,16 +92,21 @@ export function showIntercom(): boolean {
 
 /** Enable chat only after the workspace accepts this visitor's session. */
 export function useIntercom(appId: string, settings: IntercomSettings, wallet?: string | null) {
-  const { alignment } = settings;
+  const { alignment, vertical_padding } = settings;
   const session = useMemo(
-    () => ({ app_id: appId, alignment, ...(wallet ? { Wallet: wallet } : {}) }),
-    [appId, alignment, wallet],
+    () => ({
+      app_id: appId,
+      alignment,
+      ...(vertical_padding === undefined ? {} : { vertical_padding }),
+      ...(wallet ? { Wallet: wallet } : {}),
+    }),
+    [appId, alignment, vertical_padding, wallet],
   );
   const [readySession, setReadySession] = useState<typeof session | null>(null);
   useEffect(() => {
     if (!session.app_id) return;
     let active = true;
-    loadIntercom(session.app_id, { alignment: session.alignment })
+    loadIntercom(session.app_id, { alignment: session.alignment, vertical_padding: session.vertical_padding })
       .then(() => {
         const fn = client();
         if (!active || !fn) return;

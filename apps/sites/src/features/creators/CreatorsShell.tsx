@@ -5,6 +5,7 @@ import { MaintenancePage } from './components/MaintenancePage'
 import { SubNav } from './components/SubNav'
 import { Toasts } from './components/Toasts'
 import { useFailureReports } from './hooks/useFailureReports'
+import { useHelpChat } from './hooks/useHelpChat'
 import { useFeatureFlag } from './hooks/useFeatureFlag'
 import { useWallet } from './store/wallet'
 import { setTrackContext } from '@/data/lib/creators/analytics'
@@ -65,6 +66,7 @@ export default function CreatorsShell({ page, sid }: { page: CreatorsPage; sid: 
   const closed = maintenance.enabled || nodeEnvUnknown
   const gated = page === 'livePreview' && !livePreview.enabled
   const fullscreen = FULLSCREEN.includes(page) && !closed && !gated
+  useHelpChat(fullscreen)
   const Page = PAGES[page]
 
   let content: ReactNode
