@@ -424,8 +424,11 @@ pub struct OrbitCamera {
     /// reset or a view switch keeps it
     pub offset: Vec3,
     /// the item's size over the size the Unity renderer scales an item to (`fit_item`): the host's
-    /// offset across the item view, in the renderer's metres, is this many of the item's
+    /// offset across the item view, in the renderer's metres, is this many of the item's. Kept up
+    /// to date with the panel's shape and the projection (`track_item_scale`)
     pub item_scale: f32,
+    /// the measured item's size (`fit_item`)
+    pub item_size: Vec3,
     /// how much farther than `radius` the avatar's bounds need the camera, and where they move
     /// the target: set by `fit_to_bounds`, 1 and zero for an avatar of ordinary size
     pub fit: f32,
@@ -487,6 +490,7 @@ impl Default for OrbitCamera {
             pan: Vec2::ZERO,
             offset: Vec3::ZERO,
             item_scale: 1.0,
+            item_size: Vec3::ONE,
             fit: 1.0,
             fit_target: Vec3::ZERO,
             item_view: false,
@@ -677,6 +681,7 @@ impl Plugin for HostPlugin {
                 orbit_input,
                 fit_to_bounds,
                 fit_item,
+                track_item_scale,
                 prepare_item,
                 hide_face,
                 place_camera,
@@ -1858,17 +1863,38 @@ fn fit_item(
     };
     orbit.item_floor = min.y;
     orbit.item_ready = true;
-    // the size the Unity renderer scales the item to before framing it: its largest side to 70% of
-    // the narrower side of its 20 degree view at 7 m in perspective, its bounding sphere to 1 m
-    // in orthographic
-    orbit.item_scale = if orbit.orthographic {
+    orbit.item_size = size;
+    orbit.item_scale = unity_item_scale(size, orbit.orthographic, aspect);
+    orbit.item_distance = ((size.y / 2.0) / tan_v).max(radius / tan_h).max(0.1) * MARGIN;
+}
+
+/// The item's size over the size the Unity renderer scales an item to before framing it: its
+/// largest side to 70% of the narrower side of its 20 degree view at 7 m in perspective, its
+/// bounding sphere to 1 m in orthographic.
+fn unity_item_scale(size: Vec3, orthographic: bool, aspect: f32) -> f32 {
+    if orthographic {
         0.5 * size.length()
     } else {
         let frustum = 2.0 * UNITY_CAMERA_DISTANCE * 10f32.to_radians().tan();
         size.max_element() / (0.7 * frustum * aspect.min(1.0))
     }
-    .max(0.01);
-    orbit.item_distance = ((size.y / 2.0) / tan_v).max(radius / tan_h).max(0.1) * MARGIN;
+    .max(0.01)
+}
+
+/// Keeps `item_scale` in step with the panel's shape and the projection after the item's fit, so
+/// the host's offset moves the item view as far after a resize or a projection change.
+fn track_item_scale(mut orbit: ResMut<OrbitCamera>, windows: Query<&Window, With<PrimaryWindow>>) {
+    if !orbit.item_ready {
+        return;
+    }
+    let aspect = windows
+        .single()
+        .map(|w| w.width() / w.height().max(1.0))
+        .unwrap_or(1.0);
+    let scale = unity_item_scale(orbit.item_size, orbit.orthographic, aspect);
+    if scale != orbit.item_scale {
+        orbit.item_scale = scale;
+    }
 }
 
 /// What `fit_item` knows about the item it frames.
@@ -2374,6 +2400,19 @@ mod tests {
         orbit.item_view = true;
         orbit.zoom = 1.0;
         assert!((orbit.distance() - orbit.item_distance / 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_item_scale_follows_the_panels_shape_and_the_projection() {
+        let size = Vec3::new(0.4, 0.2, 0.3);
+        let square = unity_item_scale(size, false, 1.0);
+        // a panel wider than tall keeps the narrower side, its height: the scale holds
+        assert_eq!(unity_item_scale(size, false, 1.5), square);
+        // a panel half as wide as tall halves the side the item is scaled to
+        assert!((unity_item_scale(size, false, 0.5) - 2.0 * square).abs() < 1e-6);
+        // orthographic: the bounding sphere to 1 m
+        assert!((unity_item_scale(size, true, 0.5) - 0.5 * size.length()).abs() < 1e-6);
+        assert_eq!(unity_item_scale(Vec3::ZERO, false, 1.0), 0.01);
     }
 
     #[test]
