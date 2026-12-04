@@ -158,7 +158,7 @@ test("an undefined key in an update clears the URL's value", async () => {
   assert.equal(after.some(command => command.op === 'stopEmote'), true);
 });
 
-test('clearing the emote with default emotes enabled plays the default', async () => {
+test('clearing the emote with default emotes enabled stops it', async () => {
   // no emote resolves to none (`emoteUrn`), so the page stops the one playing and the avatar idles
   const page = await preview('webgpu', false, null, async () => {}, '&emote=dance');
   await page.boot();
