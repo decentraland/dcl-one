@@ -28,6 +28,10 @@ def producers(outcome='success'):
     return [{'name': name, 'status': 'completed', 'conclusion': outcome} for name in ci.PRODUCERS.values()]
 
 
+def headless_arm64(outcome='success'):
+    return {'name': ci.HEADLESS_ARM64_JOB, 'status': 'completed', 'conclusion': outcome}
+
+
 def path_packages(source):
     """{package name: directory} of each manifest the workspace at `source` reaches: its members and
     every path that a dependency, a workspace dependency or a patch names, followed in turn."""
@@ -1832,15 +1836,77 @@ class PublicationTest(unittest.TestCase):
 
     def test_products_are_selected_independently_from_successful_producers(self):
         self.assertEqual(ci.produced_artifacts(producers('skipped')), [])
-        self.assertEqual(ci.produced_artifacts(producers()), ['web', 'headless'])
+        self.assertEqual(ci.produced_artifacts(producers() + [headless_arm64()]), ['web', 'headless'])
         for product in ci.PRODUCERS:
-            jobs = producers('skipped')
+            jobs = producers('skipped') + [headless_arm64()]
             next(job for job in jobs if job['name'] == ci.PRODUCERS[product])['conclusion'] = 'success'
             self.assertEqual(ci.produced_artifacts(jobs), [product])
-            entries = ci.image_matrix([product])['include']
+            entries = ci.image_matrix([product], ci.headless_arm64(jobs))['include']
             self.assertEqual({row['product'] for row in entries}, {product})
-            self.assertEqual({row['arch'] for row in entries},
-                             {'amd64', 'arm64'} if product == 'web' else {'amd64'})
+            self.assertEqual({row['arch'] for row in entries}, {'amd64', 'arm64'})
+
+    def test_the_headless_arm64_image_needs_its_package_but_never_holds_back_amd64(self):
+        for extra in ([], [headless_arm64('skipped')], [headless_arm64('failure')]):
+            with self.subTest(extra=extra):
+                jobs = producers() + extra
+                self.assertEqual(ci.produced_artifacts(jobs), ['web', 'headless'])
+                self.assertFalse(ci.headless_arm64(jobs))
+                entries = ci.image_matrix(['web', 'headless'], ci.headless_arm64(jobs))['include']
+                self.assertEqual({row['arch'] for row in entries if row['product'] == 'headless'}, {'amd64'})
+                self.assertEqual({row['arch'] for row in entries if row['product'] == 'web'}, {'amd64', 'arm64'})
+        with self.assertRaises(ValueError):
+            ci.headless_arm64(producers() + [headless_arm64(), headless_arm64()])
+
+    def test_the_arm64_flag_adds_a_row_to_headless_only(self):
+        rows = lambda product, flag: [row['arch'] for row in ci.image_matrix([product], flag)['include']]
+        self.assertEqual(rows('headless', True), ['amd64', 'arm64'])
+        self.assertEqual(rows('headless', False), ['amd64'])
+        self.assertEqual(rows('benchmark', True), ['amd64'])
+
+    def test_the_package_job_names_are_the_ci_matrix_rows(self):
+        # GitHub names a called matrix job "<caller> / <job> (<row values in key order>)".
+        text = (ci.ROOT / ci.WORKFLOW).read_text()
+        caller = re.search(r'\n  headless-packages:\n    name: (.+)\n(?:    .*\n)*?      build-matrix: >-\n((?:        .*\n)+)', text)
+        self.assertIn('\njobs:\n  build:\n', (ci.ROOT / '.github/workflows/bevy-explorer-headless-build.yml').read_text())
+        names = {f'{caller[1]} / build ({", ".join(row.values())})' for row in json.loads(caller[2])['include']}
+        self.assertEqual(names, ci.HEADLESS_JOBS | ci.HEADLESS_OPTIONAL_JOBS)
+        self.assertEqual(ci.HEADLESS_OPTIONAL_JOBS, {ci.HEADLESS_ARM64_JOB})
+
+    def test_the_arm64_headless_lane_stays_optional_in_the_workflows(self):
+        workflows = ci.ROOT / '.github/workflows'
+        build = (workflows / 'bevy-explorer-headless-build.yml').read_text()
+        self.assertIn("\n    continue-on-error: ${{ matrix.platform == 'linux-arm64' }}\n", build)
+        # a step limit fails the job, which continue-on-error covers; the job limit cancels it
+        self.assertIn("\n        timeout-minutes: ${{ matrix.platform == 'linux-arm64' && 130 || 100 }}\n", build)
+        # the optional package publishes after the required ones and never stops the launcher
+        publish = (workflows / 'bevy-explorer-headless.yml').read_text()
+        required, optional, pin = (publish.index(line) for line in (
+            '            publish "$tgz"\n', '            publish "$tgz" || publish "$tgz" || [ "$(integrity_of "$(spec_of "$tgz")")" = "$(local_integrity "$tgz")" ] ||\n              leave_out ', '--revision "$REVISION" "${unpublished[@]}"'))
+        self.assertLess(required, optional)
+        self.assertLess(optional, pin)
+        self.assertIn('            elif [[ "$spec" != *-linux-arm64@* ]]; then\n              pending+=("$tgz")\n', publish)
+        # a launcher published without the optional package never gains it, whether the package exists or not
+        self.assertIn(' optionalDependencies --json 2>/dev/null) || launcher_pins=\'\'\n', publish)
+        self.assertIn('            elif [[ "$spec" == *-linux-arm64@* ]] && [ -n "$launcher_pins" ] && '
+                      '! grep -qF "${spec%@*}" <<< "$launcher_pins"; then\n              leave_out ', publish)
+        images = (workflows / 'bevy-explorer-images.yml').read_text()
+        self.assertIn("\n    continue-on-error: ${{ matrix.product == 'headless' && matrix.arch == 'arm64' }}\n", images)
+        self.assertIn("\n        timeout-minutes: ${{ matrix.product == 'headless' && matrix.arch == 'arm64' && 25 || 30 }}\n", images)
+        self.assertIn("\n      - name: Download the ARM64 image\n        id: arm64\n", images)
+        self.assertIn('''
+        # headless gets its ARM64 variant only when that package lane passed
+        if: env.DESTINATION != '' && (matrix.product == 'web' || needs.source.outputs.headless-arm64 == 'true')
+        # a missing optional image publishes AMD64 alone
+        continue-on-error: ${{ matrix.product == 'headless' }}
+''', images)
+        self.assertIn('''
+        if: env.DESTINATION != '' && steps.arm64.outcome == 'failure'
+        env:
+          PRODUCT: ${{ matrix.product }}
+        run: |
+          echo "::warning::The $PRODUCT ARM64 image is unavailable (its image build or its download failed): this run publishes AMD64 only."
+          echo "The $PRODUCT ARM64 image is unavailable (its image build or its download failed): published AMD64 only." >> "$GITHUB_STEP_SUMMARY"
+''', images)
 
     def test_missing_failed_duplicate_or_running_producer_never_allows_publication(self):
         invalid = [[], producers()[:1], producers() * 2, producers('failure'), producers('cancelled')]
@@ -1899,7 +1965,8 @@ class PublicationTest(unittest.TestCase):
             self.assertNotIn('b' * 40, text)
 
     def test_source_command_exports_only_the_successful_product_and_exact_source_sha(self):
-        jobs = producers('skipped')
+        # a passed ARM64 package job gives no ARM64 headless image when the headless producer skipped
+        jobs = producers('skipped') + [headless_arm64()]
         jobs[0]['conclusion'] = 'success'
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / 'output'
@@ -1914,6 +1981,20 @@ class PublicationTest(unittest.TestCase):
             self.assertEqual(values['build'], 'true')
             self.assertEqual(json.loads(values['products']), ['web'])
             self.assertEqual(json.loads(values['build-matrix']), ci.image_matrix(['web']))
+            self.assertEqual(values['headless-arm64'], 'false')
+
+    def test_source_command_adds_the_arm64_headless_image_when_its_package_passed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / 'output'
+            env = {'GH_REPO': 'example/project', 'SOURCE_RUN': '42',
+                   'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': ''}
+            with patch.dict(os.environ, env), patch('sys.argv', ['bevy-ci.py', 'source']), \
+                    patch.object(ci, 'api', return_value=source_run()), \
+                    patch.object(ci, 'run_jobs', return_value=producers() + [headless_arm64()]):
+                ci.main()
+            values = dict(line.split('=', 1) for line in output.read_text().splitlines())
+            self.assertEqual(values['headless-arm64'], 'true')
+            self.assertEqual(json.loads(values['build-matrix']), ci.image_matrix(['web', 'headless'], True))
 
 
 def load_tool(name):

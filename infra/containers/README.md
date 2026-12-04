@@ -9,6 +9,7 @@ are external. Explorer images: pipeline.
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
+| `services/catalyst/scene-supervisor/Dockerfile` | `catalyst-scene-supervisor` (9090), the scene pod's sidecar | `/run/scene-control`, `/run/scene-supervisor` |
 
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
 - Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
@@ -37,6 +38,18 @@ are external. Explorer images: pipeline.
   `MESSAGE_ROUTER_IDENTITY_PREFIX=message-router-prd` on decentraland.org, `message-router-dev`
   elsewhere, the identities the Explorer trusts. The image smoke test runs its `--help`
   ([message router](../../services/catalyst/docs/comms/comms-crate.md#message-router)).
+- The scene supervisor image is built by Docker, not the flake: a release build of the one crate
+  on Debian's distroless `cc` base (glibc, CA bundle, no shell), as `65532:65532`, entrypoint
+  `/usr/local/bin/catalyst-scene-supervisor`. It needs `MINT_URL`; its other settings default to
+  the scene pod's mounts (`services/catalyst/scene-supervisor/src/config.rs`). With a read-only
+  root it writes only two emptyDirs: `/run/scene-control` (`SCENE_CONTROL_DIR`, shared with the
+  engine, which runs as the same UID and `fsGroup` in the scene pod and can rewrite that
+  directory, so the supervisor opens the 0660 FIFOs without following symlinks) and
+  `/run/scene-supervisor` (`SCENE_ENGINE_STARTS_PATH`'s directory, mounted in the supervisor
+  alone); setup exits 1 when the start count cannot be written. It reads
+  `/etc/scene-pod/annotations` (downward API) and the projected tokens under
+  `/var/run/secrets/tokens`. `scene-supervisor-images.yml` builds and smoke-tests both
+  architectures and publishes to `QUAY_SCENE_SUPERVISOR_REPOSITORY`.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
@@ -119,6 +132,33 @@ one budget for the node, and the upload totals that bound one process's memory a
 (`MAX_IN_FLIGHT_UPLOAD_BYTES`, `MAX_CONCURRENT_UPLOADS`, `MAX_IN_FLIGHT_UPLOAD_FILES`).
 The [fleet-wide limits decision](../../docs/adr/2026-12-02-fleet-wide-rate-limits.md)
 states which limit is of which kind.
+
+### Limits with several API processes
+
+Three kinds of limit exist, and each behaves differently when `serve` processes are added:
+
+- **One budget for the node.** Kept in `ops.rate_limit_buckets`, so adding processes does
+  not raise it: Social's key-package claims, message blob budget, direct messages,
+  community federation calls and community post content uploads; Shop's trade posts,
+  studio grants and federation calls;
+  Explore's place reports and poster uploads; the player report evidence budgets per
+  client address. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
+  value. A spend waits at most 250 ms for the database; past that the process applies its
+  own in-memory budget of the same size, so a slow database loosens these limits toward
+  once per process and never blocks a request. `fleet_rate_limit_store_unavailable_total`
+  counts those spends; alert on its rate.
+- **Divided by `FLEET_API_PROCESSES`.** Charge lookups per wallet, uploads in flight per
+  client address and upload bytes in flight per client address ("API process count"
+  above).
+- **Once per process.** Each process applies the whole limit, so the node admits it times
+  the process count. Among them: Shop's Wert signing budget and tip limits, content
+  deployments per pointer, Social's sockets per address and subscription rate, the
+  builder's request budgets per wallet and per source address, its video uploads and its
+  validator calls per address, and the upload totals that protect one process's memory.
+
+`services/catalyst/tests/fleet_limits_two_serve.rs` starts two `serve` processes on one
+database and checks three limits of the first kind (direct messages, trade posts, report
+evidence slots) and one of the second (charge lookups).
 
 ## Magic account deletion
 
