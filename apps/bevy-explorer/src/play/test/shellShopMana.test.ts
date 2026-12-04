@@ -332,16 +332,36 @@ describe('the in-world purchase with MANA', () => {
       expect(await caps({ flag: false })).not.toHaveProperty('mana')
     })
 
-    it('names the MANA held with the Credits balance by the same rule, and none when it can’t be read', async () => {
+    it('names the MANA held with the Credits balance for a self-custody wallet, the flag off too, and none when it can’t be read', async () => {
       const balance = async (opts: Parameters<typeof page>[1]) => (await page(world(), opts).shell.request('shop.balance', undefined)) as { credits: number; mana?: string }
       expect(await balance({})).toMatchObject({ mana: (40n * WEI).toString() })
       expect(await balance({ manaBalance: 0n })).toMatchObject({ mana: '0' })
       expect(await balance({ kind: 'managed' })).not.toHaveProperty('mana')
-      expect(await balance({ flag: false })).not.toHaveProperty('mana')
+      // The header shows a balance the buyer holds whether or not MANA pays here yet: the flag is the purchase's.
+      expect(await balance({ flag: false })).toMatchObject({ mana: (40n * WEI).toString() })
       // The Credits balance is answered all the same.
       const unread = await balance({ manaBalance: 'fail' })
       expect(unread).not.toHaveProperty('mana')
       expect(unread.credits).toEqual(expect.any(Number))
+    })
+
+    it('names the MANA held on Ethereum too, for a self-custody wallet, whether or not it may register a NAME', async () => {
+      const read = async (opts: Parameters<typeof page>[1] = {}) => {
+        const p = page(world(), opts)
+        const answer = (await p.shell.request('shop.balance', undefined)) as { credits: number; mana?: string; ethereumMana?: string }
+        return { answer, chains: p.manaReads }
+      }
+      // The page's wallet adapter as /play installs it: kind and provider, no NAME sender.
+      const named = await read()
+      expect(named.answer).toMatchObject({ mana: (40n * WEI).toString(), ethereumMana: (40n * WEI).toString() })
+      expect(named.chains).toContain(CHAIN.ETHEREUM)
+      // Not for an in-app wallet, and none when it can't be read in time; the Credits are answered all the same.
+      const managed = await read({ kind: 'managed' })
+      expect(managed.answer).not.toHaveProperty('ethereumMana')
+      expect(managed.chains).not.toContain(CHAIN.ETHEREUM)
+      const unread = await read({ manaBalance: 'fail' })
+      expect(unread.answer).not.toHaveProperty('ethereumMana')
+      expect(unread.answer.credits).toEqual(expect.any(Number))
     })
 
     it('isn’t offered for an in-app wallet', async () => {

@@ -46,12 +46,12 @@ import { useShopFlag } from './flagsQuery'
 import { homeQueries, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
 import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
 import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
-import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
+import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useEthereumManaBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
 import { isSaved, useFavoriteIds, useFavoritePage, useToggleFavorite } from './favoritesQuery'
 import { LANDS_KEY, landPageCount, useLands, type ShopLand } from './landsQuery'
 import { Button, EmptyState, GeneralFavorites, GeneralMapPin, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
-import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopNameCard, ShopNames, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
+import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopItemPanel, ShopNameCard, ShopNames, ShopNameTile, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
 import styles from './InWorldShop.module.css'
 import { inShell } from '@explorer-core/lib/shell'
 import { trackCreditsFallback, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
@@ -184,6 +184,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // Names: its tab, the NAME typed (letters and digits), whether its field has the focus, and RESALE NAME's page.
   const [nameTab, setNameTab] = useState<ShopNamesTab>('unique')
   const [resalePage, setResalePage] = useState(0)
+  // The NAME on resale the player picked: its nametag shows over the avatar, and its tile offers BUY RESALE.
+  const [resalePicked, setResalePicked] = useState<NameResale | null>(null)
   const resaleScroller = useRef<HTMLDivElement>(null)
   const [nameDraft, setNameDraft] = useState('')
   // Each ADD TO CART shows the toast again (its key restarts it).
@@ -331,9 +333,19 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const namesTab: ShopNamesTab = marketplaceFlag ? nameTab : 'unique'
   const nameCheck = useNameCheck(nameDraft, shop.open && section === 'names' && namesTab === 'unique')
   const resales = useNameResales(resalePage, shop.open && section === 'names' && namesTab === 'resale')
+  // The pick is its listing as the page on screen reads it now (a new asking price included), and holds only while the page
+  // still lists it: one sold since (the page read again without it) is left behind, its nametag and panel with it.
+  const resaleShown = resalePicked == null ? null : (resales.data?.items.find((r) => r.contract === resalePicked.contract && r.tokenId === resalePicked.tokenId) ?? null)
+  useEffect(() => {
+    if (resalePicked != null && resaleShown == null && resales.data != null && !resales.isPlaceholderData) setResalePicked(null)
+  }, [resalePicked, resaleShown, resales.data, resales.isPlaceholderData])
   useEffect(() => {
     if (resaleScroller.current) resaleScroller.current.scrollTop = 0
   }, [resalePage])
+  // Another page, tab or section of the Shop leaves the pick behind (and its nametag with it).
+  useEffect(() => {
+    setResalePicked(null)
+  }, [resalePage, namesTab, section, shop.open])
   // A page past the end (its last NAMEs sold since the pager was drawn) goes back to the last one there is,
   // once an answer says how many are left: before it paints, so an emptied page never shows. The other
   // pages' cached answers still count the sold NAMEs, so they're read again. Kept, the page it goes back to
@@ -362,6 +374,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const credits = useCreditsBalance(shop.open ? (capabilities?.buyer ?? null) : null)
   const buyCredits = useBuyCredits()
   const mana = useManaBalance(shop.open ? (capabilities?.buyer ?? null) : null)
+  const ethereumMana = useEthereumManaBalance(shop.open ? (capabilities?.buyer ?? null) : null)
   // A simulated NAME's PREVIEW ON AVATAR: the NAME in the nametag over the avatar, on UNIQUE NAME, as it
   // would read once claimed. Nothing is saved: the profile's name stays as it is. Only the player who
   // rehearsed it sees it: another account signed in meanwhile gets nothing.
@@ -463,6 +476,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     framingRef.current = framing
     pushStage.current?.()
   }, [framing])
+  // LAND has no avatar to dress (the design's Lands frame): there the engine draws none, the backdrop has no hole for it and
+  // the grid takes the page's width.
+  const avatarShown = section !== 'lands'
+  // While the avatar's window was gone the engine framed whatever is under the Shop (the lobby's stage): once it is back
+  // (its region reported again, a child's effect running first), the page's framing is told again.
+  useLayoutEffect(() => {
+    if (avatarShown) pushStage.current?.()
+  }, [avatarShown])
 
   // The engine draws the stage image behind the avatar where the page draws it, so the avatar's window
   // shows no seam: the backdrop's top-left, the image 70px above it, at the reference canvas's scale.
@@ -489,9 +510,9 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
 
   // The nametag the engine draws over the avatar on Names. On UNIQUE NAME, the NAME being picked as it will read
   // once claimed (in a claimed NAME's colour), or the design's silver "YourName" while nothing is typed. On RESALE
-  // NAME, the player's own name as it reads now: a claimed NAME in its chosen colour, else the engine's hue and the
-  // end of the address. None there until the profile has a name: the placeholder's badge would show a claimed NAME
-  // the player may not have.
+  // NAME, the NAME on resale the player picked, as it would read once bought; with none picked, the player's own name as
+  // it reads now: a claimed NAME in its chosen colour, else the engine's hue and the end of the address. None there until
+  // the profile has a name: the placeholder's badge would show a claimed NAME the player may not have.
   const own = splitName(profile.data?.name ?? '')
   const ownClaimed = profile.data?.hasClaimedName === true
   const ownColor = profile.data?.nameColor
@@ -502,9 +523,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         ? nameDraft === ''
           ? { name: NAMETAG_PLACEHOLDER, claimed: true, color: NAMETAG_PLACEHOLDER_COLOR }
           : { name: nameDraft, claimed: true }
-        : own.base === ''
-          ? null
-          : { name: own.base, claimed: ownClaimed, ...(ownClaimed && ownColor != null ? { color: ownColor } : {}) }
+        : resaleShown != null
+          ? { name: resaleShown.name, claimed: true }
+          : own.base === ''
+            ? null
+            : { name: own.base, claimed: ownClaimed, ...(ownClaimed && ownColor != null ? { color: ownColor } : {}) }
   const tagKey = tag == null ? null : JSON.stringify(tag)
   const tagRef = useRef(tag)
   tagRef.current = tag
@@ -831,6 +854,24 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         onSave={favouriteIds.data != null ? toggleFavourite(shown, shownSaved) : undefined}
       />
     ) : null
+  // The picked NAME on resale, beside its grid as an item's panel: its art, its Ethereum MANA price, and BUY RESALE to
+  // its page on the Marketplace. A NAME has no creator, rarity or heart.
+  const resalePanel =
+    resaleShown != null ? (
+      <ShopItemPanel
+        key={`${resaleShown.contract}:${resaleShown.tokenId}`}
+        name={resaleShown.name}
+        art={<ShopNameTile label={`${resaleShown.name}.dcl.eth`} className={styles.resaleArt} />}
+        rarity="base"
+        tag="Decentraland Name"
+        icon={<MaskIcon src={namesIcon} size={28} />}
+        price={resaleShown.priceWei != null ? { kind: 'mana', mana: resaleShown.priceWei, reasons: [] } : { kind: 'notForSale' }}
+        network="ethereum"
+        favourite={false}
+        onClose={() => setResalePicked(null)}
+        onOpenOnWeb={() => openNameResale(resaleShown)}
+      />
+    ) : null
   const shell = (body: React.ReactNode): React.JSX.Element =>
     modal ? (
       <BackpackModal label="Shop" size="wide" onClose={shop.toggle}>
@@ -852,7 +893,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     )
   return shell(
       <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page}>
-        <div ref={backdrop} className={`${styles.backdrop} ${noEngine || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+        <div ref={backdrop} className={`${styles.backdrop} ${noEngine || !avatarShown || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
         {modal && <div ref={engineClip} className={styles.engineClip} aria-hidden="true" />}
         <header className={styles.head}>
           <h1 className={styles.title}>Shop</h1>
@@ -883,7 +924,14 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
               <SearchField variant="light" value={draft} onChange={setDraft} placeholder="Search" />
             </div>
             {credits != null && <CreditsPill credits={credits} onBuy={buyCredits && ((e) => buyCredits(pressedWith(e)))} />}
-            {mana != null && <ManaPill mana={mana} />}
+            {/* The MANA that pays for what the section sells: Ethereum's beside NAMEs and LAND, priced in it, once the buyer's
+                wallet is read there (shown as any balance is: none under a hundredth); Polygon's elsewhere, and where no
+                Ethereum balance was read. One MANA pill, so the header still fits the lobby's modal. */}
+            {(section === 'names' || section === 'lands') && ethereumMana.read ? (
+              ethereumMana.mana != null && <ManaPill mana={ethereumMana.mana} network="ethereum" />
+            ) : (
+              mana != null && <ManaPill mana={mana} />
+            )}
             <div ref={cartArea} className={styles.cartArea}>
               <button
                 ref={cartButton}
@@ -941,17 +989,19 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         </div>
 
         <div className={styles.stage}>
-          {/* The engine draws the avatar preview here, seen through the backdrop's hole. */}
-          <div className={styles.preview}>
-            <EngineViewport region="avatarPreview" report={setEngineViewport} clip={modal ? engineClip : undefined} />
-            {/* Drag to turn the avatar, the wheel to zoom: wherever an engine draws it. */}
-            {!noEngine && (
-              <AvatarDragSurface
-                onRotate={rotate}
-                onZoom={zoom}
-              />
-            )}
-          </div>
+          {/* The engine draws the avatar preview here, seen through the backdrop's hole; gone (its region cleared), it draws none. */}
+          {avatarShown && (
+            <div className={styles.preview}>
+              <EngineViewport region="avatarPreview" report={setEngineViewport} clip={modal ? engineClip : undefined} />
+              {/* Drag to turn the avatar, the wheel to zoom: wherever an engine draws it. */}
+              {!noEngine && (
+                <AvatarDragSurface
+                  onRotate={rotate}
+                  onZoom={zoom}
+                />
+              )}
+            </div>
+          )}
           {playing != null && (
             // The design's EMOTE controls, over the avatar while an emote plays.
             <EmoteControls className={styles.emoteControls} onStop={stopEmote} />
@@ -961,7 +1011,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
               <Spinner variant="thick" size={64} />
             </div>
           )}
-          <section className={styles.content} aria-label={SECTION_LABELS[section]}>
+          <section className={`${styles.content} ${avatarShown ? '' : styles.contentWide}`.trim()} aria-label={SECTION_LABELS[section]}>
             {section === 'names' ? (
               <ShopNames
                 fit={modal}
@@ -969,7 +1019,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                 onTab={setNameTab}
                 resale={
                   marketplaceFlag ? (
-                  <div className={styles.body}>
+                  <div className={`${styles.body} ${resalePanel != null ? styles.withPanel : ''}`.trim()}>
                     <div className={styles.scrollWrap}>
                       <div ref={resaleScroller} className={styles.scroller}>
                         {resales.isPending ? (
@@ -996,7 +1046,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                                   key={`${r.contract}:${r.tokenId}`}
                                   name={r.name}
                                   price={r.priceWei != null ? <PriceTag price={{ kind: 'mana', mana: r.priceWei, reasons: [] }} network="ethereum" /> : undefined}
-                                  onSelect={() => openNameResale(r)}
+                                  selected={resaleShown?.contract === r.contract && resaleShown.tokenId === r.tokenId}
+                                  onSelect={() => setResalePicked(r)}
                                 />
                               ))}
                             </div>
@@ -1006,6 +1057,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                       </div>
                       <ScrollThumb target={resaleScroller} length={THUMB_LENGTH} className={styles.thumb} />
                     </div>
+                    {resalePanel}
                   </div>
                   ) : undefined
                 }

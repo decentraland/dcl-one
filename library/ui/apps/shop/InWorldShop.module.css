@@ -122,6 +122,11 @@
   flex: 0 1 396px;
   min-width: 180px;
 }
+/* The lobby's 1740px modal leaves the header 82px short for its close: there the search gives way further, so a
+   four-figure balance still leaves the cart clear of the close. */
+.inModal .searchWrap {
+  min-width: 120px;
+}
 .cart {
   display: flex;
   align-items: center;
@@ -196,6 +201,10 @@
   gap: 20px;
   padding-top: 24px;
   pointer-events: auto;
+}
+/* Without the avatar (Lands, the design's frame): the content from the page's left, 32px in as on its right. */
+.contentWide {
+  left: 32px;
 }
 .chips {
   display: flex;
@@ -291,12 +300,13 @@
 .stale {
   opacity: 0.5;
 }
-/* RESALE NAME: the NAMEs variant's 197px cards, six to the design's 1282px row, 20px apart both ways. */
+/* RESALE NAME: the NAMEs variant's 197px cards, six to the design's 1282px row, 20px apart both ways there. As the
+   catalogue's, the columns may close to 12px on a row a little short of it, so six still fit rather than five spread wide. */
 .nameGrid {
   display: grid;
   grid-template-columns: repeat(auto-fill, 197px);
   justify-content: space-between;
-  gap: 20px;
+  gap: 20px 12px;
   align-content: start;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
@@ -313,6 +323,10 @@
 .homeBody.withPanel > aside {
   margin-top: 48px;
   max-height: calc(100% - 48px);
+}
+/* A NAME's art in the item panel: the dialogs' 150px tile drawn at the panel's 302px image. */
+.resaleArt {
+  transform: scale(calc(302 / 150));
 }
 .pager {
   justify-content: center;

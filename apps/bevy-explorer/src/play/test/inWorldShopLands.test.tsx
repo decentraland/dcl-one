@@ -180,6 +180,28 @@ describe('in-world shop lands', () => {
     expect(screen.queryByRole('button', { name: /next/i })).toBeNull()
   })
 
+  it('draws no avatar beside the LAND, and the avatar again on another section, framed as the catalogue frames it', async () => {
+    serve({ flags: MARKETPLACE_ON })
+    const setEngineViewport = vi.fn()
+    const stage = vi.fn()
+    renderShop({ setEngineViewport, stage })
+    const avatarReports = (): unknown[][] => setEngineViewport.mock.calls.filter(([region]) => region === 'avatarPreview')
+    const avatarRegion = (): unknown => avatarReports().at(-1)?.[1]
+    await screen.findByRole('tab', { name: 'Lands' }, { timeout: 5000 })
+    expect(avatarRegion()).not.toBeNull()
+    await openLands()
+    expect(await screen.findByText('Parcel 23,-14', {}, { timeout: 5000 })).toBeInTheDocument()
+    // The engine's avatar region is cleared: it draws no avatar over the LAND.
+    expect(avatarRegion()).toBeNull()
+    await userEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
+    expect(avatarRegion()).not.toBeNull()
+    // The engine framed what is under the Shop meanwhile: the catalogue's stage is told again, after the window is back.
+    const reopened = setEngineViewport.mock.invocationCallOrder[setEngineViewport.mock.calls.lastIndexOf(avatarReports().at(-1)!)]!
+    const restaged = stage.mock.invocationCallOrder.filter((order) => order > reopened)
+    expect(restaged.length).toBeGreaterThan(0)
+    expect(stage.mock.calls.at(-1)?.[1]).toBe('catalog')
+  })
+
   it('says when no LAND is on sale', async () => {
     serve({ flags: MARKETPLACE_ON, lands: [] })
     renderShop()

@@ -113,10 +113,16 @@ export interface ShopBalance {
   /** Whole credits. */
   credits: number
   /**
-   * The MANA the buyer holds on the chain the Shop settles on, in wei as a decimal string, for a buyer shown paying
-   * in MANA (capabilities' `mana`). Absent for any other buyer, and when it couldn't be read in time.
+   * The MANA the buyer holds on the chain the Shop settles on, in wei as a decimal string, for a buyer signed in with a
+   * self-custody wallet, whether or not MANA pays here (capabilities' `mana`). Absent for any other buyer, and when it
+   * couldn't be read in time.
    */
   mana?: string
+  /**
+   * The MANA the buyer holds on Ethereum (a NAME's currency), in wei as a decimal string, for a buyer signed in with a
+   * self-custody wallet. Absent for any other buyer, and when it couldn't be read in time.
+   */
+  ethereumMana?: string
 }
 
 
