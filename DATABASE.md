@@ -4937,10 +4937,17 @@ Invariants:
   `the_open_trades_are_the_same_rows_for_every_read` compares the CTE with its
   previous build for every listing type, reads and contract scope, live and
   with the listing legs, built or not.
+- Every read built on `shop_queries::with_trades` passes reads: the feeds
+  and rails, related items, legacy and importable listings, and the item
+  lookup by key of the trending and suggested rails
+  (`build_items_by_keys_sql`). A read of both kinds there takes the two arms.
+  The other readers of the CTE (the LAND map, `/v1/orders`, the NFT reads and
+  `/v3/catalog/items`) pass no reads and keep one read of both kinds.
 - Reads that name contracts keep starting from
-  `idx_trade_assets_sent_contract`. On the measured copy, the LAND map, a
+  `idx_trade_assets_sent_contract`. With the previous SQL, the LAND map, a
   contract-scoped catalogue read, trending's enrichment and the
-  `/v3/catalog/items` reads kept their plans and buffers with both indexes.
+  `/v3/catalog/items` reads kept their plans and buffers whether or not the
+  two indexes existed.
 - An expired trade stays in `idx_trades_type_expires` until it is deleted. A
   feed reads the unexpired ones only, so the range grows with the trades of
   its kind that have not expired yet, cancelled and sold ones included.
