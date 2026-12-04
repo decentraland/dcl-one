@@ -605,18 +605,20 @@ mod tests {
             TransformPlugin,
             VisibilityPlugin,
         ))
-            .init_asset::<Mesh>()
-            .init_resource::<CrdtExtractors>()
-            .init_resource::<SceneLoopSchedule>()
-            .add_plugins((
-                TransformAndParentPlugin,
-                VisibilityComponentPlugin {
-                    setup_crdt_lww: false,
-                },
-            ));
+        .init_asset::<Mesh>()
+        .init_resource::<CrdtExtractors>()
+        .init_resource::<SceneLoopSchedule>()
+        .add_plugins((
+            TransformAndParentPlugin,
+            VisibilityComponentPlugin {
+                setup_crdt_lww: false,
+            },
+        ));
 
         let world = app.world_mut();
-        let avatar = world.spawn((Transform::default(), Visibility::Visible)).id();
+        let avatar = world
+            .spawn((Transform::default(), Visibility::Visible))
+            .id();
         let attach_point = world
             .spawn((Transform::default(), Visibility::Inherited, ChildOf(avatar)))
             .id();
@@ -683,7 +685,10 @@ mod tests {
     }
 
     fn shown(app: &App, entity: Entity) -> bool {
-        app.world().get::<InheritedVisibility>(entity).unwrap().get()
+        app.world()
+            .get::<InheritedVisibility>(entity)
+            .unwrap()
+            .get()
     }
 
     fn set_avatar(app: &mut App, scene: &Scene, visibility: Visibility) {
