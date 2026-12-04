@@ -15872,11 +15872,11 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.module.css",
-      "sha256": "64fe7bdf31186e41f3f1f269afc2727fe340d5374b78c5db5e81da82a971ad74"
+      "sha256": "2a8766793e9db9214578a974d82194a2d8d45a30cb7efefc2bfbe5d16694d996"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
-      "sha256": "d4db3a4dd88991c059d83eab02236ee9cac44ba7348c9033d5d7e9777bf3e19b"
+      "sha256": "362ac1e30bfcc29a9572b9d82c903ba31885a7909a5037036cb9683aec36e1b0"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlacesBrowser.tsx",
@@ -42007,21 +42007,6 @@
     {
       "from": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
       "to": "library/ui/apps/hud/assets/map/panel/default-place.png",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/jump-in.png",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/jump-in.png",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
-      "to": "library/ui/apps/hud/assets/map/panel/jump-in.png",
       "kind": "test:runtime"
     },
     {
