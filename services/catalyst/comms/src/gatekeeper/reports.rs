@@ -497,6 +497,34 @@ struct PresignFile {
     file_size: i64,
 }
 
+/// The wallet's own gates for a presign, under its lock: the hourly limit
+/// and the unsubmitted slots it may hold.
+async fn check_wallet_quotas(
+    conn: &mut PgConnection,
+    reporter: &str,
+    slots: usize,
+) -> Result<(), ApiError> {
+    lock_reporter(&mut *conn, reporter).await?;
+    check_hourly_limit(&mut *conn, reporter).await?;
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM social.player_report_evidence e \
+         WHERE e.reporter_address = $1 \
+           AND e.created_at > timezone('UTC', now()) - $2::int * interval '1 hour' \
+           AND NOT EXISTS (SELECT 1 FROM social.player_reports r WHERE r.id = e.report_id)",
+    )
+    .bind(reporter)
+    .bind(PENDING_SLOT_WINDOW_HOURS)
+    .fetch_one(conn)
+    .await?;
+    if pending + crate::casts::len_i64(slots) > PENDING_SLOTS_PER_REPORTER {
+        return Err(ApiError::http(
+            429,
+            format!("At most {PENDING_SLOTS_PER_REPORTER} unsubmitted evidence files at a time"),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct PresignBody {
     files: Vec<PresignFile>,
@@ -506,10 +534,13 @@ struct PresignBody {
 /// fileSize}]}`: one upload slot per file under a fresh report id, for the
 /// signer, `{reportId, files:[{key, uploadPath}]}` (`uploadPath` relative to
 /// the mount). The report row itself comes at filing. The slots spend the
-/// address's slot budget after the wallet's quotas pass, and the node's
-/// bound, with the address's share of it, is the last gate: a presign it
-/// refuses keeps the address's spend, so no address makes the node sum its
-/// window without limit. Each slot keeps the address's key for that share.
+/// address's slot budget before the transaction opens, so the spend never
+/// waits for a second connection while this request holds one and the
+/// reporter's lock; a presign the wallet's quotas refuse gives that spend
+/// back once its transaction is closed. The node's bound, with the address's
+/// share of it, is the last gate: a presign it refuses keeps the address's
+/// spend, so no address makes the node sum its window without limit. Each
+/// slot keeps the address's key for that share.
 async fn presign(
     State(state): State<Shared>,
     OriginalUri(original): OriginalUri,
@@ -547,36 +578,22 @@ async fn presign(
     }
 
     let id = Uuid::new_v4();
-    let mut tx = state.comms.pool.begin().await?;
-    lock_reporter(&mut tx, &reporter).await?;
-    check_hourly_limit(&mut tx, &reporter).await?;
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM social.player_report_evidence e \
-         WHERE e.reporter_address = $1 \
-           AND e.created_at > timezone('UTC', now()) - $2::int * interval '1 hour' \
-           AND NOT EXISTS (SELECT 1 FROM social.player_reports r WHERE r.id = e.report_id)",
-    )
-    .bind(&reporter)
-    .bind(PENDING_SLOT_WINDOW_HOURS)
-    .fetch_one(&mut *tx)
-    .await?;
-    if pending + crate::casts::len_i64(slots.len()) > PENDING_SLOTS_PER_REPORTER {
-        return Err(ApiError::http(
-            429,
-            format!("At most {PENDING_SLOTS_PER_REPORTER} unsubmitted evidence files at a time"),
-        ));
-    }
     let source = source_of(&headers);
-    drop(
-        spend(
-            &state.comms.pool,
-            &state.source_slots,
-            &state.budget_key(&source),
-            u32::try_from(slots.len()).unwrap_or(u32::MAX),
-            "evidence files",
-        )
-        .await?,
-    );
+    let slot_spend = spend(
+        &state.comms.pool,
+        &state.source_slots,
+        &state.budget_key(&source),
+        u32::try_from(slots.len()).unwrap_or(u32::MAX),
+        "evidence files",
+    )
+    .await?;
+    let mut tx = state.comms.pool.begin().await?;
+    if let Err(refused) = check_wallet_quotas(&mut tx, &reporter, slots.len()).await {
+        drop(tx.rollback().await);
+        slot_spend.refund(&state.comms.pool).await;
+        return Err(refused);
+    }
+    drop(slot_spend);
     check_node_bound(
         &mut tx,
         state.comms.settings.report_evidence_daily_bytes,
@@ -1966,6 +1983,7 @@ mod tests {
     #[tokio::test]
     async fn an_upload_spends_its_size_from_the_address_budget() {
         let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: player reports need CATALYST_TEST_DATABASE_URL");
             return;
         };
         let budget = FleetLimiter::new(KIB_SCOPE, kib(2 * MAX_FILE_BYTES), SOURCE_WINDOW);

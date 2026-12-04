@@ -106,7 +106,11 @@ fn warn_untrusted_proxy_once(peer: std::net::IpAddr, warned: &std::sync::atomic:
 }
 
 /// Counts one report against the reporter and its network (when known), or
-/// none of them; 429 past any limit.
+/// none of them; 429 past any limit. The two spends are separate statements,
+/// wallet first: between a network's refusal and the refund, the wallet is
+/// one report short, which only a concurrent report signed by that same
+/// wallet can meet. Network first would lend a refused wallet's report to
+/// its network for that moment and could refuse another wallet behind it.
 async fn admit_report(
     pool: &sqlx::PgPool,
     reporter: &str,
@@ -499,9 +503,6 @@ pub async fn resolve_report(
 mod tests {
     use super::*;
 
-    /// The old key (`Report/routes.ts:33-37`): the signer's last eight hex
-    /// characters lowercased, the request second in lowercase hex, `.json`
-    /// (fixture report.post.signed_user); the random suffix is this node's.
     /// A wallet or a network no other test, and no earlier run on this
     /// database, has spent: the buckets are the database's.
     fn fresh(what: &str) -> String {
@@ -511,6 +512,7 @@ mod tests {
     #[tokio::test]
     async fn a_reporter_is_limited_per_hour_and_others_are_not() {
         let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: place report limits need CATALYST_TEST_DATABASE_URL");
             return;
         };
         let (wallet, other) = (fresh("0xwallet"), fresh("0xwallet"));
@@ -532,6 +534,7 @@ mod tests {
     #[tokio::test]
     async fn a_network_is_limited_without_spending_the_wallets_it_refuses() {
         let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: place report limits need CATALYST_TEST_DATABASE_URL");
             return;
         };
         let (network, elsewhere) = (fresh("net"), fresh("net"));
@@ -563,6 +566,7 @@ mod tests {
     #[tokio::test]
     async fn two_processes_share_one_report_budget() {
         let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: place report limits need CATALYST_TEST_DATABASE_URL");
             return;
         };
         for (scope, budget) in [
@@ -636,6 +640,7 @@ mod tests {
     #[tokio::test]
     async fn reports_without_a_network_are_limited_per_wallet_only() {
         let Some(pool) = crate::db::scratch::pool(2).await else {
+            eprintln!("SKIP: place report limits need CATALYST_TEST_DATABASE_URL");
             return;
         };
         for _ in 0..(REPORTS_PER_NETWORK_PER_HOUR + 5) {
@@ -657,6 +662,9 @@ mod tests {
         );
     }
 
+    /// The old key (`Report/routes.ts:33-37`): the signer's last eight hex
+    /// characters lowercased, the request second in lowercase hex, `.json`
+    /// (fixture report.post.signed_user); the random suffix is this node's.
     #[test]
     fn filename_keeps_upstream_prefix() {
         let f = report_filename("0x1234567890ABCDEF1234567890abcdef12345678", 0x6500_0000);
