@@ -484,6 +484,113 @@ test('a screenshot whose switch throws still lets later ones put the view back',
   ]);
 });
 
+// an update the host sends while a capture is in flight, and the commands it gave once the capture ended
+const outfitsAfter = (page, from) => page.commands.slice(from).filter((command) => command.op === 'outfit');
+
+test('an update after a screenshot whose switch and restore threw is still applied', async () => {
+  const page = await hatPage('');
+  const push = page.commands.push;
+  page.commands.push = () => { throw new Error('engine gone'); };
+  const failed = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  page.commands.push = push;
+  assert.equal(page.response(failed).ok, false);
+  // no capture is in flight any more: the update goes to the engine at once
+  const from = page.commands.length;
+  await page.update({ hair: '00ff00' });
+  await tick();
+  assert.equal(outfitsAfter(page, from).length, 1);
+});
+
+test('metrics are refused while an update waits for a capture', async () => {
+  const page = await hatPage('');
+  const shot = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  await page.update({ hair: '00ff00' });
+  const from = page.commands.length;
+  const metrics = page.request('scene', 'getMetrics');
+  await tick();
+  assert.equal(page.commands.slice(from).some((command) => command.op === 'metrics'), false);
+  assert.deepEqual([page.response(metrics).ok, page.response(metrics).error], [false, 'The preview is reloading']);
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  // the helper may give both requests the same host id: the capture's is the later answer
+  const answers = page.messages.filter((message) => message.type === 'controller_response' && message.payload.id === shot);
+  assert.equal(answers.at(-1).payload.result, 'data:image/png;base64,AAAA');
+});
+
+test('an update held during a capture the engine refuses is applied when the refusal comes', async () => {
+  const page = await hatPage('');
+  const from = page.commands.length;
+  const shot = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  await page.update({ hair: '00ff00' });
+  assert.equal(outfitsAfter(page, from).length, 0);
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'requestFailed', id: asked.id, message: 'The preview is reloading' });
+  await tick();
+  await tick();
+  assert.equal(page.response(shot).ok, false);
+  assert.equal(outfitsAfter(page, from).length, 1);
+});
+
+test('an update held during a capture that times out is applied when it times out', async () => {
+  // the page's 15 s request timer runs out at once here
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, ms, ...args) => realSetTimeout(callback, ms >= 15000 ? 5 : ms, ...args);
+  let page;
+  try {
+    page = await hatPage('');
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  const from = page.commands.length;
+  const shot = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await page.update({ hair: '00ff00' });
+  assert.equal(outfitsAfter(page, from).length, 0);
+  await new Promise((resolve) => realSetTimeout(resolve, 30));
+  assert.deepEqual([page.response(shot).ok, page.response(shot).error], [false, 'screenshot timed out']);
+  assert.equal(outfitsAfter(page, from).length, 1);
+});
+
+test('an update with no options held during a capture is applied after it', async () => {
+  const page = await hatPage('');
+  const from = page.commands.length;
+  page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  await page.update(null);
+  assert.equal(outfitsAfter(page, from).length, 0);
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  await tick();
+  assert.equal(outfitsAfter(page, from).length, 1);
+});
+
+test('a screenshot asked while an update waits reads the options the engine shows', async () => {
+  // the page shows the hat in the avatar view; a capture switches to the item view and the host
+  // asks for the avatar view by `type` meanwhile: a second capture asked before that update has
+  // applied is of the item view still, and keeps it until it ends
+  const page = await hatPage('');
+  const from = page.commands.length;
+  page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  await page.update({ type: 'avatar' });
+  page.request('scene', 'getScreenshot', [512, 512]);
+  await tick();
+  const [a, b] = page.commands.filter((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: a.id, png: 'AAAA' });
+  await tick();
+  // the second capture still holds the item view
+  assert.deepEqual(views(page.commands.slice(from)), [{ op: 'view', item: true, instant: true }, { op: 'screenshot' }, { op: 'screenshot' }]);
+  page.engine({ type: 'screenshot', id: b.id, png: 'BBBB' });
+  await tick();
+  await tick();
+  assert.deepEqual(views(page.commands.slice(from)).slice(3, 4), [{ op: 'view', item: false, instant: true }]);
+  assert.equal(outfitsAfter(page, from).length, 1);
+});
+
 test('the stored view stays in a screenshot of a page that names its view, or one without a size', async () => {
   for (const [query, width, height] of [['&type=avatar', 1024, 1024], ['&mode=marketplace', 1024, 1024], ['', undefined, undefined]]) {
     const shot = await screenshot(query, width, height);

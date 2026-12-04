@@ -138,10 +138,12 @@ const state = {
   applyRuns: 0,
   // sized screenshots in flight that hold the item view for their capture
   itemShots: 0,
-  // sized screenshots in flight (the engine renders each until its bones are at rest), and whether
-  // an update came meanwhile: it applies when the last of them ends, so it cannot reach an image
+  // sized screenshots in flight (the engine renders each until its bones are at rest), and an
+  // update that came meanwhile, kept aside: it applies when the last of them ends, so it cannot
+  // reach an image, and the options read until then are the ones the engine shows
   captures: 0,
   heldUpdate: false,
+  heldOverrides: undefined,
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
   // emote events wait for `load`: a host expects the avatar before its animation
   loadSent: false,
@@ -165,7 +167,8 @@ function request(op, extra = {}) {
   // the Unity renderer's answer before the preview has loaded
   if (!state.engineReady) return Promise.reject(new Error('The preview is reloading'));
   // and while an update is being applied; from its commands on, the engine refuses until `load`
-  if (op === 'metrics' && state.applyRuns > 0) return Promise.reject(new Error('The preview is reloading'));
+  // (a held update counts: it is still to be applied)
+  if (op === 'metrics' && (state.applyRuns > 0 || state.heldUpdate)) return Promise.reject(new Error('The preview is reloading'));
   const id = nextId();
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -773,15 +776,22 @@ const controller = {
         const reply = await request('screenshot', sized ? { width, height } : {});
         return `data:image/png;base64,${reply.png}`;
       } finally {
-        // back to the page's view, as an update or a click meanwhile may have set it
-        if (held && --state.itemShots === 0) {
-          command({ op: 'view', item: state.view === 'item', instant: true });
-          command({ op: 'camera', autoRotate: autoRotateFor(options()) });
-        }
-        // then an update that came during the capture
-        if (counted && --state.captures === 0 && state.heldUpdate) {
-          state.heldUpdate = false;
-          apply();
+        // the capture ends here whatever the view's restore does, or later updates stay held
+        const last = counted && --state.captures === 0;
+        try {
+          // back to the page's view, as an update or a click meanwhile may have set it
+          if (held && --state.itemShots === 0) {
+            command({ op: 'view', item: state.view === 'item', instant: true });
+            command({ op: 'camera', autoRotate: autoRotateFor(options()) });
+          }
+        } finally {
+          // then an update that came during the capture
+          if (last && state.heldUpdate) {
+            state.heldUpdate = false;
+            state.overrides = state.heldOverrides;
+            state.heldOverrides = undefined;
+            apply();
+          }
         }
       }
     },
@@ -947,10 +957,14 @@ window.addEventListener('message', async (event) => {
   if (data.type === 'update' && data.payload && typeof data.payload.options === 'object') {
     // each update is the host's whole set: a key it leaves out falls back to the URL's value, and a
     // key sent as undefined clears it
-    state.overrides = data.payload.options;
     // during a sized capture it waits for the capture to end (only the latest one is applied)
-    if (state.captures > 0) state.heldUpdate = true;
-    else apply();
+    if (state.captures > 0) {
+      state.heldUpdate = true;
+      state.heldOverrides = data.payload.options;
+    } else {
+      state.overrides = data.payload.options;
+      apply();
+    }
   } else if (data.type === 'bevy_effect' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the jesus particles with it
     command({ op: 'effect', ...data.payload });
