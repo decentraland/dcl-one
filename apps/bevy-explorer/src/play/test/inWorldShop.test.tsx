@@ -603,6 +603,15 @@ describe('in-world shop', () => {
       act(() => vi.advanceTimersByTime(11_000))
       expect(result.current.tag).toBeUndefined()
       expect(result.current.price).toMatchObject({ kind: 'credits', credits: 350, compareAt: null })
+      // An end that is no time (a malformed feed) shows no sale, and draws once.
+      let renders = 0
+      const malformed = renderHook(() => {
+        renders++
+        return useShownPrice({ ...sale(400, 60_000), saleEndsAt: Number.NaN })
+      })
+      expect(malformed.result.current.tag).toBeUndefined()
+      act(() => vi.advanceTimersByTime(1_000))
+      expect(renders).toBe(1)
     } finally {
       vi.useRealTimers()
     }

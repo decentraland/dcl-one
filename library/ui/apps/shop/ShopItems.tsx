@@ -36,8 +36,9 @@ export function useShownPrice(item: CatalogItem): { price: CardPrice; tag?: stri
   const [tick, redraw] = useReducer((n: number) => n + 1, 0)
   const resale = item.tokenId != null || item.listingType === 'secondary'
   const sale = price.kind === 'credits' && price.compareAt != null && !resale ? { priceCredits: price.credits, compareAtCredits: price.compareAt, saleEndsAt: item.saleEndsAt } : null
-  const live = sale != null && isSaleActive(sale, Date.now())
   const end = item.saleEndsAt
+  // An end that is no time at all (a malformed feed) is no sale: kept, it would pass the expiry check and redraw forever.
+  const live = sale != null && (end == null || Number.isFinite(end)) && isSaleActive(sale, Date.now())
   useEffect(() => {
     if (!live || end == null) return
     const left = end - Date.now()
