@@ -1944,11 +1944,12 @@ fn a_renewed_grant_moves_the_listener_over_before_expiry() {
     assert!(!harness.world.resource::<PulseListenerGrants>().has_events());
 }
 
-/// A grant that does not outlive the carried one, re-sent or shorter, is no reason to reconnect.
+/// A grant that does not outlast the carried one by the renewal window (re-sent, shorter, or a
+/// few minutes longer) is no reason to reconnect.
 #[test]
-fn a_grant_that_expires_no_later_keeps_the_session() {
+fn a_grant_that_adds_less_than_the_renewal_window_keeps_the_session() {
     use crate::pulse::grant::PulseListenerGrants;
-    for expires_in_secs in [1800, 600] {
+    for expires_in_secs in [1800, 600, 1920] {
         let (mut harness, _scenes) = Harness::listener([IVec2::ZERO]);
         let mut grants = PulseListenerGrants::required();
         let mut resent = granted(expires_in_secs);

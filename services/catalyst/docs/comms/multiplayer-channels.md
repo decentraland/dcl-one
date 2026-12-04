@@ -272,9 +272,11 @@ the grant the engine carries expires within 5 minutes, before dialling and while
 engine emits `{"type":"pulse-grant-request","scene":"<hash>"}`, at most once per 30 s. The
 supervisor answers
 `{"type":"pulse-grant-response","sceneId":"<hash>","grant":{"payload":…,"signature":…}}`. A new
-grant that expires later than the one the connected listener carries makes it reconnect with that
-grant at once, before Pulse ends the old session. One that expires no later, such as a grant sent
-twice, is stored for the next dial and causes no reconnect.
+grant that expires at least 5 minutes after the one the connected listener carries makes it
+reconnect with that grant at once, before Pulse ends the old session. Any other, such as a grant
+sent twice or one that adds less than the renewal window, is stored for the next dial and causes
+no reconnect, so a grant issued close to its own expiry cannot make the listener reconnect in a
+loop.
 That reconnect is not a departure for the scene. The engine keeps the players it held; one the new
 session names again never leaves, and one it does not name within 5 s of acceptance is reported
 as left. If the new session fails, or is not accepted within 15 s, they all leave, as on any drop.

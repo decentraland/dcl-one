@@ -46,7 +46,7 @@ use wallet::Wallet;
 #[path = "debug.rs"]
 mod debug;
 
-use super::grant::{expires_at_ms, PulseListenerGrants};
+use super::grant::{expires_at_ms, PulseListenerGrants, RENEW_WITHIN_MS};
 use super::pacing::DiscreteEventPacer;
 use super::reconnect::{Failure, Next, ReconnectPolicy};
 use super::transport::{
@@ -1071,10 +1071,8 @@ fn follow_grant(
     if matches!(session.state, Connection::Established) && session.link.is_some() {
         if let Some((scene, carried)) = session.grant_carried.clone() {
             match grants.listened() {
-                // only a grant that outlives the carried one is worth a reconnect
-                Some((listened, grant))
-                    if listened == scene && expires_at_ms(grant) > expires_at_ms(&carried) =>
-                {
+                // a grant that adds less than the renewal window would be renewed again at once
+                Some((listened, grant)) if listened == scene && outlasts(grant, &carried) => {
                     info!("pulse: listener grant renewed — reconnecting with it");
                     session.grant_carried = None;
                     renew_connection(session, sinks, now);
@@ -1084,6 +1082,15 @@ fn follow_grant(
         }
     }
     false
+}
+
+/// Whether `grant` expires at least the renewal window after `carried`.
+fn outlasts(grant: &pulse::SceneListenerGrant, carried: &pulse::SceneListenerGrant) -> bool {
+    match (expires_at_ms(grant), expires_at_ms(carried)) {
+        (Some(new), Some(old)) => new >= old.saturating_add(RENEW_WITHIN_MS),
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
 }
 
 fn retry_resyncs(session: &mut PulseSession, now: Instant, stats_now: f64) {
