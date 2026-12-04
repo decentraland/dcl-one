@@ -93,7 +93,7 @@ Commands, as JSON objects with an `op`:
 | `item` | `urn` (or null), `bodyShape`, `skin`, `hair`, `eyes`, `keepHead` | the wearable shown on its own: a second avatar wearing only it, its body hidden (but the head, for a facial feature), framed once before `load` |
 | `boundaries` | `shown` | the scene boundaries: a cylinder 1 m round and 3 m tall on a grid floor, framed with the avatar |
 | `view` | `item`, `instant` | the item on its own, or the avatar wearing it; a switch glides the camera across and starts the view over. `instant` switches at once, keeping the turn, zoom and pan it leaves, and an instant switch back to that view puts them back |
-| `camera` | `alpha`, `beta` (radians), `radius` (m), `fov` (degrees), `orthographic`, `target[3]`, `autoRotate`, `autoRotateSpeed`, `interactive`, `lockAlpha`, `lockBeta` (the item view's vertical drag), `lockRadius`, `zoomMin`, `zoomMax`, `zoomStart` (factors over the framed view, closer is larger; a reset starts at `zoomStart`), `autoCenter` (bring a fitted subject's middle onto the view axis), `fitSubject` (fit the avatar whatever its size, the builder view), `offset[3]` (metres across and up the screen and back from the subject, in every view, in place of the last offset and the drag pan; a reset or a view switch keeps it) | the orbit camera; unset fields keep their value |
+| `camera` | `alpha`, `beta` (radians), `radius` (m), `fov` (degrees), `orthographic`, `target[3]`, `autoRotate`, `autoRotateSpeed`, `interactive`, `lockAlpha`, `lockBeta` (the item view's vertical drag), `lockRadius`, `zoomMin`, `zoomMax`, `zoomStart` (factors over the framed view, closer is larger; a reset starts at `zoomStart`), `zoomScale` (extra zoom over the zoom and its range, fitted views included; steps keep their size), `autoCenter` (bring a fitted subject's middle onto the view axis), `fitSubject` (fit the avatar whatever its size, the builder view), `offset[3]` (metres across and up the screen and back from the subject, in every view, in place of the last offset and the drag pan; a reset or a view switch keeps it) | the orbit camera; unset fields keep their value |
 | `zoomBy` | `radius` (m) | a step in the Babylon preview's metres (its orbit stands 3.5 m off), positive pulls back, within the zoom range |
 | `background` | `color` (`#rrggbb` or null for transparent) | the clear colour |
 | `emote` | `urn` (a urn or a base emote name), `loop` | plays on the avatar |
@@ -128,7 +128,10 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `setUsername`, `cleanup`), `emote` (`play`, `stop`, `isPlaying`, sound getters) and
 `physics`, with `controller_response` back. Profiles resolve on the page through
 `/lambdas/profiles/{id}`, so the engine only receives urns. The avatar's body shape is the page's
-`bodyShape`, else the profile's, else the male body.
+`bodyShape`, else the profile's, else the male body. So an item shown on its own with neither
+(the Shop's item view, the creators' wearable drafts) is drawn from its male representation, and
+its screenshots and `getMetrics` counts come from that one; an item made only for the female body
+then locks the view to it.
 
 A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or has no avatar for the
 address; a profile entity hash whose content answers 404 likewise) draws a stock profile and posts
@@ -175,8 +178,10 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   marketplace and builder modes only, four times the drag speed in builder;
 - its zoom options, by its rule (`ZoomRange`) after the Babylon preview's: `zoom` (0..100) is the
   closest view, `wheelZoom` how far the wheel pulls back from it, `wheelStart` (100 the closest,
-  50 by default) where the view starts, `zoomScale` extra zoom over the rest; `changeZoom` and
-  `changeCameraPosition`'s radius step in Babylon's metres within that range;
+  50 by default) where the view starts, `zoomScale` extra zoom over the rest, in every view (the
+  builder's fitted view, and the item view, included; it can come in an update, as the creators'
+  editor sends it); `changeZoom` and `changeCameraPosition`'s radius step in Babylon's metres within
+  that range, unscaled;
 - its `panCamera({x, y, z})`: an absolute offset in metres, across and up the screen and back from
   the subject, in every view, on top of the page's `offsetX/Y/Z`; each call replaces the last one
   (missing axes are 0) and any right-drag pan, and the offset stays through updates and view
