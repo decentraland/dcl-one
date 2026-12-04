@@ -5509,6 +5509,33 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS collection_event_creatorship_position_id
     WHERE kind = 'creatorship_transferred';
 ```
 
+### Online index builds for forwarding retention and credit reversals
+
+Before running `catalyst schema migrate` on a live database with large forwarding outboxes, build each retention index in its own autocommitted statement. These partial indexes cover terminal rows for the hourly sweep. On a large credits checkout table, also prebuild the reversal index used by fulfillment.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS forward_outbox_retention_idx
+    ON content.forward_outbox (updated_at, id) WHERE status NOT IN ('queued', 'sending');
+CREATE INDEX CONCURRENTLY IF NOT EXISTS forward_outbox_retention_idx
+    ON worlds.forward_outbox (updated_at, id) WHERE status NOT IN ('queued', 'sending');
+CREATE INDEX CONCURRENTLY IF NOT EXISTS checkouts_reversing_idx
+    ON credits.checkouts (id) WHERE status = 'reversing';
+```
+
+Check each schema-qualified index before migrating. The schema object pass recognizes indexes by name. An interrupted concurrent build can leave an invalid index under that name.
+
+```sql
+SELECT indexrelid::regclass, indisvalid, pg_get_indexdef(indexrelid)
+FROM pg_index
+WHERE indexrelid IN (
+    to_regclass('content.forward_outbox_retention_idx'),
+    to_regclass('worlds.forward_outbox_retention_idx'),
+    to_regclass('credits.checkouts_reversing_idx')
+);
+```
+
+For each prebuild, confirm the row exists, `indisvalid` is true, and the table, columns and predicate match the definition above. Drop any invalid prebuilt index with `DROP INDEX CONCURRENTLY` using its schema-qualified name, then rerun its build before migrating.
+
 ### Wallet activity transfers
 
 The transfer leg of `/v1/activity` reads `shop.nft_event` transfers: the collections' wearables and emotes on both networks, and DCL names. Each network is read inside its sales publication snapshot (`sale_fold::snapshot`, REPEATABLE READ, READ ONLY), up to the published block. The sales fold has proven the settlement inputs of the `nft`, `sales` and `trade_events` walks through that block, on the published branch. A network without a valid publication contributes no transfers, so a testnet node or a node without the sales index serves none.

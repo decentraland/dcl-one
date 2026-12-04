@@ -333,6 +333,8 @@ CREATE INDEX local_entities_tombstoned_idx ON content.local_entities (tombstoned
 -- a claim never walks the rows queued for another upstream.
 CREATE INDEX forward_outbox_due_idx ON content.forward_outbox USING btree (target, next_attempt_at, id)
     WHERE status IN ('queued', 'sending');
+CREATE INDEX forward_outbox_retention_idx ON content.forward_outbox (updated_at, id)
+    WHERE status NOT IN ('queued', 'sending');
 -- The expiry sweep's keyset page (created_at < $cutoff ORDER BY created_at,
 -- entity_id) and the server-wide oldest upload a quota 429 waits on.
 CREATE INDEX pending_deployments_created_at_idx ON content.pending_deployments USING btree (created_at, entity_id);

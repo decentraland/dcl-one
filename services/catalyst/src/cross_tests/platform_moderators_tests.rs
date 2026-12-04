@@ -64,6 +64,17 @@ async fn the_env_list_applies_until_the_first_dapps_document_then_the_flag_decid
             .await
             .unwrap();
 
+    let mut follower_settings = crate::social::communities::Settings::for_tests();
+    follower_settings.features.base_url.clear();
+    let follower = Arc::new(crate::social::communities::State::new(
+        pool.clone(),
+        storage.clone(),
+        follower_settings,
+        None,
+        &Outbound::for_tests(),
+        crate::social::communities::State::explore_for_tests(&pool),
+    ));
+    follower.load_flags().await.unwrap();
     let mut settings = crate::social::communities::Settings::for_tests();
     settings.features.base_url = format!("http://{addr}");
     let communities = Arc::new(crate::social::communities::State::new(
@@ -137,6 +148,27 @@ async fn the_env_list_applies_until_the_first_dapps_document_then_the_flag_decid
     communities.refresh_flags(&api).await.unwrap();
     assert_eq!(listed(&gatekeeper), [ENV_WALLET], "a later refresh applies");
 
+    let jobs = crate::jobs::Jobs::new();
+    follower.spawn_flags_jobs_every(
+        &jobs,
+        api.clone(),
+        std::time::Duration::from_secs(60),
+        std::time::Duration::from_millis(20),
+    );
+    assert!(
+        !jobs
+            .report()
+            .iter()
+            .any(|job| job.name == "social-dapps-flags")
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        while !follower.feature_enabled("platform_user_moderators") {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the reader should follow the published document");
+    jobs.shutdown(std::time::Duration::from_secs(1)).await;
     server.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }

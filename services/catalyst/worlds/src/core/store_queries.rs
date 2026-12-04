@@ -322,37 +322,32 @@ pub async fn admin_list_worlds_page(
     offset: i64,
 ) -> Result<(Vec<WorldAdminRow>, i64), ApiError> {
     let rows = sqlx::query(
-        r#"SELECT w.name, w.owner, w.access_type, w.blocked_since, w.spawn_coordinates,
-                  COALESCE(sc.scene_count, 0)::bigint AS scene_count,
-                  count(*) OVER () AS total
-           FROM worlds.worlds w
-           LEFT JOIN (SELECT world_name, count(*) AS scene_count FROM worlds.world_scenes GROUP BY world_name) sc
-             ON sc.world_name = w.name
-           ORDER BY w.name
-           LIMIT $1 OFFSET $2"#,
+        r#"WITH page AS (
+                SELECT name, owner, access_type, blocked_since, spawn_coordinates
+                FROM worlds.worlds ORDER BY name LIMIT $1 OFFSET $2
+            )
+            SELECT totals.total, p.*, (SELECT count(*) FROM worlds.world_scenes sc
+                                       WHERE sc.world_name = p.name) AS scene_count
+            FROM (SELECT count(*) AS total FROM worlds.worlds) totals
+            LEFT JOIN page p ON true ORDER BY p.name"#,
     )
     .bind(limit)
     .bind(offset)
     .fetch_all(pool)
     .await?;
-    let total: i64 = match rows.first() {
-        Some(r) => r.get("total"),
-        None if offset > 0 => {
-            sqlx::query_scalar("SELECT count(*) FROM worlds.worlds")
-                .fetch_one(pool)
-                .await?
-        }
-        None => 0,
-    };
+    let total = rows.first().map_or(0, |r| r.get("total"));
     let worlds = rows
         .into_iter()
-        .map(|r| WorldAdminRow {
-            name: r.get("name"),
-            owner: r.get("owner"),
-            access_type: r.get("access_type"),
-            blocked_since: r.get("blocked_since"),
-            spawn_coordinates: r.get("spawn_coordinates"),
-            scene_count: r.get("scene_count"),
+        .filter_map(|r| {
+            let name = r.get::<Option<String>, _>("name")?;
+            Some(WorldAdminRow {
+                name,
+                owner: r.get("owner"),
+                access_type: r.get("access_type"),
+                blocked_since: r.get("blocked_since"),
+                spawn_coordinates: r.get("spawn_coordinates"),
+                scene_count: r.get("scene_count"),
+            })
         })
         .collect();
     Ok((worlds, total))
