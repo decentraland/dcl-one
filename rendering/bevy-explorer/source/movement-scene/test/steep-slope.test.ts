@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Vector3 } from '@dcl/sdk/math'
 import { beginTick } from '../src/clock'
-import { GRAVITY, JUMP_COYOTE_TIME, STUCK_PRESS_SPEED } from '../src/constants'
+import { GRAVITY, JUMP_COYOTE_TIME, MAX_SPEED, STUCK_PRESS_SPEED } from '../src/constants'
 import { GroundHit, steepContactAngle } from '../src/ground'
 import { initParameters } from '../src/parameters'
 import { nextSlope, noSlope, Slope } from '../src/slope'
-import { GlideProp, initialVState, slideResync, verticalTick, VState } from '../src/vertical'
+import { GlideProp, initialVState, resyncVertical, slideResync, verticalTick, VState } from '../src/vertical'
 import { DT, Player } from './player'
 
 const G = -GRAVITY.y
@@ -225,6 +225,23 @@ test('a push up that lifts the avatar off a steep face is sent as it is, not sca
   const extra = hit.tick(47, 10) - free.tick(47)
   assert.ok(hit.actual > 0, 'off the face')
   assert.ok(Math.abs(extra - 10) < 0.5, `${extra} m/s more`)
+  // on the face still on the next tick, the slide takes nothing of the push's lift as its own speed
+  const vy = hit.s.vy
+  slideResync(hit.s, on(47), hit.actual)
+  assert.equal(hit.s.vy, vy)
+})
+
+test('a steady force up leaves the slide down a steep face the same limit on its speed', () => {
+  for (const force of [0, G / 2]) {
+    initParameters(undefined, undefined)
+    const s = initialVState()
+    Object.assign(s, { vy: -MAX_SPEED + 1, vg: -MAX_SPEED + 1 })
+    for (let i = 0; i < 60; i++) {
+      beginTick(DT, DT)
+      verticalTick(s, force * DT, false, false, false, false, false, DT, DT, on(60))
+    }
+    assert.ok(Math.abs(s.vy + MAX_SPEED) < 1e-9, `${s.vy} m/s under a force of ${force} m/s²`)
+  }
 })
 
 test('the slide keeps its speed down a face it touches again after a tick off it', () => {
@@ -280,6 +297,26 @@ test('stuck on a steep face, the fall speed does not build up, and the reply pre
   assert.equal(p.s.jumpCount, 0)
   const reply = verticalTick(p.s, 0, false, false, false, false, false, DT, DT, on(85, true))
   assert.ok(Math.abs(reply + STUCK_PRESS_SPEED / Math.sin(rad(85))) < 1e-9, `${reply}`)
+})
+
+test('the ground, or the engine taking the move over, ends a slide: the next face starts from the speed the avatar has', () => {
+  const sin = Math.sin(rad(60))
+  const sliding = () => {
+    const p = new Slide()
+    for (let i = 0; i < 60; i++) p.tick(60)
+    return p.s
+  }
+  // a tick on the ground, then a face
+  const landed = sliding()
+  beginTick(DT, DT)
+  verticalTick(landed, 0, true, false, false, false, false, DT, DT)
+  slideResync(landed, reaching(60), 0)
+  assert.ok(Math.abs(landed.vy) < 1e-12, `${landed.vy} m/s after the ground`)
+  // the engine moves the avatar at its own velocity, then a face
+  const taken = sliding()
+  resyncVertical(taken, -2)
+  slideResync(taken, reaching(60), -2)
+  assert.ok(Math.abs(taken.vy + 2 * sin) < 1e-12, `${taken.vy} m/s after the engine's move`)
 })
 
 test('after a stuck tick that carried a push, the slide takes what the avatar moved at beyond the push\'s share of it', () => {

@@ -454,13 +454,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     || inputSystem.isPressed(InputAction.IA_LEFT) || inputSystem.isPressed(InputAction.IA_RIGHT)
     || Vector3.lengthSquared(movementAxis) > 0);
 
-  if (horizontalResync) {
-    vstate.vy = prevActualVelocity.y;
-    vstate.vg = Math.min(0, vstate.vy);
-    vstate.ve = 0;
-    vstate.slid = NaN;
-    vstate.slideH = 0;
-  }
+  if (horizontalResync) resyncVertical(vstate, prevActualVelocity.y);
 
   groundY = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
   // While the model hovers above the ground in an air jump, the avatar reaching the ground on a late reply is not a
@@ -509,6 +503,16 @@ function applyJumpAndGravity(noGravity: boolean) {
   if (vstate.vy <= 0 || isGliding) jumpStartHeight = undefined;
 
   velocity.y = replyVy;
+}
+
+// The engine applied a velocity other than the last reply (horizontalResync): the model goes on from the vertical speed
+// the avatar moved at (`actualVy`), with no push and no slide to carry onto a steep face.
+export function resyncVertical(s: VState, actualVy: number) {
+  s.vy = actualVy;
+  s.vg = Math.min(0, s.vy);
+  s.ve = 0;
+  s.slid = NaN;
+  s.slideH = 0;
 }
 
 // One tick of the vertical model: takes the engine's push, summed over the engine's frame `pushTime`, runs the steps over
