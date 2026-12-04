@@ -495,6 +495,10 @@ Limits that spend here, by scope (the key in parentheses):
 | `social.dm_sends` (signer) | 60 a minute | each direct message send |
 | `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
 | `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
+| `shop.trades_source` (client address bucket) | 120 a minute | each signed trade post from a distinct client address, after its signature verifies; an unsigned post is counted only in the process's memory |
+| `shop.trades_signer` (signer) | 30 a minute | each signed trade post |
+| `shop.studio_grants` (operator) | 60 a minute | each grant request of a wallet that acts for the studio |
+| `shop.fed_calls` (signer) | 120 a minute | each signed Shop federation call |
 
 A key-package claim spends up to three buckets and a refused or empty claim
 refunds two, each its own statement. The claim's immediate refusal, before it
@@ -4346,8 +4350,8 @@ an adjustment. Each writes one `ops.admin_audit` row in its own transaction
 `studio.operator.remove`, `studio.budget`). A studio's own operators grant
 Credits to players out of its budget, signed fetch with no admin gate
 (`POST /credits/operator/studios/{id}/grants` and its `/shop-api` twin, paced
-at 60 a minute per operator wallet and per process, counting only wallets
-that act for the studio). Its signature counts over the mount's path or the
+at 60 a minute per operator wallet for the node ("Shared rate limit buckets"),
+counting only wallets that act for the studio). Its signature counts over the mount's path or the
 credits host's own route, never a foreign prefix ending with it; a contract
 wallet's is checked with the uncached EIP-1654 validator; a signed
 `bodySha256` must be the body's, and one that signs none is refused while
