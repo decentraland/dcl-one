@@ -5,7 +5,9 @@
 //! `MATIC_COLLECTIONS_SUBGRAPH_URL`): the builder answers 503 without it. A random wallet saves a collection and the old publication vector's item
 //! over signed fetch, uploads its model and thumbnail (served back to it, and
 //! only to it, from the ONE blob store), reads its drafts, a curator approves the item (the
-//! operator bearer and the `BUILDER_ADMIN_ADDRESSES` wallet), and the
+//! operator bearer and the `BUILDER_ADMIN_ADDRESSES` wallet), the curation route lists its
+//! committee — its queue only where the node's collections index serves that catalogue, `null`
+//! while the mirror above serves it — and the
 //! prepared publication matches the vector byte for byte
 //! (`1:w:Hat:A blue hat:hat:BaseFemale,BaseMale`, `DCL-MYCLLCTN`, chain
 //! 137, the salt keccak256 of the id).
@@ -588,12 +590,11 @@ async fn the_creator_plane_end_to_end_against_a_running_node() {
         )
         .await;
     assert_eq!(curation.status, 200, "{}", curation.body);
-    // The creator plane reads both collections subgraphs: its queue is a
-    // list. `null` here would mean it lost its readers.
+    let queue = &curation.body["data"]["collections"];
     assert!(
-        curation.body["data"]["committee"].is_array()
-            && curation.body["data"]["collections"].is_array(),
-        "the committee and the queue: {}",
+        curation.body["data"]["committee"].is_array() && (queue.is_array() || queue.is_null()),
+        "the committee, and the queue as a list where this node's collections index serves the \
+         Polygon catalogue or null while the mirror above serves it: {}",
         curation.body
     );
 
