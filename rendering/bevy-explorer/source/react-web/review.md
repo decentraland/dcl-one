@@ -287,6 +287,8 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
       A place card opens its detail: Set as Home presses at once and the landing card follows; a
       Genesis City place offers start navigation, which turns to exit navigation, and the route
       shows on the map once in the world; a World offers no navigation.
+- [ ] **Places grid actions**: in Discover → Places, hover a public place or tab to its title. Verify that the title opens details and Jump In travels directly from the card. With a signed-in account, toggle Like, Dislike and Favorite and check the pressed states. Open Share and, where available, use Set as Home and check the Lobby landing card.
+- [ ] **World entry from the grid**: with an invited account, Jump In opens the World. With an uninvited account, the same restricted card displays Invited only. For a password-protected World, Enter Password opens the prompt and cancelling keeps the grid open. In the destination picker, selecting a card chooses the destination without showing the voting controls.
 - [ ] **Sign-in stage** (`avatarPreview.tsx`, signin region): a new account's look and name screens
       show its avatar on the golden podium at the right, over the sign-in background (vignette and
       drifting logo pattern) drawn by the engine across the whole screen. The page's background fades
@@ -765,8 +767,11 @@ Sites `/play` web shell; null here outside `?mock=1`, whose fake host answers a 
   The hosted dialog emits `credits_topup_opened` with `source='hud'` when it opens from the HUD.
 - **The Buy Credits panel** (`features/credits/CreditsTopUpPanel.tsx`) is drawn by the `/play` shell
   (`apps/bevy-explorer/src/play/shell/credits`), which lists the packs, opens the payment page in another tab and watches the
-  order. BUY on a pack answers only `ARM_MS` (500 ms) after the packs appear (`design/ArmedButton`). While waiting it
-  links to the payment page; CLOSE takes the panel away and stops nothing.
+  order. Each pack is the design system's credits-card (explorer, md): its Credits, its picture (the catalogue's, else
+  the web Buy Credits page's, the largest pack getting the chest) and its price on the button that buys it; the pack the
+  catalogue recommends carries the featured tag "Recommended". A pack is drawn selected while its button has the
+  keyboard's focus or is pressed. The price's button answers only `ARM_MS` (500 ms) after the packs appear
+  (`design/ArmedButton`). While waiting it links to the payment page; CLOSE takes the panel away and stops nothing.
 - Tests: `library/ui/apps/hud/test/credits.test.tsx`, `creditsTopUpPanel.test.tsx`, `shopPanel.test.tsx`; the `/play`
   side in `apps/bevy-explorer/src/play/test/creditsHost.test.ts`, `creditsTopUp.test.ts`, `shellBalance.test.ts` and
   `shellMount.test.ts`. Both balance surfaces show in `?mock=1`, whose guest is shown the fixed balance all the

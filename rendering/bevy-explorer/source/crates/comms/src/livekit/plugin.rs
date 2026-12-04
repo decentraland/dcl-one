@@ -4,7 +4,7 @@ use common::{
     inputs::SystemAction,
     rpc::{RpcCall, RpcCallEvent, RpcOrigin},
     runtime_analytics::RuntimeAnalytics,
-    structs::MicState,
+    structs::{AudioSettings, MicState},
 };
 use dcl_component::proto_components::kernel::apis::{
     VideoTrackSourceType, VideoTracksActiveStreamsData, VideoTracksActiveStreamsResponse,
@@ -16,7 +16,6 @@ use tokio::{sync::mpsc, task::JoinHandle};
 #[cfg(not(target_arch = "wasm32"))]
 use {
     crate::livekit::LivekitAudioManager,
-    common::structs::AudioSettings,
     kira::{
         manager::{AudioManager, AudioManagerSettings, DefaultBackend},
         track::TrackBuilder,
@@ -296,7 +295,8 @@ const CALL_MIC_HOLD_SECS: f64 = 0.5;
 
 /// A mic key press, from key-down to its release.
 enum MicKeyPress {
-    /// The scene blocks nearby voice: the press opened nothing and its release closes nothing.
+    /// Nearby voice is off (the scene blocks it, or the player turned hearing off): the press
+    /// opened nothing and its release closes nothing.
     Refused,
     Nearby,
     Call {
@@ -317,7 +317,7 @@ impl MicKeyPress {
     ) {
         match self {
             MicKeyPress::Refused => (),
-            MicKeyPress::Nearby => mic_state.enabled = false,
+            MicKeyPress::Nearby => mic_state.key_up(),
             MicKeyPress::Call {
                 pressed_at,
                 was_open,
@@ -337,6 +337,7 @@ fn handle_input(
     input_manager: InputManager,
     time: Res<Time<Real>>,
     mut mic_state: ResMut<MicState>,
+    audio: Res<AudioSettings>,
     mut press: Local<Option<MicKeyPress>>,
     call_mic: Option<Res<CallMic>>,
     mut voice_inputs: Option<ResMut<VoiceInputs>>,
@@ -378,11 +379,13 @@ fn handle_input(
             mic_state.refuse();
             MicKeyPress::Refused
         }
+        // hearing is off: no refusal is counted, so nothing tells the player
+        None if !audio.hear_nearby_voice => MicKeyPress::Refused,
         None => {
             if mic_state.available && !mic_state.enabled && !release_pending {
                 analytics.write(RuntimeAnalytics::NearbyVoicePtt);
             }
-            mic_state.enabled = true;
+            mic_state.key_down();
             MicKeyPress::Nearby
         }
     };
@@ -408,7 +411,10 @@ fn respond_to_system_api(
             SystemApi::GetMicState(rpc_result_sender) => {
                 rpc_result_sender.send(mic.gated_by_client_window_focus(focus.get()));
             }
-            SystemApi::SetMicEnabled(enabled) => {
+            // with hearing off an open does nothing, unless the scene refuses it first
+            SystemApi::SetMicEnabled(enabled)
+                if !*enabled || focus.hears_nearby_voice() || mic.scene_blocked() =>
+            {
                 mic.request_enabled(*enabled);
             }
             _ => (),
@@ -512,6 +518,7 @@ mod mic_key_tests {
             .init_resource::<InputPriorities>()
             .init_resource::<Time<Real>>()
             .init_resource::<MicState>()
+            .init_resource::<AudioSettings>()
             .init_resource::<CallMic>()
             .init_resource::<VoiceInputs>()
             .add_event::<RuntimeAnalytics>()
@@ -618,6 +625,58 @@ mod mic_key_tests {
         assert_eq!(mic_state.refusals, 1);
         assert!(!mic_state.enabled);
         assert!(call_mic_switches(&mut app).is_empty());
+    }
+
+    #[test]
+    fn hearing_off_press_opens_nothing_and_refuses_nothing() {
+        let mut app = app();
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
+        frame(&mut app, FRAME_SECS, true, false);
+        assert!(!nearby_open(&app));
+        frame(&mut app, FRAME_SECS, false, true);
+        let mic_state = app.world().resource::<MicState>();
+        assert_eq!(mic_state.refusals, 0);
+        assert!(!mic_state.enabled && !mic_state.key_held());
+    }
+
+    #[test]
+    fn hearing_off_press_in_a_scene_that_blocks_nearby_voice_is_the_scenes_refusal() {
+        let mut app = app();
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
+        app.world_mut()
+            .resource_mut::<MicState>()
+            .set_scene_disabled(true);
+        frame(&mut app, FRAME_SECS, true, false);
+        frame(&mut app, FRAME_SECS, false, true);
+        let mic_state = app.world().resource::<MicState>();
+        assert_eq!(mic_state.refusals, 1);
+        assert!(!mic_state.enabled && !mic_state.key_held());
+    }
+
+    #[test]
+    fn hearing_off_leaves_the_call_mic_to_the_key() {
+        let mut app = app();
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
+        set_call(&mut app, true, false);
+        frame(&mut app, FRAME_SECS, true, false);
+        assert_eq!(call_mic_switches(&mut app), [true]);
+    }
+
+    #[test]
+    fn nearby_press_is_held_until_release_and_marks_the_mic_as_opened_by_the_key() {
+        let mut app = app();
+        frame(&mut app, FRAME_SECS, true, false);
+        let mic_state = app.world().resource::<MicState>();
+        assert!(mic_state.key_held() && mic_state.opened_by_key());
+        frame(&mut app, FRAME_SECS, false, true);
+        let mic_state = app.world().resource::<MicState>();
+        assert!(!mic_state.key_held() && mic_state.opened_by_key());
     }
 
     #[test]

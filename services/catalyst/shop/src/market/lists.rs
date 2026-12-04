@@ -183,19 +183,22 @@ pub(crate) fn build_get_lists_sql(opts: &GetListsOptions<'_>) -> (String, String
         ListSortBy::Name => format!("l.name {dir}"),
     };
     let sql = format!(
-        "SELECT l.id::text AS id, l.name, l.description, l.user_address, \
-  (EXTRACT(EPOCH FROM l.created_at) * 1000)::int8 AS created_at, \
-  (EXTRACT(EPOCH FROM l.updated_at) * 1000)::int8 AS updated_at, \
-  (SELECT COUNT(1) FROM shop.list_acl a WHERE a.list_id = l.id AND (a.grantee = $1 OR a.grantee = '{GRANTED_TO_ALL}')) = 0 AS is_private, \
-  l.permission, (l.user_address = '{DEFAULT_LIST_USER_ADDRESS}') AS is_default_list, \
-  COALESCE(pc.cnt, 0)::int8 AS items_count, COALESCE(pp.preview, ARRAY[]::text[]) AS preview, \
-  COUNT(*) OVER()::int8 AS total{item_select} \
-FROM shop.lists l \
-LEFT JOIN (SELECT list_id, COUNT(*) AS cnt FROM shop.picks WHERE user_address = $1 GROUP BY list_id) pc ON pc.list_id = l.id \
-LEFT JOIN (SELECT list_id, (ARRAY_AGG(item_id ORDER BY created_at ASC))[:4] AS preview FROM shop.picks WHERE user_address = $1 GROUP BY list_id) pp ON pp.list_id = l.id \
-WHERE (l.user_address = $1 OR l.user_address = '{DEFAULT_LIST_USER_ADDRESS}') {q_clause} \
-ORDER BY is_default_list DESC, {order}, l.id ASC \
-LIMIT ${limit_idx} OFFSET ${offset_idx}"
+        "WITH page AS (
+             SELECT l.*, (l.user_address = '{DEFAULT_LIST_USER_ADDRESS}') AS is_default_list, COUNT(*) OVER () AS total
+             FROM shop.lists l
+             WHERE (l.user_address = $1 OR l.user_address = '{DEFAULT_LIST_USER_ADDRESS}') {q_clause}
+             ORDER BY is_default_list DESC, {order}, l.id ASC LIMIT ${limit_idx} OFFSET ${offset_idx}
+         )
+         SELECT l.id::text AS id, l.name, l.description, l.user_address,
+                (EXTRACT(EPOCH FROM l.created_at) * 1000)::int8 AS created_at,
+                (EXTRACT(EPOCH FROM l.updated_at) * 1000)::int8 AS updated_at,
+                NOT EXISTS (SELECT 1 FROM shop.list_acl a WHERE a.list_id = l.id AND a.grantee IN ($1, '{GRANTED_TO_ALL}')) AS is_private,
+                l.permission, l.is_default_list, pick.items_count, COALESCE(pick.preview, ARRAY[]::text[]) AS preview,
+                l.total{item_select}
+         FROM page l CROSS JOIN LATERAL (
+             SELECT count(*) AS items_count, (ARRAY_AGG(item_id ORDER BY created_at ASC, item_id ASC))[:4] AS preview
+             FROM shop.picks WHERE list_id = l.id AND user_address = $1
+         ) pick ORDER BY l.is_default_list DESC, {order}, l.id ASC"
     );
     let count_sql = format!(
         "SELECT COUNT(*)::int8 AS total FROM shop.lists l WHERE (l.user_address = $1 OR l.user_address = '{DEFAULT_LIST_USER_ADDRESS}') {q_clause}"
@@ -1861,9 +1864,13 @@ mod tests {
         );
         assert!(sql.contains(&arm) && count_sql.contains(&arm));
         assert!(sql.contains("ORDER BY is_default_list DESC, l.created_at DESC, l.id ASC"));
-        assert!(sql.contains("(ARRAY_AGG(item_id ORDER BY created_at ASC))[:4] AS preview"));
         assert!(
-            sql.contains("(SELECT COUNT(1) FROM shop.list_acl a"),
+            sql.contains(
+                "(ARRAY_AGG(item_id ORDER BY created_at ASC, item_id ASC))[:4] AS preview"
+            )
+        );
+        assert!(
+            sql.contains("NOT EXISTS (SELECT 1 FROM shop.list_acl a"),
             "is_private derives from the ACL"
         );
         assert!(!sql.contains("l.is_private"));

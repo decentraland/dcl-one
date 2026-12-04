@@ -9,6 +9,7 @@ are external. Explorer images: pipeline.
 | `image-sites` (`foundation-sites:nix`) | `sites-server` | `/data` |
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
+| `services/catalyst/scene-supervisor/Dockerfile` | `catalyst-scene-supervisor` (9090), the scene pod's sidecar | `/run/scene-control`, `/run/scene-supervisor` |
 
 - Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
 - Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
@@ -37,6 +38,18 @@ are external. Explorer images: pipeline.
   `MESSAGE_ROUTER_IDENTITY_PREFIX=message-router-prd` on decentraland.org, `message-router-dev`
   elsewhere, the identities the Explorer trusts. The image smoke test runs its `--help`
   ([message router](../../services/catalyst/docs/comms/comms-crate.md#message-router)).
+- The scene supervisor image is built by Docker, not the flake: a release build of the one crate
+  on Debian's distroless `cc` base (glibc, CA bundle, no shell), as `65532:65532`, entrypoint
+  `/usr/local/bin/catalyst-scene-supervisor`. It needs `MINT_URL`; its other settings default to
+  the scene pod's mounts (`services/catalyst/scene-supervisor/src/config.rs`). With a read-only
+  root it writes only two emptyDirs: `/run/scene-control` (`SCENE_CONTROL_DIR`, shared with the
+  engine, which runs as the same UID and `fsGroup` in the scene pod and can rewrite that
+  directory, so the supervisor opens the 0660 FIFOs without following symlinks) and
+  `/run/scene-supervisor` (`SCENE_ENGINE_STARTS_PATH`'s directory, mounted in the supervisor
+  alone); setup exits 1 when the start count cannot be written. It reads
+  `/etc/scene-pod/annotations` (downward API) and the projected tokens under
+  `/var/run/secrets/tokens`. `scene-supervisor-images.yml` builds and smoke-tests both
+  architectures and publishes to `QUAY_SCENE_SUPERVISOR_REPOSITORY`.
 - The APIs image has no SDK Play embed (`PLAY_EMBED_DIR` unset) and no `scene-build.wasm`.
 - The APIs image carries `cast-bot` (`.#cast-bot`, `infra/packages/cast-bot.nix`), the LiveKit
   participant `serve` starts once per Cast presentation, and sets `CAST_BOT_BIN` to it, so
@@ -66,6 +79,90 @@ are external. Explorer images: pipeline.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
 - `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+
+## API process count
+
+Set `FLEET_API_PROCESSES` on every `serve` process, the primary included, to the number
+of `serve` processes the gateway spreads API requests over. It defaults to 1. Change it
+in the same rollout that changes the replica count.
+
+A limit on one identity that is kept in process memory is divided by it, rounded up and
+never below 1, so the node's total is about the configured value and never below it:
+
+- charge lookups per wallet (`GET /credits/authorize/{salt}`, 120 a minute);
+- uploads in flight per client address (`MAX_CONCURRENT_UPLOADS_PER_SOURCE`), for content
+  and worlds uploads;
+- upload bytes in flight per client address (`MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE`),
+  never below one maximum-size upload of the route (content `MAX_UPLOAD_TOTAL_SIZE`,
+  worlds 350 MiB).
+
+The node's total is above the configured value in these cases:
+
+- Rounding: 4 uploads among 3 processes is 2 each, 6 for the node. With more processes
+  than the limit has units, each process still admits one, and the node's total is the
+  process count.
+- Upload bytes left unset: each route's default is one maximum-size upload, which is
+  already the floor, so every process keeps it whole and the node's total is the process
+  count times that upload.
+- Upload bytes set at or below one maximum-size upload of a route: not divided on that
+  route. A set value is at least 350 MiB, so on the content route this is every value up
+  to `MAX_UPLOAD_TOTAL_SIZE`.
+- Upload bytes set below the process count times one maximum-size upload: each process
+  keeps one such upload.
+
+To hold a byte budget for the node, set it to the process count times one maximum-size
+upload or more.
+
+The gateway does not pin a client to a process, so a divided limit is a ceiling: an uneven
+spread gives a client less than the configured value. With an upload share of 1 (the
+default 4 among four processes or more), two uploads of one address get a 429 for the
+second whenever both reach the same process; raise `MAX_CONCURRENT_UPLOADS_PER_SOURCE` to
+twice the process count to give each process 2.
+
+A process the gateway stops sending to, or one restarting in a rollout, takes its share
+with it: the others keep theirs, so a client gets less than the configured value until it
+returns. With two processes that is half.
+
+Each process reports the count it applies as `apiProcesses` in its `/health` answer. A
+value that differs from the processes that run means the setting did not follow the
+replica count.
+
+Left unset with several processes, each process applies the whole limit and a client gets
+it once per process. Set higher than the processes that run, clients get less than the
+configured limits.
+
+Not divided: the limits kept in the shared store (`ops.rate_limit_buckets`), which are
+one budget for the node, and the upload totals that bound one process's memory and spool
+(`MAX_IN_FLIGHT_UPLOAD_BYTES`, `MAX_CONCURRENT_UPLOADS`, `MAX_IN_FLIGHT_UPLOAD_FILES`).
+The [fleet-wide limits decision](../../docs/adr/2026-12-02-fleet-wide-rate-limits.md)
+states which limit is of which kind.
+
+### Limits with several API processes
+
+Three kinds of limit exist, and each behaves differently when `serve` processes are added:
+
+- **One budget for the node.** Kept in `ops.rate_limit_buckets`, so adding processes does
+  not raise it: Social's key-package claims, message blob budget, direct messages,
+  community federation calls and community post content uploads; Shop's trade posts,
+  studio grants, federation calls, tip forwards and Wert signing requests;
+  Explore's place reports and poster uploads; the player report evidence budgets per
+  client address. `DATABASE.md`, "Shared rate limit buckets", lists each scope with its
+  value. A spend waits at most 250 ms for the database; past that the process applies its
+  own in-memory budget of the same size, so a slow database loosens these limits toward
+  once per process and never blocks a request. `fleet_rate_limit_store_unavailable_total`
+  counts those spends; alert on its rate.
+- **Divided by `FLEET_API_PROCESSES`.** Charge lookups per wallet, uploads in flight per
+  client address and upload bytes in flight per client address ("API process count"
+  above).
+- **Once per process.** Each process applies the whole limit, so the node admits it times
+  the process count. Among them: the tip route's loose budgets per client source, content
+  deployments per pointer, Social's sockets per address and subscription rate, the
+  builder's request budgets per wallet and per source address, its video uploads and its
+  validator calls per address, and the upload totals that protect one process's memory.
+
+`services/catalyst/tests/fleet_limits_two_serve.rs` starts two `serve` processes on one
+database and checks three limits of the first kind (direct messages, trade posts, report
+evidence slots) and one of the second (charge lookups).
 
 ## Magic account deletion
 
@@ -251,7 +348,8 @@ needs four settings:
 - `WERT_API_KEY`, or `WERT_API_KEY_FILE`.
 
 Without them, the route answers 503 naming them. A partial set fails startup. The
-route writes nothing to the database, so it answers while `DATA_WRITES_ENABLED` is off.
+route writes only its signing budget row (`ops.rate_limit_buckets`), so it answers while
+`DATA_WRITES_ENABLED` is off.
 
 The startup allow-list uses the node's marketplace and CollectionStore addresses, the
 configured CreditsManager on `COLLECTIONS_CHAIN_ID`, and Builder's Polygon CollectionManager
@@ -268,9 +366,11 @@ network, contract and signing target. The route checks both wallet fields and th
 allow-list before spending a token. An exhausted wallet receives 429 before partner
 signing or session creation. `Retry-After` is the wait for the next token in the charged
 bucket, rounded up to whole seconds with a minimum of one. With the default limit,
-a fully depleted bucket earns a token in six seconds. At limiter capacity, wallets
-assigned to the same overflow bucket share its quota. Each replica has its own
-in-memory budget, which starts fresh on restart.
+a fully depleted bucket earns a token in six seconds. The budget is one for the node:
+every `serve` process spends the same bucket in the database, so it survives a restart
+and does not grow with the process count. When the database does not answer a spend
+within 250 ms, the process applies its own in-memory budget of the same size for that
+request.
 
 The Transak card on-ramp (`/v1/transak/widget-url`, `/v1/transak/orders/{id}` and
 `PUT /v1/transak/access-token`, under `/shop-api` and `/marketplace-api`) needs

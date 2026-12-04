@@ -421,6 +421,7 @@ fn market_settings(url: &str, eth_url: &str, writes: bool) -> Settings {
         mirrors_enabled: true,
         mirror_pages_per_tick: 1,
         catalog_cache_ttl: Duration::ZERO,
+        feed_warmer_enabled: false,
         admin_token: Some("s3cr3t".to_string()),
         ..MarketSettings::default()
     })
@@ -1957,6 +1958,47 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
         elements[1]
     );
     assert!(elements[1]["unlockAt"].as_i64().unwrap() > now_s * 1000);
+    let lessee = "0x000000000000000000000000000000000000ff09";
+    let grant_urn = format!("urn:decentraland:matic:collections-v2:{c1}:6");
+    sqlx::query("INSERT INTO shop.usage_grants(grantee_address,urn,category,unlock_at,granted_at)
+                 VALUES ($1,'old-emote','emote',timezone('UTC',now())+interval '1 day',timezone('UTC',now())-interval '1 day')")
+        .bind(lessee).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO shop.usage_grants(grantee_address,urn,category,token_id,unlock_at)
+                 SELECT $1,$2,'wearable',i::text,timezone('UTC',now())+interval '1 day' FROM generate_series(1,1001) i")
+        .bind(lessee).bind(&grant_urn).execute(&pool).await.unwrap();
+    let (status, body) = get(app(), &format!("/v1/users/{lessee}/emotes")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["elements"][0]["urn"], "old-emote");
+    let (status, body) = get(
+        app(),
+        &format!("/v1/users/{lessee}/wearables?skip=1000&first=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["elements"][0]["tokenId"], "1");
+    assert_eq!(body["data"]["totalItems"], 1);
+    sqlx::query("UPDATE shop.items SET is_smart=true WHERE urn=$1")
+        .bind(&grant_urn)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = get(
+        app(),
+        &format!("/v1/users/{lessee}/wearables/grouped?itemType=smart_wearable_v1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["elements"][0]["itemType"], "smart_wearable_v1");
+    sqlx::query("UPDATE shop.items SET is_smart=false WHERE urn=$1")
+        .bind(&grant_urn)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM shop.usage_grants WHERE grantee_address=$1")
+        .bind(lessee)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (status, body) = get(
         app(),
         &format!("/v1/users/{WALLET_A}/wearables/grouped?orderBy=name&direction=asc"),
@@ -8825,6 +8867,17 @@ async fn the_catalogue_reads_only_networks_and_chains_it_checked() {
     let (code, body) = get(app(), "/v1/collections?network=ETHEREUM").await;
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(collection_contracts(&body), vec![ethereum.clone()]);
+
+    // Static Ethereum contracts and the Polygon catalogue share one page. An
+    // Ethereum row retained in the database cannot enter the Polygon result.
+    let (status, body) = get(app(), "/v1/contracts?network=MATIC").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["data"][0]["address"], polygon);
+    let (status, body) = get(app(), "/v1/contracts?network=MATIC&skip=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["data"], json!([]));
 
     // A testnet reader: Polygon owned again, its projection bound to 137.
     sqlx::query("UPDATE shop.collection_projection SET owned_at = timezone('UTC', now())")

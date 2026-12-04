@@ -558,3 +558,41 @@ CROSS JOIN notified
 LEFT JOIN removed r ON true
 ORDER BY r.pointer;
 END $unpublish$;
+
+-- Committed change generations for process-local projection followers.
+CREATE TABLE meta.projection_revisions (
+    name text PRIMARY KEY,
+    revision bigint NOT NULL
+);
+
+CREATE FUNCTION meta.advance_projection_revision() RETURNS trigger AS $$
+DECLARE changed boolean;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT FROM changed_new) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT FROM changed_old) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        -- The projection columns are fixed by the trigger's DDL. Restamping a
+        -- mirror's fetch time leaves its served contents and revision alone.
+        EXECUTE format('SELECT EXISTS (SELECT %1$s FROM changed_new EXCEPT ALL SELECT %1$s FROM changed_old)', TG_ARGV[1]) INTO changed;
+        IF NOT changed THEN RETURN NULL; END IF;
+    END IF;
+    INSERT INTO meta.projection_revisions (name, revision) VALUES (TG_ARGV[0], 1)
+    ON CONFLICT (name) DO UPDATE SET revision = meta.projection_revisions.revision + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER denylist_projection_insert
+    AFTER INSERT ON content.denylist REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');
+CREATE TRIGGER denylist_projection_update
+    AFTER UPDATE ON content.denylist REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');
+CREATE TRIGGER denylist_projection_delete
+    AFTER DELETE ON content.denylist REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');
+CREATE TRIGGER denylist_projection_truncate
+    AFTER TRUNCATE ON content.denylist
+    FOR EACH STATEMENT EXECUTE FUNCTION meta.advance_projection_revision('content-denylist', 'id');

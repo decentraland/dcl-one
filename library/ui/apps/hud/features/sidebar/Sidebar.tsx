@@ -472,6 +472,7 @@ export function Sidebar({
           volume={nearby.volume}
           onVolumeChange={nearby.setVolume}
           speaking={nearby.speaking}
+          keyHeld={nearby.keyHeld}
           talking={nearby.talking}
           micAvailable={nearby.micAvailable}
           blocked={nearby.blocked}

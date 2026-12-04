@@ -32,15 +32,6 @@ export function Coin({
   )
 }
 
-export function PersonIcon({ size = 11, className }: GlyphProps): React.JSX.Element {
-  return (
-    <svg viewBox="0 0 12 12" width={size} height={size} aria-hidden="true" className={className}>
-      <circle cx="6" cy="3.6" r="2.2" fill="currentColor" />
-      <path d="M1.6 10.5c0-2.4 2-3.8 4.4-3.8s4.4 1.4 4.4 3.8z" fill="currentColor" />
-    </svg>
-  )
-}
-
 export function ManaIcon({ size = 18, className }: GlyphProps): React.JSX.Element {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" className={className}>
