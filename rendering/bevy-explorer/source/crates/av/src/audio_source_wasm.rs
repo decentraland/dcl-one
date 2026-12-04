@@ -257,11 +257,12 @@ fn play_system_audio(
     stopped_playing: Query<Entity, (With<OneShotAudio>, Without<RetryEmitter>, Without<Playing>)>,
 ) {
     for event in events.read() {
-        let handle = ipfas.asset_server().load(&event.0);
-        debug!("play system audio {}", event.0);
+        let handle = ipfas.asset_server().load(&event.path);
+        debug!("play system audio {}", event.path);
         commands.spawn((
             AudioEmitter {
                 handle,
+                volume: event.volume,
                 global: true,
                 ty: AudioType::System,
                 ..Default::default()
