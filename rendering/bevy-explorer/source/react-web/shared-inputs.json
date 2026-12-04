@@ -16029,7 +16029,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/SceneLoadingOverlay.tsx",
-      "sha256": "1f282440430f7cd0ad99639fd5e87614cc27536055ad2946757e454eab0d80ca"
+      "sha256": "bfd828f489b290acf7b795ade2ca6e6d0c73d39aa0c9018fad67fd51746c31f8"
     },
     {
       "path": "library/ui/apps/hud/features/session/SessionContext.tsx",
@@ -16993,7 +16993,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/loadingScreen.test.tsx",
-      "sha256": "68329f39fb6fc8f41f1fcf7b9e13e83bd68b91247f61fbdee0d48dc52597de43"
+      "sha256": "9d743622386882b6b06acd528dd259934abd7f2c6175298e43e89adc8c051915"
     },
     {
       "path": "library/ui/apps/hud/test/lobbyRail.test.ts",
@@ -19569,11 +19569,11 @@
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.module.css",
-      "sha256": "375fe7b2860cceb18bc3718ad55531cd35322d549d5df0fae2a5a921fa5f13f3"
+      "sha256": "1c64e1dbf23b2ad10b37fe00dc467bf9fef68c3bdf5f11f787426315c1f53d6b"
     },
     {
       "path": "library/ui/components/PaginationDots/PaginationDots.tsx",
-      "sha256": "8d5454c606ff5ab145b2715e718b5c2c62e4811178987baa1c9c89a3059dd01b"
+      "sha256": "9bd716ff129c0a0b15029a034f2aa9606e0a83952645e8e34d7a339d88c06241"
     },
     {
       "path": "library/ui/components/Panel/Panel.module.css",

@@ -109,6 +109,13 @@ describe('PaginationDots', () => {
       expect(container.firstElementChild).toHaveAttribute('data-spacing', 'wide')
     })
 
+    it('should use the ruby current page by default and carry the yellow tone', () => {
+      const { container, rerender } = render(<PaginationDots count={2} current={0} onSelect={() => {}} />)
+      expect(container.firstElementChild).toHaveAttribute('data-tone', 'ruby')
+      rerender(<PaginationDots count={2} current={0} onSelect={() => {}} tone="yellow" />)
+      expect(container.firstElementChild).toHaveAttribute('data-tone', 'yellow')
+    })
+
     it('should carry the plain look and the caller class', () => {
       const { container } = render(
         <PaginationDots count={2} current={0} onSelect={() => {}} appearance="plain" className="extra" />

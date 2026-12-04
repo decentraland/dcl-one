@@ -52,6 +52,11 @@ describe('loading screen', () => {
     expect(tipNames()).toEqual(['Live Now', 'Live Now'])
   })
 
+  it('marks the current tip in yellow, which keeps contrast on the purple backdrop', () => {
+    render(<SceneLoadingOverlay scene={loading()} progress={0} />)
+    expect(screen.getByRole('group', { name: 'Choose a tip' })).toHaveAttribute('data-tone', 'yellow')
+  })
+
   it('shows a single tip without a tip selector', () => {
     render(<SceneLoadingOverlay scene={loading()} progress={0} tips={{ newUsers: ['say_hi'], returningUsers: [] }} />)
     expect(heading()).toBe('Say Hi!')

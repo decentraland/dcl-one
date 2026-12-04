@@ -108,6 +108,7 @@ function TipsCarousel({ flagged }: { flagged: LoadingTipAudiences | null }): Rea
       </div>
       <PaginationDots
         appearance="lobby"
+        tone="yellow"
         className={styles.dots}
         label="Choose a tip"
         count={count}
