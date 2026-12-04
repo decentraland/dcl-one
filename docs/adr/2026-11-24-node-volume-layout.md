@@ -25,7 +25,7 @@ access to the same bytes. The domain still decides which callers may read them.
 | Prefix | Placement | Lifetime |
 | --- | --- | --- |
 | `/shared` | An explicit shared, durable mount for each child namespace | Survives pod replacement. Include authoritative files in point-in-time recovery. |
-| `/cache` | Pod-local EBS | Completed artifacts with a known origin or rebuild procedure. Each pod evicts its own entries. |
+| `/cache` | Pod-local EBS | Optional, disposable copies. Each pod may evict them without removing a published artifact. |
 | `/scratch` | Pod-local EBS, on the same volume as the caches | Work owned by a request or job. Reclaim recognized abandoned work after its recovery window. |
 | `/state` | A retained volume bound to the logical owner | Survives replacement of its single writer. Recovery follows the owner's protocol. |
 
@@ -42,11 +42,11 @@ finds the file, who may read it, and what must survive a pod replacement.
 | Private Builder wearable and emote assets, including accepted item videos | `/data/content/item-files/<shard>/<cid>` | `/shared/item-files/<shard>/<cid>` | A draft has a CID before publication. Reads require Builder authorization, and a draft must stay outside the content routes and gateway alias. |
 | Badge images and models | `BADGES_ASSETS_DIR/<catalog-path>` when configured | `/shared/badge-art/<catalog-path>` | The catalog names a stable path. An admin can replace the image at that path and every replica must serve the replacement at the same URL. |
 | Player-report attachments | Common content store, referenced by the evidence row | `/shared/report-evidence/<shard>/<cid>`, with moderator-authorized reads | A moderator reads an attachment through its report. Keeping evidence in a separate tree preserves that access decision even when a caller knows the CID. |
-| Asset bundles and completed imposter archives | `AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT` | `/cache/asset-bundles`, `/cache/imposters` | A cold pod can fetch or regenerate these completed artifacts. It can evict its own copies when space is needed. |
+| Asset bundles and completed imposter archives | `AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT` | `/shared/content/<shard>/<cid>` with a durable route-key mapping | A fetched, seeded or generated artifact must remain available to every replica across pod replacement, including when the origin or producer is offline. |
 | Incoming entity, world scene and item video uploads | `/data/content/tmp/{content-uploads,worlds-uploads,item-videos}` by default | `/scratch/entity-uploads`, `/scratch/world-scene-uploads`, `/scratch/item-video-uploads` | A request owns its incomplete parts. Once a resumable batch is acknowledged, another pod needs the accepted bytes and their SQL receipt. |
 | Peer snapshot download in progress | Staging file in the shared content shard | `/scratch/peer-snapshots` | The sync worker verifies and processes this input locally. A failed download can restart from the peer. |
 | Avatar render work | `PROFILE_IMAGES_RENDER_WORKDIR`, defaulting under `PROFILE_IMAGES_CACHE_DIR` | `/scratch/avatar-renders` | The renderer owns its intermediate files. Only the finished image referenced by the profile needs shared storage. |
-| Imposter bake work, markers and locks | Under `BVIMPOSTERS_STORE_ROOT/bake` | `/scratch/imposter-bakes`, retaining the baker's local ownership and recovery rules | A local worker owns the in-flight render and locks. A completed archive can be served from the imposter cache. |
+| Imposter bake work, markers and locks | Under `BVIMPOSTERS_STORE_ROOT/bake` | `/scratch/imposter-bakes`, retaining the baker's local ownership and recovery rules | A local worker owns the in-flight render and locks. The worker publishes a completed archive to shared content. |
 | Pulse handshake replay journal, lock and compaction files | `PULSE_REPLAY_STATE_PATH`, currently `/tmp/pulse-replay.tsv` in Kubernetes | `/state/pulse-replay/journal.tsv` and its siblings on a retained single-writer EBS claim | Admission after restart depends on earlier handshakes. One fenced writer must recover the same journal and its time floor. |
 
 World permissions, player storage, catalog records and upload receipts stay in
@@ -76,6 +76,23 @@ MLS payload with its owner before assigning it to a restricted tree.
   bytes or existence. The optional gateway alias gets read-only access to the
   content tree and serves only after the application's delivery decision.
   [Collector](../../services/catalyst/storage/src/gc.rs)
+- **Asset bundles and imposter archives.** Use the content writer for validated
+  outputs from upstream fetches, seed imports and local generators. Compute
+  the CID from the output bytes. Keep the existing bundle URL keys (including
+  version and platform) and imposter keys (level, coordinates and CRC).
+  Persist the artifact kind, full serving key and output CID in PostgreSQL.
+  Commit the mapping under the publisher/GC lock after confirming the shared
+  bytes exist. Register the mapping as a content GC reference before enabling
+  publication. Each route resolves its key to the shared bytes, preserving
+  bundle manifests, imposter ZIP/spec responses and their HTTP contracts.
+  Concurrent retries for the same output are idempotent. When a mutable key
+  changes, switch its mapping only after the replacement is complete.
+  Local EBS holds active conversion and bake work. Publishing from that disk
+  uses destination-side staging on S3 Files. A pod's cache budget or removal
+  cannot retire a published key. The owning domain retires obsolete mappings;
+  GC may collect a CID once its last reference or pin is gone.
+  [Bundle route](../../services/catalyst/explore/src/api/ab_cdn.rs) ·
+  [Imposter routes](../../services/catalyst/explore/src/imposters/mod.rs)
 - **Badge art.** Give `/shared/badge-art` its own access point. For example,
   `/badges/assets/traveler/starter/2d/normal.png` resolves directly to
   `/shared/badge-art/traveler/starter/2d/normal.png`. Preserve admin
@@ -154,8 +171,11 @@ enabling the corresponding cleanup in the new layout.
    before switching the route. Migrate existing report attachments separately:
    copy and verify, switch authorized readers and writers, then retire old
    copies with the collector after checking for independent public references.
-4. Drain or retry active local work before switching scratch paths. Verify an
-   origin or rebuild for seeded caches. Transfer the latest Pulse journal with
+4. Inventory completed bundle and imposter keys on existing pods and seed
+   sources before eviction or replacement. Publish and verify those artifacts
+   through the shared writer, reconciling conflicts for the same key. Switch
+   fetch, seed and bake writers and route readers before retiring local copies.
+   Drain or retry active local work. Transfer the latest Pulse journal with
    the writer stopped, before the old pod loses its temporary volume. For any
    copied authoritative data, keep a rollback source and account for writes
    made after cutover before switching back.
@@ -181,6 +201,10 @@ enabling the corresponding cleanup in the new layout.
   copy follows its own references. Run cleanup during a slow upload and render
   and verify both finish. Include a missing mount and an unavailable reference
   source and verify deletion is refused for the affected tree.
+- Publish a bundle and an imposter archive on pod A and record their serving
+  keys and CIDs. Replace A, disable upstream fetching and generation, run local
+  eviction and shared GC, then fetch both original URLs and the imposter spec
+  on pod B. Verify the expected bytes and that serving required no rebuild.
 - Upload and replace a badge at one URL, read it on another pod, and restore
   the earlier file version alongside the database. Account for the URL's HTTP
   cache lifetime when checking a replacement.
