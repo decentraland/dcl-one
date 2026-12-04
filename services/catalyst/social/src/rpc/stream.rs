@@ -50,6 +50,7 @@ use crate::Address;
 use crate::rpc::State;
 use crate::rpc::auth::SocketAuthError;
 use crate::rpc::context::Context;
+use crate::rpc::drpc::stream_protocol::DeliveryGuard;
 use crate::rpc::limits::Protocol;
 use crate::rpc::proto::v2::{
     CommunityVoiceChatStatus, ConnectivityStatus, PrivateVoiceChatStatus, friendship_update,
@@ -279,8 +280,6 @@ impl MessageBudget {
 }
 
 /// What a subscription hands the socket loop.
-use crate::rpc::drpc::stream_protocol::DeliveryGuard;
-
 enum Outgoing {
     PendingRing {
         serial: u64,

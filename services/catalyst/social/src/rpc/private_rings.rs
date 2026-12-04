@@ -37,19 +37,18 @@ pub(super) fn recovery_window(ctx: &Context) -> Duration {
 }
 
 pub(super) async fn reconcile(ctx: &Context, bus: &dyn NatsBus, catch_up: &Notify) {
-    let Some(budget) = ctx.pubsub().ring_budget() else {
+    let window = recovery_window(ctx);
+    let Some(budget) = ctx.pubsub().ring_budget().filter(|_| !window.is_zero()) else {
+        // The other Social fanout branches keep running while recovery is disabled.
         return std::future::pending().await;
     };
     loop {
         catch_up.notified().await;
         // A readiness revision can finish on the same connection without
         // another restoration notice. Keep this pass for the call lifetime.
-        if tokio::time::timeout(
-            recovery_window(ctx),
-            recover_subscriptions(ctx, bus, budget),
-        )
-        .await
-        .is_err()
+        if tokio::time::timeout(window, recover_subscriptions(ctx, bus, budget))
+            .await
+            .is_err()
         {
             PRIVATE_RING_RECOVERY_MISSES
                 .handle(["timeout", "pass"])
@@ -189,6 +188,38 @@ mod tests {
     use super::*;
     use crate::comms::gatekeeper::{bus::InProcessBus, voice::rooms::NoVoiceRuntime};
     use crate::rpc::{State, pubsub::SocialEvent};
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_lifetime_keeps_fanout_running_without_counting_a_miss() {
+        let recorder = dcl_metrics::PrometheusBuilder::new().build_recorder();
+        let _recording = dcl_metrics::set_default_local_recorder(&recorder);
+        let state = State::new(
+            crate::rpc::tests::closed_pool(),
+            crate::rpc::Settings {
+                private_voice_chat_expiration_ms: 0,
+                ..Default::default()
+            },
+            None,
+            Arc::new(NoVoiceRuntime),
+        );
+        let pubsub = state.ctx.pubsub();
+        pubsub.enable_ring_recovery(1);
+        let _stream = pubsub.subscribe_updates::<PrivateVoiceChatUpdate>("callee");
+        let _held = pubsub.ring_budget().unwrap().acquire().await.unwrap();
+        let bus = InProcessBus::default();
+        let catch_up = Notify::new();
+        catch_up.notify_one();
+        tokio::select! {
+            () = reconcile(&state.ctx, &bus, &catch_up) => panic!("reconciler stopped fanout"),
+            () = tokio::time::sleep(SQL_DEADLINE) => {}
+        }
+        assert!(
+            !recorder
+                .handle()
+                .render()
+                .contains("social_private_ring_recovery_misses_total{")
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn recovery_counts_deadlines_and_read_failures_at_their_stage() {

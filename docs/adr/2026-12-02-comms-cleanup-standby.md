@@ -1,5 +1,9 @@
 # Standby workers for durable Comms cleanup
 
+Status: Accepted
+
+Date: 2026-12-02
+
 A `catalyst serve` deployment assigns its Archipelago connector and Pulse takeover subscriber to one primary. An API replica can separately opt into the PostgreSQL leases for four Comms jobs by setting `COMMS_CLEANUP_STANDBY=true`. These jobs drain ban-removal intents, stream-key cleanup, place removals and voice expiry. The setting defaults to false.
 
 The primary and each standby use `JOB_LEASES_ENABLED=true`, the same database and lease namespace, session-affine PostgreSQL connections, and the same NATS and LiveKit deployments. Set `VOICE_CHAT_CONNECTION_INTERRUPTED_TTL`, `VOICE_CHAT_INITIAL_CONNECTION_TTL` and `COMMUNITY_VOICE_CHAT_NO_MODERATOR_TTL` consistently so a takeover preserves voice expiry deadlines. The first eligible process to acquire a job's lease runs it. After process loss, an eligible peer can take over once PostgreSQL releases the session lock. Existing row claims and checkpoints govern when the peer can finish an item.
