@@ -177,6 +177,7 @@ def settings(env, resolv_conf="/etc/resolv.conf"):
         "sites": [upstream(value) for value in words(env.get("GATEWAY_SITES_UPSTREAMS", "sites:5212"))],
         # The scene insights API, its own deployment; unset, its prefix is not routed.
         "scene_insights": [upstream(value) for value in words(env.get("GATEWAY_SCENE_INSIGHTS_UPSTREAMS", ""))],
+        "primary": [upstream(value) for value in words(env.get("GATEWAY_PRIMARY_UPSTREAMS", ""))],
         "admins": networks(env.get("GATEWAY_ADMIN_CIDRS", "")),
         "trusted": trusted,
         "storage_trusted": storage_trusted,
@@ -253,7 +254,7 @@ def render(table, cfg, mime):
     real_ip = "\n".join(f"set_real_ip_from {net};" for net in cfg["trusted"])
     blocked = "|".join(re.escape(path.lstrip("/")) for path in table["internal"])
     upstreams = ""
-    for name in ("apis", "sites", "scene_insights"):
+    for name in ("apis", "sites", "scene_insights", "primary"):
         if not cfg.get(name):
             continue
         servers = "\n".join(f"server {host} resolve max_fails=2 fail_timeout=10s;" for host in cfg[name])
@@ -265,6 +266,12 @@ def render(table, cfg, mime):
         f"server {host} resolve max_fails=2 fail_timeout=10s;" for host in cfg["apis"])
     upstreams += ("upstream auth_socket { zone auth_socket 64k; hash $binary_remote_addr; "
                   + socket_servers + " }\n")
+
+    # The routes whose state one `serve` process holds for the node (the primary, the one
+    # with FLEET_JOBS_ENABLED): the connector sockets and the Cast presenter's sessions.
+    # Without GATEWAY_PRIMARY_UPSTREAMS they take the API upstream, which is right while
+    # the node runs one API process.
+    primary = "primary" if cfg.get("primary") else "apis"
 
     names = set()
 
@@ -380,8 +387,12 @@ def render(table, cfg, mime):
     # A Cast presentation (`cast-presenter-service.<domain>/presentations` arrives
     # rewritten under its prefix): one PDF in the body, which the app reads only after
     # nginx buffers it, so concurrent uploads are capped as on the deploy routes.
-    locations += location('~ "^/cast-presenter-service/presentations/*$"', proxy("apis",
+    locations += location('~ "^/cast-presenter-service/presentations/*$"', proxy(primary,
         f"client_max_body_size {CAST_PRESENTATION_CAP}; client_body_timeout 300s; {uploads}"))
+    # The rest of the Cast presenter (a session's state, its slide pictures) and the
+    # connector sockets, on the same process.
+    locations += pair("/cast-presenter-service", primary)
+    locations += pair("/ws", primary)
     # The scene insights API, with its prefix stripped: it serves /v1/... and checks each
     # request's signature over that path, which is the path the CLI signs on either form.
     if cfg.get("scene_insights"):
