@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import InWorldShop, { type InWorldShopProps } from '@dcl/one-ui/apps/shop/InWorldShop'
@@ -546,6 +546,45 @@ describe('in-world shop', () => {
     expect(within(panel).getByText('-20%')).toBeInTheDocument()
     expect(within(panel).getByText('400')).toBeInTheDocument()
     expect(within(panel).getByText('500').tagName).toBe('S')
+  })
+
+  it('shows a sale that has already ended at its price alone, on the card and in its panel', async () => {
+    const ended = Math.floor(Date.now() / 1000) - 60
+    serve({ listings: [[listingRow({ priceCredits: 400, compareAtCredits: 500, saleEndsAt: ended })]], flags: { 'dapps-shop-creator-sales': true } })
+    renderShop()
+    await openTab('Wearables')
+    const card = await cardOf()
+    expect(within(card).getByText('400')).toBeInTheDocument()
+    expect(within(card).queryByText('-20%')).toBeNull()
+    expect(card.querySelector('s')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Golden Armor' }))
+    const panel = screen.getByRole('complementary', { name: 'Golden Armor' })
+    expect(within(panel).queryByText('-20%')).toBeNull()
+    expect(panel.querySelector('s')).toBeNull()
+  })
+
+  it('takes a sale\'s tag and struck price off the card and the open panel as the sale ends', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    try {
+      const ends = Math.floor(Date.now() / 1000) + 120
+      serve({ listings: [[listingRow({ priceCredits: 400, compareAtCredits: 500, saleEndsAt: ends })]], flags: { 'dapps-shop-creator-sales': true } })
+      renderShop()
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      await user.click(screen.getByRole('tab', { name: 'Wearables' }))
+      await screen.findByText('-20%', {}, { timeout: 5000 })
+      const card = await cardOf()
+      await user.click(screen.getByRole('button', { name: 'Golden Armor' }))
+      const panel = screen.getByRole('complementary', { name: 'Golden Armor' })
+      expect(within(panel).getByText('-20%')).toBeInTheDocument()
+      expect(within(card).getByText('500').tagName).toBe('S')
+      await act(() => vi.advanceTimersByTimeAsync(121_000))
+      expect(screen.queryByText('-20%')).toBeNull()
+      expect(card.querySelector('s')).toBeNull()
+      expect(panel.querySelector('s')).toBeNull()
+      expect(within(panel).getByText('400')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows neither a sale tag nor a struck price off sale', async () => {

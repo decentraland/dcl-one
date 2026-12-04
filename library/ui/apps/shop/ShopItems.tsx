@@ -1,10 +1,11 @@
 // The page's cards and item panel: the public ShopCard and the Shop UI (./ui) fed from the HUD — the creator's profile, the item's
 // entity (description, hides), its price as the web Shop's card rule sets it and its category glyph.
 
+import { useEffect, useState } from 'react'
 import { cardPrice, type CardPrice } from '@shop/discovery/cardPrice'
 import { catalogNetwork, type CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { MAX_SUPPLY } from '@shop/discovery/lib/rarity'
-import { saleDiscountPct } from '@shop/discovery/lib/sale'
+import { isSaleActive, saleDiscountPct, saleTimeLeft } from '@shop/discovery/lib/sale'
 import { parseManaWei } from '@shop/model/money'
 import { SIGNED_OUT } from '@shop/model/settlement'
 import { MaskIcon, ShopCard as CatalogueCard } from '@dcl/one-ui'
@@ -24,9 +25,25 @@ function manaNetwork(item: CatalogItem): 'ethereum' | 'polygon' {
   return catalogNetwork(item) === 'ETHEREUM' ? 'ethereum' : 'polygon'
 }
 
-/** A sale's tag for a credits price below its price before the sale, e.g. "-20%"; none off sale. */
-function saleTag(price: CardPrice): string | undefined {
-  return price.kind === 'credits' && price.compareAt != null ? `-${saleDiscountPct(price.compareAt, price.credits)}%` : undefined
+/**
+ * An item's price as its card and panel show it, and its sale's tag ("-20%"). A creator's sale shows its price before it,
+ * struck through, and its tag only while it runs: one that has ended (or a resale) shows the price alone, as the web Shop's
+ * card does. A sale that ends while shown is redrawn without them.
+ */
+function useShownPrice(item: CatalogItem): { price: CardPrice; tag?: string } {
+  const price = cardPrice(item, SIGNED_OUT)
+  const [now, setNow] = useState(() => Date.now())
+  const left = saleTimeLeft(item.saleEndsAt, now)
+  useEffect(() => {
+    if (!Number.isFinite(left) || left <= 0) return
+    // setTimeout runs at once past 2^31-1 ms (24.8 days): a later end is looked at again then.
+    const timer = setTimeout(() => setNow(Date.now()), Math.min(left + 50, 2_147_000_000))
+    return () => clearTimeout(timer)
+  }, [left])
+  if (price.kind !== 'credits' || price.compareAt == null) return { price }
+  const resale = item.tokenId != null || item.listingType === 'secondary'
+  if (resale || !isSaleActive({ priceCredits: price.credits, compareAtCredits: price.compareAt, saleEndsAt: item.saleEndsAt }, now)) return { price: { ...price, compareAt: null } }
+  return { price, tag: `-${saleDiscountPct(price.compareAt, price.credits)}%` }
 }
 
 /** An item's category glyph: the emote mark, or its wearable category's. */
@@ -64,7 +81,7 @@ export function ShopCard({
   // Priced signed out: credits for primary sales, MANA for resales. The HUD's identity doesn't say how the
   // buyer signed in (features/auth/sso.ts forwards it whatever the method), so a web3 buyer's extra MANA
   // price waits for the Buy flow's wallet bridge, which knows.
-  const price = cardPrice(item, SIGNED_OUT)
+  const { price, tag } = useShownPrice(item)
   const emote = item.category === 'emote'
   return (
     <CatalogueCard
@@ -73,7 +90,7 @@ export function ShopCard({
       rarity={item.rarity ?? 'base'}
       creator={{ name: creatorName, picture: creator?.picture }}
       price={<PriceTag price={price} size={16} network={manaNetwork(item)} />}
-      discount={saleTag(price)}
+      discount={tag}
       categoryIcon={item.category === 'emote' || item.wearableCategory != null ? itemIcon(item, 16) : undefined}
       selected={selected || triedOn}
       onSelect={onSelect}
@@ -134,7 +151,7 @@ export function SelectedItemPanel({
   const rarity = item.rarity || 'base'
   const max = MAX_SUPPLY[rarity]
   const creatorName = creator?.name || shortAddr(item.creator)
-  const price = cardPrice(item, SIGNED_OUT)
+  const { price, tag } = useShownPrice(item)
   return (
     <ShopItemPanel
       name={item.name}
@@ -142,7 +159,7 @@ export function SelectedItemPanel({
       rarity={rarity}
       icon={itemIcon(item, 28)}
       price={price}
-      discount={saleTag(price)}
+      discount={tag}
       network={manaNetwork(item)}
       manaPrice={showMana ? parseManaWei(item.manaWei ?? null) : null}
       stock={item.available != null && max != null ? `${item.available}/${max}` : undefined}

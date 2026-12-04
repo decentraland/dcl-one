@@ -96,8 +96,8 @@ export type ShopCardProps = {
   selectTestId?: string
   selected?: boolean
   /**
-   * `shop` is the in-world Shop's card: one meta row, actions on hover or focus. `catalogue` is a web
-   * grid's: a long price wraps under the label, and on a touch screen the actions always show.
+   * `shop` is the in-world Shop's card, its actions on hover or focus. `catalogue` is a web grid's, whose
+   * actions a touch screen always shows. In both, a price too long to share the meta row wraps under the label.
    */
   variant?: 'shop' | 'catalogue'
   /** Renders the name as a heading of this level, so a grid of cards can be navigated by heading. */

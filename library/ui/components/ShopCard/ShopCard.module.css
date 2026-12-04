@@ -334,6 +334,17 @@
     gap: var(--dcl-space-8);
   }
 
+  /* A price too long to share the row with the tags (a sale's, its struck price beside it) wraps under them,
+     right-aligned, in either variant. */
+  .meta {
+    flex-wrap: wrap;
+    row-gap: var(--dcl-space-4);
+  }
+
+  .meta > .price {
+    margin-left: auto;
+  }
+
   .tags {
     display: flex;
     align-items: center;
@@ -414,20 +425,12 @@
     pointer-events: auto;
   }
 
-  /* The catalogue variant (web grids): a price too long to share the row wraps under the label, and a
-     touch screen, which has no hover, always shows the actions under the info. */
-  .catalogue .meta {
-    flex-wrap: wrap;
-    row-gap: var(--dcl-space-4);
-  }
-
-  .catalogue .price {
-    margin-left: auto;
-  }
+  /* The catalogue variant (web grids): a touch screen, which has no hover, always shows the actions under the
+     info. */
 
   /* NOT FOR SALE is no price: right of the tags when it fits, else on its own line from the left, as the meta
      row's space-between wraps it (shop-card type=not-for-sale). */
-  .catalogue .price:has(> [data-kind='not-for-sale']) {
+  .catalogue .meta > .price:has(> [data-kind='not-for-sale']) {
     margin-left: 0;
   }
 
