@@ -1,7 +1,10 @@
+import { mkdtempSync, readdirSync, rmSync } from 'fs'
+import os from 'os'
 import path from 'path'
 import {
   createFileSystemInterfaceFromFsComponent,
-  pathToPosix
+  pathToPosix,
+  writeFileAtomically
 } from '../../../packages/@dcl/sdk-commands/src/commands/start/data-layer/fs'
 import { createFsComponent } from '../../../packages/@dcl/sdk-commands/src/components/fs'
 
@@ -95,6 +98,92 @@ describe('FsInterface', () => {
     test('should throw an error when the path contains "/../"', async () => {
       const input = 'scene/assets/../'
       await expect(fsInterface.readdir(input)).rejects.toThrow('The usage of /../ is not allowed')
+    })
+  })
+})
+
+describe('writeFileAtomically', () => {
+  let directory: string
+  let target: string
+  let fs: ReturnType<typeof createFsComponent>
+
+  const busy = () => Object.assign(new Error('busy'), { code: 'EPERM' })
+  const filesInDirectory = () => readdirSync(directory).sort()
+
+  beforeEach(async () => {
+    directory = mkdtempSync(path.join(os.tmpdir(), 'data-layer-fs-'))
+    target = path.join(directory, 'main.composite')
+    fs = createFsComponent()
+    await fs.writeFile(target, 'old')
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+    rmSync(directory, { recursive: true, force: true })
+  })
+
+  describe('when the file is replaced', () => {
+    let writeFile: jest.SpyInstance
+
+    beforeEach(async () => {
+      writeFile = jest.spyOn(fs, 'writeFile')
+      await writeFileAtomically(fs, target, Buffer.from('new'))
+    })
+
+    it('should write the new content to a hidden temporary file, never to the file itself', () => {
+      expect(writeFile).toHaveBeenCalledTimes(1)
+      expect(path.basename(writeFile.mock.calls[0][0])).toMatch(/^\.main\.composite\..*\.tmp$/)
+    })
+
+    it('should leave only the file, with the new content', async () => {
+      expect(filesInDirectory()).toEqual(['main.composite'])
+      expect((await fs.readFile(target)).toString()).toBe('new')
+    })
+  })
+
+  describe('when another program briefly holds the file', () => {
+    let rename: jest.SpyInstance
+
+    beforeEach(async () => {
+      const realRename = fs.rename.bind(fs)
+      rename = jest
+        .spyOn(fs, 'rename')
+        .mockRejectedValueOnce(busy())
+        .mockImplementation((from: any, to: any) => realRename(from, to))
+      await writeFileAtomically(fs, target, Buffer.from('new'))
+    })
+
+    it('should rename again once it is free', async () => {
+      expect(rename).toHaveBeenCalledTimes(2)
+      expect(filesInDirectory()).toEqual(['main.composite'])
+      expect((await fs.readFile(target)).toString()).toBe('new')
+    })
+  })
+
+  describe('when the file stays held', () => {
+    beforeEach(async () => {
+      jest.spyOn(fs, 'rename').mockRejectedValue(busy())
+      await writeFileAtomically(fs, target, Buffer.from('new'))
+    })
+
+    it('should write it in place and remove the temporary file', async () => {
+      expect(filesInDirectory()).toEqual(['main.composite'])
+      expect((await fs.readFile(target)).toString()).toBe('new')
+    })
+  })
+
+  describe('when the rename fails for another reason', () => {
+    let result: Promise<void>
+
+    beforeEach(() => {
+      jest.spyOn(fs, 'rename').mockRejectedValue(Object.assign(new Error('gone'), { code: 'ENOENT' }))
+      result = writeFileAtomically(fs, target, Buffer.from('new'))
+    })
+
+    it('should reject, keep the old content and remove the temporary file', async () => {
+      await expect(result).rejects.toThrow('gone')
+      expect(filesInDirectory()).toEqual(['main.composite'])
+      expect((await fs.readFile(target)).toString()).toBe('old')
     })
   })
 })
