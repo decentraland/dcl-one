@@ -514,6 +514,33 @@ pub struct ReadFileResponse {
     pub hash: String,
 }
 
+/// `binary_bytes` for CRDT component payloads, unless `DCL_IPC_BINARY_CRDT=0` (engine and sidecar
+/// share the environment, so both ends agree).
+pub mod crdt_bytes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    fn binary() -> bool {
+        static BINARY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *BINARY.get_or_init(|| std::env::var("DCL_IPC_BINARY_CRDT").map_or(true, |v| v != "0"))
+    }
+
+    pub fn serialize<S: Serializer>(bytes: &Vec<u8>, serializer: S) -> Result<S::Ok, S::Error> {
+        if binary() {
+            super::binary_bytes::serialize(bytes, serializer)
+        } else {
+            bytes.serialize(serializer)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        if binary() {
+            super::binary_bytes::deserialize(deserializer)
+        } else {
+            Vec::deserialize(deserializer)
+        }
+    }
+}
+
 /// A byte buffer as one binary value in the engine's msgpack IPC, and as a sequence of numbers in
 /// the human-readable forms scenes receive (serde_v8, serde_wasm_bindgen). As a sequence on the
 /// IPC every byte is a msgpack integer: a file costs up to twice its size encoded and grows the
