@@ -1233,6 +1233,8 @@ struct SpawnedExtras {
     // `elapsed_secs - start` — i.e. advanced by however long the prop took to load — so a
     // slow load doesn't resume stale. Cleared when the avatar + prop finally play.
     deferred_start: Option<f64>,
+    /// the prop's wait for a mesh material is logged, once per prop
+    material_wait_logged: bool,
 }
 
 impl SpawnedExtras {
@@ -1244,6 +1246,7 @@ impl SpawnedExtras {
             audio: None,
             clip: None,
             deferred_start: None,
+            material_wait_logged: false,
         }
     }
 }
@@ -1522,6 +1525,10 @@ fn ensure_prop(
                 material.is_none_or(|material| params.std_materials.contains(material))
             });
         if !materials_loaded {
+            if !spawned.material_wait_logged {
+                spawned.material_wait_logged = true;
+                debug!("{urn} prop waits for a mesh material that is not loaded");
+            }
             return PropState::Loading;
         }
     }
