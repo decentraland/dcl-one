@@ -23,6 +23,9 @@
 //! superseded always stay; every other superseded version, local or peer,
 //! goes. Nothing needs those: the forwarder never sends a superseded row, a
 //! peer only needs the active entity, and only scenes can be unpublished.
+//! The places derive reads a superseded scene to carry a place's id over a
+//! redeployment it has not seen yet, and falls back to the place's own row
+//! when the scene is gone (`DATABASE.md` "Genesis place ids").
 //!
 //! Superseded at: a row has no such column; it is the later of the row's own
 //! `local_timestamp` (a late replay lands already superseded) and its
