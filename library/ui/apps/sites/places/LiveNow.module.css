@@ -83,36 +83,7 @@
 
 .dots {
   display: none;
-  justify-content: center;
-  gap: var(--dcl-space-8);
   margin-top: var(--dcl-space-16);
-}
-
-/* An 8px dot; its 24px hit target sits outside the layout box so the row stays 8px tall. */
-.dot {
-  position: relative;
-  width: var(--dcl-space-8);
-  height: var(--dcl-space-8);
-  padding: 0;
-  border: 0;
-  border-radius: var(--dcl-radius-full);
-  background: color-mix(in srgb, var(--dcl-neutrals-white) 35%, transparent);
-  cursor: pointer;
-}
-
-.dot::after {
-  content: '';
-  position: absolute;
-  inset: calc(-1 * var(--dcl-space-8));
-}
-
-.dotActive {
-  background: var(--dcl-neutrals-snow);
-}
-
-.dot:focus-visible {
-  outline: 2px solid var(--dcl-neutrals-snow);
-  outline-offset: 2px;
 }
 
 /* Phones: one card per swipe, snapping, with dots instead of arrows. */

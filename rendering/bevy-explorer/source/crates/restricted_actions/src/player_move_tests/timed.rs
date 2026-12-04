@@ -172,7 +172,11 @@ fn a_timed_move_turns_to_its_target_on_arrival() {
     // the facing is held against the controller's ticks sent before the arrival
     let control = app.world().resource::<EngineMovementControl>();
     assert!(control.accept_movement_after > 0.9);
-    assert!(control.deliberate_penetration);
+    // the player is deliberately inside whatever the move left it in
+    assert!(app
+        .world()
+        .entity(player)
+        .contains::<user_input::avatar_movement::PlacedByScene>());
 }
 
 #[test]
