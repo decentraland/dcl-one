@@ -1546,10 +1546,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **The local player's footsteps.** The movement scene (`movement-scene/src/sounds.ts`) steps
   on the foot-down frames of the clip it plays, only on the ground and above a movement blend of
   0.1. The sounds and the least interval between steps (walk 0.37 s, jog 0.31 s, run 0.25 s)
-  are those of the gait the keys ask for, as in unity-explorer, so right after a gait change the
-  clip still playing steps at the new gait's interval. The interval counts between the marks,
-  not the frames that hear them, so every foot that lands steps at 20 to 60 fps and on uneven
-  8 and 45 ms frames, the rates its tests cover. Kept differences:
+  are those of the gait the keys ask for, as in unity-explorer, or during a timed
+  `movePlayerTo` the gait of its speed (see "A timed `movePlayerTo` is the engine's move"
+  below), so right after a gait change the clip still playing steps at the new gait's interval.
+  The interval counts between the marks, not the frames that hear them, so every foot that lands
+  steps at 20 to 60 fps and on uneven 8 and 45 ms frames, the rates its tests cover. Kept
+  differences:
   - It reads the marks of the one clip it plays; unity-explorer fires the step events of every
     clip in the blend and its interval collapses them, so both hear one step per foot.
   - The jump and landing sounds have no interval; unity-explorer gives them 0.25 s.
