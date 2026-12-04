@@ -180,7 +180,8 @@ type Props = {
    */
   loadTimeoutMs?: number;
   onLoad: (renderer: PreviewRendererName | undefined) => void;
-  onError: (message: string) => void;
+  /** `started`: this iframe had answered before (drew a scene), so the error is about a scene, not about booting. */
+  onError: (message: string, started?: boolean) => void;
   /**
    * The frame put a fresh iframe in place of its own: for a change an update cannot carry, a Unity scene that answered too
    * late, or Unity booting again. Nothing is drawn in it yet, whatever the options.
@@ -295,7 +296,7 @@ export default function PreviewFrame({ options, replay = 0, loadTimeoutMs, onLoa
             if (callbacks.current.ambient) control("disableSound");
             const renderer = payload?.renderer;
             callbacks.current.onLoad(renderer === "unity" || renderer === "babylon" || renderer === "bevy" ? renderer : undefined);
-          } else callbacks.current.onError(payload?.message ?? "");
+          } else callbacks.current.onError(payload?.message ?? "", !first);
         }
         if (!(answersEveryReload(mount.options) && failedToStart)) push.current();
       }
