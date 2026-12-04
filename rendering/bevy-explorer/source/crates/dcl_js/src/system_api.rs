@@ -1197,14 +1197,6 @@ pub async fn op_set_mic_enabled(state: Rc<RefCell<impl State>>, enabled: bool) {
         .unwrap();
 }
 
-pub async fn op_set_nearby_hearing(state: Rc<RefCell<impl State>>, on: bool) {
-    state
-        .borrow_mut()
-        .borrow_mut::<SuperUserScene>()
-        .send(SystemApi::SetNearbyHearing(on))
-        .unwrap();
-}
-
 pub async fn op_get_mic_state(state: Rc<RefCell<impl State>>) -> Result<MicState, anyhow::Error> {
     let (sx, rx) = RpcResultSender::channel();
 

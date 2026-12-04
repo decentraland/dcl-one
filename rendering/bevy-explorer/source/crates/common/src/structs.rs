@@ -1684,6 +1684,9 @@ pub struct AudioSettings {
     pub avatar: i32,
     /// Whether [`Self::microphone_focus`] passes the client window's focus through.
     pub mute_mic_in_background: bool,
+    /// "Hear others": off is nearby voice off by the player's choice. Nobody nearby is heard and
+    /// the nearby mic stays closed. Calls are unaffected.
+    pub hear_nearby_voice: bool,
     /// The chosen audio input's device id; `None` uses the system default.
     pub microphone: Option<String>,
 }
@@ -1699,6 +1702,7 @@ impl Default for AudioSettings {
             system: 100,
             avatar: 100,
             mute_mic_in_background: true,
+            hear_nearby_voice: true,
             microphone: None,
         }
     }
@@ -1714,6 +1718,9 @@ impl AudioSettings {
         }
     }
     pub fn voice(&self) -> f32 {
+        if !self.hear_nearby_voice {
+            return 0.0;
+        }
         (self.voice * self.master) as f32 / 10_000.0
     }
     pub fn voice_chat(&self) -> f32 {
@@ -2813,10 +2820,6 @@ pub struct MicState {
     /// Counts the mic opens the scene refused.
     #[serde(default)]
     pub refusals: u32,
-    /// The player turned "Hear others" off: nearby voice is off by choice, so the nearby mic
-    /// stays closed. Calls are unaffected.
-    #[serde(skip)]
-    hearing_off: bool,
     /// The mic key opened the nearby mic, this time or the last; false when the HUD did.
     #[serde(skip)]
     opened_by_key: bool,
@@ -2870,18 +2873,6 @@ impl MicState {
         self.refusals = self.refusals.wrapping_add(1);
     }
 
-    pub const fn hearing_off(&self) -> bool {
-        self.hearing_off
-    }
-
-    /// Turning hearing back on does not reopen the mic.
-    pub fn set_hearing_off(&mut self, off: bool) {
-        self.hearing_off = off;
-        if off {
-            self.enabled = false;
-        }
-    }
-
     pub const fn opened_by_key(&self) -> bool {
         self.opened_by_key
     }
@@ -2891,17 +2882,13 @@ impl MicState {
     }
 
     /// The mic key went down outside a call: it opens the nearby mic and holds it open until
-    /// [`MicState::key_up`]. False when hearing is off, where the key does nothing.
-    pub fn key_down(&mut self) -> bool {
-        if self.hearing_off {
-            return false;
-        }
+    /// [`MicState::key_up`].
+    pub fn key_down(&mut self) {
         if !self.enabled {
             self.opened_by_key = true;
         }
         self.enabled = true;
         self.key_held = true;
-        true
     }
 
     pub fn key_up(&mut self) {
@@ -2914,7 +2901,7 @@ impl MicState {
         if enabled && self.available && self.scene_blocked {
             self.refuse();
         }
-        let open = self.available && !self.scene_blocked && !self.hearing_off && enabled;
+        let open = self.available && !self.scene_blocked && enabled;
         if open && !self.enabled {
             self.opened_by_key = false;
         }
@@ -3423,6 +3410,7 @@ mod tests {
                 system: 20,
                 avatar: 10,
                 mute_mic_in_background: true,
+                hear_nearby_voice: true,
                 microphone: None,
             }
         );
@@ -3501,35 +3489,12 @@ mod tests {
     }
 
     #[test]
-    fn hearing_off_closes_the_mic_and_refuses_no_open() {
-        let mut mic = MicState {
-            available: true,
-            enabled: true,
-            ..Default::default()
-        };
-        mic.set_hearing_off(true);
-        assert!(!mic.enabled, "turning hearing off closes the mic");
-        mic.request_enabled(true);
-        assert!(!mic.key_down());
-        assert!(!mic.enabled && !mic.key_held);
-        assert_eq!(mic.refusals, 0, "the player's own choice refuses nothing");
-        mic.set_hearing_off(false);
-        assert!(!mic.enabled, "turning hearing on does not reopen the mic");
-        mic.request_enabled(true);
-        assert!(mic.enabled);
-    }
-
-    #[test]
-    fn hearing_off_in_a_scene_that_blocks_nearby_voice_counts_the_scenes_refusal() {
-        let mut mic = MicState {
-            available: true,
-            ..Default::default()
-        };
-        mic.set_hearing_off(true);
-        mic.set_scene_disabled(true);
-        mic.request_enabled(true);
-        assert!(!mic.enabled);
-        assert_eq!(mic.refusals, 1);
+    fn hearing_off_silences_nearby_voice_at_any_volume() {
+        let mut audio = AudioSettings::default();
+        assert_eq!(audio.voice(), 1.0);
+        audio.hear_nearby_voice = false;
+        assert_eq!(audio.voice(), 0.0);
+        assert_eq!(audio.voice_chat(), 1.0, "calls are unaffected");
     }
 
     #[test]
@@ -3538,7 +3503,7 @@ mod tests {
             available: true,
             ..Default::default()
         };
-        assert!(mic.key_down());
+        mic.key_down();
         assert!(mic.enabled && mic.key_held && mic.opened_by_key);
         mic.key_up();
         assert!(!mic.enabled && !mic.key_held);
@@ -3546,7 +3511,7 @@ mod tests {
 
         mic.request_enabled(true);
         assert!(mic.enabled && !mic.opened_by_key);
-        assert!(mic.key_down());
+        mic.key_down();
         assert!(
             mic.key_held && !mic.opened_by_key,
             "a press with the mic open did not open it"

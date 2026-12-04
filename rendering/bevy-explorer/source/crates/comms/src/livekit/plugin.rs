@@ -3,7 +3,7 @@ use common::{
     debug_panic,
     inputs::SystemAction,
     rpc::{RpcCall, RpcCallEvent, RpcOrigin},
-    structs::MicState,
+    structs::{AudioSettings, MicState},
 };
 use dcl_component::proto_components::kernel::apis::{
     VideoTrackSourceType, VideoTracksActiveStreamsData, VideoTracksActiveStreamsResponse,
@@ -15,7 +15,6 @@ use tokio::{sync::mpsc, task::JoinHandle};
 #[cfg(not(target_arch = "wasm32"))]
 use {
     crate::livekit::LivekitAudioManager,
-    common::structs::AudioSettings,
     kira::{
         manager::{AudioManager, AudioManagerSettings, DefaultBackend},
         track::TrackBuilder,
@@ -336,6 +335,7 @@ fn handle_input(
     input_manager: InputManager,
     time: Res<Time<Real>>,
     mut mic_state: ResMut<MicState>,
+    audio: Res<AudioSettings>,
     mut press: Local<Option<MicKeyPress>>,
     call_mic: Option<Res<CallMic>>,
     mut voice_inputs: Option<ResMut<VoiceInputs>>,
@@ -376,9 +376,12 @@ fn handle_input(
             mic_state.refuse();
             MicKeyPress::Refused
         }
-        None if mic_state.key_down() => MicKeyPress::Nearby,
         // hearing is off: no refusal is counted, so nothing tells the player
-        None => MicKeyPress::Refused,
+        None if !audio.hear_nearby_voice => MicKeyPress::Refused,
+        None => {
+            mic_state.key_down();
+            MicKeyPress::Nearby
+        }
     };
     // a tap inside one frame: its release came with the press
     if release_pending {
@@ -402,11 +405,11 @@ fn respond_to_system_api(
             SystemApi::GetMicState(rpc_result_sender) => {
                 rpc_result_sender.send(mic.gated_by_client_window_focus(focus.get()));
             }
-            SystemApi::SetMicEnabled(enabled) => {
+            // with hearing off an open does nothing, unless the scene refuses it first
+            SystemApi::SetMicEnabled(enabled)
+                if !*enabled || focus.hears_nearby_voice() || mic.scene_blocked() =>
+            {
                 mic.request_enabled(*enabled);
-            }
-            SystemApi::SetNearbyHearing(on) => {
-                mic.set_hearing_off(!*on);
             }
             _ => (),
         }
@@ -509,6 +512,7 @@ mod mic_key_tests {
             .init_resource::<InputPriorities>()
             .init_resource::<Time<Real>>()
             .init_resource::<MicState>()
+            .init_resource::<AudioSettings>()
             .init_resource::<CallMic>()
             .init_resource::<VoiceInputs>()
             .add_systems(Update, handle_input);
@@ -620,8 +624,8 @@ mod mic_key_tests {
     fn hearing_off_press_opens_nothing_and_refuses_nothing() {
         let mut app = app();
         app.world_mut()
-            .resource_mut::<MicState>()
-            .set_hearing_off(true);
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
         frame(&mut app, FRAME_SECS, true, false);
         assert!(!nearby_open(&app));
         frame(&mut app, FRAME_SECS, false, true);
@@ -633,9 +637,12 @@ mod mic_key_tests {
     #[test]
     fn hearing_off_press_in_a_scene_that_blocks_nearby_voice_is_the_scenes_refusal() {
         let mut app = app();
-        let mut mic_state = app.world_mut().resource_mut::<MicState>();
-        mic_state.set_hearing_off(true);
-        mic_state.set_scene_disabled(true);
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
+        app.world_mut()
+            .resource_mut::<MicState>()
+            .set_scene_disabled(true);
         frame(&mut app, FRAME_SECS, true, false);
         frame(&mut app, FRAME_SECS, false, true);
         let mic_state = app.world().resource::<MicState>();
@@ -647,8 +654,8 @@ mod mic_key_tests {
     fn hearing_off_leaves_the_call_mic_to_the_key() {
         let mut app = app();
         app.world_mut()
-            .resource_mut::<MicState>()
-            .set_hearing_off(true);
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
         set_call(&mut app, true, false);
         frame(&mut app, FRAME_SECS, true, false);
         assert_eq!(call_mic_switches(&mut app), [true]);

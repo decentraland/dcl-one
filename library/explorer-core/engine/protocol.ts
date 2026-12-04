@@ -224,7 +224,6 @@ export type PageToScene =
   | TriggerEmoteRequest
   | EquipEmoteRequest
   | SetMicRequest
-  | SetNearbyHearingRequest
   | SetNearbyMuteRequest
   | GetWearablesRequest
   | CatalogQueryRequest
@@ -940,13 +939,6 @@ export interface MicMessage {
 export interface SetMicRequest {
   kind: 'setMic'
   enabled: boolean
-}
-
-/** Whether the player hears nearby voice ("Hear others"). While off, the engine keeps the nearby
- *  mic closed: neither the mic key nor `setMic` opens it. Calls are unaffected. */
-export interface SetNearbyHearingRequest {
-  kind: 'setNearbyHearing'
-  on: boolean
 }
 
 /** The local player's current parcel (for the map marker / centering). */

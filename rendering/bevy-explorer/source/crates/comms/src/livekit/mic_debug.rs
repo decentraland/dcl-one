@@ -168,6 +168,7 @@ struct NearbyVoice;
 fn nearby_voice(
     mut input: ConsoleCommand<NearbyVoice>,
     mic: Res<MicState>,
+    audio: Res<common::structs::AudioSettings>,
     settings: Res<NearbyPanning>,
     islands: Query<
         Has<Connected>,
@@ -202,7 +203,7 @@ fn nearby_voice(
                 speakers.insert(participant.identity().to_string());
             }
         }
-        input.reply_ok(json!({"connected": islands.iter().any(|connected| connected), "sceneBlocked": mic.scene_blocked(), "refusals": mic.refusals, "hearingOff": mic.hearing_off(), "keyHeld": mic.key_held(), "openedByKey": mic.opened_by_key(), "speaking": speaking, "participants": remotes,
+        input.reply_ok(json!({"connected": islands.iter().any(|connected| connected), "sceneBlocked": mic.scene_blocked(), "refusals": mic.refusals, "hearingOff": !audio.hear_nearby_voice, "keyHeld": mic.key_held(), "openedByKey": mic.opened_by_key(), "speaking": speaking, "participants": remotes,
             "speakerCount": speakers.len(), "speakers": speakers.into_iter().take(32).collect::<Vec<_>>(), "tracks": tracks.iter().count(),
             "sources": sources.iter().count(), "assigned": sources.iter().filter(|s| s.current_transport.is_some()).count(),
             "spatialize": settings.spatialize, "smooth": settings.smooth, "strength": settings.strength}).to_string());

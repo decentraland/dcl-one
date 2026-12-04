@@ -29,7 +29,6 @@ import { color3ToHex, hexToColor3 } from '@explorer-core/lib/color'
 import { closeTopPopup, hasOpenPopup, showToast, subscribePopups, topPopupOrder } from '../../design'
 import { closeDebugPanel, isDebugPanelOpen, requestDebugPanel } from '../debug/useDebugPanel'
 import { emitFriendEvent } from '@explorer-core/features/friends/friendEvents'
-import { hearOthers } from '@explorer-core/features/voice/nearbyVoicePrefs'
 import { toastFriendOnline, toastFriendResult } from '../friends/friendToasts'
 import { clearNotificationToasts, queueNotificationToasts } from '../notifications/NotificationToast'
 import { clearRewardPopups, queueRewardPopups } from '../rewards/RewardPopup'
@@ -1311,8 +1310,6 @@ export interface EngineSession {
     refusals: number
     keyHeld: boolean
     toggle: () => void
-    /** Whether the player hears nearby voice; off keeps the engine's nearby mic closed. */
-    setHearing: (on: boolean) => void
   }
   /** Saved mutes for nearby voice: lowercased addresses the user hushed, kept per account by the engine. */
   nearbyMutes: { muted: ReadonlySet<string>; set: (address: string, muted: boolean) => void }
@@ -2282,8 +2279,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
           break
         case 'bridgeReady':
           setBridgeAnswered(true)
-          // a bridge that starts again has an engine that may not know "Hear others" is off
-          driver.send({ kind: 'setNearbyHearing', on: hearOthers() })
           // a bridge that starts again reports what is in force from scratch
           setPermissionsInForce([])
           // and never ends what the one before it was running
@@ -4610,9 +4605,6 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
       return { ...m, enabled: !m.enabled } // optimistic; relay confirms
     })
   }, [])
-  const setMicHearing = useCallback((on: boolean) => {
-    driverRef.current?.send({ kind: 'setNearbyHearing', on })
-  }, [])
   const setNearbyMute = useCallback((address: string, muted: boolean) => {
     const wallet_id = address.toLowerCase()
     if (nearbyMutedRef.current.has(wallet_id) === muted) return
@@ -5849,7 +5841,7 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     worldPassword: { pending: worldPassword, resolve: resolveWorldPassword },
     portables: { list: portables, stop: stopPortable, restart: restartSmartWearable },
     editor: { mode: editorMode, setMode: setEditorMode },
-    mic: { enabled: mic.enabled, available: mic.available, sceneBlocked: mic.sceneBlocked, refusals: mic.refusals, keyHeld: mic.keyHeld, toggle: toggleMic, setHearing: setMicHearing },
+    mic: { enabled: mic.enabled, available: mic.available, sceneBlocked: mic.sceneBlocked, refusals: mic.refusals, keyHeld: mic.keyHeld, toggle: toggleMic },
     nearbyMutes: { muted: nearbyMuted, set: setNearbyMute },
     voiceChat: { state: voiceChatState, active: activeVoiceChats, activeLoaded: activeVoiceChatsLoaded, scene: sceneVoiceChat, guest: profile?.isGuest === true, act: voiceChatAct },
     nav,

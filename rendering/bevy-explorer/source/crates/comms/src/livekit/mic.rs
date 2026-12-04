@@ -130,7 +130,10 @@ impl Plugin for MicPlugin {
             follow_microphone_choice.after(reconcile_publications),
         );
         app.add_systems(Startup, add_ping_systems);
-        app.add_systems(Update, transmission_state);
+        app.add_systems(
+            Update,
+            (close_nearby_mic_while_hearing_is_off, transmission_state),
+        );
         app.add_systems(
             Update,
             suppress_nearby_voice_on_refusal
@@ -321,13 +324,17 @@ fn add_ping_systems(world: &mut World) {
         );
         schedules.add_systems(
             OnEnter(MicrophoneTransmissionState::Disabled),
-            ping_disabled.run_if(|mic_state: Res<MicState>, last: Res<LastTransmission>| {
-                !last.focus_paused
-                    && mic_off_pings(
-                        mic_state.scene_blocked() || mic_state.hearing_off(),
-                        last.call,
-                    )
-            }),
+            ping_disabled.run_if(
+                |mic_state: Res<MicState>,
+                 audio: Res<AudioSettings>,
+                 last: Res<LastTransmission>| {
+                    !last.focus_paused
+                        && mic_off_pings(
+                            mic_state.scene_blocked() || !audio.hear_nearby_voice,
+                            last.call,
+                        )
+                },
+            ),
         );
     });
 }
@@ -352,6 +359,17 @@ fn suppress_nearby_voice_on_refusal(
     }
 }
 
+/// With [`AudioSettings::hear_nearby_voice`] off the nearby mic stays closed. Turning hearing
+/// back on does not reopen it.
+fn close_nearby_mic_while_hearing_is_off(
+    audio: Res<AudioSettings>,
+    mut mic_state: ResMut<MicState>,
+) {
+    if !audio.hear_nearby_voice && (mic_state.enabled || mic_state.key_held()) {
+        mic_state.key_up();
+    }
+}
+
 /// The client window's focus as [`AudioSettings::microphone_focus`] adjusts it.
 #[derive(SystemParam)]
 pub(crate) struct MicrophoneFocus<'w> {
@@ -366,6 +384,10 @@ impl MicrophoneFocus<'_> {
 
     fn window(&self) -> ClientWindowFocus {
         *self.focus
+    }
+
+    pub(crate) fn hears_nearby_voice(&self) -> bool {
+        self.audio.hear_nearby_voice
     }
 }
 
@@ -540,10 +562,7 @@ fn tear_down_microphone(mut commands: Commands) {
 
 /// A call holds the nearby mic off without changing the user's setting.
 const fn nearby_mic_on(mic_state: &MicState, call_mic: &CallMic) -> bool {
-    mic_state.enabled
-        && !mic_state.scene_blocked()
-        && !mic_state.hearing_off()
-        && !call_mic.suppress_nearby
+    mic_state.enabled && !mic_state.scene_blocked() && !call_mic.suppress_nearby
 }
 
 /// True while focused and the nearby mic or the call mic is on.
@@ -1522,12 +1541,27 @@ mod routing_tests {
     }
 
     #[test]
-    fn hearing_off_holds_the_nearby_mic_off() {
-        let mut mic = mic_state(true, true);
-        assert!(nearby_mic_on(&mic, &CallMic::default()));
-        mic.set_hearing_off(true);
-        mic.enabled = true;
-        assert!(!nearby_mic_on(&mic, &CallMic::default()));
+    fn hearing_off_closes_the_nearby_mic_and_hearing_on_leaves_it_closed() {
+        let mut app = App::new();
+        app.insert_resource(mic_state(true, false))
+            .init_resource::<AudioSettings>()
+            .add_systems(Update, close_nearby_mic_while_hearing_is_off);
+        app.world_mut().resource_mut::<MicState>().key_down();
+        app.update();
+        assert!(app.world().resource::<MicState>().enabled);
+
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = false;
+        app.update();
+        let mic = app.world().resource::<MicState>();
+        assert!(!mic.enabled && !mic.key_held());
+
+        app.world_mut()
+            .resource_mut::<AudioSettings>()
+            .hear_nearby_voice = true;
+        app.update();
+        assert!(!app.world().resource::<MicState>().enabled);
     }
 
     #[test]

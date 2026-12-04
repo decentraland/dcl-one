@@ -199,9 +199,7 @@ fn login(
         match login {
             LoginType::ExistingRemote => {
                 info!("existing remote");
-                commands.send_event(SystemAudio::new(
-                    "embedded://sounds/ui/toggle_enable.wav".to_owned(),
-                ));
+                commands.send_event(SystemAudio::new("embedded://sounds/ui/toggle_enable.wav"));
                 let (sx, rx) = RpcResultSender::<Result<(), String>>::channel();
                 bridge.write(SystemApi::LoginPrevious(false, sx));
                 *req_done = Some(rx);
@@ -209,9 +207,7 @@ fn login(
             LoginType::NewRemote => {
                 info!("new remote");
 
-                commands.send_event(SystemAudio::new(
-                    "embedded://sounds/ui/toggle_enable.wav".to_owned(),
-                ));
+                commands.send_event(SystemAudio::new("embedded://sounds/ui/toggle_enable.wav"));
                 let (scode, rcode) = RpcResultSender::<Result<Option<i32>, String>>::channel();
                 let (sx, rx) = RpcResultSender::<Result<(), String>>::channel();
                 bridge.write(SystemApi::LoginNew(false, scode, sx));
@@ -243,18 +239,14 @@ fn login(
                     "login profile",
                     "Warning: Guest profile will not persist beyond the current session",
                 );
-                commands.send_event(SystemAudio::new(
-                    "embedded://sounds/ui/toggle_enable.wav".to_owned(),
-                ));
+                commands.send_event(SystemAudio::new("embedded://sounds/ui/toggle_enable.wav"));
                 bridge.write(SystemApi::LoginGuest);
             }
             LoginType::Cancel => {
                 *req_code = None;
                 *req_done = None;
                 *dialog = None;
-                commands.send_event(SystemAudio::new(
-                    "embedded://sounds/ui/toggle_disable.wav".to_owned(),
-                ));
+                commands.send_event(SystemAudio::new("embedded://sounds/ui/toggle_disable.wav"));
                 bridge.write(SystemApi::LoginCancel);
             }
         }

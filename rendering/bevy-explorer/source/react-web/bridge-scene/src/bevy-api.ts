@@ -238,9 +238,6 @@ export type BevyApiInterface = {
   consoleCommand?: (cmd: string, args: string[]) => Promise<string>
   getMicState: () => Promise<MicState>
   setMicEnabled: (enabled: boolean) => void
-  /** Whether the player hears nearby voice; off also keeps the nearby mic closed. Optional: absent
-   *  on runtimes whose SystemApi predates it. */
-  setNearbyHearing?: (on: boolean) => void
   /** Saved per account by the engine. Optional: absent on runtimes whose SystemApi predates it. */
   setNearbyMuted?: (address: string, muted: boolean) => Promise<void>
   /** The wallets whose nearby voice is muted: the list now, then again on every change. */

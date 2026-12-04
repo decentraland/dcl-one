@@ -5,14 +5,22 @@ import { ToastHost } from '../../design'
 import { Sidebar } from '../../features/sidebar/Sidebar'
 import { NEARBY_VOICE_BLOCKED } from '../../features/voice/NearbyVoiceRefusals'
 import { setBindingsSnapshot } from '../../lib/bindingLabels'
+import type { Setting } from '@explorer-core/engine/protocol'
 import { fakeSession } from '../harness'
 
-function renderSidebar(over: { enabled?: boolean; available?: boolean; sceneBlocked?: boolean; keyHeld?: boolean } = {}) {
+const setting = (name: string, value: number): Setting => ({ name, category: 'audio', description: '', minValue: 0, maxValue: 100, namedVariants: [], value, default: 100, stepSize: 1, disabled: false })
+const audio = (hear: number, volume = 70): Setting[] => [setting('Hear Nearby Voice', hear), setting('Voice Volume', volume)]
+
+function renderSidebar(over: { enabled?: boolean; available?: boolean; sceneBlocked?: boolean; keyHeld?: boolean; list?: Setting[] } = {}) {
+  const { list = audio(1), ...mic } = over
   const s = fakeSession()
-  s.mic = { ...s.mic, available: true, enabled: false, toggle: vi.fn(), setHearing: vi.fn(), ...over }
-  s.settings = { ...s.settings, list: [{ name: 'Voice Volume', category: 'audio', description: '', minValue: 0, maxValue: 100, namedVariants: [], value: 70, default: 100, stepSize: 1, disabled: false }], set: vi.fn(), load: vi.fn() }
+  s.mic = { ...s.mic, available: true, enabled: false, toggle: vi.fn(), ...mic }
+  s.settings = { ...s.settings, list, set: vi.fn(), load: vi.fn() }
   const view = render(<><Sidebar session={s} /><ToastHost /></>)
-  return Object.assign(s, { rerender: (mic: Partial<typeof s.mic>) => view.rerender(<><Sidebar session={{ ...s, mic: { ...s.mic, ...mic } }} /><ToastHost /></>) })
+  return Object.assign(s, {
+    rerender: (mic: Partial<typeof s.mic>, list = s.settings.list) =>
+      view.rerender(<><Sidebar session={{ ...s, mic: { ...s.mic, ...mic }, settings: { ...s.settings, list } }} /><ToastHost /></>)
+  })
 }
 
 afterEach(() => {
@@ -65,21 +73,31 @@ describe('nearby voice', () => {
     expect(vi.mocked(s.settings.set)).toHaveBeenLastCalledWith('Voice Volume', 40)
   })
 
-  it('turning hearing off mutes voices, closes the popover, and turning it on restores the volume', async () => {
+  it('the Hear others switch writes the engine setting and closes the popover; the volume and the mic are the engine\'s to change', async () => {
     const s = renderSidebar({ enabled: true })
     await userEvent.click(screen.getByRole('button', { name: 'Nearby Voice' }))
     await userEvent.click(screen.getByRole('switch', { name: 'Hear others' }))
-    expect(vi.mocked(s.settings.set)).toHaveBeenLastCalledWith('Voice Volume', 0)
-    expect(vi.mocked(s.mic.setHearing)).toHaveBeenLastCalledWith(false)
-    expect(vi.mocked(s.mic.toggle)).toHaveBeenCalledTimes(1)
-    // the engine hears of it before the mic closes, so that close plays no chime
-    expect(vi.mocked(s.mic.setHearing).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(s.mic.toggle).mock.invocationCallOrder[0])
+    expect(vi.mocked(s.settings.set).mock.calls).toEqual([['Hear Nearby Voice', 0]])
+    expect(vi.mocked(s.mic.toggle)).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog', { name: 'Nearby voice' })).toBeNull()
+    s.rerender({ enabled: false }, audio(0))
     expect(screen.getByRole('button', { name: 'Nearby Voice' })).toHaveAttribute('data-voice', 'off')
     await userEvent.click(screen.getByRole('button', { name: 'Nearby Voice' }))
+    expect(screen.queryByRole('slider', { name: 'Voice volume' })).toBeNull()
     await userEvent.click(screen.getByRole('switch', { name: 'Hear others' }))
-    expect(vi.mocked(s.settings.set)).toHaveBeenLastCalledWith('Voice Volume', 70)
-    expect(vi.mocked(s.mic.setHearing)).toHaveBeenLastCalledWith(true)
+    expect(vi.mocked(s.settings.set)).toHaveBeenLastCalledWith('Hear Nearby Voice', 1)
+  })
+
+  it('a device that stores Hear others as off hands the choice and the volume to the engine once', () => {
+    localStorage.setItem('nearbyVoiceDisabled', 'true')
+    localStorage.setItem('nearbyVoiceVolume', '55')
+    const s = renderSidebar({ list: [] })
+    expect(vi.mocked(s.settings.set)).not.toHaveBeenCalled()
+    s.rerender({}, audio(1, 0))
+    expect(vi.mocked(s.settings.set).mock.calls).toEqual([['Hear Nearby Voice', 0], ['Voice Volume', 55]])
+    s.rerender({}, audio(0, 55))
+    expect(vi.mocked(s.settings.set)).toHaveBeenCalledTimes(2)
+    expect(localStorage.getItem('nearbyVoiceDisabled')).toBe('false')
   })
 
   it('without a microphone, Speak is disabled and says why', async () => {

@@ -138,10 +138,6 @@ export function registerWorld(ctx: Ctx): void {
     BevyApi.setMicEnabled(msg.enabled)
   })
 
-  ctx.on('setNearbyHearing', (msg) => {
-    BevyApi.setNearbyHearing?.(msg.on)
-  })
-
   // Player pose → the minimap (position in metres, avatar and camera yaw in degrees).
   let poseAcc = 0
   let lastX = NaN

@@ -289,9 +289,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - With Hear others off in the nearby voice popover, nearby voice is off by the player's choice:
     the `Microphone` key and Speak open nothing, nothing tells the player so, and a mic that was
     open closes without the mic off sound. In a scene that turns nearby voice off, the press is
-    still the scene's refusal, with its toast. The call mic is unaffected. The HUD stores the choice
-    and tells the engine at each bridge start and each change (`setNearbyHearing`), so the key
-    is not held back before the HUD's first bridge start.
+    still the scene's refusal, with its toast. The call mic is unaffected. The choice is the
+    engine's `Hear Nearby Voice` audio setting, saved with the rest and also listed in Settings;
+    the popover switch writes it. Don't keep a copy in the HUD or mute by zeroing Voice Volume.
   - A nearby mic the `Microphone` key opened plays the mic on/off sounds at 0.2 of the System
     volume, so quick presses stay quiet; one Speak opened, and a call's, play them in full.
   - While the nearby mic is open the popover says "Release [T] to stop speaking" during a key

@@ -11516,7 +11516,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "058ab7c474962f38117b079df31326c3463e2e04c9a0e7da5b1fb977940605d8"
+      "sha256": "41e064422a286ae35222e246af440c267d1ee8e76740ae503fdf15579ab92aed"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -11696,7 +11696,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/world.ts",
-      "sha256": "a98f5b465c13d31bc858b8bd61fe218e00d2bf775fed43db945b8d81eca71ac8"
+      "sha256": "909bdec23f5ae655e83589c929d2abb3b7159343351c159c863fc6fc47b64fb9"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/http.ts",
@@ -12132,7 +12132,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/world.test.tsx",
-      "sha256": "1e21d6a213b968a7b717a381321174561eca660abe86185b83e0efe7eeea7618"
+      "sha256": "4417641a90cb65da8ff13f1ad11c83e8d3d6da30060961462a74e1cad64686a6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/vite-env.d.ts",
@@ -12317,7 +12317,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "42463ffd67180ba5d62ade67fba9f6522d3efdb95d7fe11e4be82e1b5ab8e7c4"
+      "sha256": "ed1e46425ca8d6ade5c6aa4ce7fa3418acddfd623ea71b60f3daef29142153f8"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -12357,7 +12357,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "ac57d9a0d6e1e3e81b8e3701af5774ada00bc1f4604fc177696dd0f56318723a"
+      "sha256": "5c7e80c0e81f336a25f6c0f91b7e47a77daa3090b393dc1ab7b5e7b5402491f5"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -12653,7 +12653,7 @@
     },
     {
       "path": "library/explorer-core/features/voice/nearbyVoicePrefs.ts",
-      "sha256": "c8f7f66c298816a47665ce8064c5b073dbc57e85b13e952fb0ed50770939e8a3"
+      "sha256": "08ec08ed1d402ec3254458f1a5fa1abba9f2aa64697995a98b69d8d9d31e74e0"
     },
     {
       "path": "library/explorer-core/hostContract.ts",
@@ -15869,7 +15869,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "8854f472ecd173770c09682d155d0c2ff6343a2c83eb67661bd50f7355e3ca55"
+      "sha256": "ac9e400a2b92f8400fe779b9ea454fb753b8e814e8f604804c7f4eef13289c7c"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -16085,7 +16085,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/voice/useNearbyVoice.ts",
-      "sha256": "d5f86f211ad77ba4fb9e4776cf974481565de460d4539490fe463d63565d74e6"
+      "sha256": "5a9735d0815bc5bde3c0700f9d51a7e5637ee3e79bff127ce0079f5e82e24812"
     },
     {
       "path": "library/ui/apps/hud/features/voiceChat/SceneVoiceChatBanner.tsx",
@@ -16249,7 +16249,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "902adee824cec53044c567473220b8556a0f5aca1794a110bf87b6961060b932"
+      "sha256": "87acbc35df94eadd282981f1a0c3c17c6bbfe47158032c917ac82110c6edd575"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -16613,7 +16613,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nearbyVoice.test.tsx",
-      "sha256": "1bb70fe01b84d4c72009d5c43bdf18fc7f7f3dbe3264d065dcd0fb8a7f515b59"
+      "sha256": "57657a2f529decd601a8aec82aeb66f48726b43956c053458eeb184b7294061b"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/nearbyVoiceRefusals.test.tsx",
@@ -16721,7 +16721,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sidebar.test.tsx",
-      "sha256": "473241e0e75f7dfd75f04abf4e54226fef2380112cc04d4e1546c75b10664b84"
+      "sha256": "a1c98e068787e66ed946e48d1c2c849b8fbce34f5dbaff6d99d517373a2cc1bc"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/sidebarAutoHide.test.tsx",
@@ -43730,21 +43730,6 @@
     {
       "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
       "to": "library/explorer-core/features/session/sessionAnalytics.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "to": "library/explorer-core/features/voice/nearbyVoicePrefs.ts",
-      "kind": "native:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "to": "library/explorer-core/features/voice/nearbyVoicePrefs.ts",
-      "kind": "production:runtime"
-    },
-    {
-      "from": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "to": "library/explorer-core/features/voice/nearbyVoicePrefs.ts",
       "kind": "test:runtime"
     },
     {
@@ -75650,11 +75635,6 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/src/test/world.test.tsx",
       "to": "library/explorer-core/features/map/atlas.ts",
-      "kind": "test:runtime"
-    },
-    {
-      "from": "rendering/bevy-explorer/source/react-web/src/test/world.test.tsx",
-      "to": "library/explorer-core/features/voice/nearbyVoicePrefs.ts",
       "kind": "test:runtime"
     },
     {

@@ -60,14 +60,13 @@ impl DuiTemplate for ToggleTemplate {
                         toggle.0 = false;
                         image.image = asset_server.load("embedded://images/toggle-off.png");
                         commands.send_event(SystemAudio::new(
-                            "embedded://sounds/ui/toggle_disable.wav".to_owned(),
+                            "embedded://sounds/ui/toggle_disable.wav",
                         ));
                     } else {
                         toggle.0 = true;
                         image.image = asset_server.load("embedded://images/toggle-on.png");
-                        commands.send_event(SystemAudio::new(
-                            "embedded://sounds/ui/toggle_enable.wav".to_owned(),
-                        ));
+                        commands
+                            .send_event(SystemAudio::new("embedded://sounds/ui/toggle_enable.wav"));
                     }
 
                     commands.entity(id).try_insert(DataChanged);
