@@ -28,7 +28,9 @@ pub const LOOKUPS_PER_MINUTE: u32 = 120;
 
 /// This process's share of the lookups a wallet may make a minute. A read
 /// route: the limit stays in memory, divided among the node's API processes
-/// (`FLEET_API_PROCESSES`), so the node's total stays [`LOOKUPS_PER_MINUTE`].
+/// (`FLEET_API_PROCESSES`) and rounded up, so the node's total is
+/// [`LOOKUPS_PER_MINUTE`], or up to one lookup per process more when the
+/// count does not divide it.
 static LOOKUPS: LazyLock<RateLimiter> = LazyLock::new(|| {
     RateLimiter::new(
         crate::shared::fleet_share::share(LOOKUPS_PER_MINUTE),

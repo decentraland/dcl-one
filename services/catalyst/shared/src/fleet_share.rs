@@ -3,10 +3,15 @@
 //! A node runs `FLEET_API_PROCESSES` API processes behind a gateway that
 //! spreads requests over them. A limit on what one identity may do that is
 //! not kept in the shared store ([`crate::fleet_limit`]) is divided by that
-//! count, so the node's total stays the configured value. The gateway does
-//! not pin a client to a process, so the divided value is a ceiling: an
-//! uneven spread gives an identity less than the nominal limit. Limits that
-//! bound one process's memory, files or threads are not divided.
+//! count, so the node's total is about the configured value. It is above it
+//! where a share cannot be divided further: a share rounds up and is never
+//! below 1 ([`share_among`]), and a floored share is never below its floor
+//! ([`share_among_at_least`]), so a limit at or below its floor is whole in
+//! every process. The gateway does not pin a client to a process, so the
+//! divided value is a ceiling: an uneven spread gives an identity less than
+//! the nominal limit, and a process that stops answering takes its share
+//! with it until it returns. Limits that bound one process's memory, files
+//! or threads are not divided.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -34,7 +39,9 @@ pub fn share_among(limit: u64, processes: u32) -> u64 {
 }
 
 /// [`share_among`], kept at or above `floor` where the limit allows it: a
-/// byte budget that must still fit one whole request.
+/// byte budget that must still fit one whole request. A limit at or below
+/// `floor` is returned whole, so the node's total is then `processes` times
+/// the limit.
 pub fn share_among_at_least(limit: u64, processes: u32, floor: u64) -> u64 {
     share_among(limit, processes).max(floor.min(limit))
 }
@@ -71,6 +78,10 @@ mod tests {
             100 * mib,
             "a limit already below the floor is not raised"
         );
+        // A limit at its floor is whole in every process: the node's total
+        // is the process count times the limit, not the limit.
+        assert_eq!(share_among_at_least(350 * mib, 4, 350 * mib), 350 * mib);
+        assert_eq!(share_among_at_least(500 * mib, 4, 350 * mib), 350 * mib);
     }
 
     #[test]

@@ -221,11 +221,15 @@ pub struct NodeConfig {
 
     /// How many API processes (`catalyst serve`, the primary included) the
     /// node runs behind its gateway. The limits on one identity that stay in
-    /// process memory are divided by it, rounded up, so the node's total stays
-    /// the configured value: charge lookups per wallet, and uploads and upload
-    /// bytes in flight per client address. The gateway does not pin a client
-    /// to a process, so a divided limit is a ceiling. Every process of the
-    /// node sets the same value; change it together with the process count.
+    /// process memory are divided by it, rounded up and never below 1, so the
+    /// node's total is about the configured value: charge lookups per wallet,
+    /// and uploads and upload bytes in flight per client address. The byte
+    /// share is never below one maximum-size upload, so the default byte
+    /// budgets are not divided and the node's total for them is this count
+    /// times the budget. The gateway does not pin a client to a process, so a
+    /// divided limit is a ceiling, and a process that is down takes its share
+    /// with it. Every process of the node sets the same value; change it
+    /// together with the process count.
     #[arg(
         long,
         env = "FLEET_API_PROCESSES",

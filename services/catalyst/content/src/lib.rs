@@ -1051,6 +1051,20 @@ mod settings_tests {
         let of_many = settings(&["--fleet-api-processes", "16"]);
         assert_eq!(of_many.max_concurrent_uploads_per_source, 1);
 
+        // A byte budget at or below one maximum-size upload is not divided:
+        // four processes admit four times the configured value for an address.
+        let below = (one_upload / 2).to_string();
+        let undivided = settings(&[
+            "--fleet-api-processes",
+            "4",
+            "--max-in-flight-upload-bytes-per-source",
+            &below,
+        ]);
+        assert_eq!(
+            undivided.max_in_flight_upload_bytes_per_source,
+            one_upload / 2
+        );
+
         let four_uploads = (4 * one_upload).to_string();
         let raised = settings(&[
             "--fleet-api-processes",

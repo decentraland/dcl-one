@@ -349,9 +349,12 @@ pub struct ContentConfig {
     pub max_partial_upload_bytes_per_minute: u64,
 
     /// `POST /entities` bodies one client address (IPv6 by /64) may have in
-    /// flight at once on this process, before a 429 with `Retry-After: 5`.
-    /// Upstream's catalyst and worlds-content-server read the same variable,
-    /// so the worlds multipart uploads take it too.
+    /// flight at once on the node, before a 429 with `Retry-After: 5`. Each
+    /// process admits its share among `FLEET_API_PROCESSES`, rounded up and
+    /// never below 1; with a share of 1, two uploads of one address that
+    /// reach the same process are one too many there. Upstream's catalyst and
+    /// worlds-content-server read the same variable, so the worlds multipart
+    /// uploads take it too.
     #[arg(
         long,
         env = "MAX_CONCURRENT_UPLOADS_PER_SOURCE",
@@ -371,7 +374,9 @@ pub struct ContentConfig {
     /// since a larger content upload is then always refused. Unset, each route
     /// keeps one maximum-size upload of its own (content
     /// `MAX_UPLOAD_TOTAL_SIZE`, worlds 350 MiB); raise it to let one source
-    /// upload several large bodies at once.
+    /// upload several large bodies at once. Each process applies its share
+    /// among `FLEET_API_PROCESSES`, never below one maximum-size upload of
+    /// the route, so the unset value is whole in every process.
     #[arg(
         long,
         env = "MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE",

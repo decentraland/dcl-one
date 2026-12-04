@@ -76,7 +76,9 @@ node's budget.
   every `serve` process. A share rounds up and is never below 1, so with more
   processes than a limit has units the node's total is the process count. It
   divides charge lookups per wallet, and uploads and upload bytes in flight per
-  client address; the byte share never goes below one maximum-size upload.
+  client address; the byte share never goes below one maximum-size upload, so
+  the default byte budget, which is one such upload, is whole in every process.
+  A process that is down takes its share with it until it returns.
 - The Cast presenter keeps its sessions in one process's memory. Its route runs
   on the primary, as the archipelago socket does, so its presentation cap and its
   one presentation per room hold for the node.

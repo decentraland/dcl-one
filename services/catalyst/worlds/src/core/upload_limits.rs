@@ -145,8 +145,9 @@ impl UploadLimits {
     /// The limits one of `processes` API processes applies. The per-source
     /// limits bound one client address across the node, so each process takes
     /// its share, rounded up; the byte share still fits one maximum-size
-    /// upload. The node-wide totals bound this process's memory and spool and
-    /// are not divided.
+    /// upload, so the default byte budget (one such upload) is whole in every
+    /// process. The node-wide totals bound this process's memory and spool
+    /// and are not divided.
     pub fn for_one_of(mut self, processes: u32, max_upload_size_bytes: u64) -> Self {
         use crate::shared::fleet_share::{share_among, share_among_at_least};
         self.max_concurrent_uploads_per_source =
@@ -790,6 +791,13 @@ mod tests {
         assert_eq!(of_many.max_concurrent_uploads_per_source, 1);
         assert_eq!(of_many.max_in_flight_upload_bytes_per_source, max_upload);
         assert!(of_many.clone().validate(max_upload).is_ok());
+        assert_eq!(
+            UploadLimits::default()
+                .for_one_of(4, max_upload)
+                .max_in_flight_upload_bytes_per_source,
+            DEFAULT_MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE,
+            "the default byte budget is one upload and is not divided"
+        );
         assert_eq!(
             UploadLimits {
                 max_concurrent_uploads_per_source: configured.max_concurrent_uploads_per_source,

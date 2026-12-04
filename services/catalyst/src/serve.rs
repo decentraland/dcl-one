@@ -284,7 +284,8 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     ))
     .context("building the HTTP client")?;
 
-    // Before any state builds a limit divided among the API processes.
+    // Before any limiter that reads the process-wide count is built. The
+    // content and worlds settings read the count from `config` instead.
     crate::shared::fleet_share::set_api_processes(config.node.fleet_api_processes);
     if config.node.fleet_api_processes > 1 {
         tracing::info!(
