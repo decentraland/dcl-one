@@ -1068,7 +1068,5 @@ export async function boot({ canvas, baseDomain = null, log = () => {} } = {}) {
     throw e;
   }
   state.engineReady = true;
-  // once per page, before any content is applied: an `error` from here on is about content, not the start
-  send('started', null);
   await apply();
 }

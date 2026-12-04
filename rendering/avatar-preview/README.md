@@ -122,12 +122,9 @@ The page speaks the `@dcl/schemas` preview protocol: options from the URL (`cont
 `background`, `disableBackground`, `disableDefaultEmotes`, `peerUrl`, `marketplaceServerUrl`,
 `env`, `type`, `mode`, `lockAlpha`, `lockBeta`, `lockRadius`, `disableSwitcher`, `disableFace`,
 `disableDefaultWearables`, `showSceneBoundaries`, `showAnimationReference`) and from
-`update` messages; `ready` at boot, `started` once the module has loaded and the engine has
-started (once per page, before any content is applied), `load {renderer: "bevy"}`, `error`,
-`emote_event` (`animation_play`, `animation_end`). An `error` posted before `started` is a start
-failure: the renderer did not come up. An `error` posted after `started` is a content or runtime
-error (a model that fails, a failed profile lookup, a failed apply). `controller_request` is
-dispatched to `scene` (`getScreenshot`, `getMetrics`, `changeZoom`, `panCamera`, `changeCameraPosition`,
+`update` messages; `ready` at boot, `load {renderer: "bevy"}`, `error`, `emote_event`
+(`animation_play`, `animation_end`); `controller_request` dispatched to `scene`
+(`getScreenshot`, `getMetrics`, `changeZoom`, `panCamera`, `changeCameraPosition`,
 `setUsername`, `cleanup`), `emote` (`play`, `stop`, `isPlaying`, sound getters) and
 `physics`, with `controller_response` back. Profiles resolve on the page through
 `/lambdas/profiles/{id}`, so the engine only receives urns. The avatar's body shape is the page's
