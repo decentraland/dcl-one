@@ -9,13 +9,13 @@ import { MAX_SPEED, MAX_TICK_TIME, GLIDE_TILT_DAMP_TIME, GLIDE_TILT_FULL_ANGLE, 
 import { settings } from './settings';
 import { beginTick } from './clock';
 import { endEmoteOnInput } from './emote';
-import { EFFECT_WARM_UPS, warmUpEffects } from './locomotion-vfx';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 import { AvatarSounds } from './sounds';
 import {
-  BurstEmitters, DUST, FootDust, GliderRibbons, LocomotionVfx, MovementEventDetector, movementTick, RING, soundsThenEffects,
+  BurstEmitters, DUST, EFFECT_WARM_UPS, FootDust, GliderRibbons, LocomotionVfx, MovementEventDetector, movementTick, RING,
+  soundsThenEffects, warmUpEffects,
 } from './locomotion-vfx';
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
