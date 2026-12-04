@@ -143,13 +143,18 @@ enum ShopCommand {
         /// cursor (`logs_after`); write nothing.
         #[arg(long)]
         dry_run: bool,
+        /// The chain pair the node serves, which names the chains the walks
+        /// read when neither chain id is set.
+        #[arg(long, env = "ETH_NETWORK", default_value = "mainnet")]
+        eth_network: String,
         /// The chain the node's trade-events walk reads on each network, as
         /// it configures it: `--since` counts a trade_events history only
-        /// when it was proven on that chain.
-        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM", default_value_t = 1)]
-        marketplace_index_chain_id_ethereum: i64,
-        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC", default_value_t = 137)]
-        marketplace_index_chain_id_matic: i64,
+        /// when it was proven on that chain. Unset, the pair `--eth-network`
+        /// names, as the server resolves it.
+        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM")]
+        marketplace_index_chain_id_ethereum: Option<i64>,
+        #[arg(long, env = "MARKETPLACE_INDEX_CHAIN_ID_MATIC")]
+        marketplace_index_chain_id_matic: Option<i64>,
         /// Who ran it, recorded as the `ops.admin_audit` actor: the
         /// operator's name, `$USER` when not given, `cli` when neither is set.
         #[arg(long, env = "USER", hide_env_values = true)]
@@ -880,6 +885,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     from_block,
                     since,
                     dry_run,
+                    eth_network,
                     marketplace_index_chain_id_ethereum,
                     marketplace_index_chain_id_matic,
                     actor,
@@ -909,7 +915,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .map(str::trim)
                 .filter(|a| !a.is_empty())
                 .unwrap_or("cli");
-            let trade_chains = (
+            let trade_chains = catalyst_config::config::index_chain_ids(
+                &eth_network,
                 marketplace_index_chain_id_ethereum,
                 marketplace_index_chain_id_matic,
             );

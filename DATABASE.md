@@ -5952,8 +5952,8 @@ Publication also clears acknowledged projection writes. See
 A catalogue database serves one Ethereum/Polygon pair. The NFT worker uses
 `MARKETPLACE_INDEX_CHAIN_ID_ETHEREUM` and `MARKETPLACE_INDEX_CHAIN_ID_MATIC`
 to select mainnet (1/137) or Sepolia/Amoy (11155111/80002). Its RPC must
-serve that chain. The mirror posture derives the testnet defaults from
-`ETH_NETWORK=sepolia` when the operator leaves the IDs unset. At startup
+serve that chain. Unset, both follow the pair `ETH_NETWORK` names, on every
+posture, and so does `catalyst shop notice-rewind`. At startup
 the preset and its RPC defaults resolve `ETH_NETWORK` aliases to the same
 mainnet or testnet pair, ignoring case and surrounding whitespace. Then
 the catalogue writer checks the pair against
