@@ -422,7 +422,8 @@ impl Minter {
         if self.realms.check(&assignment.location()).is_err() {
             return Err(Refusal::NotAssigned);
         }
-        // A room named with a realm name the node no longer has: the controller stops the pod.
+        // A room named with a realm name the node no longer has: refused here; the controller
+        // keeps or stops the pod per `decide_renamed`.
         let canonical = Target::of(
             &assignment.location(),
             &assignment.entity_hash,
