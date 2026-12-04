@@ -365,10 +365,12 @@ describe('mainnet NAME registration', () => {
     }
   })
 
-  it.each(['safe', 'bundler', 'generic'] as const)('refuses %s before an approval even with empty code', async kind => {
-    const { rail, provider } = setup(kind)
+  it.each(['safe', 'bundler', 'generic'] as const)('refuses %s before an approval even with empty code, answering Credits', async kind => {
+    const { rail, slot, provider } = setup(kind)
     expect(await rail.eligible()).toBe(false)
-    await expect(rail.buy(request)).rejects.toThrow()
+    // A definite refusal before any review: the answer sends the buyer to Credits.
+    await expect(rail.buy(request)).resolves.toMatchObject({ state: 'cancelled', next: 'credits' })
+    expect(slot.open()).toBe(false)
     expect(provider.request).not.toHaveBeenCalled()
   })
 
@@ -712,14 +714,17 @@ describe('mainnet NAME registration', () => {
     const { ctx, provider } = setup('direct')
     const read = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: {} }))
     try {
-      await expect(createLiveNamePurchase(ctx).buy(request)).rejects.toThrow()
+      // The NAME can't be reviewed: shown as such in the shell's dialog, never handed to Credits or the wallet.
+      const rail = createLiveNamePurchase(ctx)
+      await expect(rail.buy(request)).resolves.not.toHaveProperty('next')
+      expect(ctx.slot.shown()?.view).toMatchObject({ step: 'failed' })
       expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(0)
     } finally { read.mockRestore() }
   })
 
-  it('refuses delegated accounts even when a direct adapter is present', async () => {
+  it('refuses delegated accounts even when a direct adapter is present, answering Credits', async () => {
     const { rail, provider } = setup('direct', '0xef0100' + '11'.repeat(20))
-    await expect(rail.buy(request)).rejects.toThrow()
+    await expect(rail.buy(request)).resolves.toMatchObject({ state: 'cancelled', next: 'credits' })
     expect(provider.request).not.toHaveBeenCalled()
   })
 
@@ -1511,5 +1516,36 @@ describe('mainnet NAME registration', () => {
     await vi.waitFor(() => expect(sends(mana.provider)).toBe(1))
     expect(switches(mana.provider)).toBe(2)
     expect(vi.mocked(mana.ctx.post).mock.calls.filter(([e]) => (e as { next?: string }).next === 'credits')).toHaveLength(0)
+  })
+
+  it('answers Credits for an underfunded buyer without waiting on the wallet’s network or the Credits quote', async () => {
+    const { ctx, slot, terms, provider } = setup('direct')
+    const direct = provider.request.getMockImplementation()!
+    provider.request.mockImplementation(req => req.method === 'eth_chainId' ? new Promise<never>(() => {}) : direct(req))
+    terms.mockResolvedValue({ balance: 0n, allowance: 0n })
+    const rail = createLiveNamePurchase({ ...ctx, credits: () => new Promise<never>(() => {}) }, terms, async () => null)
+    await expect(rail.buy(request)).resolves.toMatchObject({ next: 'credits' })
+    // Funded, the selector shows without the network read too.
+    terms.mockResolvedValue({ balance: NAME_PRICE_WEI, allowance: 0n })
+    const funded = createLiveNamePurchase({ ...ctx, credits: async () => ({ price: 94, balance: 700 }) }, terms, async () => null)
+    await funded.buy(request)
+    expect(slot.shown()?.view).toMatchObject({ step: 'method' })
+  })
+
+  it('asks the wallet to switch networks once per choice, and never after the review closed', async () => {
+    const { rail, slot, provider } = setup('direct')
+    const direct = provider.request.getMockImplementation()!
+    let answerChain!: (chain: string) => void
+    provider.request.mockImplementation(req => req.method === 'eth_chainId' ? new Promise(resolve => { answerChain = resolve }) : direct(req))
+    await rail.buy(request)
+    slot.shown()!.handlers.onPay!('mana')
+    slot.shown()!.handlers.onPay!('mana')
+    await vi.waitFor(() => expect(answerChain).toBeTypeOf('function'))
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_chainId')).toHaveLength(1)
+    slot.shown()!.handlers.onClose()
+    answerChain('0x89')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'wallet_switchEthereumChain')).toHaveLength(0)
+    expect(provider.request.mock.calls.filter(([r]) => r.method === 'eth_sendTransaction')).toHaveLength(0)
   })
 })

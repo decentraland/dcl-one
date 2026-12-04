@@ -409,13 +409,25 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
         void journal.endApproval(buyer, id).then(publish).then(close).catch(() => say('Reopen the NAME to check the approval.'))
       }
       async function review() {
-        await allowed()
         const approved = record && nameState(record) === 'reviewing'
-        const [{ balance }, chain, credits] = await Promise.all([terms(buyer, name), readChainId(provider!),
-          approved ? null : ctx.credits?.(buyer).catch(() => null) ?? null])
+        // A wallet that can't pay a NAME with Ethereum MANA here: a new checkout goes to Credits, definitely and at once;
+        // an approved one is shown unavailable by the caller.
+        try { await allowed() } catch (e) {
+          if (approved) throw e
+          return toCredits()
+        }
+        const creditsRead = approved ? null : ctx.credits?.(buyer).catch(() => null) ?? null
+        let balance: bigint
+        try { ({ balance } = await terms(buyer, name)) } catch (e) {
+          if (approved) throw e
+          // The NAME itself can't be registered now (taken, banned, or its terms unread): shown as such.
+          return say(reviewError(e))
+        }
         if (!active()) return
         // An approval already confirmed for this checkout: what is left is the registration, on Ethereum.
         if (approved) {
+          const chain = await readChainId(provider!).catch(() => null)
+          if (!active()) return
           const handlers = { onClose: close, onEndCheckout: endCheckout }
           if (chain !== CHAIN.ETHEREUM) {
             ctx.slot.show(op, { step: 'nameApproved', name, buyer }, {
@@ -427,8 +439,10 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           return
         }
         // A new checkout, on whichever network the wallet is: Ethereum MANA is offered only where it pays the NAME, and
-        // otherwise the buyer goes straight to Credits.
+        // otherwise the buyer goes straight to Credits, without waiting for the Credits quote.
         if (balance < NAME_PRICE_WEI) return toCredits()
+        const credits = await creditsRead
+        if (!active()) return
         const price = credits?.price ?? null, have = credits?.balance ?? null
         ctx.slot.show(op, {
           step: 'method', items: [nameItem(price ?? 0)],
@@ -436,20 +450,28 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           mana: { price: NAME_PRICE_WEI, balance, pays: true, network: 'ethereum' }
         }, { onClose: close, onPay: method => method === 'mana' ? void payWithMana() : toCredits() })
       }
-      // MANA is sent on Ethereum: a wallet elsewhere is asked to switch first, and the review isn't read again.
+      // MANA is sent on Ethereum: a wallet elsewhere is asked to switch first (one request at a time, and none once the
+      // checkout closed or its wallet changed), and the review isn't read again.
+      let switching = false
       async function payWithMana() {
-        if (!active() || !provider || ctx.sender(buyer) !== provider) return
-        const onEthereum = async () => await readChainId(provider).catch(() => null) === CHAIN.ETHEREUM
-        if (!await onEthereum()) {
-          const switched = await requestChainSwitch(provider, CHAIN.ETHEREUM).then(onEthereum, () => false)
-          if (!active()) return
-          if (!switched) {
-            ctx.slot.show(op, { step: 'failed', message: 'Switch to Ethereum Mainnet to continue.', retry: true, switchTo: 'Ethereum Mainnet' }, {
-              onClose: close, onSwitchNetwork: () => void payWithMana()
-            })
-            return
+        const current = () => active() && provider != null && ctx.sender(buyer) === provider
+        if (!current() || switching) return
+        switching = true
+        try {
+          const onEthereum = async () => await readChainId(provider!).catch(() => null) === CHAIN.ETHEREUM
+          if (!await onEthereum()) {
+            if (!current()) return
+            const switched = await requestChainSwitch(provider!, CHAIN.ETHEREUM).then(onEthereum, () => false)
+            if (!current()) return
+            if (!switched) {
+              ctx.slot.show(op, { step: 'failed', message: 'Switch to Ethereum Mainnet to continue.', retry: true, switchTo: 'Ethereum Mainnet' }, {
+                onClose: close, onSwitchNetwork: () => void payWithMana()
+              })
+              return
+            }
           }
-        }
+          if (!current()) return
+        } finally { switching = false }
         await confirm()
       }
       const nameItem = (credits: number): ShellPurchaseItem => ({ kind: 'name', name, creator: '', rarity: '', credits })

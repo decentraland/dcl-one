@@ -184,8 +184,8 @@ export interface ShopPurchase {
   /** Opens it for several items bought together, not from the cart (an outfit's BUY). */
   buyAll(lines: ShopLine[], input?: PressedWith): Promise<ShopOpening>
   /** Opens the shell's BUY NAME dialog for `name`, in the mode the shell's capabilities said (`unavailable` from a shell that predates NAMEs). */
-  /** `operation`: reopen that existing live operation by its ID. */
-  buyName(name: string, mode: ShopNamesMode, input?: PressedWith, operation?: string): Promise<ShopOpening>
+  /** `operation`: reopen that existing live operation by its ID. `onAnswer`: the shell's answer, when it opened one. */
+  buyName(name: string, mode: ShopNamesMode, input?: PressedWith, operation?: string, onAnswer?: (answer: ShopOperation) => void): Promise<ShopOpening>
 }
 
 /**
@@ -212,8 +212,8 @@ export interface ShopNameActions {
   observed?: ObservedNamePurchases
   /** A simulated NAME's PREVIEW ON AVATAR, by `buyer`: show it over the avatar here, saving nothing. */
   onPreviewName?(name: string, buyer: string | null): void
-  /** A mainnet NAME's review `buyer` ended for Credits: buy that NAME with Credits. */
-  onCreditsName?(name: string, buyer: string | null): void
+  /** A mainnet NAME's review (its `operation`) `buyer` ended for Credits: buy that NAME with Credits. */
+  onCreditsName?(name: string, buyer: string | null, operation: string): void
 }
 
 /**
@@ -365,7 +365,8 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
           void queryClient.invalidateQueries({ queryKey: ['shop', 'names', 'availability', 1, op.name.toLowerCase()] })
         }
         if (op.mode === 'simulation' && op.next === 'previewName' && once(`${op.operation}:previewName`)) nameActions.current.onPreviewName?.(op.name, op.buyer)
-        if (op.mode === 'live' && op.next === 'credits' && once(`${op.operation}:credits`)) nameActions.current.onCreditsName?.(op.name, op.buyer)
+        // Not deduplicated here: the page takes a Credits pick once, for the review it belongs to, whoever else sends one.
+        if (op.mode === 'live' && op.next === 'credits') nameActions.current.onCreditsName?.(op.name, op.buyer, op.operation)
         return
       }
       // Bought: the balance and the listings' supply changed. Once, as the purchase succeeds.
@@ -439,11 +440,12 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
     [request]
   )
   const buyAll = useCallback((lines: ShopLine[], input?: PressedWith): Promise<ShopOpening> => request(lines, false, input), [request])
-  const buyName = useCallback(async (name: string, mode: ShopNamesMode, input?: PressedWith, operation?: string): Promise<ShopOpening> => {
+  const buyName = useCallback(async (name: string, mode: ShopNamesMode, input?: PressedWith, operation?: string, onAnswer?: (answer: ShopOperation) => void): Promise<ShopOpening> => {
     if (!inShell) return 'unavailable'
     const request: ShopBuyNameRequest = { v: SHOP_PROTOCOL, name, ...(mode === 'live' ? { method: 'mana', mode, ...(operation ? { operation } : {}) } as const : { method: 'credits', mode } as const), ...(input ? { input } : {}) }
     try {
       const answer = versioned(await shellRequest<ShopOperation>(SHOP_METHODS.buyName, request, BUY_TIMEOUT_MS))
+      if (answer) onAnswer?.(answer)
       return answer?.name !== undefined && answer.mode === 'live' && answer.next === 'credits' ? 'credits' : 'opened'
     } catch (e) {
       return failedOpening(e, 'NAME purchase', queryClient.getQueryData(purchaseQueries.capabilities().queryKey))
