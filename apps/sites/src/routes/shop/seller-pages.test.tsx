@@ -179,6 +179,147 @@ describe("My store", () => {
     expect(await screen.findByText("Loading your store…")).toBeInTheDocument();
   });
 
+  it("fills in a published collection the Builder left out, from the public feeds, and keeps the Builder's own", async () => {
+    const missing = "0x" + "b".repeat(40);
+    mountShop({
+      path: "/shop/my-store?tab=collections",
+      who: "web3",
+      routes: storeRoutes([
+        { method: "GET", path: /^\/v1\/collections$/, reply: () => ({ body: { data: [{ contractAddress: missing, name: "Public capsule", creator: BOOK.creator, size: 1 }], total: 1 } }) },
+        {
+          method: "GET",
+          path: /^\/v3\/catalog\/items$/,
+          reply: ({ url }) => ({
+            body: {
+              data: url.searchParams.has("creator") ? [{ id: `${missing}-1`, name: "Public jacket", contractAddress: missing, itemId: "1", category: "upper_body", rarity: "rare", available: "2", thumbnail: "" }] : [{ itemId: "7", contractAddress: BOOK.collection, isOnSale: true, price: "1" }],
+              total: 1,
+            },
+          }),
+        },
+      ]),
+    });
+    await waitFor(() => expect(screen.getAllByTestId("store-collection-name").map((el) => el.textContent)).toEqual(expect.arrayContaining(["Neon Nights", "Public capsule"])));
+  });
+
+  it("keeps the Builder's catalogue when the public feeds fail", async () => {
+    mountShop({
+      path: "/shop/my-store?tab=collections",
+      who: "web3",
+      routes: storeRoutes([
+        { method: "GET", path: /^\/v1\/collections$/, reply: () => ({ status: 500, body: { error: "boom" } }) },
+        { method: "GET", path: /^\/v3\/catalog\/items$/, reply: ({ url }) => (url.searchParams.has("creator") ? { status: 500, body: { error: "boom" } } : { body: { data: [{ itemId: "7", contractAddress: BOOK.collection, isOnSale: true, price: "1" }], total: 1 } }) },
+      ]),
+    });
+    await waitFor(() => expect(screen.getAllByTestId("store-collection-name").map((el) => el.textContent)).toEqual(["Neon Nights"]));
+  });
+
+  it("a discount link opens the form on that collection once, and not for a collection that cannot take one or with discounts off", async () => {
+    const view = mountShop({ path: `/shop/my-store?tab=collections&discount=${BOOK.collection.toUpperCase().replace("0X", "0x")}`, who: "web3", routes: storeRoutes() });
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    view.unmount();
+    mountShop({ path: `/shop/my-store?tab=collections&discount=0x${"c".repeat(40)}`, who: "web3", routes: storeRoutes() });
+    await screen.findByTestId("store-new-discount");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    document.body.innerHTML = "";
+    setShopCapabilities({ creatorSales: false });
+    mountShop({ path: `/shop/my-store?tab=collections&discount=${BOOK.collection}`, who: "web3", routes: storeRoutes() });
+    await screen.findAllByTestId("store-collection");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  describe("ending a discount while the wallet is slow to answer", () => {
+    function runningSale(signer: string) {
+      return {
+        id: "audit",
+        signer,
+        chainId: CHAIN.POLYGON,
+        network: "MATIC",
+        checks: { uses: 10, expiration: Date.now() + 86_400_000, effective: Date.now() - 4000, salt: "0x01", contractSignatureIndex: 0, signerSignatureIndex: 0, allowedRoot: "0x", externalChecks: [] },
+        couponManager: COUPON_MANAGERS.v2[CHAIN.POLYGON]!.address,
+        couponAddress: "0xc914507fe297b2dddd1232ac3a8903f1c125e794",
+        discountType: 1,
+        discount: 200_000,
+        root: "0x" + "11".repeat(32),
+        collections: [BOOK.collection],
+        signature: "0x" + "22".repeat(65),
+        createdAt: Date.now(),
+        state: null,
+        status: "active",
+      };
+    }
+
+    async function confirmWithAPausedWallet() {
+      const wallet = fakeWallet();
+      mountShop({ path: "/shop/my-store?tab=discounts", who: "web3", wallet, routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: [runningSale(wallet.address)] } }) }]) });
+      fireEvent.click(await screen.findByTestId("creator-sale-end"));
+      const request = wallet.request.bind(wallet);
+      let release!: () => void;
+      let paused = false;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      wallet.request = (async (args: { method: string }) => {
+        if (args.method === "eth_chainId" && !paused) {
+          paused = true;
+          await held;
+        }
+        return request(args as never);
+      }) as typeof wallet.request;
+      fireEvent.click(screen.getByTestId("creator-sale-end-confirm"));
+      await waitFor(() => expect(paused).toBe(true));
+      return { wallet, release };
+    }
+
+    it("sends the cancellation while the creator stays on the confirmation", async () => {
+      const { wallet, release } = await confirmWithAPausedWallet();
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      await waitFor(() => expect(wallet.sent).toHaveLength(1));
+    });
+
+    it("sends nothing once the creator has left for another tab", async () => {
+      const { wallet, release } = await confirmWithAPausedWallet();
+      fireEvent.click(screen.getByTestId("store-tab-overview"));
+      await waitFor(() => expect(screen.queryByTestId("creator-sale-end-confirm")).toBeNull());
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(wallet.sent).toHaveLength(0);
+    });
+  });
+
+  it("starts the royalties of a shorter period on its first page", async () => {
+    const calls: [number, number][] = [];
+    mountShop({
+      path: "/shop/my-store?tab=audience",
+      who: "web3",
+      routes: storeRoutes([
+        {
+          method: "GET",
+          path: /^\/v1\/sales\/royalties$/,
+          reply: ({ url }) => {
+            const skip = Number(url.searchParams.get("skip"));
+            const days = Math.round((Number(url.searchParams.get("to")) - Number(url.searchParams.get("from"))) / 86_400_000);
+            calls.push([days, skip]);
+            const total = days === 7 ? 1 : 6;
+            const data = Array.from({ length: Math.max(0, Math.min(5, total - skip)) }, (_, i) => ({ id: String(skip + i), timestamp: Date.now(), contractAddress: BOOK.collection, itemId: "7", tokenId: "1", priceWei: MANA(1), royaltyWei: "0", collector: null, buyer: BOOK.reseller, seller: BOOK.creator }));
+            return { body: { data, total, royaltiesWei: "0" } };
+          },
+        },
+      ]),
+    });
+    fireEvent.click(await screen.findByTestId("store-royalties-open"));
+    await waitFor(() => expect(screen.getAllByTestId("store-royalty")).toHaveLength(5));
+    fireEvent.click(within(document.querySelector(".store-pager-royalties")!).getByRole("button", { name: "2" }));
+    await waitFor(() => expect(screen.getAllByTestId("store-royalty")).toHaveLength(1));
+    fireEvent.click(screen.getByTestId("store-period-trigger"));
+    fireEvent.click(await screen.findByTestId("store-period-7d"));
+    await waitFor(() => expect(calls.some(([days]) => days === 7)).toBe(true));
+    expect(calls.at(-1)).toEqual([7, 0]);
+    expect(await screen.findAllByTestId("store-royalty")).toHaveLength(1);
+  });
+
   it("an old cancel link naming only the order opens that listing's cancellation, or says it is no longer open", async () => {
     const wallet = fakeWallet();
     const order = { id: "o-12", marketplaceAddress: MARKET, contractAddress: BOOK.collection, tokenId: "105312", owner: wallet.address, buyer: null, price: MANA(3), status: "open", expiresAt: 0, createdAt: 0, updatedAt: 0, network: "MATIC", chainId: 137, issuedId: null, tradeId: "t-1" };

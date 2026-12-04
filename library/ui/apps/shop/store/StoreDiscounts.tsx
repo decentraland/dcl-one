@@ -70,6 +70,8 @@ export function StoreDiscountsPanel({
   hasSaleable,
   onCreate,
   onEnd,
+  confirming: confirmingProp,
+  onConfirmingChange,
   onTrack = () => {}
 }: {
   rows: StoreDiscountRow[]
@@ -80,12 +82,23 @@ export function StoreDiscountsPanel({
   onCreate?: () => void
   /** Ends a running discount early; resolves once it is signed. */
   onEnd?: (id: string) => Promise<void>
+  /**
+   * Which row is asking "end it now?", when the host holds it: the host can then bind what the confirmation signs to
+   * the confirmation itself, and retire it when the confirmation goes.
+   */
+  confirming?: string | null
+  onConfirmingChange?: (id: string | null) => void
   onTrack?: (event: string, props?: Record<string, unknown>) => void
 }) {
   const [page, setPage] = useState(0)
   // Which row is asking "end it now?", and which ones this visit already ended (the server learns of a
   // cancellation on its next state read, so the row would otherwise keep saying "live" for up to a minute).
-  const [confirming, setConfirming] = useState<string | null>(null)
+  const [ownConfirming, setOwnConfirming] = useState<string | null>(null)
+  const confirming = confirmingProp !== undefined ? confirmingProp : ownConfirming
+  const setConfirming = (id: string | null) => {
+    if (confirmingProp === undefined) setOwnConfirming(id)
+    onConfirmingChange?.(id)
+  }
   const [ending, setEnding] = useState<string | null>(null)
   const [endedHere, setEndedHere] = useState<string[]>([])
   const [failedId, setFailedId] = useState<string | null>(null)

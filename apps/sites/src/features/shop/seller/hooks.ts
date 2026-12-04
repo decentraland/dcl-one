@@ -12,7 +12,7 @@ import { useShopWallet } from "@dcl/one-ui/apps/shop/wallet-account";
 import { fetchFavoriteStats } from "../market/lib/favoriteStats";
 import { fetchPublishableItems } from "@shop/market/publishableInventory";
 import { builderInventoryReads } from "./lib/builder";
-import { fetchCollectionSaleState, type CollectionSaleState } from "@shop/market/collections";
+import { fetchCollectionSaleState, type CollectionSaleState, type PublishableItem } from "@shop/market/collections";
 import { fetchCreatorSales } from "./lib/coupons";
 import { fetchImportable } from "./lib/import";
 import { countSales, fetchSalesPage, fetchSalesSummary, fetchSellerSales, weiOf, type SaleRow } from "@shop/market/sales";
@@ -23,6 +23,7 @@ import type { ColumnSort } from "@shop/market/tableSort";
 import { toSaleableCollections } from "@shop/market/saleableCollections";
 import { collectorsOf, daysSinceLastSale, deltaOf, deltaOfWei, topBuyers } from "@shop/market/storeMetrics";
 import { buildStoreStats, type StoreStats } from "@shop/market/storeStats";
+import { fetchPublicCatalogue, withMissingCollections } from "@shop/market/storeCatalogue";
 import { fetchStore } from "./lib/store";
 import { identitySigner } from "@web-core/auth/shopRequest";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
@@ -54,6 +55,7 @@ export function useImportable(address: string | null | undefined) {
 
 export type StorePeriod = "7d" | "30d" | "all";
 const EMPTY_SAVES = new Map<string, number>();
+const PUBLIC_CATALOGUE_TIMEOUT_MS = 6_000;
 const EMPTY_ROWS: SaleRow[] = [];
 
 /** A plain period as the range the reads take, pinned to today's day boundaries. */
@@ -81,11 +83,27 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     queryFn: () => fetchSalesSummary({ seller: address!, from: before!.from, to: before!.to }, shopClient()),
   });
   const mints = useQuery({ queryKey: ["store-mints", address, ...period], enabled: !!address, queryFn: () => countSales({ seller: address!, from, to: now, type: "mint" }, shopClient()) });
-  const catalogue = useQuery({
+  const builderCatalogue = useQuery({
     queryKey: ["store-catalogue", address],
     enabled: !!address && !!signer,
     queryFn: () => fetchPublishableItems(address!, builderInventoryReads({ signer: signer!, includeSoldOut: true })),
   });
+  // Fail-soft and bounded: the Builder's catalogue is enough to run the page, this only fills the collections it
+  // missed, so a slow or failing feed must not hold the page or replace it with an error.
+  const publicCatalogue = useQuery({
+    queryKey: ["store-public-catalogue", address],
+    enabled: !!address && !!signer,
+    retry: false,
+    queryFn: () =>
+      Promise.race([
+        fetchPublicCatalogue(address!, shopClient()),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("public catalogue timed out")), PUBLIC_CATALOGUE_TIMEOUT_MS)),
+      ]).catch(() => [] as PublishableItem[]),
+  });
+  const catalogue = useMemo(() => {
+    if (!builderCatalogue.data || publicCatalogue.isPending) return { data: undefined };
+    return { data: withMissingCollections(builderCatalogue.data, publicCatalogue.data ?? []) };
+  }, [builderCatalogue.data, publicCatalogue.isPending, publicCatalogue.data]);
   const addresses = useMemo(() => [...new Set((catalogue.data ?? []).map((item) => item.contractAddress))], [catalogue.data]);
   const saleState = useQuery({
     queryKey: ["store-sale-state", address, addresses],
@@ -133,7 +151,8 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     });
   }, [catalogue.data, sales.data, mints.data, summary.data, saleState.data, days, now]);
 
-  const saleable = useMemo(() => toSaleableCollections(catalogue.data ?? [], saleState.data?.states), [catalogue.data, saleState.data]);
+  // Only the Builder's collections: one it did not return has none of the Builder state a discount needs.
+  const saleable = useMemo(() => toSaleableCollections(builderCatalogue.data ?? [], saleState.data?.states), [builderCatalogue.data, saleState.data]);
 
   const trend = useMemo(() => {
     const rows = sales.data?.rows ?? [];
@@ -162,10 +181,11 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     needsSigner: !signer,
     // The summary counts, so the page does not declare itself ready on the row-derived fallback and then rewrite
     // every headline figure a beat later; its error does not, since the rows still make a working page.
-    isLoading: catalogue.isLoading || sales.isLoading || summary.isLoading,
-    error: catalogue.error ?? sales.error ?? null,
+    isLoading: builderCatalogue.isLoading || (!!builderCatalogue.data && publicCatalogue.isPending) || sales.isLoading || summary.isLoading,
+    error: builderCatalogue.error ?? sales.error ?? null,
     refetch: () => {
-      void catalogue.refetch();
+      void builderCatalogue.refetch();
+      void publicCatalogue.refetch();
       void sales.refetch();
       void summary.refetch();
       void saleState.refetch();

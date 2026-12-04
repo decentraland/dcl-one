@@ -155,11 +155,56 @@ function discountRow(sale: CreatorSale, collections: StoreCollection[]): StoreDi
   };
 }
 
-export default function StoreDashboard({ address, preview = false }: { address: string | null; preview?: boolean }) {
-  const caps = useShopCapabilities();
+/**
+ * The discounts panel with the confirmation that ends one. What the confirmation signs is bound to it: the review
+ * attempt is revoked when the confirmation is withdrawn, when its discount leaves the list, and when the panel goes
+ * (another tab, another account), so a wallet that answers late cannot send a cancellation nobody is looking at.
+ */
+function DiscountsHost({
+  rows,
+  sales,
+  loading,
+  failed,
+  hasSaleable,
+  onCreate,
+  canEnd,
+}: {
+  rows: StoreDiscountRow[];
+  sales: CreatorSale[];
+  loading: boolean;
+  failed: boolean;
+  hasSaleable: boolean;
+  onCreate?: () => void;
+  canEnd: boolean;
+}) {
   const queryClient = useQueryClient();
   const provider = useShopProvider();
-  const attempts = useReviewAttempts();
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const attempts = useReviewAttempts(confirming === null || !rows.some((row) => row.id === confirming));
+
+  async function end(id: string) {
+    const sale = sales.find((s) => s.id === id);
+    if (!sale || !provider) throw new Error("Sign in with your wallet to end the discount.");
+    await endSale({ provider, review: attempts.begin(), sale });
+    await queryClient.invalidateQueries({ queryKey: ["creator-sales"] });
+  }
+
+  return (
+    <StoreDiscountsPanel
+      rows={rows}
+      loading={loading}
+      failed={failed}
+      hasSaleable={hasSaleable}
+      onCreate={onCreate}
+      onEnd={canEnd && provider ? end : undefined}
+      confirming={confirming}
+      onConfirmingChange={setConfirming}
+    />
+  );
+}
+
+export default function StoreDashboard({ address, preview = false }: { address: string | null; preview?: boolean }) {
+  const caps = useShopCapabilities();
   const [params, setParams] = useSearchParams();
   const [range, setRange] = useState<StoreRange>({ key: "30d" });
   const [rangeOpen, setRangeOpen] = useState(false);
@@ -308,23 +353,40 @@ export default function StoreDashboard({ address, preview = false }: { address: 
   const items = (stats?.collections ?? []).reduce((n, c) => n + c.items.length, 0);
   const ownersUnavailable = ownersRead.error instanceof TopOwnersUnavailableError;
   const salePick = saleable.find((c) => c.contractAddress === saleCollection) ?? (saleable.length === 1 ? saleable[0] : undefined);
+  // `?discount=<collection>` (the link a discount announcement carries) opens the flow on that collection once it has
+  // loaded, behind the same switch as every other way in, then leaves the URL so a refresh does not reopen it.
+  const discountParam = params.get("discount")?.toLowerCase() ?? null;
+  const discountTarget = discountParam && canDiscount ? saleable.find((c) => c.contractAddress.toLowerCase() === discountParam) : undefined;
+  useEffect(() => {
+    if (!discountTarget) return;
+    setSaleCollection(discountTarget.contractAddress);
+    setSaleOpen(true);
+    setParams(
+      (prev) => {
+        const query = new URLSearchParams(prev);
+        query.delete("discount");
+        return query;
+      },
+      { replace: true },
+    );
+  }, [discountTarget, setParams]);
   const rewardDefault = owners ? rewardItems.find((i) => i.left >= Math.min(rewardCount, owners.total)) : undefined;
-
-  async function endDiscount(id: string) {
-    const sale = (discounts ?? []).find((s) => s.id === id);
-    if (!sale || !provider) throw new Error("Sign in with your wallet to end the discount.");
-    await endSale({ provider, review: attempts.begin(), sale });
-    await queryClient.invalidateQueries({ queryKey: ["creator-sales"] });
+  /** A new period is a new list for every read paged on the server: each starts again on its first page. */
+  function startPagesOver() {
+    setSalesPage(0);
+    setRoyaltyPage(0);
   }
 
   const discountsPanel = (
-    <StoreDiscountsPanel
+    <DiscountsHost
+      key={address ?? "signed-out"}
       rows={discountRows}
+      sales={discounts ?? []}
       loading={!preview && discountsRead.isLoading}
       failed={!preview && discountsRead.isError}
       hasSaleable={saleable.length > 0}
       onCreate={openSale}
-      onEnd={signedIn && provider ? endDiscount : undefined}
+      canEnd={signedIn}
     />
   );
 
@@ -368,14 +430,14 @@ export default function StoreDashboard({ address, preview = false }: { address: 
                         onPick: () => {
                           setRange({ key });
                           setRangeOpen(false);
-                          setSalesPage(0);
+                          startPagesOver();
                         },
                       }))}
                       onClose={() => setRangeOpen(false)}
                       onApply={(from, to) => {
                         setRange({ key: "custom", from, to });
                         setRangeOpen(false);
-                        setSalesPage(0);
+                        startPagesOver();
                       }}
                     />
                   ) : null}

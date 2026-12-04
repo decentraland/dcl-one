@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatUsd, usdBy, usdOfSale } from "./manaUsd";
 import { nextSort, sortRows } from "./tableSort";
+import { withMissingCollections } from "./storeCatalogue";
 import type { SaleRow } from "./sales";
 
 const MANA = 10n ** 18n;
@@ -56,6 +57,18 @@ describe("MANA in dollars", () => {
     it("should keep cents under a hundred dollars and round above", () => {
       expect(formatUsd(3.5, "en-US")).toBe("3.50");
       expect(formatUsd(1234.56, "en-US")).toBe("1,235");
+    });
+  });
+});
+
+describe("withMissingCollections", () => {
+  const item = (contractAddress: string, id: string) => ({ id, collectionId: "", collectionName: "", contractAddress, blockchainItemId: "1", name: id, category: "upper_body", rarity: "rare", thumbnail: "", type: "wearable" as const, isPublished: true, isApproved: true, totalSupply: 1, maxSupply: 5000, remainingSupply: 4999, minters: [] });
+
+  describe("when the public feeds carry a collection the Builder also returned", () => {
+    it("should keep the Builder's rows and add only the collections it left out", () => {
+      const builder = [item("0xAA", "builder")];
+      const merged = withMissingCollections(builder, [item("0xaa", "public-dup"), item("0xbb", "public-new")]);
+      expect(merged.map((i) => i.id)).toEqual(["builder", "public-new"]);
     });
   });
 });
