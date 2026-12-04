@@ -12,8 +12,9 @@ import {
   UNSEEN_SIZE, Wind,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { Foot, Footstep, STEPS } from '../src/sounds'
+import { AIR_JUMP_SOUND, Foot, Footstep, STEPS } from '../src/sounds'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
+import { GlideProp } from '../src/glide-prop'
 import { initialVState } from '../src/vertical'
 import { linearToSrgb, lumpAlpha, srgbToLinear } from '../tools/textures'
 import { DT, Player } from './player'
@@ -158,6 +159,37 @@ test('the jump and landing dust play on the ticks their sounds play, and on no o
     assert.equal(fall.landings[1].length, drop > 0.5 ? 1 : 0, `a drop of ${drop} m`)
     assert.deepEqual(fall.jumps, [[], []])
   }
+})
+
+// The ticks of `heard` that hand the effects an air jump, and those that play the air jump sound.
+function ringAndSound(heard: Heard[]): [number[], number[]] {
+  const ticks = (f: (h: Heard) => boolean) => heard.flatMap((h, i) => (f(h) ? [i] : []))
+  return [ticks((h) => h.events.airJump), ticks((h) => h.sounds.includes(name(AIR_JUMP_SOUND)))]
+}
+
+// One rule for the air jump's sound and its ring, as for the dust.
+test('the ring plays on the ticks the air jump sound plays, and on no other', () => {
+  const player = new EventPlayer()
+  player.ticks(30, true)
+  player.press()
+  player.tick(true)
+  player.ticks(5, false)
+  player.release()
+  player.ticks(18, false)
+  player.press()
+  player.tick(false) // tick 54: the air jump's press
+  player.release()
+  player.ticks(30, false)
+  assert.deepEqual(ringAndSound(player.scene.heard), [[54], [54]])
+
+  // a jump counted while the glider is open, where the animator starts no jump state
+  const scene = new Scene()
+  for (let i = 0; i < 30; i++) scene.tick(model())
+  const air = { grounded: false, verticalSpeed: -1, jumpCount: 1 }
+  for (let i = 0; i < 10; i++) scene.tick(model({ ...air, jumpStartHeight: 0, verticalSpeed: 2 }), 1)
+  for (let i = 0; i < 20; i++) scene.tick(model({ ...air, glideProp: i < 10 ? GlideProp.OPENING : GlideProp.GLIDING }), 1)
+  for (let i = 0; i < 20; i++) scene.tick(model({ ...air, glideProp: GlideProp.GLIDING, jumpCount: 2, isDoubleJump: true }), 1)
+  assert.deepEqual(ringAndSound(scene.heard), [[], []])
 })
 
 // An emitter that records its bursts, and for the feet whether each is the run's, and accepts them while `accepting`.

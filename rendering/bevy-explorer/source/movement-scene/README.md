@@ -78,7 +78,7 @@ events of its own movement model:
 
 - dust where a jump leaves the ground and where the avatar lands, on the ticks the jump and landing
   sounds play (`src/sounds.ts`: a landing from more than 0.5 m), each at most once every 0.25 s;
-- a ring where an air jump starts, on its press, as its clip starts;
+- a ring where an air jump starts, on the tick its sound plays;
 - dust at a foot on each step of the walk, jog and run clips, on the tick its footstep sound plays:
   the step the sounds hear (`src/sounds.ts`), after their gates and least interval. The dust has no
   least time of its own, so every step that sounds puffs, on ticks of any length. A running step's

@@ -14,8 +14,7 @@ import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 import { AvatarSounds } from './sounds';
 import {
-  airJumpStarts, BurstEmitters, DUST, EFFECT_WARM_UPS, FootDust, GliderRibbons, LocomotionVfx, RING, soundsThenEffects,
-  warmUpEffects,
+  BurstEmitters, DUST, EFFECT_WARM_UPS, FootDust, GliderRibbons, LocomotionVfx, RING, soundsThenEffects, warmUpEffects,
 } from './locomotion-vfx';
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
@@ -193,7 +192,7 @@ function selectAnimation(): MovementAnimation {
   animation.sounds = soundsThenEffects(avatarSounds, vfx, {
     time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y,
-  }, airJumpStarts(params), { gliding: isGliding, horizontalSpeed });
+  }, { gliding: isGliding, horizontalSpeed });
   return animation;
 }
 

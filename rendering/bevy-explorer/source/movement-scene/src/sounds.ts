@@ -63,8 +63,10 @@ export type Footstep = { src: string; foot: Foot };
 export class AvatarSounds {
   // The step this tick's update heard, the moment its sound plays, or undefined: the footstep dust plays on it.
   heardStep: Footstep | undefined = undefined;
-  // Whether this tick's update heard a ground jump and a landing, as their sounds play: their dust plays on them.
+  // Whether this tick's update heard a ground jump, an air jump and a landing, as their sounds play: their dust and the
+  // air jump's ring play on them.
   heardJump = false;
+  heardAirJump = false;
   heardLanding = false;
   // The playback time of the clip last tracked for footsteps, keyed by its src so a switch of clip resets it.
   private trackedSrc: string | undefined = undefined;
@@ -90,11 +92,12 @@ export class AvatarSounds {
     // An air jump sounds as it starts the Double Jump state, on its press; its launch, still in that state, is silent.
     const airJump = t.pose.state === 'Double Jump';
     this.heardJump = t.newJump && !airJump;
+    this.heardAirJump = airJump && t.pose.entered;
     this.heardLanding = landed && drop > LAND_DROP;
     return [
       ...(marks !== undefined ? this.footstep(t, marks) : []),
       ...(this.heardJump ? [this.pick(JUMP_SOUNDS)] : []),
-      ...(airJump && t.pose.entered ? [AIR_JUMP_SOUND] : []),
+      ...(this.heardAirJump ? [AIR_JUMP_SOUND] : []),
       ...(this.heardLanding ? [this.pick(LAND_SOUNDS)] : []),
     ];
   }

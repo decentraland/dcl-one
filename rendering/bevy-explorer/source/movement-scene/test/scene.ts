@@ -4,7 +4,7 @@ import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-pa
 import { Animator } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
 import { GlideProp } from '../src/glide-prop'
-import { airJumpStarts, LocomotionVfx, MovementEvents, soundsThenEffects } from '../src/locomotion-vfx'
+import { LocomotionVfx, MovementEvents, soundsThenEffects } from '../src/locomotion-vfx'
 import { AvatarSounds, Footstep } from '../src/sounds'
 import { DT } from './player'
 
@@ -60,7 +60,7 @@ export class Scene {
     const sounds = soundsThenEffects(this.sounds, this.effects, {
       time: this.time - dt, pose, locomotion: tick.locomotion, start, played: this.played, gait: tick.gait,
       moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
-    }, airJumpStarts(tick.params), { gliding: m.glideProp === GlideProp.GLIDING, horizontalSpeed: m.horizontalSpeed })
+    }, { gliding: m.glideProp === GlideProp.GLIDING, horizontalSpeed: m.horizontalSpeed })
     this.heard.push({
       time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, start,
       step: this.sounds.heardStep, events: this.events,
