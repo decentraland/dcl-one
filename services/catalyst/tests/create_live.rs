@@ -7,8 +7,7 @@
 //! only to it, from the ONE blob store), reads its drafts, a curator approves the item (the
 //! operator bearer and the `BUILDER_ADMIN_ADDRESSES` wallet), the curation route lists its
 //! committee — its queue only where the node's collections index serves that catalogue, `null`
-//! while the mirror above serves it — and the
-//! prepared publication matches the vector byte for byte
+//! while the mirror above serves it — and the prepared publication matches the vector byte for byte
 //! (`1:w:Hat:A blue hat:hat:BaseFemale,BaseMale`, `DCL-MYCLLCTN`, chain
 //! 137, the salt keccak256 of the id).
 //! Camera reel: the wallet uploads a photo with its metadata, lists it as
