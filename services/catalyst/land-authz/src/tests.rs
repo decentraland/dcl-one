@@ -5644,6 +5644,76 @@ async fn a_walk_past_the_fold_without_authorization_events_keeps_answering() {
     db.drop().await;
 }
 
+/// The publication check reads the log's newest event, not the log. Its
+/// answer in each state: no cursor; an empty log, folded or not; events and
+/// no fold yet; a fold at the newest event, with another event at the same
+/// block; an event past the fold. A caught-up fold over a long log costs a
+/// few buffers: the newest event's index probe and the cursor's row.
+#[tokio::test]
+async fn the_publication_check_reads_only_the_newest_event() {
+    let Some(db) = ScratchDb::create().await else {
+        return;
+    };
+    let pool = &db.pool;
+    let past = || async {
+        crate::indexer::cursor_observed(pool, NETWORK_MAINNET)
+            .await
+            .unwrap()
+            .map(|o| o.events_past_fold)
+    };
+    let fold = |block: Option<i64>| async move {
+        sqlx::query("UPDATE land_authz.index_cursor SET folded_block = $1")
+            .bind(block)
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    assert_eq!(past().await, None, "no cursor");
+    sqlx::query("INSERT INTO land_authz.index_cursor (network, land_registry, estate_registry, last_block, full_replay_started) VALUES ($1, $2, $3, 20000, true)")
+        .bind(NETWORK_MAINNET).bind(LAND).bind(ESTATE)
+        .execute(pool).await.unwrap();
+    assert_eq!(past().await, Some(false), "an empty log, never folded");
+    fold(Some(5)).await;
+    assert_eq!(past().await, Some(false), "an empty log, folded");
+    sqlx::query("INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) SELECT g, 0, g, $1, 'transfer', g::numeric, $2 FROM generate_series(1, 20000) g")
+        .bind(LAND).bind(ALICE)
+        .execute(pool).await.unwrap();
+    fold(None).await;
+    assert_eq!(past().await, Some(true), "events, never folded");
+    fold(Some(20_000)).await;
+    assert_eq!(past().await, Some(false), "folded at the newest event");
+    sqlx::query("INSERT INTO land_authz.authz_event (block_number, log_index, block_time, token_address, kind, token_id, account) VALUES (20000, 1, 20000, $1, 'transfer', 1, $2)")
+        .bind(LAND).bind(ALICE)
+        .execute(pool).await.unwrap();
+    assert_eq!(
+        past().await,
+        Some(false),
+        "another event at the folded block"
+    );
+    sqlx::raw_sql("VACUUM ANALYZE land_authz.authz_event, land_authz.index_cursor")
+        .execute(pool)
+        .await
+        .unwrap();
+    let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}",
+        crate::indexer::cursor_observed_sql()
+    )))
+    .bind(NETWORK_MAINNET)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let root = &plan[0]["Plan"];
+    let buffers = root["Shared Hit Blocks"].as_u64().unwrap_or(0)
+        + root["Shared Read Blocks"].as_u64().unwrap_or(0);
+    assert!(
+        buffers <= 12,
+        "a caught-up check over 20,001 events reads the newest one: {buffers} buffers, {plan}"
+    );
+    fold(Some(19_999)).await;
+    assert_eq!(past().await, Some(true), "an event past the fold");
+    db.drop().await;
+}
+
 /// The Creator Hub's LAND list over a published index: each list filtered as
 /// the land-manager subgraph filtered it, estates with their parcels and
 /// data, the grantors' land per registry, the current authorizations, and
