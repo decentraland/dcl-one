@@ -116,20 +116,21 @@ suite drives these pages with every service faked; see its README.
   items included, as UPDATE messages, re-sent after each boot.
 - **Renderer:** every preview (the editor, the live preview, the thumbnail editor, the hidden draft processor) draws
   with the Bevy avatar preview this site serves at `/avatar-preview/`, on every device, with no flag or link check. A
-  Bevy frame that sends `error` before `started` (the page's message that its engine is running), or does not send
-  `started` within 45 seconds of visible time from its mount, failed to start: every preview on the page mounts again
-  under the fallback, decided once per page load. The clock stops at `started`, not at `ready`, which the page posts
-  before it downloads and starts its engine; hidden time does not count. The Unity fallback never sends `started`: for
-  it the clock stops at its first `load` or `error`, and an `error` before its first `load` is a failed start. The
-  fallback is wearable-preview's Unity renderer, only with the `unity-wearable-preview` flag on and on a capable device
-  (no data saver, a measured link of at least 10 Mbps, 4GB of memory or more, and not a high-DPR low-core device; phones
-  included); otherwise none: the editor and the live preview say the preview cannot be shown on this device or browser,
-  the thumbnail editor shows its load-failed message, and the draft processor fails each file as unable to run the
-  preview here (`preview_unavailable`). The link is measured, only then, by timing the second half of an incompressible
-  512KiB download. An `error` from a Bevy frame after `started`, before or after its first `load` (a model that fails, a
-  profile lookup that fails), is not a failed start: that preview shows its load-failed state, a draft fails with its
-  usual reason and the batch goes on, and the page stays on Bevy. The same holds for a Unity frame's `error` after its
-  first `load`. Each pick is reported as `bd_preview_renderer_picked`.
+  Bevy frame that sends `error` before it comes up (`started`, the page's message that its engine is running, or its
+  first `load`), or does not come up within 45 seconds of visible time from its mount, failed to start: every preview on
+  the page mounts again under the fallback, decided once per page load. The clock stops at `started` or the first
+  `load`, not at `ready`, which the page posts before it downloads and starts its engine; hidden time does not count.
+  The Unity fallback never sends `started`: for it the clock stops at its first `load` or `error`, and an `error` before
+  its first `load` is a failed start. The fallback is wearable-preview's Unity renderer, only with the
+  `unity-wearable-preview` flag on and on a capable device (no data saver, a measured link of at least 10 Mbps, 4GB of
+  memory or more, and not a high-DPR low-core device; phones included); otherwise none: the editor and the live preview
+  say the preview cannot be shown on this device or browser, the thumbnail editor shows its load-failed message, and the
+  draft processor fails each file as unable to run the preview here (`preview_unavailable`). The link is measured, only
+  then, by timing the second half of an incompressible 512KiB download. An `error` from a Bevy frame after it came up,
+  before or after its first `load` (a model that fails, a profile lookup that fails), is not a failed start: that
+  preview shows its load-failed state, a draft fails with its usual reason and the batch goes on, and the page stays on
+  Bevy. The same holds for a Unity frame's `error` after its first `load`. Each pick is reported as
+  `bd_preview_renderer_picked`.
 - **Review mode is read-only and complete**: the properties panel is always shown, disabled, so a curator reads every
   item's metadata, not only its model.
 - **Name and description:** at most 32 and 64 characters, no `:` (both are fields of the on-chain metadata). Rarity is

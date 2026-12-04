@@ -10,7 +10,8 @@ const UPDATE_DEBOUNCE_MS = 500
 /**
  * How long a mounted preview may go, while the page is visible, without coming up before it counts as failed to start:
  * a renderer that cannot start does not always say so. The Bevy page comes up when it posts `started` (its engine is
- * running; `ready` comes before the engine download); Unity, which never posts `started`, at its first `load` or `error`.
+ * running; `ready` comes before the engine download) or its first `load`; Unity, which never posts `started`, at its
+ * first `load` or `error`.
  */
 export const START_TIMEOUT_MS = 45_000
 
@@ -74,8 +75,8 @@ export function WearablePreview({
   const ready = useRef(false)
   // What the iframe already has. The mount URL carries everything but a blob.
   const delivered = useRef(options.blob ? null : serialized)
-  // Whether the renderer has come up (Bevy: `started`; Unity: its first `load` or `error`), and whether its start was
-  // reported as failed. An `error` before Bevy's `started` is a start failure; after it, an error of this mount only.
+  // Whether the renderer has come up (Bevy: `started` or its first `load`; Unity: its first `load` or `error`), and
+  // whether its start was reported as failed. An `error` before that is a start failure; after, an error of this mount.
   const start = useRef({ answered: false, failed: false })
   const failStart = useRef(() => undefined as void)
   failStart.current = () => {
@@ -105,7 +106,9 @@ export function WearablePreview({
         start.current.answered = true
         stopClock.current()
       } else if (type === PreviewMessageType.LOAD) {
-        if (renderer === 'unity') start.current.answered = true
+        // A preview that drew has come up, whether or not its page says `started`.
+        start.current.answered = true
+        stopClock.current()
         callbacks.current.onLoad?.(payload?.renderer)
       } else if (type === PreviewMessageType.ERROR) {
         // Before the renderer came up, it could not start; after, the error is about this mount's content.

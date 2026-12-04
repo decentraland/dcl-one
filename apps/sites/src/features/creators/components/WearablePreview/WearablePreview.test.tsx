@@ -204,6 +204,22 @@ describe('WearablePreview', () => {
     expect(onRendererFailed).not.toHaveBeenCalled()
   })
 
+  it('counts a Bevy load as coming up too, for a page that never says it started', () => {
+    vi.useFakeTimers()
+    const onError = vi.fn()
+    const onRendererFailed = vi.fn()
+    render(<WearablePreview id="preview" renderer="bevy" onError={onError} onRendererFailed={onRendererFailed} />)
+
+    fromFrame(PreviewMessageType.READY)
+    fromFrame(PreviewMessageType.LOAD, { renderer: 'bevy' })
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(onRendererFailed).not.toHaveBeenCalled()
+
+    fromFrame(PreviewMessageType.ERROR, { message: 'the wearable could not load' })
+    expect(onError).toHaveBeenCalledWith(new Error('the wearable could not load'))
+    expect(onRendererFailed).not.toHaveBeenCalled()
+  })
+
   it('keeps the Unity rule, which never sees `started`: an error before the first load fails the start', () => {
     const onError = vi.fn()
     const onRendererFailed = vi.fn()
