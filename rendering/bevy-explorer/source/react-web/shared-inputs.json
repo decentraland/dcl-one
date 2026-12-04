@@ -15872,7 +15872,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.module.css",
-      "sha256": "2a8766793e9db9214578a974d82194a2d8d45a30cb7efefc2bfbe5d16694d996"
+      "sha256": "499bdeeb8422e52227fa6f1b94b08f4f6ce8ad64c554ab5b36d453d7555f8588"
     },
     {
       "path": "library/ui/apps/hud/features/places/PlaceDetail.tsx",
