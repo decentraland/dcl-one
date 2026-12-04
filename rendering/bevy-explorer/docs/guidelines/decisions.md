@@ -1730,9 +1730,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   because the movement scene adds a push to its velocity and a 0.3 m push-out in one frame would
   launch the player. Every other collider stays solid meanwhile. A collider that moves onto the
   player does not join: it pushes, and the push is reported. That includes one whose scene puts
-  its `MeshCollider` again as it moves: a collider that replaces one that was in place, on and
-  in the player's collision has moved, not appeared. One that was pointer-only and becomes
-  physical (a seat as the player sits) has appeared. The colliders the player overlaps at
+  its `MeshCollider` again as it moves: a collider that replaces one of the same entity that was
+  in place, on and in the player's collision has moved, not appeared. One that was pointer-only
+  and becomes physical (a seat as the player sits) has appeared, and so has one of another
+  entity under the same id (a replacement glTF's). The colliders the player overlaps at
   `movePlayerTo` are taken after the tick's collider moves, so a piece the scene brings to the
   destination in the same tick joins. Two consequences: a collider a scene spawns on the player
   to hold it (a cage, a door closing on it) does not hold it, and a collider switched back on by

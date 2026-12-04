@@ -762,6 +762,30 @@ fn a_collider_put_again_under_its_id_as_it_moves_onto_the_player_pushes_it() {
 }
 
 #[test]
+fn a_collider_of_another_entity_under_a_live_id_around_the_player_does_not_push_it() {
+    // a replacement gltf registers its colliders under the ids of the model it replaces, which
+    // is still shown
+    let (mut world, player) = world_with_player(IN_THE_SCENE, Vec3::ZERO);
+    let mut colliders = scene(&AROUND_A_NOTCH);
+    place_step_beside(&mut colliders, IN_THE_SCENE + Vec3::NEG_Z * 4.0);
+    let scene = world.spawn(colliders).id();
+    world.run_system_once(resolve_collisions).unwrap();
+
+    place_box(
+        &mut world.get_mut::<SceneColliderData>(scene).unwrap(),
+        0,
+        Entity::from_raw(77),
+        IN_THE_SCENE + Vec3::new(0.0, 0.0, -0.6),
+        Vec3::new(4.0, 0.56, 1.0),
+    );
+    world.run_system_once(resolve_collisions).unwrap();
+
+    assert_eq!(deliberate(&world, scene), vec![collider_id(0)]);
+    assert_near(position(&world, player), IN_THE_SCENE);
+    assert_eq!(world.resource::<CollisionPush>().0, Vec3::ZERO);
+}
+
+#[test]
 fn a_collider_that_becomes_physical_under_its_id_around_the_player_does_not_push_it() {
     // a seat that is pointer-only until the scene has moved the player into it
     let (mut world, player) = world_with_player(IN_THE_SCENE, Vec3::ZERO);
