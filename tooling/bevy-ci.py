@@ -588,11 +588,11 @@ def scene_summary(suite, outcome, log):
     return text + '. Only the full suite establishes graphical acceptance; see the scene-test log artifact.\n'
 
 
-def image_matrix(products, headless_arm64=False):
+def image_matrix(products, with_headless_arm64=False):
     return {'include': [
         {'product': product, 'arch': arch, 'runner': 'ubuntu-26.04' + ('-arm' if arch == 'arm64' else '')}
         for product in products
-        for arch in (('amd64', 'arm64') if product == 'web' or (product == 'headless' and headless_arm64)
+        for arch in (('amd64', 'arm64') if product == 'web' or (product == 'headless' and with_headless_arm64)
                      else ('amd64',))]}
 
 
