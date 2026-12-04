@@ -148,13 +148,16 @@ CREATE INDEX place_like_score_world_updated_idx ON explore.place
 -- `textsearch @@ to_tsquery(...)` of a searched list (query.rs build_where_from).
 CREATE INDEX place_textsearch_gin ON explore.place USING gin (textsearch);
 -- `LOWER(COALESCE(raw->>'owner', creator_address)) = $1` of an owner-filtered
--- list: the served owner is the document's, else the deployer's.
+-- list: the served owner is the document's (a derived place's is the owner
+-- its scene names, else its signed deployer), else the row's creator.
 CREATE INDEX place_owner_idx ON explore.place (LOWER(COALESCE(raw->>'owner', creator_address)));
 -- The creator filter of a list (query.rs CREATOR_FILTER_EXPRS), a BitmapOr
--- over the three: the row's column (a derived place's deployer, a mirrored
--- place's owner, else its creator), the creator a derived place's scene.json
--- names, and a mirrored place's own creator_address. Without them each leg
--- reads every row's document.
+-- over the three: the row's column (the creator a derived place's scene
+-- names, else its signed deployer; a mirrored place's owner, else its
+-- creator), a derived place's metadata_creator (the creator its scene names,
+-- NULL when it names none), and the document's own creator_address (a
+-- mirrored place's creator; a derived document repeats its column). Without
+-- them each leg reads every row's document.
 CREATE INDEX place_creator_idx ON explore.place (LOWER(creator_address));
 CREATE INDEX place_metadata_creator_idx ON explore.place (LOWER(raw->>'metadata_creator'));
 CREATE INDEX place_raw_creator_idx ON explore.place (LOWER(raw->>'creator_address'));
@@ -1364,7 +1367,7 @@ CREATE TABLE explore.place_removal_state (
 -- Seed only when these objects are first created (schema_migrate's normal
 -- object seed rule), so an existing disabled catalogue is reconciled once.
 INSERT INTO explore.place_removal_pending (place_id, owner_address, world, world_name, base_position, positions, notify)
-SELECT id, CASE WHEN world THEN COALESCE(raw->>'owner', creator_address) ELSE raw->>'owner' END, world, world_name, base_position,
+SELECT id, CASE WHEN world THEN COALESCE(raw->>'owner', creator_address) WHEN raw ? 'deployer' THEN raw->>'deployer' ELSE raw->>'owner' END, world, world_name, base_position,
        COALESCE(raw->'positions', jsonb_build_array(base_position)), false
 FROM (
     SELECT DISTINCT ON (id) * FROM (
@@ -1422,7 +1425,12 @@ BEGIN
         -- (admin_grants) are frozen; maintenance checks those granters later.
         -- Read through MVCC without taking admin locks after catalogue locks.
         INSERT INTO explore.place_removal_pending (place_id, owner_address, world, world_name, base_position, positions, admin_keys, admin_grants, recipients, notify)
-        VALUES (place_key, CASE WHEN snapshot.world THEN COALESCE(snapshot.raw->>'owner', snapshot.creator_address) ELSE snapshot.raw->>'owner' END,
+        -- A derived Genesis place records its signed deployer (`raw.deployer`,
+        -- written by the derive pass alone): its `raw.owner` can be whatever
+        -- the scene's metadata names. A row without the key keeps `raw.owner`.
+        VALUES (place_key, CASE WHEN snapshot.world THEN COALESCE(snapshot.raw->>'owner', snapshot.creator_address)
+                                WHEN snapshot.raw ? 'deployer' THEN snapshot.raw->>'deployer'
+                                ELSE snapshot.raw->>'owner' END,
             snapshot.world, snapshot.world_name, snapshot.base_position, COALESCE(snapshot.raw->'positions', jsonb_build_array(snapshot.base_position)), event_admin_keys,
             COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_array(lower(btrim(admin_address)), lower(btrim(added_by))))
                       FROM social.scene_admins WHERE active AND snapshot.world AND place_id = ANY(event_admin_keys)), '[]'::jsonb),
