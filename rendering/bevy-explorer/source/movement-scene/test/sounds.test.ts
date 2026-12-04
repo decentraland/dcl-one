@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { test } from 'node:test'
-import { AnimationParameters, ModelState, PlayedClip } from '../src/animation-parameters'
-import { Animator } from '../src/animator'
+import { ModelState } from '../src/animation-parameters'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
-import { GlideProp } from '../src/glide-prop'
-import { AvatarSounds, sinceMarkCrossed } from '../src/sounds'
+import { sinceMarkCrossed } from '../src/sounds'
 import { DT, Player } from './player'
+import { Heard, hold, model, name, Scene, STEP } from './scene'
 
-const name = (src: string) => src.replace(/^.*\//, '')
 const frames = (n: number) => n / 60
 
 // When a foot lands (s into each clip): the right foot, then the left.
@@ -20,77 +18,7 @@ const FOOT_DOWN: Record<string, number[]> = {
 const WALK = /^avatar_footstep_walk0[1-8]\.wav$/
 const LIGHT = /^avatar_footstep_light0[1-4]\.wav$/
 const RUN = /^avatar_footstep_run0[1-8]\.wav$/
-const STEP = /^avatar_footstep_(walk|light|run)\d\d\.wav$/
 const DOUBLE_JUMP = 'avatar_double_jump.mp3'
-
-const model = (o: Partial<ModelState> = {}): ModelState => ({
-  gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
-  jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, ...o,
-})
-
-// `clock`: the scene's clock the sounds read on the tick, that of the report in `played`.
-// `start`: the playback time the tick published for its clip, when it started the clip part way.
-type Heard = { time: number; clock: number; sounds: string[]; played: PlayedClip | undefined; state: string; start: number | undefined }
-
-// The scene's animation and sounds over ticks of 1/60 s, with the engine in the loop: each tick the parameters, the base
-// layer and the sounds update as index.ts updates them, reading the engine's report of the last frame, and the engine
-// then plays the published clip for a frame.
-class Scene {
-  readonly parameters = new AnimationParameters(() => 0)
-  readonly animator = new Animator(CHARACTER_ANIMATOR)
-  readonly sounds = new AvatarSounds()
-  played: PlayedClip | undefined = undefined
-  time = 0
-  heard: Heard[] = []
-
-  tick(m: ModelState, height = 0, dt = DT) {
-    this.time += dt
-    const tick = this.parameters.update(m, dt, this.played, dt)
-    const pose = this.animator.update(tick.params, dt)
-    const src = pose.scene === 'locomotion' ? tick.locomotion.src : pose.clip
-    // the start the scene publishes for the clip, as index.ts does
-    const start = src !== undefined && pose.entered && pose.seek !== undefined ? pose.seek * CHARACTER_ANIMATOR.clips[src].length
-      : pose.scene === 'locomotion' ? tick.locomotion.playbackTime : undefined
-    // the sounds' clock is that of the engine's report they read, as the scene's is: the time before this tick
-    const sounds = this.sounds.update({
-      time: this.time - dt, pose, locomotion: tick.locomotion, start, played: this.played, gait: tick.gait,
-      moveBlend: this.parameters.moveBlend, jumpingOrFalling: tick.jumpingOrFalling, newJump: tick.newJump, height,
-    })
-    this.heard.push({
-      time: this.time, clock: this.time - dt, sounds: sounds.map(name), played: this.played, state: pose.state, start,
-    })
-    if (src === undefined) {
-      this.played = undefined
-      return
-    }
-    const clip = CHARACTER_ANIMATOR.clips[src]
-    const speed = pose.scene === 'locomotion' ? tick.locomotion.speed : pose.speed
-    const from = start ?? (this.played?.src === src ? this.played.playbackTime : 0)
-    const t = from + dt * speed
-    this.played = { src, speed, playbackTime: clip.loop ? t % clip.length : Math.min(t, clip.length), duration: clip.length }
-  }
-
-  // The steps heard: the ticks with a footstep, with the playback time of the report they read.
-  steps(): Heard[] {
-    return this.heard.filter((h) => h.sounds.some((s) => STEP.test(s)))
-  }
-}
-
-// `seconds` at a gait and ground speed, after a second to settle, in ticks of `dt()` s; the steps of that stretch.
-function hold(gait: ModelState['gait'], horizontalSpeed: number, seconds = 3, o: Partial<ModelState> = {}, dt = () => DT): Heard[] {
-  const scene = new Scene()
-  const run = (s: number, m: () => ModelState) => {
-    for (let t = 0; t < s - 1e-9;) {
-      const d = dt()
-      scene.tick(m(), 0, d)
-      t += d
-    }
-  }
-  run(1, () => model({ gait, horizontalSpeed }))
-  scene.heard = []
-  run(seconds, () => model({ gait, horizontalSpeed, ...o }))
-  return scene.steps()
-}
 
 test('each gait steps as a foot lands, on marks inside its clip, two to a cycle', () => {
   for (const [gait, speed, clip] of [['walk', 1.5, LOCOMOTION.walk], ['jog', 8, LOCOMOTION.jog], ['run', 10, LOCOMOTION.run]] as const) {

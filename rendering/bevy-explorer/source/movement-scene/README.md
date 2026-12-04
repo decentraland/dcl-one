@@ -79,13 +79,9 @@ events of its own movement model:
 - dust where a jump leaves the ground, and where the avatar lands from more than 0.5 m (the landing
   sound's event), each at most once every 0.25 s;
 - a ring where an air jump starts, on its press, as its clip starts;
-- dust at a foot on each step of the walk, jog and run clips, on the footstep sound's event, at
-  most once every 0.37 s walking, 0.26 s jogging and 0.2 s running. On ticks of 1/30 s that vary
-  by up to 33 ms either way, two steps may be heard 66 ms closer than their clip times. The jog's
-  footstep times, 0.21 and 0.54 s, put its feet down 0.33 and 0.337 s apart, so every jog step
-  puffs. The run plays the same times on its 0.533 s clip, so its feet come down 0.21 and 0.323 s
-  apart, and the 0.2 s least time drops some of the steps 0.21 s after the last: about 14% of the
-  run's steps (8 to 17% over seeded 20 s runs), until the run has footstep times of its own.
+- dust at a foot on each step of the walk, jog and run clips, on the tick its footstep sound
+  plays: the step the sounds hear (`src/sounds.ts`), after their gates and least interval. The
+  dust has no least time of its own, so every step that sounds puffs, on ticks of any length.
   A running step's puff has a lump more always, three to six, and no small lumps: 0.22 to 0.34 m
   where the walk's are 0.16 to 0.34 m. Each foot has two emitters for walking and jogging and two
   for running under an entity attached to its bone (`AvatarAttach`), so the dust follows the foot. The step's

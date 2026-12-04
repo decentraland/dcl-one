@@ -10,23 +10,13 @@ import {
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import type { AnimationTick } from './animation-parameters'
 import { LOCOMOTION } from './character-animator'
-import type { Footstep } from './sounds'
+import { type Footstep, LAND_DROP } from './sounds'
 
-// m: a landing makes its sound and its dust only when its fall started more than this above it, so a step off a curb
-// stays quiet.
-export const LANDING_EFFECT_DROP = 0.5
+// m: a landing makes its dust only when its fall started more than this above it, so a step off a curb stays quiet:
+// the landing sound's drop (sounds.ts).
+export const LANDING_EFFECT_DROP = LAND_DROP
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
 export const DUST_INTERVAL = 0.25
-// s: the least time between two footstep puffs, by the gait of the clip that steps. The scene hears a step on the first
-// tick after its clip time, and with ticks of 1/30 s that vary by up to 33 ms, a step heard up to 66 ms late and the
-// next heard on time come 66 ms closer than their clip times. The jog's steps, at 0.21 and 0.54 s of its 0.667 s clip,
-// come 0.33 and 0.337 s apart, and its least time stays under 0.33 s less 66 ms, so it holds back no jog step. The run
-// plays the same step times on its 0.533 s clip, so its feet come down 0.21 and 0.323 s apart: its least time holds back
-// some of the steps 0.21 s after the last (about 14% of the run's steps on uneven ticks) until the run's footstep times
-// are its own.
-export const STEP_INTERVAL: Record<string, number> = {
-  [LOCOMOTION.walk]: 0.37, [LOCOMOTION.jog]: 0.26, [LOCOMOTION.run]: 0.2,
-}
 
 // ---------------------------------------------------------------- events
 
@@ -51,7 +41,7 @@ export function movementTick(
 export type MovementEvents = {
   jump: boolean; // a jump leaves the ground
   airJump: boolean; // an air jump starts
-  landing: boolean; // the avatar lands from more than LANDING_EFFECT_DROP; the landing sound plays on it too
+  landing: boolean; // the avatar lands from more than LANDING_EFFECT_DROP, as the landing sound does
 };
 
 export class MovementEventDetector {
@@ -243,11 +233,12 @@ export const DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_B
 // Air jumps come at least AIR_JUMP_COOLDOWN (0.32 s) apart, so three slots hold every ring while a ring holds its slot
 // less than 0.96 s: 0.2 s plus at most three ticks stays under that for ticks up to 0.25 s, the longest the scene runs.
 export const RING: BurstEffect = { particles: RING_PARTICLES, rotation: UP, poolSize: 3 };
-// A walking or jogging step's puff, the jump's, from two emitters on each foot; a running step's, from two more. Puffs
-// come at least a STEP_INTERVAL apart (0.2 s running), and the scene usually picks the feet in turn, but it may pick
-// the same foot on two steps in a row (a sharp turn, a stair): two emitters on each foot hold every puff of a gait
-// while a puff holds its slot less than two STEP_INTERVALs (0.4 s), for ticks up to 1/15 s. A puff that finds both of
-// its foot's emitters busy is dropped.
+// A walking or jogging step's puff, the jump's, from two emitters on each foot; a running step's, from two more. A step
+// puffs as its sound plays (sounds.ts), so the steps' marks come at least a gait's interval apart (0.25 s running) and
+// are heard up to a tick closer, and the scene usually picks the feet in turn, but it may pick the same foot on two
+// steps in a row (a sharp turn, a stair): two emitters on each foot hold every puff of a gait while a puff holds its
+// slot less than two intervals less two ticks (0.43 s running at 30 fps), for ticks up to 1/15 s. A puff that finds
+// both of its foot's emitters busy is dropped.
 export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 2 };
 // A running step's puff: the walk's with a lump more always, three lumps and three more at even odds each, and no
 // small lumps: 0.22 to 0.34 m, half opaque across 0.165 to 0.255 m, where the walk's start at 0.12 m.
@@ -326,7 +317,6 @@ export type Glide = { gliding: boolean; horizontalSpeed: number };
 export class LocomotionVfx {
   private lastJumpDust = -Infinity;
   private lastLandingDust = -Infinity;
-  private lastStepDust = -Infinity;
 
   constructor(
     private readonly dust: Emitter, private readonly ring: Emitter, private readonly feet: FeetEmitter,
@@ -339,9 +329,8 @@ export class LocomotionVfx {
     this.ring.tick(now);
     this.feet.tick(now);
     this.wind.update(now, glide.gliding, glide.horizontalSpeed);
-    if (step !== undefined && now - this.lastStepDust >= STEP_INTERVAL[step.src] && this.feet.burst(now, step.src === LOCOMOTION.run)) {
-      this.lastStepDust = now;
-    }
+    // every step the sounds hear puffs: their interval holds the steps apart
+    if (step !== undefined) this.feet.burst(now, step.src === LOCOMOTION.run);
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now)) {
       this.lastJumpDust = now;
     }

@@ -1572,19 +1572,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     they read as dots rising from the feet within 0.1 s.
   - A landing puffs when the fall started more than 0.5 m above it, the landing sound's rule, so a
     jump onto a ledge near its top puffs nothing.
-- **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step of the
-  walk, jog and run clips, from the clip times its footstep sounds play at, at most once every
-  0.37 s walking, 0.26 s jogging and 0.2 s running. Only the local player has it;
-  unity-explorer puffs at every visible avatar's steps. Other differences:
-  - unity-explorer's least times are 0.37, 0.31 and 0.25 s. The scene hears a step on the first
-    tick after its clip time, and its ticks of 1/30 s vary by up to 33 ms, so two steps may be
-    heard 66 ms closer than their clip times. The jog's steps, at 0.21 and 0.54 s of its clip,
-    come 0.33 and 0.337 s apart, and its 0.26 s drops none of them; unity-explorer's 0.31 s would
-    drop some. Don't raise the jog's above 0.33 s less 66 ms.
-  - The run plays the jog's footstep times on its 0.533 s clip, so its feet come down 0.21 and
-    0.323 s apart, and its 0.2 s drops some of the steps 0.21 s after the last: about 14% of the
-    run's steps on uneven ticks (8 to 17% over seeded 20 s runs). The run puffs at every step only
-    once it has footstep times of its own.
+- **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step whose
+  sound plays (see "The local player's footsteps"), on that tick, with no least time of its own:
+  the sounds' gates and interval hold the steps apart, as unity-explorer plays a step's sound and
+  its particles together behind one interval. Only the local player has it; unity-explorer puffs
+  at every visible avatar's steps. Other differences:
   - The step does not name its foot: its event is the clip time its sound plays at, so the scene
     puffs at the foot further forward along the avatar's facing, by the pose the engine wrote
     back on its last frame, where unity-explorer's step events name the foot. On a sharp turn or a

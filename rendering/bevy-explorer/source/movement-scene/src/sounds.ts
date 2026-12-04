@@ -36,7 +36,7 @@ export const STEPS: Record<Gait, Steps> = {
 const STEP_MOVE_BLEND = 0.1;
 
 // A landing from a drop of at least this height (m) sounds, so stepping off a small curb stays silent.
-const LAND_DROP = 0.5;
+export const LAND_DROP = 0.5;
 
 // One tick of the scene as its sounds read it.
 export type SoundTick = {
