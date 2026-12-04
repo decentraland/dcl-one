@@ -82,7 +82,7 @@ use system_bridge::SystemApi;
 use teleport::handle_out_of_world;
 use ui_core::button::DuiButton;
 use user_input::avatar_movement::{
-    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, PlayerPlacement,
+    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, PlacedByScene,
 };
 use wallet::{browser_auth::remote_send_async, sign_request, Wallet};
 
@@ -214,7 +214,6 @@ fn cancel_active_move(
     active: &ActivePlayerMove,
     movement_control: &mut EngineMovementControl,
     movement_info: &mut AvatarMovementInfo,
-    placement: &mut PlayerPlacement,
 ) {
     active.response.send(false);
     if matches!(active.kind, PlayerMoveKind::Interpolate { .. }) {
@@ -222,7 +221,7 @@ fn cancel_active_move(
             .suppress_avatar_physics
             .remove("player_move");
         // the move left the player wherever it had got to
-        placement.placed();
+        commands.entity(entity).try_insert(PlacedByScene);
     }
     movement_info.0.walk_target = None;
     movement_info.0.walk_threshold = None;
@@ -247,7 +246,6 @@ pub fn handle_player_move_requests(
     mut movement_control: ResMut<EngineMovementControl>,
     mut movement_info: ResMut<AvatarMovementInfo>,
     mut teleport_events: EventWriter<PlayerTeleported>,
-    mut placement: PlayerPlacement,
     time: Res<Time>,
 ) {
     // Engine dispatch clock, matching RendererSceneContext::last_sent. Constant
@@ -306,7 +304,6 @@ pub fn handle_player_move_requests(
                     &mut movement_control,
                     &mut movement_info,
                     &mut teleport_events,
-                    &mut placement,
                     now,
                 );
             }
@@ -363,7 +360,6 @@ pub fn handle_player_move_requests(
             &mut movement_control,
             &mut movement_info,
             &mut teleport_events,
-            &mut placement,
             now,
         );
     }
@@ -390,7 +386,6 @@ fn apply_player_move(
     movement_control: &mut EngineMovementControl,
     movement_info: &mut AvatarMovementInfo,
     teleport_events: &mut EventWriter<PlayerTeleported>,
-    placement: &mut PlayerPlacement,
     now: f64,
 ) {
     #[allow(
@@ -405,7 +400,6 @@ fn apply_player_move(
             active,
             movement_control,
             movement_info,
-            placement,
         );
     }
 
@@ -433,7 +427,7 @@ fn apply_player_move(
                 });
             } else {
                 player_transform.translation = world_target;
-                placement.placed();
+                commands.entity(player_entity).try_insert(PlacedByScene);
                 debug!("player teleported to {world_target}");
                 // Instant reposition → announce as a Pulse teleport so peers snap rather than lerp.
                 teleport_events.write(PlayerTeleported {
@@ -524,7 +518,6 @@ pub fn update_player_move(
     time: Res<Time>,
     mut movement_control: ResMut<EngineMovementControl>,
     mut movement_info: ResMut<AvatarMovementInfo>,
-    mut placement: PlayerPlacement,
 ) {
     let Ok((entity, mut transform, mut active, movement)) = player.single_mut() else {
         movement_info.0.walk_target = None;
@@ -547,8 +540,10 @@ pub fn update_player_move(
                         .suppress_avatar_physics
                         .remove("player_move");
                     // the move left the player wherever it had got to
-                    placement.placed();
-                    commands.entity(entity).remove::<ActivePlayerMove>();
+                    commands
+                        .entity(entity)
+                        .try_insert(PlacedByScene)
+                        .remove::<ActivePlayerMove>();
                     return;
                 }
             }
@@ -562,8 +557,10 @@ pub fn update_player_move(
                 movement_control
                     .suppress_avatar_physics
                     .remove("player_move");
-                placement.placed();
-                commands.entity(entity).remove::<ActivePlayerMove>();
+                commands
+                    .entity(entity)
+                    .try_insert(PlacedByScene)
+                    .remove::<ActivePlayerMove>();
             }
         }
 

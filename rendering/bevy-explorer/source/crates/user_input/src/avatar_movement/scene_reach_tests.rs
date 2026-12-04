@@ -642,9 +642,7 @@ fn a_player_placed_inside_a_collider_is_not_pushed_out_of_it_and_another_still_p
     world.run_system_once(resolve_collisions).unwrap();
     assert!(deliberate(&world, scene).is_empty());
 
-    world
-        .run_system_once(|mut placement: PlayerPlacement| placement.placed())
-        .unwrap();
+    world.entity_mut(player).insert(PlacedByScene);
     world.run_system_once(resolve_collisions).unwrap();
     assert_eq!(deliberate(&world, scene), vec![collider_id(0)]);
 
@@ -702,9 +700,7 @@ fn a_player_moved_partly_inside_a_collider_cannot_walk_further_into_it() {
     colliders.forget_appeared();
     let scene = world.spawn(colliders).id();
 
-    world
-        .run_system_once(|mut placement: PlayerPlacement| placement.placed())
-        .unwrap();
+    world.entity_mut(player).insert(PlacedByScene);
 
     frame(&mut world);
     assert_eq!(deliberate(&world, scene), vec![collider_id(0)]);
@@ -735,9 +731,7 @@ fn a_collider_moved_to_where_a_scene_places_the_player_in_the_same_tick_does_not
     let scene = world.spawn(colliders).id();
     world.run_system_once(resolve_collisions).unwrap();
 
-    world
-        .run_system_once(|mut placement: PlayerPlacement| placement.placed())
-        .unwrap();
+    world.entity_mut(player).insert(PlacedByScene);
     move_step_beside(&mut world, scene, IN_THE_SCENE);
     world.run_system_once(resolve_collisions).unwrap();
 
@@ -781,9 +775,7 @@ fn a_collider_that_becomes_physical_under_its_id_around_the_player_does_not_push
         ColliderLayer::ClPointer,
     );
     let scene = world.spawn(colliders).id();
-    world
-        .run_system_once(|mut placement: PlayerPlacement| placement.placed())
-        .unwrap();
+    world.entity_mut(player).insert(PlacedByScene);
     world.run_system_once(resolve_collisions).unwrap();
     assert!(deliberate(&world, scene).is_empty());
 
@@ -799,7 +791,7 @@ fn a_collider_that_becomes_physical_under_its_id_around_the_player_does_not_push
 }
 
 #[test]
-fn a_collider_put_again_under_its_id_around_a_player_placed_in_it_still_does_not_push_it() {
+fn a_collider_put_again_under_its_id_around_a_player_inside_it_still_does_not_push_it() {
     // a seat whose scene puts its `MeshCollider` again while the player sits
     let (mut world, player) = world_with_player(IN_THE_SCENE, Vec3::ZERO);
     let mut colliders = scene(&AROUND_A_NOTCH);

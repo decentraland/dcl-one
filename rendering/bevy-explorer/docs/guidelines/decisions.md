@@ -1664,7 +1664,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   in the player's collision has moved, not appeared. One that was pointer-only and becomes
   physical (a seat as the player sits) has appeared. The colliders the player overlaps at
   `movePlayerTo` are taken after the tick's collider moves, so a piece the scene brings to the
-  destination in the same tick joins.
+  destination in the same tick joins. Two consequences: a collider a scene spawns on the player
+  to hold it (a cage, a door closing on it) does not hold it, and a collider switched back on by
+  removing `DisableCollisions` does not count as appeared, so it pushes and the push is reported.
 - **Colliders are bounded by the scene's rectangle, meshes by its parcels.** A scene collider is
   off as a whole while its box reaches outside the rectangle around the scene's parcels or above
   the scene's height limit; the shaders clip meshes to the parcels themselves. One large collider

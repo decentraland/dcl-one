@@ -22,7 +22,7 @@ import { movePlayerTo } from '~system/RestrictedActions'
  *                         centre line, so the way out is up). Walk off the stage.
  *   x = 5.9   `seat`      builds a seat 0.8 by 0.9 by 0.8 m and moves the player into it a tick
  *                         later. Walk out of it.
- *   x = 8.1   `pooled`    keeps a 3 m mound 20 m up; in one tick it moves the player to the stage
+ *   x = 8.1   `pooled`    keeps a 3 m mound 10 m up; in one tick it moves the player to the stage
  *                         and the mound around its feet. Walk off the stage.
  *   x = 10.3  `floor`     builds a slab whose top is y = 0.2 and moves the player to y = 0.15, 5 cm
  *                         inside it. Walk: the player is lifted onto the slab and stays on it.
@@ -143,7 +143,8 @@ const CASES: Case[] = [
     name: 'pooled',
     x: 8.1,
     start: () => {
-      const pooled = mound(Vector3.create(STAGE.x, 20, STAGE.z), AROUND_THE_FEET)
+      // 10 m up: under the 20 m a one-parcel scene's colliders are on to, so it is moved, not switched on
+      const pooled = mound(Vector3.create(STAGE.x, 10, STAGE.z), AROUND_THE_FEET)
       after(0.5, () => {
         void movePlayerTo({ newRelativePosition: STAGE })
         Transform.getMutable(pooled).position = STAGE

@@ -2,7 +2,6 @@ use std::f32::consts::TAU;
 
 use bevy::{
     diagnostic::FrameCount,
-    ecs::system::SystemParam,
     math::{DVec2, DVec3},
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -1002,23 +1001,12 @@ impl Default for PenetrationBounds {
     }
 }
 
-/// Tells the scenes' colliders that `movePlayerTo` placed the player.
-#[derive(SystemParam)]
-pub struct PlayerPlacement<'w, 's> {
-    scenes: Query<'w, 's, &'static mut SceneColliderData>,
-}
-
-impl PlayerPlacement<'_, '_> {
-    /// The player stands where it is because a scene put it there, or a scene's move of it was
-    /// cut short: it is deliberately inside every collider it overlaps enough to need
-    /// correcting. `resolve_collisions` takes them in, once the colliders the scene moved in
-    /// the same tick are where their entities are.
-    pub fn placed(&mut self) {
-        for mut collider_data in self.scenes.iter_mut() {
-            collider_data.place_avatar();
-        }
-    }
-}
+/// On the player: a scene put it where it stands (`movePlayerTo`), or a scene's move of it was
+/// cut short. It is deliberately inside every collider it overlaps enough to need correcting;
+/// `resolve_collisions` takes them in, once the colliders the scene moved in the same tick are
+/// where their entities are, and removes this.
+#[derive(Component)]
+pub struct PlacedByScene;
 
 // (scene entity -> collider ids) intersecting the avatar's central segment, at the
 // post-depenetration position, that the player is not deliberately inside
@@ -1031,7 +1019,16 @@ impl PlayerPlacement<'_, '_> {
 pub struct CentralCollisions(HashMap<Entity, HashSet<ColliderId>>);
 
 fn resolve_collisions(
-    mut player: Query<(&mut Transform, &ActivePlayerComponent<AvatarMovement>), With<PrimaryUser>>,
+    mut commands: Commands,
+    mut player: Query<
+        (
+            Entity,
+            &mut Transform,
+            &ActivePlayerComponent<AvatarMovement>,
+            Has<PlacedByScene>,
+        ),
+        With<PrimaryUser>,
+    >,
     mut scenes: Query<(Entity, &mut SceneColliderData)>,
     mut push: ResMut<CollisionPush>,
     time: Res<Time>,
@@ -1042,8 +1039,8 @@ fn resolve_collisions(
     if !movement_control.suppress_clipping.is_empty()
         || !movement_control.suppress_avatar_physics.is_empty()
     {
-        // `movePlayerTo` records that it placed the player when an interpolated move ends or is
-        // cancelled
+        // `movePlayerTo` marks the player as placed when an interpolated move ends or is
+        // cancelled, and the mark waits for the next frame that is not suppressed
         for (_, mut collider_data) in scenes.iter_mut() {
             collider_data.forget_appeared();
         }
@@ -1051,12 +1048,16 @@ fn resolve_collisions(
         return;
     }
 
-    let Ok((mut transform, movement)) = player.single_mut() else {
+    let Ok((player, mut transform, movement, placed)) = player.single_mut() else {
         return;
     };
+    if placed {
+        commands.entity(player).remove::<PlacedByScene>();
+    }
 
     // What the player is deliberately inside: a collider leaves once the player no longer
-    // overlaps it enough to need correcting, and one that appeared around the player joins. One
+    // overlaps it enough to need correcting, and one that appeared around the player, or any
+    // when a scene has just placed the player, joins. One
     // that goes for a frame (a gltf reload drops its colliders before it registers the
     // replacements under the same ids) leaves and comes back as one that appeared.
     let mut translation = transform.translation.as_dvec3();
@@ -1066,7 +1067,7 @@ fn resolve_collisions(
             collider_data.clear_avatar_inside();
             continue;
         }
-        let (scene_min, scene_max) = collider_data.update_avatar_inside(translation);
+        let (scene_min, scene_max) = collider_data.update_avatar_inside(translation, placed);
         bounds = PenetrationBounds(bounds.0.max(scene_min), bounds.1.min(scene_max));
     }
     *penetration_bounds = bounds;
