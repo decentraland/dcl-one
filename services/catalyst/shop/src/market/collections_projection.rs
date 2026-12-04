@@ -880,7 +880,9 @@ mod tests {
         let Some((pool, owner)) = setup(true).await else {
             return;
         };
-        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await.unwrap();
+        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert_eq!(
             out,
             Projected {
@@ -925,7 +927,9 @@ mod tests {
         let Some((pool, owner)) = setup(true).await else {
             return;
         };
-        project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await.unwrap();
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         let mut conn = pool.acquire().await.unwrap();
         invalidate(&mut conn, NET).await.unwrap();
         drop(conn);
@@ -993,7 +997,9 @@ mod tests {
         let Some((pool, owner)) = setup(true).await else {
             return;
         };
-        project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await.unwrap();
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         let before = catalogue(&pool).await;
         let page = [mirrors::collections::fixture(
             CREATED,
@@ -1035,9 +1041,13 @@ mod tests {
         let Some((pool, owner)) = setup(true).await else {
             return;
         };
-        let first = project(&pool, &owner, NET, NET.chain_id(), 97_751_000).await.unwrap();
+        let first = project(&pool, &owner, NET, NET.chain_id(), 97_751_000)
+            .await
+            .unwrap();
         assert!(first.rebuilt);
-        let second = project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await.unwrap();
+        let second = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert_eq!(
             second,
             Projected {
@@ -1054,7 +1064,9 @@ mod tests {
         invalidate(&mut conn, NET).await.unwrap();
         drop(conn);
         assert_eq!(marker(&pool).await, (true, None));
-        let rebuilt = project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await.unwrap();
+        let rebuilt = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert!(rebuilt.rebuilt);
         assert_eq!(catalogue(&pool).await, resumed);
     }
@@ -1066,7 +1078,9 @@ mod tests {
         let Some((pool, owner)) = setup(false).await else {
             return;
         };
-        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await.unwrap();
+        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert_eq!((out.collections, out.waiting), (0, 1));
         assert_eq!(catalogue(&pool).await, (vec![], vec![]));
         assert_eq!(
@@ -1083,14 +1097,18 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await.unwrap();
+        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert_eq!(
             (out.collections, out.waiting),
             (0, 1),
             "a read not proven on the walked branch is not taken"
         );
         proven(&pool, &[seed()]).await;
-        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await.unwrap();
+        let out = project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert_eq!(
             (out.rebuilt, out.collections, out.replayed, out.waiting),
             (false, 1, 1, 0)
@@ -1149,7 +1167,9 @@ mod tests {
             ..seed()
         };
         proven(&pool, &[read_after_approval]).await;
-        project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await.unwrap();
+        project(&pool, &owner, NET, NET.chain_id(), 97_895_000)
+            .await
+            .unwrap();
         assert!(approved(&pool).await);
         // The branch past 97,720,000, the approval at 97,732,808 with it, is gone.
         rewind_to(&pool, 97_720_000).await;
@@ -1160,7 +1180,9 @@ mod tests {
             ..seed()
         };
         proven(&pool, &[new_branch]).await;
-        let out = project(&pool, &owner, NET, NET.chain_id(), 97_721_000).await.unwrap();
+        let out = project(&pool, &owner, NET, NET.chain_id(), 97_721_000)
+            .await
+            .unwrap();
         assert!(out.rebuilt);
         assert!(
             !approved(&pool).await,
@@ -1233,7 +1255,9 @@ mod tests {
             .unwrap();
         let projecting = {
             let (pool, owner) = (pool.clone(), owner.clone());
-            tokio::spawn(async move { project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await })
+            tokio::spawn(
+                async move { project(&pool, &owner, NET, NET.chain_id(), 97_895_000).await },
+            )
         };
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(
