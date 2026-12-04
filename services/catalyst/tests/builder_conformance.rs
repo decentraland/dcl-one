@@ -2038,7 +2038,7 @@ async fn committee_index(pool: &sqlx::PgPool, seed: &Seed) {
              VALUES ('matic', 1, $1, 0, $2, $3, true)",
         )
         .bind(i32::try_from(log_index).expect("seed.json committee"))
-        .bind(format!("0x{}", "c0".repeat(20)))
+        .bind(catalyst::chain_index::committee_index::POLYGON_CONTRACTS[0])
         .bind(member.to_ascii_lowercase())
         .execute(pool)
         .await
