@@ -96,7 +96,7 @@ events of its own movement model:
   three or four at once (`GliderRibbons`). Each starts 0.5 to 1 m behind a line 3.5 m across the
   avatar at the glider's wing, 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to
   5 m over half its life by a `Tween` and thins out over the rest, living 1.2 to 1.6 s. The streaks
-  fan out: each turns 10 to 20 degrees out to the side of the line it starts on, and up or down by
+  fan out: each turns 25 to 35 degrees out to the side of the line it starts on, and up or down by
   up to 2.5 degrees. When the glider closes, each streak thins out from where it is in 0.12 s; a
   glide too slow for the wind starts none but lets those started live on.
 
