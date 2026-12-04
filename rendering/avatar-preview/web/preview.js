@@ -162,11 +162,11 @@ function request(op, extra = {}) {
   if (op === 'metrics' && state.applyRuns > 0) return Promise.reject(new Error('The preview is reloading'));
   const id = nextId();
   return new Promise((resolve, reject) => {
-    state.pending.set(id, { resolve, reject });
-    command({ op, id, ...extra });
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       if (state.pending.delete(id)) reject(new Error(`${op} timed out`));
     }, 15000);
+    state.pending.set(id, { resolve, reject, timer });
+    command({ op, id, ...extra });
   });
 }
 
@@ -229,6 +229,7 @@ function onEngineEvent(json) {
       const pending = state.pending.get(event.id);
       if (!pending) break;
       state.pending.delete(event.id);
+      clearTimeout(pending.timer);
       if (event.type === 'requestFailed') pending.reject(new Error(event.message));
       else pending.resolve(event);
       break;
