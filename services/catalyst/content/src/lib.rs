@@ -37,6 +37,7 @@ pub mod entity;
 pub mod errors;
 pub mod formatters;
 pub mod metrics;
+pub mod operator_control;
 pub mod queries;
 pub mod series;
 pub mod sync_types;
@@ -46,6 +47,17 @@ pub mod validator;
 /// JSON preserving decoded property insertion order, with JavaScript index-key enumeration.
 /// Literal user objects are never interpreted as serializer number markers.
 pub type OrderedJson = validator::jsjson::JsValue<false>;
+
+/// JSON as JavaScript's `JSON.parse` holds it: insertion order, a repeated key at its first
+/// position with its last value, every number a double.
+pub type JsJson = validator::jsjson::JsValue<true>;
+
+/// `JSON.stringify` of `value`.
+pub fn js_stringify(value: &JsJson) -> String {
+    let mut out = String::new();
+    validator::jsjson::write(value, &mut out);
+    out
+}
 pub mod wire_types;
 
 // The write path peer sync drives: remote entity fetch + hash proof, auth-chain
@@ -131,6 +143,7 @@ use sqlx::PgPool;
 use tower_http::trace::{DefaultOnFailure, TraceLayer};
 
 use crate::shared::cache::TtlMap;
+use crate::shared::fleet_share;
 pub use crate::storage::Denylist;
 use crate::storage::Storage;
 
@@ -332,11 +345,22 @@ impl Settings {
                 trusted_proxy_cidrs: config.node.http_trusted_proxy_cidrs.clone(),
             },
             partial_uploads: partial_deployments::Limits::from_config(config),
-            max_concurrent_uploads_per_source: config.content.max_concurrent_uploads_per_source,
-            max_in_flight_upload_bytes_per_source: config
-                .content
-                .max_in_flight_upload_bytes_per_source
-                .unwrap_or(config.content.max_upload_total_size as u64),
+            // One client address's limits across the node: this process's
+            // share among `FLEET_API_PROCESSES`, the bytes still fitting one
+            // maximum-size upload where the configured value does.
+            max_concurrent_uploads_per_source: u32::try_from(fleet_share::share_among(
+                u64::from(config.content.max_concurrent_uploads_per_source),
+                config.node.fleet_api_processes,
+            ))
+            .unwrap_or(config.content.max_concurrent_uploads_per_source),
+            max_in_flight_upload_bytes_per_source: fleet_share::share_among_at_least(
+                config
+                    .content
+                    .max_in_flight_upload_bytes_per_source
+                    .unwrap_or(config.content.max_upload_total_size as u64),
+                config.node.fleet_api_processes,
+                config.content.max_upload_total_size as u64,
+            ),
             multipart_upload_timeout: Duration::from_millis(
                 config.worlds.multipart_upload_timeout_ms.max(1),
             ),
@@ -604,6 +628,7 @@ pub struct ContentState {
     /// and the snapshot list; cleared when a deployment lands or a local
     /// scene is unpublished.
     pub deployments_cache: TtlMap<String, Bytes>,
+    pub cache_epoch: operator_control::CacheEpoch,
     /// The console's read-only toggle (process state, off at start): while
     /// it or `READ_ONLY` ([`Settings::read_only`]) is set, `POST /entities`
     /// and `DELETE /scenes/{coord}` answer the router's not-found.
@@ -720,6 +745,7 @@ impl ContentState {
             storage,
             sync,
             denylist,
+            cache_epoch: operator_control::CacheEpoch::default(),
             deployments_cache: TtlMap::bounded(
                 DEPLOYMENTS_CACHE_TTL,
                 DEPLOYMENTS_CACHE_MAX_ENTRIES,
@@ -961,6 +987,14 @@ pub fn build_router(state: SharedState) -> Router {
             "/lambdas/collections/contents/{pointer}/image",
             get(entity_thumbnail::get_entity_image).head(entity_thumbnail::get_entity_image),
         )
+        .route(
+            "/lambdas/collections/standard/erc721/{chainId}/{contract}/{option}",
+            get(validator::erc721::get_erc721_entity),
+        )
+        .route(
+            "/lambdas/collections/standard/erc721/{chainId}/{contract}/{option}/{emission}",
+            get(validator::erc721::get_erc721_entity),
+        )
         .merge(content_routes(&state, max_deploy_body))
         .nest("/content", content_routes(&state, max_deploy_body))
         .fallback(not_found)
@@ -997,6 +1031,49 @@ pub fn build_router(state: SharedState) -> Router {
 mod settings_tests {
     use super::Settings;
     use crate::config::Config;
+
+    #[test]
+    fn the_per_source_upload_limits_are_shared_among_the_api_processes() {
+        let settings = |extra: &[&str]| {
+            let args = [&["x", "--database-url", "postgres:///c"][..], extra].concat();
+            Settings::from_config(&Config::parse_for_tests(&args).unwrap())
+        };
+        let alone = settings(&[]);
+        let one_upload = alone.max_in_flight_upload_bytes_per_source;
+        assert_eq!(alone.max_concurrent_uploads_per_source, 4);
+
+        let of_three = settings(&["--fleet-api-processes", "3"]);
+        assert_eq!(of_three.max_concurrent_uploads_per_source, 2, "rounded up");
+        assert_eq!(
+            of_three.max_in_flight_upload_bytes_per_source, one_upload,
+            "the unset byte share is one maximum-size upload in every process"
+        );
+        let of_many = settings(&["--fleet-api-processes", "16"]);
+        assert_eq!(of_many.max_concurrent_uploads_per_source, 1);
+
+        // A byte budget at or below one maximum-size upload is not divided:
+        // four processes admit four times the configured value for an address.
+        let below = (one_upload / 2).to_string();
+        let undivided = settings(&[
+            "--fleet-api-processes",
+            "4",
+            "--max-in-flight-upload-bytes-per-source",
+            &below,
+        ]);
+        assert_eq!(
+            undivided.max_in_flight_upload_bytes_per_source,
+            one_upload / 2
+        );
+
+        let four_uploads = (4 * one_upload).to_string();
+        let raised = settings(&[
+            "--fleet-api-processes",
+            "2",
+            "--max-in-flight-upload-bytes-per-source",
+            &four_uploads,
+        ]);
+        assert_eq!(raised.max_in_flight_upload_bytes_per_source, 2 * one_upload);
+    }
 
     #[test]
     fn runtime_commit_hash_overrides_the_build_time_one() {

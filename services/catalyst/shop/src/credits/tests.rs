@@ -8519,6 +8519,125 @@ async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_r
         .unwrap();
 }
 
+/// A listener whose lease another process took is still subscribed. The flag
+/// it receives after the takeover is refused and unaudited, so it
+/// cannot put a flag back after the unflag the new holder applied.
+#[tokio::test]
+async fn a_wallet_flags_listener_that_lost_its_lease_applies_nothing() {
+    let Some(pool) = pool().await else { return };
+    let credits = Credits::new(pool.clone());
+    let addr = scratch_wallet().address;
+    let fence =
+        crate::market::mirrors::tests::superseded_fence(&pool, "credits-wallet-flags").await;
+    let flag = json!({
+        "action": "flag",
+        "addresses": [addr],
+        "source": "explorer_anon_multi_accounting",
+    })
+    .to_string();
+
+    let refused = super::wallet_flags::apply_fenced(&credits, &flag, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, ApiError::Conflict(_)), "{refused:?}");
+    let unflag = json!({ "action": "unflag", "address": addr }).to_string();
+    let refused = super::wallet_flags::apply_fenced(&credits, &unflag, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, ApiError::Conflict(_)), "{refused:?}");
+
+    assert_eq!(flag_count(&pool, &addr).await, 0);
+    let audited: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ops.admin_audit WHERE actor = $1 AND target = $2")
+            .bind(super::wallet_flags::ACTOR)
+            .bind(&addr)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(audited, 0);
+}
+
+#[tokio::test]
+async fn a_wallet_flags_listener_returns_to_standby_and_resumes_after_a_refused_write() {
+    use crate::db::scratch::{OwnedDatabase, Schema};
+    use crate::jobs::{JobState, Jobs, LeaseSettings, Leases};
+    use std::time::Duration;
+
+    const JOB: &str = "credits-wallet-flags";
+    let Some(db) = OwnedDatabase::new("wallet_flags_lease", Schema::Full, 8).await else {
+        return;
+    };
+    let settings = LeaseSettings {
+        poll: Duration::from_millis(100),
+        // The notification must reach the listener before the keeper detects the lost session.
+        keepalive: Duration::from_secs(300),
+        ..Default::default()
+    };
+    let jobs = Jobs::with_leases(db.pool.clone(), settings.clone());
+    super::wallet_flags::spawn(&jobs, Credits::new(db.pool.clone()), true);
+
+    let addr = scratch_wallet().address;
+    let flag = json!({"action": "flag", "addresses": [addr], "source": "test"}).to_string();
+    let unflag = json!({"action": "unflag", "address": addr}).to_string();
+    let notify = |payload| {
+        sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(super::wallet_flags::CHANNEL)
+            .bind(payload)
+            .execute(&db.pool)
+    };
+    wait_until(
+        "the first listener has subscribed and applied a flag",
+        || async {
+            notify(flag.as_str()).await.unwrap();
+            flag_count(&db.pool, &addr).await == 1
+        },
+    )
+    .await;
+
+    let pid = jobs.leases().unwrap().backend_pid().await.unwrap();
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+        .bind(pid)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(terminated);
+    let successor = Arc::new(Leases::new(db.pool.clone(), settings));
+    let held = successor
+        .try_acquire(JOB)
+        .await
+        .unwrap()
+        .expect("lease is free");
+    notify(unflag.as_str()).await.unwrap();
+    wait_until("the refused listener returns to standby", || async {
+        let job = jobs
+            .report()
+            .into_iter()
+            .find(|job| job.name == JOB)
+            .unwrap();
+        assert_ne!(
+            job.state,
+            JobState::Finished,
+            "the listener must compete again"
+        );
+        job.state == JobState::Standby
+    })
+    .await;
+    assert_eq!(flag_count(&db.pool, &addr).await, 1);
+
+    held.release().await;
+    wait_until(
+        "the same process reacquires the lease and applies an unflag",
+        || async {
+            notify(unflag.as_str()).await.unwrap();
+            flag_count(&db.pool, &addr).await == 0
+        },
+    )
+    .await;
+    assert!(jobs.shutdown(Duration::from_secs(5)).await.is_empty());
+    drop(successor);
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn a_blocked_wallet_refuses_a_spend_but_its_settlement_debit_lands() {
     let Some(pool) = pool().await else { return };
@@ -9494,8 +9613,8 @@ async fn a_reservation_under_one_operation_key_takes_one_set_of_lines() {
     }
     let (ga, gb) = (group(&id_a, &addr), group(&id_b, &addr));
     let (a, b) = tokio::join!(
-        credits.reserve_credit_group(&ga, &key, Some(&digest_a)),
-        credits.reserve_credit_group(&gb, &key, Some(&digest_b))
+        credits.reserve_credit_group(&ga, &key, Some(&digest_a), None),
+        credits.reserve_credit_group(&gb, &key, Some(&digest_b), None)
     );
     let outcomes = [a.unwrap(), b.unwrap()];
     assert_eq!(
@@ -9523,14 +9642,14 @@ async fn a_reservation_under_one_operation_key_takes_one_set_of_lines() {
         (&gb, &digest_b, &ga, &digest_a)
     };
     let replay = credits
-        .reserve_credit_group(won, &key, Some(won_digest))
+        .reserve_credit_group(won, &key, Some(won_digest), None)
         .await
         .unwrap()
         .unwrap();
     assert!(replay.replayed);
     assert_eq!(replay.id, won.id);
     let refused = credits
-        .reserve_credit_group(lost, &key, Some(lost_digest))
+        .reserve_credit_group(lost, &key, Some(lost_digest), None)
         .await
         .unwrap();
     assert!(
@@ -13883,6 +14002,7 @@ async fn a_grouped_purchase_is_reported_per_line() {
                 lines: &lines,
             },
             &unique("authz-group"),
+            None,
             None,
         )
         .await

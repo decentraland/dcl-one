@@ -60,6 +60,10 @@
     "realm_restarted": "场景意外停止，已重新加载。最近几秒的更改可能未保存。",
     "realm_restart_failed": "重新启动场景失败。正在重试。",
     "header": {
+      "save_status": {
+        "saving": "正在保存...",
+        "saved": "所有更改已保存"
+      },
       "actions": {
         "code": "代码",
         "optimize": "优化",
@@ -284,7 +288,7 @@
     },
     "results": "{count}结果",
     "parcel_count": "{parcels} 个{parcels, plural, one {地块} other {地块}}",
-    "saving": "保存...",
+    "loading": "加载中...",
     "badges": {
       "published": "已发布"
     }
@@ -602,6 +606,7 @@
             "max_scene_size_exceeded": "您的场景超过了允许的最大大小。\n请减少资产的数量或大小，然后重试。",
             "deploy_state_lost": "已无法跟踪此次发布，它可能仍会完成。\n再次发布前，请在“管理”部分查看该场景。",
             "deploy_request_timeout": "发布未在 60 分钟内完成，可能仍在进行中。\n再次发布前，请在“管理”部分查看该场景。",
+            "registry_unreachable": "您的场景已上传，但资源包服务没有响应，因此无法确认其处理状态。\n请检查您的网络连接，然后在“管理”部分查看该场景。",
             "unknown": "出了问题。\n请重试。",
             "invalid_creator_wallet": "创建者必须是有效的以太坊钱包地址。"
           },
@@ -819,6 +824,7 @@
         "auto_restart": "更新後 Creator Hub 將自動重啟。",
         "downloading": "正在下載... {progress}%",
         "install": "立即安裝",
+        "installing": "正在安裝…",
         "update": "立即更新",
         "check": "檢查更新",
         "checking": "正在檢查更新...",
@@ -2010,7 +2016,7 @@
           "paid": "已支付",
           "processing": "处理中",
           "not_eligible": "不符合条件",
-          "not_eligible_tooltip": "本周期活跃度不足，未达到 {amount} USDC 的最低付款额。",
+          "not_eligible_tooltip": "本周期活跃度不足，无法获得奖励资格。",
           "usdc": "{amount} USDC",
           "view_transaction": "查看交易",
           "cycle_error": "无法加载此周期。"

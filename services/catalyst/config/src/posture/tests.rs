@@ -699,6 +699,59 @@ fn a_mirror_reads_third_party_holdings_from_the_nft_worker() {
     );
 }
 
+/// A mirror weighs place likes by the voter's Snapshot voting power; island
+/// and journey ask no third party, so every local vote there scores 0.
+#[test]
+fn a_mirror_weighs_place_likes_with_snapshot_scores() {
+    assert_eq!(
+        expanded(Posture::Mirror, &[])["SNAPSHOT_SCORE_URL"],
+        "https://score.snapshot.org/"
+    );
+    for posture in [Posture::Island, Posture::Journey] {
+        assert_eq!(
+            expanded(posture, &[])["SNAPSHOT_SCORE_URL"],
+            "",
+            "{posture:?}"
+        );
+    }
+    let mirror = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, "mirror")]);
+    assert_eq!(
+        mirror.explore.snapshot_score_url,
+        "https://score.snapshot.org/"
+    );
+    let bare = Config::parse_env_for_tests([("DATABASE_URL", "postgres:///catalyst")]).unwrap();
+    assert_eq!(bare.explore.snapshot_score_url, "");
+}
+
+/// A node that takes user writes without a score API is warned about at
+/// startup; a stock mirror (writes off) and a node with the URL set are not.
+#[test]
+fn user_writes_without_a_score_api_are_warned_about() {
+    let db = ("DATABASE_URL", "postgres:///catalyst");
+    let writes = ("DATA_WRITES_ENABLED", "true");
+    let mirror = (ENV, "mirror");
+    let run = |pairs: &[(&str, &str)]| unscored_votes(&parsed(pairs));
+
+    for pairs in [
+        &[db, writes][..],
+        &[db, writes, ("SNAPSHOT_SCORE_URL", " ")][..],
+        &[db, writes, mirror, ("SNAPSHOT_SCORE_URL", "")][..],
+        &[db, (ENV, "journey")][..],
+    ] {
+        let warning = run(pairs).unwrap_or_else(|| panic!("{pairs:?}"));
+        assert!(warning.contains("SNAPSHOT_SCORE_URL"), "{warning}");
+    }
+    for pairs in [
+        &[db][..],
+        &[db, mirror][..],
+        &[db, (ENV, "island")][..],
+        &[db, writes, mirror][..],
+        &[db, writes, ("SNAPSHOT_SCORE_URL", "https://score.example/")][..],
+    ] {
+        assert_eq!(run(pairs), None, "{pairs:?}");
+    }
+}
+
 /// LI-9: a mirror's third-party routes are public, so it may not fall back
 /// to the chain path; island and journey keep it without a worker.
 #[test]
@@ -992,7 +1045,6 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         "OPENSEA_IPFS_GATEWAYS",
         "OPENSEA_CRYPTOKITTIES_API",
         "LEASE_AUTHORIZATIONS_URL",
-        "BUILDER_FOUNDATION_URL",
         "WORLDS_CONTENT_MIRROR_SOURCE",
         "COMMUNITIES_MIRROR_THUMBNAIL_URL",
         "MAP_SATELLITE_BASE_URL",
@@ -1003,6 +1055,31 @@ fn island_sets_every_upstream_empty_and_every_follower_switch_off() {
         !got.contains_key("MAP_PARCEL_VIEW_URL"),
         "island leaves the parcel view to the node's own"
     );
+}
+
+/// The asset-bundle function is invoked only where an operator names it, under every posture.
+#[test]
+fn the_asset_bundle_function_is_off_under_every_posture() {
+    for posture in Posture::ALL {
+        assert_eq!(
+            expanded(posture, &[])["ABGEN_LAMBDA_FUNCTION"],
+            "",
+            "{}",
+            posture.name()
+        );
+        assert_eq!(
+            expanded(posture, &[])["ABGEN_RESULT_CDN"],
+            "",
+            "{}",
+            posture.name()
+        );
+        let c = parsed(&[("DATABASE_URL", "postgres:///catalyst"), (ENV, posture.name())]);
+        assert!(
+            Config::non_empty(&c.admin.abgen_lambda_function).is_none(),
+            "{}",
+            posture.name()
+        );
+    }
 }
 
 /// Only a mirror fetches the disposable email list or names SendGrid; an island's empty
@@ -1037,7 +1114,6 @@ fn only_the_mirror_row_names_decentraland() {
         assert!(c.explore.world_manifest_upstream_url.is_empty());
         assert!(c.social.communities_upstream_url.is_empty());
         assert!(c.social.lease_authorizations_url.is_empty());
-        assert!(c.create.builder_foundation_url.is_empty());
         assert!(c.price.price_fallback_sources.is_empty());
         assert!(!c.social.media_convert_remote_sources);
     }

@@ -39,8 +39,10 @@ pub struct NodeConfig {
 
     /// Direct backend proxies allowed to supply a single, overwritten X-Real-IP
     /// for referral quotas, the `/contents` rate limit and the per-source budget
-    /// of contract-wallet signature checks. Empty trusts only the socket peer.
-    /// These are the backend proxy networks, not the proxy's own upstream CDN
+    /// of contract-wallet signature checks, and the `x-original-path` signed
+    /// requests are verified against. Empty trusts only a loopback peer; behind
+    /// an unlisted proxy, signed requests on paths it rewrote are refused. These
+    /// are the backend proxy networks, not the proxy's own upstream CDN
     /// networks.
     #[arg(long, env = "HTTP_TRUSTED_PROXY_CIDRS", value_delimiter = ',')]
     pub http_trusted_proxy_cidrs: Vec<ipnet::IpNet>,
@@ -195,15 +197,23 @@ pub struct NodeConfig {
     /// it false: a process with it true also serves comms' /ws, /ws/v4 and the
     /// socket-reading connector routes and runs the island subscriber, which
     /// mints every cluster change. False, the process runs only the
-    /// per-process jobs (projection reloads, cache sweeps, its own buffers)
-    /// and mounts none of those routes.
+    /// per-process jobs and explicitly enabled Comms cleanup leases.
     #[arg(long, env = "FLEET_JOBS_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub fleet_jobs_enabled: bool,
 
+    /// Allow this serve to take the durable Comms cleanup leases even when
+    /// FLEET_JOBS_ENABLED=false. Enable job leases on the primary and standby.
+    /// Match their database, lease namespace, NATS broker, LiveKit deployment
+    /// and voice expiry settings.
+    #[arg(long, env = "COMMS_CLEANUP_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub comms_cleanup_standby: bool,
+
     /// Hold a Postgres session advisory lock per fleet-wide job, so several
     /// processes on one database run each of them in one process at a time
-    /// (`jobs::Leases`). Off, they run unconditionally: a node that never
-    /// runs a second process.
+    /// (`jobs::Leases`). The locks belong to one backend: `DATABASE_URL` must
+    /// be a direct connection or a pooler in session mode, never transaction
+    /// mode. Off, they run unconditionally: a node that never runs a second
+    /// process.
     #[arg(long, env = "JOB_LEASES_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub job_leases_enabled: bool,
 
@@ -211,6 +221,39 @@ pub struct NodeConfig {
     /// cluster must not share it.
     #[arg(long, env = "JOB_LEASE_NAMESPACE", default_value = "catalyst")]
     pub job_lease_namespace: String,
+
+    /// How often the lease session is checked, in milliseconds (at least
+    /// 3000). A check that fails or takes longer loses every lease of this
+    /// process, so this bounds how long a process that lost its session keeps
+    /// believing it holds a lease. `catalyst pulse` reads the same variable
+    /// for its generation lease.
+    #[arg(long, env = "JOB_LEASE_KEEPALIVE_MS", default_value_t = 5000)]
+    pub job_lease_keepalive_ms: u64,
+
+    /// How often a standby job asks for its lease again, in milliseconds (at
+    /// least `JOB_LEASE_KEEPALIVE_MS`), plus up to a quarter of jitter: the
+    /// longest a fleet-wide job waits for a new runner after its holder ends.
+    #[arg(long, env = "JOB_LEASE_POLL_MS", default_value_t = 15000)]
+    pub job_lease_poll_ms: u64,
+
+    /// How many API processes (`catalyst serve`, the primary included) the
+    /// node runs behind its gateway. The limits on one identity that stay in
+    /// process memory are divided by it, rounded up and never below 1, so the
+    /// node's total is about the configured value: charge lookups per wallet,
+    /// and uploads and upload bytes in flight per client address. The byte
+    /// share is never below one maximum-size upload, so the default byte
+    /// budgets are not divided and the node's total for them is this count
+    /// times the budget. The gateway does not pin a client to a process, so a
+    /// divided limit is a ceiling, and a process that is down takes its share
+    /// with it. Every process of the node sets the same value; change it
+    /// together with the process count.
+    #[arg(
+        long,
+        env = "FLEET_API_PROCESSES",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u32).range(1..=1024)
+    )]
+    pub fleet_api_processes: u32,
 
     /// Run every periodic job's first pass at startup, without jitter or a
     /// first interval. For tests that must see each job's first pass (and
@@ -332,6 +375,26 @@ mod tests {
     }
 
     #[test]
+    fn the_api_process_count_defaults_to_one_and_is_bounded() {
+        let with = |count: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///catalyst",
+                "--fleet-api-processes",
+                count,
+            ])
+        };
+        let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
+        assert_eq!(cli.node.fleet_api_processes, 1);
+        assert_eq!(with("3").unwrap().node.fleet_api_processes, 3);
+        assert_eq!(with("1024").unwrap().node.fleet_api_processes, 1024);
+        for refused in ["0", "1025", "-1", "two"] {
+            assert!(with(refused).is_err(), "{refused} is refused");
+        }
+    }
+
+    #[test]
     fn defaults_and_flags() {
         let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
         assert_eq!(cli.node.http_server_port, 5210);
@@ -353,6 +416,9 @@ mod tests {
                 "PG_POOL_SIZE={pg} SYNC_PG_POOL_SIZE={sync}"
             );
         }
+        assert_eq!(cli.node.job_lease_namespace, "catalyst");
+        assert_eq!(cli.node.job_lease_keepalive_ms, 5000);
+        assert_eq!(cli.node.job_lease_poll_ms, 15000);
         assert_eq!(cli.node.eth_network, "mainnet");
         assert_eq!(cli.node.request_timeout_secs, 60);
         assert!(cli.node.public_url.is_none());
