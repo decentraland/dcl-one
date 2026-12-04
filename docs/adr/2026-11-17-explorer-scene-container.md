@@ -6,11 +6,22 @@
 ## Context
 
 A scene is code the Explorer did not write, and the Explorer ran it in a JavaScript engine of
-its own on each platform: V8 in the scene sidecar on native, and the sandbox worker's own
-engine on web. On web that left scene code able to reach the worker's raw `fetch` and
-`WebSocket`, so the network permission, a scene's allowance of requests and sockets and the
-address rules could not be enforced there, and the two platforms had two security models to
-keep true.
+its own on each platform: V8 in the scene sidecar on native and on a scene server, and the
+sandbox worker's own engine on web. That had four costs:
+
+- **One scene could end every scene beside it.** Natively and on a scene server all scenes
+  share one sidecar process, and some faults a scene can cause in V8 abort that process: an
+  allocation V8 cannot make, a panic in a callback scene code reaches.
+- **The same scene could run differently from host to host.** Each host ran it in a different
+  engine, at whatever version the build or the user's browser carried, with that engine's own
+  set of globals.
+- **A scene's confinement rested on the JavaScript engine.** Natively that is on V8 having no
+  weakness a hostile scene can use to leave its isolate, in a process the engine trusts. On
+  web it is on an allow-list written in JavaScript, in the realm the scene's own code runs in.
+- **Web could not hold a scene to the network rules.** Scene code could reach the worker's raw
+  `fetch` and `WebSocket`, so the network permission, a scene's allowance of requests and
+  sockets and the address rules could not be enforced there, and the two platforms had two
+  security models to keep true.
 
 ## Decision
 
