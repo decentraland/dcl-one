@@ -555,8 +555,8 @@ export const WARM_UP_TIME = 3;
 
 // Whether the player is in the world, where the engine draws the scene's particles. The scene ticks from the start,
 // but while the realm loads the player is out of the world: the engine emits no particle of a scene the player is not
-// in, and plays no animation a scene publishes for the player. Once it plays the published animation, it reports the
-// animation's state to the scene.
+// in, and plays no animation a scene publishes for the player. Once it plays an animation that a scene, this one or
+// another, publishes for the player, it reports that animation's state to the scene.
 export function playerInWorld(): boolean {
   return AvatarMovementInfo.getOrNull(engine.PlayerEntity)?.activeAnimationState !== undefined;
 }
