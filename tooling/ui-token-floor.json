@@ -541,7 +541,7 @@
   },
   "library/ui/apps/sites/profile/PhotoViewer.module.css": {
     "primitives": 0,
-    "tokens": 67
+    "tokens": 63
   },
   "library/ui/apps/sites/profile/ProfileBadges.module.css": {
     "primitives": 0,
@@ -597,7 +597,7 @@
   },
   "library/ui/apps/sites/social/CommunityLists.module.css": {
     "primitives": 0,
-    "tokens": 41
+    "tokens": 34
   },
   "library/ui/components/AppChrome/ChromeBody.module.css": {
     "primitives": 0,

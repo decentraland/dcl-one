@@ -4950,6 +4950,79 @@ Grouping by the network adds a leading sort key and nothing else. On the
 production-shaped catalogue fixture, the unified and related plans kept their
 nodes, sort methods and memory.
 
+## Shop open-trade feeds that name no contract
+
+Workload: the Shop's default feeds, newest first and one row per item
+(`/v3/catalog/unified?groupBy=item`, with and without `listingType=primary`,
+for all items, wearables and emotes), and the Sites newest and deals rails.
+They are the Shop's first page in world and on the web, and the feed warmer
+reads the six default feeds every minute. Each read builds the
+`unified_trades` CTE for the trade kinds it lists and the received payments
+its branches take (`shop_queries::trades_read_by`): USD-pegged MANA for the
+native branch, MANA for the legacy one, item orders only unless the read
+includes legacy resales.
+
+The CTE starts from the open trades of each kind it reads, not from every
+trade's received asset:
+
+- `idx_trades_type_expires` on `shop.trades (type, expires_at)` finds the
+  unexpired trades of one kind. A read of item orders starts there.
+- A read of both kinds reads each kind's live trades apart, as two disjoint
+  `UNION ALL` arms with that kind's reads. An NFT-order arm whose reads take
+  only USD-pegged MANA starts from `idx_trade_assets_received_usd` on
+  `shop.trade_assets (trade_id) WHERE direction = 'received' AND asset_type = 2`.
+  Every received USD-pegged payment is in it, including the item orders' ones,
+  which the arm then leaves out by kind. The listing legs read both kinds at
+  once, with each kind's reads.
+- The listable check reads each served network's `trade_events` cursor, and
+  whether its log holds an event past the fold, once per statement
+  (`unified_trade_cursors`, a materialized CTE). Both depend on the cursor
+  alone.
+
+Invariants:
+
+- The rows are those of one read over both kinds with one reads predicate:
+  the arms split by `type`, and each kind's reads are that predicate with the
+  kind fixed. The `catalog` test
+  `the_open_trades_are_the_same_rows_for_every_read` compares the CTE with its
+  previous build for every listing type, reads and contract scope, live and
+  with the listing legs, built or not.
+- Every read built on `shop_queries::with_trades` passes reads: the feeds
+  and rails, related items, legacy and importable listings, and the item
+  lookup by key of the trending and suggested rails
+  (`build_items_by_keys_sql`). A read of both kinds there takes the two arms.
+  The other readers of the CTE (the LAND map, `/v1/orders`, the NFT reads and
+  `/v3/catalog/items`) pass no reads and keep one read of both kinds.
+- Reads that name contracts keep starting from
+  `idx_trade_assets_sent_contract`. With the previous SQL, the LAND map, a
+  contract-scoped catalogue read, trending's enrichment and the
+  `/v3/catalog/items` reads kept their plans and buffers whether or not the
+  two indexes existed.
+- An expired trade stays in `idx_trades_type_expires` until it is deleted. A
+  feed reads the unexpired ones only, so the range grows with the trades of
+  its kind that have not expired yet, cancelled and sold ones included.
+- Write cost: each trade inserted adds one entry to
+  `idx_trades_type_expires`, and each received USD-pegged payment one to
+  `idx_trade_assets_received_usd`. Neither column changes after insert.
+
+Measurements are in [METRICS.md](METRICS.md#open-trade-index-and-per-kind-reads-2026-12-04).
+
+The object pass builds both indexes in the migrate transaction, so the trades
+mirror's writes to `shop.trades` and `shop.trade_assets` wait for the builds.
+To build them outside that window, run beforehand, with the same definitions as
+`schemas/30_shop.sql`:
+
+```sql
+CREATE INDEX CONCURRENTLY idx_trades_type_expires
+    ON shop.trades (type, expires_at);
+CREATE INDEX CONCURRENTLY idx_trade_assets_received_usd
+    ON shop.trade_assets (trade_id) WHERE direction = 'received' AND asset_type = 2;
+```
+
+The object pass creates only objects the database lacks, so it then skips the
+indexes. A failed concurrent build leaves an invalid index of that name: drop
+it before retrying.
+
 ## Camera reel World gallery lookup
 
 World gallery requests resolve a name to scene IDs before reading public photos.
@@ -8699,9 +8772,22 @@ builds it from its own indexes.
   names 34 ms and the trades 16 ms. Composing the grid takes 0.14 s,
   serializing it 0.19 s (a 36.5 MB body) and gzip 0.04 s (4.4 MB stored).
   A published revision then costs the guarded write (60 to 85 ms, 4.7 to
-  4.8 MB of WAL), a reload in every process (70 to 93 ms to fetch, inflate
-  and parse, 50 to 130 MB of transient memory) and, for every map client
-  that fetches `/v2/tiles` again, 36.5 MB (the node does not compress it).
+  4.8 MB of WAL) and a reload in every process (70 to 93 ms to fetch, inflate
+  and parse, 50 to 130 MB of transient memory). The build and every reload
+  also serialize and gzip the unfiltered `/v1/tiles` and `/v2/tiles` bodies
+  once, off the async workers. On the mainnet grid that is about 0.5 s to
+  serialize them (11 MB and 35 MB, freed once compressed) and 0.13 s to
+  compress them to 1.40 MB and 2.73 MB. Those 4.1 MB stay resident with the
+  grid, twice while a swap holds the old grid. Every request for the whole
+  grid is answered from them and none walks or serializes the tiles:
+  - a client that takes gzip gets the stored bytes;
+  - any other client gets them inflated in 64 KiB chunks as it reads (about
+    100 KiB transient per request; a whole v1 or v2 response took 8 ms or
+    18 ms on localhost);
+  - one that excludes both gets 406.
+
+  Requests with a bbox or a projection build their body per key, cached two
+  minutes and uncompressed: the node does not compress them.
   The 1-minute floor allows at most 60 revisions an hour (about 290 MB of
   WAL and 60 reloads per process). The live atlas published no revision in 80 minutes on
   2026-11-24 (its `landVersion` and `overlayVersion` held), so the floor
@@ -10305,6 +10391,55 @@ The object pass creates only objects the database lacks, so it then skips the
 index. A failed concurrent build leaves an invalid index of that name: drop it
 before retrying. Each nft fold maintains the index beside `nft_owner_idx` and
 `nft_item_idx`.
+
+### The LAND rank: the LAND page's "all" reads
+
+The LAND page's default reads have no order status and no owner. Ranking every owned token by its first `Transfer` read the whole LAND history per request: 2,411,664 buffers for a 24-row page on the dev database, 522,722 for its total. Instead, the land-authz folds keep a rank, and the page reads its own keys.
+
+**What the folds keep:**
+- On `land_authz.token_right`:
+  - `minted_block` and `minted_log`: the first `Transfer`'s position. The token fold computes them with the owner. The page reads the time through `authz_event_pkey`, because the block-time repair rewrites times, never positions.
+  - `estate_size`: an estate's member count, 0 with none, NULL on parcels.
+- `land_authz.token_rank`, one row per network:
+  - the registries and `rewrites` of the history it describes, and the folded block (`ranked_through`);
+  - the owned parcels, and the owned estates with members.
+
+**When they change:**
+- Each fold that changes rights or memberships recomputes every active estate's size and both counts in its transaction. A fold with nothing to fold only moves `ranked_through`.
+- A fold whose row doesn't name the cursor's registries, its `rewrites` and its own `since` recomputes every right's first transfer as well. That happens after an older writer folded, a rewind, or a fold left unpublished.
+- The fold reads the cursor's `rewrites` and `last_block` once, under its advisory lock, and stamps those. A rewind or a walk can move the cursor while the fold runs; the row then names the history the fold started from, and readers don't match it.
+- Nothing is ranked until the history's block times are repaired.
+- The fold never writes `index_cursor`, whose writers don't wait on a fold.
+
+**When a read ranks.** Only when, on its snapshot:
+- `token_rank` names the cursor's registries, its `rewrites` and its published `folded_block`;
+- `history_timestamps_ready` is set.
+
+The first transfer's block then orders as its time, and a block's tokens order by address and numeric id, as the page's `created_at` ties do. Otherwise the read is the one above, page and total alike.
+
+**The shapes ranked**, each "all" status, newest first, no owner, and no filter but a minimum estate size of at most one (the page's defaults):
+
+| Shape | Rows |
+| --- | --- |
+| `isLand` | owned parcels and owned estates with members |
+| `category=parcel` | owned parcels |
+| `category=estate` | owned estates with members |
+
+**The read.** Each registry's owned keys come from `token_right_owned_rank_idx` or `token_right_estate_rank_idx` (`(token_address, minted_block DESC NULLS LAST, token_id)`, partial on the owner, and for the estates on `estate_size > 0`), `first + skip` at most. They are merged and paged before any detail attaches. The total is the rank row's counts.
+
+**Measured** on 20,000 parcels and 400 estates (`the_ranked_land_page_reads_its_own_keys`):
+
+| Read | Buffers |
+| --- | ---: |
+| the first page of 24 | 448 |
+| a page at 1,000 | 469 |
+| the total | 3 |
+
+The route also reads each returned estate's parcels (`estate_parcels`), by size. `the_ranked_land_page_pages_like_the_whole_set` compares every ranked shape with the read without the rank, page and total, through rebuilds, a removal, a move, an unpublished fold, an older writer's forward fold and same-height rewind, a quiet advance, and the block-time gate.
+
+**Migration.** Step `0117_land_authz_token_rank` adds the columns and backfills them. The object pass creates `token_rank` and seeds it from the cursor, so a published installation ranks without a new event. The object pass builds the two indexes in the same migrate transaction. They cover columns the step adds, so they cannot be built concurrently beforehand. `token_right` holds about 99,000 rows on the dev database, so the build is short, but it holds the land-authz fold's writes to `token_right` until the migration commits.
+
+Writers are stopped for the release. A land-authz writer older than the rank doesn't maintain it. Once it publishes, readers stop ranking until a rank-aware fold re-initialises the rank. Between its fold and its publication, though, readers would rank rights the rank doesn't describe, so no older writer may run after the migration.
 
 The recently sold walk's indexes come the same way: the object pass builds
 them in the migrate transaction, which blocks writes to `shop.nft` and

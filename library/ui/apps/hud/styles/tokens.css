@@ -504,7 +504,6 @@
   --tint-shade: rgba(0, 0, 0, 0.54);
   --tint-veil: rgba(255, 255, 255, 0.15); /* the detail's buttons, over its picture's shade */
   --tint-veil-hover: rgba(255, 255, 255, 0.25);
-  --events-detail-handle: rgba(0, 0, 0, 0.13);
   --tint-dark-hover: rgba(255, 255, 255, 0.128); /* a dark button under the pointer */
   --tint-dark-press: rgba(255, 255, 255, 0.067);
   --tint-glass: rgba(255, 255, 255, 0.095); /* the header's Today */
