@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { Vector3 } from '@dcl/sdk/math'
 import { beginTick } from '../src/clock'
 import { GRAVITY, JUMP_COYOTE_TIME, MAX_SPEED, STUCK_ASK_SPEED, STUCK_PRESS_SPEED } from '../src/constants'
-import { GroundHit, nextSteepContact, steepContactAngle } from '../src/ground'
+import { GroundHit, nextSteepContact, rayGroundHeight, steepContactAngle } from '../src/ground'
 import { initParameters } from '../src/parameters'
 import { alongFace, nextSlope, noSlope, Slope } from '../src/slope'
 import { expectSlide, GlideProp, initialVState, resyncVertical, slideResync, verticalTick, VState } from '../src/vertical'
@@ -81,8 +81,10 @@ test('the capsule keeps the steep face it rested on near the foot of the face, w
 test('tick by tick, the steep face the capsule rested on high up carries it down to the foot of the face', () => {
   const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
   const last = Vector3.Zero()
-  // high on an 85 degree face, where the ray finds the face under the centre
-  assert.ok(near(nextSteepContact(false, capsule(85), ray(85, under(85)), last), 85))
+  // high on an 85 degree face, where the ray finds the face under the centre; a cast's normal need not be unit
+  const cast = { length: R + 0.01, normal: Vector3.scale(face(85), 2) }
+  assert.ok(near(nextSteepContact(false, cast, ray(85, under(85)), last), 85))
+  assert.ok(near(Vector3.length(last), 1), 'the face is kept by its unit normal')
   assert.ok(near(Vector3.dot(last, face(85)), 1), 'the face is kept for the next tick')
   // 2 m over the floor at its foot, where the ray finds the floor in front of the face
   assert.ok(near(nextSteepContact(false, capsule(85), ray(0, 2.3), last), 85), 'slid down to the foot')
@@ -93,6 +95,15 @@ test('tick by tick, the steep face the capsule rested on high up carries it down
   nextSteepContact(false, capsule(85), ray(85, under(85)), last)
   assert.equal(nextSteepContact(false, undefined, undefined, last), 0, 'off the face')
   assert.equal(Vector3.length(last), 0)
+})
+
+test('the floor for an air jump on a face is the walkable ground the ray finds under the centre', () => {
+  // the feet at 10 m, the ray's hit 2 m under them
+  assert.equal(rayGroundHeight(10, 2, face(0)), 8, 'a level floor')
+  assert.equal(rayGroundHeight(10, 2, face(46)), 8, 'walkable at 46 degrees')
+  assert.equal(rayGroundHeight(10, 2, face(47)), -Infinity, 'too steep to stand on')
+  assert.equal(rayGroundHeight(10, 2, face(85)), -Infinity, 'the face itself')
+  assert.equal(rayGroundHeight(10, Infinity, Vector3.Zero()), -Infinity, 'nothing in range')
 })
 
 test('the avatar is stuck on a steep face where a frame that asked it along the face did not move it, and the slide pose is for faces from 80 degrees', () => {

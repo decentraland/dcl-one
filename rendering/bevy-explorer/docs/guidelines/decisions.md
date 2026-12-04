@@ -1629,16 +1629,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     meanwhile, and a fall off the face starts at it.
   - Stuck means that over the last frame the avatar moved at most 0.19 m/s and at most half the
     speed that frame asked of it along the face (at least 0.01 m/s), as the engine reports the
-    frame: the velocity it applied and the one the avatar moved at. The transform the engine
-    sends the scene changes only once the avatar has moved 0.01 m, or turned over 0.0001 rad,
-    from the last one sent, so a slow move reads there as none on most ticks. A stuck avatar
-    presses down the face at 0.3 m/s,
-    so it slides again once the faces let it go. unity-explorer counts a move of at most 3.2 mm
-    in a frame, which depends on the frame rate, and its gravity always asks for a frame of
-    speed down the face. Here a slide the faces hold asks for a frame's gravity each frame, since
-    the model takes what the avatar moved at, while the top of a jump against a face, or the
-    start of a slide, asks for as little and the avatar makes it: it is no ground to jump from
-    again at any frame rate.
+    frame: the velocity it applied and the one the avatar moved at. The transform the engine sends
+    the scene changes only once the avatar has moved 0.01 m, or turned over 0.0001 rad, from the
+    last one sent, so a slow move reads there as none on most ticks. A stuck avatar presses down
+    the face at 0.3 m/s, so it slides again once the faces let it go. unity-explorer counts a move
+    of at most 3.2 mm in a frame, which depends on the frame rate, and its gravity always asks for
+    a frame of speed down the face. Here a slide the faces hold asks for a frame's gravity each
+    frame, since the model takes what the avatar moved at, while the top of a jump against a face,
+    or the start of a slide, asks for as little and the avatar makes it: it is no ground to jump
+    from again at any frame rate.
   - A scene's steady force down stops on the face with a push's vertical speed: the engine
     reports a frame's impulses and forces as one push, and the model tells a force from an
     impulse only for the part up to g that pushes up. unity-explorer adds that force to gravity,

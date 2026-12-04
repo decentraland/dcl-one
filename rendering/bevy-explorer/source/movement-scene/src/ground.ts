@@ -139,10 +139,11 @@ function recordHit(hit: RaycastHit | undefined, into: GroundHit): boolean {
 // than about 85.5 degrees passes under the centre beyond the ray's reach, so the corner of a ledge over a deeper drop,
 // touched that steeply, reads as such a face.
 // A hit on a face with the same normal, within a degree, as the face the capsule rested on the tick before (`face`, its
-// unit normal; zero: none) is that face whatever the ray finds: normals, not planes, so a seam of over a degree between
-// the faces of a meshed slope drops it. The face passes under the centre R / cos(angle) below the bottom sphere's centre (3.4 m
-// at 85 degrees), so within about that height of its foot the ray finds the ground in front of it instead; an edge's
-// hit turns as the capsule rolls over it.
+// unit normal; zero: none) is that face whatever the ray finds; an edge's hit turns as the capsule rolls over it. The
+// face passes under the centre R / cos(angle) below the bottom sphere's centre (3.4 m at 85 degrees), so within about
+// that height of its foot the ray finds the floor in front of it instead, and only the same normal keeps the face
+// there. It compares normals, not planes, so a seam of over a degree between the faces of a meshed slope drops the face
+// where that matters: at the foot, where the ray finds a floor.
 export function steepContactAngle(capsule: GroundHit | undefined, ray: GroundHit | undefined, face?: Vector3): number {
     if (capsule === undefined || capsule.length >= PLAYER_COLLIDER_RADIUS + GROUNDED_HEIGHT) return 0;
     const ny = cosFromVertical(capsule.normal);
@@ -188,6 +189,12 @@ export function recordGroundForNextTick() {
         : playerPosition.y - Math.max(0, groundDistance)
             + (groundNormal.y >= GROUNDED_ANGLE_Y_LEN ? PLAYER_COLLIDER_RADIUS * (1 - groundNormal.y) : 0);
     prevGroundSlope = slopeOf(groundRayNormal);
+}
+
+// The height of the walkable ground the ray straight down under the centre finds, the feet being at height `y` and `distance` above
+// the hit, which has the normal `normal` (-Infinity: none in range, or not walkable).
+export function rayGroundHeight(y: number, distance: number, normal: Vector3): number {
+    return distance < Infinity && normal.y >= GROUNDED_ANGLE_Y_LEN ? y - distance : -Infinity;
 }
 
 export function centreOnGround(): boolean {

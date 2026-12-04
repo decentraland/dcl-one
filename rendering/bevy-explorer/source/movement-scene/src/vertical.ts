@@ -1,6 +1,6 @@
 import { ColliderLayer, engine, Entity, InputAction, inputSystem, RaycastQueryType, RaycastShape, raycastSystem, RaycastSystemCallback, Transform } from '@dcl/sdk/ecs'
 import { Vector3 } from '@dcl/sdk/math';
-import { castGrounded, centreOnGround, centreSupported, groundDistance, grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayDistance, groundRayNormal, prevGrounded, setGrounded, steepAngle } from './ground';
+import { castGrounded, centreOnGround, centreSupported, groundDistance, grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayDistance, groundRayNormal, prevGrounded, rayGroundHeight, setGrounded, steepAngle } from './ground';
 import {
   AIR_JUMP_COOLDOWN, AIR_JUMP_HOVER_SPEED, AIR_JUMP_HOVER_TIME,
   GLIDE_CLOSE_TIME, GLIDE_COOLDOWN, GLIDE_MIN_GROUND_DISTANCE, GLIDE_OPEN_TIME,
@@ -137,7 +137,8 @@ export type VState = {
   slideH: number;
   slideEndT: number; // model time at the end of the last tick down a steep face
   ground: number; // height of the ground the casts find under the avatar this tick (-Infinity: none in range)
-  // height of the walkable ground the ray finds straight under the centre this tick (-Infinity: none in range)
+  // height of the walkable ground the ray finds straight under the centre this tick (-Infinity: none in range, or not
+  // walkable)
   rayGround: number;
 };
 const NEVER = -1e9;
@@ -471,8 +472,7 @@ function applyJumpAndGravity(noGravity: boolean) {
   if (horizontalResync) resyncVertical(vstate, prevActualVelocity.y);
 
   vstate.ground = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
-  vstate.rayGround = groundRayDistance < Infinity && groundRayNormal.y >= GROUNDED_ANGLE_Y_LEN
-    ? playerPosition.y - groundRayDistance : -Infinity;
+  vstate.rayGround = rayGroundHeight(playerPosition.y, groundRayDistance, groundRayNormal);
   // While the model hovers above the ground in an air jump, the avatar reaching the ground on a late reply is not a
   // landing.
   if (grounded && vstate.airLaunchT !== NEVER && vstate.t < vstate.airLaunchT - EPS && vstate.y > vstate.ground
