@@ -135,21 +135,22 @@ kept out of `content.denylist`.
 
 Social's write limits spend shared buckets: key-package claims, the message blob
 budget, direct messages and community federation calls (`DATABASE.md`, "Shared
-rate limit buckets", lists the scopes). So do Explore's place reports and poster
-uploads and the gatekeeper's player report evidence budgets per client address.
-Explore's two were fixed windows; as shared buckets they refill continuously, so
-a key that spent its hour's budget gets one action back every hour divided by the
-budget instead of the whole budget when the window closes. The remaining
-in-process limits move by area: Shop writes and content deployments per pointer.
-Deployments stay per process for now. A deployment reserves every pointer of
-its entity at once (a scene has one per parcel), gives them back when it fails,
-and is also refused while its type's window holds more distinct pointers than a
-cap (`max_size`). That needs a spend of several keys in one statement and a
-count over keys, which the shared bucket does not have yet. The process
-count setting, the Cast route and the socket claims follow as separate changes.
-rate limit buckets", lists the scopes). The remaining in-process limits move by
-area: Shop writes, Explore and gatekeeper reports, and content deployments per
-pointer. The process count setting divides the limits listed above. The Cast
-route and the socket claims follow as separate changes, and so does a budget for
-subgraph reads: no limit on them exists to divide, and a new one needs a
-measured request rate.
+rate limit buckets", lists the scopes). So do Shop's trade posts, studio grants
+and federation calls, Explore's place reports and poster uploads, and the
+gatekeeper's player report evidence budgets per client address. Explore's two
+were fixed windows; as shared buckets they refill continuously, so a key that
+spent its hour's budget gets one action back every hour divided by the budget
+instead of the whole budget when the window closes.
+
+The remaining in-process limits move by area: Shop's Wert signing budget and tip
+limiters, and content deployments per pointer. Deployments stay per process for
+now. A deployment reserves every pointer of its entity at once (a scene has one
+per parcel), gives them back when it fails, and is also refused while its type's
+window holds more distinct pointers than a cap (`max_size`). That needs a spend
+of several keys in one statement and a count over keys, which the shared bucket
+does not have yet.
+
+The process count setting divides the limits listed above. The Cast route and
+the socket claims follow as separate changes, and so does a budget for subgraph
+reads: no limit on them exists to divide, and a new one needs a measured request
+rate.
