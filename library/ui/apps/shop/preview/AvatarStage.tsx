@@ -1,8 +1,9 @@
 // An avatar dressed in a set of items, in the preview iframe: the fitting room and the outfit pages, as
-// decentraland.org's Shop draws them (shop@32377959 FittingRoom, OutfitPreview). The Bevy avatar preview where the
-// Bevy avatar preview on every device with WebGL; Unity only once Bevy failed, with the `unity-wearable-preview` flag on
-// and a full device. A renderer that fails to start or stays silent is not asked for again for the rest of the stage's life (one that errors after drawing, only for those options), and
-// where neither can draw the stage shows its still image. Covered until the preview has drawn what it was last sent.
+// decentraland.org's Shop draws them (shop@32377959 FittingRoom, OutfitPreview). The Bevy avatar preview on every device
+// with WebGL; Unity only once Bevy failed, with the `unity-wearable-preview` flag on and a full device. A renderer that
+// fails to start or stays silent is not asked for again for the rest of the stage's life; one that errors after its
+// frame has drawn is not asked again for those options only. Where neither can draw the stage shows its still image.
+// Covered until the preview has drawn what it was last sent.
 
 import { useState, type ReactNode } from 'react'
 import {
@@ -41,10 +42,12 @@ export function AvatarStage({
   // A renderer failing sends the stage to the next one for the rest of its life.
   const [bevyFailed, setBevyFailed] = useState(false)
   const [unityFailed, setUnityFailed] = useState(false)
-  // An error after the preview has drawn is the visit's alone (a wearable that did not resolve): the options it was for
+  // An error from a frame that has drawn is about the options it was last sent (a wearable that did not resolve): they
   // stay without Bevy, and the next change of options asks again.
   const optionsKey = `${unityMode}|${JSON.stringify(options)}`
   const [erroredOptions, setErroredOptions] = useState<string | null>(null)
+  // The frame (renderer and preview origin) that has drawn at least once: its later errors are not failures to start.
+  const [drewFrame, setDrewFrame] = useState<string | null>(null)
 
   const renderer =
     device === null
@@ -73,12 +76,15 @@ export function AvatarStage({
           key={frame}
           options={{ ...options, ...rendererOptions(drawing, unityMode) }}
           loadTimeoutMs={UNITY_LOAD_TIMEOUT_MS}
-          onLoad={() => setVisit((v) => (v.scene === scene ? { ...v, drawn: true } : v))}
+          onLoad={() => {
+            setDrewFrame(frame)
+            setVisit((v) => (v.scene === scene ? { ...v, drawn: true } : v))
+          }}
           // A fresh iframe has drawn nothing yet, even for the same items (a renderer booting again).
           onReplaced={() => setVisit((v) => (v.scene === scene ? { ...v, drawn: false } : v))}
           onError={() => {
             if (drawing === 'bevy') {
-              if (current.drawn) setErroredOptions(optionsKey)
+              if (drewFrame === frame) setErroredOptions(optionsKey)
               else setBevyFailed(true)
             } else setUnityFailed(true)
           }}
