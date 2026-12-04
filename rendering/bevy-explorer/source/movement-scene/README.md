@@ -79,17 +79,16 @@ events of its own movement model:
 - dust where a jump leaves the ground, and where the avatar lands from more than 0.5 m (the landing
   sound's event), each at most once every 0.25 s;
 - a ring where an air jump starts, on its press, as its clip starts;
-- dust at a foot on each step of the walk, jog and run clips, on the tick its footstep sound
-  plays: the step the sounds hear (`src/sounds.ts`), after their gates and least interval. The
-  dust has no least time of its own, so every step that sounds puffs, on ticks of any length.
-  A running step's puff has a lump more always, three to six, and no small lumps: 0.22 to 0.34 m
-  where the walk's are 0.16 to 0.34 m. Each foot has two emitters for walking and jogging and two
-  for running under an entity attached to its bone (`AvatarAttach`), so the dust follows the foot. A
-  step puffs at the foot its mark names: the right on its clip's first mark, the left on its
-  second. Each burst sets its emitter down to the foot's sole (at most 0.1 m below the bone, and
-  not below the player's feet) and turns it from the foot's rotation in the pose the engine writes
-  back to those entities. A step that finds both of its gait's emitters on its foot
-  playing is dropped.
+- dust at a foot on each step of the walk, jog and run clips, on the tick its footstep sound plays:
+  the step the sounds hear (`src/sounds.ts`), after their gates and least interval. The dust has no
+  least time of its own, so every step that sounds puffs, on ticks of any length. A running step's
+  puff has a lump more always, three to six, and no small lumps: 0.22 to 0.34 m where the walk's are
+  0.16 to 0.34 m. Each foot has two emitters for walking and jogging and two for running under an
+  entity attached to its bone (`AvatarAttach`), so the dust follows the foot. A step puffs at the
+  foot its mark names: the right on its clip's first mark, the left on its second. Each burst sets
+  its emitter down to the foot's sole (at most 0.1 m below the bone, and not below the player's
+  feet) and turns it from the foot's rotation in the pose the engine writes back to those entities.
+  A step that finds both of its gait's emitters on its foot playing is dropped.
 - wind while the avatar glides faster than 1 m/s across the ground: three thin streaks a second,
   three or four at once (`GliderRibbons`). Each starts 0.5 to 1 m behind a line 3.5 m across the
   avatar at the glider's wing, 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to
@@ -109,14 +108,14 @@ half opaque (the ring). They keep their shape, shrinking only to 0.6 (the dust) 
 their size: three quarters into their life the dust is still half opaque and the ring 0.6.
 
 Each burst effect has a fixed pool of emitters (dust 4, ring 3, two on each foot for walking and
-jogging and two for running). The jump,
-landing and ring emitters are children of the player's entity at its feet, so the engine plays each
-burst where the avatar is on that frame, not where the scene last saw it. An emitter waits stopped,
-which costs the engine nothing; an event plays its one burst. Once the particles are gone it stops,
-and it stays stopped for two ticks so the engine sees the stop before the next play. An event that
-finds every emitter of its pool busy is dropped. The particles are a lump,
-`assets/textures/lump.png` (a solid core half its size and a soft edge, still half opaque across
-three quarters of it, drawn by `tools/textures.ts`), and stay where they were thrown (world space).
+jogging and two for running). The jump, landing and ring emitters are children of the player's
+entity at its feet, so the engine plays each burst where the avatar is on that frame, not where the
+scene last saw it. An emitter waits stopped, which costs the engine nothing; an event plays its one
+burst. Once the particles are gone it stops, and it stays stopped for two ticks so the engine sees
+the stop before the next play. An event that finds every emitter of its pool busy is dropped. The
+particles are a lump, `assets/textures/lump.png` (a solid core half its size and a soft edge, still
+half opaque across three quarters of it, drawn by `tools/textures.ts`), and stay where they were
+thrown (world space).
 
 The wind's streaks are boxes 0.03 m across with an unlit material whose alpha texture,
 `assets/textures/ribbon.png`, fades them from 0 at their ends and edges to 0.5 in the middle. The
