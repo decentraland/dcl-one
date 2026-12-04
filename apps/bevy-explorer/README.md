@@ -170,12 +170,14 @@ run on successful main CI completion. They verify the source repository, workflo
 complete platform matrix and artifacts before publishing. The launcher takes its version from the
 platform packages, never the callback run ID. The Linux ARM64 headless lane, package and image,
 is optional until it has passed on main once: when it fails, the four other packages and the
-AMD64 headless image still publish, without ARM64. Six places declare that and must change
+AMD64 headless image still publish, without ARM64. Seven places declare that and must change
 together when it becomes required: `HEADLESS_OPTIONAL_JOBS` and the optional artifact name in
 `consumer_source` (`tooling/bevy-ci.py`), `OPTIONAL` in `headless-packages.py`,
 `OPTIONAL_PLATFORMS` in `tooling/image-publish.py`, `continue-on-error` in
-`bevy-explorer-headless-build.yml`, and the `headless-arm64` gate and the two `continue-on-error`
-lines in `bevy-explorer-images.yml`. An APIs + Sites or headless release is
+`bevy-explorer-headless-build.yml`, the `linux-arm64` publish in `bevy-explorer-headless.yml`, and
+the `headless-arm64` gate and the two `continue-on-error` lines in `bevy-explorer-images.yml`. The
+build steps of the two optional jobs have a limit below their job's: a step that exceeds its limit
+fails the job, while a job that exceeds its own is cancelled. An APIs + Sites or headless release is
 superseded only by a newer main run that changed that component and succeeded or was re-run (an
 earlier attempt may have published); a newer first attempt still waiting or failed does not. Any
 failed consumer build also fails the coordinated run and prevents automatic publication; graphical
@@ -233,11 +235,24 @@ replays can overwrite tags. Desktop/headless `publish` creates a prerelease tagg
 
 `decentraland/oddish-action` stamps `0.1.0-<run id>.commit-<sha>`: `next` from main, `latest` from a
 manual headless run on main, a chosen `publish-tag` from a branch. npm trusted publishing (OIDC): each
-of the six names must list `decentraland/dcl-one` and its workflow on npmjs.com. Before the npm
+of the seven names must list `decentraland/dcl-one` and its workflow on npmjs.com. Before the npm
 publish, `decentraland/actions/cdn-deploy` uploads the web package over OIDC without a rollout;
 once a main build's npm publish succeeds, the `rollout-web` job rolls that version out at
 `decentraland.zone/play`. Retry with "re-run failed jobs": the upload skips a version already on the
 CDN, and a failed rollout re-runs alone.
+
+The headless `publish` job publishes the four required platform packages, then `-linux-arm64`,
+then the launcher, pinned to the platform packages this release has. npm accepts a trusted
+publisher only for a package that exists, so `-linux-arm64` needs one publish by hand (a
+placeholder version) before its trusted publisher can be set. Until then npm rejects its publish:
+the job warns in its log and summary, and the release has the four other platforms and a launcher
+that does not name `linux-arm64` (on that platform the launcher exits 78 and reports that the
+release has no build for it). The first headless release after the setup includes it.
+
+A published release never gains Linux ARM64: its launcher is already published without it.
+Re-running the failed ARM64 job, or the `publish` job, keeps the run ID and so the version; the
+publish then leaves the ARM64 package out with a warning. To release it, wait for the next main
+build of the headless engine or run `bevy-explorer-headless.yml` on main with `publish`.
 
 Same-repo PRs publish under the `pr-<n>` dist-tag. The CI status *Build* section links the exact
 package version for the run after checking its CDN completion marker's commit against the web
