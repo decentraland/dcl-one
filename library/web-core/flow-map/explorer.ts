@@ -55,7 +55,6 @@ export const MACHINE_PATHS: Record<string, string> = {
   NotificationsPanel:
     "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
   GiftPicker: "library/ui/apps/hud/features/gifting/GiftPicker.tsx",
-  ShopPanel: "library/ui/apps/hud/features/sidebar/panels/ShopPanel.tsx",
   InWorldShop: "library/ui/apps/shop/InWorldShop.tsx",
   CreditsTopUpPanel:
     "library/ui/apps/hud/features/credits/CreditsTopUpPanel.tsx",
@@ -1298,6 +1297,8 @@ export const SECTIONS: FlowSection[] = [
             chain: "gift-received",
             items: [
               auto("gift received"),
+              outcome("gift toast", { sub: "top centre \u{B7} 5 s" }),
+              click("toast or its notification"),
               node("modal", "GIFT RECEIVED"),
               click("GO TO BACKPACK"),
               node("jump", "backpack", { href: "#avatar" }),
@@ -1312,7 +1313,7 @@ export const SECTIONS: FlowSection[] = [
     id: "shop",
     num: "08",
     title: "Shop, Credits & Tips",
-    machines: ["ShopPanel", "InWorldShop", "CreditsTopUpPanel", "DonatePanel"],
+    machines: ["InWorldShop", "CreditsTopUpPanel", "DonatePanel"],
     blurb:
       "On /play the Shop runs in-world: the engine\u{2019}s avatar preview wears what you select, and Credits purchases go through the web shell, which holds the wallet. Resales, anything not sold in Credits, and hosts without the in-world Shop open the web Shop instead.",
     tracks: [
@@ -1321,10 +1322,6 @@ export const SECTIONS: FlowSection[] = [
         items: [
           state("WORLD"),
           click("rail Shop"),
-          state("SHOP PANEL", {
-            sub: "Credits balance \u{B7} BUY CREDITS \u{B7} FIND YOUR LOOK",
-          }),
-          click("EXPLORE WEARABLES"),
           state("SHOP PAGE", {
             sub: "avatar preview \u{B7} catalogue \u{B7} cart",
           }),

@@ -58,11 +58,12 @@ describe('connectivity feedback', () => {
     expect(button).toBeEnabled()
   })
 
-  it('exits through the session action and shows scoped denial separately', async () => {
+  it('exits through the given action, keeps the dialog up meanwhile, and shows scoped denial separately', async () => {
     const exit = vi.fn()
     const { unmount } = render(<><PopupHost /><ConnectivityFeedback state={{ connectionLost: true, probing: false, sessionEnded: false, rooms: [] }} retry={vi.fn()} exit={exit} /></>)
     await userEvent.click(screen.getByRole('button', { name: 'Exit Application' }))
     expect(exit).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
     unmount()
     render(<><PopupHost /><ConnectivityFeedback state={{ connectionLost: false, probing: false, sessionEnded: false, rooms: [{ scope: 'scene', state: 'denied' }] }} retry={vi.fn()} exit={exit} /></>)
     expect(screen.getByRole('status')).toHaveTextContent('Scene room: access denied')

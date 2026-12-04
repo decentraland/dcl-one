@@ -15,9 +15,10 @@ const STATES: Record<string, string> = {
 /** The engine retries the scene room by itself and play goes on without it, so its drops sit in a corner. */
 const QUIET_SCENE = new Set(['reconnecting', 'failed', 'disconnected', 'not_connected'])
 
-/** The engine owns the dialog lifetime; recovery retracts it without signing out. A scene room
- *  denied for a scene or world ban (`sceneBanned`) says nothing here: the ban notice and the
- *  minimap's mark already tell why. */
+/** The engine owns the dialog lifetime; recovery retracts it without signing out. Exit Application
+ *  leaves the Explorer, as the loading's Connection Error does, so the dialog stays up meanwhile.
+ *  A scene room denied for a scene or world ban (`sceneBanned`) says nothing here: the ban notice
+ *  and the minimap's mark already tell why. */
 export function ConnectivityFeedback({ state, retry, exit, sceneBanned = false }: {
   state: ConnectivityState | null; retry: () => void | Promise<void>; exit: () => void; sceneBanned?: boolean
 }) {
@@ -32,6 +33,7 @@ export function ConnectivityFeedback({ state, retry, exit, sceneBanned = false }
       title: 'Connection Lost',
       description: 'You appear to be offline. Please check your internet connection and retry.',
       exit: () => actions.current.exit(),
+      stayOnExit: true,
       retry: { label: 'Retry', run: () => actions.current.retry() }
     })
     return dismiss

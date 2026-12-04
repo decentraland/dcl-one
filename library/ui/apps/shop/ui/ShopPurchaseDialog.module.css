@@ -75,6 +75,14 @@
   color: var(--text);
   font-weight: var(--fw-bold);
 }
+/* A mainnet NAME transaction's Etherscan link, under its step's text. */
+.txLink {
+  align-self: center;
+  color: var(--text);
+  font-size: var(--type-16);
+  line-height: 1.5;
+  text-decoration: underline;
+}
 /* A simulated NAME purchase's note, in gold under what the step shows. */
 .simulation {
   width: 100%;

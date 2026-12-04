@@ -7,10 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 
 import salesEmptyArt from "@/features/shop/components/empty-art/sales-empty.svg?url";
 import { CHAIN } from "@shop/model/chain";
 import { BOOK } from "@shop/payment/fixtures";
-import { resetArchivedBidsForTests } from "@ui/shop/market/store/archivedBids";
-import { FIXTURE_NOW, LEGACY_BID_ROW, MADE_BIDS, MANA, nftRow, OWNED_NAMES, OWNED_WEARABLES, RECEIVED_BIDS } from "@ui/shop/market/fixtures";
+import { resetArchivedBidsForTests } from "@/features/shop/market/store/archivedBids";
+import { FIXTURE_NOW, LEGACY_BID_ROW, MADE_BIDS, MANA, nftRow, OWNED_NAMES, OWNED_WEARABLES, RECEIVED_BIDS } from "@/features/shop/market/fixtures";
 import { COLLECTION_V2_ABI, ERC20_ABI, ERC721_ABI, latestOffChainMarketplace, MARKETPLACE_ABI, manaToken } from "@shop/market/lib/contracts";
-import { fakeChain, fakeWallet, type FakeRoute } from "@ui/shop/market/testing";
+import { fakeChain, fakeWallet, type FakeRoute } from "@/features/shop/market/testing";
 import { mountShop } from "./market-test-harness";
 import { primeRemoteFlags } from "@dcl/one-ui/apps/shop/remote-flags";
 
@@ -81,7 +81,10 @@ describe("My items", () => {
       vi.unstubAllGlobals();
     });
     const m = mountShop({ path: "/shop/my-items?section=land", who: "web3", routes: [nfts(), importable(0)], marketplace: null });
-    expect(await screen.findByText("Loading your items…")).toBeInTheDocument();
+    // The page's frame with the grid's skeleton cards, announced as loading, never a spinner.
+    const loading = await screen.findByRole("status", { name: "Loading your items…" });
+    expect(within(loading).getAllByTestId("skeleton-card").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("my-items-browse")).toBeInTheDocument();
     expect(m.shop.requests.some((r) => r.url.pathname.endsWith("/v1/nfts"))).toBe(false);
   });
 
@@ -91,7 +94,7 @@ describe("My items", () => {
     expect(m.shop.requests).toHaveLength(0);
   });
 
-  it("lists owned wearables with their MANA listing price, never a credit price, and the manage actions", async () => {
+  it("lists owned wearables with their MANA listing price, never a credit price, and VIEW to the token's page", async () => {
     const m = mountShop({ path: "/shop/my-items", who: "web3", routes: [nfts(), importable(0)] });
     const tiles = await screen.findAllByTestId("shop-asset-tile");
     expect(tiles).toHaveLength(3);
@@ -99,8 +102,10 @@ describe("My items", () => {
     expect(listed.getByTestId("shop-asset-price")).toHaveTextContent("12.5");
     expect(listed.getByTestId("shop-asset-price")).toHaveTextContent("MANA");
     expect(document.body.textContent).not.toMatch(/credit/i);
-    expect(listed.getByRole("link", { name: "Update price" })).toHaveAttribute("href", `/shop/token/${BOOK.collection}/105312/sell`);
-    expect(listed.getByRole("link", { name: "Remove from sale" })).toHaveAttribute("href", `/shop/token/${BOOK.collection}/105312/cancel`);
+    // The card is the catalogue's: VIEW on hover opens the token's page, which holds Sell, Transfer and the rest.
+    expect(listed.getByTestId("card-view")).toHaveAttribute("href", `/shop/token/${BOOK.collection}/105312`);
+    expect(listed.queryByRole("link", { name: "Update price" })).toBeNull();
+    expect(listed.queryByRole("link", { name: "Remove from sale" })).toBeNull();
     fireEvent.click(screen.getByRole("radio", { name: "On Sale" }));
     await waitFor(() => expect(m.shop.requests.some((r) => r.url.searchParams.get("isOnSale") === "true")).toBe(true));
   });

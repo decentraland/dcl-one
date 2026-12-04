@@ -4,15 +4,15 @@ import { describe, expect, it } from 'vitest'
 import type { Hex } from 'viem'
 import { decodeAbiParameters, encodeAbiParameters, encodeFunctionData, getAbiItem, maxUint256, parseAbi } from 'viem'
 import { COLLECTION_STORE_ABI, ERC20_ABI } from '@shop/checkout/chain/abi'
-import { requireContracts } from '@ui/shop/checkout/chain/contracts'
-import { metaTxTypedData } from '@ui/shop/checkout/chain/metatx'
-import { createFakeWallet, creatorTrade } from '@ui/shop/checkout/fakes'
-import { buildStoreUseCreditsArgs, buildUseCreditsArgs, encodeUseCredits, type SpendableCredit, type StoreItemToBuy, type UseCreditsArgs } from '@ui/shop/checkout/purchase/encoding'
+import { requireContracts } from '@dcl/one-ui/apps/shop/checkout/chain/contracts'
+import { metaTxTypedData } from '@dcl/one-ui/apps/shop/checkout/chain/metatx'
+import { createFakeWallet, creatorTrade } from '@dcl/one-ui/apps/shop/checkout/fakes'
+import { buildStoreUseCreditsArgs, buildUseCreditsArgs, encodeUseCredits, type SpendableCredit, type StoreItemToBuy, type UseCreditsArgs } from '@dcl/one-ui/apps/shop/checkout/purchase/encoding'
 import { BOOK, ITEM } from '@shop/payment/fixtures'
 import { ADDRESS, OPERATION_STATES, parseBuyNameRequest, parseBuyRequest, parseCartAck, parseLines, parseOperationEvent, SHOP_EVENT, SHOP_PROTOCOL } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { AMOY_ADD_PARAMS } from '@shop/checkout/chain/wallet-network'
 import { guardedProvider, type PurchaseIntent } from '../shell/shop/walletGuard'
-import { RefusedBeforeWallet } from '@ui/shop/checkout/chain/wallet'
+import { RefusedBeforeWallet } from '@dcl/one-ui/apps/shop/checkout/chain/wallet'
 
 const BUYER = BOOK.buyer.toLowerCase()
 const OTHER = '0x' + 'cc'.repeat(20)
@@ -34,6 +34,12 @@ describe('the shop.buy request', () => {
     expect(parseBuyRequest({ ...ok, cart: true }).cart).toBe(true)
     expect(parseBuyRequest({ ...ok, cart: true, receipts: true }).receipts).toBe(true)
     expect(() => parseBuyRequest({ ...ok, receipts: 'yes' })).toThrow()
+    // The cart's stamp, only on a cart request, as a bounded id.
+    expect(parseBuyRequest({ ...ok, cart: true, receipts: true, cartStamp: 'stamp-0001-abc' }).cartStamp).toBe('stamp-0001-abc')
+    expect(() => parseBuyRequest({ ...ok, cartStamp: 'stamp-0001-abc' })).toThrow(/cartStamp/)
+    expect(() => parseBuyRequest({ ...ok, cart: true, cartStamp: 'no' })).toThrow(/cartStamp/)
+    expect(() => parseBuyRequest({ ...ok, cart: true, cartStamp: 7 })).toThrow(/cartStamp/)
+    expect(() => parseBuyRequest({ ...ok, cart: true, cartStamp: 'a'.repeat(65) })).toThrow(/cartStamp/)
     const cart = parseBuyRequest({ ...ok, items: [line, { ...line, itemId: '8', quantity: 3 }, { ...line, contract: '0x' + 'cd'.repeat(20) }] })
     expect(cart.items.map((l) => `${l.itemId}x${l.quantity}`)).toEqual(['7x1', '8x3', '7x1'])
     expect(() => parseBuyRequest({ ...ok, input: 'touch' })).toThrow()
@@ -76,7 +82,7 @@ describe('the shop.buyName request', () => {
 
   it('admits the NAME as typed, the mode the shell said, and how CLAIM NAME was pressed', () => {
     expect(parseBuyNameRequest(ok)).toEqual(ok)
-    expect(parseBuyNameRequest({ ...ok, mode: 'live' }).mode).toBe('live')
+    expect(parseBuyNameRequest({ ...ok, mode: 'live', method: 'mana' }).mode).toBe('live')
     expect(parseBuyNameRequest({ ...ok, input: 'pointer' }).input).toBe('pointer')
     expect(parseBuyNameRequest({ ...ok, name: 'ab' }).name).toBe('ab')
     expect(parseBuyNameRequest({ ...ok, name: 'Abcdefghij12345' }).name).toBe('Abcdefghij12345')
@@ -99,7 +105,8 @@ describe('the shop.buyName request', () => {
     ['a dot', { ...ok, name: 'mojito.dcl.eth' }],
     ['a NAME that isn’t text', { ...ok, name: 7 }],
     ['another version', { ...ok, v: 2 }],
-    ['MANA', { ...ok, method: 'mana' }],
+    ['simulated MANA', { ...ok, method: 'mana' }],
+    ['live Credits', { ...ok, mode: 'live' }],
     ['another input', { ...ok, input: 'touch' }],
     ['nothing', null]
   ])('refuses %s', (_, params) => {

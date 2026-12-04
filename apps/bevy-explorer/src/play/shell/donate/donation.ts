@@ -14,17 +14,17 @@
 // checked again here on every open, not only in the capabilities the HUD reads.
 
 import type { ReviewToken } from '@shop/model/review'
-import type { Eip1193Provider } from '@ui/data/auth/wallet'
-import { catalystBase, forwardFailure, getJSON, sendJSON } from '@ui/data/catalyst/client'
+import type { Eip1193Provider } from '@web-core/auth/eip1193'
+import { catalystBase, forwardFailure, getJSON, sendJSON } from '@web-core/catalyst/client'
 import { fetchProfile, mapProfile, profileFaceUrl } from '@web-core/catalyst/profile'
 import { encodeManaTransfer, fetchTipTarget, manaToWei, TIP_DELIVERY_WINDOW_MS, TIP_FORWARD_PATH, type TipTarget } from './manaTip'
-import { settlementChainId } from '@ui/shop/checkout/chain/config'
-import { readRemoteFlags } from '@ui/shop/discovery/lib/remoteFlags'
+import { settlementChainId } from '@dcl/one-ui/apps/shop/checkout/chain/config'
+import { readRemoteFlags } from '@dcl/one-ui/apps/shop/remote-flags'
 import { manaToken, type ContractData } from '@shop/market/lib/contracts'
-import { readManaBalance } from '@ui/shop/market/lib/mana'
-import { MetaTransactionError, readNonce, sendMetaTransaction } from '@ui/shop/market/lib/metaTx'
-import { rpc } from '@ui/shop/market/lib/rpc'
-import { isTxReverted, waitForReceipt } from '@ui/shop/market/lib/tx'
+import { readManaBalance } from '../../../../../sites/src/features/shop/market/lib/mana'
+import { MetaTransactionError, readNonce, sendMetaTransaction } from '../../../../../sites/src/features/shop/market/lib/metaTx'
+import { rpc } from '../../../../../sites/src/features/shop/market/lib/rpc'
+import { isTxReverted, waitForReceipt } from '../../../../../sites/src/features/shop/market/lib/tx'
 import type { ChainId } from '@shop/model/chain'
 import { loginExpired, rootAddress, type StoredLogin } from '@explorer-core/features/auth/sso'
 import { forwardUntil } from '@explorer-core/features/donate/tip'
@@ -117,7 +117,8 @@ export interface ShellDonateServices {
   forward(hash: string, login: StoredLogin): Promise<void>
   sleep(ms: number): Promise<void>
   now(): number
-  accountUrl(): string
+  /** Where BUY MANA leads: the account's wallets, with its MANA balances. */
+  walletsUrl(): string
   supportUrl(): string
 }
 
@@ -249,7 +250,7 @@ const LIVE: ShellDonateServices = {
   },
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now: () => Date.now(),
-  accountUrl: () => siteUrl('/account'),
+  walletsUrl: () => siteUrl('/account/wallets'),
   supportUrl: () => siteUrl('/help')
 }
 
@@ -723,7 +724,7 @@ export function createShellDonate(deps: ShellDonateDeps): ShellDonate {
     const toForm = (amount?: string, error?: string): void =>
       show({ ...form, ...(amount ? { amount } : {}), ...(error ? { error } : {}) }, {
         onSend: (a) => void send(a),
-        onBuyMana: () => deps.openExternal(svc.accountUrl())
+        onBuyMana: () => deps.openExternal(svc.walletsUrl())
       })
     const failed = (amount: string): void =>
       show({ step: 'failed' }, {

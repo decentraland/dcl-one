@@ -100,9 +100,7 @@ use crate::{
 };
 use common::{
     asset_cache::{clean_asset_cache, AssetCache},
-    structs::{
-        AppConfig, AttachPoints, Clips, EmoteCommand, EmoteMask, PrimaryUser, SessionGraphics,
-    },
+    structs::{AppConfig, AttachPoints, Clips, EmoteCommand, EmoteMask, PrimaryUser},
     util::{SceneSpawnerPlus, TryPushChildrenEx},
 };
 #[cfg(feature = "explorer")]
@@ -144,7 +142,7 @@ use scene_runner::{
 };
 
 use crate::{
-    animate::{AvatarAnimPlayer, LOWER_BODY_BONES, LOWER_BODY_MASK_GROUP},
+    animate::{AvatarAnimPlayer, EmoteProp, LOWER_BODY_BONES, LOWER_BODY_MASK_GROUP},
     material_cache::{bounds_bits, AvatarMaskKey, AvatarMatKey, BoundsBits},
 };
 #[cfg(feature = "explorer")]
@@ -187,8 +185,6 @@ impl Plugin for AvatarRenderPlugin {
         app.add_event::<AvatarLoadReport>();
         // the emote lifecycle feed; comms and the emote report add it too, idempotently
         app.add_event::<common::structs::EmoteLifecycleEvent>();
-        // the session's Max Avatars; the Explorer's settings initialise it too
-        app.init_resource::<SessionGraphics>();
         // read by emote playback; the Explorer's input crate initialises it too
         app.init_resource::<common::structs::SceneDrivenAnimationFeedback>();
         app.add_plugins(processing_timing::AvatarProcessingTimingPlugin);
@@ -2507,6 +2503,34 @@ fn scale_below(
     Some(scale)
 }
 
+/// The first entity under `root`, `root` included, whose lowercased name is `target_lower`,
+/// depth first and skipping the emote props under it (`EmoteProp`), which carry an armature of
+/// their own: how the IK rigs find the avatar's bones.
+pub(crate) fn find_bone(
+    root: Entity,
+    target_lower: &str,
+    children: &Query<&Children>,
+    names: &Query<&Name>,
+    props: &Query<(), With<EmoteProp>>,
+) -> Option<Entity> {
+    if props.contains(root) {
+        return None;
+    }
+    if let Ok(name) = names.get(root) {
+        if name.as_str().to_lowercase() == target_lower {
+            return Some(root);
+        }
+    }
+    if let Ok(kids) = children.get(root) {
+        for k in kids {
+            if let Some(found) = find_bone(*k, target_lower, children, names, props) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 /// How far a skinned mesh reaches above the head bone, along that bone and in its units, read
 /// from the skin's bind pose. Nothing for a mesh not skinned to a head bone.
 fn top_above_head(
@@ -2597,12 +2621,11 @@ fn set_avatar_visibility(
     shown: Query<&InheritedVisibility>,
     player: Query<&GlobalTransform, With<PrimaryUser>>,
     config: Res<AppConfig>,
-    session: Res<SessionGraphics>,
 ) {
     let Ok(player_pos) = player.single().map(|gt| gt.translation()) else {
         return;
     };
-    let max_avatars = session.max_avatars(&config);
+    let max_avatars = config.avatar_cap();
 
     // an avatar whose player is hidden for another reason (a block or ban, an avatar modifier
     // area, its scene) draws nothing, so it takes no slot from one that would show. The cap
