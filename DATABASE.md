@@ -556,6 +556,30 @@ account. The rows are disposable; a database crash, a failover or a restore
 empties the table and re-opens each budget once. The table arrives through the additive object pass, and the TS
 importer does not read or write it.
 
+## Remote content deny lists
+
+`content.denylist_remote_source` (`source`, `fetched_at`) and
+`content.denylist_remote` (`source`, `id`; primary key both, the id rows deleted
+with their source) hold the lists of `DENYLIST_URLS` as the node last fetched
+them. Content owns both; no other area reads them. `source` is the SHA-256 of
+the list's URL, never the URL, whose query may carry a credential. A source row
+with no id rows is a list that answered empty; no source row is a list never
+fetched. They are a cache of upstream lists, not local authority, and never the
+operator's `content.denylist`.
+
+Workload. Writes: the leased `content-denylist-remote` job, as it takes the lease
+and every 120 seconds, replaces each URL's list in one transaction that checks
+the lease's fence before it commits (stamp the source, delete the ids the new
+list dropped, insert the ids it added: an unchanged list rewrites only the
+source row), then deletes the sources no configured URL names. A URL whose fetch
+fails keeps its rows. Reads: every `serve` process, at boot and every 30 seconds,
+one statement that returns the configured sources with their ids by the primary
+key. A list is a few hundred ids and at most 100,000 (`MAX_ENTRIES`). Invariant:
+a reader sees a list whole, the one fetch that stored it. A process that starts
+before a URL has a source row fetches that URL once into its own memory and
+stores nothing. The tables arrive through the additive object pass, and the TS
+importer does not read or write them.
+
 ## Social flags document
 
 Social's DAPPS flags are one row of `explore_api.feature_flags` (`app = 'dapps'`),
@@ -9193,8 +9217,9 @@ source that have no row yet, newest first:
   is never queued. An entity id in the operator's `content.denylist` (`id`, exact),
   or a pointer of the deployment in it (`lower(id)` against `lower(pointer)`,
   by `content_denylist_lower_id_idx`), is left out, so the hourly skip, sweep
-  and queue cycle does not run for it; the remote lists exist only in the
-  node's memory and are checked at the claim.
+  and queue cycle does not run for it; the remote lists are not read by this
+  query (`content.denylist_remote` feeds the process's projection) and are
+  checked at the claim.
 - Worlds: `worlds.world_scenes` rows with `mirror_source IS NULL`: a replaced or
   undeployed scene has no row and a mirrored one has a source. A scene of a
   world with `worlds.worlds.blocked_since` set (an operator's block) is left out
