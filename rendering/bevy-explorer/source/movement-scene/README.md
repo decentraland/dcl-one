@@ -34,15 +34,15 @@ exist only inside the engine, so the bundle replaces them with empty modules. A 
 scene's logic through its exported functions: the vertical model's state and step
 (`src/vertical.ts`), the gait each key moves at under an input modifier (`src/parameters.ts`), the
 reply's horizontal velocity and the move speed the animation reads (`src/horizontal.ts`), the
-animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), the
-animator's parameters as the scene derives them from the movement model, with the jump, glide and
-emote rules and the gait of a move the engine makes itself (`src/animation-parameters.ts`),
-that move's emote rule (`src/emote.ts`), the movement sounds each tick lists (`src/sounds.ts`),
-the locomotion effects' events, intervals and emitter pool (`src/locomotion-vfx.ts`), and the
-texels of the textures the scene draws itself (`tools/textures.ts`), as the engine reads them. A
-test also checks that the files in `assets/textures` are the tool's. CI fetches them from Git LFS
-for this check, so there it fails on a Git LFS pointer; elsewhere it skips one. It fails on any
-other file. `node tools/write-textures.ts` writes them again.
+animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), the animator's
+parameters as the scene derives them from the movement model, with the jump, glide and emote rules
+and the gait of a move the engine makes itself (`src/animation-parameters.ts`), that move's emote
+rule (`src/emote.ts`), the movement sounds each tick lists (`src/sounds.ts`), the locomotion
+effects' events, intervals and emitter pool (`src/locomotion-vfx.ts`), and the texels of the
+textures the scene draws itself (`tools/textures.ts`), as the engine reads them. A test also checks
+that the files in `assets/textures` are the tool's. CI fetches them from Git LFS for this check, so
+there it fails on a Git LFS pointer; elsewhere it skips one. It fails on any other file.
+`node tools/write-textures.ts` writes them again.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
@@ -76,8 +76,8 @@ The scene draws the local player's jump, landing and footstep dust and the air j
 SDK's `ParticleSystem`, and the glider's wind with tweened boxes (`src/locomotion-vfx.ts`), from the
 events of its own movement model:
 
-- dust where a jump leaves the ground, and where the avatar lands from more than 0.5 m (the landing
-  sound's event), each at most once every 0.25 s;
+- dust where a jump leaves the ground and where the avatar lands, on the ticks the jump and landing
+  sounds play (`src/sounds.ts`: a landing from more than 0.5 m), each at most once every 0.25 s;
 - a ring where an air jump starts, on its press, as its clip starts;
 - dust at a foot on each step of the walk, jog and run clips, on the tick its footstep sound plays:
   the step the sounds hear (`src/sounds.ts`), after their gates and least interval. The dust has no

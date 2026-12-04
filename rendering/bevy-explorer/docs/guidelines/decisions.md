@@ -1565,21 +1565,21 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     unity-explorer's play on the jump and landing clips' events, up to about 0.08 s later, a jump's
     by then 0.35 to 0.77 m up in the air.
   - The ring's 20 particles are thrown from a disc of 0.2 m, the outer ones level, not set on its
-    circle, and at 2.5 m/s, not unity-explorer's 2 m/s: they shrink and fade from their start, so
-    at 2 m/s the ring was last seen 0.8 to 1 m across, where unity-explorer's is seen 1.21 m across
-    0.18 s after the jump. At 2.5 m/s it is 1.15 m across three quarters into its 0.2 s. Its
-    lumps are 0.28 m, among the 0.25 to 0.35 m of unity-explorer's ring lumps.
+    circle, and at 2.5 m/s, not unity-explorer's 2 m/s. They shrink and fade from their start, so
+    they leave faster to spread while they are still seen to about the width of unity-explorer's
+    ring, seen 1.21 m across 0.18 s after the jump: 1.15 m across three quarters into their 0.2 s.
+    Its lumps are 0.28 m, among the 0.25 to 0.35 m of unity-explorer's ring lumps.
   - The dust and the ring are flat lumps, not lit dust meshes. The dust starts a light grey,
     0.85 opaque, so that over the ground it shows the grey of unity-explorer's shaded lumps (about
-    185, 192 and 204 in sRGB) where a white start showed bright white discs; the ring stays white
-    to its end, as unity-explorer's lumps do, where a light blue end showed them light blue within
-    0.1 s. The SDK's colour over a particle's life is linear, so they cannot stay opaque and then
-    fade: the dust fades to 0.4 opaque and the ring to 0.6, and three quarters into their life the
-    dust is half opaque and the ring 0.7. They shrink only to 0.6 (the dust) and 0.7 (the ring)
-    of their size, so they hold their shape near the ground as unity-explorer's lumps do; shrunk
-    to a fifth, they read as dots rising from the feet within 0.1 s.
-  - A landing puffs when the fall started more than 0.5 m above it, the landing sound's rule, so a
-    jump onto a ledge near its top puffs nothing.
+    185, 192 and 204 in sRGB), not a white disc; the ring stays white to its end, as
+    unity-explorer's lumps do. The SDK's colour over a particle's life is linear, so they cannot
+    stay opaque and then fade: the dust fades to 0.4 opaque and the ring to 0.6, and three quarters
+    into their life the dust is half opaque and the ring 0.7. They shrink only to 0.6 (the dust) and
+    0.7 (the ring) of their size, so they hold their shape near the ground as unity-explorer's lumps
+    do, rather than reading as dots rising from the feet.
+  - The dust plays on the jumps and landings the scene's sounds hear
+    (`movement-scene/src/sounds.ts`), so the sound and the dust share one rule: a landing puffs when
+    the fall started more than 0.5 m above it, so a jump onto a ledge near its top puffs nothing.
 - **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step whose
   sound plays (see "The local player's footsteps"), on that tick, with no least time of its own:
   the sounds' gates and interval hold the steps apart, as unity-explorer plays a step's sound and
@@ -1611,8 +1611,8 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     none up or down; its streaks, seen from the side, spread 6 to 10 degrees apart as their noise
     moves them. The random turn and tilt stand in for that noise, so the fan shows from the side.
   - A streak is a box 0.03 m across, not a trail turned to the camera at one width: one passing
-    near the camera shows wider than the far ones. At 0.045 m a streak 2 to 3 m from the camera
-    read as a wide grey band.
+    near the camera shows wider than the far ones. It is as thin as the far streaks look, so one 2
+    to 3 m from the camera stays a line, not a wide grey band.
   - Each streak is straight, takes its alpha (0 at its ends, 0.5 in its middle) from a texture
     along it and fades by thinning, where unity-explorer's trails follow their particles' slight
     noise and fade by colour over the particle's life.
