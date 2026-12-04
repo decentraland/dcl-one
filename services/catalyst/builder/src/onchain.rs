@@ -156,7 +156,7 @@ pub async fn collections_under_review(
     match queue(pool, clock, chain_id).await {
         Ok(rows) => rows,
         Err(error) => {
-            tracing::warn!(
+            tracing::error!(
                 %error,
                 "builder curation queue: the catalogue read failed; answering the committee alone"
             );
@@ -185,7 +185,7 @@ async fn queue(
         .into_iter()
         .map(|row| {
             let newest = latest.remove(&row.contract_address);
-            if matches!(newest, Some(Newest::Unknown) | None) {
+            if matches!(newest, Some(Newest::Unknown)) {
                 unsettled.push(row.contract_address.clone());
             }
             review_row_out(row, newest)
