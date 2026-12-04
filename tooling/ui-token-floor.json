@@ -553,7 +553,7 @@
   },
   "library/ui/apps/sites/profile/ProfileCommunities.module.css": {
     "primitives": 0,
-    "tokens": 27
+    "tokens": 7
   },
   "library/ui/apps/sites/profile/ProfileFrame.module.css": {
     "primitives": 0,

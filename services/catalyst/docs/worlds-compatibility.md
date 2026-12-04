@@ -373,7 +373,9 @@ A difference not listed here is a gap, not a decision.
   /64), not `cf-connecting-ip`. Deploys and settings uploads share one
   per-source budget (`MAX_CONCURRENT_UPLOADS_PER_SOURCE`,
   `MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE`, the latter defaulting to one
-  maximum-size upload).
+  maximum-size upload). Each process applies its share of both among
+  `FLEET_API_PROCESSES`, the bytes never below one maximum-size upload, so
+  the default byte budget is not divided.
 - **Per-world limits** come from `MAX_PARCELS`, `MAX_FILE_COUNT` and the
   `worlds.world_limit_overrides` table; there is no `WHITELIST_URL`. Only a
   row with a size takes the world out of its owner's storage allowance; a
