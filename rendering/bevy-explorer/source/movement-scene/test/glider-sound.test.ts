@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import { AnimationParameters } from '../src/animation-parameters'
 import { Animator, Pose } from '../src/animator'
 import { CHARACTER_ANIMATOR } from '../src/character-animator'
-import { GLIDER_SOUNDS, GliderSound, GliderSoundFrame, gliderCloseClipStarts } from '../src/glider-sound'
+import { engine } from '@dcl/sdk/ecs'
+import { GLIDER_SOUNDS, GliderSound, GliderSoundFrame, gliderCloseClipStarts, gliderLoopSources } from '../src/glider-sound'
 import { GlideProp } from '../src/vertical'
 import { DT, Player } from './player'
 
@@ -148,4 +149,16 @@ test('the loops fade out while the glider closes and keep their level for the ne
   assert.equal(frame.moving.volume, 0)
   frame = sound.update(GlideProp.GLIDING, 6, 0, 0.125)
   assert.ok(Math.abs(frame.moving.volume - 0.64 * 0.5) < 1e-9, `moving at ${frame.moving.volume} on reopening`)
+})
+
+test('the loops play at the player, around the glider over its head, not at constant volume across the scene', () => {
+  const sources = gliderLoopSources(engine.PlayerEntity)
+  assert.deepEqual(sources.map((s) => s.audioSource.audioClipUrl), [GLIDER_SOUNDS.idle, GLIDER_SOUNDS.moving])
+  for (const { audioSource, transform } of sources) {
+    assert.deepEqual(audioSource, { audioClipUrl: audioSource.audioClipUrl, loop: true, playing: false, volume: 0, global: false })
+    assert.equal(transform.parent, engine.PlayerEntity)
+    assert.equal(transform.position.x, 0)
+    assert.equal(transform.position.z, 0)
+    assert.ok(transform.position.y > 1 && transform.position.y < 3, `loop at ${transform.position.y} m above the feet`)
+  }
 })

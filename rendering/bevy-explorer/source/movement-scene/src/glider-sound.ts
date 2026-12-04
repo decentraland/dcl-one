@@ -1,7 +1,9 @@
 // The glider's sound: a one-shot as the glider starts opening and another as it starts closing, and two loops, idle
 // and moving, that play from the opening until the glider has closed. While it glides, the loops fade in and the
 // moving loop takes over from the idle one as the glide speeds up.
-// No ECS here: the scene (index.ts) publishes the one-shots with the avatar's animation and the loops as AudioSources.
+// No ECS writes here: the scene (index.ts) publishes the one-shots with the avatar's animation and creates the loops'
+// sources (gliderLoopSources).
+import { Entity, PBAudioSource } from '@dcl/sdk/ecs'
 import { Pose } from './animator'
 import { GLIDER_CLOSE_CLIPS } from './character-animator'
 import { GlideProp } from './glide-prop'
@@ -20,7 +22,20 @@ const GLIDER_LEVEL_TIME = 1;
 // s for the loops to fade all the way in once the glider glides, or out once it stops gliding
 const GLIDER_FADE_TIME = 0.25;
 
+// m above the player's origin, at its feet, at which the loops play: around the glider over the avatar's head
+const GLIDER_LOOP_HEIGHT = 2;
+
 export type GliderLoop = { playing: boolean; volume: number };
+export type GliderLoopSource = { audioSource: PBAudioSource; transform: { parent: Entity; position: { x: number; y: number; z: number } } };
+
+// The idle and moving loops' sources, stopped and silent: positional, on an entity the engine keeps on `player` around
+// the glider, so they fade with distance and pan with the camera as the one-shots at the avatar do.
+export function gliderLoopSources(player: Entity): GliderLoopSource[] {
+  return [GLIDER_SOUNDS.idle, GLIDER_SOUNDS.moving].map((audioClipUrl) => ({
+    audioSource: { audioClipUrl, loop: true, playing: false, volume: 0, global: false },
+    transform: { parent: player, position: { x: 0, y: GLIDER_LOOP_HEIGHT, z: 0 } },
+  }));
+}
 export type GliderSoundFrame = { oneShots: string[]; idle: GliderLoop; moving: GliderLoop };
 
 // Whether the base layer's pose of this tick starts a clip with the glider closing.

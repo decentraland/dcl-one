@@ -12,7 +12,7 @@ import { endEmoteOnInput } from './emote';
 import { Animator, Pose } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
-import { GLIDER_SOUNDS, GliderLoop, GliderSound, gliderCloseClipStarts } from './glider-sound';
+import { GliderLoop, GliderSound, gliderCloseClipStarts, gliderLoopSources } from './glider-sound';
 import { AvatarSounds } from './sounds';
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
@@ -186,15 +186,16 @@ function selectAnimation(): MovementAnimation {
 // --- Glider sound ---
 // The glider's one-shots go out with the avatar's animation, so they play on the avatar's audio with the glider's
 // clips. Its idle and moving loops are AudioSources of the scene: their volume changes every tick, which the
-// animation's one-shots cannot do. They play at constant volume (`global`), as the avatar is near the camera.
+// animation's one-shots cannot do. They play for the local player only, on purpose: other players hear the one-shots.
 const gliderSound = new GliderSound();
 const gliderLoops: { entity: Entity; written: GliderLoop }[] = [];
 
 // The loops' sources exist from the start, stopped, so their clips are loaded before the first glide.
 function initGliderLoops() {
-  for (const audioClipUrl of [GLIDER_SOUNDS.idle, GLIDER_SOUNDS.moving]) {
+  for (const { audioSource, transform } of gliderLoopSources(engine.PlayerEntity)) {
     const entity = engine.addEntity();
-    AudioSource.create(entity, { audioClipUrl, loop: true, playing: false, volume: 0, global: true });
+    Transform.create(entity, transform);
+    AudioSource.create(entity, audioSource);
     gliderLoops.push({ entity, written: { playing: false, volume: 0 } });
   }
 }

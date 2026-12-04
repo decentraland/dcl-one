@@ -38,8 +38,8 @@ animator and its state machine (`src/animator.ts`, `src/character-animator.ts`),
 parameters as the scene derives them from the movement model, with the jump, glide and emote rules
 and the gait of a move the engine makes itself (`src/animation-parameters.ts`), that move's emote
 rule (`src/emote.ts`), the movement sounds each tick lists (`src/sounds.ts`), and the glider's
-sound: its one-shots, timed with the clips that open and close the glider, and the volumes of its
-loops (`src/glider-sound.ts`).
+sound: its one-shots, timed with the clips that open and close the glider, and its loops, their
+volumes and where they play (`src/glider-sound.ts`).
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
