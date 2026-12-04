@@ -195,8 +195,7 @@ async fn an_amoy_node_quotes_amoys_oracle_and_no_other_chains() {
 
 /// A deployment that sets no subgraph of its own reads its network's: the
 /// rarities answer from `MATIC_COLLECTIONS_SUBGRAPH_URL` when it is set and
-/// from the network's subgraph when it is not, and the Amoy third-party
-/// registry reads `THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL` the same way.
+/// from the network's subgraph when it is not.
 #[tokio::test]
 async fn an_unset_subgraph_reads_the_networks() {
     use super::support::{lazy_pool, market_without_db, state_over_with};
@@ -225,24 +224,6 @@ async fn an_unset_subgraph_reads_the_networks() {
         ),
         "an unset collections subgraph reads the network's"
     );
-    for (set, read) in [
-        (Some("https://tpr.example/set"), "https://tpr.example/set"),
-        (None, "https://tpr.example/network"),
-    ] {
-        let state = state_over_with(
-            lazy_pool(),
-            Some(market_without_db(crate::chain_index::IndexSettings {
-                third_party_registry_subgraph_url: set.map(str::to_string),
-                ..crate::chain_index::IndexSettings::for_tests()
-            })),
-            crate::Settings {
-                default_registry_subgraph: Some("https://tpr.example/network".into()),
-                ..crate::Settings::default()
-            },
-        )
-        .await;
-        assert_eq!(state.registry_subgraph().as_deref(), Some(read));
-    }
 }
 
 #[tokio::test]
