@@ -399,6 +399,13 @@ fn the_machines_time_zone_is_one_the_host_has() {
     let resolved = host
         .answer(r#"{"kind":"DateTimeFormat","locales":[],"options":{},"method":"resolvedOptions","args":[]}"#)
         .expect("a formatter in the machine's zone");
+    // the host says a zone by its canonical name, which for `Etc/UTC` is `UTC`
+    let named = host
+        .answer(&format!(
+            r#"{{"kind":"DateTimeFormat","locales":[],"options":{{"timeZone":"{zone}"}},"method":"resolvedOptions","args":[]}}"#
+        ))
+        .expect("a formatter that names the machine's zone");
     let resolved: serde_json::Value = serde_json::from_str(&resolved).expect("JSON");
-    assert_eq!(resolved["timeZone"], zone.as_str());
+    let named: serde_json::Value = serde_json::from_str(&named).expect("JSON");
+    assert_eq!(resolved, named);
 }
