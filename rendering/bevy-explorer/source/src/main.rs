@@ -9,7 +9,6 @@ use std::{
     sync::OnceLock,
 };
 
-#[cfg(feature = "performance-profiler")]
 use bevy::log::tracing_subscriber::{Layer, Registry};
 use bevy::{
     app::AppExit,
