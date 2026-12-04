@@ -1855,10 +1855,13 @@ class PublicationTest(unittest.TestCase):
         # the optional package publishes after the required ones and never stops the launcher
         publish = (workflows / 'bevy-explorer-headless.yml').read_text()
         required, optional, pin = (publish.index(line) for line in (
-            '            publish "$tgz"\n', '            publish "$tgz" || publish "$tgz" || leave_out ', '--revision "$REVISION" "${unpublished[@]}"'))
+            '            publish "$tgz"\n', '            publish "$tgz" || publish "$tgz" || [ "$(integrity_of "$(spec_of "$tgz")")" = "$(local_integrity "$tgz")" ] ||\n              leave_out ', '--revision "$REVISION" "${unpublished[@]}"'))
         self.assertLess(required, optional)
         self.assertLess(optional, pin)
         self.assertIn('            elif [[ "$spec" != *-linux-arm64@* ]]; then\n              pending+=("$tgz")\n', publish)
+        # a launcher published without the optional package never gains it, whether the package exists or not
+        self.assertIn('            elif [[ "$spec" == *-linux-arm64@* ]] && [ -n "$launcher_pins" ] && '
+                      '! grep -qF "${spec%@*}" <<< "$launcher_pins"; then\n              leave_out ', publish)
         images = (workflows / 'bevy-explorer-images.yml').read_text()
         self.assertIn("\n    continue-on-error: ${{ matrix.product == 'headless' && matrix.arch == 'arm64' }}\n", images)
         self.assertIn("\n        timeout-minutes: ${{ matrix.product == 'headless' && matrix.arch == 'arm64' && 25 || 30 }}\n", images)

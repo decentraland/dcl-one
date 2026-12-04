@@ -91,12 +91,14 @@ jobs:
         # partly published version skips packages the registry already holds with these
         # exact bytes and refuses to continue past one that differs, before any write.
         # The optional Linux ARM64 package (headless-packages.py, OPTIONAL) publishes last. When
-        # that fails, or its launcher is already published, the launcher is pinned without it.
+        # that fails, or its launcher is already published without it, the launcher is pinned
+        # without it. A publish that reports a failure after the registry took it counts as published.
         env:
           DIST_TAG: ${{ github.event_name == 'workflow_dispatch' && 'latest' || 'next' }}
           REVISION: ${{ needs.source.outputs.sha || github.sha }}
         run: |
           set -euo pipefail
+          local_integrity() { echo "sha512-$(openssl dgst -sha512 -binary "$1" | base64 | tr -d '\n')"; }
           spec_of() { tar -xOf "$1" package/package.json | node -p 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); `${p.name}@${p.version}`'; }
           integrity_of() { corepack pnpm@12.21.0 view "$1" dist.integrity 2>/dev/null || true; }
           publish() { corepack pnpm@12.21.0 publish "$1" --access public --tag "$DIST_TAG" --no-git-checks; }
@@ -107,21 +109,23 @@ jobs:
             unpublished+=(--unpublished "${1%@*}")
           }
           launcher=$(node -p 'const p = require("./deploy/headless/launcher/package.json"); `${p.name}@${p.version}`')
+          # empty until the launcher of this version is published
+          launcher_pins=$(corepack pnpm@12.21.0 view "$launcher" optionalDependencies --json 2>/dev/null || true)
           pending=()
           optional=()
           for tgz in deploy/headless/artifacts/*.tgz; do
             spec=$(spec_of "$tgz")
-            integrity="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 | tr -d '\n')"
+            integrity=$(local_integrity "$tgz")
             published=$(integrity_of "$spec")
-            if [ "$published" = "$integrity" ]; then
-              echo "$spec is already published with these bytes; skipping"
-            elif [ -n "$published" ]; then
+            if [ -n "$published" ] && [ "$published" != "$integrity" ]; then
               echo "$spec is already published with different bytes" >&2
               exit 1
+            elif [[ "$spec" == *-linux-arm64@* ]] && [ -n "$launcher_pins" ] && ! grep -qF "${spec%@*}" <<< "$launcher_pins"; then
+              leave_out "$spec" "its launcher is already published without it"
+            elif [ -n "$published" ]; then
+              echo "$spec is already published with these bytes; skipping"
             elif [[ "$spec" != *-linux-arm64@* ]]; then
               pending+=("$tgz")
-            elif [ -n "$(integrity_of "$launcher")" ]; then
-              leave_out "$spec" "its launcher is already published without it"
             else
               optional+=("$tgz")
             fi
@@ -131,7 +135,8 @@ jobs:
           done
           for tgz in "${optional[@]+"${optional[@]}"}"; do
             # one retry: a transient failure would otherwise leave ARM64 out of this release for good
-            publish "$tgz" || publish "$tgz" || leave_out "$(spec_of "$tgz")" "its publish failed (npm rejects it until the first publish in apps/bevy-explorer/README.md is done)"
+            publish "$tgz" || publish "$tgz" || [ "$(integrity_of "$(spec_of "$tgz")")" = "$(local_integrity "$tgz")" ] ||
+              leave_out "$(spec_of "$tgz")" "its publish failed (npm rejects it until the first publish in apps/bevy-explorer/README.md is done)"
           done
           if [ "${#unpublished[@]}" -gt 0 ]; then
             python3 ../../../apps/bevy-explorer/headless-packages.py deploy/headless/artifacts deploy/headless/launcher/package.json \
