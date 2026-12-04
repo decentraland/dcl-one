@@ -6,6 +6,7 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import { renderSession, enterAsGuest, type FakeDriver, type Harness } from '../harness'
 import { openPopup, resetPopups, PopupHost } from '../../design'
 import { lockInput } from '@explorer-core/lib/inputLock'
+import { pending } from '@explorer-core/lib/analytics'
 import type { PhotoModeSnapshot, ShopRequestMessage } from '@explorer-core/engine/protocol'
 
 const host = vi.hoisted(() => ({ inWorldShop: true }))
@@ -42,13 +43,26 @@ describe('shop request domain', () => {
     expect(refusals(h.driver)).toEqual([])
   })
 
-  it('forgets the section once the Shop closes, and reports no menu page', async () => {
+  it('clears the scene section on close and records only player opens with their entry surface', async () => {
     const h = await world()
+    const from = pending().length
+    const openings = () => pending().slice(from).filter((entry) => entry.event === 'shop_section_opened')
     h.driver.emit(NAMES)
     await waitFor(() => expect(h.session().shop.open).toBe(true))
-    act(() => h.session().shop.toggle())
+    expect(openings()).toEqual([])
+    act(() => h.session().shop.toggle('start_menu'))
     await waitFor(() => expect(h.session().shop.request).toBeNull())
     expect(h.driver.last('uiFocus')).toMatchObject({ kind: 'uiFocus', covered: false, menu: null })
+    expect(openings()).toEqual([])
+
+    act(() => h.session().shop.toggle('start_menu'))
+    expect(h.session().shop).toMatchObject({ open: true, request: null })
+    expect(openings().map((entry) => entry.properties.source)).toEqual(['start_menu'])
+
+    act(() => h.session().shop.toggle('lobby')) // closing the panel
+    expect(openings()).toHaveLength(1)
+    act(() => h.session().shop.toggle('lobby'))
+    expect(openings().map((entry) => entry.properties.source)).toEqual(['start_menu', 'lobby'])
   })
 
   it('reports the Shop a player opened by hand as the open menu page too', async () => {
