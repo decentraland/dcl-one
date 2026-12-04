@@ -93,7 +93,7 @@ Commands, as JSON objects with an `op`:
 | `item` | `urn` (or null), `bodyShape`, `skin`, `hair`, `eyes`, `keepHead` | the wearable shown on its own: a second avatar wearing only it, its body hidden (but the head, for a facial feature), framed once before `load` |
 | `boundaries` | `shown` | the scene boundaries: a cylinder 1 m round and 3 m tall on a grid floor, framed with the avatar |
 | `view` | `item`, `instant` | the item on its own, or the avatar wearing it; a switch glides the camera across and starts the view over. `instant` switches at once, keeping the turn, zoom and pan it leaves, and an instant switch back to that view puts them back |
-| `camera` | `alpha`, `beta` (radians), `radius` (m), `fov` (degrees), `orthographic`, `target[3]`, `autoRotate`, `autoRotateSpeed`, `interactive`, `lockAlpha`, `lockBeta` (the item view's vertical drag), `lockRadius`, `zoomMin`, `zoomMax`, `zoomStart` (factors over the framed view, closer is larger; a reset starts at `zoomStart`), `autoCenter` (bring a fitted subject's middle onto the view axis), `fitSubject` (fit the avatar whatever its size, the builder view) | the orbit camera; unset fields keep their value |
+| `camera` | `alpha`, `beta` (radians), `radius` (m), `fov` (degrees), `orthographic`, `target[3]`, `autoRotate`, `autoRotateSpeed`, `interactive`, `lockAlpha`, `lockBeta` (the item view's vertical drag), `lockRadius`, `zoomMin`, `zoomMax`, `zoomStart` (factors over the framed view, closer is larger; a reset starts at `zoomStart`), `autoCenter` (bring a fitted subject's middle onto the view axis), `fitSubject` (fit the avatar whatever its size, the builder view), `offset[3]` (metres across and up the screen and back from the subject, in every view, in place of the last offset and the drag pan; a reset or a view switch keeps it) | the orbit camera; unset fields keep their value |
 | `zoomBy` | `radius` (m) | a step in the Babylon preview's metres (its orbit stands 3.5 m off), positive pulls back, within the zoom range |
 | `background` | `color` (`#rrggbb` or null for transparent) | the clear colour |
 | `emote` | `urn` (a urn or a base emote name), `loop` | plays on the avatar |
@@ -177,6 +177,13 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   closest view, `wheelZoom` how far the wheel pulls back from it, `wheelStart` (100 the closest,
   50 by default) where the view starts, `zoomScale` extra zoom over the rest; `changeZoom` and
   `changeCameraPosition`'s radius step in Babylon's metres within that range;
+- its `panCamera({x, y, z})`: an absolute offset in metres, across and up the screen and back from
+  the subject, in every view, on top of the page's `offsetX/Y/Z`; each call replaces the last one
+  (missing axes are 0) and any right-drag pan, and the offset stays through updates and view
+  switches. It moves the view as far on screen as the renderer's does: its cameras stand 7 m off,
+  so the pull-back is scaled by the camera's distance over 7 m, and it scales the item of the item
+  view to a set size (its largest side to 70% of the narrower side of a 20 degree view at 7 m), so
+  the offset across the item view is scaled by the item's size over that one;
   `disableAutoCenter` aims at the subject's own origin (an avatar's feet) instead of its middle,
   the offsets acting from there;
 - its floor: the shadow catcher and, under it, the glow around the feet at the renderer's strength
@@ -215,7 +222,9 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   overlapping screenshots share one switch. A sized capture waits (up to 3 s) until the spring
   bones in view have come to rest, so hair switched into view is captured where it settles, not
   as it falls. A view change during that capture, and an update during any sized capture (the
-  latest one), reach the engine when the last capture ends, its wait included. Without a size,
+  latest one), reach the engine when the last capture ends, its wait included; so do the camera
+  calls (`changeZoom`, `panCamera`, `changeCameraPosition`) made while a capture holds the item
+  view, after the view is back, as the switch back puts the visitor's framing back. Without a size,
   the canvas as it is; an invalid size, one over 4096, or a request while loading fails as the
   renderer's does.
 - its metrics: `getMetrics()` counts the previewed wearable's own model, not the avatar, the

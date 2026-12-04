@@ -612,3 +612,43 @@ test('an item shown without a profile is worn by the male body', async () => {
   const female = await hatPage('&type=avatar&bodyShape=female');
   assert.equal(outfitOf(female.commands).at(-1).bodyShape, 'urn:decentraland:off-chain:base-avatars:BaseFemale');
 });
+
+test('panCamera puts the view at an absolute offset, each call replacing the last', async () => {
+  const page = await hatPage('&type=avatar');
+  const offsets = async (offset) => {
+    const from = page.commands.length;
+    page.request('scene', 'panCamera', [offset]);
+    await tick();
+    return page.commands.slice(from).filter((command) => command.op === 'camera').map((command) => command.offset);
+  };
+  assert.deepEqual(await offsets({ y: 0.5 }), [[0, 0.5, 0]]);
+  assert.deepEqual(await offsets({ y: 0.5 }), [[0, 0.5, 0]]);
+  assert.deepEqual(await offsets({ x: 0.3, z: 1 }), [[0.3, 0, 1]]);
+  assert.deepEqual(await offsets({ y: 0 }), [[0, 0, 0]]);
+  // the target the page frames with stays as it was
+  assert.equal(page.commands.filter((command) => command.op === 'camera' && 'offset' in command).some((command) => 'target' in command), false);
+});
+
+test('a camera call during a screenshot that holds the item view waits for the view to come back', async () => {
+  const page = await hatPage('');
+  const from = page.commands.length;
+  const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  page.request('scene', 'changeZoom', [0.15]);
+  page.request('scene', 'panCamera', [{ y: 0.3 }]);
+  page.request('scene', 'changeCameraPosition', [{ alpha: 0.5, radius: 1 }]);
+  await tick();
+  const during = page.commands.slice(from);
+  assert.equal(during.some((command) => command.op === 'zoomBy' || (command.op === 'camera' && ('offset' in command || 'alpha' in command))), false);
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  assert.equal(page.response(id).ok, true);
+  // the view goes back first, and the calls follow in order
+  const after = page.commands.slice(from + during.length);
+  const back = after.findIndex((command) => command.op === 'view');
+  assert.deepEqual(after[back], { op: 'view', item: false, instant: true });
+  const calls = after.slice(back).filter((command) => command.op === 'zoomBy' || (command.op === 'camera' && ('offset' in command || 'alpha' in command)));
+  assert.deepEqual(calls.map((command) => command.op === 'zoomBy' ? ['zoomBy', command.radius] : command.offset ? ['offset', command.offset] : ['alpha', command.alpha]),
+    [['zoomBy', -1.5], ['offset', [0, 0.3, 0]], ['alpha', 0.5], ['zoomBy', 1]]);
+});

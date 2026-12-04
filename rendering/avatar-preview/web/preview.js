@@ -142,6 +142,9 @@ const state = {
   // an update came meanwhile: it applies when the last of them ends, so it cannot reach an image
   captures: 0,
   heldUpdate: false,
+  // camera calls that came while a sized capture held the item view: the switch back puts the
+  // visitor's framing back, so they go to the engine after it
+  heldCamera: [],
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
   // emote events wait for `load`: a host expects the avatar before its animation
   loadSent: false,
@@ -683,9 +686,10 @@ const switcherAvailable = (o) => !o.disableSwitcher && !hidesControls(o);
 // item)
 const namesAvatar = (o) => !!(o.urns?.length || o.urls?.length || o.base64s?.length || o.profile);
 
-function sendCamera() {
-  const c = state.camera;
-  command({ op: 'camera', alpha: c.alpha, beta: c.beta, radius: c.radius, target: c.target });
+// a host's camera call, or, while a sized capture holds the item view, held until the view is back
+function cameraCall(cmd) {
+  if (state.itemShots > 0) state.heldCamera.push(cmd);
+  else command(cmd);
 }
 
 async function apply() {
@@ -779,10 +783,12 @@ const controller = {
         const reply = await request('screenshot', sized ? { width, height } : {});
         return `data:image/png;base64,${reply.png}`;
       } finally {
-        // back to the page's view, as an update or a click meanwhile may have set it
+        // back to the page's view, as an update or a click meanwhile may have set it, then the camera
+        // calls that came meanwhile
         if (held && --state.itemShots === 0) {
           command({ op: 'view', item: state.view === 'item', instant: true });
           command({ op: 'camera', autoRotate: autoRotateFor(options()) });
+          for (const cmd of state.heldCamera.splice(0)) command(cmd);
         }
         // then an update that came during the capture
         if (counted && --state.captures === 0 && state.heldUpdate) {
@@ -794,15 +800,19 @@ const controller = {
     getMetrics: async () => { const m = await request('metrics'); return { triangles: m.triangles, materials: m.materials, textures: m.textures, meshes: m.meshes, bodies: m.bodies, entities: m.entities }; },
     // Babylon's zoom buttons: the delta feeds an inertial offset that decays by 0.9 a frame, so the
     // radius moves ten times it (positive pulls closer), as the Unity renderer steps it
-    changeZoom: async (delta) => { command({ op: 'zoomBy', radius: -10 * (Number(delta) || 0) }); },
-    panCamera: async ({ x = 0, y = 0, z = 0 } = {}) => { const t = state.camera.target; state.camera.target = [t[0] + x, t[1] + y, t[2] + z]; sendCamera(); },
+    changeZoom: async (delta) => { cameraCall({ op: 'zoomBy', radius: -10 * (Number(delta) || 0) }); },
+    // an absolute offset, in metres across and up the screen and back from the subject, in every
+    // view and on top of the page's own offsets; each call replaces the last and any right-drag pan
+    panCamera: async ({ x = 0, y = 0, z = 0 } = {}) => {
+      cameraCall({ op: 'camera', offset: [Number(x) || 0, Number(y) || 0, Number(z) || 0] });
+    },
     changeCameraPosition: async ({ alpha = 0, beta = 0, radius = 0 } = {}) => {
       const c = state.camera;
       c.alpha += Number(alpha) || 0;
       c.beta += Number(beta) || 0;
-      sendCamera();
+      cameraCall({ op: 'camera', alpha: c.alpha, beta: c.beta, radius: c.radius, target: c.target });
       // the radius in Babylon's metres, within the zoom range
-      if (radius) command({ op: 'zoomBy', radius: Number(radius) || 0 });
+      if (radius) cameraCall({ op: 'zoomBy', radius: Number(radius) || 0 });
     },
     setUsername: async () => {},
     cleanup: async () => { command({ op: 'stopEmote' }); },

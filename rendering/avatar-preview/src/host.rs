@@ -178,6 +178,9 @@ pub enum Command {
         /// stand where the command puts it and never fit the avatar, as the Unity renderer's
         /// profile, authentication and jesus cameras do
         fixed: Option<bool>,
+        /// the host's offset (`panCamera`): metres across and up the screen and back from the
+        /// subject, in every view; replaces the last one and the drag pan
+        offset: Option<[f32; 3]>,
     },
     /// A Babylon radius step, as `changeZoom` and `changeCameraPosition` send it: metres from the
     /// Babylon preview's 3.5 m orbit, positive pulls back, within the zoom range.
@@ -410,7 +413,14 @@ pub struct OrbitCamera {
     pub zoom_start: f32,
     /// a fitted avatar's middle is brought onto the view axis
     pub auto_center: bool,
+    /// the drag pan, across and up the screen
     pub pan: Vec2,
+    /// the host's offset: across and up the screen and back from the subject, in every view; a
+    /// reset or a view switch keeps it
+    pub offset: Vec3,
+    /// the item's size over the size the Unity renderer scales an item to (`fit_item`): the host's
+    /// offset across the item view, in the renderer's metres, is this many of the item's
+    pub item_scale: f32,
     /// how much farther than `radius` the avatar's bounds need the camera, and where they move
     /// the target: set by `fit_to_bounds`, 1 and zero for an avatar of ordinary size
     pub fit: f32,
@@ -469,6 +479,8 @@ impl Default for OrbitCamera {
             zoom_start: 1.0,
             auto_center: true,
             pan: Vec2::ZERO,
+            offset: Vec3::ZERO,
+            item_scale: 1.0,
             fit: 1.0,
             fit_target: Vec3::ZERO,
             item_view: false,
@@ -543,6 +555,23 @@ impl OrbitCamera {
         }
     }
 
+    /// The host's offset, in place of the last one and of the drag pan.
+    pub fn set_offset(&mut self, offset: Vec3) {
+        self.offset = offset;
+        self.pan = Vec2::ZERO;
+    }
+
+    /// Where the camera stands from its place in front of the subject, in its own axes: the drag
+    /// pan and the host's offset across and up the screen, and the offset back. The offset is in
+    /// the Unity renderer's metres: its cameras stand 7 m off and it scales the item of the item
+    /// view to a set size, so the offset is scaled to move the view as far on screen as it does
+    /// there, and to shrink the subject as much.
+    pub fn slide(&self) -> Vec3 {
+        let across = if self.item_view { self.item_scale } else { 1.0 };
+        let back = self.distance() / UNITY_CAMERA_DISTANCE;
+        (self.pan + self.offset.truncate() * across).extend(self.offset.z * back)
+    }
+
     /// The view as the camera command last set it, and the controls' drift dropped.
     pub fn reset_view(&mut self) {
         self.zoom = self.zoom_start;
@@ -559,6 +588,9 @@ pub struct PreviewCamera;
 
 /// Where the item view's subject stands, from the avatar: the Unity renderer's wearable offset.
 const ITEM_OFFSET: Vec3 = Vec3::new(-5.0, 0.0, 0.0);
+
+/// How far in front of its subject the Unity renderer's marketplace cameras stand, metres.
+const UNITY_CAMERA_DISTANCE: f32 = 7.0;
 
 /// The item view's subject: a second avatar wearing only the previewed wearable, its body hidden
 /// (but the head when `keep_head`), casting no shadow, held in its first pose.
@@ -873,6 +905,7 @@ fn apply_commands(
                 reset,
                 fit_subject,
                 fixed,
+                offset,
             } => {
                 if let Some(v) = zoom_min {
                     orbit.zoom_min = v.max(0.05);
@@ -940,6 +973,9 @@ fn apply_commands(
                 }
                 if let Some(v) = interactive {
                     orbit.interactive = v;
+                }
+                if let Some(v) = offset {
+                    orbit.set_offset(Vec3::from(v));
                 }
                 for (_, _, mut projection) in cameras.iter_mut() {
                     *projection = projection_for(&orbit);
@@ -1811,6 +1847,16 @@ fn fit_item(
     };
     orbit.item_floor = min.y;
     orbit.item_ready = true;
+    // the size the Unity renderer scales the item to before framing it: its largest side to 70% of
+    // the narrower side of its 20 degree view at 7 m in perspective, its bounding sphere to 1 m
+    // in orthographic
+    orbit.item_scale = if orbit.orthographic {
+        0.5 * size.length()
+    } else {
+        let frustum = 2.0 * UNITY_CAMERA_DISTANCE * 10f32.to_radians().tan();
+        size.max_element() / (0.7 * frustum * aspect.min(1.0))
+    }
+    .max(0.01);
     orbit.item_distance = ((size.y / 2.0) / tan_v).max(radius / tan_h).max(0.1) * MARGIN;
 }
 
@@ -2014,7 +2060,7 @@ fn place_camera(
     }
 
     // the camera looks at its subject from straight in front, at its pitch and distance; the pan
-    // slides it across the screen
+    // and the host's offset slide it across the screen, and the offset back
     let (mut pivot, mut distance, mut pitch) = (orbit.pivot(), orbit.distance(), orbit.pitch());
     // a view switch eases from the old view to the new in 0.3 s, the Unity renderer's blend
     if let Some((from_pivot, from_distance, from_pitch, t)) = orbit.blend {
@@ -2028,7 +2074,7 @@ fn place_camera(
     let rotation = Quat::from_rotation_x(-pitch);
     let placed = Transform::from_translation(pivot + rotation * Vec3::new(0.0, 0.0, distance))
         .looking_at(pivot, Vec3::Y);
-    let slide = placed.rotation * orbit.pan.extend(0.0);
+    let slide = placed.rotation * orbit.slide();
     for (mut transform, mut projection) in cameras.iter_mut() {
         *transform = placed.with_translation(placed.translation + slide);
         if orbit.is_changed() {
@@ -2258,6 +2304,44 @@ mod tests {
             (orbit.alpha, orbit.zoom, orbit.pan),
             (0.7, 1.4, Vec2::new(0.1, -0.2))
         );
+    }
+
+    #[test]
+    fn the_hosts_offset_replaces_the_last_and_the_drag_pan_and_outlasts_a_switch() {
+        let mut orbit = OrbitCamera {
+            pan: Vec2::new(0.1, -0.2),
+            ..default()
+        };
+        // the avatar view stands 7 m off, as the Unity renderer's cameras: its metres unscaled
+        orbit.radius = UNITY_CAMERA_DISTANCE;
+        orbit.set_offset(Vec3::new(0.0, 0.5, 0.0));
+        orbit.set_offset(Vec3::new(0.0, 0.5, 0.0));
+        assert_eq!(orbit.slide(), Vec3::new(0.0, 0.5, 0.0));
+        orbit.set_offset(Vec3::new(0.3, 0.0, 1.0));
+        assert_eq!(orbit.slide(), Vec3::new(0.3, 0.0, 1.0));
+        // the drag pans from the offset
+        orbit.pan = Vec2::new(0.0, 0.1);
+        assert_eq!(orbit.slide(), Vec3::new(0.3, 0.1, 1.0));
+        // a reset drops the drag, a switch starts the view over: the offset stays
+        orbit.reset_view();
+        orbit.switch_view(true, false);
+        orbit.switch_view(false, true);
+        assert_eq!(orbit.slide(), Vec3::new(0.3, 0.0, 1.0));
+        // half as far off, the pull-back is half as long, so the subject shrinks as much
+        orbit.radius = UNITY_CAMERA_DISTANCE / 2.0;
+        assert_eq!(orbit.slide(), Vec3::new(0.3, 0.0, 0.5));
+    }
+
+    #[test]
+    fn the_item_view_takes_the_offset_across_in_the_renderers_scaled_metres() {
+        let mut orbit = OrbitCamera {
+            item_view: true,
+            item_scale: 0.25,
+            item_distance: UNITY_CAMERA_DISTANCE,
+            ..default()
+        };
+        orbit.set_offset(Vec3::new(0.4, -0.8, 1.0));
+        assert_eq!(orbit.slide(), Vec3::new(0.1, -0.2, 1.0));
     }
 
     #[test]
