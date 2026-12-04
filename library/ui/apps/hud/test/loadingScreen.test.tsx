@@ -52,7 +52,7 @@ describe('loading screen', () => {
     expect(tipNames()).toEqual(['Live Now', 'Live Now'])
   })
 
-  it('marks the current tip in yellow, which keeps contrast on the purple backdrop', () => {
+  it('requests the yellow pagination tone for loading tips', () => {
     render(<SceneLoadingOverlay scene={loading()} progress={0} />)
     expect(screen.getByRole('group', { name: 'Choose a tip' })).toHaveAttribute('data-tone', 'yellow')
   })
