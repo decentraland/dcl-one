@@ -23,7 +23,7 @@ export function Address({
       className={root}
       title={value}
     >
-      <span aria-hidden="true">{value.slice(0, 6) + '…' + value.slice(-4)}</span>
+      <span className={styles.short} aria-hidden="true">{value.slice(0, 6) + '…' + value.slice(-4)}</span>
       <span className={styles.full}>{value}</span>
     </Tag>
   );

@@ -1,5 +1,6 @@
 @layer dcl.components {
-.root { color: var(--address-color, var(--text-tone-primary, var(--creator-text, var(--dcl-text-primary)))); font-family: var(--address-font, var(--text-font, inherit)); white-space: nowrap; }
+.root { color: var(--address-color, var(--text-tone-primary, var(--creator-text, var(--dcl-text-primary)))); font-family: var(--address-font, var(--text-font, inherit)); overflow-wrap: anywhere; }
+.short { white-space: nowrap; }
 /* The full address, for screen readers only. It stays out of a copied selection. */
 .full { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; user-select: none; }
 }
