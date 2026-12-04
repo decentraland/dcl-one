@@ -108,6 +108,10 @@ pub struct JoinBlock {
     pub native_hud: bool,
     /// From [`detect_native_bin`]; None prints the generic `bevy-explorer` name.
     pub native_bin: Option<String>,
+    /// The scene's server is in this preview's LiveKit scene room: the Bevy
+    /// links name the preview as the explorer's preview gatekeeper, the one
+    /// way such an explorer asks this preview for that room.
+    pub server_room: bool,
 }
 
 /// An explicit `DCL_ONE_NATIVE_BIN` wins, else `decentra-bevy` (the upstream
@@ -263,6 +267,29 @@ pub fn web_blocked(web_explorer: &str, realm: &str) -> Option<String> {
 }
 
 pub fn web_join_url(web_explorer: &str, realm: &str, position: (i64, i64)) -> String {
+    web_join_url_for(web_explorer, realm, position, false)
+}
+
+/// Whether `realm` can be named as an explorer's preview gatekeeper: any
+/// http(s) address the explorer reached the preview on, this machine's or
+/// one on its network. A player on the network needs it as much as one on
+/// this machine: a Bevy explorer asks the gatekeeper it is given, not the
+/// realm, and without one asks the hosted default, where the scene's server
+/// is not.
+pub fn gatekeeper_reachable(realm: &str) -> bool {
+    url::Url::parse(realm)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+}
+
+/// [`web_join_url`], and with `server_room` the preview named as the
+/// explorer's preview gatekeeper, so it asks this preview for the scene room
+/// the scene's server is in. Left out for a realm that is not an http(s) URL.
+pub fn web_join_url_for(
+    web_explorer: &str,
+    realm: &str,
+    position: (i64, i64),
+    server_room: bool,
+) -> String {
     let Ok(mut player) = parse_web_explorer(web_explorer) else {
         return String::new();
     };
@@ -271,7 +298,7 @@ pub fn web_join_url(web_explorer: &str, realm: &str, position: (i64, i64)) -> St
         .filter(|(key, _)| {
             !matches!(
                 key.as_ref(),
-                "preview" | "realm" | "initialRealm" | "position"
+                "preview" | "realm" | "initialRealm" | "position" | "previewGatekeeper"
             ) && !(key == "portables" && crate::start::world_base_configured())
         })
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
@@ -294,6 +321,9 @@ pub fn web_join_url(web_explorer: &str, realm: &str, position: (i64, i64)) -> St
             "&portables={}",
             form_encode(&format!("{realm}/world/{CONTROLLER_WORLD}"))
         ));
+    }
+    if server_room && gatekeeper_reachable(realm) {
+        base.push_str(&format!("&previewGatekeeper={encoded_realm}"));
     }
     for (key, value) in extra {
         base.push_str(&format!("&{}={}", form_encode(&key), form_encode(&value)));
@@ -402,7 +432,7 @@ impl JoinBlock {
     }
 
     fn web_url(&self, realm: &str) -> String {
-        web_join_url(&self.web_explorer, realm, self.position)
+        web_join_url_for(&self.web_explorer, realm, self.position, self.server_room)
     }
 
     /// The desktop deep link and web URL for a player on this machine: what
@@ -445,8 +475,13 @@ impl JoinBlock {
         } else {
             ""
         };
+        let gatekeeper = if self.server_room && gatekeeper_reachable(realm) {
+            format!(" --preview-gatekeeper {realm}")
+        } else {
+            String::new()
+        };
         format!(
-            "{bin} --server {realm} --location {},{} --preview{hud}",
+            "{bin} --server {realm} --location {},{} --preview{gatekeeper}{hud}",
             self.position.0, self.position.1
         )
     }
@@ -682,6 +717,7 @@ mod tests {
             tunnel_hint: false,
             editor: false,
             native_bin: None,
+            server_room: false,
             optimized_assets_url: None,
             deep_link_extra: String::new(),
             realm_override: None,
@@ -1122,6 +1158,55 @@ mod tests {
             None,
             "a player served over http loads an http preview"
         );
+    }
+
+    #[test]
+    fn bevy_links_name_the_preview_gatekeeper_when_the_server_is_in_its_room() {
+        let mut b = block(vec![], QrMode::Hint);
+        b.native_bin = Some("decentra-bevy".to_string());
+        assert_eq!(
+            b.native_cmd("http://127.0.0.1:8000"),
+            "decentra-bevy --server http://127.0.0.1:8000 --location 52,-68 --preview"
+        );
+        assert!(!b.web_url("http://127.0.0.1:8000").contains("previewGatekeeper"));
+        b.server_room = true;
+        assert_eq!(
+            b.native_cmd("http://127.0.0.1:8000"),
+            "decentra-bevy --server http://127.0.0.1:8000 --location 52,-68 --preview \
+             --preview-gatekeeper http://127.0.0.1:8000"
+        );
+        assert!(
+            b.web_url("http://127.0.0.1:8000")
+                .ends_with("&previewGatekeeper=http://127.0.0.1:8000"),
+            "{}",
+            b.web_url("http://127.0.0.1:8000")
+        );
+        // a player on the network asks this preview too, on the address it reached it on
+        assert!(
+            b.native_cmd("http://192.168.1.20:8000")
+                .contains("--preview-gatekeeper http://192.168.1.20:8000")
+        );
+        assert!(
+            b.web_url("http://192.168.1.20:8000")
+                .contains("&previewGatekeeper=http://192.168.1.20:8000")
+        );
+        assert!(b.web_url("https://preview.example").contains("&previewGatekeeper=https://preview.example"));
+    }
+
+    #[test]
+    fn a_preview_gatekeeper_is_any_http_address_of_the_preview() {
+        for ok in [
+            "http://127.0.0.1:8000",
+            "http://localhost:8000",
+            "http://[::1]:8000",
+            "http://192.168.1.20:8000",
+            "https://preview.example",
+        ] {
+            assert!(gatekeeper_reachable(ok), "{ok}");
+        }
+        for no in ["ws://127.0.0.1:8000", "nope"] {
+            assert!(!gatekeeper_reachable(no), "{no}");
+        }
     }
 
     #[test]
