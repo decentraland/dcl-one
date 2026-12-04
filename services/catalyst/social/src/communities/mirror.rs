@@ -167,6 +167,7 @@ pub fn upstream_thumbnail(base: &MirrorSource, id: Uuid) -> String {
 pub fn thumbnail_source(
     raw: &str,
     local: &[&str],
+    cdn: Option<&str>,
     mirroring: bool,
 ) -> Result<Option<MirrorSource>> {
     let raw = raw.trim();
@@ -177,7 +178,13 @@ pub fn thumbnail_source(
         );
         return Ok(None);
     }
-    match public_thumbnail_base(raw, local) {
+    // The CDN also serves this node's thumbnail route. Keep only its origin
+    // so validation errors never echo credentials or URL parameters.
+    let cdn_origin = cdn
+        .and_then(|value| url::Url::parse(value.trim()).ok())
+        .map(|url| url.origin().ascii_serialization());
+    let local_origins: Vec<_> = local.iter().copied().chain(cdn_origin.as_deref()).collect();
+    match public_thumbnail_base(raw, &local_origins) {
         Ok(base) => Ok(Some(base)),
         Err(_) if !mirroring => {
             tracing::warn!(

@@ -616,28 +616,34 @@ async fn a_pass_copies_the_listing_read_only_and_resumes_sweeps_and_fuses() {
 #[test]
 fn thumbnail_redirect_base_is_optional_and_public() {
     let local = ["https://node.example.org"];
+    let cdn = Some("https://community-cache.example.org:8443/cache");
     assert!(
-        super::thumbnail_source("", &local, false)
+        super::thumbnail_source("", &local, cdn, false)
             .unwrap()
             .is_none()
     );
-    assert!(super::thumbnail_source("", &local, true).is_err());
+    assert!(super::thumbnail_source("", &local, cdn, true).is_err());
     for mirroring in [false, true] {
-        let base =
-            super::thumbnail_source("  https://cdn.example.org/assets/  ", &local, mirroring)
-                .unwrap()
-                .unwrap();
+        let base = super::thumbnail_source(
+            "  https://cdn.example.org/assets/  ",
+            &local,
+            cdn,
+            mirroring,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(base.base(), "https://cdn.example.org/assets");
     }
     for value in [
         "https://node.example.org/assets",
+        "https://COMMUNITY-CACHE.example.org:8443/another-path",
         "https://user:password@cdn.example.org",
         "https://cdn.example.org/assets?token=secret",
         "https://cdn.example.org/assets#private",
     ] {
-        assert!(super::thumbnail_source(value, &local, true).is_err());
+        assert!(super::thumbnail_source(value, &local, cdn, true).is_err());
         assert!(
-            super::thumbnail_source(value, &local, false)
+            super::thumbnail_source(value, &local, cdn, false)
                 .unwrap()
                 .is_none()
         );

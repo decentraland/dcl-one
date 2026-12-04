@@ -299,9 +299,6 @@ pub async fn get_raw_thumbnail(
     let versioned = get_first(&pairs, super::THUMBNAIL_VERSION_PARAM).as_deref() == Some(&hash);
     match local_thumbnail(&state.storage, &hash, versioned, &request_headers).await {
         Ok(Some(response)) => response,
-        Ok(None) if state.storage.withholds(&hash) => {
-            thumbnail_error(StatusCode::NOT_FOUND, "thumbnail not found")
-        }
         Ok(None) => missing_thumbnail(&state, id, has_upstream),
         Err(e) => {
             tracing::error!(error = %e, hash = %hash, "raw-thumbnail: blob store error");
@@ -316,6 +313,12 @@ async fn local_thumbnail(
     versioned: bool,
     request_headers: &HeaderMap,
 ) -> Result<Option<Response>, crate::storage::StorageError> {
+    let Some(checked) = storage.check(hash).await? else {
+        return Ok(Some(thumbnail_error(
+            StatusCode::NOT_FOUND,
+            "thumbnail not found",
+        )));
+    };
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CACHE_CONTROL,
@@ -336,13 +339,13 @@ async fn local_thumbnail(
             .map(|t| t.trim().trim_start_matches("W/"))
             .any(|t| t == "*" || t.as_bytes() == etag.as_bytes());
         if matches {
-            return Ok(storage
-                .file_info(hash)
+            return Ok(checked
+                .file_info()
                 .await?
                 .map(|_| (StatusCode::NOT_MODIFIED, headers).into_response()));
         }
     }
-    let Some(bytes) = storage.retrieve(hash).await? else {
+    let Some(bytes) = checked.retrieve().await? else {
         return Ok(None);
     };
     let content_type = detect_image_mime_type(&bytes)

@@ -3341,6 +3341,8 @@ alone cannot distinguish them from locally created ones. The raw-thumbnail looku
 keys of the community, thumbnail and import tables. Local bytes take precedence over a short-lived
 redirect to the configured upstream CDN.
 
+An authoritative moderation denial returns 404 without a redirect. A conditional request still requires the checked blob's metadata before returning 304.
+
 ## Community place ids
 
 `social.community_places.place_id` holds a places catalogue id or a world name,

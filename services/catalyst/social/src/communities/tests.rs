@@ -2626,6 +2626,7 @@ async fn raw_thumbnail_prefers_local_bytes_and_redirects_imported_misses() {
         thumbnail_upstream: super::mirror::thumbnail_source(
             "https://upstream.example.org/assets",
             &[],
+            None,
             false,
         )
         .unwrap(),
@@ -2653,8 +2654,12 @@ async fn raw_thumbnail_prefers_local_bytes_and_redirects_imported_misses() {
     .unwrap();
     tx.commit().await.unwrap();
 
-    let get = |id: CommunityId, conditional: bool| {
-        let mut request = Request::get(format!("/social/communities/{id}/raw-thumbnail.png?v=old"));
+    let get = |id: CommunityId, conditional: bool, version: Option<&str>| {
+        let mut url = format!("/social/communities/{id}/raw-thumbnail.png");
+        if let Some(version) = version {
+            url.push_str(&format!("?v={version}"));
+        }
+        let mut request = Request::get(url);
         if conditional {
             request = request.header(header::IF_NONE_MATCH, "*");
         }
@@ -2665,7 +2670,7 @@ async fn raw_thumbnail_prefers_local_bytes_and_redirects_imported_misses() {
     let expected = format!(
         "https://upstream.example.org/assets/social/communities/{imported}/raw-thumbnail.png"
     );
-    let response = get(imported, false).await.unwrap();
+    let response = get(imported, false, None).await.unwrap();
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(response.headers()[header::LOCATION], expected);
     assert_eq!(
@@ -2673,11 +2678,11 @@ async fn raw_thumbnail_prefers_local_bytes_and_redirects_imported_misses() {
         "public, max-age=60"
     );
     assert_eq!(
-        get(native, false).await.unwrap().status(),
+        get(native, false, None).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        get(CommunityId::new(), false).await.unwrap().status(),
+        get(CommunityId::new(), false, None).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
 
@@ -2687,7 +2692,7 @@ async fn raw_thumbnail_prefers_local_bytes_and_redirects_imported_misses() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let response = get(imported, false).await.unwrap();
+    let response = get(imported, false, None).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
     assert!(response.headers().get(header::LOCATION).is_none());
@@ -2699,18 +2704,48 @@ async fn raw_thumbnail_prefers_local_bytes_and_redirects_imported_misses() {
         bytes.as_slice()
     );
     assert_eq!(
-        get(imported, true).await.unwrap().status(),
+        get(imported, true, None).await.unwrap().status(),
         StatusCode::NOT_MODIFIED
     );
 
     rig.state.storage.denylist().operator_insert(&hash);
     assert_eq!(
-        get(imported, true).await.unwrap().status(),
+        get(imported, true, None).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
     rig.state.storage.denylist().operator_remove(&hash);
+    let denylist = rig.state.storage.denylist();
+    let authority = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*rig.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    denylist.bind_authority(authority.clone());
+    sqlx::query("INSERT INTO content.denylist (id, added_by) VALUES ($1, 'test')")
+        .bind(&hash)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    assert!(!denylist.contains(&hash));
+    for version in [None, Some(hash.as_str())] {
+        for conditional in [false, true] {
+            let response = get(imported, conditional, version).await.unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert!(response.headers().get(header::LOCATION).is_none());
+            assert!(response.headers().get(header::ETAG).is_none());
+        }
+    }
+    sqlx::query("DELETE FROM content.denylist WHERE id = $1")
+        .bind(&hash)
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        get(imported, true, None).await.unwrap().status(),
+        StatusCode::NOT_MODIFIED
+    );
     rig.state.storage.delete(&hash).await.unwrap();
-    let response = get(imported, true).await.unwrap();
+    let response = get(imported, true, None).await.unwrap();
     assert_eq!(response.status(), StatusCode::FOUND);
     assert_eq!(response.headers()[header::LOCATION], expected);
 
@@ -2743,7 +2778,7 @@ async fn raw_thumbnail_prefers_local_bytes_and_redirects_imported_misses() {
             .await
             .unwrap();
         assert_eq!(
-            get(imported, false).await.unwrap().status(),
+            get(imported, false, None).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
     }
@@ -2753,9 +2788,24 @@ async fn raw_thumbnail_prefers_local_bytes_and_redirects_imported_misses() {
     sqlx::query("UPDATE social.community_thumbnails SET thumbnail_hash = '../invalid' WHERE community_id = $1")
         .bind(imported).execute(&rig.pool).await.unwrap();
     for conditional in [false, true] {
-        let response = get(imported, conditional).await.unwrap();
+        let response = get(imported, conditional, None).await.unwrap();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert!(response.headers().get(header::LOCATION).is_none());
+    }
+    sqlx::query(
+        "UPDATE social.community_thumbnails SET thumbnail_hash = $2 WHERE community_id = $1",
+    )
+    .bind(imported)
+    .bind(&hash)
+    .execute(&rig.pool)
+    .await
+    .unwrap();
+    authority.close().await;
+    for conditional in [false, true] {
+        let response = get(imported, conditional, None).await.unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(response.headers().get(header::LOCATION).is_none());
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     }
     offline.finish();
     rig.finish();
