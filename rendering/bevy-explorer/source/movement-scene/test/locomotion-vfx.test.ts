@@ -417,7 +417,8 @@ test("steady running on the scene's footstep times puffs at 80% of the steps or 
       assert.ok(run.puffs >= least, `${run.name}: ${run.puffs} puffs of ${run.steps} steps`)
     }
   }
-  // measured: 1287 puffs of 1500 steps (0.858), 14% dropped; the bound leaves room for other seeds and tick lengths
+  // measured: 1287 puffs of 1500 steps (0.858), 14% dropped. The seeds are fixed; the share follows the tick model
+  // (TICK, varied evenly by up to JITTER), and the bound leaves room for a change to that model.
   assert.ok(puffs >= 0.83 * steps, `${puffs} puffs of ${steps} steps over the seeds`)
 })
 
