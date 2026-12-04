@@ -34,10 +34,7 @@ pub struct CommitteeIndex {
 /// (`decentraland/collections-graph` at ab6c586).
 pub const POLYGON: CommitteeIndex = CommitteeIndex {
     chain: 137,
-    contracts: &[
-        "0x71d9350ef44e1e451f00e447c0dff2d1fb75510a",
-        "0xaeec95a8aa671a6d3fec56594827d7804964fa70",
-    ],
+    contracts: crate::chain_index::committee_index::POLYGON_CONTRACTS,
     start_block: 15_202_000,
 };
 
@@ -46,7 +43,7 @@ pub const POLYGON: CommitteeIndex = CommitteeIndex {
 /// `startBlock_committee` (`decentraland/collections-graph` at ab6c586).
 pub const AMOY: CommitteeIndex = CommitteeIndex {
     chain: 80_002,
-    contracts: &["0x53c9c388000b6fc91b91fb466742d0e869785c3b"],
+    contracts: crate::chain_index::committee_index::AMOY_CONTRACTS,
     start_block: 5_706_678,
 };
 
@@ -338,6 +335,60 @@ mod tests {
             members(&db.pool, 137).await.unwrap(),
             None,
             "a stale publication is no publication"
+        );
+        db.drop().await;
+    }
+
+    /// Rows of another chain's committee contract, left behind by an earlier
+    /// walk whose cursor was deleted, are not this chain's members: the fold
+    /// reads only the contracts of the chain it is asked for, even where the
+    /// publication's block covers them.
+    #[tokio::test]
+    async fn a_mainnet_row_left_behind_is_not_an_amoy_member() {
+        let Some(db) = OwnDb::create("committee_index_other_contract").await else {
+            return;
+        };
+        let (mainnet_only, amoy_member) = (
+            "0x00000000000000000000000000000000000000aa",
+            "0x00000000000000000000000000000000000000bb",
+        );
+        let mut tx = db.pool.begin().await.unwrap();
+        assert_eq!(
+            POLYGON
+                .write(
+                    &mut tx,
+                    &[at(POLYGON.contracts[0], mainnet_only, 1, 100, 0)],
+                    &HashMap::from([(100, 1)]),
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            AMOY.write(
+                &mut tx,
+                &[at(AMOY.contracts[0], amoy_member, 1, 101, 0)],
+                &HashMap::from([(101, 2)]),
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        sqlx::query(
+            "INSERT INTO shop.chain_cursor
+             (indexer, network, chain_id, start_block, last_block, full_history, folded_block, folded_at)
+             VALUES ($1, 'matic', 80002, 1, 102, true, 102, timezone('UTC', now()))",
+        )
+        .bind(INDEXER_COMMITTEE)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(
+            members(&db.pool, 80_002).await.unwrap(),
+            Some(vec![amoy_member.to_owned()]),
+            "the mainnet contract's row is past the published block and still not a member"
         );
         db.drop().await;
     }

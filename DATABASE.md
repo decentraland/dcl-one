@@ -6790,7 +6790,11 @@ caller asks for. It answers no publication under the same rule the registry
 index uses (`shop.chain_cursor`: `indexer`, `network`, `chain_id`,
 `full_history`, `quarantined_at`, `diverged_at`, `folded_block`,
 `folded_at`), over `shop.committee_event` (`network`, `block_number`,
-`log_index`, `member`, `is_member`).
+`log_index`, `contract_address`, `member`, `is_member`). It folds only the
+rows of that chain's own committee contracts, which the reader holds beside
+the shop's walk: a row left behind by a walk of the other chain, whose cursor
+an operator has since deleted, is no member once the published block passes
+it.
 
 ### Builder committee workload
 

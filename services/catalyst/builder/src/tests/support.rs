@@ -724,8 +724,10 @@ impl FakeCommittee {
     }
 }
 
-/// The curation committee contract a test's `MemberSet` logs come from.
-pub const COMMITTEE_CONTRACT: &str = "0x00000000000000000000000000000000000c0117";
+/// The curation committee contract a test's `MemberSet` logs come from: the
+/// first of Polygon mainnet's, which is the chain the default publication
+/// names and the only one the fold accepts there.
+pub const COMMITTEE_CONTRACT: &str = crate::chain_index::committee_index::POLYGON_CONTRACTS[0];
 
 /// A publication of the shop's committee index in `conn`'s database on the
 /// Polygon mainnet chain ([`publish_committee_index_on`]).
@@ -765,8 +767,12 @@ pub async fn publish_committee_index_on(
     .execute(&mut *conn)
     .await
     .unwrap();
+    let contract = crate::chain_index::committee_index::contracts(chain_id)
+        .first()
+        .copied()
+        .unwrap_or(COMMITTEE_CONTRACT);
     for member in members {
-        member_set(conn, 1, COMMITTEE_CONTRACT, member, true).await;
+        member_set(conn, 1, contract, member, true).await;
     }
 }
 
