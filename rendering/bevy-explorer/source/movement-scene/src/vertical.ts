@@ -520,20 +520,25 @@ export function resyncVertical(s: VState, actualVy: number) {
 // that does not launch the avatar (`pushLaunched`) is the ground's to stop, except on the tick a jump leaves the ground:
 // that tick takes it after its steps, and the reply sends it as it is. On a steep face, where the avatar counts as on the
 // ground, the pushes' vertical speed stops unless a push launches the avatar; their steady force up, like gravity, acts
-// along the face (ownMove).
+// along the face (ownMove). A jump that leaves the face takes the part of the tick's push that arrives at once after its
+// steps, as a jump off the ground takes the push.
 export function verticalTick(
   s: VState, push: number, onGround: boolean, pushLaunched: boolean, pressed: boolean, running: boolean,
   noGravity: boolean, time: number, pushTime: number, slope: Slope = NO_SLOPE,
 ): number {
   const pushFirst = !onGround || pushLaunched;
-  if (pushFirst) takePush(s, push, onGround, noGravity ? 0 : G, pushTime);
-  else s.va = 0;
-  if (slope.angle > 0 && !pushLaunched && s.vy <= 0) s.ve = 0;
+  const faceStops = slope.angle > 0 && !pushLaunched && s.vy <= 0;
+  // the part of the push that arrives at once, which a steep face stops
+  const atOnce = pushFirst ? takePush(s, push, onGround, noGravity ? 0 : G, pushTime) : 0;
+  if (!pushFirst) s.va = 0;
+  if (faceStops) s.ve = 0;
   vadvance(s, pressed, running, onGround, noGravity, time, slope);
   let latePush = 0;
-  if (!pushFirst && s.launched) {
+  if (s.launched && (!pushFirst || faceStops)) {
+    // a jump off the ground, or off a steep face within the coyote time, takes the tick's push after its steps
     const ve = s.ve;
-    takePush(s, push, false);
+    if (pushFirst) addPush(s, atOnce);
+    else takePush(s, push, false);
     latePush = s.ve - ve;
   }
   return slopeReply(s, slope, replyOwnSpeed(s), replyPushSpeed(s)) + latePush;
@@ -587,15 +592,21 @@ function slopeReply(s: VState, slope: Slope, own: number, push: number): number 
 // The engine sums impulses and forces * frame into one push, over its frame `time`. Up to gravity `g` over that frame, an
 // upward push acts across the steps against gravity (s.va, the force it stands for), and only the rest arrives at once: a
 // force that balances gravity holds the speed at any frame rate, where arriving at once it would rise and fade a little
-// on every tick.
-function takePush(s: VState, push: number, onGround: boolean, g = 0, time = 0) {
+// on every tick. Returns the part that arrives at once.
+function takePush(s: VState, push: number, onGround: boolean, g = 0, time = 0): number {
   if (onGround && s.vy <= 0) {
     s.ve = Math.max(0, s.vg + s.ve);
     s.vg = 0;
   }
   const held = time > 0 ? Math.min(Math.max(0, push), g * time) : 0;
   s.va = time > 0 ? held / time : 0;
-  s.ve = Math.max(-MAX_EXTERNAL_SPEED, Math.min(MAX_EXTERNAL_SPEED - s.vg, s.ve + push - held));
+  addPush(s, push - held);
+  return push - held;
+}
+
+// Adds `dv` to the pushes' speed, within the cap.
+function addPush(s: VState, dv: number) {
+  s.ve = Math.max(-MAX_EXTERNAL_SPEED, Math.min(MAX_EXTERNAL_SPEED - s.vg, s.ve + dv));
 }
 
 // The vertical speed the reply sends is the player's own part and the pushes' part. The own part carries the model's own
