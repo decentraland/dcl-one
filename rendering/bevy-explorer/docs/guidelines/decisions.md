@@ -1617,6 +1617,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   `ParticipantRemoved`, which unity-explorer also reads as another device, stays a retryable drop
   here: Pulse's `DuplicateSession` is what tells this client. The dialog is drawn as
   unity-explorer's error popup with its connection-lost icon.
+- **Rich text draws part of TextMeshPro's tags.** `TextShape` and `UiText` read them in
+  `update_world/rich_text.rs`, and `TextShape`'s `lineSpacing` is applied in
+  `update_world/text_shape.rs`, in hundredths of its font size between lines, as TextMeshPro
+  does. `<link=label>` labels a `UiText` span: the label reaches the scene as the pointer
+  event's `meshName`. Differences:
+  - A tag hides only when the explorer draws it with the value given; any other tag stays in
+    the text as written. That includes the tags TextMeshPro knows but the explorer doesn't
+    draw yet (`<align>`, `<sup>`, `<font-weight>`, `<sprite>` and the rest), `<link>` with no
+    label, `<mark>` with a refused colour, and `<link>` on a `TextShape`, which has no pointer
+    label. TextMeshPro hides all of these. Showing them tells a creator what this explorer
+    draws, and keeps a tag from changing deployed content later when it starts to be drawn.
+  - A `<size>` of zero or less draws at 1/100 of the text's font size, and one that isn't a
+    finite number shows as text. On a `UiText`, which rasters each size it draws, a `<size>`
+    draws at whole units of the font size. A `TextShape` rasters its glyphs at one size and
+    scales them to the span's, as TextMeshPro does.
+  - A `lineSpacing` or `fontSize` that isn't a finite number is ignored, as there is no size to
+    draw it at.
+  - `<cr>` is stripped like every carriage return: drawing a line over itself, as TextMeshPro
+    does, isn't supported by the layout.
+  - An absolute `<size>` on an auto-sized `TextShape` is taken against its `fontSize`, not the
+    size the fit chose, because the spans are built before the fit.
 
 ## Deliberate choices that look like mistakes
 
