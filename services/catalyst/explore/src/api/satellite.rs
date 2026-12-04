@@ -1002,6 +1002,9 @@ pub async fn pass_body(
         .satellite_interval
         .max(Duration::from_secs(60))
         .saturating_mul(4);
+    let mut denied_absent = 0usize;
+    let mut denied_expired = 0usize;
+    let mut denied_missing_blob = 0usize;
     let mut last_error: Option<String> = None;
     for &(cx, cy) in &manifest {
         for variant in Variant::ALL {
@@ -1022,6 +1025,18 @@ pub async fn pass_body(
                 Ok(RegionOutcome::NotModified) => counts.not_modified += 1,
                 Ok(RegionOutcome::ThumbRetained) => counts.retained_thumbs += 1,
                 Ok(RegionOutcome::ThumbAbsent) => counts.missing_thumbs += 1,
+                Ok(RegionOutcome::ThumbDeniedAbsent) => {
+                    counts.missing_thumbs += 1;
+                    denied_absent += 1;
+                }
+                Ok(RegionOutcome::ThumbExpired) => {
+                    counts.missing_thumbs += 1;
+                    denied_expired += 1;
+                }
+                Ok(RegionOutcome::ThumbBlobLost) => {
+                    counts.missing_thumbs += 1;
+                    denied_missing_blob += 1;
+                }
                 Err(e) => {
                     counts.failed += 1;
                     let message = format!("{cx},{cy} {}: {e:#}", variant.as_str());
@@ -1034,6 +1049,15 @@ pub async fn pass_body(
             "{MIRROR}: at region {cx},{cy}; {} fetched, {} unchanged, {} failed",
             counts.fetched, counts.not_modified, counts.failed
         ));
+    }
+    if counts.retained_thumbs + denied_absent + denied_expired + denied_missing_blob > 0 {
+        tracing::warn!(
+            retained = counts.retained_thumbs,
+            absent = denied_absent,
+            expired = denied_expired,
+            missing_blob = denied_missing_blob,
+            "upstream denied satellite thumbnails with HTTP 403"
+        );
     }
     if counts.failed > 0 {
         tracing::warn!(
@@ -1087,6 +1111,9 @@ enum RegionOutcome {
     NotModified,
     ThumbAbsent,
     ThumbRetained,
+    ThumbDeniedAbsent,
+    ThumbExpired,
+    ThumbBlobLost,
 }
 
 async fn mirror_region(
@@ -1138,28 +1165,42 @@ async fn mirror_region(
         Conditional::Missing(status) if variant == Variant::Thumb => {
             // Buckets may answer 403 for a missing key. Keep a recently
             // confirmed thumbnail without making a denial a successful check.
-            let last_check = if status == StatusCode::FORBIDDEN {
+            if status == StatusCode::FORBIDDEN {
                 let Some(row) = current else {
-                    return Ok(RegionOutcome::ThumbAbsent);
+                    return Ok(RegionOutcome::ThumbDeniedAbsent);
                 };
-                if within_grace {
+                if usable && within_grace {
                     return Ok(RegionOutcome::ThumbRetained);
                 }
-                Some(row.checked_at)
-            } else {
-                None
-            };
-            // An expired denial must not discard a newer successful check.
-            let dropped = sqlx::query("DELETE FROM explore.satellite_region WHERE cx = $1 AND cy = $2 AND variant = 'thumb' AND ($3::timestamp IS NULL OR checked_at <= $3)")
+                // A concurrent fetch may have refreshed or replaced this copy.
+                let dropped = sqlx::query(
+                    "DELETE FROM explore.satellite_region
+                      WHERE cx = $1 AND cy = $2 AND variant = 'thumb'
+                        AND blob_cid = $3 AND checked_at = $4",
+                )
                 .bind(cx)
                 .bind(cy)
-                .bind(last_check)
+                .bind(&row.blob_cid)
+                .bind(row.checked_at)
                 .execute(&state.pool)
                 .await
-                .context("dropping an absent thumbnail")?;
-            if last_check.is_some() && dropped.rows_affected() == 0 {
-                return Ok(RegionOutcome::ThumbRetained);
+                .context("dropping a denied thumbnail")?;
+                return Ok(if dropped.rows_affected() == 0 {
+                    RegionOutcome::ThumbRetained
+                } else if usable {
+                    RegionOutcome::ThumbExpired
+                } else {
+                    RegionOutcome::ThumbBlobLost
+                });
             }
+            sqlx::query(
+                "DELETE FROM explore.satellite_region WHERE cx = $1 AND cy = $2 AND variant = 'thumb'",
+            )
+            .bind(cx)
+            .bind(cy)
+            .execute(&state.pool)
+            .await
+            .context("dropping an absent thumbnail")?;
             tracing::debug!(cx, cy, %status, "no thumbnail upstream");
             Ok(RegionOutcome::ThumbAbsent)
         }
