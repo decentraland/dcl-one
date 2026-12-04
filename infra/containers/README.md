@@ -359,6 +359,8 @@ named or not, `/lambdas/collections/wearables-by-owner` with a third-party `coll
 `/explorer/{address}/wearables?thirdPartyCollectionId=…`, which asks for that leg alone. The
 backpack with no provider named keeps its base and on-chain items and answers an empty third-party
 leg, so a node that never enabled the index still dresses its players.
+A node whose `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names a Polygon chain its catalogue does not serve
+holds another chain's registry: every registry read answers 503 there, as the builder's does.
 The NFT worker supplies wallet holdings for open mappings.
 
 The marketplace historical holdings API serves the subgraph worker at
