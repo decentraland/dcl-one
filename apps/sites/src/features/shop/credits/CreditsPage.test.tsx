@@ -71,6 +71,24 @@ describe("the credits page", () => {
     ]);
   });
 
+  it("marks the pack the catalogue recommends with the featured tag", async () => {
+    renderCredits();
+    const packs = await screen.findAllByTestId("pack");
+    expect(packs.map((p) => within(p).queryByText("Recommended") !== null)).toEqual([false, true, false, false]);
+  });
+
+  it("marks the second pack Recommended when the catalogue flags none", async () => {
+    const packs = [
+      { id: "credits_usd_5", usd: 5, credits: 50, order: 1 },
+      { id: "credits_usd_15", usd: 15, credits: 150, order: 2 },
+      { id: "credits_usd_25", usd: 25, credits: 250, order: 3 },
+    ];
+    renderCredits({ handlers: { packs: () => ({ packs }) } });
+    const cards = await screen.findAllByTestId("pack");
+    expect(cards.map((p) => p.hasAttribute("data-best"))).toEqual([false, true, false]);
+    expect(within(cards[1]!).getByText("Recommended")).toBeInTheDocument();
+  });
+
   it("signed out: the packs are visible, choosing one asks to sign in", async () => {
     const { onSignIn } = renderCredits({ session: "signedOut" });
     fireEvent.click((await screen.findAllByTestId("pack"))[1]!);
