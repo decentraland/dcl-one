@@ -44,7 +44,7 @@ import { cartRequestLines, cartUnits, inWorldCart, inWorldCartInputFor, useInWor
 import { CATALOGUE_SORTS, categoriesFor, defaultFilters, pageCount, statusOf, useShopCatalogue, type CatalogueFilters, type CatalogueKind } from './catalogueQuery'
 import { useShopFlag } from './flagsQuery'
 import { homeQueries, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
-import { tryOnUrn, webNameOfferUrl, webNameTokenUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
+import { tryOnUrn, webNameOfferUrl, webNameUrl, webOutfitUrl, webShopUrl, webTokenUrl } from './itemLinks'
 import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
 import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
 import { categoryGlyph, CreatorName, LandCard, SelectedItemPanel, ShopCard } from './ShopItems'
@@ -129,11 +129,17 @@ async function openOnWeb(item: CatalogItem): Promise<void> {
 }
 
 /** Opens a page of the web Shop in the browser, once the player agrees to leave (a resale is the Marketplace's). */
-async function openWebShop(url: string | null, where: 'Shop' | 'Marketplace' = 'Shop', beforeLeaving?: () => boolean | Promise<boolean>): Promise<void> {
+async function openWebShop(
+  url: string | null,
+  where: 'Shop' | 'Marketplace' = 'Shop',
+  beforeLeaving?: () => boolean | Promise<boolean>,
+  /** The confirmation's own words, for a purchase that says why it leaves (a LAND's); the link's otherwise. */
+  copy?: { title: string; body: React.ReactNode }
+): Promise<void> {
   if (url == null) return
   const go = await showConfirm({
-    title: `You will be redirected to the web ${where}`,
-    body: (
+    title: copy?.title ?? `You will be redirected to the web ${where}`,
+    body: copy?.body ?? (
       <>
         Continuing will open the link in your browser.
         <br />
@@ -791,17 +797,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   }
   const makeNameOffer = (): void => void openWebShop(webNameOfferUrl(nameDraft), 'Marketplace')
   // A LAND is bought on its page on the web Shop, in MANA, once the player agrees to leave (Figma SHOP LAND).
-  const openLand = async (land: ShopLand): Promise<void> => {
-    const go = await showConfirm({
+  const openLand = (land: ShopLand): Promise<void> =>
+    openWebShop(webTokenUrl(land.contract, land.tokenId), 'Shop', undefined, {
       title: 'You’ll Be Redirected to Your Browser',
-      body: 'LAND purchases require MANA and can only be completed in the web Shop.',
-      confirmLabel: 'CONTINUE',
-      cancelLabel: 'CANCEL'
+      body: 'LAND purchases require MANA and can only be completed in the web Shop.'
     })
-    if (go) window.open(webTokenUrl(land.contract, land.tokenId), '_blank', 'noopener')
-  }
   // A NAME on resale is bought on its page on the web Marketplace.
-  const openNameResale = (resale: NameResale): void => void openWebShop(webNameTokenUrl(resale.contract, resale.tokenId), 'Marketplace')
+  const openNameResale = (resale: NameResale): void => void openWebShop(webTokenUrl(resale.contract, resale.tokenId), 'Marketplace')
 
   const p = profile.data
   const sortLabel = CATALOGUE_SORTS.find((s) => s.id === filters.sort)?.label ?? CATALOGUE_SORTS[0].label

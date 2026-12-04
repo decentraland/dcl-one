@@ -30,9 +30,6 @@ export function webTokenUrl(contract: string, tokenId: string): string {
   return withUtm(siteUrl(`/shop/token/${encodeURIComponent(contract.toLowerCase())}/${encodeURIComponent(tokenId)}`))
 }
 
-/** A NAME's page on the web Shop (the Marketplace's), where its resale is bought. */
-export const webNameTokenUrl = webTokenUrl
-
 /** A registered NAME's bid page on the web Shop: an offer to its owner, whether or not they list it. */
 export function webNameOfferUrl(name: string): string {
   return withUtm(siteUrl(`/shop/token/${landNetwork(landChainId()).nameRegistrar}/${nameTokenIdOf(name)}/bid`))
