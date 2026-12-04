@@ -1241,6 +1241,7 @@ pub fn process_transport_updates(
                                 ),
                             ) {
                                 reaction_events.write(ChatReactionEvent {
+                                    origin: crate::chat_reaction::ReactionOrigin::Received,
                                     channel: "Nearby".to_owned(),
                                     message_id,
                                     emoji,

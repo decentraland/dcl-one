@@ -1132,6 +1132,7 @@ pub(crate) fn animate(
 struct SpawnedExtras {
     urn: EmoteUrn,
     scene: Option<(Entity, InstanceId)>,
+    /// the prop is set up and shown: its clip has started
     scene_initialized: bool,
     audio: Option<(Entity, f32)>,
     clip: Option<(AnimationNodeIndex, Handle<AnimationGraph>)>,
@@ -1363,6 +1364,11 @@ fn resolve_playback<'a>(
     Ok((emote, clip, duration))
 }
 
+/// Marks an emote prop's wrapper. `find_bone` skips it, since an emote GLB carries its own copy
+/// of the avatar's armature.
+#[derive(Component)]
+pub(crate) struct EmoteProp;
+
 enum PropState {
     /// No prop, or not known yet.
     None,
@@ -1370,20 +1376,16 @@ enum PropState {
     Spawned,
     /// Still loading.
     Loading,
-    /// Up and set up (`fresh` on the frame that happened), with the prop clip on its players.
+    /// Up, with the prop clip on its players; `fresh` until it is first shown.
     Ready {
         fresh: bool,
         players: Option<(Vec<Entity>, AnimationNodeIndex)>,
     },
 }
 
-/// The emote's prop scene, spawned under `avatar` on first sight and set up once loaded, held in
-/// `extras` (keyed by avatar) across frames.
-///
-/// Its meshes are drawn with scene materials, as a scene's glTF models are, clipped by the
-/// avatar's bounds and faded near the camera as its body is (the player's own body is not, nor
-/// its prop). They take none of the avatar's style (toon shading, outline, facial lighting) and
-/// no hover glow.
+/// The emote's prop scene, spawned under `avatar` on first sight, held in `extras` (keyed by
+/// avatar) across frames: loading until its scene and every material its meshes are drawn with
+/// are in; `play_slot` shows it once its clip starts.
 fn ensure_prop(
     commands: &mut Commands,
     params: &mut PlayParams,
@@ -1391,7 +1393,6 @@ fn ensure_prop(
     players: &PlayerQuery,
     emote: &Emote,
     avatar: Entity,
-    render: &AvatarRenderDefinition,
     urn: &EmoteUrn,
     extras: &mut HashMap<Entity, SpawnedExtras>,
 ) -> PropState {
@@ -1402,6 +1403,7 @@ fn ensure_prop(
         // a prop takes no part in its avatar's hover glow
         let wrapper = commands
             .spawn((
+                EmoteProp,
                 Transform::default(),
                 Visibility::Hidden,
                 PropagateStop::<Highlight>::default(),
@@ -1414,16 +1416,15 @@ fn ensure_prop(
         extras.insert(avatar, spawned);
         return PropState::Spawned;
     };
-    let Some((wrapper, instance)) = spawned.scene else {
+    let Some((_, instance)) = spawned.scene else {
         return PropState::Loading;
     };
     if !params.scene_spawner.instance_is_ready(instance) {
         return PropState::Loading;
     }
-    let fresh = !spawned.scene_initialized;
-    if fresh {
+    if !spawned.scene_initialized {
         // a mesh is drawn only with its scene material: until every material it replaces is in,
-        // the prop waits, hidden and loading, and is set up on a later frame
+        // the prop waits, hidden and loading, and is set up when its clip starts
         let materials_loaded = params
             .scene_spawner
             .iter_instance_entities(instance)
@@ -1434,60 +1435,6 @@ fn ensure_prop(
         if !materials_loaded {
             return PropState::Loading;
         }
-        let oob = params.config.graphics.oob;
-        let bound = SceneBound::new(&render.bounds, oob)
-            .with_base_opacity(AVATAR_DITHER_BASE_OPACITY)
-            .with_capsule_dither();
-        let bounds = bounds_bits(&render.bounds);
-        // the body's camera dither switch alone: a per-draw value, no pipeline of its own
-        let tag = if render.disable_dither {
-            SCENE_MATERIAL_NO_DITHERING_MESH_TAG
-        } else {
-            0
-        };
-        // one scene material for each of the glb's materials and the avatar's bounds, shared by
-        // every prop that draws it: each material asset is its own bind group, so a copy per
-        // prop would break the batch
-        for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
-            // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
-            if let Ok((mesh, material)) = params.prop_meshes.get(spawned_ent) {
-                upload_cpu_mesh(&mut params.meshes, mesh);
-                let base = material.and_then(|material| params.std_materials.get(material));
-                let mut mesh = commands.entity(spawned_ent);
-                if let (Some(material), Some(base)) = (material, base) {
-                    let scene_material = params.prop_materials.get_or_add(
-                        PropMatKey::new(material.id(), bounds.clone(), oob),
-                        &mut params.scene_materials,
-                        || gltf_scene_material(base, bound.clone()),
-                    );
-                    mesh.try_remove::<MeshMaterial3d<StandardMaterial>>();
-                    // before the material, so the scene material's own tag bits add to it
-                    mesh.try_insert(MeshTag(tag));
-                    insert_gltf_scene_material(&mut mesh, scene_material, &params.scene_materials);
-                }
-            }
-            if let Ok((maybe_name, transform, parent)) = params.prop_details.get(spawned_ent) {
-                // Reference, base and mask geometry is not part of the visible prop.
-                if let Some(name) = maybe_name.map(Name::as_str).map(str::to_ascii_lowercase) {
-                    if name.contains("_reference")
-                        || name.ends_with("_basemesh")
-                        || name.starts_with("m_mask_")
-                    {
-                        commands.entity(spawned_ent).try_insert(Visibility::Hidden);
-                        debug!("hiding emote prop `{name}` due to name");
-                    }
-                }
-
-                if parent.parent() == wrapper {
-                    // children of root nodes -> rotate
-                    let mut rotated = *transform;
-                    rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(std::f32::consts::PI));
-                    commands.entity(spawned_ent).try_insert(rotated);
-                }
-            }
-        }
-        commands.entity(wrapper).try_insert(Visibility::Inherited);
-        spawned.scene_initialized = true;
     }
 
     let mut prop_players = None;
@@ -1518,9 +1465,76 @@ fn ensure_prop(
         }
     }
     PropState::Ready {
-        fresh,
+        fresh: !spawned.scene_initialized,
         players: prop_players,
     }
+}
+
+/// Set up a prop and show it.
+///
+/// Its meshes are drawn with scene materials, as a scene's glTF models are, clipped by the
+/// avatar's bounds and faded near the camera as its body is (the player's own body is not, nor
+/// its prop). They take none of the avatar's style (toon shading, outline, facial lighting) and
+/// no hover glow.
+fn show_prop(
+    commands: &mut Commands,
+    params: &mut PlayParams,
+    render: &AvatarRenderDefinition,
+    (wrapper, instance): (Entity, InstanceId),
+) {
+    let oob = params.config.graphics.oob;
+    let bound = SceneBound::new(&render.bounds, oob)
+        .with_base_opacity(AVATAR_DITHER_BASE_OPACITY)
+        .with_capsule_dither();
+    let bounds = bounds_bits(&render.bounds);
+    // the body's camera dither switch alone: a per-draw value, no pipeline of its own
+    let tag = if render.disable_dither {
+        SCENE_MATERIAL_NO_DITHERING_MESH_TAG
+    } else {
+        0
+    };
+    // one scene material for each of the glb's materials and the avatar's bounds, shared by
+    // every prop that draws it: each material asset is its own bind group, so a copy per
+    // prop would break the batch
+    for spawned_ent in params.scene_spawner.iter_instance_entities(instance) {
+        // a scene's preloaded glb keeps its meshes cpu-side for GltfContainer to upload
+        if let Ok((mesh, material)) = params.prop_meshes.get(spawned_ent) {
+            upload_cpu_mesh(&mut params.meshes, mesh);
+            let base = material.and_then(|material| params.std_materials.get(material));
+            let mut mesh = commands.entity(spawned_ent);
+            if let (Some(material), Some(base)) = (material, base) {
+                let scene_material = params.prop_materials.get_or_add(
+                    PropMatKey::new(material.id(), bounds.clone(), oob),
+                    &mut params.scene_materials,
+                    || gltf_scene_material(base, bound.clone()),
+                );
+                mesh.try_remove::<MeshMaterial3d<StandardMaterial>>();
+                // before the material, so the scene material's own tag bits add to it
+                mesh.try_insert(MeshTag(tag));
+                insert_gltf_scene_material(&mut mesh, scene_material, &params.scene_materials);
+            }
+        }
+        if let Ok((maybe_name, transform, parent)) = params.prop_details.get(spawned_ent) {
+            // Reference, base and mask geometry is not part of the visible prop.
+            if let Some(name) = maybe_name.map(Name::as_str).map(str::to_ascii_lowercase) {
+                if name.contains("_reference")
+                    || name.ends_with("_basemesh")
+                    || name.starts_with("m_mask_")
+                {
+                    commands.entity(spawned_ent).try_insert(Visibility::Hidden);
+                    debug!("hiding emote prop `{name}` due to name");
+                }
+            }
+
+            if parent.parent() == wrapper {
+                // children of root nodes -> rotate
+                let mut rotated = *transform;
+                rotated.rotate_around(Vec3::ZERO, Quat::from_rotation_y(std::f32::consts::PI));
+                commands.entity(spawned_ent).try_insert(rotated);
+            }
+        }
+    }
+    commands.entity(wrapper).try_insert(Visibility::Inherited);
 }
 
 /// Run the prop clip alongside the avatar's: (re)started with it and given its loop, speed and
@@ -1732,7 +1746,8 @@ fn clip_node(
 
 /// Retire the extras of a clip that stopped: its audio stops now; its prop stays up until the
 /// next clip's is visible (or that clip has none), to avoid a one-frame gap while it loads. An
-/// already-retiring prop goes first, so a rapid run of switches can't pile them up.
+/// already-retiring prop goes first, so a rapid run of switches can't pile them up. A prop never
+/// shown goes at once and leaves the retiring one up.
 fn retire_extras(
     commands: &mut Commands,
     scene_spawner: &mut SceneSpawner,
@@ -1741,7 +1756,12 @@ fn retire_extras(
     extras: SpawnedExtras,
 ) {
     if let Some((wrapper, scene)) = extras.scene {
-        if let Some((old_wrapper, old_scene)) = retiring_extras.insert(avatar, (wrapper, scene)) {
+        let gone = if extras.scene_initialized {
+            retiring_extras.insert(avatar, (wrapper, scene))
+        } else {
+            Some((wrapper, scene))
+        };
+        if let Some((old_wrapper, old_scene)) = gone {
             scene_spawner.despawn_instance(old_scene);
             if let Ok(mut commands) = commands.get_entity(old_wrapper) {
                 commands.despawn();
@@ -1772,7 +1792,7 @@ struct Played {
     clip_duration: f32,
     /// seconds into the emote, completed loops included
     elapsed: f32,
-    /// the prop was set up this frame
+    /// the prop was shown this frame
     prop_fresh: bool,
     /// the emote is known to have no prop
     no_prop: bool,
@@ -1809,7 +1829,6 @@ fn play_slot(
         players,
         emote,
         avatar,
-        render,
         &playback.urn,
         extras,
     ) {
@@ -1982,6 +2001,15 @@ fn play_slot(
         }
     }
 
+    // the prop shows with its clip, not before: a clip held for its sound leaves it hidden
+    if prop_fresh {
+        if let Some(extras) = extras.get_mut(&avatar) {
+            if let Some(prop) = extras.scene {
+                show_prop(commands, params, render, prop);
+            }
+            extras.scene_initialized = true;
+        }
+    }
     if let Some(prop) = prop_player_and_clip {
         play_prop_clip(players, prop, restart, playback.repeat, speed, seek);
     }
