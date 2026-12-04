@@ -56,6 +56,7 @@ The current contributor guides reflect the standards in production. This documen
 - Write ordinary CSS. No preprocessor or CSS-in-JS syntax.
 - Do not introduce Emotion, styled-components, MUI `styled`, or another
   CSS-in-JS layer for new styling.
+- The modules the `@dcl/one-ui` entry (`library/ui/index.ts`) reaches import other library modules by relative path, never from `@dcl/one-ui`: the entry re-exports them, so such an import would load the entry from inside itself, a circular import. They are `library/ui/components`, `library/ui/foundations`, the Sites UI that `library/ui/apps/sites/index.ts` re-exports and the web Shop UI that `library/ui/apps/shop/index.ts` exports. The Explorer HUD (`library/ui/apps/hud`) and the in-world Shop modules the entry does not reach (`InWorldShop.tsx`, `ShopItems.tsx` and the `library/ui/apps/shop/ui` files only they import) are built by their hosts and import shared components from `@dcl/one-ui` like any consumer.
 
 Start a shared component from the reusable template at
 `library/ui/templates/component/`. Copy and rename the files into the new
@@ -250,6 +251,7 @@ A review of a change to web UI, by a person or an agent, checks each point and r
 - No new component that duplicates one `@dcl/one-ui` exports. Compare the added components with [`docs/ui-components.md`](ui-components.md).
 - A new shared component lives in `library/ui/components`, is exported from `library/ui/index.ts`, and has tests, a gallery page and a row in `docs/ui-components.md`.
 - Shared components are imported from `@dcl/one-ui`. Consumers may also import public stylesheets, host-specific in-world Shop and HUD modules, and the file/specifier pairs in `SHARED_IMPORT_KEPT` in `tooling/ui_standards.py`. The Shop web preview entry has four allowed importers: ItemPreview, AvatarStage, LivePromo and the AvatarStage test. No consumer, including the HUD, may import its internal modules or stylesheets. The guard excludes imports within `library/ui`.
+- A module the `@dcl/one-ui` entry reaches imports other library modules by relative path, never from `@dcl/one-ui` ([Files and imports](#files-and-imports)); no guard checks this yet.
 - A component more than one surface needs, missing from both the shared library and the Figma library, has a linked issue that asks design for it. App-specific UI in `library/ui/apps/<app>/` needs none.
 - Colours, spacing, radii and type sizes come from `--dcl-*` tokens where one has the value.
 - A change to shared CSS or a shared component ([Rendering in every host](#rendering-in-every-host)) adds no unlayered host rule that overrides a shared component unintentionally, no fixed SVG id, no inline SVG that is a flex item and must keep its size without CSS `width`, `height` and `flex-shrink: 0`, and no token missing from a consuming host without a `var()` fallback. The PR shows the component in each consuming host it changes.
