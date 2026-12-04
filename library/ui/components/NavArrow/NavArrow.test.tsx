@@ -57,6 +57,16 @@ describe('NavArrow', () => {
     })
   })
 
+  describe('when the caller asks for the responsive arrow', () => {
+    it('should mark it responsive, so its size follows the viewport width', () => {
+      render(<NavArrow direction="left" viewport="responsive" aria-label="Previous" />)
+      expect(screen.getByRole('button', { name: 'Previous' })).toHaveAttribute(
+        'data-viewport',
+        'responsive'
+      )
+    })
+  })
+
   describe('when the caller passes a class name and a ref', () => {
     it('should keep its own class next to the caller\'s and forward the ref to the button', () => {
       const ref = createRef<HTMLButtonElement>()

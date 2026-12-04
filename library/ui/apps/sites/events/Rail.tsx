@@ -105,6 +105,7 @@ function Rail({
           <div className={`${styles.chevron} ${styles.previous}`}>
             <NavArrow
               direction="left"
+              viewport="responsive"
               aria-label={previousLabel}
               onClick={() => goTo(active - 1)}
             />
@@ -115,7 +116,12 @@ function Rail({
         </div>
         {active < pages - 1 ? (
           <div className={`${styles.chevron} ${styles.next}`}>
-            <NavArrow direction="right" aria-label={nextLabel} onClick={() => goTo(active + 1)} />
+            <NavArrow
+              direction="right"
+              viewport="responsive"
+              aria-label={nextLabel}
+              onClick={() => goTo(active + 1)}
+            />
           </div>
         ) : null}
       </div>

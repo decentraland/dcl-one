@@ -795,8 +795,8 @@ export const navigationEntries: GalleryEntry[] = [
     examples: [
       {
         id: 'variants',
-        title: 'Filled and transparent, on desktop and on mobile',
-        note: 'The rail decides when an arrow shows and where it sits; disabled keeps the native button behavior.',
+        title: 'Filled and transparent, on desktop, on mobile and responsive',
+        note: 'The rail decides when an arrow shows and where it sits; disabled keeps the native button behavior. The responsive row is the mobile arrow below 768px and the desktop one from 768px up: change the canvas width to see it.',
         render: () => <NavArrowExample />
       }
     ]
@@ -861,7 +861,7 @@ function PaginationDotsExample() {
 function NavArrowExample() {
   return (
     <div className={layout.rows}>
-      {(['desktop', 'mobile'] as const).map((viewport) => (
+      {(['desktop', 'mobile', 'responsive'] as const).map((viewport) => (
         <div key={viewport} className={layout.strip}>
           {(['filled', 'none'] as const).map((appearance) => (
             <span key={appearance} style={{ display: 'inline-flex', gap: 8 }}>

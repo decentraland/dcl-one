@@ -23,12 +23,25 @@
     --nav-arrow-size: 40px;
   }
 
+  @media (max-width: 767px) {
+    .root[data-viewport='responsive'] {
+      --nav-arrow-size: 40px;
+    }
+  }
+
   .root[data-appearance='filled'] {
     background: var(--dcl-transparencies-white-10);
   }
 
   @media (hover: hover) {
     .root[data-viewport='desktop']:enabled:hover {
+      background: var(--dcl-transparencies-white-20);
+    }
+  }
+
+  /* The mobile arrow has no hover state; the responsive one takes it from 768px up. */
+  @media (hover: hover) and (min-width: 768px) {
+    .root[data-viewport='responsive']:enabled:hover {
       background: var(--dcl-transparencies-white-20);
     }
   }

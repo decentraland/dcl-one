@@ -15,12 +15,12 @@
   display: none;
 }
 
-/* The previous and next controls sit over the rail's edges, from tablet up. */
+/* The previous and next controls sit over the rail's edges at every width. */
 .chevron {
   position: absolute;
   top: 50%;
   z-index: 2;
-  display: none;
+  display: flex;
   transform: translateY(-50%);
 }
 
@@ -30,12 +30,6 @@
 
 .next {
   right: var(--dcl-space-8);
-}
-
-@media (min-width: 768px) {
-  .chevron {
-    display: flex;
-  }
 }
 
 /* The dots sit 24px under the cards, with 8px below them. */

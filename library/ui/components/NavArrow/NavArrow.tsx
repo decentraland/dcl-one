@@ -8,7 +8,8 @@ export type NavArrowProps = Omit<
 > & {
   direction: 'left' | 'right'
   appearance?: 'filled' | 'none'
-  viewport?: 'desktop' | 'mobile'
+  /** `responsive` draws the mobile arrow below 768px and the desktop one from 768px up. */
+  viewport?: 'desktop' | 'mobile' | 'responsive'
   'aria-label': string
 }
 
