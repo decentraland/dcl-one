@@ -102,10 +102,11 @@ thrown at 2 to 3.5 m/s along a cone 50 degrees above the avatar's back: over the
 0.3 to 0.55 m and drift back at about 1.8 m/s. They start a light grey, 0.85 opaque, which over the
 ground shows as the grey of a shaded lump rather than a white disc, and turn a light blue as they
 fade. The ring is 20 white lumps half opaque across 0.21 m thrown out level at 2.5 m/s from a disc
-of 0.2 m: it is 1.15 m across three quarters into their 0.2 s, while they are still 0.6 opaque. The
-SDK's colour over a particle's life is linear, so the lumps fade only to 0.4 opaque (the dust) or
-half opaque (the ring). They keep their shape, shrinking only to 0.6 (the dust) or 0.7 (the ring) of
-their size: three quarters into their life the dust is still half opaque and the ring 0.6.
+of 0.2 m: it is 1.15 m across three quarters into their 0.2 s, while they are still 0.7 opaque. They
+stay white to the end. The SDK's colour over a particle's life is linear, so the lumps fade only to
+0.4 opaque (the dust) or 0.6 opaque (the ring). They keep their shape, shrinking only to 0.6 (the
+dust) or 0.7 (the ring) of their size: three quarters into their life the dust is still half opaque
+and the ring 0.7.
 
 Each burst effect has a fixed pool of emitters (dust 4, ring 3, two on each foot for walking and
 jogging and two for running). The jump, landing and ring emitters are children of the player's

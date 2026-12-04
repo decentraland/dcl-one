@@ -202,14 +202,18 @@ test('a puff of dust: 2 to 5 lumps of 0.12 to 0.26 m that rise 0.3 to 0.7 m and 
   assert.deepEqual(FOOT_DUST.particles, particles, "a footstep's puff is the jump's")
 })
 
-test("the ring's lumps stay mostly opaque and keep their shape: 0.6 opaque at 3/4 of their size, 3/4 into their life", () => {
+test("the ring's lumps stay white and mostly opaque, keeping their shape: 0.7 opaque at 3/4 of their size, 3/4 into their life", () => {
   const { particles } = RING
   assert.deepEqual(over(particles, 0), { alpha: 1, size: 1 })
   const late = over(particles, 0.75)
-  assert.ok(late.alpha >= 0.6, `${late.alpha} opaque`)
+  assert.ok(Math.abs(late.alpha - 0.7) <= 0.03, `${late.alpha} opaque`)
   assert.ok(Math.abs(late.size - 0.775) <= 0.05, `${late.size} of its size`)
   assert.ok(Math.abs(over(particles, 1).size - 0.7) <= 0.05, 'still 0.7 of its size at its end')
-  assert.deepEqual(particles.colorOverTime?.start, Color4.White(), 'white')
+  const { start, end } = particles.colorOverTime!
+  assert.deepEqual(start, Color4.White(), 'white')
+  // the colour runs in a line from start to end, so a white end keeps every lump white, with no blue
+  assert.deepEqual([end!.r, end!.g, end!.b], [1, 1, 1], 'white to its end')
+  assert.ok(Math.abs(end!.a - 0.6) <= 0.02, `${end!.a} opaque at its end`)
 })
 
 // The on-screen colour (sRGB, 0 to 1) of a particle of `color` over a ground of sRGB `ground`: the engine blends in
@@ -237,7 +241,7 @@ test('a puff of dust shows as grey shaded lumps over the ground, not white, and 
   assert.ok(Math.abs(over(particles, 1).size - 0.6) <= 0.05, 'still 0.6 of its size at its end: a lump, not a dot')
 })
 
-test("an air jump's ring: 20 lumps of 0.28 m thrown out level for 0.2 s, 1.15 m across while still 0.6 opaque", () => {
+test("an air jump's ring: 20 lumps of 0.28 m thrown out level for 0.2 s, 1.15 m across while still 0.7 opaque", () => {
   const { particles, rotation } = RING
   assert.deepEqual(counts(particles), [20, 20])
   assert.deepEqual(particles.initialSize, { start: 0.28, end: 0.28 })
@@ -251,8 +255,8 @@ test("an air jump's ring: 20 lumps of 0.28 m thrown out level for 0.2 s, 1.15 m 
   const { angle, radius } = particles.shape.cone
   assert.equal(angle, 90, 'its rim particles leave level')
   const across = (t: number) => 2 * (radius! + speed * t)
-  // three quarters into their life the lumps are last seen well (0.6 opaque, at 0.4 of their size)
-  assert.ok(over(particles, 0.75).alpha >= 0.6)
+  // three quarters into their life the lumps are last seen well (0.7 opaque, at 0.775 of their size)
+  assert.ok(over(particles, 0.75).alpha >= 0.7 - 1e-9)
   // 2.45 to 2.55 m/s
   assert.ok(Math.abs(across(0.75 * lifetime) - 1.15) <= 0.015, `${across(0.75 * lifetime)} m across`)
 })

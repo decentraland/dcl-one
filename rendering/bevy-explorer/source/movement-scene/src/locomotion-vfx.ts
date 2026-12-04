@@ -181,8 +181,8 @@ export const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
 // the dust's and the ring's lump: a solid core half its size and a soft edge, still half opaque across three quarters
 // of it (tools/textures.ts)
 const LUMP = { src: 'assets/textures/lump.png' };
-// the ring's: white, turning a light blue over the particles' lifetime, and fading to half opaque
-const TO_HALF = { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0.5) };
+// the ring's: white throughout the particles' lifetime, fading only to 0.6 opaque
+const RING_COLOUR = { start: Color4.White(), end: Color4.create(1, 1, 1, 0.6) };
 // The dust's: a light grey, 0.85 opaque, turning the same light blue as it fades to 0.4 opaque. Over the ground's grey
 // it shows as the grey of a shaded lump, not a white disc.
 const DUST_COLOUR = { start: Color4.create(0.77, 0.8, 0.85, 0.85), end: Color4.create(0.43, 0.83, 1, 0.4) };
@@ -209,12 +209,12 @@ const DUST_PARTICLES: PBParticleSystem = {
 };
 
 // An air jump's ring: 20 lumps of 0.28 m, half opaque across 0.21 m, thrown out at 2.5 m/s from a disc of 0.2 m, the
-// outer ones level, living 0.2 s, white and fading only to half opaque, and shrinking only to 0.7 of their size: the
-// ring is 1.15 m across three quarters into its life, while its lumps are still 0.6 opaque at 0.775 of their size,
-// and 1.3 m when they are gone.
+// outer ones level, living 0.2 s, white to the end and fading only to 0.6 opaque, and shrinking only to 0.7 of their
+// size: the ring is 1.15 m across three quarters into its life, while its lumps are still 0.7 opaque at 0.775 of their
+// size, and 1.3 m when they are gone.
 const RING_PARTICLES: PBParticleSystem = {
   ...DUST_PARTICLES,
-  colorOverTime: TO_HALF,
+  colorOverTime: RING_COLOUR,
   maxParticles: 20,
   initialSize: { start: 0.28, end: 0.28 },
   sizeOverTime: { start: 1, end: 0.7 },

@@ -1564,12 +1564,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     lumps are 0.28 m, among the 0.25 to 0.35 m of unity-explorer's ring lumps.
   - The dust and the ring are flat lumps, not lit dust meshes. The dust starts a light grey,
     0.85 opaque, so that over the ground it shows the grey of unity-explorer's shaded lumps (about
-    185, 192 and 204 in sRGB) where a white start showed bright white discs; the ring stays white.
-    The SDK's colour over a particle's life is linear, so they cannot stay opaque and then fade:
-    the dust fades to 0.4 opaque and the ring to half, and three quarters into their life the dust
-    is half opaque and the ring 0.6. They shrink only to 0.6 (the dust) and 0.7 (the ring) of their
-    size, so they hold their shape near the ground as unity-explorer's lumps do; shrunk to a fifth,
-    they read as dots rising from the feet within 0.1 s.
+    185, 192 and 204 in sRGB) where a white start showed bright white discs; the ring stays white
+    to its end, as unity-explorer's lumps do, where a light blue end showed them light blue within
+    0.1 s. The SDK's colour over a particle's life is linear, so they cannot stay opaque and then
+    fade: the dust fades to 0.4 opaque and the ring to 0.6, and three quarters into their life the
+    dust is half opaque and the ring 0.7. They shrink only to 0.6 (the dust) and 0.7 (the ring)
+    of their size, so they hold their shape near the ground as unity-explorer's lumps do; shrunk
+    to a fifth, they read as dots rising from the feet within 0.1 s.
   - A landing puffs when the fall started more than 0.5 m above it, the landing sound's rule, so a
     jump onto a ledge near its top puffs nothing.
 - **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step whose
