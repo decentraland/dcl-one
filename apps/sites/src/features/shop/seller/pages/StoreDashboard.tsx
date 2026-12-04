@@ -21,6 +21,7 @@ import {
   StoreCurrencySwitch,
   StoreDiscountsPanel,
   StoreDuo,
+  StoreEndConfirm,
   StoreMasthead,
   StoreNote,
   StoreOwners,
@@ -156,10 +157,28 @@ function discountRow(sale: CreatorSale, collections: StoreCollection[]): StoreDi
 }
 
 /**
- * The discounts panel with the confirmation that ends one. What the confirmation signs is bound to it: the review
- * attempt is revoked when the confirmation is withdrawn, when its discount leaves the list, and when the panel goes
- * (another tab, another account), so a wallet that answers late cannot send a cancellation nobody is looking at.
+ * One discount's "end it now?", bound to what it signs: the review attempt belongs to this confirmation and is revoked
+ * the moment it leaves the screen (kept, another row's confirmation, another page, a new status, another tab), so a
+ * wallet that answers late cannot send a cancellation nobody is looking at.
  */
+function EndConfirm({ sale, onKeep, onEnded }: { sale: CreatorSale; onKeep: () => void; onEnded: () => void }) {
+  const queryClient = useQueryClient();
+  const provider = useShopProvider();
+  const attempts = useReviewAttempts();
+  return (
+    <StoreEndConfirm
+      onKeep={onKeep}
+      onEnded={onEnded}
+      onConfirm={async () => {
+        if (!provider) throw new Error("Sign in with your wallet to end the discount.");
+        await endSale({ provider, review: attempts.begin(), sale });
+        await queryClient.invalidateQueries({ queryKey: ["creator-sales"] });
+      }}
+    />
+  );
+}
+
+/** The discounts panel, whose confirmations each own what they sign. Keyed by the account, so a new one starts clean. */
 function DiscountsHost({
   rows,
   sales,
@@ -177,18 +196,7 @@ function DiscountsHost({
   onCreate?: () => void;
   canEnd: boolean;
 }) {
-  const queryClient = useQueryClient();
   const provider = useShopProvider();
-  const [confirming, setConfirming] = useState<string | null>(null);
-  const attempts = useReviewAttempts(confirming === null || !rows.some((row) => row.id === confirming));
-
-  async function end(id: string) {
-    const sale = sales.find((s) => s.id === id);
-    if (!sale || !provider) throw new Error("Sign in with your wallet to end the discount.");
-    await endSale({ provider, review: attempts.begin(), sale });
-    await queryClient.invalidateQueries({ queryKey: ["creator-sales"] });
-  }
-
   return (
     <StoreDiscountsPanel
       rows={rows}
@@ -196,9 +204,14 @@ function DiscountsHost({
       failed={failed}
       hasSaleable={hasSaleable}
       onCreate={onCreate}
-      onEnd={canEnd && provider ? end : undefined}
-      confirming={confirming}
-      onConfirmingChange={setConfirming}
+      renderConfirm={
+        canEnd && provider
+          ? (row, actions) => {
+              const sale = sales.find((s) => s.id === row.id);
+              return sale ? <EndConfirm key={`${row.id}:${row.status}`} sale={sale} onKeep={actions.keep} onEnded={actions.ended} /> : null;
+            }
+          : undefined
+      }
     />
   );
 }
@@ -322,13 +335,14 @@ export default function StoreDashboard({ address, preview = false }: { address: 
     () => new Map((stats?.collections ?? []).flatMap((c) => c.items.map((i) => [`${c.contractAddress.toLowerCase()}-${i.itemId}`, { item: i, collection: c.name }] as const))),
     [stats],
   );
+  const writableKeys = useMemo(() => new Set((live.builderCatalogue ?? []).map((item) => `${item.contractAddress.toLowerCase()}-${item.blockchainItemId}`)), [live.builderCatalogue]);
   /** What a reward can be issued from: every item with copies left, most left first. */
   const rewardItems = useMemo(
     () =>
       (stats?.collections ?? [])
-        .flatMap((c) => c.items.filter((i) => i.left > 0).map((i) => ({ contractAddress: c.contractAddress, itemId: i.itemId, name: i.name, thumbnail: i.thumbnail, collectionName: c.name, left: i.left })))
+        .flatMap((c) => c.items.filter((i) => i.left > 0 && (preview || writableKeys.has(`${c.contractAddress.toLowerCase()}-${i.itemId}`))).map((i) => ({ contractAddress: c.contractAddress, itemId: i.itemId, name: i.name, thumbnail: i.thumbnail, collectionName: c.name, left: i.left })))
         .sort((a, b) => b.left - a.left),
-    [stats],
+    [stats, preview, writableKeys],
   );
   const rewardRecipientsRead = useTopOwners(reads, { key: rewardRanking, dir: "desc" }, 0, rewardCount, rewardOpen);
   const rewardRecipients = (mock ? mock.mockTopOwners({ key: rewardRanking, dir: "desc" }, 0, rewardCount) : rewardRecipientsRead.data)?.data.filter(
@@ -340,8 +354,11 @@ export default function StoreDashboard({ address, preview = false }: { address: 
   const signedIn = !!address && !preview;
   const canDiscount = (preview || (caps.creatorSales && signedIn)) && saleable.length > 0;
   const openSale = canDiscount ? () => setSaleOpen(true) : undefined;
+  // Writes only ever resolve against the Builder's items, on the chain it serves; a row known only from the public
+  // feeds (another network, or a collection the Builder left out) is shown but takes no write.
   const catalogueItem = (pick: { contractAddress: string; itemId: string } | null) =>
-    pick ? live.catalogue?.find((item) => item.contractAddress.toLowerCase() === pick.contractAddress.toLowerCase() && item.blockchainItemId === pick.itemId) : undefined;
+    pick ? live.builderCatalogue?.find((item) => item.contractAddress.toLowerCase() === pick.contractAddress.toLowerCase() && item.blockchainItemId === pick.itemId) : undefined;
+  const writable = (collection: StoreCollection, item: StoreItem) => preview || writableKeys.has(`${collection.contractAddress.toLowerCase()}-${item.itemId}`);
   const issuingItem = catalogueItem(issuing);
   const listingItem = catalogueItem(listing);
   const fromHere = tab === "overview" ? shopPath("myStore") : `${shopPath("myStore")}?tab=${tab}`;
@@ -521,6 +538,7 @@ export default function StoreDashboard({ address, preview = false }: { address: 
                       onCreateDiscount={openSale}
                       onIssue={signedIn ? (collection, item) => setIssuing({ contractAddress: collection.contractAddress, itemId: item.itemId }) : undefined}
                       onList={signedIn ? (collection, item) => setListing({ contractAddress: collection.contractAddress, itemId: item.itemId }) : undefined}
+                      writable={writable}
                       linkComponent={RouterLink}
                     />
                     {stats.unattributed > 0 ? <StoreNote>{t("myStore.unattributed", { count: stats.unattributed })}</StoreNote> : null}

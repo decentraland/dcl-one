@@ -201,6 +201,49 @@ describe("My store", () => {
     await waitFor(() => expect(screen.getAllByTestId("store-collection-name").map((el) => el.textContent)).toEqual(expect.arrayContaining(["Neon Nights", "Public capsule"])));
   });
 
+  it("shows a collection known only from the public feeds without offering a write on it, Ethereum or Polygon, and keeps the Builder's writable", async () => {
+    const ethereum = "0x" + "b".repeat(40);
+    const polygon = "0x" + "d".repeat(40);
+    mountShop({
+      path: "/shop/my-store?tab=collections",
+      who: "web3",
+      routes: storeRoutes([
+        {
+          method: "GET",
+          path: /^\/v1\/collections$/,
+          reply: () => ({ body: { data: [{ contractAddress: ethereum, name: "Ethereum capsule", network: "ETHEREUM", chainId: 1 }, { contractAddress: polygon, name: "Polygon capsule", network: "MATIC", chainId: 137 }], total: 2 } }),
+        },
+        {
+          method: "GET",
+          path: /^\/v3\/catalog\/items$/,
+          reply: ({ url }) => ({
+            body: {
+              data: url.searchParams.has("creator")
+                ? [
+                    { id: `${ethereum}-1`, name: "Ethereum wearable", contractAddress: ethereum, itemId: "1", network: "ETHEREUM", chainId: 1, category: "upper_body", rarity: "rare", available: 2 },
+                    { id: `${polygon}-1`, name: "Polygon wearable", contractAddress: polygon, itemId: "1", network: "MATIC", chainId: 137, category: "upper_body", rarity: "rare", available: 2 },
+                  ]
+                : [{ itemId: "7", contractAddress: BOOK.collection, isOnSale: true, price: "1" }],
+              total: 2,
+            },
+          }),
+        },
+      ]),
+    });
+    for (const name of ["Ethereum capsule", "Polygon capsule"]) {
+      fireEvent.click(await screen.findByRole("button", { name: `Show the items in ${name}` }));
+    }
+    const rows = await screen.findAllByTestId("store-item");
+    for (const label of ["Ethereum wearable", "Polygon wearable"]) {
+      const row = rows.find((r) => r.textContent?.includes(label))!;
+      expect(within(row).queryByTestId("store-item-issue")).toBeNull();
+      expect(within(row).queryByTestId("store-item-list")).toBeNull();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Show the items in Neon Nights" }));
+    const builderRows = (await screen.findAllByTestId("store-item")).filter((r) => r.textContent?.includes("Cyber Boots"));
+    expect(within(builderRows[0]!).getByTestId("store-item-issue")).toBeInTheDocument();
+  });
+
   it("keeps the Builder's catalogue when the public feeds fail", async () => {
     mountShop({
       path: "/shop/my-store?tab=collections",
@@ -275,6 +318,38 @@ describe("My store", () => {
         await new Promise((r) => setTimeout(r, 20));
       });
       await waitFor(() => expect(wallet.sent).toHaveLength(1));
+    });
+
+    it.each(["another row's confirmation", "another page", "the discount ending elsewhere"])("sends nothing once its confirmation gives way to %s", async (why) => {
+      const wallet = fakeWallet();
+      const template = runningSale(wallet.address);
+      const rows = Array.from({ length: 6 }, (_, i) => ({ ...template, id: `audit-${i}`, createdAt: template.createdAt - i }));
+      const view = mountShop({ path: "/shop/my-store?tab=discounts", who: "web3", wallet, routes: storeRoutes([{ method: "GET", path: /^\/v1\/coupons$/, reply: () => ({ body: { data: rows } }) }]) });
+      fireEvent.click((await screen.findAllByTestId("creator-sale-end"))[0]!);
+      const first = screen.getByTestId("creator-sale-end-confirm");
+      const request = wallet.request.bind(wallet);
+      let release!: () => void;
+      let paused = false;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      wallet.request = (async (args: { method: string }) => {
+        if (args.method === "eth_chainId" && !paused) {
+          paused = true;
+          await held;
+        }
+        return request(args as never);
+      }) as typeof wallet.request;
+      fireEvent.click(first);
+      await waitFor(() => expect(paused).toBe(true));
+      if (why === "another row's confirmation") fireEvent.click(screen.getAllByTestId("creator-sale-end")[0]!);
+      if (why === "another page") fireEvent.click(within(document.querySelector(".store-pager-discounts")!).getByRole("button", { name: "2" }));
+      if (why === "the discount ending elsewhere")
+        act(() => view.client.setQueryData(["creator-sales", wallet.address.toLowerCase()], rows.map((r, i) => (i === 0 ? { ...r, status: "cancelled" } : r))));
+      await waitFor(() => expect(first.isConnected).toBe(false));
+      await act(async () => {
+        release();
+        await new Promise((r) => setTimeout(r, 25));
+      });
+      expect(wallet.sent).toHaveLength(0);
     });
 
     it("sends nothing once the creator has left for another tab", async () => {

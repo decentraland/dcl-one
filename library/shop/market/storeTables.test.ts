@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { formatUsd, usdBy, usdOfSale } from "./manaUsd";
 import { nextSort, sortRows } from "./tableSort";
-import { withMissingCollections } from "./storeCatalogue";
+import { fetchPublicCatalogue, withMissingCollections } from "./storeCatalogue";
+import type { ShopClient } from "../api/shop";
 import type { SaleRow } from "./sales";
 
 const MANA = 10n ** 18n;
@@ -69,6 +70,32 @@ describe("withMissingCollections", () => {
       const builder = [item("0xAA", "builder")];
       const merged = withMissingCollections(builder, [item("0xaa", "public-dup"), item("0xbb", "public-new")]);
       expect(merged.map((i) => i.id)).toEqual(["builder", "public-new"]);
+    });
+  });
+});
+
+describe("fetchPublicCatalogue", () => {
+  describe("when the read is cancelled while a full page is in flight", () => {
+    it("should stop before asking for the next page", async () => {
+      const pages: number[] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const client = {
+        market: { collections: async () => ({ data: [] }) },
+        catalog: {
+          items: async (query: { skip: number }) => {
+            pages.push(query.skip);
+            if (query.skip === 0) await held;
+            return { data: Array.from({ length: 100 }, (_, i) => ({ id: String(i), name: "A", contractAddress: "0xc", itemId: String(i), category: "upper_body" })) };
+          },
+        },
+      } as unknown as ShopClient;
+      const controller = new AbortController();
+      const read = fetchPublicCatalogue("0xA", client, controller.signal);
+      controller.abort();
+      release();
+      await expect(read).rejects.toThrow();
+      expect(pages).toEqual([0]);
     });
   });
 });

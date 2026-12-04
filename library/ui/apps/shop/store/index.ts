@@ -16,6 +16,7 @@ export {
 } from './StoreCollections'
 export {
   StoreDiscountsPanel,
+  StoreEndConfirm,
   StorePricingBanner,
   type StoreDiscountRow,
   type StoreDiscountStatus

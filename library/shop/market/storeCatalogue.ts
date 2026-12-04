@@ -28,11 +28,11 @@ type RawCollection = { contractAddress: string; name?: string | null };
  * The creator's published items from the public feeds. Supply comes from `available` against the rarity's cap, which
  * is the remaining supply the item page shows a buyer rather than a listing's stock.
  */
-export async function fetchPublicCatalogue(creator: string, c: ShopClient): Promise<PublishableItem[]> {
+export async function fetchPublicCatalogue(creator: string, c: ShopClient, signal?: AbortSignal): Promise<PublishableItem[]> {
   const account = creator.toLowerCase();
   const [collections, rows] = await Promise.all([
-    c.market.collections<{ data?: RawCollection[] }>({ creator: account, first: PAGE, skip: 0, sortBy: "newest" }),
-    fetchCreatorRows(account, c),
+    c.market.collections<{ data?: RawCollection[] }>({ creator: account, first: PAGE, skip: 0, sortBy: "newest" }, { signal }),
+    fetchCreatorRows(account, c, signal),
   ]);
   const names = new Map((collections.data ?? []).map((collection) => [collection.contractAddress.toLowerCase(), collection.name ?? ""]));
   return rows.map((row) => {
@@ -65,17 +65,22 @@ export async function fetchPublicCatalogue(creator: string, c: ShopClient): Prom
 
 /**
  * The Builder's catalogue, plus the public items of every collection the Builder did not return. Collections the
- * Builder does return are never replaced: its figures are the ones the rest of the page is built on.
+ * Builder does return are never replaced: its figures are the ones the rest of the page is built on. A public
+ * collection at the same address as one of the Builder's, on another network, is left out too: the page keys a
+ * collection by its address, and merging the two would put one network's items under the other's row. The added rows
+ * are for display only; writes resolve against the Builder's items alone.
  */
 export function withMissingCollections(builder: PublishableItem[], publicItems: PublishableItem[]): PublishableItem[] {
   const known = new Set(builder.map((item) => item.contractAddress.toLowerCase()));
   return [...builder, ...publicItems.filter((item) => !known.has(item.contractAddress.toLowerCase()))];
 }
 
-async function fetchCreatorRows(creator: string, c: ShopClient): Promise<RawRow[]> {
+/** Every page of the creator's rows; a cancelled read stops before asking for the next one. */
+async function fetchCreatorRows(creator: string, c: ShopClient, signal?: AbortSignal): Promise<RawRow[]> {
   const all: RawRow[] = [];
   for (let skip = 0; ; skip += PAGE) {
-    const res = await c.catalog.items<{ data?: RawRow[] }>({ creator, first: PAGE, skip, includeSocialEmotes: "false" });
+    if (signal?.aborted) throw new DOMException("The public catalogue read was cancelled", "AbortError");
+    const res = await c.catalog.items<{ data?: RawRow[] }>({ creator, first: PAGE, skip, includeSocialEmotes: "false" }, { signal });
     const page = res.data ?? [];
     all.push(...page);
     if (page.length < PAGE) return all;

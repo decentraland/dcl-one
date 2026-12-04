@@ -3,7 +3,7 @@
 // The creator's discounts, what is still on first, with the one action a running one has: ending it early. And the
 // standing nudge for listings still priced in MANA, which a discount cannot re-price.
 
-import { useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '../../../components/Button/Button'
 import { GeneralClose, GeneralSync } from '../../../foundations/icons/general'
 import { t } from '../../../../shop/discovery/intl'
@@ -60,6 +60,63 @@ const date = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', 
 const DISCOUNTS_PER_PAGE = 5
 
 /**
+ * The confirmation that ends one running discount: end it now, or keep it. It lives exactly as long as it is on screen,
+ * so a host can bind what it signs to it and retire that when it goes (another row's confirmation, another page,
+ * another status, another tab).
+ */
+export function StoreEndConfirm({
+  onConfirm,
+  onKeep,
+  onEnded,
+  onTrack
+}: {
+  /** Ends the discount; resolves once it is signed. */
+  onConfirm: () => Promise<void>
+  onKeep: () => void
+  onEnded: () => void
+  onTrack?: () => void
+}) {
+  const [ending, setEnding] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const mounted = useRef(true)
+  useEffect(
+    () => () => {
+      mounted.current = false
+    },
+    []
+  )
+  async function confirm() {
+    onTrack?.()
+    setEnding(true)
+    setFailed(false)
+    try {
+      await onConfirm()
+      if (mounted.current) onEnded()
+    } catch {
+      // The wallet refused, the chain did, or the confirmation was withdrawn: the row stays live and says so.
+      if (mounted.current) setFailed(true)
+    } finally {
+      if (mounted.current) setEnding(false)
+    }
+  }
+  return (
+    <span className={styles.discountActions}>
+      <Button size="sm" disabled={ending} onClick={() => void confirm()} data-testid="creator-sale-end-confirm">
+        {ending ? t('creatorSale.ending') : t('creatorSale.confirmEnd')}
+      </Button>
+      <Button size="sm" variant="text" disabled={ending} onClick={onKeep}>
+        {t('creatorSale.keepSale')}
+      </Button>
+      {failed ? (
+        <span className={styles.note} role="alert" data-testid="creator-sale-end-error">
+          {t('creatorSale.endError')}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
+/**
  * Every discount the creator has run, running ones first and then newest first, five at a time. Without `onEnd`
  * the list is read-only: ending one needs the creator's signature.
  */
@@ -70,8 +127,7 @@ export function StoreDiscountsPanel({
   hasSaleable,
   onCreate,
   onEnd,
-  confirming: confirmingProp,
-  onConfirmingChange,
+  renderConfirm,
   onTrack = () => {}
 }: {
   rows: StoreDiscountRow[]
@@ -83,44 +139,28 @@ export function StoreDiscountsPanel({
   /** Ends a running discount early; resolves once it is signed. */
   onEnd?: (id: string) => Promise<void>
   /**
-   * Which row is asking "end it now?", when the host holds it: the host can then bind what the confirmation signs to
-   * the confirmation itself, and retire it when the confirmation goes.
+   * The host's own confirmation for a row, in place of the plain {@link StoreEndConfirm} over `onEnd`. It is mounted
+   * only while that row's confirmation is on screen, so what it signs can be bound to it.
    */
-  confirming?: string | null
-  onConfirmingChange?: (id: string | null) => void
+  renderConfirm?: (row: StoreDiscountRow, actions: { keep: () => void; ended: () => void }) => ReactNode
   onTrack?: (event: string, props?: Record<string, unknown>) => void
 }) {
   const [page, setPage] = useState(0)
   // Which row is asking "end it now?", and which ones this visit already ended (the server learns of a
   // cancellation on its next state read, so the row would otherwise keep saying "live" for up to a minute).
-  const [ownConfirming, setOwnConfirming] = useState<string | null>(null)
-  const confirming = confirmingProp !== undefined ? confirmingProp : ownConfirming
-  const setConfirming = (id: string | null) => {
-    if (confirmingProp === undefined) setOwnConfirming(id)
-    onConfirmingChange?.(id)
-  }
-  const [ending, setEnding] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState<string | null>(null)
   const [endedHere, setEndedHere] = useState<string[]>([])
-  const [failedId, setFailedId] = useState<string | null>(null)
   const pages = Math.max(1, Math.ceil(rows.length / DISCOUNTS_PER_PAGE))
   const shownPage = Math.min(page, pages - 1)
   const shown = rows.slice(shownPage * DISCOUNTS_PER_PAGE, (shownPage + 1) * DISCOUNTS_PER_PAGE)
 
-  async function end(id: string) {
-    if (!onEnd) return
-    setEnding(id)
-    setFailedId(null)
-    try {
-      await onEnd(id)
+  const actionsFor = (id: string) => ({
+    keep: () => setConfirming(null),
+    ended: () => {
       setEndedHere(prev => [...prev, id])
       setConfirming(null)
-    } catch {
-      // The wallet refused or the chain did; the row stays live and says so, and the button can try again.
-      setFailedId(id)
-    } finally {
-      setEnding(null)
     }
-  }
+  })
 
   return (
     <StorePanel
@@ -181,35 +221,19 @@ export function StoreDiscountsPanel({
                       <span>{t('creatorSale.used', { used: row.used, total: row.total })}</span>
                     ) : null}
                   </span>
-                  {failedId === row.id ? (
-                    <span className={styles.note} role="alert" data-testid="creator-sale-end-error">
-                      {t('creatorSale.endError')}
-                    </span>
-                  ) : null}
                 </div>
-                {running && onEnd ? (
+                {running && (onEnd || renderConfirm) ? (
                   confirming === row.id ? (
-                    <span className={styles.discountActions}>
-                      <Button
-                        size="sm"
-                        disabled={ending === row.id}
-                        onClick={() => {
-                          onTrack('Shop Ended Sale', { sale_id: row.id, discount_pct: row.pct })
-                          void end(row.id)
-                        }}
-                        data-testid="creator-sale-end-confirm"
-                      >
-                        {ending === row.id ? t('creatorSale.ending') : t('creatorSale.confirmEnd')}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="text"
-                        disabled={ending === row.id}
-                        onClick={() => setConfirming(null)}
-                      >
-                        {t('creatorSale.keepSale')}
-                      </Button>
-                    </span>
+                    renderConfirm ? (
+                      renderConfirm(row, actionsFor(row.id))
+                    ) : (
+                      <StoreEndConfirm
+                        onConfirm={() => onEnd!(row.id)}
+                        onKeep={actionsFor(row.id).keep}
+                        onEnded={actionsFor(row.id).ended}
+                        onTrack={() => onTrack('Shop Ended Sale', { sale_id: row.id, discount_pct: row.pct })}
+                      />
+                    )
                   ) : (
                     <Button
                       size="sm"

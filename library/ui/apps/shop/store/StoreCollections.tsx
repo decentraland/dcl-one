@@ -268,6 +268,7 @@ function CollectionRow({
   onManage,
   onIssue,
   onList,
+  writable,
   Link
 }: {
   collection: StoreCollection
@@ -279,6 +280,7 @@ function CollectionRow({
   onManage: () => void
   onIssue?: (item: StoreItem) => void
   onList?: (item: StoreItem) => void
+  writable: (item: StoreItem) => boolean
   Link: StoreLinkComponent
 }) {
   const panelId = `store-items-${collection.contractAddress}`
@@ -372,8 +374,8 @@ function CollectionRow({
               item={item}
               href={hrefs.item(collection, item)}
               saves={savesByKey.get(item.key) ?? 0}
-              onIssue={onIssue ? () => onIssue(item) : undefined}
-              onList={onList ? () => onList(item) : undefined}
+              onIssue={onIssue && writable(item) ? () => onIssue(item) : undefined}
+              onList={onList && writable(item) ? () => onList(item) : undefined}
               Link={Link}
             />
           ))}
@@ -406,6 +408,7 @@ export function StoreCollectionsPanel({
   onCreateDiscount,
   onIssue,
   onList,
+  writable = () => true,
   onTrack = () => {},
   linkComponent: Link = PlainLink
 }: {
@@ -422,6 +425,11 @@ export function StoreCollectionsPanel({
   onIssue?: (collection: StoreCollection, item: StoreItem) => void
   /** Offered when someone is signed in to list as: puts an unlisted item on sale in the Shop. */
   onList?: (collection: StoreCollection, item: StoreItem) => void
+  /**
+   * Whether an item takes writes here (issue, list). An item known only from the public feeds is shown but has no
+   * established write target, so its row stays read-only.
+   */
+  writable?: (collection: StoreCollection, item: StoreItem) => boolean
   onTrack?: Track
   linkComponent?: StoreLinkComponent
 }) {
@@ -552,6 +560,7 @@ export function StoreCollectionsPanel({
               }
               onIssue={onIssue ? item => onIssue(collection, item) : undefined}
               onList={onList ? item => onList(collection, item) : undefined}
+              writable={item => writable(collection, item)}
               Link={Link}
             />
           ))}

@@ -94,11 +94,21 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     queryKey: ["store-public-catalogue", address],
     enabled: !!address && !!signer,
     retry: false,
-    queryFn: () =>
-      Promise.race([
-        fetchPublicCatalogue(address!, shopClient()),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("public catalogue timed out")), PUBLIC_CATALOGUE_TIMEOUT_MS)),
-      ]).catch(() => [] as PublishableItem[]),
+    // The deadline cancels the read itself, not only the wait for it: a late page must not start the next one.
+    queryFn: async ({ signal }) => {
+      const deadline = new AbortController();
+      const timer = setTimeout(() => deadline.abort(), PUBLIC_CATALOGUE_TIMEOUT_MS);
+      const stop = () => deadline.abort();
+      signal.addEventListener("abort", stop);
+      try {
+        return await fetchPublicCatalogue(address!, shopClient(), deadline.signal);
+      } catch {
+        return [] as PublishableItem[];
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", stop);
+      }
+    },
   });
   const catalogue = useMemo(() => {
     if (!builderCatalogue.data || publicCatalogue.isPending) return { data: undefined };
@@ -177,6 +187,8 @@ export function useStoreStats(address: string | null, range: ResolvedRange) {
     previousEarnedUsd: previous.data?.earnedUsd != null ? Number(previous.data.earnedUsd) : null,
     saleable,
     catalogue: catalogue.data ?? null,
+    /** The Builder's own items: the only ones with an established write target (issue, list, reward). */
+    builderCatalogue: builderCatalogue.data ?? null,
     saleState: saleState.data?.states ?? {},
     needsSigner: !signer,
     // The summary counts, so the page does not declare itself ready on the row-derived fallback and then rewrite
