@@ -182,6 +182,8 @@ function vstep(
 ) {
   const prevT0 = s.t0;
   const t0 = s.t;
+  // before the step's start is recorded: an air jump that launches on this step still keeps the face from being ground
+  const stuck = stuckGround(s, slope);
   s.t0 = t0;
   s.t = t0 + h;
   s.yo0 = s.yo;
@@ -190,7 +192,7 @@ function vstep(
   let vb0 = s.vg + s.ve; // the ballistic speed at the start of the step
   let justJumped = false;
   let glideDrag = false;
-  const onGround = (onGroundTick || stuckGround(s, slope)) && s.vy <= 0;
+  const onGround = (onGroundTick || stuck) && s.vy <= 0;
   // a steep face the avatar slides down: reaching it stuns as a landing would, and the slide down it is no drop
   const sliding = !onGround && slope.angle > 0 && s.vy <= 0;
   if (onGround || sliding) {
@@ -558,9 +560,10 @@ export function verticalTick(
 const NO_SLOPE = noSlope();
 const sinOf = (slope: Slope) => Math.sin(slope.angle * Math.PI / 180);
 
-// Stuck on a steep face counts as ground, except while an air jump holds the height, which keeps the avatar still.
+// Stuck on a steep face counts as ground, except while an air jump holds the height, which keeps the avatar still, up to
+// its launch; after the launch it counts again, so a fall into a pit of steep faces lands there.
 function stuckGround(s: VState, slope: Slope): boolean {
-  return slope.stuck && s.airLaunchT === NEVER;
+  return slope.stuck && !airJumpHolds(s);
 }
 
 // Before a tick's steps: an air jump holds the height over them, or launches on one of them.

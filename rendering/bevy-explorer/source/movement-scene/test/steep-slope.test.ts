@@ -459,6 +459,60 @@ test('stuck on a steep face, a press jumps from the ground', () => {
   assert.equal(p.s.jumpCount, 1)
 })
 
+test('stuck in a pit of steep faces after an air jump, a press jumps from the ground, and stuck while one holds the height it still launches', () => {
+  const jump = new Player()
+  jump.ticks(30, true)
+  jump.press()
+  jump.tick(true)
+  assert.ok(jump.s.launched)
+
+  // a jump, an air jump, and the fall since its launch
+  const p = new Player()
+  p.ticks(30, true)
+  p.press()
+  p.tick(true)
+  p.release()
+  p.ticks(30, false)
+  p.press()
+  p.tick(false)
+  p.release()
+  let launched = false
+  for (let i = 0; i < 20 && !launched; i++) {
+    p.tick(false)
+    launched = p.s.airLaunched
+  }
+  assert.ok(launched, 'the air jump launches')
+  p.ticks(60, false)
+  assert.ok(p.s.vy < 0 && p.s.jumpCount === 2, 'falling after the air jump')
+  // the fall reaches the faces of the pit, slides down one and sticks at the bottom
+  p.tick(false, 1, reaching(85))
+  p.ticks(10, false, on(85))
+  p.ticks(5, false, on(85, true))
+  assert.equal(p.s.jumpCount, 0, 'stuck counts as the ground')
+  p.press()
+  p.tick(false, 1, on(85, true))
+  assert.ok(p.s.launched, 'a jump from the ground')
+  assert.equal(p.s.vy, jump.s.vy)
+  assert.equal(p.s.jumpCount, 1)
+
+  // an air jump pressed while sliding: the held height keeps the avatar still, so it sticks, yet the jump launches
+  const q = new Player()
+  q.ticks(30, true)
+  for (let i = 0; i < Math.ceil(JUMP_COYOTE_TIME / DT) + 10; i++) q.tick(false, 1, on(85))
+  q.press()
+  q.tick(false, 1, on(85))
+  q.release()
+  assert.ok(q.s.airLaunchT > q.s.t, 'an air jump')
+  let airLaunched = false
+  for (let i = 0; i < 20 && !airLaunched; i++) {
+    q.tick(false, 1, on(85, true))
+    airLaunched = q.s.airLaunched
+  }
+  assert.ok(airLaunched, 'stuck on the launch step, the air jump launches')
+  assert.ok(q.s.vy > 0)
+  assert.equal(q.s.jumpCount, 2)
+})
+
 test('sliding down a steep face, or stuck there, the glider does not open', () => {
   // in the air: a jump, then an air jump, falling with the key pressed and held
   const fall = (slope?: Slope) => {
