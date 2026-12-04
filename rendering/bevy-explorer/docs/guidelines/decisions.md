@@ -1659,10 +1659,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   NFT videos play under their own cap of two, nearest first, beside the scenes' `max_videos`, and
   never report state to the scene. As in Unity, they loop at full volume and are silent outside
   their scene.
-- **An NFT frame draws its still image first.** The image loader reads `image_url` at once, and
-  the `HEAD` request only swaps it for a video or an animation. When that request fails or names
-  neither an image nor a video, the still stays; Unity shows the frame empty. Unity's 8 MiB limit on a still NFT image, which applies only with
-  its texture converter off, is not applied.
+- **An NFT frame draws its still image first.** The image loader reads `image_url` at once,
+  a GIF as its first frame, and the `HEAD` request only swaps it for a video or an animation.
+  When that request fails or names neither an image nor a video, the still stays; Unity shows
+  the frame empty. Unity's 8 MiB limit on a still NFT image, which applies only with its
+  texture converter off, is not applied.
 
 ## Deliberate choices that look like mistakes
 

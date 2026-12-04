@@ -27,12 +27,16 @@ it holds with a `HEAD` request to an `http` or `https` URL, and swaps the still 
    drawn as a still image before any frame is decoded. One with more than 1000 frames, or more
    than 1000 × 512 × 512 canvas pixels to composite over all its frames, is drawn as a still.
    Each URL is downloaded and decoded once, on the IO pool and then the async compute pool,
-   whatever number of frames show it, and at most two downloads or decodes run at once. An
-   animation advances only while the camera sees one of the frames showing it, and each new
-   frame is copied into the texture they are drawn from.
+   whatever number of frames show it, and at most two downloads or decodes run at once. Each
+   decoded frame is appended to the animation's one buffer, so the frames are held once, and a
+   decode whose frames are all gone stops before its next frame. An animation refused by the
+   total budget shows its first frame for as long as a frame shows it; it is not tried again
+   when the budget frees. An animation advances only while the camera sees one of the frames
+   showing it, and each new frame is copied into the texture they are drawn from.
 3. A still GIF or WebP, any other image, a type that is neither image nor video, and a probe
-   that fails (a refused `HEAD`, a timeout) keep the still image the loader is drawing. A URL
-   that isn't `http` or `https`, or doesn't parse, is drawn as a still with no probe.
+   that fails (a refused `HEAD`, a timeout) keep the still image the loader is drawing. The
+   loader draws a GIF as its first frame, under the same canvas limit. A URL that isn't `http`
+   or `https`, or doesn't parse, is drawn as a still with no probe.
 
 `animation_url` is never read: a token whose `image_url` is a still shows that still.
 
@@ -63,8 +67,8 @@ it holds with a `HEAD` request to an `http` or `https` URL, and swaps the still 
 
 - Web playback needs the media host to allow cross-origin reads (`<video crossOrigin=anonymous>`
   and a fetch for a GIF or WebP), as still NFT images already do.
-- A failed probe keeps the still image, so a host that refuses `HEAD` still shows it. A GIF
-  draws nothing until it animates, as the image loader reads no GIF.
+- A failed probe keeps the still image, so a host that refuses `HEAD` still shows it.
+- An animated GIF is read twice: by the loader for its still, and by the animation download.
 - Still images load through the image loader with no size limit of their own.
 - Every video NFT gets a player, as every scene video does; the cap decides which play, not
   how many decoders are open.

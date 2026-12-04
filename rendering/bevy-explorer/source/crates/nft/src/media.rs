@@ -5,13 +5,17 @@
 use std::{
     io::Cursor,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
     time::Duration,
 };
 
-use bevy::prelude::*;
+use bevy::{
+    asset::RenderAssetUsages,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
 use futures_lite::StreamExt;
 use image::{
     codecs::{gif::GifDecoder, webp::WebPDecoder},
@@ -207,6 +211,8 @@ pub(crate) enum NotAnimated {
     /// More than [`MAX_ANIMATION_FRAMES`] frames, or more than
     /// [`MAX_ANIMATION_COMPOSITED_PIXELS`] to composite.
     TooMuchWork,
+    /// No NFT shows the animation any more.
+    Cancelled,
     Invalid(ImageError),
 }
 
@@ -218,13 +224,18 @@ impl std::fmt::Display for NotAnimated {
             NotAnimated::CanvasTooLarge => write!(f, "a canvas larger than the animation limit"),
             NotAnimated::OverBudget => write!(f, "frames over the animation budget"),
             NotAnimated::TooMuchWork => write!(f, "more frames than the decoding limit"),
+            NotAnimated::Cancelled => write!(f, "no longer shown"),
             NotAnimated::Invalid(e) => write!(f, "{e}"),
         }
     }
 }
 
 /// The frames of an animated GIF or WebP, told by its bytes.
-pub(crate) fn decode_animation(bytes: &[u8], budget: usize) -> Result<AnimatedFrames, NotAnimated> {
+pub(crate) fn decode_animation(
+    bytes: &[u8],
+    budget: usize,
+    cancelled: &AtomicBool,
+) -> Result<AnimatedFrames, NotAnimated> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_ANIMATION_CANVAS);
     limits.max_image_height = Some(MAX_ANIMATION_CANVAS);
@@ -249,7 +260,39 @@ pub(crate) fn decode_animation(bytes: &[u8], budget: usize) -> Result<AnimatedFr
         _ => return Err(NotAnimated::UnrecognisedFormat),
     };
     let (canvas, frames) = frames;
-    decode_frames(frames, canvas, budget)
+    decode_frames(frames, canvas, budget, cancelled)
+}
+
+/// The first frame of a GIF as an image, under the same canvas limits as an animation.
+pub(crate) fn gif_first_frame(
+    bytes: &[u8],
+    asset_usage: RenderAssetUsages,
+) -> Result<Image, NotAnimated> {
+    let mut decoder = GifDecoder::new(Cursor::new(bytes)).map_err(NotAnimated::Invalid)?;
+    check_canvas(decoder.dimensions())?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_ANIMATION_CANVAS);
+    limits.max_image_height = Some(MAX_ANIMATION_CANVAS);
+    limits.max_alloc = Some(ANIMATION_DECODE_ALLOC);
+    decoder.set_limits(limits).map_err(NotAnimated::Invalid)?;
+    let frame = decoder
+        .into_frames()
+        .next()
+        .ok_or(NotAnimated::SingleFrame)?
+        .map_err(NotAnimated::Invalid)?
+        .into_buffer();
+    let (width, height) = frame.dimensions();
+    Ok(Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        frame.into_raw(),
+        TextureFormat::Rgba8UnormSrgb,
+        asset_usage,
+    ))
 }
 
 fn check_canvas((width, height): (u32, u32)) -> Result<(), NotAnimated> {
@@ -261,23 +304,27 @@ fn check_canvas((width, height): (u32, u32)) -> Result<(), NotAnimated> {
 }
 
 /// Decodes every frame, composited to the full canvas, at a size where all of them fit in
-/// `budget` bytes. Frames start with their longest side at most [`ANIMATION_MAX_SIDE`] and are
-/// halved while they don't fit.
+/// `budget` bytes, into one buffer: each frame is appended as it is decoded, so the frames are
+/// held once. Frames start with their longest side at most [`ANIMATION_MAX_SIDE`] and are halved
+/// while they don't fit. `cancelled` is read before each frame.
 fn decode_frames(
     mut decoded: Frames,
-    (canvas_width, canvas_height): (u32, u32),
+    canvas: (u32, u32),
     budget: usize,
+    cancelled: &AtomicBool,
 ) -> Result<AnimatedFrames, NotAnimated> {
     let mut side = ANIMATION_MAX_SIDE;
-    let mut canvas: Option<(u32, u32)> = None;
-    let mut frames: Vec<RgbaImage> = Vec::new();
+    let (mut width, mut height) = fit(canvas, side);
+    let mut pixels: Vec<u8> = Vec::new();
     let mut delays: Vec<Duration> = Vec::new();
-    let mut total = 0usize;
-    let canvas_area = canvas_width as u64 * canvas_height as u64;
+    let canvas_area = canvas.0 as u64 * canvas.1 as u64;
 
     loop {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(NotAnimated::Cancelled);
+        }
         // each frame is composited at the full canvas, so the work is bounded before it is done
-        if !may_decode_another(frames.len(), canvas_area) {
+        if !may_decode_another(delays.len(), canvas_area) {
             if decoded.next().is_some() {
                 return Err(NotAnimated::TooMuchWork);
             }
@@ -294,36 +341,21 @@ fn decode_frames(
         } else {
             delay
         });
+        pixels.extend_from_slice(scale(frame.into_buffer(), width, height).as_raw());
 
-        let buffer = frame.into_buffer();
-        let original = *canvas.get_or_insert(buffer.dimensions());
-        let (width, height) = fit(original, side);
-        let pixels = scale(buffer, width, height);
-        total += pixels.as_raw().len();
-        frames.push(pixels);
-
-        while total > budget {
+        while pixels.len() > budget {
             if side / 2 < ANIMATION_MIN_SIDE {
                 return Err(NotAnimated::OverBudget);
             }
             side /= 2;
-            let (width, height) = fit(original, side);
-            total = 0;
-            for pixels in frames.iter_mut() {
-                *pixels = scale(std::mem::take(pixels), width, height);
-                total += pixels.as_raw().len();
-            }
+            let (smaller_width, smaller_height) = fit(canvas, side);
+            pixels = shrink(&pixels, (width, height), (smaller_width, smaller_height));
+            (width, height) = (smaller_width, smaller_height);
         }
     }
 
-    let (Some(first), true) = (frames.first(), frames.len() > 1) else {
+    if delays.len() < 2 {
         return Err(NotAnimated::SingleFrame);
-    };
-    let (width, height) = first.dimensions();
-    // each frame is freed as it is copied, so the frames are held once
-    let mut pixels = Vec::with_capacity(total);
-    for frame in frames {
-        pixels.extend_from_slice(&frame.into_raw());
     }
     Ok(AnimatedFrames {
         width,
@@ -331,6 +363,20 @@ fn decode_frames(
         pixels: pixels.into_boxed_slice(),
         delays: delays.into_boxed_slice(),
     })
+}
+
+/// Every frame in `pixels`, each `from` in size, scaled to `to`, into a new buffer.
+fn shrink(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    let frame_len = from.0 as usize * from.1 as usize * 4;
+    let mut smaller =
+        Vec::with_capacity(pixels.len() / frame_len * to.0 as usize * to.1 as usize * 4);
+    for frame in pixels.chunks_exact(frame_len) {
+        let Some(image) = RgbaImage::from_raw(from.0, from.1, frame.to_vec()) else {
+            continue;
+        };
+        smaller.extend_from_slice(scale(image, to.0, to.1).as_raw());
+    }
+    smaller
 }
 
 /// Whether a frame past `decoded` frames fits the frame and compositing limits.
@@ -407,6 +453,8 @@ mod tests {
     use super::*;
     use image::{codecs::gif::GifEncoder, Delay, Frame, Rgba};
 
+    static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
+
     fn gif(frames: usize, side: u32, delay_ms: u32) -> Vec<u8> {
         let mut out = Vec::new();
         {
@@ -456,7 +504,8 @@ mod tests {
 
     #[test]
     fn decodes_every_frame_with_its_delay() {
-        let frames = decode_animation(&gif(3, 32, 200), ANIMATION_FRAME_BUDGET).unwrap();
+        let frames =
+            decode_animation(&gif(3, 32, 200), ANIMATION_FRAME_BUDGET, &NOT_CANCELLED).unwrap();
         assert_eq!(frames.size(), (32, 32));
         assert_eq!(frames.len(), 3);
         assert!((0..3).all(|i| frames.frame(i).len() == 32 * 32 * 4
@@ -465,20 +514,22 @@ mod tests {
 
     #[test]
     fn short_delays_show_for_100_ms() {
-        let frames = decode_animation(&gif(2, 8, 0), ANIMATION_FRAME_BUDGET).unwrap();
+        let frames =
+            decode_animation(&gif(2, 8, 0), ANIMATION_FRAME_BUDGET, &NOT_CANCELLED).unwrap();
         assert!((0..2).all(|i| frames.delay(i) == Duration::from_millis(100)));
     }
 
     #[test]
     fn large_frames_start_at_the_longest_side_limit() {
-        let frames = decode_animation(&gif(2, 1024, 100), ANIMATION_FRAME_BUDGET).unwrap();
+        let frames =
+            decode_animation(&gif(2, 1024, 100), ANIMATION_FRAME_BUDGET, &NOT_CANCELLED).unwrap();
         assert_eq!(frames.size(), (512, 512));
     }
 
     #[test]
     fn frames_halve_until_they_fit_the_budget() {
         // 10 frames of 256x256 are 2.5 MiB; a 1 MiB budget fits them at 128x128 (640 KiB)
-        let frames = decode_animation(&gif(10, 256, 100), 1024 * 1024).unwrap();
+        let frames = decode_animation(&gif(10, 256, 100), 1024 * 1024, &NOT_CANCELLED).unwrap();
         assert_eq!(frames.size(), (128, 128));
         assert_eq!(frames.len(), 10);
         assert!(frames.bytes() <= 1024 * 1024);
@@ -488,7 +539,7 @@ mod tests {
     fn an_animation_that_never_fits_is_over_budget() {
         // even at 64x64 (16 KiB a frame) 10 frames pass a 100 KiB budget
         assert!(matches!(
-            decode_animation(&gif(10, 256, 100), 100 * 1024),
+            decode_animation(&gif(10, 256, 100), 100 * 1024, &NOT_CANCELLED),
             Err(NotAnimated::OverBudget)
         ));
     }
@@ -496,8 +547,27 @@ mod tests {
     #[test]
     fn a_single_frame_gif_is_not_animated() {
         assert!(matches!(
-            decode_animation(&gif(1, 32, 100), ANIMATION_FRAME_BUDGET),
+            decode_animation(&gif(1, 32, 100), ANIMATION_FRAME_BUDGET, &NOT_CANCELLED),
             Err(NotAnimated::SingleFrame)
+        ));
+    }
+
+    #[test]
+    fn a_gif_is_drawn_as_its_first_frame_within_the_canvas_limit() {
+        let image = gif_first_frame(&gif(3, 16, 100), RenderAssetUsages::all()).unwrap();
+        assert_eq!((image.width(), image.height()), (16, 16));
+        assert!(matches!(
+            gif_first_frame(&gif_declaring(65535, 65535), RenderAssetUsages::all()),
+            Err(NotAnimated::CanvasTooLarge)
+        ));
+    }
+
+    #[test]
+    fn a_cancelled_decode_stops_before_its_next_frame() {
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(
+            decode_animation(&gif(3, 8, 100), ANIMATION_FRAME_BUDGET, &cancelled),
+            Err(NotAnimated::Cancelled)
         ));
     }
 
@@ -506,14 +576,19 @@ mod tests {
         assert!(matches!(
             decode_animation(
                 &gif(MAX_ANIMATION_FRAMES + 1, 1, 100),
-                ANIMATION_FRAME_BUDGET
+                ANIMATION_FRAME_BUDGET,
+                &NOT_CANCELLED
             ),
             Err(NotAnimated::TooMuchWork)
         ));
         assert_eq!(
-            decode_animation(&gif(MAX_ANIMATION_FRAMES, 1, 100), ANIMATION_FRAME_BUDGET)
-                .unwrap()
-                .len(),
+            decode_animation(
+                &gif(MAX_ANIMATION_FRAMES, 1, 100),
+                ANIMATION_FRAME_BUDGET,
+                &NOT_CANCELLED
+            )
+            .unwrap()
+            .len(),
             MAX_ANIMATION_FRAMES
         );
     }
@@ -533,12 +608,16 @@ mod tests {
     #[test]
     fn a_huge_declared_canvas_is_refused_before_decoding() {
         assert!(matches!(
-            decode_animation(&gif_declaring(65535, 65535), ANIMATION_FRAME_BUDGET),
+            decode_animation(
+                &gif_declaring(65535, 65535),
+                ANIMATION_FRAME_BUDGET,
+                &NOT_CANCELLED
+            ),
             Err(NotAnimated::CanvasTooLarge)
         ));
         // a canvas within the limit reads as before
         assert!(matches!(
-            decode_animation(&gif_declaring(4, 4), ANIMATION_FRAME_BUDGET),
+            decode_animation(&gif_declaring(4, 4), ANIMATION_FRAME_BUDGET, &NOT_CANCELLED),
             Err(NotAnimated::SingleFrame)
         ));
     }
@@ -553,7 +632,7 @@ mod tests {
         .to_vec();
         webp[24..30].copy_from_slice(&[0xfe, 0x3f, 0x00, 0xfe, 0x3f, 0x00]);
         assert!(matches!(
-            decode_animation(&webp, ANIMATION_FRAME_BUDGET),
+            decode_animation(&webp, ANIMATION_FRAME_BUDGET, &NOT_CANCELLED),
             Err(NotAnimated::CanvasTooLarge)
         ));
     }
@@ -565,11 +644,11 @@ mod tests {
             "/testdata/animated.webp"
         ));
         let still = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/still.webp"));
-        let frames = decode_animation(animated, ANIMATION_FRAME_BUDGET).unwrap();
+        let frames = decode_animation(animated, ANIMATION_FRAME_BUDGET, &NOT_CANCELLED).unwrap();
         assert_eq!(frames.size(), (48, 32));
         assert!(frames.len() > 1);
         assert!(matches!(
-            decode_animation(still, ANIMATION_FRAME_BUDGET),
+            decode_animation(still, ANIMATION_FRAME_BUDGET, &NOT_CANCELLED),
             Err(NotAnimated::SingleFrame)
         ));
     }
@@ -577,7 +656,7 @@ mod tests {
     #[test]
     fn other_formats_are_unrecognised() {
         assert!(matches!(
-            decode_animation(b"\x89PNG\r\n\x1a\n", ANIMATION_FRAME_BUDGET),
+            decode_animation(b"\x89PNG\r\n\x1a\n", ANIMATION_FRAME_BUDGET, &NOT_CANCELLED),
             Err(NotAnimated::UnrecognisedFormat)
         ));
     }
