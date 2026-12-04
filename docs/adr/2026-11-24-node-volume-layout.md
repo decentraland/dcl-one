@@ -46,31 +46,47 @@ Four problems follow:
 
 - **Two roots, named for who shares them.** What every replica of a
   deployment must see lives under `STORAGE_ROOT_FOLDER`, the shared root.
-  What one process keeps for itself lives under `NODE_LOCAL_DIR`, the local
-  root, whose default is `<STORAGE_ROOT_FOLDER>/local`, so a single node
-  still mounts one volume. A deployment that runs several replicas gives
-  each its own local root. A setting that names another directory is an
-  optional override whose default is a path under one of the two roots.
-- **A local root has one process of a kind.** A local root holds a random
-  id, written when the root is created. A `serve` process holds a
-  PostgreSQL session advisory lock on the id of the local root it opened
-  and does not start while another process holds it, so two replicas that
-  were given one local root fail at startup instead of evicting each
-  other's files. The replay journal keeps the lock file its owner takes
-  beside it.
+  What the processes of one replica keep for themselves lives under
+  `NODE_LOCAL_DIR`, the local root, whose default is
+  `<STORAGE_ROOT_FOLDER>/local`, so a single node still mounts one volume.
+  A deployment that runs several replicas sets `NODE_LOCAL_DIR` for each.
+  A setting that names another directory is an optional override whose
+  default is a path under one of the two roots.
+- **A local root has one process of a kind.** `serve` and Pulse may share
+  a local root, since they open different namespaces; two `serve`
+  processes may not. The guard is a fleet job lease:
+  - A local root holds a random id in a file created exclusively, so of
+    two processes that open a fresh root together one writes the id and
+    the other reads it.
+  - A process holds the lease `local-root/<kind>/<id>` on a dedicated
+    lease session, the one it keeps for its other leases where it has
+    any, with that session's keepalive, its two-part lock key and its
+    need for a direct connection or a pooler in session mode
+    (`DATABASE.md`, "Fleet job leases"). A two-part key never equals a
+    single-key advisory lock.
+  - A process that cannot take the lease at startup does not start. One
+    that loses its lease session stops landing, evicting, baking and
+    sweeping in the local root until it holds the lease again, and still
+    serves what the root holds.
+  - The guard covers replicas, not operator commands. `catalyst
+    bvimposters seed` and `quarantine` act on the local root of the
+    replica they run beside, and land or move whole files by rename as
+    that replica does.
 - **Four classes at the top level, named for how the files are kept.** The
-  class decides backup, collection and who may read by path:
+  class decides collection and who may read by path; the class and the
+  root together decide backup:
 
   | Class | Holds | Backed up | Removed by |
   | --- | --- | --- | --- |
-  | `blobs/` | Hash-addressed files a database row names | Yes | The collector, when no row names them |
-  | `files/` | Path-keyed files the node cannot rebuild | Yes | Their owner's own writes |
+  | `blobs/` | Hash-addressed files a database row names | Yes | The storage crate, when no row names them |
+  | `files/` | Path-keyed files the node cannot rebuild | In the shared root | Their owner's own writes |
   | `cache/` | Files the node can fetch or render again | No | Eviction, or the operator at any time |
   | `tmp/` | Spools and scratch of work in flight | No | A sweep of anything older than its window |
 
-  A `files/` namespace in the local root is kept across restarts and left
-  out of backups: a restored copy would be older than the process it
-  belongs to.
+  Nothing in the local root is backed up. Its `files/` are kept across
+  restarts only: a restored copy would be older than the process it
+  belongs to. A backup of `STORAGE_ROOT_FOLDER` therefore leaves out
+  `local/`, the `cache/` and the `tmp/` beside it.
 
 - **Namespaces named for the data.** Under a class, a directory is named
   for what it holds, in lowercase words joined by hyphens, never for the
@@ -82,23 +98,28 @@ Four problems follow:
   | `blobs/contents` | Shared | Every area's public, content-addressed files | `contents` |
   | `blobs/item-files` | Shared | Wearable and emote files, private until published | `item-files` |
   | `files/badge-art` | Shared | Badge images and models | `BADGES_ASSETS_DIR` |
-  | `tmp/entity-uploads` | Shared | Entity deployments being received | `tmp/content-uploads` |
+  | `tmp/entity-uploads` | Shared | Entity deployments being received | `tmp/content-uploads`, `UPLOAD_SPOOL_FOLDER` |
   | `tmp/scene-uploads` | Shared | World scene deployments being received | `tmp/worlds-uploads` |
   | `tmp/item-videos` | Shared | Item videos being received | `tmp/item-videos` |
   | `cache/asset-bundles` | Local | Converted asset bundles | `AB_CDN_CACHE_DIR` |
-  | `cache/imposters` | Local | Scene imposter archives | The archives under `BVIMPOSTERS_STORE_ROOT` |
-  | `tmp/imposter-bakes` | Local | The imposter bake queue and the renderer's staging | `bake/` and the staging directories under `BVIMPOSTERS_STORE_ROOT` |
-  | `files/imposter-quarantine` | Local | The tiles whose bakes keep failing | `quarantine.json` under `BVIMPOSTERS_STORE_ROOT` |
-  | `tmp/avatar-renders` | Local | Profile-image render work | `PROFILE_IMAGES_CACHE_DIR`, `PROFILE_IMAGES_RENDER_WORKDIR` |
+  | `cache/imposters` | Local | Scene imposter archives | `store/` under `BVIMPOSTERS_STORE_ROOT` |
+  | `tmp/imposter-bakes` | Local | The imposter bake queue and the renderer's staging | `bake/` and the `bake-*` directories of `tmp/` under `BVIMPOSTERS_STORE_ROOT` |
+  | `files/imposter-quarantine` | Local | The tiles whose bakes keep failing, the operator's list of bad archives and the archives it set aside | `quarantine.json`, `readthrough-quarantine.txt` (`BVIMPOSTERS_QUARANTINE_LIST`) and `quarantined/` under `BVIMPOSTERS_STORE_ROOT` |
+  | `tmp/avatar-renders` | Local | Profile-image render work | `PROFILE_IMAGES_RENDER_WORKDIR`, by default `.render-tmp` under `PROFILE_IMAGES_CACHE_DIR` |
   | `files/replay-journal` | Local | Pulse's handshake replay journal | `PULSE_REPLAY_STATE_PATH` |
+
+  A keyed file cache keeps three directories inside its namespace, which
+  its handle owns: `store/` for the entries, `tmp/` for files being landed
+  and `evicted/` for files being removed. They are part of the namespace
+  and no namespace of their own.
 
   An upload spool is in the shared root so that storing a received file is
   a hard link into the blob tree. On another filesystem the store copies
   the file instead, which is slower and holds the bytes twice until the
   spool entry is removed. Its entries carry a random name, so replicas
-  never collide. The imposter store is
-  three namespaces so that dropping the cache, which an operator may do at
-  any time, loses neither the quarantine nor a bake in flight.
+  never collide. The imposter store is three namespaces so that dropping
+  the cache, which an operator may do at any time, loses neither the
+  quarantine nor a bake in flight.
 
 - **A new blob tree needs a reason the shared one cannot meet.**
   `blobs/contents` stays one shared, sharded tree that keeps its
@@ -132,9 +153,12 @@ Four problems follow:
   - *A row gives a file its meaning.* A writer stores the bytes, then
     commits the row that names them, holding the store's shared lock so
     the collector can't remove them in between. Every column that names a
-    blob is in the collector's list. Only the storage crate unlinks a blob:
-    the collector when no row names it, and an eviction when the bytes on
-    disk no longer hash to the name, so the file can be fetched again.
+    blob is in the collector's list. A blob is unlinked only through the
+    storage crate's handle, by a caller that has settled the rows naming
+    it: the collector, the history prune, the replacement of a community's
+    federated content and the expiry of a partial upload. The handle also
+    removes a corrupt file, one whose bytes no longer hash to its name,
+    so it can be fetched again.
   - *Knowing a hash grants nothing.* A file goes into a tree every route
     serves only if anyone may read it. A file with readers goes into a tree
     of its own, is served only after an access decision on the row that
@@ -144,7 +168,9 @@ Four problems follow:
   - *Publishing copies through the destination's writer.* A file moves
     from one namespace to another only as an upload to the destination,
     which hashes, validates and bounds it as any other. No namespace links
-    to, renames from or reads another's files.
+    to, renames from or reads another's files, with one exception the
+    storage crate performs: a spool entry is stored into the blob tree it
+    was received for, by a link or a copy, after the node has hashed it.
   - *A path-keyed file has one owner and a checked key.* One area writes a
     `files/` or `cache/` namespace. The storage crate builds each path, and
     a segment that comes from a request, as a badge art path does, is
@@ -160,55 +186,112 @@ Four problems follow:
     evicts; a `tmp/` entry belongs to one request or job and is swept once
     older than its window.
   - *A directory's entries are bounded.* A blob tree spreads its files
-    over `<shard>` directories. A `files/` or `cache/` namespace states
-    the most entries one of its directories can hold: the imposter
-    archives are bounded by the map's tiles for each level. A namespace
-    with no such bound is stored by the storage crate as `<shard>/<key>`,
-    with the blob trees' shard function, and its key and the route that
-    serves it stay as they are. The asset-bundle cache is one: its keys
-    are the origin's paths, which put every bundle of a version and every
-    manifest in one directory. A `cache/` namespace is also bounded in
-    entries as well as bytes, since many small files exhaust a
-    filesystem's inodes before they reach a size bound.
+    over `<shard>` directories, and a keyed file cache stores an entry as
+    `<shard>/<key>` with the same shard function; the key and the route
+    that serves it stay as they are. Neither cache has a bound of its own
+    on a directory: the asset-bundle keys are the origin's paths, which
+    put every bundle of a version and every manifest in one directory,
+    and an imposter archive is named for its tile and a checksum, so a
+    tile holds one for each version of its scenes. A `cache/` namespace is
+    bounded in entries as well as bytes, since many small files exhaust a
+    filesystem's inodes before they reach a size bound. A `files/`
+    namespace states the most entries one of its directories can hold.
   - *Names are stable and unknown files stay.* A namespace is never reused
     for other data, and no code deletes a directory or file it doesn't
-    recognize.
+    recognize. A path is recognized when it is inside a declared namespace
+    or is one of the earlier names the move lists; a sweep removes only
+    entries of its own namespace.
 - **Setting names.** A setting that names a directory ends in `_DIR` and
   one that names a file in `_PATH`; `_FILE` stays reserved for a secret
   read from a file. `STORAGE_ROOT_FOLDER` keeps its name and its value, which
   deployments already set: the classes are created inside the directory it
   names today.
-- **Existing nodes move by a recorded step.** A node that holds data under
-  a current name keeps reading it there until an operator command moves
-  each directory to its namespace. The move is a rename where the source
-  and the namespace share a filesystem. Where they do not, a `blobs/` or
-  `files/` directory is copied and compared before the source is removed,
-  and a `cache/` or `tmp/` namespace starts empty. A deployment with
-  several replicas runs the move with all of them stopped. No startup
-  moves files on its own, and none deletes a directory it does not
-  recognize.
+- **An override replaces one namespace.** Each namespace has at most one
+  override, and an override never names a directory that holds several:
+
+  | Setting today | Becomes |
+  | --- | --- |
+  | `BADGES_ASSETS_DIR` | The override of `files/badge-art` |
+  | `UPLOAD_SPOOL_FOLDER` | The override of `tmp/entity-uploads` |
+  | `AB_CDN_CACHE_DIR` | The override of `cache/asset-bundles` |
+  | `BVIMPOSTERS_STORE_ROOT` | The override of `cache/imposters` alone; the bake queue and the quarantine follow the local root |
+  | `BVIMPOSTERS_QUARANTINE_LIST` | A `_PATH` setting whose default is in `files/imposter-quarantine` |
+  | `PROFILE_IMAGES_RENDER_WORKDIR` | The override of `tmp/avatar-renders` |
+  | `PROFILE_IMAGES_CACHE_DIR` | Removed: it only held the render work |
+  | `PULSE_REPLAY_STATE_PATH` | The override of the journal's path in `files/replay-journal` |
+
+- **Existing nodes move by a recorded step, in an order that can be
+  undone.** No startup moves files on its own.
+  1. *The gateway serves both shapes.* It gains an internal location for
+     `blobs/contents` beside the one for `contents`. The node names the
+     location in its redirect, so the gateway never guesses which tree is
+     current.
+  2. *The node reads either layout.* A release that knows the namespaces
+     reads a namespace where it exists and the earlier name where it does
+     not, and redirects to the matching location. The earlier names are
+     the settings a deployment set and, where it set none, the defaults
+     those settings had: `/var/lib/catalyst/ab-cdn`,
+     `/var/lib/catalyst/bvimposters` and
+     `/var/lib/catalyst/profile-images`, which are outside
+     `STORAGE_ROOT_FOLDER`, and `data/pulse-replay.tsv` under Pulse's
+     working directory.
+  3. *An operator command moves each directory*, with every replica of
+     the deployment stopped. The move is a rename where the source and
+     the namespace share a filesystem. Where they do not, a `blobs/` or
+     `files/` directory is copied under a staging name, compared, and
+     renamed into place before the source is removed; a copy that fails
+     leaves the source whole and is started again. A `cache/` or `tmp/`
+     namespace starts empty.
+  4. *The same command moves a directory back.* A release older than
+     step 2 reads only the earlier names, so it runs again after the
+     move is undone, and until then is not deployed over a moved volume.
+     The gateway keeps both locations until no deployment can go back.
 
 ## Consequences
 
 - The snapshot writer, the worlds partial-upload check and the removal of
   a corrupt entity file move to the storage crate's handles. The keyed
   file cache moves from `explore` into `storage`.
-- The gateway's alias, the import tooling's layout and `DATABASE.md`'s
+- The gateway's locations, the import tooling's layout and `DATABASE.md`'s
   backup sections change with `blobs/contents` and `blobs/item-files`.
-- `AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT`, `PROFILE_IMAGES_CACHE_DIR`,
-  `PROFILE_IMAGES_RENDER_WORKDIR`, `BADGES_ASSETS_DIR`,
-  `UPLOAD_SPOOL_FOLDER` and `PULSE_REPLAY_STATE_PATH` become overrides with
-  defaults under one of the two roots, renamed to the suffix rule.
+  `DATABASE.md` tells operators to back up `STORAGE_ROOT_FOLDER`; the
+  change that creates `local/`, `cache/` and `tmp/` under it states there
+  that a backup leaves them out.
+- The settings in the override table are renamed to the suffix rule in
+  the change that gives each its namespace.
 - The imposter store's queue, staging and quarantine leave the directory
   that holds its archives.
-- The asset-bundle cache is stored in shards and gains a bound on its
-  entries. It starts empty in its namespace, as any cache may.
-- Pulse runs as its own process with a local root of its own, which holds
-  its journal.
+- Both keyed file caches are stored in shards and gain a bound on their
+  entries. Each starts empty in its namespace, as any cache may.
+- Pulse's journal is in the local root of the replica Pulse runs in, and
+  keeps the lock file beside it.
 - Deployments that mount several volumes mount one, or keep the overrides.
-  A deployment with several replicas sets `NODE_LOCAL_DIR` for each.
+  A deployment with several replicas on one shared volume sets
+  `NODE_LOCAL_DIR` for each; where it is left unset they resolve to the
+  same local root, and the second `serve` does not start.
+- Camera reel photos that are not public are stored in `blobs/contents`
+  today, where knowing the hash is enough to read them. Under *Knowing a
+  hash grants nothing* they belong in a tree of their own; this record
+  leaves that move to a change of its own.
 - Adding a directory to the node means adding a namespace to the list, with
   its class and its root, in the same change.
+
+## Validation
+
+The changes that implement this record carry these checks:
+
+- A test holds the namespace list to the directories the code opens, in
+  both roots, and fails on a directory no namespace declares.
+- Two processes of one kind opening one local root: the second does not
+  start. Two processes opening a fresh root together read one id.
+- A process whose lease session ends stops landing and evicting in its
+  local root, and resumes once it holds the lease again.
+- The move, on one filesystem and across two: the namespaces hold the
+  bytes the sources held, a copy interrupted halfway leaves the source
+  whole, and the move back restores the earlier names.
+- A node on the earlier layout and a node on the moved one each answer a
+  content request through the gateway's matching location.
+- A keyed file cache filled with small files stops at its entry bound.
 
 ## Alternatives
 
