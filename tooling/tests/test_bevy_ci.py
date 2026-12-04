@@ -1678,9 +1678,8 @@ class PublicationTest(unittest.TestCase):
         images = (workflows / 'bevy-explorer-images.yml').read_text()
         self.assertIn("\n    continue-on-error: ${{ matrix.product == 'headless' && matrix.arch == 'arm64' }}\n", images)
         self.assertIn("\n        timeout-minutes: ${{ matrix.product == 'headless' && matrix.arch == 'arm64' && 25 || 30 }}\n", images)
+        self.assertIn("\n      - name: Download the ARM64 image\n        id: arm64\n", images)
         self.assertIn('''
-        id: arm64
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         # headless gets its ARM64 variant only when that package lane passed
         if: env.DESTINATION != '' && (matrix.product == 'web' || needs.source.outputs.headless-arm64 == 'true')
         # a missing optional image publishes AMD64 alone
