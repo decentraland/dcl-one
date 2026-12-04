@@ -7,6 +7,7 @@ import {
   type WearablePreviewController
 } from '../WearablePreview'
 import { config } from '@/data/lib/creators/config'
+import { useTranslation } from '@/data/lib/creators/intl'
 import { reportBevyFailed, usePreviewRenderer } from '../../hooks/usePreviewRenderer'
 import type { AvatarAttributes } from '@/data/lib/creators/avatar'
 import {
@@ -59,14 +60,21 @@ export function AvatarPreview(props: Props) {
   return <MountedPreview key={renderer} {...props} renderer={renderer} />
 }
 
-/** No renderer can draw on this page: the state a failed preview shows, with no frame and no controls over it. */
+/** No renderer can draw on this page: a line saying so, with no frame and no controls over it. */
 function FailedPreview({ testId, onError }: { testId: string; onError?: (error: Error) => void }) {
+  const { t } = useTranslation()
   const onErrorRef = useRef(onError)
   onErrorRef.current = onError
   useEffect(() => {
     onErrorRef.current?.(new Error('No preview renderer can draw on this device'))
   }, [])
-  return <div className={styles.wrap} data-testid={testId} data-failed />
+  return (
+    <div className={styles.wrap} data-testid={testId} data-failed>
+      <p className={styles.unavailable} data-testid={`${testId}-unavailable`}>
+        {t('avatar_preview.unavailable')}
+      </p>
+    </div>
+  )
 }
 
 function MountedPreview({

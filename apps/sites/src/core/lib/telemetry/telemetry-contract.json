@@ -1269,7 +1269,8 @@
           "values": [
             "error",
             "ok",
-            "timeout"
+            "timeout",
+            "unavailable"
           ],
           "optional": false
         },

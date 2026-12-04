@@ -303,7 +303,7 @@ export type CreatorHubEvents = {
     duration_ms: number;
     flow: "add_items" | "item_file_change";
     item_type: "emote" | "wearable" | null;
-    outcome: "error" | "ok" | "timeout";
+    outcome: "error" | "ok" | "timeout" | "unavailable";
     renderer: "bevy" | "none" | "unity" | null;
   };
   bd_item_previewed: {

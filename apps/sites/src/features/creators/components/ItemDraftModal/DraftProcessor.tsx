@@ -29,7 +29,8 @@ export const RUN_BUDGET_MS = 20_000
 // Once the model's LOAD is in, the reads may still wait out Unity reloads (up to 30s each) and retries.
 export const READ_BUDGET_MS = 75_000
 
-export type PreviewFailure = 'timeout' | 'error'
+/** `unavailable`: no renderer can draw on this device, so no draft can be previewed. */
+export type PreviewFailure = 'timeout' | 'error' | 'unavailable'
 
 type Props = {
   draft: PreviewDraft
@@ -255,7 +256,7 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
   // No renderer can draw here: the draft cannot be previewed, and the queue moves on.
   useEffect(() => {
     const run = runRef.current
-    if (renderer === 'none' && !run.done) fail(run, 'timeout')
+    if (renderer === 'none' && !run.done) fail(run, 'unavailable')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runKey, renderer])
 

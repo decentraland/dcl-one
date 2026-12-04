@@ -354,7 +354,7 @@ describe('DraftProcessor', () => {
 
     expect(document.querySelector('iframe')).toBeNull()
     expect(onError).toHaveBeenCalledTimes(1)
-    expect(onError).toHaveBeenCalledWith('draft-1', 'timeout')
+    expect(onError).toHaveBeenCalledWith('draft-1', 'unavailable')
     expect(onResult).not.toHaveBeenCalled()
   })
 })

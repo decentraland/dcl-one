@@ -79,6 +79,19 @@ describe('usePreviewRenderer', () => {
     )
   })
 
+  it('after Bevy failed, counts a flag that cannot be read as off: no renderer, not a spinner', async () => {
+    getIsFeatureEnabled.mockRejectedValue(new Error('flag service down'))
+    const { result } = renderHook(() => hook.usePreviewRenderer(), { wrapper })
+
+    act(() => hook.reportBevyFailed())
+    await waitFor(() => expect(result.current).toBe('none'))
+    expect(measureDownlinkMbps).not.toHaveBeenCalled()
+    expect(track).toHaveBeenLastCalledWith(
+      'bd_preview_renderer_picked',
+      expect.objectContaining({ renderer: 'none', reason: 'flag-off' })
+    )
+  })
+
   it("after Bevy failed, does not spend a data-saver user's data on a probe", async () => {
     getIsFeatureEnabled.mockResolvedValue(true)
     Object.defineProperty(navigator, 'connection', { value: { saveData: true }, configurable: true })

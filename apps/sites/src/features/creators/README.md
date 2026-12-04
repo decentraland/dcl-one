@@ -116,12 +116,15 @@ suite drives these pages with every service faked; see its README.
   items included, as UPDATE messages, re-sent after each boot.
 - **Renderer:** every preview (the editor, the live preview, the thumbnail editor, the hidden draft processor) draws
   with the Bevy avatar preview this site serves at `/avatar-preview/`, on every device, with no flag or link check.
-  A Bevy frame that sends `error` before its first `load`, or shows nothing for 45 seconds of visible time, failed to
-  start: every preview on the page mounts again under the fallback, decided once per page load. The fallback is
+  A Bevy frame that sends `error` before its first `load`, or answers neither for 45 seconds of visible time from its
+  mount, failed to start: every preview on the page mounts again under the fallback, decided once per page load. The
+  clock stops at the first `load` or `error`, not at `ready`: the page posts `ready` before it downloads and starts its
+  engine, so `ready` does not say the renderer came up. Hidden time does not count. The fallback is
   wearable-preview's Unity renderer, only with the `unity-wearable-preview` flag on and on a capable device (no data
   saver, a measured link of at least 10 Mbps, 4GB of memory or more, and not a high-DPR low-core device; phones
-  included); otherwise none, and each preview shows its load-failed state (the draft processor fails the file as not
-  rendered in time). The link is measured, only then, by timing the second half of an incompressible 512KiB download.
+  included); otherwise none: the editor and the live preview say the preview cannot be shown on this device or browser,
+  the thumbnail editor shows its load-failed message, and the draft processor fails each file as unable to run the
+  preview here (`preview_unavailable`). The link is measured, only then, by timing the second half of an incompressible 512KiB download.
   An `error` after the preview has drawn is not a failed start: that preview shows its load-failed state and the page
   stays on its renderer. Each pick is reported as `bd_preview_renderer_picked`.
 - **Review mode is read-only and complete**: the properties panel is always shown, disabled, so a curator reads every

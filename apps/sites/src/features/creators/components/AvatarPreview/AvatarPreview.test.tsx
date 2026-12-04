@@ -126,7 +126,7 @@ describe('AvatarPreview', () => {
     expect(previewProps[previewProps.length - 1].onRendererFailed).toBeUndefined()
   })
 
-  it('shows the load-failed state and mounts no frame when no renderer can draw', () => {
+  it('says the preview cannot be shown, and mounts no frame, when no renderer can draw', () => {
     renderer = 'none'
     const onError = vi.fn()
     render(
@@ -138,6 +138,9 @@ describe('AvatarPreview', () => {
     expect(previewProps).toHaveLength(0)
     expect(document.querySelector('iframe')).toBeNull()
     expect(screen.getByTestId('avatar-preview')).toHaveAttribute('data-failed')
+    expect(screen.getByTestId('avatar-preview-unavailable')).toHaveTextContent(
+      "The preview can't be shown on this device or browser."
+    )
     expect(screen.queryByTestId('avatar-preview-loading')).not.toBeInTheDocument()
     expect(screen.queryByTestId('avatar-preview-overlay')).not.toBeInTheDocument()
     expect(onError).toHaveBeenCalledTimes(1)
