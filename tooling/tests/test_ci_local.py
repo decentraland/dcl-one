@@ -126,21 +126,23 @@ class CiLocalTest(unittest.TestCase):
         for path in ('apps/sites/src/routes/root.tsx', 'library/ui/figma/src/cli.ts'):
             with self.subTest(path=path):
                 self.assertIn('sites unit tests', names({path}))
-                self.assertNotIn('ui3 unit tests', names({path}))
+                self.assertNotIn('/play web host unit tests', names({path}))
         for path in ('library/ui/apps/shop/ShopChrome.tsx', 'library/ui/apps/hud/Panel.tsx',
                      'library/ui/components/AppChrome/SiteLayout.tsx', 'library/ui/apps/sites/chrome/SitesFooter.tsx',
                      'library/ui/components/NavBar/NavMenuItem.tsx', 'library/ui/components/Button/Button.tsx',
                      'library/ui/apps/sites/shared/Carousel.tsx', 'library/ui/apps/sites/events/MyEvents.tsx',
-                     'library/ui/foundations/icons/index.ts', 'library/ui/index.ts'):
+                     'library/ui/foundations/icons/index.ts', 'library/ui/hooks/useMediaQuery.ts', 'library/ui/index.ts'):
             with self.subTest(path=path):
-                self.assertIn('ui3 unit tests', names({path}))
+                self.assertIn('/play web host unit tests', names({path}))
                 self.assertIn('sites unit tests', names({path}))
         self.assertNotIn('sites unit tests', names({'docs/README.md'}))
 
     def test_play_web_host_edits_run_its_tests_and_the_sites_tests_before_commit(self):
         names = lambda changed: [step.name for step in ci.pre_commit_steps(changed)]
         for path in ('apps/bevy-explorer/src/play/App.tsx', 'apps/bevy-explorer/src/play/pnpm-lock.yaml',
-                     'apps/ui3/src/shop/checkout/useCheckout.ts', 'library/explorer-core/hostContract.ts'):
+                     'library/shop/checkout/lib/api.ts', 'library/web-core/auth/shopRequest.ts',
+                     'library/explorer-core/hostContract.ts', 'apps/sites/src/features/shop/market/lib/metaTx.ts',
+                     'apps/sites/src/features/shop/names/reads.ts', 'apps/sites/src/features/shop/discovery/fixtures.ts'):
             with self.subTest(path=path):
                 self.assertIn('/play web host unit tests', names({path}))
                 self.assertIn('sites unit tests', names({path}))
@@ -149,20 +151,20 @@ class CiLocalTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertNotIn('/play web host unit tests', names({path}))
 
-    def test_every_library_ui_module_ui3_imports_selects_the_ui3_tests(self):
+    def test_every_library_ui_module_the_play_host_imports_selects_its_tests(self):
         root = Path(__file__).resolve().parents[2]
-        # The ui3 Vitest project excludes *.browser.test.ts; *.browser.test.tsx still runs with the unit tests.
+        # The play Vitest project excludes *.browser.test.ts; *.browser.test.tsx still runs with the unit tests.
         specifier = re.compile(r"""['"](?:@dcl/one-ui|(?:\.\./)+library/ui)(/[^'"?]*)?['"?]""")
         imported = set()
-        for source in (*(root / 'apps/ui3/src').rglob('*'), *(root / 'apps/bevy-explorer/src/play').rglob('*')):
+        for source in (root / 'apps/bevy-explorer/src/play').rglob('*'):
             if source.suffix not in ('.ts', '.tsx') or 'node_modules' in source.parts or source.name.endswith('.browser.test.ts'):
                 continue
             for match in specifier.finditer(source.read_text(encoding='utf-8', errors='ignore')):
                 sub = (match.group(1) or '').strip('/')
                 imported.add(f'library/ui/{sub}' if sub else 'library/ui/index.ts')
         self.assertTrue(imported)
-        uncovered = sorted(path for path in imported if not ci.touches({path}, *ci.UI3_SOURCES))
-        self.assertEqual(uncovered, [], 'add the folder to UI3_SOURCES in tooling/ci-local.py')
+        uncovered = sorted(path for path in imported if not ci.touches({path}, *ci.PLAY_SOURCES))
+        self.assertEqual(uncovered, [], 'add the folder to PLAY_SOURCES in tooling/ci-local.py')
 
     def test_engine_edits_select_the_engine_and_its_sites_consumer(self):
         changed = {'rendering/bevy-explorer/source/src/lib.rs'}
@@ -171,12 +173,11 @@ class CiLocalTest(unittest.TestCase):
         self.assertFalse(ci.triggered('development.yml', changed, event='push'))
 
     def test_zip_extract_edits_select_the_scenes_that_install_it(self):
-        # The bridge scene and the editor scene copy it (pnpm-workspace.yaml); Creator Hub CI builds neither.
         changed = {'apps/creator-hub/packages/zip-extract/index.js'}
         for event in ('push', 'pull_request'):
             self.assertTrue(ci.triggered('bevy-explorer-ci.yml', changed, event=event))
         self.assertTrue(ci.triggered('apis-sites-images.yml', changed))
-        self.assertTrue(ci.triggered('development.yml', changed, event='push'))
+        self.assertFalse(ci.triggered('development.yml', changed, event='push'))
 
     def test_root_cargo_and_toolchain_edits_select_sites_and_its_web_producer(self):
         for path in ('.cargo/config.toml', 'rust-toolchain', 'rust-toolchain.toml'):

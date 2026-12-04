@@ -20,7 +20,7 @@
 // run checks the `presentation:state` and `presentation:stopped` broadcasts and the slide colour
 // the watcher shows.
 //
-// Needs: this app's dependencies installed (and apps/ui3's); `CATALYST_TEST_DATABASE_URL`, a
+// Needs: this app's dependencies installed; `CATALYST_TEST_DATABASE_URL`, a
 // PostgreSQL the run creates (and drops) a scratch database on; the `catalyst` binary
 // (CATALYST_BIN, else services/catalyst/target/debug/catalyst) and `cast-bot` (CAST_BOT_BIN, else
 // services/catalyst/cast-bot/target/debug/cast-bot); `livekit-server` and `valkey-server`
@@ -207,6 +207,8 @@ async function startMedia(dir: string, ports: Ports): Promise<string> {
       // No node_ip: LiveKit offers the interface addresses, as tooling/dev.py; a loopback candidate never connected.
       "keys:",
       `  ${LIVEKIT_KEY}: ${LIVEKIT_SECRET}`,
+      "api:",
+      "  enable_psrpc_for_get_list_participants: true",
       "webhook:",
       `  api_key: ${LIVEKIT_KEY}`,
       "  urls:",
@@ -244,6 +246,7 @@ async function startNode(dir: string, ports: Ports, databaseUrl: string, livekit
     SERVE_METRICS_BIND: `127.0.0.1:${ports.metrics}`,
     PUBLIC_URL: base,
     REALM_NAME: "cast-drive",
+    SERVE_STANDALONE: "true",
     SERVE_UNSYNCED: "true",
     SYNC_ENABLED: "false",
     STORAGE_ROOT_FOLDER: path.join(dir, "content"),
@@ -262,6 +265,7 @@ async function startNode(dir: string, ports: Ports, databaseUrl: string, livekit
     // next pass; the stream link needs that place.
     PLACES_DERIVE_INTERVAL_SECS: "2",
     LIVEKIT_HOST: livekit,
+    LIVEKIT_LIVE_PARTICIPANTS_API_URL: `http://127.0.0.1:${ports.livekit}`,
     LIVEKIT_API_KEY: LIVEKIT_KEY,
     LIVEKIT_API_SECRET: LIVEKIT_SECRET,
     CAST_BOT_BIN: castBot,
@@ -462,8 +466,8 @@ window.__castCodec = (() => {
 // ── the sites dev server ──
 
 async function startSites(node: string, port: number, dir: string): Promise<string> {
-  const sync = spawnSync(process.execPath, ["scripts/sync-ui3-public.mts"], { cwd: APP, stdio: "inherit" });
-  if (sync.status !== 0) throw new Error("scripts/sync-ui3-public.mts failed; are apps/ui3's dependencies installed?");
+  const sync = spawnSync(process.execPath, ["scripts/prepare-public.mts"], { cwd: APP, stdio: "inherit" });
+  if (sync.status !== 0) throw new Error("scripts/prepare-public.mts failed");
   const bin = path.join(APP, "node_modules/.bin/react-router");
   if (!fs.existsSync(bin)) throw new Error("apps/sites dependencies are not installed (pnpm install)");
   const log = fs.openSync(path.join(dir, "sites.log"), "w");

@@ -407,6 +407,8 @@ const ON_OFF = ['Off', 'On']
 // names, order and values are the reference client's settings pages (Graphics, Sounds, Controls,
 // Chat); 'Master Volume' and 'Voice Volume' keep the engine's names, which the rail's Volume
 // popover and the nearby-voice panel read.
+const HEAR_NEARBY_VOICE_SETTING = 'Hear Nearby Voice'
+const hearsNearbyVoice = (): boolean => mockSettings.find((s) => s.name === HEAR_NEARBY_VOICE_SETTING)?.value !== 0
 /** Whether the mock passes reactions to the page: its "Chat Reactions" setting. */
 const reactionsShown = (): boolean => (mockSettings.find((s) => s.name === CHAT_REACTIONS_SETTING)?.value ?? 0) >= 1
 const mockSettings: Setting[] = [
@@ -435,6 +437,7 @@ const mockSettings: Setting[] = [
   level('UI SFX', 'audio', 100),
   level('Avatar & Emotes SFX', 'audio', 100),
   { ...level('Streaming Volume', 'audio', 100), description: 'The volume of videos, audio streams and livestreams played by scenes in the world.' },
+  choice(HEAR_NEARBY_VOICE_SETTING, 'audio', ON_OFF, 1),
   { ...level('Voice Volume', 'audio', 100), description: "The volume of nearby players' voices." },
   choice('Microphone', 'audio', ['System Default', 'Headset Microphone', 'Webcam Microphone'], 0),
   choice('Mute Mic in Background', 'audio', ON_OFF, 1),
@@ -1018,6 +1021,9 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
         case 'kickPlayer':
           pushVoice({ participants: voice.participants.filter((p) => p.address !== action.address) })
           break
+        case 'muteSpeaker':
+          pushVoice({ participants: voice.participants.map((p) => (p.address === action.address ? { ...p, isMuted: action.muted } : p)) })
+          break
         case 'setMic':
           pushVoice({ micEnabled: action.enabled && voice.localSpeaker })
           break
@@ -1178,7 +1184,16 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     await wait(o.latency)
 
     if (msg.kind === 'getConnectivity' || msg.kind === 'retryConnectivity') {
-      reply({ kind: 'connectivity', state: { connectionLost: false, probing: false, everConnected: playerSpawned, suppressed: !playerSpawned, rooms: [] } })
+      // ?mockconnectivity=session-ended: Session Ended. =not-connected: avatars (Pulse) and the realm
+      // room still not connected after their grace, in the Multiplayer status
+      const mock = new URLSearchParams(location.search).get('mockconnectivity')
+      reply({ kind: 'connectivity', state: {
+        connectionLost: false, probing: false, everConnected: playerSpawned, suppressed: !playerSpawned,
+        sessionEnded: mock === 'session-ended',
+        rooms: mock === 'not-connected'
+          ? [{ scope: 'pulse', state: 'not_connected', retryAt: null }, { scope: 'realm', state: 'not_connected', retryAt: null }]
+          : []
+      } })
       if (msg.kind === 'retryConnectivity') reply({ kind: 'connectivityRetry', requestId: msg.requestId })
       return
     }
@@ -1231,6 +1246,10 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
     }
     if (msg.kind === 'openExternalUrl') {
       reply({ kind: 'externalUrlOpened', requestId: msg.requestId, ok: true })
+      return
+    }
+    if (msg.kind === 'checkPlatformBan') {
+      reply({ kind: 'platformBanChecked', requestId: msg.requestId, ban: { banned: false, reason: '', customMessage: null, expiresAt: null } })
       return
     }
 
@@ -1306,6 +1325,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       const s = mockSettings.find((x) => x.name === msg.name)
       if (s) s.value = msg.value
       reply({ kind: 'settings', settings: mockSettings })
+      if (!hearsNearbyVoice()) reply({ kind: 'mic', enabled: false, available: true })
       return
     }
     if (msg.kind === 'getBindings') {
@@ -1483,7 +1503,7 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       return
     }
     if (msg.kind === 'setMic') {
-      reply({ kind: 'mic', enabled: msg.enabled, available: true })
+      reply({ kind: 'mic', enabled: msg.enabled && hearsNearbyVoice(), available: true })
       return
     }
     if (msg.kind === 'getMap') {
@@ -1918,6 +1938,8 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
             { id: 'n8', type: 'social_service_friendship_request', read: false, timestamp: new Date(Date.now() - 1000).toISOString(), metadata: { sender: { address: '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4', name: 'Sharknado' } } },
             // Opens the reward popup as well as its toast.
             { id: 'n9', type: 'reward_in_progress', read: false, timestamp: new Date(Date.now() - 2000).toISOString(), metadata: { title: 'New item unlocked', description: 'Your reward is being processed', tokenName: 'Mock Reward Hat', tokenImage: 'https://picsum.photos/seed/reward/256/256', tokenRarity: 'epic', tokenCategory: 'hat' } },
+            // Shows the gift toast, which opens the gift-received popup; with no token uri its item reads Unknown Item.
+            { id: 'n11', type: 'transfer_received', read: false, timestamp: new Date(Date.now() - 2500).toISOString(), metadata: { senderAddress: '0x6723dcb07f3ca735223cd1c0acfa62dd994a1bb4' } },
             // Its row and its toast open the Backpack.
             { id: 'n10', type: 'reward_assignment', read: false, timestamp: new Date(Date.now() - 3000).toISOString(), metadata: { title: 'New item received', description: 'Mock Reward Hat is in your Backpack', tokenName: 'Mock Reward Hat', tokenImage: 'https://picsum.photos/seed/reward/256/256', tokenRarity: 'epic' } }
           ]

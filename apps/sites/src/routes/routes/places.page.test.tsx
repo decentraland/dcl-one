@@ -6,6 +6,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { createRoutesStub, useLocation, Outlet, RouterContextProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { loadPlaceViewer, savePlaceFavorite, savePlaceLike } from "@/data/lib/catalyst/places/interactions";
 import { destination } from "@/data/lib/catalyst/places/destination.fixture";
 import { fetchDestinations, type Destination, type DestinationParams } from "@/data/lib/catalyst/places/destinations";
 import { pageSid } from "@/core/lib/telemetry/session";
@@ -26,6 +27,7 @@ vi.hoisted(() =>
 );
 const auth = vi.hoisted(() => ({ current: { isConnected: false, identity: null as null | { signer: string } } }));
 vi.mock("@/data/lib/auth/context", () => ({ useAuth: () => auth.current }));
+vi.mock("@/data/lib/catalyst/places/interactions", () => ({ loadPlaceViewer: vi.fn(), savePlaceFavorite: vi.fn(), savePlaceLike: vi.fn() }));
 vi.mock("@/features/components/auth/signin-store", () => ({ openSignIn: vi.fn() }));
 vi.mock("@/core/lib/telemetry/track", () => ({ track: vi.fn(), page: vi.fn() }));
 vi.mock("@/features/components/chrome/SitesLayout", () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
@@ -138,6 +140,136 @@ describe("Places page", () => {
     cleanup();
     vi.resetAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  describe("place card actions", () => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((done) => { resolve = done; });
+      return { promise, resolve };
+    }
+
+    const action = (name: string) => screen.getByRole("button", { name: name + " Gallery" });
+
+    async function openGrid(signedIn: boolean) {
+      if (signedIn) auth.current = { isConnected: true, identity: { signer: MEMBER } };
+      serve({ browse: [destination({ id: "gallery", title: "Gallery", like_rate: 0.91 })] });
+      renderPage();
+      await screen.findByRole("link", { name: "Gallery" });
+    }
+
+    it("leaves existing likes and favourites intact when tapped before the signed viewer is known", async () => {
+      const read = deferred<{ liked: boolean; favorite: boolean }>();
+      vi.mocked(loadPlaceViewer).mockReturnValue(read.promise);
+      auth.current = { isConnected: true, identity: { signer: MEMBER } };
+      serve({ member: [destination({ id: "gallery", title: "Gallery" })] });
+      renderPage("/places?tab=favourites");
+      const link = await screen.findByRole("link", { name: "Gallery" });
+      fireEvent.touchStart(link);
+      const like = action("Like");
+      const favorite = action("Favorite");
+      expect(like.getAttribute("aria-pressed")).toBeNull();
+      expect(favorite.getAttribute("aria-pressed")).toBe("true");
+      expect(like.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(like);
+      fireEvent.click(favorite);
+      await act(() => read.resolve({ liked: true, favorite: true }));
+      await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("true"));
+      expect(savePlaceLike).not.toHaveBeenCalled();
+      expect(savePlaceFavorite).not.toHaveBeenCalled();
+    });
+
+    it("keeps focus during a vote, ignores repeat presses, and refreshes the displayed approval", async () => {
+      const write = deferred<void>();
+      vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: false });
+      vi.mocked(savePlaceLike).mockReturnValue(write.promise);
+      await openGrid(true);
+      const like = action("Like");
+      act(() => like.focus());
+      await waitFor(() => expect(like.getAttribute("aria-pressed")).toBe("false"));
+      fireEvent.click(like);
+      await waitFor(() => expect(like.getAttribute("aria-disabled")).toBe("true"));
+      expect(document.activeElement).toBe(like);
+      fireEvent.click(like);
+      expect(savePlaceLike).toHaveBeenCalledTimes(1);
+      serve({ browse: [destination({ id: "gallery", title: "Gallery", like_rate: 0.92 })] });
+      await act(() => write.resolve());
+      expect(await screen.findByText("92%")).toBeTruthy();
+      expect(document.activeElement).toBe(like);
+    });
+
+    it("asks a guest to sign in and leaves their vote and save untouched", async () => {
+      await openGrid(false);
+      for (const name of ["Like", "Dislike", "Favorite"]) fireEvent.click(action(name));
+      expect(openSignIn).toHaveBeenCalledTimes(3);
+      expect(loadPlaceViewer).not.toHaveBeenCalled();
+      expect(savePlaceLike).not.toHaveBeenCalled();
+      expect(savePlaceFavorite).not.toHaveBeenCalled();
+      expect(screen.getByText("91%")).toBeTruthy();
+    });
+
+    it("reads the signed vote on focus and clears an existing dislike", async () => {
+      vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: false, favorite: true });
+      await openGrid(true);
+      expect(loadPlaceViewer).not.toHaveBeenCalled();
+      const dislike = action("Dislike");
+      fireEvent.focus(dislike);
+      await waitFor(() => expect(dislike.getAttribute("aria-pressed")).toBe("true"));
+      fireEvent.click(dislike);
+      await waitFor(() => expect(savePlaceLike).toHaveBeenCalledWith({ signer: MEMBER }, "gallery", null));
+      await waitFor(() => expect(dislike.getAttribute("aria-pressed")).toBe("false"));
+      const favorite = action("Favorite");
+      fireEvent.click(favorite);
+      await waitFor(() => expect(savePlaceFavorite).toHaveBeenCalledWith({ signer: MEMBER }, "gallery", false));
+    });
+
+    it("keeps the previous favorite and reports a failed save", async () => {
+      vi.mocked(loadPlaceViewer).mockResolvedValue({ liked: null, favorite: false });
+      vi.mocked(savePlaceFavorite).mockRejectedValue(new Error("offline"));
+      await openGrid(true);
+      const favorite = action("Favorite");
+      fireEvent.focus(favorite);
+      await waitFor(() => expect(favorite.getAttribute("aria-pressed")).toBe("false"));
+      fireEvent.click(favorite);
+      expect((await screen.findByRole("alert")).textContent).toContain("Could not update");
+      expect(favorite.getAttribute("aria-pressed")).toBe("false");
+    });
+
+    it("keeps an unread vote unchanged when the viewer cannot be loaded", async () => {
+      vi.mocked(loadPlaceViewer).mockRejectedValue(new Error("unavailable"));
+      await openGrid(true);
+      fireEvent.click(action("Like"));
+      expect((await screen.findByRole("alert")).textContent).toContain("Could not load");
+      expect(savePlaceLike).not.toHaveBeenCalled();
+    });
+
+    it("copies the detail URL on a browser without native sharing", async () => {
+      await openGrid(false);
+      const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      try {
+        fireEvent.click(action("Share"));
+        expect(await screen.findByText("Place link copied.")).toBeTruthy();
+        expect(writeText).toHaveBeenCalledWith(new URL("/places/gallery", window.location.origin).href);
+      } finally {
+        if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      }
+    });
+
+    it("shares the detail link without signing in", async () => {
+      const share = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "share", { configurable: true, value: share });
+      try {
+        await openGrid(false);
+        fireEvent.click(action("Share"));
+        expect(share).toHaveBeenCalledWith({ title: "Gallery", url: new URL("/places/gallery", window.location.origin).href });
+        expect(openSignIn).not.toHaveBeenCalled();
+      } finally {
+        Reflect.deleteProperty(navigator, "share");
+      }
+    });
   });
 
   describe("when the Explore grid loads", () => {

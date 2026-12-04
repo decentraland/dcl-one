@@ -65,12 +65,14 @@ const memberKey = (account: string, list: MemberList): readonly ["private", stri
 
 export const placesKeys = {
   all: ["places"] as const,
+  browseFeed: ["places", "browse"] as const,
   browse: (filters: BrowseFilters) => ["places", "browse", filters.category, filters.search] as const,
   live: () => ["places", "live"] as const,
   memberIdle: () => ["places", "member-idle"] as const,
   creators: (addresses: readonly string[]) => ["places", "creators", ...addresses] as const,
   favourites: (account: string) => memberKey(account, "favourites"),
   mine: (account: string) => memberKey(account, "mine"),
+  viewer: (account: string | undefined, id: string) => ["private", account?.toLowerCase() ?? null, "places", "viewer", id] as const,
 };
 
 /** The offset after `page`, or undefined once the feed is drained: a short page ends it even when `total` says otherwise. */

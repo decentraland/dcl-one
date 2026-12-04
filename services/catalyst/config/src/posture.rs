@@ -388,6 +388,13 @@ const ROWS: &[Row] = &[
         "SHOP_FEATURE_FLAGS_ORIGIN",
         "https://decentraland.org",
     ),
+    // The voting power a place or world like weighs with; without it every
+    // vote scores 0 and no local vote moves `like_rate` or `like_score`.
+    upstream(
+        "place likes",
+        "SNAPSHOT_SCORE_URL",
+        "https://score.snapshot.org/",
+    ),
     upstream("social analytics", "ANALYTICS_API_URL", ""),
     upstream(
         "community compliance",
@@ -663,11 +670,6 @@ const ROWS: &[Row] = &[
         "LEASE_AUTHORIZATIONS_URL",
         "https://decentraland.github.io/linker-server-authorizations/authorizations.json",
     ),
-    upstream(
-        "upstreams",
-        "BUILDER_FOUNDATION_URL",
-        "https://builder-api.decentraland.org",
-    ),
     // `/convert` fetches a client-named URL only on a mirror.
     mirrored("upstreams", "MEDIA_CONVERT_REMOTE_SOURCES"),
     // Only the scratch journey stack runs on the LiveKit dev pair, which
@@ -683,6 +685,9 @@ const ROWS: &[Row] = &[
     // Forwarding local deploys upstream is the operator's call under every posture.
     same("upstreams", "CONTENT_FORWARD_UPSTREAM_URL", ""),
     same("upstreams", "WORLDS_FORWARD_UPSTREAM_URL", ""),
+    // The asset-bundle function is the operator's call under every posture.
+    same("upstreams", "ABGEN_LAMBDA_FUNCTION", ""),
+    same("upstreams", "ABGEN_RESULT_CDN", ""),
     // The ADR-250 scheme (`{base}/{zoom}/{x},{y}.jpg`) is genesis.city's; this
     // node's `/satellite/{z}/{x}/{y}` pyramid is another, so an island or
     // journey /about advertises no satellite view.
@@ -1073,6 +1078,20 @@ pub fn worlds_names_reader(config: &Config) -> anyhow::Result<Option<&'static st
     ))
 }
 
+const UNSCORED_VOTES: &str = "DATA_WRITES_ENABLED=true but SNAPSHOT_SCORE_URL is empty: every \
+     local favorite and like is stored with 0 voting power and none weighs in like_rate or \
+     like_score; set SNAPSHOT_SCORE_URL (the mirror posture's default is \
+     https://score.snapshot.org/)";
+
+/// A node that takes user writes records favorites and likes with the
+/// voter's Snapshot voting power. With `SNAPSHOT_SCORE_URL` empty every
+/// local vote carries 0 and none moves `like_rate` or `like_score`, so
+/// that combination is warned about at startup.
+pub fn unscored_votes(config: &Config) -> Option<&'static str> {
+    (config.writes.data_writes_enabled && config.explore.snapshot_score_url.trim().is_empty())
+        .then_some(UNSCORED_VOTES)
+}
+
 /// Wearable and emote ownership is read from the nft index alone, which a
 /// node walks with `MARKETPLACE_NFT_INDEX_ENABLED` for its catalogue pair. A node that
 /// names a collections subgraph and does not walk the index gets the
@@ -1332,6 +1351,7 @@ pub const ANY_HOST: &[(&str, &str)] = &[
     ("CAMERA_REEL_BUCKET_URL", LINK),
     ("BFF_URL", LINK),
     ("BUILDER_URL", LINK),
+    ("CREATORS_URL", LINK),
     ("CAST2_URL", LINK),
 ];
 const DATABASE: &str = "this node's own database";

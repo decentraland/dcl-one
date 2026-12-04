@@ -216,9 +216,10 @@ export function fakeSession(): EngineSession {
     sceneLoading: null,
     connectivity: { state: null, retry: vi.fn() },
     loadingProgress: 0,
+    loadingAdvances: 0,
     travelError: null,
     dismissTravelError: vi.fn(),
-    platformBan: { notice: null, travelRefused: false, dismissTravelRefused: vi.fn() },
+    platformBan: { notice: null, travelRefused: false, dismissTravelRefused: vi.fn(), confirmed: false, recheck: vi.fn(async () => undefined) },
     travellingTo: null,
     fatalError: null,
     reload: vi.fn(),
@@ -243,7 +244,7 @@ export function fakeSession(): EngineSession {
     backpack: { list: [], total: 0, loading: false, failed: false, query: vi.fn(), retry: vi.fn(), equipped: [], setColor: vi.fn(), open: false, toggle: vi.fn(), equip: vi.fn(), saveError: null, retrySave: vi.fn(), revertSave: vi.fn(), preview: vi.fn(), focus: vi.fn(), stage: vi.fn(), nametag: vi.fn(), emote: vi.fn(), rotate: vi.fn(), zoom: vi.fn(), scroll: vi.fn(), pan: vi.fn(), outfitsLoaded: true, outfitOperation: null, outfitEquipping: null, forceRender: [], setForceRender: vi.fn(), outfits: [], outfitSlots: 5, warnAboutClearingExtraOutfits: false, saveOutfit: vi.fn(), deleteOutfit: vi.fn(), outfitError: null, dismissOutfitError: vi.fn(), equipOutfit: vi.fn(), previewOutfit: vi.fn(), restoreOutfitPreview: vi.fn(), showOutfits: vi.fn(), outfitHistory: { canUndo: false, canRedo: false, rolling: false }, randomizeOutfit: vi.fn(), undoOutfit: vi.fn(), redoOutfit: vi.fn() },
     communities: { list: [], browse: { search: '', items: [], total: 0, loading: false, loadingMore: false }, loadBrowse: vi.fn(), loadMoreBrowse: vi.fn(), open: false, toggle: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), deleted: null, save: null, clearSave: vi.fn(), placeOptions: null, loadPlaceOptions: vi.fn(), clearPlaceOptions: vi.fn(), removePlace: vi.fn(), memberAction: vi.fn(), join: vi.fn(), requestToJoin: vi.fn(), cancelRequest: vi.fn(), leave: vi.fn(), error: null, detail: null, loadDetail: vi.fn(), cards: {}, fetch: vi.fn(), invites: null, loadInvites: vi.fn(), pendingCount: null, loadInvitesCount: vi.fn(), manageRequest: vi.fn(), memberSections: {}, cardOpen: vi.fn(), loadMemberSection: vi.fn(), invitable: null, loadInvitable: vi.fn(), invite: vi.fn(), unban: vi.fn(), posts: null, loadPosts: vi.fn(), loadMorePosts: vi.fn(), createPost: vi.fn(), deletePost: vi.fn(), likePost: vi.fn() },
     map: { x: 0, y: 0, open: false, toggle: vi.fn(), teleport: vi.fn(() => 'sent' as const), changeRealm: vi.fn(() => 'sent' as const), teleportToPlace: vi.fn(() => 'sent' as const), home: null, canPinHome: true, setHome: vi.fn(), clearHome: vi.fn() },
-    minimap: { pose: { current: { x: 0, z: 0, yaw: 0, camYaw: 0 } }, satelliteView: GENESIS_SATELLITE_VIEW, sceneTitle: '', restrictions: [], donatePlace: null, linkRealm: null, setConfig: vi.fn(), cameraReady: true, reloadScene: vi.fn() },
+    minimap: { pose: { current: { x: 0, z: 0, yaw: 0, camYaw: 0 } }, satelliteView: GENESIS_SATELLITE_VIEW, sceneTitle: '', restrictions: [], sceneBan: null, donatePlace: null, linkRealm: null, setConfig: vi.fn(), cameraReady: true, reloadScene: vi.fn() },
     places: { open: false, toggle: vi.fn(), close: vi.fn(), readSigned: vi.fn(async () => null), worldAccess: vi.fn(async () => 'allowed' as const) },
     events: { open: false, toggle: vi.fn(), close: vi.fn(), data: { store: emptyEventsStore(), loadCalendar: vi.fn(), loadDay: vi.fn(), loadLobby: vi.fn(), setAttending: vi.fn(), clear: vi.fn(), resetAll: vi.fn() }, memberOf: [] },
     shop: { open: false, toggle: vi.fn() },
@@ -254,7 +255,7 @@ export function fakeSession(): EngineSession {
     portables: { list: [], stop: vi.fn(), restart: vi.fn() },
     create: { open: false, toggle: vi.fn(), show: vi.fn() },
     editor: { mode: 'off', setMode: vi.fn() },
-    mic: { enabled: false, available: true, sceneBlocked: false, refusals: 0, toggle: vi.fn() },
+    mic: { enabled: false, available: true, sceneBlocked: false, refusals: 0, keyHeld: false, toggle: vi.fn() },
     nearbyMutes: { muted: new Set(), set: vi.fn() },
     voiceChat: {
       // the engine's first snapshot: idle (null would mean a build without voice chat)
@@ -278,6 +279,7 @@ export function fakeSession(): EngineSession {
     login: {
       status: 'sign-in-or-guest',
       account: null,
+      authenticated: false,
       signedInAs: null,
       busy: false,
       error: null,
