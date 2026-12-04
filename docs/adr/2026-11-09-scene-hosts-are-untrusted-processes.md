@@ -43,8 +43,8 @@ shared-host loss so its orchestrator can restart the engine and re-add the scene
   kill grace period and a margin for message delivery.
 - **A per-scene host receives a filtered environment.** It inherits only allowlisted variables,
   including scene storage paths. Scene HTTP clients ignore system proxies, so the launch
-  environment omits their settings. The pool starts idle hosts to reduce startup waits. A lost
-  spare can trigger one background top-up between scene placements.
+  environment omits their settings. The pool can start host processes before any scene is
+  assigned. A lost spare can trigger one background top-up between scene placements.
   It can end a host assigned a scene when its sampled resident memory exceeds
   `--scene-host-memory-mb`. This cap covers memory outside the V8 heap.
 - **Linux launch settings assist process cleanup.** The launcher sets a parent-death signal on

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bevy::{
     log::{
         debug, error, info,
@@ -128,9 +128,9 @@ fn main() -> Result<()> {
         .unwrap();
 
     let mut args = env::args().skip(1);
-    let name_str = args.next().expect("No socket name provided");
+    let name_str = args.next().context("no socket name provided")?;
     if let Some(arg) = args.next() {
-        panic!("unknown argument {arg}");
+        anyhow::bail!("unknown argument {arg}");
     }
 
     let name = name_str.to_fs_name::<GenericFilePath>()?;

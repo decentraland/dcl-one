@@ -233,9 +233,12 @@ impl Host {
         *self.state.lock().unwrap() = state;
     }
 
-    fn info(&self) -> SceneHostInfo {
+    fn info(&self) -> Option<SceneHostInfo> {
         let scenes = self.scenes.lock().unwrap();
-        SceneHostInfo {
+        if scenes.closed {
+            return None;
+        }
+        Some(SceneHostInfo {
             pid: *self.pid.lock().unwrap(),
             state: self.state(),
             scenes: scenes
@@ -243,7 +246,7 @@ impl Host {
                 .map(|(id, _)| SceneId(Entity::from_bits(id)))
                 .collect(),
             rss_bytes: Some(self.rss_bytes.load(Ordering::Relaxed)).filter(|rss| *rss > 0),
-        }
+        })
     }
 }
 
@@ -1025,18 +1028,21 @@ impl HostPool {
             return false;
         }
         let hosts = self.hosts.lock().unwrap();
-        let host = hosts
+        // A reaped host can still be draining logs while a live host has reused its PID.
+        hosts
             .iter()
             .map(|entry| &entry.host)
-            .find(|host| host.state() != HostState::Lost && *host.pid.lock().unwrap() == Some(pid));
-        host.is_some_and(|host| host.end(HostExitReason::Exit))
+            .filter(|host| {
+                host.state() != HostState::Lost && *host.pid.lock().unwrap() == Some(pid)
+            })
+            .any(|host| host.end(HostExitReason::Exit))
     }
 
     pub(crate) fn hosts(&self) -> Vec<SceneHostInfo> {
         let hosts = self.hosts.lock().unwrap();
         hosts
             .iter()
-            .map(|entry| entry.host.info())
+            .filter_map(|entry| entry.host.info())
             .filter(|info| info.state != HostState::Lost)
             .collect()
     }
@@ -1122,6 +1128,8 @@ impl HostThread {
         let retired = retired(&self.host.scenes, self.retire_after);
         let ended = rt.block_on(async {
             tokio::select! {
+                biased;
+                // The engine has yet to kill the process. Report an already-ended connection first.
                 ended = connection => Some(match ended {
                     ConnectionEnd::Closed => HostExitReason::Exit,
                     ConnectionEnd::Rejected => HostExitReason::Protocol,
