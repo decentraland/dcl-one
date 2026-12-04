@@ -123,6 +123,10 @@ A process the gateway stops sending to, or one restarting in a rollout, takes it
 with it: the others keep theirs, so a client gets less than the configured value until it
 returns. With two processes that is half.
 
+Each process reports the count it applies as `apiProcesses` in its `/health` answer. A
+value that differs from the processes that run means the setting did not follow the
+replica count.
+
 Left unset with several processes, each process applies the whole limit and a client gets
 it once per process. Set higher than the processes that run, clients get less than the
 configured limits.
