@@ -59,7 +59,7 @@ import { loginExpired, rootAddress, type StoredLogin } from '@explorer-core/feat
 import { shopStepLeave, type ShopPaymentMethod, type ShopPurchaseItem, type ShopPurchaseStep, type ShopPaymentProgress } from '@dcl/one-ui/apps/shop/ui'
 import { manaGuardedProvider, type ManaPurchaseIntent, type ManaSaleTerms } from './manaGuard'
 import { SEND_MS } from './manaPurchase'
-import { boundedReader, createManaEvidence, deadline, EVIDENCE_READ_MS, type ManaEvidence } from './manaEvidence'
+import { boundedReader, createManaEvidence, EVIDENCE_READ_MS, type ManaEvidence } from './manaEvidence'
 import { checkoutSiteUrl } from '../../lib/baseDomain'
 import {
   parseBuyRequest,
@@ -68,6 +68,7 @@ import {
   SHOP_EVENT,
   SHOP_METHODS,
   SHOP_PROTOCOL,
+  balanceAsksMana,
   isTerminal,
   MAX_PURCHASE_UNITS,
   sameItem,
@@ -3615,30 +3616,23 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
       flagsRead = null
     }))
 
-  const balance = async (): Promise<ShopBalance | null> => {
+  const balance = async (params: unknown): Promise<ShopBalance | null> => {
     const who = signedIn()
     if (!who) return null
-    // A self-custody wallet's buyer is told the MANA they hold, on the chain the Shop settles on and on Ethereum (a NAME's
-    // currency), read from the chain whether or not MANA pays here yet (capabilities' `mana`, behind its flag) or this page
-    // may send a NAME's registration: the header shows a balance only while it holds some. A read that fails or is late
-    // shows none.
-    const web3 = deps.wallet?.kind(who.buyer) === 'web3'
+    // Asked for it (the Shop's header, ShopBalanceParams), a self-custody wallet's buyer is told the MANA they hold, on the
+    // chain the Shop settles on and on Ethereum (a NAME's currency), read from the chain whether or not MANA pays here yet
+    // (capabilities' `mana`, behind its flag) or this page may send a NAME's registration: the header shows a balance only
+    // while it holds some. A read that fails or is late shows none. The Credits counter and the lobby ask for the Credits
+    // alone, so they never wait on the chain.
+    const web3 = balanceAsksMana(params) && deps.wallet?.kind(who.buyer) === 'web3'
     const [credits, mana, ethereumMana] = await Promise.all([
       readShellBalance(deps.login, { client: svc.client, balance: svc.balance }),
       web3 ? manaFlow.readManaInTime(who.buyer) : null,
-      web3 ? readEthereumManaInTime(who.buyer) : null
+      web3 ? manaFlow.readManaInTime(who.buyer, ethereumChainId()) : null
     ])
     if (credits == null) return credits
     return { ...credits, ...(mana != null ? { mana: mana.toString() } : {}), ...(ethereumMana != null ? { ethereumMana: ethereumMana.toString() } : {}) }
   }
-
-  /** The buyer's MANA on Ethereum, or null when it can't be read in time: then the header shows none. */
-  const readEthereumManaInTime = (buyer: string): Promise<bigint | null> =>
-    deadline(
-      Promise.resolve().then(() => svc.manaBalance(buyer, ethereumChainId())),
-      MANA_BALANCE_TIMEOUT_MS,
-      'The Ethereum MANA balance read'
-    ).catch(() => null)
 
   /** One operation by id; with no id, the signed-in buyer's, newest first. */
   const status = async (params: unknown): Promise<ShopOperation | ShopOperation[] | null> => {
@@ -3723,7 +3717,7 @@ export function createShellShop(deps: ShellShopDeps): ShellShop {
         case SHOP_METHODS.nameStatus:
           return liveStatus()
         case SHOP_METHODS.balance:
-          return balance()
+          return balance(params)
         case SHOP_METHODS.buy:
           return buy(params)
         case SHOP_METHODS.buyName:

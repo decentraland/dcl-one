@@ -421,8 +421,28 @@ describe('the in-world Shop’s Names', () => {
     expect(open).toHaveBeenCalledWith(webTokenUrl(REGISTRAR, '1'), '_blank', 'noopener')
     expect(new URL(open.mock.calls[0]![0] as string).pathname).toBe(`/shop/token/${REGISTRAR}/1`)
     // Back on UNIQUE NAME the pick is left behind, and the nametag reads the typed NAME's placeholder again.
+    await userEvent.click(screen.getByRole('button', { name: 'Cattie.dcl.eth' }))
+    expect(toldTag(props)).toEqual({ name: 'Cattie', claimed: true })
     await userEvent.click(screen.getByRole('button', { name: 'Unique name' }))
     expect(toldTag(props)).toMatchObject({ name: NAMETAG_PLACEHOLDER })
+    // So RESALE NAME opens again with nothing picked: no ring, no panel, the player's own nametag.
+    const nothingPicked = async (): Promise<void> => {
+      const tiles = await screen.findAllByRole('button', { name: /\.dcl\.eth$/ })
+      expect(tiles.filter((tile) => tile.getAttribute('aria-pressed') === 'true')).toEqual([])
+      expect(screen.queryByRole('complementary')).toBeNull()
+      expect(toldTag(props)).toEqual(expect.objectContaining({ name: 'Mojito' }))
+      expect(toldTag(props)).not.toEqual({ name: 'Cattie', claimed: true })
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Resale name' }))
+    await nothingPicked()
+    // Another section leaves the pick behind too.
+    await userEvent.click(screen.getByRole('button', { name: 'Cattie.dcl.eth' }))
+    expect(screen.getByRole('complementary', { name: 'Cattie' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'Names' }))
+    // NAMEs keeps its RESALE NAME tab, not the pick.
+    expect(screen.getByRole('button', { name: 'Resale name' })).toHaveAttribute('aria-pressed', 'true')
+    await nothingPicked()
   })
 
   it('leaves a picked NAME behind once a reading of its page no longer lists it, back to the player\'s own nametag', async () => {

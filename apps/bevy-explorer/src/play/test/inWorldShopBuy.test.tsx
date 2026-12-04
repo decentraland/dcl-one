@@ -253,11 +253,16 @@ describe('buying in the in-world Shop', () => {
     expect(await screen.findByRole('button', { name: 'Credits balance: 950. Buy Credits' })).toBeTruthy()
   })
 
-  it('shows the MANA the buyer holds on Ethereum, with its red mark, beside the NAMEs, and the Polygon MANA elsewhere', async () => {
-    serveCatalogue()
-    answerShell()
+  it('shows the MANA the buyer holds on Ethereum, with its red mark, beside the NAMEs and the Lands, and the Polygon MANA elsewhere', async () => {
+    serveCatalogue({ 'dapps-shop-marketplace-features': true })
+    answerShell('web3')
     const usual = shell.request.getMockImplementation()!
-    shell.request.mockImplementation(async (method: string, params?: unknown) => (method === 'shop.balance' ? { v: 1, credits: balance, mana: '2000000000000000000', ethereumMana: '1234567890000000000000' } : usual(method, params)))
+    // The shell reads the MANA only when the balance asks for it, as the header's does.
+    shell.request.mockImplementation(async (method: string, params?: unknown) =>
+      method === 'shop.balance'
+        ? { v: 1, credits: balance, ...((params as { mana?: boolean } | undefined)?.mana === true ? { mana: '2000000000000000000', ethereumMana: '1234567890000000000000' } : {}) }
+        : usual(method, params)
+    )
     renderShop()
     // The home sells for Polygon MANA: its pill and mark, and no Ethereum one.
     const polygon = await screen.findByRole('status', { name: /^MANA balance: 2/ })
@@ -271,6 +276,11 @@ describe('buying in the in-world Shop', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'Wearables' }))
     expect(await screen.findByRole('status', { name: /^MANA balance: 2/ })).toBeTruthy()
     expect(screen.queryByRole('status', { name: /^Ethereum MANA balance/ })).toBeNull()
+    // LAND is priced in Ethereum MANA too.
+    await userEvent.click(await screen.findByRole('tab', { name: 'Lands' }, { timeout: 5000 }))
+    const lands = await screen.findByRole('status', { name: 'Ethereum MANA balance: 1,234.56' })
+    expect(lands.querySelector('[data-network]')?.getAttribute('data-network')).toBe('ethereum')
+    expect(screen.queryByRole('status', { name: /^MANA balance/ })).toBeNull()
   })
 
   it('keeps the Polygon MANA beside the NAMEs while no Ethereum MANA is read (a managed wallet)', async () => {

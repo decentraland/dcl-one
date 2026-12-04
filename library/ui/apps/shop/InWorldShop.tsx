@@ -184,7 +184,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // Names: its tab, the NAME typed (letters and digits), whether its field has the focus, and RESALE NAME's page.
   const [nameTab, setNameTab] = useState<ShopNamesTab>('unique')
   const [resalePage, setResalePage] = useState(0)
-  // The NAME on resale the player picked: its nametag shows over the avatar, and its tile offers BUY RESALE.
+  // The NAME on resale the player picked: its nametag shows over the avatar, and its panel offers BUY RESALE.
   const [resalePicked, setResalePicked] = useState<NameResale | null>(null)
   const resaleScroller = useRef<HTMLDivElement>(null)
   const [nameDraft, setNameDraft] = useState('')

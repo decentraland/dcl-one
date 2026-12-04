@@ -333,7 +333,7 @@ describe('the in-world purchase with MANA', () => {
     })
 
     it('names the MANA held with the Credits balance for a self-custody wallet, the flag off too, and none when it can’t be read', async () => {
-      const balance = async (opts: Parameters<typeof page>[1]) => (await page(world(), opts).shell.request('shop.balance', undefined)) as { credits: number; mana?: string }
+      const balance = async (opts: Parameters<typeof page>[1]) => (await page(world(), opts).shell.request('shop.balance', { mana: true })) as { credits: number; mana?: string }
       expect(await balance({})).toMatchObject({ mana: (40n * WEI).toString() })
       expect(await balance({ manaBalance: 0n })).toMatchObject({ mana: '0' })
       expect(await balance({ kind: 'managed' })).not.toHaveProperty('mana')
@@ -348,7 +348,7 @@ describe('the in-world purchase with MANA', () => {
     it('names the MANA held on Ethereum too, for a self-custody wallet, whether or not it may register a NAME', async () => {
       const read = async (opts: Parameters<typeof page>[1] = {}) => {
         const p = page(world(), opts)
-        const answer = (await p.shell.request('shop.balance', undefined)) as { credits: number; mana?: string; ethereumMana?: string }
+        const answer = (await p.shell.request('shop.balance', { mana: true })) as { credits: number; mana?: string; ethereumMana?: string }
         return { answer, chains: p.manaReads }
       }
       // The page's wallet adapter as /play installs it: kind and provider, no NAME sender.
@@ -362,6 +362,14 @@ describe('the in-world purchase with MANA', () => {
       const unread = await read({ manaBalance: 'fail' })
       expect(unread.answer).not.toHaveProperty('ethereumMana')
       expect(unread.answer.credits).toEqual(expect.any(Number))
+    })
+
+    it('reads no MANA for a balance that doesn’t ask for it: the Credits counter never waits on the chain', async () => {
+      for (const params of [undefined, {}, { mana: false }, { mana: 'true' }]) {
+        const p = page(world(), {})
+        expect(await p.shell.request('shop.balance', params)).toEqual({ v: 1, credits: expect.any(Number) })
+        expect(p.manaReads).toEqual([])
+      }
     })
 
     it('isn’t offered for an in-app wallet', async () => {

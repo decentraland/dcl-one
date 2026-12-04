@@ -303,10 +303,17 @@ tag (name, badges, distance, opacity, scale) and `/nametag_bubble` shows a test 
 - [ ] **Shop NAMEs nametag** (`avatarPreview.tsx`, the engine's `SetAvatarShapeNametag` and nametag
       shader): on the Shop's NAMEs pages the Explorer's own nametag stands over the avatar's head
       and what it wears, at the design's size: the typed NAME (claimed, its badge), or the silver
-      "YourName" while nothing is typed; on RESALE NAME the player's own name. Put on a tall hat:
+      "YourName" while nothing is typed; on RESALE NAME the player's own name until a NAME is
+      picked, then the picked NAME (claimed), back to their own once its panel closes or the tab,
+      page or section changes. Put on a tall hat:
       the tag rises over it. Turn the avatar, zoom and resize the window: the tag stays over the
       head, the same size on screen. Leaving NAMEs, or closing the Shop, takes it away. It never
       shows in the world view. Mock has no engine, so there is no tag.
+- [ ] **Shop Lands without the avatar** (`avatarPreview.tsx`, the Shop's `EngineViewport`): with the
+      Marketplace's rollout on and a self-custody wallet, the Shop's Lands page draws no avatar and
+      no cutout in the backdrop, and its LAND grid takes the avatar's column. Going back to another
+      section brings the avatar back at the catalogue's framing, not the Backpack's, also after a
+      round trip through the lobby. Mock has no engine, so there is no avatar either way.
 - [ ] **Full-screen view entrance** (`features/menu/MainMenuShell`): opening Map, Backpack or any other
       menu page from the world darkens the world to black, then reveals the page, in 0.2 s; the
       Backpack's engine-drawn avatar appears only after the black frame. Switching between menu pages

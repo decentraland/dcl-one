@@ -108,19 +108,32 @@ export interface ShopCapabilities {
   cartStamp?: boolean
 }
 
+/**
+ * `shop.balance`'s params. `mana`: the Shop's header asks for the MANA too (ShopBalance's `mana` and `ethereumMana`), read
+ * from the chain; without it only the Credits are read (the HUD's Credits counter, the lobby).
+ */
+export interface ShopBalanceParams {
+  mana?: boolean
+}
+
+/** Whether a `shop.balance` request asks for the MANA too (ShopBalanceParams). */
+export const balanceAsksMana = (params: unknown): boolean =>
+  typeof params === 'object' && params !== null && (params as ShopBalanceParams).mana === true
+
 export interface ShopBalance {
   v: typeof SHOP_PROTOCOL
   /** Whole credits. */
   credits: number
   /**
    * The MANA the buyer holds on the chain the Shop settles on, in wei as a decimal string, for a buyer signed in with a
-   * self-custody wallet, whether or not MANA pays here (capabilities' `mana`). Absent for any other buyer, and when it
-   * couldn't be read in time.
+   * self-custody wallet, whether or not MANA pays here (capabilities' `mana`). Sent only when the request asks for it
+   * (ShopBalanceParams); absent for any other buyer, and when it couldn't be read in time.
    */
   mana?: string
   /**
    * The MANA the buyer holds on Ethereum (a NAME's currency), in wei as a decimal string, for a buyer signed in with a
-   * self-custody wallet. Absent for any other buyer, and when it couldn't be read in time.
+   * self-custody wallet. Sent only when the request asks for it (ShopBalanceParams); absent for any other buyer, and
+   * when it couldn't be read in time.
    */
   ethereumMana?: string
 }

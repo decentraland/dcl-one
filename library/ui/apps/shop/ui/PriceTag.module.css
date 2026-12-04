@@ -16,11 +16,7 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-/* A MANA mark: the design system's MANA glyph for its network, drawn in the text's colour, Ethereum MANA's in
-   Decentraland's red. The wrapper draws no box of its own. */
-.mark {
-  display: contents;
-}
-.mark[data-network='ethereum'] {
+/* Ethereum MANA's mark (NetworkManaMark), in Decentraland's red; the glyph draws in currentColor. */
+.ethereumMana {
   color: var(--brand);
 }

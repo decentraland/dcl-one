@@ -128,7 +128,8 @@ export const purchaseQueries = {
   balance: (buyer: string | null) =>
     queryOptions({
       queryKey: ['shop', 'credits', buyer] as const,
-      queryFn: readBalance,
+      // The header shows the MANA beside the Credits: this read asks for it.
+      queryFn: () => readBalance({ mana: true }),
       staleTime: 30_000,
       enabled: inShell && buyer != null
     }),

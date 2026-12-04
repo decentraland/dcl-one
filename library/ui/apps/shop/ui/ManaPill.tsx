@@ -3,14 +3,14 @@
 // holds there, to two decimals and never rounded up. The same pill as the Credits' (its stylesheet).
 
 import { formatMana, type ManaWei } from '@shop/model/money'
-import { ManaMark } from './PriceTag'
+import { NetworkManaMark } from './PriceTag'
 import styles from './CreditsPill.module.css'
 
 export function ManaPill({ mana, network = 'polygon', className }: { mana: ManaWei; network?: 'ethereum' | 'polygon'; className?: string }): React.JSX.Element {
   const amount = formatMana(mana, { group: true, decimals: 2 })
   return (
     <span className={`${styles.pill} ${className ?? ''}`.trim()} role="status" aria-label={`${network === 'ethereum' ? 'Ethereum MANA' : 'MANA'} balance: ${amount}`}>
-      <ManaMark size={24} network={network} />
+      <NetworkManaMark size={24} network={network} />
       <span className={styles.amount}>{amount}</span>
     </span>
   )

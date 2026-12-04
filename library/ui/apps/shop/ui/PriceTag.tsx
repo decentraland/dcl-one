@@ -7,20 +7,18 @@ import { formatCredits, formatCreditsFull } from '@shop/checkout/lib/currency'
 import { CreditMark } from '@shop-host'
 import type { CardPrice } from '@shop/discovery/cardPrice'
 import { formatMana } from '@shop/model/money'
-import { ShopManaMark } from '@dcl/one-ui'
+import { GeneralMana, GeneralPolygonMana } from '@dcl/one-ui'
 import creditsCoin from '../assets/modal/credits-coin.svg'
 import styles from './PriceTag.module.css'
 
 /**
- * A MANA amount's mark: the design system's MANA glyph for its network (ShopManaMark, as the web Shop and the Marketplace
- * draw it), Ethereum MANA's in Decentraland's red. `data-network` names it.
+ * A MANA amount's mark in the in-world Shop: the design system's MANA glyph for its network (as ShopManaMark draws it
+ * for the web Shop), drawn in the text's colour, Ethereum MANA's in Decentraland's red, as the Marketplace does.
+ * `data-network` names it.
  */
-export function ManaMark({ size = 16, network = 'polygon' }: { size?: number; network?: 'ethereum' | 'polygon' }): React.JSX.Element {
-  return (
-    <span className={styles.mark} data-network={network}>
-      <ShopManaMark size={size} network={network} />
-    </span>
-  )
+export function NetworkManaMark({ size = 16, network = 'polygon' }: { size?: number; network?: 'ethereum' | 'polygon' }): React.JSX.Element {
+  const Glyph = network === 'ethereum' ? GeneralMana : GeneralPolygonMana
+  return <Glyph size={size} className={network === 'ethereum' ? styles.ethereumMana : undefined} data-network={network} aria-hidden="true" />
 }
 
 export function PriceTag({
@@ -51,14 +49,14 @@ export function PriceTag({
     case 'mana':
       return (
         <span title={`${formatMana(price.mana, { group: true })} MANA`}>
-          <ManaMark size={size} network={network} />
+          <NetworkManaMark size={size} network={network} />
           {formatMana(price.mana, { group: true, decimals: 2 })}
         </span>
       )
     case 'manaAtCheckout':
       return (
         <span>
-          <ManaMark size={size} network={network} />
+          <NetworkManaMark size={size} network={network} />
           MANA
         </span>
       )

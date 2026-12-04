@@ -255,7 +255,8 @@ export function mountPlayShell(options: PlayShellOptions = {}): void {
       case 'bevy-shell:request': {
         const method = typeof m.method === 'string' ? m.method : ''
         const response = await shellResponse(m.id, async () =>
-          method === 'shop.balance' && loadedShop == null
+          // The Shop's header asks for the MANA too (shopProtocol's ShopBalanceParams), which only the Shop's code reads.
+          method === 'shop.balance' && loadedShop == null && (m.params as { mana?: unknown } | null | undefined)?.mana !== true
             ? balanceBeforeShop()
             : method.startsWith('shop.')
             ? (await shellShop()).request(method, m.params)
