@@ -29,8 +29,9 @@ async function nearbyCount(explorer: Explorer): Promise<{ name: string; count: n
   return button === undefined ? undefined : { name: button.name, count: Number(button.name.match(NEARBY)![1]) }
 }
 
-/** The `View <name>` buttons: the overlay's rows (a message's sender picture is one too, so the
- *  rows are counted against those shown before the overlay opened). */
+/** The `View <name>` buttons on screen: with the overlay open, its rows (the overlay hides the chat
+ *  messages, whose sender pictures are `View` buttons too). The count before it opens is only
+ *  reported. */
 async function viewButtons(explorer: Explorer): Promise<number> {
   return (await explorer.hud.list('button')).filter((entry) => entry.name.startsWith('View ')).length
 }

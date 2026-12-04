@@ -7,17 +7,19 @@
 //
 // | Suite case       | Here                                                                            | Class   |
 // | Edit about me    | a link added and saved shows on the passport as a link, and is removed again     | Partial |
-// | Edit name color  | a preset picked in the palette next to a claimed name is saved, then put back    | Port    |
+// | Edit name color  | a preset picked in the palette next to a claimed name is saved, then put back    | Partial |
 //
 // Partial, Edit about me: the bio half of the case is passport.test.ts's; this is its Links half. The
 // title is run-unique (the editor takes 15 characters), the link is removed and saved again whatever
 // the outcome, and an account with five links already is skipped, as none can be added.
-// Port, Edit name color: beside the `Edit name` pencil, a claimed name has a `Name color` swatch
+// Partial, Edit name color: beside the `Edit name` pencil, a claimed name has a `Name color` swatch
 // (ProfilePassport.tsx) that opens a `Name color` dialog of preset `radio`s named by their hex.
 // The colour is deployed as the passport closes (Passport.tsx), so the scenario picks a preset other
-// than the current one, closes, reopens and finds it checked, then picks the first one back and
-// closes again. An unclaimed name has `CLAIM NAME` there instead and no palette: the scenario is
-// skipped for such an account.
+// than the current one, closes, reopens and finds it checked, then picks the original preset back
+// and closes again. It runs only when the name shows a preset, the one colour it can put back: it
+// is skipped for an unclaimed name (`CLAIM NAME` there instead, and no palette) and for a claimed
+// name that shows no preset (the colour derived from the name, or a custom one), which no preset
+// or control of the palette can restore.
 import assert from 'node:assert/strict'
 import { spec, until, type Explorer, type Selector } from '../driver/index.ts'
 import { pressRailRow } from './pages.ts'
@@ -173,10 +175,18 @@ scenario(
       return
     }
     const { presets, checked } = await openPalette(explorer)
+    if (checked === undefined) {
+      // A name derived or custom colour matches no preset, and saving one could not be undone.
+      t.skip('the name shows no preset colour (its derived colour or a custom one), which the scenario could not put back')
+      await explorer.escape()
+      await explorer.hud.waitHidden(NAME_COLOR_DIALOG, SAVE_TIMEOUT_MS)
+      await closePassport(explorer)
+      return
+    }
     const picked = presets.find((preset) => preset !== checked)!
-    // The colour to put back: the preset the name showed, or the first one when it showed none.
-    const original = checked ?? presets[0]!
-    t.diagnostic(`the name shows ${checked ?? 'no preset'}; picking ${picked}`)
+    // The colour to put back: the preset the name shows.
+    const original = checked
+    t.diagnostic(`the name shows ${checked}; picking ${picked}`)
     let changed = false
     restore(async () => {
       if (!changed) {
@@ -184,8 +194,7 @@ scenario(
         return
       }
       if (!(await explorer.hud.isVisible(PASSPORT))) await openOwnPassport(explorer)
-      if (original !== picked) await pickAndSave(explorer, original)
-      else await closePassport(explorer)
+      await pickAndSave(explorer, original)
     })
 
     changed = true
@@ -193,8 +202,7 @@ scenario(
     await openOwnPassport(explorer)
     const reopened = await openPalette(explorer)
     assert.equal(reopened.checked, picked, `the saved name colour should be ${picked}`)
-    if (original !== picked) await pickAndSave(explorer, original)
-    else await closePassport(explorer)
+    await pickAndSave(explorer, original)
     changed = false
   },
   { timeoutMs: 300_000 }

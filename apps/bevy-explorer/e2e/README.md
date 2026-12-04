@@ -438,7 +438,7 @@ Each new file's header classes its cases as above. The chat helpers the chat spe
 | Emotes | Wheel | `emote-wheel`, `emote-slots` | Port |
 | Emotes | Play | `emote-wheel` (a click), `emote-slots` (B, then the slot's numpad key: quick emotes are bound to the numpad, and play only while the wheel is open) | Port |
 | Profile | Passport, Overview, Edit name, Equipped items | `passport` | Port, Partial |
-| Profile | Edit name color | `passport-links` (a preset is saved and put back; skipped for an unclaimed name) | Port |
+| Profile | Edit name color | `passport-links` (a preset is saved and put back; skipped for an unclaimed name, or one that shows no preset colour) | Partial |
 | Profile | Edit about me | `passport` (bio), `passport-links` (links) | Partial |
 | Communities | NavBar, Content, View a Community, Search | `explore-panel`, `communities` | Port, Partial |
 | Map | View | `shortcuts` (M), `minimap`; Tab is not covered (it did not open the Map in CI, cause unknown) | Port |

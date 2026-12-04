@@ -1,6 +1,6 @@
 // The QA Automation Suite's CHAT cases beyond explorer-automation's ChatTests (chat.test.ts): the
 // chat opened with Enter, the composer's emoji picker, and the cases this suite cannot run yet, each
-// a todo with its reason. The suite opens the chat with T, which since #1327 is the microphone (the
+// a todo with its reason. The QA suite opens the chat with T, which since #1327 is the microphone (the
 // engine's ChatPanel action is unbound, crates/common/src/inputs.rs): Enter opens it, with its input
 // focused, and the panel's `Close chat` closes it. The composer's Emoji button opens the
 // `Emoji picker` dialog; its `Search emoji` field filters the grid, whose buttons are named by the
