@@ -20,7 +20,7 @@ import { BASE_FEMALE, BASE_MALE, type BodyShapeUrn } from '@shop/detail/lib/body
 import { hostOr } from '@shop-host'
 import { REMOTE_FLAG } from '@shop/discovery/lib/rolloutFlags'
 import { NAME_MAX_LENGTH, NAME_MIN_LENGTH, sanitizeNameInput } from '@shop/names/name'
-import { Chip, ChevronDown, ChevronLeft, OptionMenu, Pager, SearchField, showConfirm, showToast, Tabs, type TabItem } from '@hud/design'
+import { Chip, ChevronDown, ChevronLeft, OptionMenu, Pager, SearchField, showConfirm, showDialog, showToast, Tabs, type TabItem } from '@hud/design'
 import { addressSuffix } from '@explorer-core/engine/profileEdit'
 import type { EngineViewportRegion, PreviewFocus, PreviewNametag, PreviewStageFraming, Wearable } from '@explorer-core/engine/protocol'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
@@ -29,6 +29,7 @@ import { subscribeHudScale } from '@explorer-core/lib/hudScale'
 import { AvatarDragSurface } from '@hud/features/engine/AvatarDragSurface'
 import { EngineViewport } from '@hud/features/engine/EngineViewport'
 import { MainMenuShell } from '@hud/features/menu/MainMenuShell'
+import { BackpackModal } from '@hud/features/backpack/BackpackModal'
 import type { ProfileState, ShopState } from '@hud/features/session/useEngineSession'
 import allIcon from '@hud/assets/category-icons/all.png'
 import upperBodyIcon from '@hud/assets/category-icons/upper_body.png'
@@ -43,7 +44,7 @@ import { useShopFlag } from './flagsQuery'
 import { homeQueries, useNewest, useShopOutfits, useTrending, type OutfitSummary } from './homeQuery'
 import { tryOnUrn, webNameOfferUrl, webNameTokenUrl, webNameUrl, webOutfitUrl, webShopUrl } from './itemLinks'
 import { NAME_RESALES_KEY, resalePageCount, useNameCheck, useNameResales, type NameResale } from './namesQuery'
-import { purchaseQueries, useBuyCredits, useCreditsBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
+import { ObservedNamePurchases, nameFallbackStatus, purchaseQueries, useBuyCredits, useCreditsBalance, useManaBalance, useShopPurchase } from './purchaseQuery'
 import { categoryGlyph, CreatorName, SelectedItemPanel, ShopCard } from './ShopItems'
 import { Button, EmptyState, MaskIcon, ScrollThumb, ShopCardSkeleton, Spinner } from '@dcl/one-ui'
 import { CreditsPill, EmoteControls, ManaPill, PriceTag, ShopCart, ShopCartBadge, ShopCartToast, ShopFilters, ShopHome, ShopNameCard, ShopNames, pressedWith, type PressedWith, type ShopHomeOutfitOffer, type ShopNamesTab } from './ui'
@@ -101,6 +102,11 @@ export interface InWorldShopProps {
   zoom: (zoom: number, anchor: number) => void
   /** No engine draws the avatar (the UI-only mock): the stage shows whole, without the avatar's window. */
   noEngine?: boolean
+  /** Over the lobby: a modal with its own close and no menu bar, as the Backpack opens there. */
+  modal?: boolean
+  /** The engine has drawn the avatar in the preview. In the modal the backdrop stays whole until then, as the
+   *  layers under the modal open their holes only once it has. */
+  previewReady?: boolean
   /** Emotes tried on on the avatar (TRY ON, playing on select, STOP EMOTE): on wherever an engine draws the
    *  avatar. The engine plays the emote once, then the avatar idles; STOP EMOTE stays until pressed, as the
    *  page doesn't hear when it ends. */
@@ -113,7 +119,7 @@ async function openOnWeb(item: CatalogItem): Promise<void> {
 }
 
 /** Opens a page of the web Shop in the browser, once the player agrees to leave (a resale is the Marketplace's). */
-async function openWebShop(url: string | null, where: 'Shop' | 'Marketplace' = 'Shop'): Promise<void> {
+async function openWebShop(url: string | null, where: 'Shop' | 'Marketplace' = 'Shop', beforeLeaving?: () => Promise<boolean>): Promise<void> {
   if (url == null) return
   const go = await showConfirm({
     title: `You will be redirected to the web ${where}`,
@@ -127,10 +133,10 @@ async function openWebShop(url: string | null, where: 'Shop' | 'Marketplace' = '
     confirmLabel: 'CONTINUE',
     cancelLabel: 'CANCEL'
   })
-  if (go) window.open(url, '_blank', 'noopener')
+  if (go && (!beforeLeaving || await beforeLeaving())) window.open(url, '_blank', 'noopener')
 }
 
-export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine }: InWorldShopProps): React.JSX.Element | null {
+export default function InWorldShop({ shop, profile, onNavigate, setEngineViewport, equipped, preview, focus, stage, nametag, emote, rotate, zoom, noEngine = false, emoteTryOn = !noEngine, modal = false, previewReady = false }: InWorldShopProps): React.JSX.Element | null {
   // The Shop opens on the wearables catalogue, as the design's every frame of this flow does.
   const [section, setSection] = useState<Section>('wearables')
   const queryClient = useQueryClient()
@@ -138,6 +144,21 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const [filters, setFilters] = useState<CatalogueFilters>(() => defaultFilters('wearable'))
   const [draft, setDraft] = useState('')
   const [page, setPage] = useState(0)
+  // A scene's request (openExplorerUi) opens the Shop on its section: the Shop's home, or Names where a
+  // NAME is claimed. Taken while rendering, so the first frame of the Shop it opens is that section: the
+  // stage's framing and the catalogue's reads never start from the section the player left. The Shop was
+  // closed until then, so nothing is selected, tried on or playing; All and Names lead into the wearables
+  // catalogue, whose filters they take.
+  const requested = shop.request ?? null
+  const [taken, setTaken] = useState<typeof requested>(null)
+  if (requested !== taken) {
+    setTaken(requested)
+    if (requested != null) {
+      setSection(requested.section === 'names' ? 'names' : 'all')
+      setFilters((current) => ({ ...defaultFilters('wearable'), search: current.search }))
+      setPage(0)
+    }
+  }
   const [menu, setMenu] = useState<'sort' | 'filters' | null>(null)
   const [selected, setSelected] = useState<CatalogItem | null>(null)
   const [tryingOn, setTryingOn] = useState<string | null>(null)
@@ -154,6 +175,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const cartArea = useRef<HTMLDivElement>(null)
   const cartButton = useRef<HTMLButtonElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
+  // In the lobby's modal, what the engine may draw of the avatar's stage: the frame short of its rounded corners.
+  const engineClip = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const homeScroller = useRef<HTMLDivElement>(null)
 
@@ -191,6 +214,11 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // The answer is the login's: another login (a logout, then another account) asks again, so neither its buyer nor
   // its Marketplace answer outlives the account it was for.
   const loginAddress = profile.data?.address?.toLowerCase() ?? null
+  const journalBuyer = profile.data?.isGuest === true ? null : loginAddress ?? undefined
+  const [observedNames] = useState(() => new ObservedNamePurchases())
+  const nameClaimSession = useRef({ buyer: journalBuyer })
+  if (nameClaimSession.current.buyer !== journalBuyer) nameClaimSession.current = { buyer: journalBuyer }
+  useEffect(() => () => { nameClaimSession.current = { ...nameClaimSession.current } }, [shop.open])
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: ['shop', 'purchase'] })
   }, [loginAddress, queryClient])
@@ -249,9 +277,10 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     setNameDraft(name)
     showToast('Preview only: your profile’s name hasn’t changed.')
   }, [])
-  const purchase = useShopPurchase(() => onNavigate('backpack'), { onPreviewName: previewName })
+  const purchase = useShopPurchase(() => onNavigate('backpack'), { onPreviewName: previewName, observed: observedNames })
   // A guest login's cart is the signed-out one, which the account takes over once one signs in.
-  const cart = useInWorldCart(capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null))
+  const cartAccount = capabilities?.reason === 'guest' ? null : (capabilities?.buyer ?? null)
+  const cart = useInWorldCart(cartAccount)
   // Escape or the cart's X closes it, the focus back on the cart button; a press anywhere else closes it
   // where the press went.
   const closeCart = useCallback((refocus: boolean) => {
@@ -449,18 +478,42 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
       })
     }
   }
+  // CHECKOUT buys the cart as storage holds it, at its stamp, never the lines drawn here: a change of this page's not written
+  // yet, or another tab's since this rendered, is what the shell is asked about, or nothing is.
+  // A guest's CHECKOUT asks the shell to sign them in (its dialog's first step), with their cart left as it is: nothing is bought
+  // from a cart without its buyer's stamp, so the CHECKOUT after signing in reads the buyer's own cart afresh.
   const checkout = (input: PressedWith): void => {
     setCartOpen(false)
-    void purchase.checkout(cartRequestLines(cart), input).then((opening) => {
+    void (async () => {
+      if (cartAccount == null) {
+        const opening = await purchase.checkout({ lines: cartRequestLines(cart) }, input)
+        if (opening === 'unavailable') showToast("The purchase couldn't open. Try again in a moment.", { tone: 'error' })
+        return
+      }
+      const snapshot = await inWorldCart.checkoutSnapshot(cartAccount)
+      if (snapshot === 'oneWindow') {
+        showToast("This browser can't keep a purchase from your cart to one window, so nothing was bought. You can still buy it on the website.", { tone: 'error' })
+        return
+      }
+      if (snapshot === 'unreadable') {
+        showToast("This browser couldn't read your cart, so nothing was bought. Change your cart, then check out again.", { tone: 'error' })
+        return
+      }
+      if (snapshot === 'unsaved') {
+        showToast("Your cart couldn't be saved, so nothing was bought. Try again in a moment.", { tone: 'error' })
+        return
+      }
+      const opening = await purchase.checkout(snapshot, input)
       if (opening === 'unavailable') showToast("The purchase couldn't open. Try again in a moment.", { tone: 'error' })
-    })
+    })()
   }
   // An outfit's tile counts its items and prices them when every one of them has a credits price as a single
   // item's BUY reads it (cardPrice: sold out, a closed mint or no credits sale leave none), as the web Shop's
   // outfit page prices one; its overview card only checks each price. BUY buys the whole outfit in one
   // purchase where purchases run (the web shell) and it is priced so; not the cart's purchase, so what it buys
   // stays in the cart. Anywhere else, or when the shell can't open it, BUY opens the outfit on the web Shop, as
-  // an item's BUY does.
+  // an item's BUY does. It is priced only with an item for every reference (homeQueries.outfitItems: none for one
+  // that names no item or a network's twin it can't tell apart), each one a Polygon sale in credits.
   const outfitOffer = (outfit: OutfitSummary): ShopHomeOutfitOffer => {
     if (outfit.items.length === 0) return { items: 0 }
     const read = outfitReads[outfits.data?.indexOf(outfit) ?? -1]
@@ -532,18 +585,58 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // the limit at most.
   const cleanName = (raw: string): string => sanitizeNameInput(raw, Number.POSITIVE_INFINITY)
   const typeName = (value: string): void => setNameDraft(sanitizeNameInput(value, NAME_TYPED_MAX))
-  // A NAME is registered on the web Shop, its NAMEs page opening on it; a taken one's owner takes an offer
-  // on its bid page on the Marketplace, listed or not; RESALE NAME browses the NAMEs on sale there. Only the
-  // shell's simulation runs here: this page has no way yet to wear a NAME registered for real once it is
-  // indexed, so a shell that says `live` still sends the buyer to the web Shop, as one that can't, or that
-  // refuses, does. A shell busy with another purchase sends nowhere: a second press while this one's dialog is
-  // up, or one while an item's BUY is still opening, before its dialog shows.
   const claimName = (input: PressedWith): void => {
     const name = nameDraft
-    const rehearse = capabilities?.namesMode === 'simulation' ? purchase.buyName(name, 'simulation', input) : Promise.resolve('unavailable' as const)
-    void rehearse.then((opening) => {
-      if (opening === 'unavailable') void openWebShop(webNameUrl(name))
-    })
+    if (!inShell) { void openWebShop(webNameUrl(name)); return }
+    const session = nameClaimSession.current
+    const clear = async (): Promise<boolean> => {
+      if (nameClaimSession.current !== session) return false
+      const status = session.buyer === undefined ? 'unreadable' : await nameFallbackStatus(session.buyer, name, observedNames)
+      if (nameClaimSession.current !== session) return false
+      if (status === 'clear' || status === 'retry') return true
+      if (status === 'held') {
+        // Reopens the existing operation in the shell even when new sends are off.
+        void purchase.buyName(name, 'live', input)
+      }
+      const message = status === 'held' ? 'Your Ethereum NAME purchase is still open. Check its status in the Shop.'
+        : status === 'damaged' ? 'An Ethereum NAME checkout record is damaged. Keep this browser’s data and contact support before starting another checkout.'
+        : status === 'registered' ? 'This NAME was registered to your address.'
+        : 'Refresh the Explorer to check your Ethereum NAME purchases before continuing.'
+      showToast(message)
+      return false
+    }
+    void (async () => {
+      if (!await clear()) return
+      if (capabilities?.namesMode === 'simulation') {
+        const opening = await purchase.buyName(name, 'simulation', input)
+        if (opening !== 'unavailable' || !await clear()) return
+      }
+      if (nameClaimSession.current !== session) return
+      // An ended Ethereum checkout of this NAME the buyer allowed on the web: still checkable here, by its ID.
+      const earlier = session.buyer === undefined ? undefined : observedNames.retryFor(session.buyer, name)
+      if (!earlier) {
+        await openWebShop(webNameUrl(name), 'Shop', clear)
+        return
+      }
+      const url = webNameUrl(name)
+      const choice = await showDialog({
+        title: 'You will be redirected to the web Shop',
+        body: (
+          <>
+            Your earlier Ethereum checkout of this NAME is still followed in the Explorer. Continuing will open the link in your browser.
+            <br />
+            <span className={styles.link}>{url.split('?')[0]}</span>
+          </>
+        ),
+        actions: [
+          { id: 'cancel', label: 'CANCEL', variant: 'ghost' },
+          { id: 'check', label: 'CHECK EARLIER REQUEST', variant: 'ghost' },
+          { id: 'confirm', label: 'CONTINUE', variant: 'primary' }
+        ]
+      })
+      if (choice === 'check') void purchase.buyName(name, 'live', input, earlier)
+      else if (choice === 'confirm' && await clear()) window.open(url, '_blank', 'noopener')
+    })()
   }
   const makeNameOffer = (): void => void openWebShop(webNameOfferUrl(nameDraft), 'Marketplace')
   // A NAME on resale is bought on its page on the web Marketplace.
@@ -558,19 +651,29 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   const narrowed =
     JSON.stringify({ ...filters, sort: 'newest', status: statusOf(filters) }) !== JSON.stringify({ ...defaultFilters(kind), status: statusOf(defaultFilters(kind)) })
   const categories = categoriesFor(kind)
-  return (
-    <MainMenuShell
-      active="shop"
-      profileName={p?.name}
-      profilePicture={p?.picture}
-      profileAddress={p?.address}
-      profileClaimed={p?.hasClaimedName}
-      onNavigate={onNavigate}
-      onClose={shop.toggle}
-      transparentBody
-    >
-      <div className={styles.page}>
-        <div ref={backdrop} className={`${styles.backdrop} ${noEngine ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+  const shell = (body: React.ReactNode): React.JSX.Element =>
+    modal ? (
+      <BackpackModal label="Shop" size="wide" onClose={shop.toggle}>
+        {body}
+      </BackpackModal>
+    ) : (
+      <MainMenuShell
+        active="shop"
+        profileName={p?.name}
+        profilePicture={p?.picture}
+        profileAddress={p?.address}
+        profileClaimed={p?.hasClaimedName}
+        onNavigate={onNavigate}
+        onClose={shop.toggle}
+        transparentBody
+      >
+        {body}
+      </MainMenuShell>
+    )
+  return shell(
+      <div className={modal ? `${styles.page} ${styles.inModal}` : styles.page}>
+        <div ref={backdrop} className={`${styles.backdrop} ${noEngine || (modal && !previewReady) ? '' : styles.cutout}`.trim()} aria-hidden="true" />
+        {modal && <div ref={engineClip} className={styles.engineClip} aria-hidden="true" />}
         <header className={styles.head}>
           <h1 className={styles.title}>Shop</h1>
           <Tabs variant="shop" items={SECTIONS} value={section} onChange={pickSection} aria-label="Shop sections" />
@@ -657,7 +760,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         <div className={styles.stage}>
           {/* The engine draws the avatar preview here, seen through the backdrop's hole. */}
           <div className={styles.preview}>
-            <EngineViewport region="avatarPreview" report={setEngineViewport} />
+            <EngineViewport region="avatarPreview" report={setEngineViewport} clip={modal ? engineClip : undefined} />
             {/* Drag to turn the avatar, the wheel to zoom: wherever an engine draws it. */}
             {!noEngine && (
               <AvatarDragSurface
@@ -678,6 +781,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           <section className={styles.content} aria-label={section === 'all' ? 'Shop home' : section === 'emotes' ? 'Emotes' : section === 'names' ? 'Names' : 'Wearables'}>
             {section === 'names' ? (
               <ShopNames
+                fit={modal}
                 tab={namesTab}
                 onTab={setNameTab}
                 resale={
@@ -708,7 +812,7 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
                                 <ShopNameCard
                                   key={`${r.contract}:${r.tokenId}`}
                                   name={r.name}
-                                  price={r.priceWei != null ? <PriceTag price={{ kind: 'mana', mana: r.priceWei, reasons: [] }} /> : undefined}
+                                  price={r.priceWei != null ? <PriceTag price={{ kind: 'mana', mana: r.priceWei, reasons: [] }} network="ethereum" /> : undefined}
                                   onSelect={() => openNameResale(r)}
                                 />
                               ))}
@@ -852,6 +956,5 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
           </section>
         </div>
       </div>
-    </MainMenuShell>
   )
 }

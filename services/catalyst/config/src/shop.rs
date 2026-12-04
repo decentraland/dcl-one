@@ -46,6 +46,26 @@ pub struct MarketUpstreamsConfig {
     #[arg(long, env = "TRADES_SYNC_PAGES_PER_RUN", default_value_t = 50)]
     pub trades_sync_pages_per_run: usize,
 
+    /// The marketplace API whose discounted listings carry the creator coupons
+    /// to import (`/v3/catalog/unified?discounted=true`); unset attaches no
+    /// job. Each coupon is verified as `POST /v1/coupons` verifies one, so the
+    /// upstream only carries it. Needs `DATA_WRITES_ENABLED` and a
+    /// `TRADE_RPC_URLS` entry for the coupon's chain.
+    #[arg(long, env = "COUPONS_SYNC_UPSTREAM_URL")]
+    pub coupons_sync_upstream_url: Option<String>,
+
+    /// Pause between coupon import ticks (floored to 60).
+    #[arg(long, env = "COUPONS_SYNC_INTERVAL_SECS", default_value_t = 900)]
+    pub coupons_sync_interval_secs: u64,
+
+    /// Upstream page requests one coupon import tick makes. 0 = unbounded.
+    #[arg(long, env = "COUPONS_SYNC_PAGES_PER_RUN", default_value_t = 10)]
+    pub coupons_sync_pages_per_run: usize,
+
+    /// Coupons one import tick asks their CouponManager about. 0 = unbounded.
+    #[arg(long, env = "COUPONS_SYNC_VALIDATIONS_PER_RUN", default_value_t = 50)]
+    pub coupons_sync_validations_per_run: usize,
+
     /// Development only: read `shop.trades` before the trades mirror's first
     /// complete pass, and past its freshness budget. The Shop then shows
     /// whatever part of the order book has arrived (prices missing or stale),
@@ -183,7 +203,7 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "TRANSAK_REFERRER_DOMAIN")]
     pub transak_referrer_domain: Option<String>,
 
-    /// 0 disables the catalog page cache.
+    /// 0 disables the catalog page cache and the Shop feed warmer (`shop::market::feed_warmer`).
     #[arg(long, env = "MARKETPLACE_CATALOG_CACHE_TTL_SECS", default_value_t = 30)]
     pub marketplace_catalog_cache_ttl_secs: u64,
 
@@ -230,7 +250,7 @@ pub struct MarketplaceConfig {
     #[arg(long, env = "MARKETPLACE_SALES_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_sales_index_enabled: bool,
 
-    /// Walk the Polygon Committee contracts' MemberSet logs (builder's curation committee)
+    /// Walk the Polygon Committee contracts' MemberSet logs into `shop.committee_event`
     /// over the `TRADE_RPC_URLS` 137 entry, else on mainnet `RPC_ENDPOINT_POLYGON`.
     #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = false, action = clap::ArgAction::Set)]
     pub marketplace_committee_index_enabled: bool,
@@ -661,6 +681,10 @@ pub struct ShopConfig {
     /// The CREDITS_REVOKER_ROLE signer of revokeCredits (`_FILE` only); unset, revocations queue in credits.revocations.
     #[arg(long, env = "CREDITS_REVOKER_KEY", hide_env_values = true)]
     pub credits_revoker_key: Option<String>,
+
+    /// The EXTERNAL_CALL_SIGNER_ROLE signer of the createCollection call a publication credit pays for (`_FILE` only); unset, the publication authorization answers 503.
+    #[arg(long, env = "CREDITS_EXTERNAL_CALL_SIGNER_KEY", hide_env_values = true)]
+    pub credits_external_call_signer_key: Option<String>,
 
     /// A closed trial of on-chain credits: only CREDITS_TRIAL_BUYERS get new credit
     /// authorizations, the MANA top-up routes refuse, and the node refuses to start with a card

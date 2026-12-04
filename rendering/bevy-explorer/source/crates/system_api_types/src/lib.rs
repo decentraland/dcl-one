@@ -48,6 +48,9 @@ pub struct ConnectivitySnapshot {
     pub probing: bool,
     pub ever_connected: bool,
     pub suppressed: bool,
+    /// Another sign-in of this account ended the session, and `alfa-stop-on-duplicate-identity`
+    /// turns the Session Ended dialog on.
+    pub session_ended: bool,
     pub rooms: Vec<ConnectivityRoomStatus>,
 }
 
@@ -504,6 +507,12 @@ pub enum VoiceChatAction {
     KickPlayer {
         address: String,
     },
+    /// Mark a speaker muted (`true`) or unmuted; the speaker's own client takes its mic down.
+    #[serde(rename_all = "camelCase")]
+    MuteSpeaker {
+        address: String,
+        muted: bool,
+    },
     #[serde(rename_all = "camelCase")]
     RejectSpeakRequest {
         address: String,
@@ -888,6 +897,26 @@ pub struct PlatformBanNotice {
     pub expires_at: Option<String>,
 }
 
+/// What refused the signed-in wallet as banned: the scene, or the world it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub enum SceneBanScope {
+    Scene,
+    World,
+}
+
+/// The current scene's room refused the signed-in wallet as banned from the scene or its
+/// world. `scope` is null while there is no such refusal; a platform ban is not one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[derive(ts_rs::TS)]
+#[ts(export)]
+pub struct SceneBanNotice {
+    pub scope: Option<SceneBanScope>,
+}
+
 /// The engine needs a password to enter a world (see `ipfs::world_access`); answered with
 /// `SetWorldPassword`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1030,6 +1059,44 @@ pub enum ItemPurchaseState {
 pub struct SetItemPurchaseState {
     pub id: u32,
     pub state: ItemPurchaseState,
+}
+
+/// A scene asked to open the Shop on one of its sections. The engine has applied its gates.
+/// A HUD that shows it reports the Shop as its open menu page; one that does not answers with
+/// [`SetShopRequestRefused`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ShopRequest {
+    pub id: u32,
+    pub section: ShopSection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ShopSection {
+    /// the Shop's home
+    Overview,
+    /// where a NAME is claimed
+    Names,
+}
+
+/// Why a HUD did not open the Shop for a [`ShopRequest`]: `unavailable` (this host has no Shop
+/// with these sections) or `busy` (another HUD surface holds the screen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ShopRefusal {
+    Unavailable,
+    Busy,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct SetShopRequestRefused {
+    pub id: u32,
+    pub reason: ShopRefusal,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]

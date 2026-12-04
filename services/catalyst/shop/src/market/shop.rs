@@ -1278,12 +1278,25 @@ pub async fn trending_items(
     Ok(rank_trending(items, &signals, first))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The creators ranking's reads of the native signal's window on this
+    /// thread (a test's runtime).
+    pub(crate) static CREATORS_WINDOW_READS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Creators ranked by windowed revenue, attributing each sale to the item's
 /// creator (the reader's `item.creator`) so primary mints count; floors keep
 /// a thin window out of a revenue ranking and a one-hit month with nothing to
 /// browse off the rail. The sales are the signal's over the clamped `days`
 /// ([`CreatorSales`]); the native ones are read on `held` when the ranking
 /// is not memoized.
+///
+/// A ranking keeps the route's largest page ([`TOP_CREATORS_MAX_LIMIT`]) and
+/// answers `first` from it, so every page size takes one ranking. It is
+/// shared (memoized, and a cold fill coalesced) only under the exact key of
+/// `top_creators_key`; without one it is ranked on `held` for this request.
 pub async fn top_creators(
     state: &MarketplaceState,
     held: &mut Option<CatalogueRead>,
@@ -1292,54 +1305,116 @@ pub async fn top_creators(
     from: i64,
     sales: CreatorSales<'_>,
 ) -> Result<Option<Vec<TopCreator>>, Response> {
-    let copy = held.as_ref().expect("a request holds its read").key();
     let published = match sales {
         CreatorSales::Published(published) => Some(published),
         CreatorSales::Fetched(_) => None,
     };
-    let key = top_creators_key(first, days, from, &copy, published);
-    let first = top_creators_clamp_first(first);
+    let read = held.as_ref().expect("a request holds its read");
+    let key = top_creators_key(days, from, read, published);
     let days = top_creators_clamp_days(days);
+    let ranked = match key {
+        Some(key) => {
+            let value = memoized_holding(
+                state,
+                Ttl::M15,
+                key,
+                held,
+                async move |read: &mut CatalogueRead| {
+                    let rows = rank_creators(read, days, from, sales).await?;
+                    serde_json::to_value(rows).map_err(|e| {
+                        readers::upstream_failed("/v3/catalog/creators", &e.to_string())
+                    })
+                },
+            )
+            .await?;
+            let Some(value) = value else {
+                return Ok(None);
+            };
+            creators_of(&value)?
+        }
+        None => {
+            let read = held.as_mut().expect("a request holds its read");
+            rank_creators(read, days, from, sales).await?
+        }
+    };
+    Ok(Some(first_creators(ranked, first)))
+}
+
+/// The ranking of [`top_creators`] over the clamped `days` from `from`, read
+/// on `read`: its first [`TOP_CREATORS_MAX_LIMIT`] creators, so a smaller
+/// `first` is a prefix of it (the floors depend on `days` alone).
+async fn rank_creators(
+    read: &mut CatalogueRead,
+    days: i64,
+    from: i64,
+    sales: CreatorSales<'_>,
+) -> Result<Vec<TopCreator>, Response> {
     let min_sales = top_creators_min_sales(days);
-    let value = memoized_holding(state, Ttl::M15, key, held, async move |read: &mut CatalogueRead| {
-        let sales = match sales {
-            CreatorSales::Published(published) => published.sales_since(&mut read.tx, from).await?,
-            CreatorSales::Fetched(sales) => sales.to_vec(),
-        };
-        let ranked = creator_tally(&sales);
-        let creators: Vec<String> = ranked.iter().filter(|(_, (_, sales))| *sales >= min_sales).map(|(c, _)| c.clone()).collect();
-        let catalogue: Vec<(String, i64, i64)> = sqlx::query_as(
-            // A collection is its network and contract: the two networks'
-            // contracts can share an address.
-            "SELECT creator, COUNT(*)::int8 AS items, COUNT(DISTINCT (network, contract_address))::int8 AS collections \
-             FROM shop.items WHERE search_is_collection_approved = true AND creator = ANY($1) GROUP BY creator",
-        )
-        .bind(&creators)
-        .fetch_all(&mut *read.tx)
-        .await
-        .map_err(|e| {
-            if super::nft_reads::cancelled(&e) {
-                readers::index_read_error(e)
-            } else {
-                readers::upstream_failed("/v3/catalog/creators", &e.to_string())
-            }
-        })?;
-        let catalogue: HashMap<String, (i64, i64)> = catalogue.into_iter().map(|(c, items, collections)| (c, (items, collections))).collect();
-        let mut rows: Vec<TopCreator> = creators
-            .into_iter()
-            .filter_map(|creator| {
-                let (volume, sales) = ranked.get(&creator).copied()?;
-                let (items, collections) = catalogue.get(&creator).copied().unwrap_or((0, 0));
-                (items >= TOP_CREATORS_MIN_ITEMS).then(|| TopCreator { id: creator, volume_wei: volume.to_string(), sales, total_sales: sales, collections, items, profile: None })
+    let sales = match sales {
+        CreatorSales::Published(published) => {
+            #[cfg(test)]
+            CREATORS_WINDOW_READS.with(|n| n.set(n.get() + 1));
+            published.sales_since(&mut read.tx, from).await?
+        }
+        CreatorSales::Fetched(sales) => sales.to_vec(),
+    };
+    let ranked = creator_tally(&sales);
+    let creators: Vec<String> = ranked
+        .iter()
+        .filter(|(_, (_, sales))| *sales >= min_sales)
+        .map(|(c, _)| c.clone())
+        .collect();
+    let catalogue: Vec<(String, i64, i64)> = sqlx::query_as(
+        // A collection is its network and contract: the two networks'
+        // contracts can share an address.
+        "SELECT creator, COUNT(*)::int8 AS items, COUNT(DISTINCT (network, contract_address))::int8 AS collections \
+         FROM shop.items WHERE search_is_collection_approved = true AND creator = ANY($1) GROUP BY creator",
+    )
+    .bind(&creators)
+    .fetch_all(&mut *read.tx)
+    .await
+    .map_err(|e| {
+        if super::nft_reads::cancelled(&e) {
+            readers::index_read_error(e)
+        } else {
+            readers::upstream_failed("/v3/catalog/creators", &e.to_string())
+        }
+    })?;
+    let catalogue: HashMap<String, (i64, i64)> = catalogue
+        .into_iter()
+        .map(|(c, items, collections)| (c, (items, collections)))
+        .collect();
+    let mut rows: Vec<TopCreator> = creators
+        .into_iter()
+        .filter_map(|creator| {
+            let (volume, sales) = ranked.get(&creator).copied()?;
+            let (items, collections) = catalogue.get(&creator).copied().unwrap_or((0, 0));
+            (items >= TOP_CREATORS_MIN_ITEMS).then(|| TopCreator {
+                id: creator,
+                volume_wei: volume.to_string(),
+                sales,
+                total_sales: sales,
+                collections,
+                items,
+                profile: None,
             })
-            .collect();
-        rows.sort_by(|a, b| b.volume_wei.parse::<u128>().unwrap_or(0).cmp(&a.volume_wei.parse::<u128>().unwrap_or(0)).then(a.id.cmp(&b.id)));
-        rows.truncate(crate::market::casts::page(first));
-        serde_json::to_value(rows)
-            .map_err(|e| readers::upstream_failed("/v3/catalog/creators", &e.to_string()))
-    })
-    .await?;
-    value.map(|value| creators_of(&value)).transpose()
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.volume_wei
+            .parse::<u128>()
+            .unwrap_or(0)
+            .cmp(&a.volume_wei.parse::<u128>().unwrap_or(0))
+            .then(a.id.cmp(&b.id))
+    });
+    rows.truncate(crate::market::casts::page(TOP_CREATORS_MAX_LIMIT));
+    Ok(rows)
+}
+
+/// A ranking's first `first` creators (clamped as the route clamps it).
+fn first_creators(mut rows: Vec<TopCreator>, first: Option<i64>) -> Vec<TopCreator> {
+    rows.truncate(crate::market::casts::page(top_creators_clamp_first(first)));
+    rows
 }
 
 /// Windowed revenue (wei) and sale count per creator, lowercased: each sale
@@ -1368,24 +1443,35 @@ pub enum CreatorSales<'a> {
     Fetched(&'a [SignalSale]),
 }
 
-/// The creators memo's key for a read of `copy` and, for the native
-/// signal, of the `sales` histories.
-/// The creators memo's key: the clamped `first` and `days`, the window's
-/// start `from` (unix seconds), so a ranking never outlives its window's
-/// UTC day, the catalogue copy and the sales publications.
+/// The key a creators ranking is shared under: the clamped `days`, the
+/// window's start `from` (unix seconds), so a ranking never outlives its
+/// window's UTC day, the catalogue copy of `read` and each network's sales
+/// publication. Not `first`: a ranking answers every page size.
+///
+/// `None`, so the ranking is not shared, unless the key names exactly what
+/// the ranking reads:
+/// - the native signal: the subgraph's sales carry no identity;
+/// - a catalogue whose every network the collections index's projection
+///   owns, which commits its rows with the publication the copy names. A
+///   mirror commits its pages one by one under a copy that names only its
+///   completed passes ([`CatalogueRead::reads_mirrors`]), so a page
+///   committed between two requests would leave the copy unchanged.
 fn top_creators_key(
-    first: Option<i64>,
     days: Option<i64>,
     from: i64,
-    copy: &str,
+    read: &CatalogueRead,
     sales: Option<&trending_sales::Published>,
-) -> String {
-    let sales = sales.map(|p| format!(":{}", p.key())).unwrap_or_default();
-    format!(
-        "creators:{}:{}:{from}:{copy}{sales}",
-        top_creators_clamp_first(first),
+) -> Option<String> {
+    let sales = sales?;
+    if read.reads_mirrors() {
+        return None;
+    }
+    Some(format!(
+        "creators:{}:{from}:{}:{}",
         top_creators_clamp_days(days),
-    )
+        read.key(),
+        sales.key(),
+    ))
 }
 
 fn creators_of(value: &Value) -> Result<Vec<TopCreator>, Response> {
@@ -1457,14 +1543,7 @@ pub async fn get_unified_catalog(
         Err(r) => return r,
     };
     let sources = read.sources();
-    let result = match group_by {
-        UnifiedGroupBy::Item => unified_items(&state, &mut read, &filters, rate)
-            .await
-            .and_then(|(data, total)| body_of(DataTotal { data, total })),
-        UnifiedGroupBy::Listing => unified_listings(&state, &mut read, &filters, rate)
-            .await
-            .and_then(|(data, total)| body_of(DataTotal { data, total })),
-    };
+    let result = unified_page(&state, &mut read, &filters, group_by, rate).await;
     drop(read);
     let directory = match with_profiles && result.is_ok() {
         true => directory_snapshot(&state, &sources).await,
@@ -1473,6 +1552,51 @@ pub async fn get_unified_catalog(
     match result {
         Ok(body) => with_creator_profiles(&state, body, directory.as_deref()),
         Err(e) => readers::index_api_error(e),
+    }
+}
+
+/// The page [`get_unified_catalog`] reads for `filters` and `group_by`, read outside any request
+/// by [`super::feed_warmer`]: the body before creator profiles. Its page statement runs under
+/// `bound` rather than a request's [`super::nft_reads::READ_STATEMENT_TIMEOUT`], so a cold page
+/// is read in full.
+pub(super) async fn read_feed(
+    state: &MarketplaceState,
+    filters: &UnifiedCatalogFilters,
+    group_by: UnifiedGroupBy,
+    bound: std::time::Duration,
+) -> Result<Value, String> {
+    let rate = mana_usd_rate(state)
+        .await
+        .map_err(|r| format!("the MANA/USD rate answered {}", r.status()))?;
+    let mut read = priced_read(state, None)
+        .await
+        .map_err(|r| format!("the catalogue read answered {}", r.status()))?;
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(format!("{}ms", bound.as_millis()))
+        .execute(&mut *read.tx)
+        .await
+        .map_err(|e| format!("setting the statement bound: {e}"))?;
+    unified_page(state, &mut read, filters, group_by, rate)
+        .await
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// The page of `/v3/catalog/unified` for `filters` and `group_by` on `read`, before creator
+/// profiles: the one statement [`get_unified_catalog`] and [`read_feed`] both read.
+async fn unified_page(
+    state: &MarketplaceState,
+    read: &mut CatalogueRead,
+    filters: &UnifiedCatalogFilters,
+    group_by: UnifiedGroupBy,
+    rate: ManaUsdRate,
+) -> Result<Value, ApiError> {
+    match group_by {
+        UnifiedGroupBy::Item => unified_items(state, read, filters, rate)
+            .await
+            .and_then(|(data, total)| body_of(DataTotal { data, total })),
+        UnifiedGroupBy::Listing => unified_listings(state, read, filters, rate)
+            .await
+            .and_then(|(data, total)| body_of(DataTotal { data, total })),
     }
 }
 
@@ -1864,9 +1988,10 @@ pub async fn get_top_creators(
         finite_i64(p.get_number("days", None)),
     );
     // The gate, the sales publications and the ranking memo on one read: a
-    // refusal or a warm ranking answers from it, and a miss ranks on it.
-    // Without the mainnet sales index a miss releases the read for the
-    // subgraph reader's call, then starts again on a new one.
+    // refusal or a warm ranking answers from it, and a miss ranks on it. A
+    // ranking is shared only under an exact key (`top_creators_key`), every
+    // `first` from one. Without the mainnet sales index a miss releases the
+    // read for the subgraph reader's call, then starts again on a new one.
     let native = trending_sales::native(&state);
     // The window's start, taken once: the memo key and the sales read use
     // the same one, so a ranking can't cross a UTC midnight.
@@ -1885,15 +2010,15 @@ pub async fn get_top_creators(
         } else {
             None
         };
-        let key = top_creators_key(first, days, from, &read.key(), published.as_ref());
+        let key = top_creators_key(days, from, &read, published.as_ref());
         let (stamp, sources) = (read.stamp(), read.sources());
-        if let Some(value) = state.readers.fresh(Ttl::M15, &key) {
+        if let Some(value) = key.and_then(|key| state.readers.fresh(Ttl::M15, &key)) {
             // A warm ranking answers from this read's copy, so its stamp is
             // this one.
             drop(read);
             stamp.note(&state);
             break (
-                creators_of(&value),
+                creators_of(&value).map(|ranked| first_creators(ranked, first)),
                 directory_snapshot(&state, &sources).await,
                 published,
             );
@@ -2536,9 +2661,13 @@ mod tests {
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
+        // Two branches of the feed's own, besides the open-trade CTE's parts.
+        let trades_parts = crate::market::catalog::unified_trades_cte("$1", "$2")
+            .matches("UNION ALL")
+            .count();
         assert_eq!(
             unified.sql.matches("UNION ALL").count(),
-            2,
+            2 + trades_parts,
             "{}",
             unified.sql
         );
@@ -2557,13 +2686,19 @@ mod tests {
             FeedClock::unbounded(),
         );
         assert!(
-            !native.sql.contains("UNION ALL") && !native.sql.contains("store"),
+            native.sql.matches("UNION ALL").count()
+                == if native.sql.contains("unified_trades AS (") {
+                    trades_parts
+                } else {
+                    0
+                }
+                && !native.sql.contains("store"),
             "{}",
             native.sql
         );
         let importable = build_importable_listings_sql("0xABC", FeedClock::unbounded());
         assert!(
-            importable.sql.contains("lower(sub.signer) =")
+            importable.sql.contains("WHERE sub.signer =")
                 && !importable.sql.contains(" AND u.type = 'public_item_order'"),
             "{}",
             importable.sql
@@ -2580,6 +2715,25 @@ mod tests {
             ManaUsdRate::parse_usd_per_mana("0.5").unwrap(),
             FeedClock::unbounded(),
         );
+        let creator = build_shop_listings_sql(
+            &parse_shop_filters(&pairs(&[("creator", "0xabc")])),
+            FeedClock::unbounded(),
+        );
+        assert!(
+            creator.sql.contains("JOIN shop.items i ON i.contract_address = u.contract_address_sent AND i.item_id = u.item_id AND i.network = lower(u.network)")
+                && !creator.sql.contains("OFFSET 0) i ON TRUE"),
+            "creator-filtered items keep the ordinary full-key join: {}",
+            creator.sql
+        );
+        for feed in [&shop, &legacy, &related, &importable] {
+            assert!(
+                feed.sql.contains(
+                    "i.item_id = u.item_id AND i.network = lower(u.network) OFFSET 0) i ON TRUE"
+                ),
+                "keep the full item key inside the per-trade lookup: {}",
+                feed.sql
+            );
+        }
         assert!(
             related.sql.contains("CASE lower(d.rarity)")
                 && related.sql.contains("NOT ILIKE 'emote%'"),
