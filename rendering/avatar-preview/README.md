@@ -227,9 +227,11 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   overlapping screenshots share one switch. A sized capture waits (up to 3 s) until the spring
   bones in view have come to rest, so hair switched into view is captured where it settles, not
   as it falls. A view change during that capture, and an update during any sized capture (the
-  latest one), reach the engine when the last capture ends, its wait included; so do the camera
+  latest one), reach the engine when the last capture ends, its wait included; a sized capture
+  asked while an update is being applied starts once that update's commands are sent. The camera
   calls (`changeZoom`, `panCamera`, `changeCameraPosition`) made while a capture holds the item
-  view, after the view is back, as the switch back puts the visitor's framing back. Without a size,
+  view reach the engine after the view is back, as the switch back puts the visitor's framing
+  back. Without a size,
   the canvas as it is; an invalid size, one over 4096, or a request while loading fails as the
   renderer's does.
 - its metrics: `getMetrics()` counts the previewed wearable's own model, not the avatar, the
@@ -244,8 +246,8 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
 - its spring bones: the Explorer's simulation swings the extra bones of the subject in view (hair,
   tails, capes), in the item view and on the avatar, ranked from the preview's camera.
   `physics.setSpringBonesParams(item, params)`, as the creators pages call it (the item's urn or
-  the id of the definition they sent, which reaches a definition sent as `<id>:<content hashes>`
-  for an unsaved model file too, and `@dcl/schemas` `SpringBoneParams` by bone name for the model
+  the id of the definition they sent, in any case, which reaches a definition sent as
+  `<id>:<content hashes>` for an unsaved model file too, also one sent after the call, and `@dcl/schemas` `SpringBoneParams` by bone name for the model
   shown), puts the params in place of the ones the item declares: read as the Explorer reads
   a wearable's `springBones` metadata (a bone takes its own entry, else that of the nearest joint
   of the item's skin above it, else the default; values out of range are clamped), on every
