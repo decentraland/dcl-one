@@ -159,7 +159,7 @@ export default function SitesNotificationsDialog({
           {rows.map((row) => {
             const eventBadge = eventEntryBadge(row.type)
             if (eventBadge) {
-              const href = row.href
+              const { href } = row
               return (
                 <li key={row.id} data-unread={row.unread || undefined}>
                   <EventEntry
@@ -170,15 +170,15 @@ export default function SitesNotificationsDialog({
                     time={row.time}
                     image={row.eventImage}
                     unread={row.unread}
-                    {...(href
-                      ? {
-                          renderLink: ({ className, children }) => (
+                    renderLink={
+                      href
+                        ? ({ className, children }) => (
                             <Link className={className} href={href} onClick={onClose}>
                               {children}
                             </Link>
                           )
-                        }
-                      : {})}
+                        : undefined
+                    }
                   />
                 </li>
               )

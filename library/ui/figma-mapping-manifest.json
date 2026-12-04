@@ -526,6 +526,98 @@
       ]
     },
     {
+      "setId": "8034:2357",
+      "name": "EventEntry",
+      "page": "",
+      "kind": "set",
+      "properties": {
+        "avatar#16331:5": {
+          "type": "BOOLEAN",
+          "default": false
+        },
+        "item-thumbnail#16331:0": {
+          "type": "BOOLEAN",
+          "default": true
+        },
+        "product": {
+          "type": "VARIANT",
+          "default": "explorer",
+          "options": [
+            "explorer",
+            "web"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "floating",
+          "options": [
+            "floating",
+            "unread",
+            "hover",
+            "read"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "8034:2356",
+          "name": "state=floating, product=explorer",
+          "props": {
+            "product": "explorer",
+            "state": "floating"
+          }
+        },
+        {
+          "id": "8034:2355",
+          "name": "state=unread, product=explorer",
+          "props": {
+            "product": "explorer",
+            "state": "unread"
+          }
+        },
+        {
+          "id": "8034:2353",
+          "name": "state=hover, product=explorer",
+          "props": {
+            "product": "explorer",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "8034:2354",
+          "name": "state=read, product=explorer",
+          "props": {
+            "product": "explorer",
+            "state": "read"
+          }
+        },
+        {
+          "id": "16344:734",
+          "name": "state=unread, product=web",
+          "props": {
+            "product": "web",
+            "state": "unread"
+          }
+        },
+        {
+          "id": "16344:746",
+          "name": "state=read, product=web",
+          "props": {
+            "product": "web",
+            "state": "read"
+          }
+        },
+        {
+          "id": "16344:757",
+          "name": "state=hover, product=web",
+          "props": {
+            "product": "web",
+            "state": "hover"
+          }
+        }
+      ]
+    },
+    {
       "setId": "8064:1628",
       "name": "profile-pic",
       "page": "",

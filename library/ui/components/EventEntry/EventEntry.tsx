@@ -27,7 +27,7 @@ export function eventEntryBadge(type: string | undefined) {
   return <Icon size={22} />
 }
 
-type ActionContent = { className: string; children: ReactNode }
+type ActionContent = { className: string | undefined; children: ReactNode }
 type RenderLink = (content: ActionContent) => ReactNode
 
 type EntryContent = {
@@ -41,8 +41,8 @@ type EntryContent = {
 
 export type EventEntryProps = EntryContent &
   (
-    | { variant: 'web'; unread: boolean; renderLink?: RenderLink }
-    | { variant: 'explorer'; unread: boolean }
+    | { variant: 'web'; unread: boolean; renderLink?: RenderLink | undefined }
+    | { variant?: 'explorer'; unread: boolean }
     | { variant: 'floating'; onOpen: () => void; onDismiss: () => void; openLabel: string }
   )
 
@@ -63,8 +63,9 @@ function Thumbnail({ image }: { image?: string | undefined }) {
 
 /** Presents event notifications while the host owns links, read state and dismissal. */
 export function EventEntry(props: EventEntryProps) {
-  const { badge, title, description, time, image, className, variant } = props
-  const unread = variant !== 'floating' && props.unread
+  const { badge, title, description, time, image, className } = props
+  const variant = props.variant ?? 'explorer'
+  const unread = props.variant !== 'floating' && props.unread
   const body = (
     <>
       <span className={styles.media} aria-hidden="true">
@@ -78,12 +79,12 @@ export function EventEntry(props: EventEntryProps) {
         {description && <span className={styles.description}>{description}</span>}
         <small className={styles.time}>{time}</small>
       </span>
-      {unread && <span className={styles.unread} aria-label="Unread" />}
+      {unread && <span className={styles.unread} role="img" aria-label="Unread" />}
     </>
   )
   return (
     <div className={[styles.root, className].filter(Boolean).join(' ')} data-event-entry={variant}>
-      {variant === 'floating' ? (
+      {props.variant === 'floating' ? (
         <>
           <button
             className={styles.row}
@@ -100,7 +101,7 @@ export function EventEntry(props: EventEntryProps) {
             onClick={props.onDismiss}
           />
         </>
-      ) : variant === 'web' && props.renderLink ? (
+      ) : props.variant === 'web' && props.renderLink ? (
         props.renderLink({ className: styles.row, children: body })
       ) : (
         <div className={styles.row}>{body}</div>
