@@ -57,8 +57,7 @@ pub async fn call(state: Rc<RefCell<impl State>>, method: &str, request: &[u8]) 
                 parcel.map(|parcel| parcel.x as i32),
                 parcel.map(|parcel| parcel.y as i32),
                 request.realm,
-                // the request has no field for a spawn point's name
-                None,
+                request.spawn_point,
             )
             .await
             .map_err(text)?;

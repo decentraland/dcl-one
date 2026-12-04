@@ -182,7 +182,7 @@ not called and so are not among the functions timed: what is left of the `@dcl/r
 system's time once the scene's own functions are taken off is the core's, and a stack sample
 (`DCL_GUEST_PROFILE`, next) says where in it.
 
-`DCL_GUEST_PROFILE=<file>` has the native host sample a guest's stack every millisecond it
+`DCL_GUEST_PROFILE=<file>` has these tests' host sample a guest's stack every millisecond it
 runs and write the samples to that file, in the Firefox profiler's format, when its scene
 ends: with `look_at_a_scene` in `--release`, a profile of a real scene's tick. A guest built
 with its names kept gives readable frames

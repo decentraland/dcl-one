@@ -579,9 +579,9 @@ fn frame(out: &mut Vec<u8>, component: u32, entity: u32, timestamp: u32, data: O
     }
 }
 
-/// `component(id, kind, data, dirty, resend)`: what an SDK from before the core kept the
-/// stores asks, to have the core write a component from the SDK's own `Map` and `Set`. The
-/// core no longer reads those: the answer is no, and that SDK writes the component itself.
+/// `component(id, kind, data, dirty, resend)`: what an SDK that keeps its own stores asks, to
+/// have the core write a component from the SDK's own `Map` and `Set`. The core reads none of
+/// those: the answer is no, and that SDK writes the component itself.
 pub fn take() -> bool {
     false
 }

@@ -28,8 +28,9 @@ handed where the scene's time went. How the hosts run it and what it can call is
   place of its `Map` and `Set`. A table is in a `Map`'s order and is changed while it is gone
   through as a `Map` is; a key that is no entity number is kept apart as a `Map` keeps it; and
   `get` answers with what the SDK's own copy would be, made here for a plain object and by the
-  SDK's function for anything else. An SDK from before this hands the core nothing: the core
-  no longer reads an SDK's own collections (`component` answers no).
+  SDK's function for anything else. An SDK that offers its own collections for the core to
+  write a component from is answered no (`component`) and writes it itself: the core reads
+  none of an SDK's own collections.
 - `src/copies.rs`: `get` answers with the copy it made last time when the value's own fields
   are, one for one and in order, what they were then. That is found out first by comparing
   the object as the interpreter keeps it, bit for bit, with how it was (three functions added

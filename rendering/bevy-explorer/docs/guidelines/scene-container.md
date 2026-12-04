@@ -170,7 +170,7 @@ A packaged native client carries them in its scene sidecar: `dcl_deno_ipc` built
 it was compiled and reads none from disk, so it runs scenes in the guest it was built with
 wherever it is installed and started from. `build-headless.py` and the desktop workflow build
 it so. A build without the feature, a developer's and the scene tests', looks for the files
-under the working directory, in the checkout and beside the executable.
+under the working directory and beside the executable.
 
 ## Debugging a scene's JavaScript
 

@@ -1740,8 +1740,8 @@ fn what_a_scene_changes_while_a_send_is_waited_for_is_the_next_ticks_to_send() {
     }
 }
 
-// NOT THE SAME, ON PURPOSE, and held to that. This one is a decision and not a fault (Rob,
-// 2026-11-14: the guard is to be in every build, whatever the bundle's SDK would have done).
+// NOT THE SAME, ON PURPOSE, and held to that. This one is a decision and not a fault: the
+// guard is in every build, whatever the bundle's SDK would have done.
 // The cooperative engine drops a message that arrives for an entity the renderer reserves
 // unless the transport it came by says it may change those, which the transport to the
 // renderer does. The SDK of a bundle like this one (7.24.3) takes such a message from anybody:

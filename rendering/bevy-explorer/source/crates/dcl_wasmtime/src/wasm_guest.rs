@@ -68,13 +68,18 @@ const MAX_GUEST_STACK_BYTES: usize = 4 * 1024 * 1024;
 // How often a running guest is interrupted to check its kill flag.
 const EPOCH_INTERVAL: Duration = Duration::from_millis(100);
 
-// For finding where a guest's time goes: with `DCL_GUEST_PROFILE` naming a file, a guest's
-// stack is sampled every millisecond it runs and written there, in the Firefox profiler's
-// format, when its scene ends. A guest built without its names stripped gives readable frames.
+// For finding where a guest's time goes, in this crate's tests alone: with `DCL_GUEST_PROFILE`
+// naming a file, a guest's stack is sampled every millisecond it runs and written there, in
+// the Firefox profiler's format, when its scene ends. A guest built without its names stripped
+// gives readable frames.
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(1);
 
 fn sampling() -> Option<std::path::PathBuf> {
-    std::env::var_os("DCL_GUEST_PROFILE").map(Into::into)
+    if cfg!(test) {
+        std::env::var_os("DCL_GUEST_PROFILE").map(Into::into)
+    } else {
+        None
+    }
 }
 
 struct Sampler {
@@ -126,17 +131,17 @@ pub(crate) enum Code {
 }
 
 /// A file of the scene runtime (`just scene-runtime` builds them into `assets/scene-runtime`),
-/// looked for where the client's other built assets are: under the working directory for a
-/// packaged run, the checkout for a `cargo run` from anywhere, and beside the executable.
+/// looked for where the client's other built assets are: under the working directory and
+/// beside the executable. This crate's tests, which run from its own folder, look in the
+/// checkout.
 #[cfg(not(feature = "embed-scene-runtime"))]
 fn runtime_file(name: &str) -> Option<std::path::PathBuf> {
-    let mut roots = vec![
-        std::path::PathBuf::from("."),
-        std::path::PathBuf::from(concat!(
-            env!("DCL_ONE_ROOT"),
-            "/rendering/bevy-explorer/source"
-        )),
-    ];
+    let mut roots = vec![std::path::PathBuf::from(".")];
+    #[cfg(test)]
+    roots.push(std::path::PathBuf::from(concat!(
+        env!("DCL_ONE_ROOT"),
+        "/rendering/bevy-explorer/source"
+    )));
     if let Some(dir) = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))

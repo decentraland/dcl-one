@@ -121,6 +121,8 @@ fn restricted_actions() {
                 actions.walkPlayerTo({ newRelativePosition: at, stopThreshold: 0.5, timeout: 3 })],
             ['teleportTo', () => actions.teleportTo({ worldCoordinates: { x: 3, y: -4 } })],
             ['teleportTo, a realm', () => actions.teleportTo({ realm: 'foo.dcl.eth' })],
+            ['teleportTo, a spawn point', () =>
+                actions.teleportTo({ worldCoordinates: { x: 3, y: -4 }, spawnPoint: 'Lobby' })],
             ['triggerEmote', () => actions.triggerEmote({ predefinedEmote: 'wave' })],
             ['triggerEmote, upper body', () => actions.triggerEmote({ predefinedEmote: 'wave', mask: 0 })],
             ['changeRealm', () => actions.changeRealm({ realm: 'foo.dcl.eth', message: 'go' })],

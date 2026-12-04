@@ -233,26 +233,6 @@ pub fn report(bundle: &str, labels: &str, reference: &str) -> Result<(), String>
     let apart = (0..bundle.prints.len())
         .filter(|&index| !wrapper(index) && bundle.prints[index].text != labels.prints[index].text)
         .count();
-    if std::env::var_os("APART").is_some() {
-        for index in 0..bundle.prints.len() {
-            let (a, b) = (&bundle.prints[index].text, &labels.prints[index].text);
-            if wrapper(index) || a == b {
-                continue;
-            }
-            let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
-            let from = (0..=same.saturating_sub(60))
-                .rev()
-                .find(|&at| a.is_char_boundary(at))
-                .unwrap_or(0);
-            let show = |text: &str| text[from..].chars().take(160).collect::<String>();
-            println!(
-                "apart: {}\n  bundle {:?}\n  kept   {:?}",
-                labels.read.functions[index].path,
-                show(a),
-                show(b)
-            );
-        }
-    }
     println!(
         "functions {}; printing differently from the same function with its names kept {apart}",
         bundle.prints.len()

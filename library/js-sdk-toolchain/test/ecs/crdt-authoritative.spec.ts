@@ -189,9 +189,8 @@ describe('An engine for a bundle of the SDK for an authoritative server', () => 
  *
  * The renderer owns entity NUMBERS [0, RESERVED_STATIC_ENTITIES): root/player/camera plus
  * the range the avatar-communication system hands to remote players. `engine.removeEntity`
- * is already a no-op on that range, but `receiveMessages` used to apply any inbound message
- * with no range guard — so a crafted CRDT frame from a peer (or any scene-added transport)
- * could erase a live avatar's components (DELETE_ENTITY), overwrite them with a forged high
+ * is a no-op on that range, and `receiveMessages` guards it as well: without that guard a
+ * crafted CRDT frame from a peer (or any scene-added transport) could erase a live avatar's components (DELETE_ENTITY), overwrite them with a forged high
  * timestamp (PUT_COMPONENT), force-overwrite them bypassing timestamps entirely
  * (AUTHORITATIVE_PUT_COMPONENT), delete them (DELETE_COMPONENT), or append forged values
  * (APPEND_VALUE).
