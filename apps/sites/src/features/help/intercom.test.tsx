@@ -3,7 +3,7 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
-import { INTERCOM_WIDGET_URL, showIntercom, useIntercom } from "./intercom";
+import { INTERCOM_HANDOFF_MS, INTERCOM_WIDGET_URL, showIntercom, useIntercom } from "./intercom";
 
 vi.hoisted(() =>
   Object.assign(window, {
@@ -27,7 +27,8 @@ function Widget({ appId = APP_ID, wallet, padding }: { appId?: string; wallet?: 
   return null;
 }
 
-const afterHandOff = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+// The hand-off grace runs on a fake clock that also follows real time, so waitFor still polls.
+const afterHandOff = () => act(() => vi.advanceTimersByTimeAsync(INTERCOM_HANDOFF_MS));
 
 const scripts = () => Array.from(document.querySelectorAll<HTMLScriptElement>("script[data-intercom]"));
 
@@ -40,6 +41,7 @@ function loadScript(intercom: (...args: unknown[]) => void) {
 let intercom: Mock<(...args: unknown[]) => void>;
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
   vi.spyOn(console, "error").mockImplementation(() => {});
   intercom = vi.fn();
 });
@@ -51,6 +53,7 @@ afterEach(async () => {
   delete win.Intercom;
   delete win.intercomSettings;
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("useIntercom", () => {

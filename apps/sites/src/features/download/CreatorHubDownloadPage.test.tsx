@@ -13,6 +13,7 @@ import CreatorHubDownloadPage from "./CreatorHubDownloadPage";
 vi.hoisted(() => Object.assign(window, { __vite_plugin_react_preamble_installed__: true }));
 vi.mock("@/features/components/chrome/SitesLayout", () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock("../creators/components/SubNav", () => ({ SubNav: () => null }));
+vi.mock("../creators/hooks/useHelpChat", () => ({ useHelpChat: () => {} }));
 // A document whose analytics is ready: its page view has been sent.
 vi.mock("@/core/lib/telemetry/track", () => ({
   track: vi.fn(),

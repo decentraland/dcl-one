@@ -2,7 +2,7 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { INTERCOM_WIDGET_URL } from '../../help/intercom'
+import { INTERCOM_HANDOFF_MS, INTERCOM_WIDGET_URL } from '../../help/intercom'
 import { useHelpChat } from './useHelpChat'
 
 vi.hoisted(() =>
@@ -39,11 +39,12 @@ function Chat({ raised = false }: { raised?: boolean }) {
 
 const scripts = () => Array.from(document.querySelectorAll<HTMLScriptElement>('script[data-intercom]'))
 const goIdle = () => act(() => idle.run.forEach(run => run()))
-const afterHandOff = () => act(() => new Promise(resolve => setTimeout(resolve, 0)))
+const afterHandOff = () => act(() => vi.advanceTimersByTimeAsync(INTERCOM_HANDOFF_MS))
 
 let intercom: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>
 
 beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout'] })
   root.data = { intercomAppId: APP_ID }
   idle.run = []
   idle.cancelled = 0
@@ -56,6 +57,7 @@ afterEach(async () => {
   for (const script of scripts()) script.remove()
   delete win.Intercom
   delete win.intercomSettings
+  vi.useRealTimers()
 })
 
 function loadScript() {

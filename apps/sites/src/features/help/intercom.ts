@@ -98,6 +98,12 @@ type LiveSession = {
   shutdownTimer?: ReturnType<typeof setTimeout>;
 };
 
+/**
+ * How long a session no page holds waits for the next page to claim it: a next page whose content suspends mounts
+ * only after its chunk arrives.
+ */
+export const INTERCOM_HANDOFF_MS = 1000;
+
 // One messenger session for the page load: a page that leaves hands it to the next page that asks for the same
 // workspace and visitor, so a client navigation keeps an open conversation instead of shutting it down.
 let live: LiveSession | null = null;
@@ -169,12 +175,11 @@ export function useIntercom(appId: string, settings: IntercomSettings, wallet?: 
       if (!leaving) return;
       leaving.onReady.delete(markReady);
       if (--leaving.users > 0) return;
-      // React runs the next page's effects before this timer, so a page that asks for the same session keeps it.
       leaving.shutdownTimer = setTimeout(() => {
         if (live !== leaving) return;
         client()?.("shutdown");
         live = null;
-      }, 0);
+      }, INTERCOM_HANDOFF_MS);
     };
   }, [key]);
 
