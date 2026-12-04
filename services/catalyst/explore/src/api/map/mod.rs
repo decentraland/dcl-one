@@ -706,29 +706,28 @@ where
     Ok(written.rows_affected() == 1)
 }
 
-/// [`confirm_checked`] for the build job: on its lease's session when it has
-/// one (the write commits while it holds the lease, or not at all), and the
-/// time noted for `/v2/tiles/info` when this process serves that revision.
+/// [`confirm_checked`] for the build job, in a transaction of the pool that
+/// commits only while the job's lease is the latest claim
+/// ([`JobContext::check_fence`]), and the time noted for `/v2/tiles/info`
+/// when this process serves that revision.
 async fn confirm_current(
     state: &Shared,
     ctx: &JobContext,
     rev: &Current,
     at: NaiveDateTime,
 ) -> anyhow::Result<bool> {
-    let confirmed = match ctx.lease() {
-        Some(lease) => {
-            let owned = rev.clone();
-            lease
-                .with_connection(move |conn| {
-                    Box::pin(async move { confirm_checked(conn, &owned, at).await })
-                })
-                .await
-                .context("recording the map grid checked on the lease session")?
-        }
-        None => confirm_checked(&state.pool, rev, at)
-            .await
-            .context("recording the map grid checked")?,
-    };
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .context("recording the map grid checked")?;
+    let confirmed = confirm_checked(&mut *tx, rev, at)
+        .await
+        .context("recording the map grid checked")?;
+    ctx.check_fence(&mut tx).await?;
+    tx.commit()
+        .await
+        .context("recording the map grid checked")?;
     if confirmed && state.map.last_updated_at() == rev.stamp {
         state.map.note_checked(at.and_utc().timestamp_millis());
     }
@@ -850,8 +849,8 @@ fn next_stamp(stored: Option<i64>, now_ms: i64) -> i64 {
 /// writes nothing (and a process holding an older grid reloads the stored
 /// one); a different one waits until that revision is
 /// [`MIN_PUBLISH_INTERVAL`] old, then is stored with a write guarded on it
-/// and served only if newer than what this process holds; a leased build
-/// writes on its lease's session. The build's clock is the snapshot's
+/// and served only if newer than what this process holds; a leased build's
+/// write commits only while its lease is the latest claim. The build's clock is the snapshot's
 /// (`now()`), one PostgreSQL transaction clock for all its comparisons. A build whose
 /// revision another publisher replaced after its snapshot began is
 /// discarded: a pass never overwrites a revision published since its
@@ -1028,43 +1027,29 @@ async fn publish(
     anyhow::ensure!(!ctx.is_cancelled(), "cancelled before storing the grid");
     let built_at = now.naive_utc();
     let tile_count = casts::len_i64(tiles.len());
-    let stored_it = match ctx.lease() {
-        // On the lease's own session: the write commits while this process
-        // holds the lease, or not at all; a lease lost while the statement
-        // waits takes the statement with it.
-        Some(lease) => {
-            let (prev, digest_hex) = (expected.clone(), digest_hex.clone());
-            lease
-                .with_connection(move |conn| {
-                    Box::pin(async move {
-                        store_guarded(
-                            conn,
-                            prev.as_ref(),
-                            stamp,
-                            &digest_hex,
-                            tile_count,
-                            &gz,
-                            built_at,
-                        )
-                        .await
-                    })
-                })
-                .await
-                .context("storing explore_api.map_grid on the lease session")?
-        }
-        // An unleased run (tests, a single-process node) has no lease to lose.
-        None => store_guarded(
-            &state.pool,
-            expected.as_ref(),
-            stamp,
-            &digest_hex,
-            tile_count,
-            &gz,
-            built_at,
-        )
+    // A transaction of the pool, not the lease's session: the body is the
+    // whole compressed grid, and a slow statement there would hold the one
+    // session every lease of this process is kept alive on. The fence check
+    // keeps what that session gave: the write commits while this job's lease
+    // is the latest claim, or not at all.
+    let mut tx = state
+        .pool
+        .begin()
         .await
-        .context("storing explore_api.map_grid")?,
-    };
+        .context("storing explore_api.map_grid")?;
+    let stored_it = store_guarded(
+        &mut *tx,
+        expected.as_ref(),
+        stamp,
+        &digest_hex,
+        tile_count,
+        &gz,
+        built_at,
+    )
+    .await
+    .context("storing explore_api.map_grid")?;
+    ctx.check_fence(&mut tx).await?;
+    tx.commit().await.context("storing explore_api.map_grid")?;
     if !stored_it {
         // Another publisher stored a revision after this build's snapshot
         // began: its grid is served and this build discarded; the next pass

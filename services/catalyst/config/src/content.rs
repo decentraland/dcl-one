@@ -39,28 +39,6 @@ pub struct ContentConfig {
     #[arg(long, env = "SYNC_FROM_TIMESTAMP_MS", default_value_t = 0)]
     pub sync_from_timestamp_ms: i64,
 
-    /// Seconds between the starts of two item history replay passes, or none
-    /// when a pass took longer: 0 (off) or 600 to 1440. Each pass reads every
-    /// source catalyst's whole wearable and emote `/pointer-changes` history
-    /// (about 81 MB and 160 requests per source in November 2026), so the
-    /// default 1200 costs each source about 5.8 GB a day, 600 about 11.6 GB,
-    /// 1440 about 4.9 GB. A pass proves item coverage for 30 minutes from its
-    /// start; off, the builder can't tell a new third-party item URN is unused.
-    /// A node with `CREATE_WRITES_ENABLED=false` never runs it.
-    #[arg(long, env = "SYNC_ITEM_REPLAY_INTERVAL_SECS", default_value_t = 1200)]
-    pub sync_item_replay_interval_secs: u64,
-
-    /// Milliseconds between two pages of an item history replay pass: 50 to
-    /// 1000 (a pass of 160 pages takes about 2 minutes at 200).
-    #[arg(long, env = "SYNC_ITEM_REPLAY_PAGE_PAUSE_MS", default_value_t = 200)]
-    pub sync_item_replay_page_pause_ms: u64,
-
-    /// How many source catalysts an item history replay pass reads at once:
-    /// 1 to 32. A pass lasts about as long as the slowest source when every
-    /// source is read at once.
-    #[arg(long, env = "SYNC_ITEM_REPLAY_CONCURRENCY", default_value_t = 8)]
-    pub sync_item_replay_concurrency: usize,
-
     /// Non-profile types first, then profiles; /about reports the ready types.
     #[arg(long, env = "PHASED_SYNC", default_value_t = true, action = clap::ArgAction::Set)]
     pub phased_sync: bool,
@@ -371,9 +349,12 @@ pub struct ContentConfig {
     pub max_partial_upload_bytes_per_minute: u64,
 
     /// `POST /entities` bodies one client address (IPv6 by /64) may have in
-    /// flight at once on this process, before a 429 with `Retry-After: 5`.
-    /// Upstream's catalyst and worlds-content-server read the same variable,
-    /// so the worlds multipart uploads take it too.
+    /// flight at once on the node, before a 429 with `Retry-After: 5`. Each
+    /// process admits its share among `FLEET_API_PROCESSES`, rounded up and
+    /// never below 1; with a share of 1, two uploads of one address that
+    /// reach the same process are one too many there. Upstream's catalyst and
+    /// worlds-content-server read the same variable, so the worlds multipart
+    /// uploads take it too.
     #[arg(
         long,
         env = "MAX_CONCURRENT_UPLOADS_PER_SOURCE",
@@ -393,7 +374,9 @@ pub struct ContentConfig {
     /// since a larger content upload is then always refused. Unset, each route
     /// keeps one maximum-size upload of its own (content
     /// `MAX_UPLOAD_TOTAL_SIZE`, worlds 350 MiB); raise it to let one source
-    /// upload several large bodies at once.
+    /// upload several large bodies at once. Each process applies its share
+    /// among `FLEET_API_PROCESSES`, never below one maximum-size upload of
+    /// the route, so the unset value is whole in every process.
     #[arg(
         long,
         env = "MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE",

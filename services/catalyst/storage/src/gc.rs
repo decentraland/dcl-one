@@ -258,6 +258,14 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "explore_api.auth_identity_tombstones.identity_id",
         "an /auth-api identity's random id",
     ),
+    (
+        "explore_api.auth_request_relays.call_hash",
+        "a keccak of a relayed signed call",
+    ),
+    (
+        "explore_api.auth_request_relays.tx_hash",
+        "a transaction hash",
+    ),
     ("explore.place.image_url", "a URL"),
     ("explore.place_world_local.image_url", "a URL"),
     (
@@ -289,6 +297,11 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "content.forward_outbox.entity_id",
         "a forwarding record: content.deployments holds the reference, and a deployment gone \
          from it is superseded, never sent",
+    ),
+    (
+        "ops.abgen_conversion.entity_id",
+        "a conversion record: content.deployments or worlds.world_scenes holds the reference; \
+         a row never keeps a blob alive",
     ),
     (
         "worlds.forward_outbox.entity_id",
@@ -330,6 +343,10 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "the subgraph's copy of an item's entity hash",
     ),
     ("shop.trades.hashed_signature", "an order digest"),
+    (
+        "shop.trade_listing_legs.hashed_signature",
+        "a copy of an order digest",
+    ),
     (
         "shop.trade_cancellations.target_hashed_signature",
         "an order digest",
@@ -421,6 +438,10 @@ pub const NOT_STORE_KEYS: &[(&str, &str)] = &[
         "transaction hashes",
     ),
     ("shop.name_transfers.tx_hash", "a transaction hash"),
+    (
+        "shop.relayer_sent_nonces.tx_hash",
+        "the transaction hash a relayer sent at a nonce",
+    ),
     ("shop.rental_event.tx_hash", "a transaction hash"),
     ("shop.executions.tx_hash", "a transaction hash"),
     (

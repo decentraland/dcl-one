@@ -49,6 +49,68 @@ fn run_event_loop(runtime: &mut JsRuntime) {
 }
 
 #[test]
+fn set_immediate_yields_and_preserves_scene_updates() {
+    for is_server in [false, true] {
+        let mut runtime = client_runtime();
+        {
+            let state = runtime.op_state();
+            let mut state = state.borrow_mut();
+            state.put(context(is_server));
+            state.put(super::SceneJsFile(std::sync::Arc::new(
+                r#"
+                const order = globalThis.immediateOrder = [];
+                module.exports.onUpdate = async () => {
+                    await new Promise((resolve) => {
+                        setImmediate(() => {
+                            order.push("first");
+                            setImmediate(() => {
+                                order.push("nested");
+                                resolve();
+                            });
+                            Promise.resolve().then(() => order.push("nested microtask"));
+                            throw new Error("scheduled callback failed");
+                        });
+                        setImmediate((value) => order.push(value), "second");
+                        Promise.resolve().then(() => order.push("initial microtask"));
+                    });
+                    order.push("update finished");
+                };
+                "#
+                .to_owned(),
+            )));
+        }
+
+        RT.with(|rt| {
+            rt.block_on(async {
+                let script = runtime
+                    .execute_script("<test>", r#"require("~scene.js")"#)
+                    .unwrap();
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    super::super::run_script(&mut runtime, &script, "onUpdate", |_| Vec::new()),
+                )
+                .await
+                .expect("scene update did not settle")
+                .unwrap();
+            })
+        });
+        run_event_loop(&mut runtime);
+
+        assert_eq!(
+            eval(&mut runtime, "immediateOrder.join(',')".to_owned()).unwrap(),
+            "initial microtask,first,second,nested microtask,nested,update finished",
+            "is_server={is_server}"
+        );
+        let state = runtime.op_state();
+        let state = state.borrow();
+        assert!(state
+            .borrow::<Vec<dcl_types::SceneLogMessage>>()
+            .iter()
+            .any(|log| log.message.contains("scheduled callback failed")));
+    }
+}
+
+#[test]
 fn intl_and_locale_apis_work() {
     run_scene(
         false,
@@ -87,6 +149,46 @@ fn console_log_reaches_the_scene_log() {
             r#"ERROR "bad""#
         ]
     );
+}
+
+/// A listener that throws is logged, and the dispatch and the scene go on, every time, even when
+/// logging the thrown value throws.
+#[test]
+fn a_throwing_event_listener_is_logged_and_dispatch_goes_on() {
+    let mut runtime = client_runtime();
+    let outcome = eval(
+        &mut runtime,
+        r#"
+        const ran = [];
+        const thrown = {
+            first: new Error("first listener failed"),
+            unloggable: { get detail() { throw new Error("logging failed"); } },
+            second: new Error("second listener failed"),
+        };
+        for (const [name, value] of Object.entries(thrown)) {
+            const controller = new AbortController();
+            controller.signal.addEventListener("abort", () => { throw value; });
+            controller.signal.addEventListener("abort", () => ran.push(name));
+            controller.abort();
+        }
+        ran.join(",")
+        "#
+        .to_owned(),
+    );
+    assert_eq!(outcome.as_deref(), Ok("first,unloggable,second"));
+    let state = runtime.op_state();
+    let state = state.borrow();
+    // The logged Error carries its stack, so match each entry's prefix and message.
+    let logs = state.borrow::<Vec<dcl_types::SceneLogMessage>>();
+    let messages = logs.iter().map(|l| l.message.as_str()).collect::<Vec<_>>();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    for (message, name) in messages.iter().zip(["first", "second"]) {
+        assert!(
+            message.starts_with(r#"ERROR "Uncaught error in event listener: ""#)
+                && message.contains(&format!("{name} listener failed")),
+            "{messages:?}"
+        );
+    }
 }
 
 /// serde_v8 results are null-prototype objects; scenes get ordinary objects at every depth.
@@ -367,7 +469,10 @@ fn wasm_streaming_compilation_is_absent() {
 /// The HUD's system ops return ordinary objects, not serde_v8's null-prototype ones.
 #[test]
 fn system_op_results_are_ordinary_objects() {
-    use system_bridge::{MapPinInfo, PlatformBanNotice, ReactionData, SystemApi, WorldAccessVerdict};
+    use system_bridge::{
+        MapPinInfo, PlatformBanNotice, ReactionData, SceneBanNotice, SceneBanScope, SystemApi,
+        WorldAccessVerdict,
+    };
     let (mut runtime, _) = create_runtime(false, true, "test-system-ops", Default::default());
     let (host, mut inbox) = tokio::sync::mpsc::unbounded_channel();
     {
@@ -396,6 +501,17 @@ fn system_op_results_are_ordinary_objects() {
                         expires_at: None,
                     });
                 }
+                SystemApi::CheckPlatformBan(response) => response.send(PlatformBanNotice {
+                    banned: true,
+                    reason: "r".to_owned(),
+                    custom_message: None,
+                    expires_at: None,
+                }),
+                SystemApi::GetSceneBanStream(stream) => {
+                    let _ = stream.send(SceneBanNotice {
+                        scope: Some(SceneBanScope::Scene),
+                    });
+                }
                 SystemApi::GetReactionStream(stream) => {
                     let _ = stream.send(ReactionData {
                         from: "0x1".to_owned(),
@@ -415,9 +531,13 @@ fn system_op_results_are_ordinary_objects() {
             const access = await ops.op_get_world_access("world.dcl.eth");
             const pins = await ops.op_read_map_pins_stream(await ops.op_get_map_pins_stream());
             const ban = await ops.op_read_platform_ban_stream(await ops.op_get_platform_ban_stream());
+            const checked = await ops.op_check_platform_ban();
+            const sceneBan = await ops.op_read_scene_ban_stream(await ops.op_get_scene_ban_stream());
             const reaction = await ops.op_read_reaction_stream(await ops.op_get_reaction_stream());
             return JSON.stringify([
-                access, plain(pins[0]), `${pins[0]}`, plain(ban), String(ban), plain(reaction), String(reaction),
+                access, plain(pins[0]), `${pins[0]}`, plain(ban), String(ban), plain(checked), checked.banned,
+                plain(sceneBan), sceneBan.scope,
+                plain(reaction), String(reaction),
             ]);
         })().then((x) => { globalThis.__outcome = x; }, (e) => { globalThis.__outcome = String(e); });
         "#
@@ -428,7 +548,7 @@ fn system_op_results_are_ordinary_objects() {
     let outcome = eval(&mut runtime, "globalThis.__outcome".to_owned()).unwrap();
     assert_eq!(
         outcome,
-        r#"["allowed",true,"[object Object]",true,"[object Object]",true,"[object Object]"]"#
+        r#"["allowed",true,"[object Object]",true,"[object Object]",true,true,true,"scene",true,"[object Object]"]"#
     );
 }
 

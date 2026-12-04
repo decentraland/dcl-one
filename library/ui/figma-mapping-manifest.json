@@ -1161,54 +1161,6 @@
       ]
     },
     {
-      "setId": "9373:1555",
-      "name": "CommunityCard",
-      "page": "",
-      "kind": "set",
-      "properties": {
-        "Property 1": {
-          "type": "VARIANT",
-          "default": "View",
-          "options": [
-            "View",
-            "Join",
-            "Loading",
-            "Hover"
-          ]
-        }
-      },
-      "variants": [
-        {
-          "id": "9373:1556",
-          "name": "Property 1=View",
-          "props": {
-            "Property 1": "View"
-          }
-        },
-        {
-          "id": "9373:1573",
-          "name": "Property 1=Hover",
-          "props": {
-            "Property 1": "Hover"
-          }
-        },
-        {
-          "id": "9373:1594",
-          "name": "Property 1=Loading",
-          "props": {
-            "Property 1": "Loading"
-          }
-        },
-        {
-          "id": "9373:1598",
-          "name": "Property 1=Join",
-          "props": {
-            "Property 1": "Join"
-          }
-        }
-      ]
-    },
-    {
       "setId": "9803:3823",
       "name": "ModeratonType",
       "page": "",
@@ -10503,6 +10455,116 @@
           "name": "Property 1=Left",
           "props": {
             "Property 1": "Left"
+          }
+        }
+      ]
+    },
+    {
+      "setId": "17135:296",
+      "name": "community-card",
+      "page": "Communities",
+      "kind": "set",
+      "properties": {
+        "access": {
+          "type": "VARIANT",
+          "default": "public",
+          "options": [
+            "public",
+            "private"
+          ]
+        },
+        "description#17135:24": {
+          "type": "TEXT",
+          "default": "Fured place pole scope anomalies meeting. Hiring field hard walk cats in the"
+        },
+        "name#17135:0": {
+          "type": "TEXT",
+          "default": "Community Name"
+        },
+        "owner#17135:8": {
+          "type": "TEXT",
+          "default": "by PlayerName"
+        },
+        "request": {
+          "type": "VARIANT",
+          "default": "none",
+          "options": [
+            "none",
+            "sent"
+          ]
+        },
+        "state": {
+          "type": "VARIANT",
+          "default": "default",
+          "options": [
+            "default",
+            "hover",
+            "loading"
+          ]
+        }
+      },
+      "variants": [
+        {
+          "id": "17135:151",
+          "name": "access=public, request=none, state=default",
+          "props": {
+            "access": "public",
+            "request": "none",
+            "state": "default"
+          }
+        },
+        {
+          "id": "17135:175",
+          "name": "access=public, request=none, state=hover",
+          "props": {
+            "access": "public",
+            "request": "none",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "17135:196",
+          "name": "access=private, request=none, state=default",
+          "props": {
+            "access": "private",
+            "request": "none",
+            "state": "default"
+          }
+        },
+        {
+          "id": "17135:219",
+          "name": "access=private, request=none, state=hover",
+          "props": {
+            "access": "private",
+            "request": "none",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "17135:240",
+          "name": "access=private, request=sent, state=default",
+          "props": {
+            "access": "private",
+            "request": "sent",
+            "state": "default"
+          }
+        },
+        {
+          "id": "17135:260",
+          "name": "access=private, request=sent, state=hover",
+          "props": {
+            "access": "private",
+            "request": "sent",
+            "state": "hover"
+          }
+        },
+        {
+          "id": "17135:281",
+          "name": "access=public, request=none, state=loading",
+          "props": {
+            "access": "public",
+            "request": "none",
+            "state": "loading"
           }
         }
       ]
