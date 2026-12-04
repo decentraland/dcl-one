@@ -39,6 +39,7 @@ function Chat({ raised = false }: { raised?: boolean }) {
 
 const scripts = () => Array.from(document.querySelectorAll<HTMLScriptElement>('script[data-intercom]'))
 const goIdle = () => act(() => idle.run.forEach(run => run()))
+const afterHandOff = () => act(() => new Promise(resolve => setTimeout(resolve, 0)))
 
 let intercom: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>
 
@@ -49,8 +50,9 @@ beforeEach(() => {
   intercom = vi.fn()
 })
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  await afterHandOff()
   for (const script of scripts()) script.remove()
   delete win.Intercom
   delete win.intercomSettings
@@ -97,7 +99,52 @@ describe('useHelpChat', () => {
     loadScript()
     await waitFor(() => expect(intercom).toHaveBeenCalledWith('boot', expect.anything()))
     unmount()
+    await afterHandOff()
     expect(intercom).toHaveBeenLastCalledWith('shutdown')
     expect(idle.cancelled).toBe(1)
+  })
+
+  it('should not shut the launcher down before the page has booted it', async () => {
+    const { unmount } = render(<Chat />)
+    unmount()
+    await afterHandOff()
+    expect(intercom).not.toHaveBeenCalled()
+    expect(idle.cancelled).toBe(1)
+  })
+
+  describe('when the visitor moves to another Create page', () => {
+    beforeEach(async () => {
+      const first = render(<Chat />)
+      goIdle()
+      loadScript()
+      await waitFor(() => expect(intercom).toHaveBeenCalledWith('boot', expect.anything()))
+      intercom.mockClear()
+      idle.run = []
+      first.unmount()
+    })
+
+    it('should keep the running session without waiting for the next page to go idle', async () => {
+      render(<Chat />)
+      await afterHandOff()
+      expect(idle.run).toHaveLength(0)
+      expect(intercom.mock.calls).toEqual([['update', { alignment: 'right', vertical_padding: 20 }]])
+    })
+
+    it('should lift the launcher for a full-screen page through the running session', async () => {
+      render(<Chat raised />)
+      await afterHandOff()
+      expect(intercom.mock.calls).toEqual([['update', { alignment: 'right', vertical_padding: 84 }]])
+    })
+  })
+
+  it('should lift the launcher without a new session when the page turns full-screen', async () => {
+    const view = render(<Chat />)
+    goIdle()
+    loadScript()
+    await waitFor(() => expect(intercom).toHaveBeenCalledWith('boot', expect.anything()))
+    intercom.mockClear()
+    view.rerender(<Chat raised />)
+    await afterHandOff()
+    expect(intercom.mock.calls).toEqual([['update', { alignment: 'right', vertical_padding: 84 }]])
   })
 })

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
@@ -22,10 +22,12 @@ const OTHER_WALLET = "0x" + "cd".repeat(20);
 type IntercomWindow = Window & { Intercom?: (...args: unknown[]) => void; intercomSettings?: unknown };
 const win = window as IntercomWindow;
 
-function Widget({ appId = APP_ID, wallet }: { appId?: string; wallet?: string | null }) {
-  useIntercom(appId, { alignment: "right" }, wallet);
+function Widget({ appId = APP_ID, wallet, padding }: { appId?: string; wallet?: string | null; padding?: number }) {
+  useIntercom(appId, { alignment: "right", vertical_padding: padding }, wallet);
   return null;
 }
+
+const afterHandOff = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
 const scripts = () => Array.from(document.querySelectorAll<HTMLScriptElement>("script[data-intercom]"));
 
@@ -42,8 +44,9 @@ beforeEach(() => {
   intercom = vi.fn();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await afterHandOff();
   for (const script of scripts()) script.remove();
   delete win.Intercom;
   delete win.intercomSettings;
@@ -107,6 +110,7 @@ describe("useIntercom", () => {
       loadScript(intercom);
       await waitFor(() => expect(intercom).toHaveBeenCalledWith("boot", expect.anything()));
       unmount();
+      await afterHandOff();
       expect(intercom).toHaveBeenLastCalledWith("shutdown");
     });
 
@@ -116,6 +120,7 @@ describe("useIntercom", () => {
         loadScript(intercom);
         await waitFor(() => expect(intercom).toHaveBeenCalledWith("boot", expect.anything()));
         first.unmount();
+        await afterHandOff();
         intercom.mockClear();
       });
 
@@ -131,6 +136,49 @@ describe("useIntercom", () => {
         await waitFor(() => expect(intercom).toHaveBeenCalledWith("boot", BOOT_SETTINGS));
         expect(scripts()).toHaveLength(1);
       });
+    });
+  });
+
+  describe("when a client navigation hands the session to the next page", () => {
+    it("should keep the session and move the launcher to the next page's place", async () => {
+      const first = render(<Widget padding={20} />);
+      loadScript(intercom);
+      await waitFor(() => expect(intercom).toHaveBeenCalledWith("boot", expect.objectContaining({ vertical_padding: 20 })));
+      intercom.mockClear();
+
+      first.unmount();
+      render(<Widget padding={84} />);
+      await afterHandOff();
+      expect(intercom.mock.calls).toEqual([["update", { alignment: "right", vertical_padding: 84 }]]);
+    });
+
+    it("should offer the chat at once when the session was already ready", async () => {
+      let available = false;
+      function Probe() {
+        available = useIntercom(APP_ID, { alignment: "right" }).chatAvailable;
+        return null;
+      }
+      const first = render(<Probe />);
+      loadScript(intercom);
+      await waitFor(() => expect(intercom).toHaveBeenCalledWith("boot", expect.anything()));
+      act(() => (intercom.mock.calls.find(([command]) => command === "ready")![1] as () => void)());
+      first.unmount();
+      available = false;
+      render(<Probe />);
+      expect(available).toBe(true);
+    });
+  });
+
+  describe("when the launcher's place changes after the boot", () => {
+    it("should update the running session instead of booting a new one", async () => {
+      const view = render(<Widget padding={20} />);
+      loadScript(intercom);
+      await waitFor(() => expect(intercom).toHaveBeenCalledWith("boot", expect.anything()));
+      intercom.mockClear();
+
+      view.rerender(<Widget padding={84} />);
+      await afterHandOff();
+      expect(intercom.mock.calls).toEqual([["update", { alignment: "right", vertical_padding: 84 }]]);
     });
   });
 

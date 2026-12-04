@@ -36,8 +36,10 @@ beforeEach(() => {
   user = userEvent.setup();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // Lets the unmounted page's chat session shut down before the next test.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   auth.address = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

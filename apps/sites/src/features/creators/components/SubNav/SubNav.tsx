@@ -55,6 +55,7 @@ export function SubNav({ landing = false }: Props) {
 
   const tabs = (
     <div className={styles.subnav} data-testid="subnav">
+      {landing && <div className={styles.field} aria-hidden />}
       {idle && (
         <Suspense fallback={null}>
           <CurationAvailability onChange={setIsCurator} />
@@ -74,7 +75,6 @@ export function SubNav({ landing = false }: Props) {
   if (!landing) return tabs
   return (
     <>
-      <div className={styles.field} aria-hidden />
       <div className={styles.topBarSpace} aria-hidden />
       {tabs}
       <div className={styles.heroOffset} aria-hidden />

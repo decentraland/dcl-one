@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
  * The Intercom chat widget, ported from decentraland/sites src/components/Intercom (IntercomWidget, Intercom). The
@@ -90,45 +90,97 @@ export function showIntercom(): boolean {
   return true;
 }
 
+type LiveSession = {
+  readonly key: string;
+  users: number;
+  ready: boolean;
+  readonly onReady: Set<() => void>;
+  shutdownTimer?: ReturnType<typeof setTimeout>;
+};
+
+// One messenger session for the page load: a page that leaves hands it to the next page that asks for the same
+// workspace and visitor, so a client navigation keeps an open conversation instead of shutting it down.
+let live: LiveSession | null = null;
+
+/** Whether a messenger session is running or being handed between pages. */
+export function intercomRunning(): boolean {
+  return live !== null;
+}
+
 /** Enable chat only after the workspace accepts this visitor's session. */
 export function useIntercom(appId: string, settings: IntercomSettings, wallet?: string | null) {
   const { alignment, vertical_padding } = settings;
-  const session = useMemo(
-    () => ({
-      app_id: appId,
-      alignment,
-      ...(vertical_padding === undefined ? {} : { vertical_padding }),
-      ...(wallet ? { Wallet: wallet } : {}),
-    }),
-    [appId, alignment, vertical_padding, wallet],
-  );
-  const [readySession, setReadySession] = useState<typeof session | null>(null);
+  const key = appId ? `${appId}\n${wallet ?? ""}` : "";
+  const placement = useRef<IntercomSettings>({});
+  const [readyKey, setReadyKey] = useState<string | null>(null);
+
+  // Declared first, so a page taking over a running session moves its launcher before the session is claimed.
   useEffect(() => {
-    if (!session.app_id) return;
+    placement.current = { alignment, ...(vertical_padding === undefined ? {} : { vertical_padding }) };
+    if (live && live.key === key) client()?.("update", placement.current);
+  }, [key, alignment, vertical_padding]);
+
+  useEffect(() => {
+    if (!key) return;
     let active = true;
-    loadIntercom(session.app_id, { alignment: session.alignment, vertical_padding: session.vertical_padding })
-      .then(() => {
-        const fn = client();
-        if (!active || !fn) return;
-        fn("ready", () => {
-          if (!active) return;
-          setReadySession(session);
+    let session: LiveSession | null = null;
+    const markReady = () => {
+      if (active) setReadyKey(key);
+    };
+    const claim = (target: LiveSession) => {
+      session = target;
+      target.users++;
+      if (target.ready) markReady();
+      else target.onReady.add(markReady);
+    };
+
+    clearTimeout(live?.shutdownTimer);
+    if (live) live.shutdownTimer = undefined;
+    if (live && live.key === key) {
+      claim(live);
+    } else {
+      if (live) {
+        client()?.("shutdown");
+        live = null;
+      }
+      loadIntercom(appId, placement.current)
+        .then(() => {
+          const fn = client();
+          if (!active || !fn) return;
+          if (live && live.key === key) return claim(live);
+          const booted: LiveSession = { key, users: 0, ready: false, onReady: new Set() };
+          live = booted;
+          claim(booted);
+          fn("ready", () => {
+            booted.ready = true;
+            booted.onReady.forEach((notify) => notify());
+          });
+          fn("boot", { app_id: appId, ...placement.current, ...(wallet ? { Wallet: wallet } : {}) });
+        })
+        .catch((error: unknown) => {
+          console.error("Could not render Intercom", error instanceof Error ? error.message : error);
         });
-        fn("boot", session);
-      })
-      .catch((error: unknown) => {
-        console.error("Could not render Intercom", error instanceof Error ? error.message : error);
-      });
+    }
     return () => {
       active = false;
-      client()?.("shutdown");
+      const leaving: LiveSession | null = session;
+      if (!leaving) return;
+      leaving.onReady.delete(markReady);
+      if (--leaving.users > 0) return;
+      // React runs the next page's effects before this timer, so a page that asks for the same session keeps it.
+      leaving.shutdownTimer = setTimeout(() => {
+        if (live !== leaving) return;
+        client()?.("shutdown");
+        live = null;
+      }, 0);
     };
-  }, [session]);
-  const chatAvailable = readySession === session;
+  }, [key]);
+
+  const chatAvailable = key !== "" && readyKey === key;
   const openMessenger = () => {
     if (!chatAvailable) return false;
     if (showIntercom()) return true;
-    setReadySession(null);
+    setReadyKey(null);
     return false;
   };
   return { chatAvailable, openMessenger };

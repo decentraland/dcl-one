@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import layout from "@/features/components/chrome/SitesLayout.module.css";
-import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
+import { createMemoryRouter, Link, Outlet, RouterProvider } from "react-router";
+import { useHelpChat } from "@/features/creators/hooks/useHelpChat";
 import { afterEach, expect, it, vi } from "vitest";
 
 vi.hoisted(() =>
@@ -16,18 +17,30 @@ vi.hoisted(() =>
 const landing = vi.hoisted(() => vi.fn((_props: { sid?: string; userId?: string }) => <h1>Create landing</h1>));
 vi.mock("@/features/create-landing/CreateLanding", () => ({ default: landing }));
 vi.mock("@/data/lib/shop/marketplace-access", () => ({ useMarketplaceHere: () => false }));
-vi.mock("@/features/creators/components/SubNav", () => ({ SubNav: () => null }));
+vi.mock("@/features/creators/components/SubNav", async () => {
+  const { Link } = await import("react-router");
+  return { SubNav: () => <Link to="/create/collections">Collections tab</Link> };
+});
 vi.mock("@/data/lib/creators/idle", () => ({ afterLoadIdle: (callback: () => void) => (callback(), () => {}) }));
 
 import CreateRoute from "./create._index";
 
-afterEach(() => {
+type IntercomWindow = Window & { Intercom?: (...args: unknown[]) => void };
+
+afterEach(async () => {
   cleanup();
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   for (const script of document.querySelectorAll("script[data-intercom]")) script.remove();
+  delete (window as IntercomWindow).Intercom;
   landing.mockClear();
 });
 
-function renderCreate(routeData: { sid?: string } | null) {
+function CollectionsStandIn() {
+  useHelpChat();
+  return <h1>Collections</h1>;
+}
+
+function renderCreate(routeData: { sid?: string } | null, initialEntry = "/create") {
   const router = createMemoryRouter(
     [
       {
@@ -42,10 +55,12 @@ function renderCreate(routeData: { sid?: string } | null) {
             loader: () => routeData,
             Component: () => <CreateRoute loaderData={routeData as never} params={{}} matches={[] as never} />,
           },
+          { path: "create/collections", Component: CollectionsStandIn },
+          { path: "elsewhere", Component: () => <Link to="/create">Create</Link> },
         ],
       },
     ],
-    { initialEntries: ["/create"] },
+    { initialEntries: [initialEntry] },
   );
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -84,9 +99,32 @@ it("renders the site footer", async () => {
   expect(await screen.findByRole("contentinfo")).toBeTruthy();
 });
 
-it("loads the help chat launcher once the page is idle, also after a client navigation", async () => {
+const intercomScripts = () =>
+  [...document.querySelectorAll<HTMLScriptElement>("script[data-intercom]")].map((script) => script.dataset.intercom);
+
+it("loads the help chat launcher once the page is idle", async () => {
   renderCreate(null);
-  await waitFor(() =>
-    expect([...document.querySelectorAll<HTMLScriptElement>("script[data-intercom]")].map((script) => script.dataset.intercom)).toEqual(["app-example123"]),
-  );
+  await waitFor(() => expect(intercomScripts()).toEqual(["app-example123"]));
+});
+
+it("loads the help chat launcher after a client navigation to the landing", async () => {
+  renderCreate(null, "/elsewhere");
+  (await screen.findByRole("link", { name: "Create" })).click();
+  await screen.findByRole("heading", { name: "Create landing" });
+  await waitFor(() => expect(intercomScripts()).toEqual(["app-example123"]));
+});
+
+it("keeps the help chat session when the visitor moves on to another Create page", async () => {
+  const intercom = vi.fn();
+  renderCreate(null);
+  await waitFor(() => expect(intercomScripts()).toHaveLength(1));
+  (window as IntercomWindow).Intercom = intercom;
+  document.querySelector("script[data-intercom]")!.dispatchEvent(new Event("load"));
+  await waitFor(() => expect(intercom).toHaveBeenCalledWith("boot", expect.anything()));
+  intercom.mockClear();
+
+  (await screen.findByRole("link", { name: "Collections tab" })).click();
+  await screen.findByRole("heading", { name: "Collections" });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(intercom.mock.calls.map(([command]) => command)).toEqual(["update"]);
 });
