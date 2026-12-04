@@ -196,7 +196,16 @@ a read. The `catalyst-jobs` crate is its only writer.
   one (an upstream call, a blob) keeps its own guard, and so does a pass that
   does not need a second process to go wrong.
 - `shop.chain_cursor.owner_generation` stays the fence of the chain index
-  projections, and `social.pulse_authority_generation` that of Pulse.
+  projections, and `social.pulse_authority_generation` that of Pulse. Four
+  chain index writes check neither, because a superseded process would write
+  the same thing: the collections gate's creation reads
+  (`shop.collection_seed`, fixed by the walked block's hash and written only
+  while the walk's owner generation and epoch are the ones read with it, a
+  proven row never replaced); the retirement of a completed Ethereum bid
+  refold checkpoint; the Amoy seed of `shop.sale_venue` (constants, existing
+  rows kept); and the curation repair's first backoff, bound to the scan it
+  began on, which can hold that scan back 30 seconds and never shortens a
+  longer backoff.
 - Jobs that make the check: `land-authz-index` in each range commit and in its
   fold, and `credits-usage-index` in each window commit. Both also advance
   their cursor (`land_authz.index_cursor`, `credits.usage_index_cursor`) only
@@ -217,6 +226,14 @@ a read. The `catalyst-jobs` crate is its only writer.
   the page inserts nothing, and an adoption that claims while a page is
   being written waits for it and adopts its rows. `explorer-denylist-mirror`
   checks it in the transaction that replaces `explore_api.denylist_users`.
+- The scheduled `communities-mirror` checks its generation before each write
+  transaction commits. This covers the page and its cursor, pass initialization,
+  error and completion records, thumbnail updates and the deactivation sweep.
+  Each transaction adds one keyed `FOR SHARE` read. The mirror fetches upstream
+  pages and probes thumbnails outside those transactions. A stale generation
+  stops the pass. A database error while storing a thumbnail leaves it for a
+  later pass. A failed page checkpoint leaves the last committed cursor available
+  for the next runner.
 - `explorer-map-grid` and `content-snapshots` write in transactions of the
   pool that make the check, not on the lease session: the grid's stored
   body and its `checked_at`, the snapshot request's acknowledgment
@@ -232,6 +249,56 @@ a read. The `catalyst-jobs` crate is its only writer.
   passes make no check. The process that runs fleet jobs is stopped before a
   newer one starts, also for a rollback.
 - Not imported: the TS import does not read or write this table.
+
+Operating the leases:
+
+- Replacing the process that runs fleet jobs: stop it, then start the new
+  one. Two such processes on one namespace are safe for every transaction
+  that makes the check, and the standby takes each lease at its next poll.
+  What the check does not cover can overlap for the pass in flight when the
+  lease moves: a request already on its way to an upstream, an email being
+  sent. A stopped process ends its session, so its locks are free at once;
+  one that lost only its session notices within about two keepalives.
+- Who holds what, from any session of the database:
+
+  ```sql
+  SELECT f.name, f.generation, f.backend_pid AS claimed_by, f.claimed_at,
+         l.pid AS held_by, a.client_addr, a.backend_start
+  FROM ops.job_lease_fence f
+  LEFT JOIN pg_locks l
+         ON l.locktype = 'advisory' AND l.granted AND l.objsubid = 2
+        AND l.database = (SELECT oid FROM pg_database
+                          WHERE datname = current_database())
+        AND l.classid = hashtext(f.namespace)::oid
+        AND l.objid = f.name_hash::oid
+  LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+  WHERE f.namespace = 'catalyst'
+  ORDER BY f.name;
+  ```
+
+  `held_by` is empty while a job waits out a retry after a failed pass, and
+  for a name nobody runs. A healthy fleet shows one `held_by` per
+  process that runs fleet jobs, equal to `claimed_by` on the rows it holds.
+- A takeover raises `generation` on every lease the new holder takes, and so
+  does a retry after a failed pass; the value only says which claim is the
+  latest. Each process reports `dcl_job_leases_held` and
+  `dcl_job_lease_session_faults_total{reason}`, and logs `lease acquired` and
+  `lease lost; stopping and standing by` per job.
+- A pass refused by the check fails with an error that says the lease was
+  taken again. One such failure per running pass is what a takeover looks
+  like. Refusals that repeat on a process that reports its leases held mean
+  another process is claiming the same names: check that every process uses
+  one `JOB_LEASE_NAMESPACE` and that none reaches the database through a
+  pooler in transaction mode.
+- Covered by tests: two `catalyst index` processes over one database, where
+  the standby claims nothing, a killed holder's leases are claimed by the
+  other process and a lost lease session is claimed again
+  (`tests/fleet_lease_takeover.rs`); a pass whose lease session died after
+  its read, refused once the other instance wrote
+  (`a_pass_whose_lease_session_died_mid_pass_writes_nothing_after_the_takeover`
+  in `catalyst-jobs`); and one stale-fence test per fenced job. The credits
+  revocation send, which claims its row before it transmits and does not use
+  the fence, has `overlapping_passes_over_one_pending_row_send_once`.
 
 Shop mirrors and the fence:
 
@@ -252,6 +319,23 @@ Shop mirrors and the fence:
   mid-rebuild, and two swaps never interleave.
 - Workload: one keyed `FOR SHARE` read per mirrored page, per state save and
   per swap.
+
+Presence and place maintenance:
+
+- `presence-collector` checks the fence in the snapshot's transaction, and
+  its pass ends once its token is cancelled (the lease was lost, or the
+  process is stopping): it stops reading its sources and records nothing. A
+  second snapshot of the same moment, beside the one the process holding the
+  lease records, would weigh that moment twice in the day's averages. A pass
+  cancelled after its snapshot skips the daily rollup and the retention sweep.
+  Workload: one keyed `FOR SHARE` read per snapshot.
+- `comms-place-maintenance` does not use the fence. Each removal's cleanup
+  locks its `explore.place_removal_pending` row and commits `cleaned_at` with
+  the work, and each notice moves `recipient_cursor` only from the value it
+  read, so a second pass repeats nothing committed. A cancelled pass starts no
+  further removal, sends no further notice and adds no retry delay; what it
+  leaves stays due for the process that holds the lease.
+
 Worlds jobs and the fence:
 
 - `worlds-content-mirror` checks it in every transaction of a pass: the
@@ -272,8 +356,12 @@ Worlds jobs and the fence:
   any transaction, so one already on its way when the lease moves still
   arrives. A row of `worlds.forward_outbox` is also not claimed while another
   row of the same world and target is `sending`, claimed less than half the
-  upstream's five-minute window ago (2.5 min): the upstream applies the last
-  publish it receives, so a world's rows go one at a time. The bound is below
+  upstream's five-minute window ago (2.5 min), so a world's rows go one at a
+  time. The upstream's source (`decentraland/worlds-content-server` at
+  `ebbf8d4`) refuses a scene when a deployed one with a greater entity
+  timestamp, ties broken by entity id, holds any of its parcels, under a lock
+  per world; that covers publishes of overlapping parcels, read from the
+  source and not checked against the server that runs. The bound is below
   the claim's own 15 minutes because a worker that died with its claim must
   not hold the world's next publish until its signature is too old; a send
   still in flight past the bound can therefore arrive after a newer one. The
@@ -4004,6 +4092,16 @@ studio's own checks) and the admin list
 (`GET /credits/admin/flags`, by address or paged by `flagged_at`). Rows are
 small and few: a flag per wallet reported.
 
+The listener checks its lease's fence ("Fleet job leases") in each flag and
+unflag transaction. A listener whose lease another process took stays
+subscribed until it notices, and both would apply each notification: two audit
+rows, and a flag possibly committed after the unflag that followed it. The
+stale listener rolls back the refused write and drops its subscription. The job
+backs off and returns to standby until it can acquire the lease again. Neither
+listener applies a notification that commits between the new holder's claim
+and its `LISTEN`, as happens when no listener is up. The admin routes take no
+lease and make no check. Workload: one keyed `FOR SHARE` read per notification.
+
 The channel's writers are whoever can connect: Postgres grants no privilege on
 `NOTIFY`, so every role of the database can raise or release a flag, and the
 listener applies it as an audited admin action. The roles are the node's own
@@ -5240,6 +5338,22 @@ The fold upgrades prior publications in the same fenced transaction as the new m
 
 A wearable or emote filter on `/v1/sales` requires a published items source. The page and its total include sales whose item proves a requested category. A sale without category evidence remains in unfiltered history. In mirror mode, a newly created item can appear after a later items pass. Wearable requests that include Ethereum also require its collections source. Ethereum v1 resales use the token's latest Issue at or before execution and the published v1 collection and wearable item to classify the sale.
 
+Category pages with a buyer, seller, contract, token ID or item ID start with the matching ledger rows and classify those rows for both the page and the count. Other category pages use the time and price indexes on `shop.sale_category`. Each requested category and network contributes at most `skip + first` matching sale keys below its publication height. Sale type and price or time ranges can require examining additional keys to find those matches. Ties use the public sale ID. The count can use the narrower category and publication-height index. It stops at the request's existing count cap (5,000 on the first page). The reader resolves sellers and builds the response on the same repeatable-read snapshot. Ethereum v1 keys require the current collections and items evidence on that snapshot. An Issue queues token sales from its log position forward. A change above the publication does not delay a read of the published prefix. Before opening its repeatable-read snapshot, a category request takes access-share locks on the classification, payment and page sources. Inserts, updates and deletes proceed concurrently. The reader waits up to 250 ms per conflicting lock so a short autovacuum tail truncation can finish. A longer exclusive maintenance lock returns 503 sales-index. A truncate arriving during the read waits for the page and count to finish.
+
+On a busy existing database, operators can prebuild the two source indexes before schema migration. Run each statement outside a transaction and confirm both indexes are valid before starting the migration. The object pass creates the ordered indexes on the new, empty category table.
+
+```sql
+CREATE INDEX CONCURRENTLY sale_asset_category_contract
+    ON shop.sale_asset(network,contract_address,block_number,log_index) WHERE price>0;
+CREATE INDEX CONCURRENTLY nft_event_sale_issue
+    ON shop.nft_event(network,contract_address,token_id,block_number DESC,log_index DESC)
+    WHERE kind='issue_v1';
+```
+
+The per-network `sale-categories-ethereum` and `sale-categories-matic` jobs start with the mainnet sales walkers. An existing database starts scanning the ledger at its beginning. Source writes record changed executions in `shop.sale_category_dirty` in their own transaction, including writes from an older binary. The collections projection upserts retained items. A normal mint updates supply and leaves the item classification current. An older writer that deletes and reinserts the same item classification in one transaction cancels only the scan that it created. Previously committed invalidations remain durable. When the writer sees no priced sale for an item, its receipt also records the classification generation for its item bucket in the same snapshot. The classifier stamps the affected buckets in the statement that reads the assets. The reader can reuse the proof until a classification touches the same bucket. There are at most 4,096 buckets per network. The worker uses READ COMMITTED so classification sees catalogue commits made while it waited for the preceding worker. A concurrent sale remains covered by its own dirty execution or by the changed generation. Selective ledger reads can serve while category scans are pending. Item-type changes restart the affected item, Ethereum Issue changes restart the token, and v1 proof replacements restart the contract in `shop.sale_category_scan`. The worker retires up to 512 unsold item scans together. It expands up to 512 positions per scan transaction, then replaces up to 512 queued records in a separate transaction. The two queue tables disable autovacuum tail truncation so routine vacuum can run alongside category readers. The empty-contract row records the initial scan's progress and stays marked complete. A restart resumes from committed positions. The ordinary sales publication and the raw walkers can advance between batches.
+
+The reader checks pending catalogue scopes together against the published ledger on its snapshot. Unsold items and item keys already classified with the current type leave the page available. Up to 128 distinct affected executions across both networks are reclassified for both the page and the count. More affected executions return `503 sales-index` until the worker catches up. Truncating a source records a full rescan in the source transaction. The worker visits retained keys as well as current sale positions so it can remove keys with no surviving execution. Unfiltered sale pages continue to use the sales ledger during this interval.
+
 A wallet-filtered sale with an unresolved seller withholds a response only when indexed evidence ties that wallet to the sale. Candidates come from the asset, the consideration beneficiary for its line, the item or collection creator, collection seeds and published creatorship transfers. An unresolved sale without a candidate stays out of address lookups. An unfiltered sales page that contains it returns HTTP 503. The fold logs a warning with the count of sales without a candidate on the days it recomputed.
 
 `/v1/sales/royalties` reads a creator's published, priced resales and settled royalty legs in one snapshot. The route sums the proven payouts in wei and returns a collector address when one address received a positive royalty. Zero-royalty sales and payments split across several recipients carry a null collector. The sales ledger excludes bundles without an attributable per-asset price from the public sale set. An unresolved settlement in the requested window makes the whole read unavailable. The total sale count and royalty sum cover the window regardless of pagination.
@@ -6013,6 +6127,19 @@ and can keep failing until the fold ends. Before publishing, the sales
 ledger locks `collections`, `nft`, `sales` and `trade_events` cursors in
 that order. It can block on a fold while holding earlier cursor locks,
 which delays those walkers as well.
+
+The NFT fold's transaction also sets `plan_cache_mode = force_custom_plan`,
+so each of its statements is planned for its own `since`:
+- the pre-count of touched keys;
+- the ownership and order folds;
+- the legacy order fold;
+- the LAND data fold.
+
+Without it, a statement prepared on a pooled connection may switch to a
+generic plan. That plan cannot see the bound, so it scans every
+`shop.nft_event` row: 17.5 s for the pre-count on the dev database, against
+0.1 ms planned for its values. See the
+[NFT fold measurement](METRICS.md#nft-fold-custom-plans-2026-12-03).
 
 **Binding.** `chain_id` is the chain the history was read from, as the
 source proved it at the claim. The walk checks the source's chain every

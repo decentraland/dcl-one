@@ -1,8 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock, type MockInstance } from 'vitest'
+import { clearPlacesCache } from '@explorer-core/features/places/placesApi'
+import * as analytics from '@explorer-core/lib/analytics'
 import { setPlaceLike } from '@explorer-core/features/map/mapApi'
 import type { EngineSession } from '../../features/session/useEngineSession'
 import { PlaceCard } from '../../features/places/PlaceCard'
+import { PlacesPage } from '../../features/places/PlacesPage'
 import { SessionProvider } from '../../features/session/SessionContext'
 import { fakeSession } from '../harness'
 
@@ -98,5 +102,57 @@ describe('Places browser cards', () => {
     expect(onPick).toHaveBeenCalledOnce()
     expect(screen.queryByRole('button', { name: 'Share' })).toBeNull()
     expect(session.places.worldAccess).not.toHaveBeenCalled()
+  })
+})
+
+describe('when the startup lobby opens the recent Places grid', () => {
+  const scene = { ...parcel, image: 'https://example.org/plaza.png', contact_name: 'Creator' }
+  const places = { open: true, close: vi.fn(), toggle: vi.fn() }
+  let teleport: Mock<(x: number, y: number) => 'sent'>
+  let closeLobbyPlaces: Mock<() => void>
+  let track: MockInstance<typeof analytics.track>
+
+  beforeEach(() => {
+    clearPlacesCache()
+    vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify({
+      ok: true,
+      total: url.includes('/worlds') ? 0 : 1,
+      data: url.includes('/worlds') ? [] : [scene]
+    })))))
+    track = vi.spyOn(analytics, 'track').mockImplementation(() => undefined)
+    teleport = vi.fn(() => 'sent' as const)
+    closeLobbyPlaces = vi.fn()
+    const session = { ...fakeSession(), phase: 'lobby' as const }
+    render(
+      <SessionProvider value={session}>
+        <PlacesPage
+          places={places}
+          profile={session.profile}
+          compact={{ onTravel: closeLobbyPlaces }}
+          onNavigate={vi.fn()}
+          onTeleport={teleport}
+          onVisitWorld={() => 'refused'}
+        />
+      </SessionProvider>
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('should attribute direct travel to the lobby section without recording a detail open', async () => {
+    await userEvent.click(screen.getByRole('tab', { name: 'Recent' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Jump in to Plaza' }))
+    expect(teleport).toHaveBeenCalledOnce()
+    expect(closeLobbyPlaces).toHaveBeenCalledOnce()
+    expect(track).toHaveBeenCalledWith('place_jumped_in', expect.objectContaining({
+      place_id: parcel.id,
+      source: 'lobby',
+      from_section: 'places_recent',
+      is_startup: true
+    }))
+    expect(track).not.toHaveBeenCalledWith('place_card_clicked', expect.anything())
   })
 })
