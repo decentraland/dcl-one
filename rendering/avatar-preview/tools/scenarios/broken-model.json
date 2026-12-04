@@ -61,6 +61,15 @@
         "emote",
         "getLength"
       ]
+    },
+    {
+      "probe": "(() => { window.__mark = window.__messages.length; return true; })()"
+    },
+    {
+      "probe": "(() => { window.__sentAt = performance.now(); window.postMessage({ type: 'update', payload: { options: { urns: ['urn:decentraland:off-chain:base-avatars:blue_bandana'], emote: 'urn:decentraland:off-chain:base-emotes:preview-broken-emote' } } }, '*'); return true; })()"
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const got = window.__messages.slice(window.__mark).find((m) => m.type === 'load' || m.type === 'error'); if (got) { const at = performance.now() - window.__sentAt; setTimeout(() => done({ types: window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error').map((m) => m.type), within6s: at < 6000 }), 3000); } else if (Date.now() - start > 30000) done({ types: [], within6s: false }); else setTimeout(tick, 50); }; tick(); })"
     }
   ],
   "expect": [
@@ -111,6 +120,15 @@
       "step": 8,
       "equals": {
         "type": "load",
+        "within6s": true
+      }
+    },
+    {
+      "step": 17,
+      "equals": {
+        "types": [
+          "load"
+        ],
         "within6s": true
       }
     }

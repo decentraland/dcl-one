@@ -503,6 +503,7 @@ async function resolveBuilder(o, peer) {
       hideFace: !!o.disableFace,
     },
     itemEmote: local.find((i) => i.isEmote)?.urn ?? null,
+    emoteOwn: true,
     solo: null,
     locked: false,
   };
@@ -523,6 +524,7 @@ async function resolveProfile(o, peer) {
       hideFace: !!o.disableFace,
     },
     itemEmote: null,
+    emoteOwn: false,
     solo: null,
     locked: false,
   };
@@ -572,7 +574,10 @@ async function resolveOutfit(o) {
   outfit.forceRender = [...new Set(worn.map((i) => i.category).filter(Boolean))];
   outfit.hideFace = !!o.disableFace;
   for (const k of ['skin', 'hair', 'eyes']) if (outfit[k] && !outfit[k].startsWith('#')) outfit[k] = '#' + outfit[k];
-  return { outfit, itemEmote, solo, locked };
+  // the emote is the previewed item, whose model failing is an `error`, only by the same rule as a
+  // wearable; among other named items it is a piece of an outfit
+  const emoteOwn = !!itemEmote && ownItems(drafts, named, items).includes(itemEmote);
+  return { outfit, itemEmote, emoteOwn, solo, locked };
 }
 
 // an emote option: an item's urn, a base emote name, or nothing playable (idle). A named default
@@ -749,7 +754,7 @@ async function apply() {
     state.loadSent = false;
     state.heldEvents = [];
     ui.loading(true, o);
-    const { outfit, itemEmote, solo, locked } = await resolveOutfit(o);
+    const { outfit, itemEmote, emoteOwn, solo, locked } = await resolveOutfit(o);
     state.itemEmote = itemEmote;
     state.solo = solo;
     state.locked = locked;
@@ -790,7 +795,7 @@ async function apply() {
     if (urn) {
       state.emote.urn = urn;
       // `item`: the emote is the previewed item, whose model failing is an `error` in place of `load`
-      command({ op: 'emote', urn, loop: false, item: !!itemEmote && urn === itemEmote });
+      command({ op: 'emote', urn, loop: false, item: emoteOwn && urn === itemEmote });
     } else if (state.emote.urn) {
       // an update that no longer names an emote: the engine keeps playing the last one until told
       state.emote.urn = null;
