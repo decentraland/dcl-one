@@ -200,6 +200,38 @@ test('on the step a jump leaves a steep face, and while an air jump holds the he
   }
 })
 
+test('a jump off a steep face within the coyote time keeps a push of the same tick, as a jump off the ground does', () => {
+  const t = 1
+  // the jump's reply and pushes' speed with a push of `push` on its tick, less those with none
+  const gain = (onGround: boolean, start: Partial<VState>, slope: Slope, push: number) => {
+    const run = (p: number) => {
+      initParameters(undefined, undefined)
+      beginTick(DT, DT)
+      const s = initialVState()
+      Object.assign(s, { t, t0: t - DT, triggerT: t }, start)
+      const reply = verticalTick(s, p, onGround, false, false, false, false, DT, DT, slope)
+      assert.ok(s.launched, 'the jump launches')
+      return { reply, ve: s.ve }
+    }
+    const pushed = run(push)
+    const none = run(0)
+    return { reply: pushed.reply - none.reply, ve: pushed.ve - none.ve }
+  }
+  // standing on the ground; sliding down the face, last on the ground within the coyote time
+  const ground = (push: number) => gain(true, { lastGroundedEnd: t }, noSlope(), push)
+  const face = (push: number) => gain(false, { vy: -1, vg: -1, lastGroundedEnd: t - 0.05 }, on(60), push)
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-9
+  // a hit down arrives at once on both
+  for (const k of ['reply', 've'] as const) {
+    assert.ok(near(face(-3)[k], -3) && near(ground(-3)[k], -3), `${k}: ${face(-3)[k]} off the face, ${ground(-3)[k]} off the ground`)
+  }
+  // a hit up leaves the pushes the same speed; off the face the part up to gravity over the tick acts over the step as
+  // a force against gravity, as in the air, so the reply carries half of it, and the rest arrives at once
+  assert.ok(near(face(5).ve, 5) && near(ground(5).ve, 5), `${face(5).ve} off the face, ${ground(5).ve} off the ground`)
+  assert.ok(near(ground(5).reply, 5), `${ground(5).reply} off the ground`)
+  assert.ok(near(face(5).reply, 5 - 0.5 * G * DT), `${face(5).reply} off the face, not ${5 - 0.5 * G * DT}`)
+})
+
 test('with the jump key held, a steady force up stronger than the held gravity slows the slide down a steep face', () => {
   initParameters(undefined, undefined)
   const s = initialVState()
