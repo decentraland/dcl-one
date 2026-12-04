@@ -159,6 +159,17 @@ Four problems follow:
     before its body is read. A `cache/` namespace has a size bound and
     evicts; a `tmp/` entry belongs to one request or job and is swept once
     older than its window.
+  - *A directory's entries are bounded.* A blob tree spreads its files
+    over `<shard>` directories. A `files/` or `cache/` namespace states
+    the most entries one of its directories can hold: the imposter
+    archives are bounded by the map's tiles for each level. A namespace
+    with no such bound is stored by the storage crate as `<shard>/<key>`,
+    with the blob trees' shard function, and its key and the route that
+    serves it stay as they are. The asset-bundle cache is one: its keys
+    are the origin's paths, which put every bundle of a version and every
+    manifest in one directory. A `cache/` namespace is also bounded in
+    entries as well as bytes, since many small files exhaust a
+    filesystem's inodes before they reach a size bound.
   - *Names are stable and unknown files stay.* A namespace is never reused
     for other data, and no code deletes a directory or file it doesn't
     recognize.
@@ -190,6 +201,8 @@ Four problems follow:
   defaults under one of the two roots, renamed to the suffix rule.
 - The imposter store's queue, staging and quarantine leave the directory
   that holds its archives.
+- The asset-bundle cache is stored in shards and gains a bound on its
+  entries. It starts empty in its namespace, as any cache may.
 - Pulse runs as its own process with a local root of its own, which holds
   its journal.
 - Deployments that mount several volumes mount one, or keep the overrides.
