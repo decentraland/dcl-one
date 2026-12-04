@@ -769,6 +769,7 @@ class InventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
             directory = Path(temporary)
             fixture = ("printf '%s\\n' 'test x::late has been running for over 60 seconds' 'test x::late ... ok' "
+                       "'test z::panics has been running for over 60 seconds' 'test z::panics - should panic ... ok' "
                        "'test y::stuck has been running for over 60 seconds'\nexec sleep 60\n")
             out, err = self.run_binary(directory, fixture, "1").communicate(timeout=30)
             self.assertIn("ran past the 1s deadline; unfinished tests: y::stuck\n", out, err)
@@ -778,7 +779,7 @@ class InventoryTests(unittest.TestCase):
             directory = Path(temporary)
             fixture = "printf 'test a::one ... ok\\ntest b::two ... '\nexec sleep 60\n"
             out, err = self.run_binary(directory, fixture, "1").communicate(timeout=30)
-            self.assertIn("ran past the 1s deadline; unfinished tests: b::two\n", out, err)
+            self.assertIn("\ncatalyst-test: fixture ran past the 1s deadline; unfinished tests: b::two\n", out, err)
 
     def test_a_passing_binary_leaves_no_watchdog_behind(self):
         with tempfile.TemporaryDirectory(prefix="deadline-binary-") as temporary:
