@@ -191,9 +191,9 @@ describe("fetchProfileCreations", () => {
       json.mockResolvedValueOnce({ data: [item({ price: "0" })], total: 1 });
     });
 
-    it("should leave the item without a price, since the item catalogue names no resale", async () => {
+    it("should say its resales are unknown, since the item catalogue names none", async () => {
       const { items } = await read();
-      expect(items[0]?.payment).toEqual({ kind: "none" });
+      expect(items[0]?.payment).toEqual({ kind: "resalesUnknown" });
     });
   });
 
@@ -202,7 +202,18 @@ describe("fetchProfileCreations", () => {
       json.mockResolvedValueOnce({ data: [item({ available: 0 })], total: 1 });
     });
 
-    it("should give it no price, though the catalogue still marks it on sale", async () => {
+    it("should say its resales are unknown, though the catalogue still marks it on sale", async () => {
+      const { items } = await read();
+      expect(items[0]?.payment).toEqual({ kind: "resalesUnknown" });
+    });
+  });
+
+  describe("when a row says the item has no resale", () => {
+    beforeEach(() => {
+      json.mockResolvedValueOnce({ data: [item({ available: 0, minListingPrice: null })], total: 1 });
+    });
+
+    it("should say it is not for sale", async () => {
       const { items } = await read();
       expect(items[0]?.payment).toEqual({ kind: "none" });
     });
@@ -236,14 +247,14 @@ describe("fetchProfileCreations", () => {
     });
   });
 
-  describe("when the item is delisted with no listing", () => {
+  describe("when the item is delisted", () => {
     beforeEach(() => {
       json.mockResolvedValueOnce({ data: [item({ isOnSale: false })], total: 1 });
     });
 
-    it("should give it no price, though the catalogue keeps its old one", async () => {
+    it("should not price it by the mint price the catalogue keeps, and leave its resales unknown", async () => {
       const { items } = await read();
-      expect(items[0]?.payment).toEqual({ kind: "none" });
+      expect(items[0]?.payment).toEqual({ kind: "resalesUnknown" });
     });
   });
 
