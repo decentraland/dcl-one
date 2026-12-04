@@ -867,8 +867,8 @@ async fn an_idle_spare_is_not_held_to_the_memory_cap() {
 }
 
 #[tokio::test]
-async fn per_scene_shutdown_waits_for_startup_cleanup() {
-    let (launcher, _launched) = FakeLauncher::new();
+async fn per_scene_shutdown_waits_for_startup_cleanup_and_final_errors() {
+    let (launcher, mut launched) = FakeLauncher::new();
     let pool = HostPool::new(
         HostOptions {
             placement: Placement::PerScene,
@@ -878,6 +878,14 @@ async fn per_scene_shutdown_waits_for_startup_cleanup() {
         Box::new(FakeMemory::default()),
         true,
     );
+    // Hold the only response slot so a host that was ready cannot finish reporting its loss.
+    let (lost_responses, mut lost_receiver) = tokio::sync::mpsc::channel(1);
+    let held = lost_responses.reserve().await.unwrap();
+    let _lost_scene = place(&pool, &lost_responses, [6]);
+    let (_, host) = next_host(&mut launched).await;
+    drop(host);
+    eventually(|| !pool.drain_exits().is_empty()).await;
+
     let (responses, mut receiver) = scene_response_channel();
     let (started, wait_for_start) = oneshot::channel();
     let (cancelled, wait_for_cancel) = oneshot::channel();
@@ -909,6 +917,15 @@ async fn per_scene_shutdown_waits_for_startup_cleanup() {
 
     cleaned.send(()).unwrap();
     assert_eq!(spawn_failures(&mut receiver, 1).await, [scene_id(1)].into());
+    assert!(
+        tokio::time::timeout(QUIET, eventually(|| pool.shutdown_ready()))
+            .await
+            .is_err()
+    );
+    drop(held);
+    let (scene, error) = delivered(&mut lost_receiver).await;
+    assert_eq!(scene, scene_id(6));
+    assert!(is_error_starting_with(&error, "scene host exited"));
     eventually(|| pool.shutdown_ready()).await;
     assert_eq!(pool.drain_exits().len(), 4);
 }

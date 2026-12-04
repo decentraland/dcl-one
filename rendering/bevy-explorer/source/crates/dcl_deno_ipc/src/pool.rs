@@ -696,7 +696,8 @@ struct PoolEvents {
 
 #[derive(Default)]
 struct PoolAvailability {
-    starting_hosts: usize,
+    // Includes launches, ready hosts and hosts still delivering their final scene errors.
+    active_hosts: usize,
     ready_hosts: usize,
     failed_spawns: u32,
 }
@@ -729,7 +730,7 @@ impl PoolEvents {
         if *self.shutdown.borrow() {
             return Err(anyhow!("scene host pool is shutting down"));
         }
-        availability.starting_hosts += 1;
+        availability.active_hosts += 1;
         Ok(())
     }
 
@@ -739,7 +740,6 @@ impl PoolEvents {
         if *self.shutdown.borrow() {
             return false;
         }
-        availability.starting_hosts -= 1;
         availability.ready_hosts += 1;
         availability.failed_spawns = 0;
         true
@@ -754,13 +754,13 @@ impl PoolEvents {
         }
     }
 
-    fn finish_start(&self) {
-        self.availability.lock().unwrap().starting_hosts -= 1;
+    fn finish_host(&self) {
+        self.availability.lock().unwrap().active_hosts -= 1;
     }
 
     fn shutdown_ready(&self) -> bool {
         let availability = self.availability.lock().unwrap();
-        *self.shutdown.borrow() && availability.starting_hosts == 0
+        *self.shutdown.borrow() && availability.active_hosts == 0
     }
 
     fn record_loss(
@@ -985,7 +985,7 @@ impl HostPool {
             let lost = host.scenes.lock().unwrap().close();
             self.events
                 .record_loss(&lost, HostStatus::default(), HostExitReason::Spawn);
-            self.events.finish_start();
+            self.events.finish_host();
             return Err(e).context("start a scene host thread");
         }
         Ok(HostEntry {
@@ -1080,7 +1080,7 @@ impl HostThread {
                 self.host.set_state(HostState::Lost);
                 if let Some(ready) = ready {
                     let _ = ready.send(Err(e));
-                    self.events.finish_start();
+                    self.events.finish_host();
                     return;
                 }
                 self.events.spawn_failed();
@@ -1089,7 +1089,7 @@ impl HostThread {
                     HostExitReason::Spawn,
                     "scene host failed to start".to_owned(),
                 );
-                self.events.finish_start();
+                self.events.finish_host();
                 return;
             }
         };
@@ -1103,7 +1103,7 @@ impl HostThread {
                 HostExitReason::Spawn,
                 "scene host startup cancelled".to_owned(),
             );
-            self.events.finish_start();
+            self.events.finish_host();
             return;
         }
         *self.host.pid.lock().unwrap() = link.process.id();
@@ -1159,6 +1159,7 @@ impl HostThread {
                 }
             }
         }
+        self.events.finish_host();
     }
 
     // Reports the host's live scenes as lost: the record first, so it is there by the time a
@@ -1217,7 +1218,7 @@ pub fn init_runtime_with(options: HostOptions) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether the orchestrated per-scene pool gave up and finished cleaning up its starts.
+/// Whether the per-scene pool gave up and every host finished cleanup and loss reporting.
 pub fn host_pool_shutdown_ready() -> bool {
     POOL.read()
         .unwrap()
