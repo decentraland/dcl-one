@@ -44,6 +44,7 @@ export const exclusions: readonly Exclusion[] = [
   },
   {
     name: 'SectionSubnav',
-    reason: "App chrome sub nav; it paints over the host page's field and reacts to the page's scroll."
+    reason:
+      "App chrome sub nav; it paints over the host page's field and reacts to the page's scroll."
   }
 ]

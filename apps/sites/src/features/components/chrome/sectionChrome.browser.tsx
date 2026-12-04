@@ -1,7 +1,6 @@
 import "@dcl/one-ui/foundations/colors/colors.css";
 import { createRoot } from "react-dom/client";
-import SiteLayout from "@dcl/one-ui/components/AppChrome/SiteLayout";
-import SectionSubnav from "@dcl/one-ui/components/AppChrome/SectionSubnav";
+import { SectionSubnav, SiteLayout } from "@dcl/one-ui";
 import layout from "./SitesLayout.module.css";
 import topBar from "./SitesTopBar.module.css";
 
