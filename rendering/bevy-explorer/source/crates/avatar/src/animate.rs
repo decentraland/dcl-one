@@ -2752,7 +2752,7 @@ mod prop_tests {
             .register_type::<Mesh3d>()
             .register_type::<MeshMaterial3d<StandardMaterial>>()
             .register_type::<VisibilityClass>()
-            .add_systems(Update, (play_current_emote, play_masked_emote));
+            .add_systems(Update, play_systems());
         let world = app.world_mut();
 
         let mesh = world.resource_mut::<Assets<Mesh>>().add(
@@ -2803,7 +2803,12 @@ mod prop_tests {
 
     /// An avatar with `bounds` playing the prop emote, on the upper body when `upper_body`. It is
     /// the player's own when `primary`.
-    fn spawn_prop_avatar(world: &mut World, bounds: SceneBounds, primary: bool, upper_body: bool) {
+    fn spawn_prop_avatar(
+        world: &mut World,
+        bounds: SceneBounds,
+        primary: bool,
+        upper_body: bool,
+    ) -> Entity {
         use crate::tests::{render_definition, TEST_BODY_SHAPE};
 
         let playback = EmotePlayback {
@@ -2847,6 +2852,7 @@ mod prop_tests {
             },
             ChildOf(avatar),
         ));
+        avatar
     }
 
     fn prop_material(app: &App, mesh: Entity) -> &SceneMaterial {
@@ -2993,6 +2999,45 @@ mod prop_tests {
         }
     }
 
+    /// the scene material `avatar`'s prop draws its mesh `name` with
+    fn avatars_prop_material(
+        app: &mut App,
+        avatar: Entity,
+        name: &str,
+    ) -> (AssetId<SceneMaterial>, scene_material::SceneBoundData) {
+        let mut meshes = app.world_mut().query::<(Entity, &Name)>();
+        let world = app.world();
+        let mesh = meshes
+            .iter(world)
+            .filter(|(_, n)| n.as_str() == name)
+            .map(|(mesh, _)| mesh)
+            .find(|mesh| {
+                std::iter::successors(Some(*mesh), |ent| {
+                    world.get::<ChildOf>(*ent).map(ChildOf::parent)
+                })
+                .any(|ent| ent == avatar)
+            })
+            .expect("the avatar's prop is spawned");
+        let id = world
+            .get::<MeshMaterial3d<SceneMaterial>>(mesh)
+            .expect("a prop mesh is drawn with a scene material")
+            .id();
+        (id, prop_material(app, mesh).extension.data)
+    }
+
+    /// what a prop drawn within `bounds`, `oob` metres of out-of-bounds geometry shown, is
+    /// clipped and faded by
+    fn prop_bound(bounds: &SceneBounds, oob: f32) -> scene_material::SceneBoundData {
+        use scene_material::{SceneBoundData, SCENE_DITHER_CAPSULE};
+
+        let scene = SceneBound::new(bounds, oob).data;
+        SceneBoundData {
+            flags: scene.flags | SCENE_DITHER_CAPSULE,
+            base_opacity: AVATAR_DITHER_BASE_OPACITY,
+            ..scene
+        }
+    }
+
     #[test]
     fn avatars_with_the_same_bounds_share_their_props_scene_materials() {
         use scene_material::BoundRegion;
@@ -3000,10 +3045,11 @@ mod prop_tests {
         let (mut app, _) = prop_app(SceneBounds::unbounded(), false);
         let scene = SceneBounds::rect(&BoundRegion::new(IVec2::new(10, 10), IVec2::new(11, 12), 6));
         let world = app.world_mut();
-        spawn_prop_avatar(world, SceneBounds::unbounded(), false, false);
+        let unbounded = spawn_prop_avatar(world, SceneBounds::unbounded(), false, false);
         // the player's own prop differs only by its mesh tag
-        spawn_prop_avatar(world, SceneBounds::unbounded(), true, false);
-        spawn_prop_avatar(world, scene, false, false);
+        let player = spawn_prop_avatar(world, SceneBounds::unbounded(), true, false);
+        // a scene-placed avatar
+        let npc = spawn_prop_avatar(world, scene.clone(), false, false);
         app.update();
         app.update();
 
@@ -3021,6 +3067,40 @@ mod prop_tests {
             assert_eq!(materials(&mut app, name).len(), 2, "{name}");
         }
         assert_eq!(app.world().resource::<Assets<SceneMaterial>>().len(), 4);
+
+        // each avatar's prop is drawn with the material of its own bounds
+        let oob = app.world().resource::<AppConfig>().graphics.oob;
+        for name in ["Glider", "Trim"] {
+            let shared = avatars_prop_material(&mut app, unbounded, name);
+            assert_eq!(
+                shared.1,
+                prop_bound(&SceneBounds::unbounded(), oob),
+                "{name}"
+            );
+            assert_eq!(
+                avatars_prop_material(&mut app, player, name),
+                shared,
+                "{name}"
+            );
+            let scene_placed = avatars_prop_material(&mut app, npc, name);
+            assert_ne!(scene_placed.0, shared.0, "{name}");
+            assert_eq!(scene_placed.1, prop_bound(&scene, oob), "{name}");
+        }
+
+        // a prop shown after the out-of-bounds distance changes, within the same bounds, is
+        // drawn with a material of its own at the new distance
+        let farther = oob + 1.0;
+        app.world_mut().resource_mut::<AppConfig>().graphics.oob = farther;
+        let later = spawn_prop_avatar(app.world_mut(), scene.clone(), false, false);
+        app.update();
+        app.update();
+        for name in ["Glider", "Trim"] {
+            let (earlier, _) = avatars_prop_material(&mut app, npc, name);
+            let (id, data) = avatars_prop_material(&mut app, later, name);
+            assert_ne!(id, earlier, "{name}");
+            assert_eq!(data, prop_bound(&scene, farther), "{name}");
+        }
+        assert_eq!(app.world().resource::<Assets<SceneMaterial>>().len(), 6);
     }
 
     #[test]
