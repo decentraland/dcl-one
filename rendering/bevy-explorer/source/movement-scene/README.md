@@ -105,6 +105,19 @@ effects hide with the avatar, as where an avatar modifier area hides it.
 
 Other players get no effects: the scene does not see when they jump, land, step or glide.
 
+Two effects have an alternative in `src/locomotion-vfx.ts`, on trial against the points:
+
+- the air jump's ring as a texture (`RING_TEXTURE`): one particle lying flat,
+  `assets/textures/ring.png`, whose ring grows from 0.36 to 1.2 m across in 0.18 s and fades out
+  over 0.2 s;
+- the glider's wind as ribbons (`GliderRibbons`): ten thin streaks a second, boxes 0.02 m across
+  with an unlit material whose alpha texture, `assets/textures/ribbon.png`, fades them from 0 at
+  their ends and edges to 0.5 in the middle. Each starts 0.5 to 1 m behind a line 3.5 m across the
+  avatar, 2 m above its feet, grows back to 2 to 4 m over half its life by a `Tween` and thins out
+  over the rest, living 0.8 to 1.6 s. The streaks hang under an entity attached to the avatar, so
+  they move and hide with it; a waiting streak is hidden and has no `Tween`, so it costs the engine
+  nothing.
+
 ## Publication
 
 The scene ships with the engine, like the HUD's bridge scene

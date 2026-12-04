@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem, PBParticleSystem_PlaybackState,
-  PBParticleSystem_SimulationSpace, Transform,
+  AvatarAnchorPointType, AvatarAttach, engine, Entity, Material, MeshRenderer, MoveRotateScale, ParticleSystem,
+  PBParticleSystem, PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform, Tween, VisibilityComponent,
 } from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
-  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_WING_HEIGHT,
-  GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents, MovementTick, movementTick, PublishedAnimation,
-  RING, Wind,
+  ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
+  GLIDER_WING_HEIGHT, GliderRibbons, GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents, MovementTick,
+  movementTick, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, Wind,
 } from '../src/locomotion-vfx'
 import { LOCOMOTION } from '../src/character-animator'
 import { DT, Player } from './player'
@@ -375,4 +375,140 @@ test('the glider wind that blows again while it fades keeps playing', () => {
   assert.equal(windOf(wind), 'emitting')
   wind.update(4, true, 6)
   assert.equal(windOf(wind), 'emitting', 'the fade that started at 2 s does not stop it')
+})
+
+test("the air jump's ring as a texture: one flat particle whose ring grows to about 1.2 m across at 0.18 s", () => {
+  const { particles, rotation, poolSize } = RING_TEXTURE
+  assert.deepEqual(counts(particles), [1, 1])
+  assert.equal(particles.billboard, false)
+  assert.equal(particles.texture?.src, 'assets/textures/ring.png')
+  // the quad lies across the emitter's forward, turned up
+  assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Up()) < 1e-6, 'it lies flat')
+  assert.deepEqual(particles.initialVelocitySpeed, { start: 0, end: 0 })
+  const lifetime = particles.lifetime!
+  assert.equal(lifetime, 0.2)
+  const across = (t: number): number => {
+    const { start, end } = particles.sizeOverTime!
+    return particles.initialSize!.start * (start + (end - start) * t / lifetime) * RING_TEXTURE_PEAK
+  }
+  assert.ok(Math.abs(across(0) - 0.36) < 0.01, `${across(0)} m across at its start`)
+  assert.ok(Math.abs(across(0.18) - 1.2) < 0.05, `${across(0.18)} m across at 0.18 s`)
+  assert.equal(poolSize, RING.poolSize)
+})
+
+// A random source that cycles through `values`.
+function cycle(values: number[]): () => number {
+  let i = 0
+  return () => values[i++ % values.length]
+}
+
+type StreakState = { visible: boolean; tween?: MoveRotateScale; duration?: number }
+
+function streakOf(entity: Entity): StreakState {
+  const visible = VisibilityComponent.get(entity).visible === true
+  const tween = Tween.getOrNull(entity)
+  if (tween === null) return { visible }
+  assert.equal(tween.mode?.$case, 'moveRotateScale')
+  return { visible, tween: tween.mode.$case === 'moveRotateScale' ? tween.mode.moveRotateScale : undefined, duration: tween.duration }
+}
+
+test("the glider's ribbons wait hidden, without a Tween, in boxes under a wing 2 m up that faces back", () => {
+  const ribbons = new GliderRibbons()
+  ribbons.init()
+  const { parent, position, rotation } = Transform.get(ribbons.wing!)
+  assert.equal(AvatarAttach.get(parent!).anchorPointId, AvatarAnchorPointType.AAPT_POSITION)
+  assert.deepEqual(position, Vector3.create(0, GLIDER_WING_HEIGHT, 0))
+  assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Backward()) < 1e-6, 'facing back')
+  assert.equal(ribbons.streaks.length, GLIDER_RIBBONS.count)
+  for (const { entity } of ribbons.streaks) {
+    assert.equal(Transform.get(entity).parent, ribbons.wing)
+    assert.equal(MeshRenderer.get(entity).mesh?.$case, 'box')
+    const material = Material.get(entity).material
+    assert.ok(material?.$case === 'unlit')
+    assert.equal(material.unlit.alphaTexture?.tex?.$case, 'texture')
+    assert.deepEqual(streakOf(entity), { visible: false })
+  }
+})
+
+test("the glider's ribbons: ten streaks a second while the avatar glides faster than 1 m/s, none otherwise", () => {
+  const ribbons = new GliderRibbons(cycle([0.5]))
+  ribbons.init()
+  const started = () => ribbons.streaks.filter((s) => streakOf(s.entity).visible).length
+  ribbons.update(1, false, 8)
+  ribbons.update(1.1, true, 1)
+  assert.equal(started(), 0, 'not gliding, or not fast enough')
+  ribbons.update(2, true, 6)
+  assert.equal(started(), 1, 'the first starts with the wind')
+  for (let t = 2.05; t < 2.5; t += 0.05) ribbons.update(t, true, 6)
+  assert.equal(started(), 5, 'ten a second')
+  ribbons.update(2.6, false, 6)
+  ribbons.update(2.7, true, 0.5)
+  assert.equal(started(), 5, 'the glide ended: no more start, those started live on')
+})
+
+test("a ribbon streak starts behind the wing's line, grows back over half its life, thins out over the rest, then waits", () => {
+  // the draws: across, height, behind, length, life
+  const ribbons = new GliderRibbons(cycle([1, 0, 1, 1, 1]))
+  ribbons.init()
+  ribbons.update(5, true, 6)
+  const { entity } = ribbons.streaks[0]
+  const { width, span, height, behind, length, life } = GLIDER_RIBBONS
+  const front = Vector3.create(span / 2, -height / 2, behind[1])
+  const grow = streakOf(entity)
+  assert.equal(grow.visible, true)
+  assert.equal(grow.duration, life[1] / 2 * 1000)
+  assert.deepEqual(grow.tween?.positionStart, front)
+  assert.deepEqual(grow.tween?.positionEnd, Vector3.add(front, Vector3.create(0, 0, length[1] / 2)), 'its front end stays')
+  assert.deepEqual(grow.tween?.scaleStart, Vector3.create(width, width, 0))
+  assert.deepEqual(grow.tween?.scaleEnd, Vector3.create(width, width, length[1]))
+
+  ribbons.update(5 + life[1] / 2 - 0.01, false, 0)
+  assert.deepEqual(streakOf(entity), grow, 'still growing')
+  ribbons.update(5 + life[1] / 2, false, 0)
+  const thin = streakOf(entity)
+  assert.deepEqual(thin.tween?.positionStart, grow.tween?.positionEnd)
+  assert.deepEqual(thin.tween?.positionEnd, grow.tween?.positionEnd)
+  assert.deepEqual(thin.tween?.scaleStart, grow.tween?.scaleEnd)
+  assert.deepEqual(thin.tween?.scaleEnd, Vector3.create(0, 0, length[1]))
+  assert.equal(thin.duration, life[1] / 2 * 1000)
+
+  ribbons.update(5 + life[1], false, 0)
+  assert.deepEqual(streakOf(entity), { visible: false }, 'hidden, without a Tween')
+  assert.equal(ribbons.streaks[0].phase, 'waiting')
+})
+
+test('ribbon streaks start within their ranges: 3.5 m across, 0.5 to 1 m behind, 2 to 4 m long, living 0.8 to 1.6 s', () => {
+  const ribbons = new GliderRibbons(cycle([0, 0.13, 0.37, 0.61, 0.88, 1, 0.5]))
+  ribbons.init()
+  ribbons.update(1, true, 6)
+  for (let t = 1.1; t < 2.6; t += 0.1) ribbons.update(t, true, 6)
+  const { width, span, height, behind, length, life } = GLIDER_RIBBONS
+  const within = (v: number, [low, high]: readonly [number, number]) => v >= low - 1e-9 && v <= high + 1e-9
+  const streaks = ribbons.streaks.map((s) => streakOf(s.entity)).filter((s) => s.tween !== undefined)
+  assert.ok(streaks.length >= 10)
+  for (const { tween, duration } of streaks) {
+    const growing = tween!.scaleStart!.z === 0
+    const start = growing ? tween!.positionStart! : undefined
+    if (start !== undefined) {
+      assert.ok(within(start.x, [-span / 2, span / 2]), `x ${start.x}`)
+      assert.ok(within(start.y, [-height / 2, height / 2]), `y ${start.y}`)
+      assert.ok(within(start.z, behind), `behind ${start.z}`)
+      assert.equal(tween!.scaleEnd!.x, width)
+    }
+    const long = growing ? tween!.scaleEnd!.z : tween!.scaleStart!.z
+    assert.ok(within(long, length), `length ${long}`)
+    assert.ok(within(duration! * 2 / 1000, life), `life ${duration! * 2 / 1000}`)
+  }
+})
+
+test('ribbon streaks past the pool are dropped, not queued', () => {
+  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.2 s
+  ribbons.init()
+  const visible = () => ribbons.streaks.filter((s) => streakOf(s.entity).visible).length
+  ribbons.update(1, true, 6)
+  ribbons.update(4, true, 6) // 30 due at once
+  assert.equal(visible(), GLIDER_RIBBONS.count)
+  ribbons.update(4.6, true, 6) // they thin out
+  ribbons.update(5.2, true, 6) // they end: those due since the last tick start, not the ones dropped before
+  assert.ok(visible() <= 8, `${visible()} started`)
 })
