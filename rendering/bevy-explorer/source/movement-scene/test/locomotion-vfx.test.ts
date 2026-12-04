@@ -106,7 +106,7 @@ test('a puff the pool drops does not hold the next one back', () => {
   assert.deepEqual(dust.bursts, [1.1])
 })
 
-test('a pool slot plays until its particles are gone, stops, and is armed again on the next tick', () => {
+test('a pool slot plays until its particles are gone, stops for two ticks, and is armed again on the third', () => {
   const pool = new BurstPool(1, 0.2)
   assert.deepEqual(pool.tick(0), [])
   assert.equal(pool.claim(0), 0)
@@ -115,8 +115,10 @@ test('a pool slot plays until its particles are gone, stops, and is armed again 
   assert.deepEqual(pool.tick(0.2), [0], 'its particles are gone: it stops')
   assert.equal(pool.claim(0.2), undefined, 'stopped on this tick: playing again now would reach the engine with the stop')
   assert.deepEqual(pool.tick(0.25), [])
-  assert.equal(pool.claim(0.25), 0)
-  assert.equal(pool.dropped, 2)
+  assert.equal(pool.claim(0.25), undefined, 'stopped on the last tick: the engine may read both ticks at once')
+  assert.deepEqual(pool.tick(0.3), [])
+  assert.equal(pool.claim(0.3), 0)
+  assert.equal(pool.dropped, 3)
 })
 
 test('the pool plays as many bursts at once as it has slots and drops the rest', () => {

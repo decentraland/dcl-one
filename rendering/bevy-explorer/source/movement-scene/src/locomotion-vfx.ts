@@ -47,10 +47,15 @@ export class MovementEventDetector {
 
 // ---------------------------------------------------------------- emitter pool
 
-// One pool slot: armed (stopped, ready to play), playing until its particles are gone, then stopped for a tick. The
-// engine restarts an emitter's bursts when it goes from stopped to playing, and it applies each tick's writes apart
-// (a scene has one tick in flight), so a slot stopped on one tick can play again from the next.
-type Slot = { state: 'armed' | 'playing' | 'stopped'; until: number };
+// One pool slot: armed (stopped, ready to play), playing until its particles are gone, then stopped for
+// STOPPED_TICKS. The engine restarts an emitter's bursts when it sees it go from stopped to playing. It applies each
+// scene tick's writes in its own frame (a scene has one tick in flight), but it reads the emitters at another point
+// of the frame, so it may see two ticks' writes at once: a stop and a play on the next tick would reach it as one
+// playing emitter, and the burst would not play. A slot stopped for two ticks plays again at least two frames after
+// its stop, and the engine reads the emitters in the frame between.
+const STOPPED_TICKS = 2;
+
+type Slot = { state: 'armed' | 'playing' | 'stopped'; until: number; stoppedTicks: number };
 
 export class BurstPool {
   readonly slots: Slot[];
@@ -58,17 +63,20 @@ export class BurstPool {
   dropped = 0;
 
   constructor(size: number, private readonly lifetime: number) {
-    this.slots = Array.from({ length: size }, () => ({ state: 'armed', until: 0 }));
+    this.slots = Array.from({ length: size }, () => ({ state: 'armed', until: 0, stoppedTicks: 0 }));
   }
 
-  // The start of a tick at `now` s: the slots stopped last tick are armed, and the playing slots whose particles are
-  // gone stop. Returns the slots to stop.
+  // The start of a tick at `now` s: the slots stopped for STOPPED_TICKS are armed, and the playing slots whose
+  // particles are gone stop. Returns the slots to stop.
   tick(now: number): number[] {
     const stop: number[] = [];
     this.slots.forEach((slot, i) => {
-      if (slot.state === 'stopped') slot.state = 'armed';
-      else if (slot.state === 'playing' && now >= slot.until) {
+      if (slot.state === 'stopped') {
+        if (slot.stoppedTicks >= STOPPED_TICKS) slot.state = 'armed';
+        else slot.stoppedTicks += 1;
+      } else if (slot.state === 'playing' && now >= slot.until) {
         slot.state = 'stopped';
+        slot.stoppedTicks = 1;
         stop.push(i);
       }
     });
@@ -82,7 +90,7 @@ export class BurstPool {
       this.dropped += 1;
       return undefined;
     }
-    this.slots[i] = { state: 'playing', until: now + this.lifetime };
+    this.slots[i] = { state: 'playing', until: now + this.lifetime, stoppedTicks: 0 };
     return i;
   }
 }

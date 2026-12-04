@@ -75,9 +75,10 @@ The scene draws the local player's jump and landing dust and the air jump's ring
 - a ring where an air jump starts, on its press, as its clip starts.
 
 Each effect has a fixed pool of emitters (dust 4, ring 3). An emitter waits stopped, which costs
-the engine nothing; an event moves it to the player's feet and plays its one burst, and once the
-particles are gone it stops and is ready again from the next tick. An event that finds every
-emitter of its pool playing is dropped. The particles are a soft dot,
+the engine nothing; an event moves it to the player's feet and plays its one burst. Once the
+particles are gone it stops, and it stays stopped for two ticks so the engine sees the stop before
+the next play. An event that finds every emitter of its pool busy is dropped. The particles are a
+soft dot,
 `assets/textures/dust.png`, and stay where they were thrown (world space).
 
 Other players get no effects: the scene does not see when they jump or land.
