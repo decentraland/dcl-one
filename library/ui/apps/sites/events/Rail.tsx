@@ -16,7 +16,10 @@ function measure(el: HTMLElement): Paging {
   if (clientWidth <= 0) return { pages: 1, active: 0 }
   // Each page scrolls one viewport; gaps and rounding leave a sliver past the last page that is not one.
   const pages = Math.max(1, Math.ceil((scrollWidth - clientWidth) / clientWidth - 0.25) + 1)
-  const active = Math.min(pages - 1, Math.max(0, Math.round(scrollLeft / clientWidth)))
+  const atEnd = scrollLeft >= scrollWidth - clientWidth - 1
+  const active = atEnd
+    ? pages - 1
+    : Math.min(pages - 1, Math.max(0, Math.round(scrollLeft / clientWidth)))
   return { pages, active }
 }
 
@@ -67,8 +70,7 @@ function RailDots({
   return (
     <PaginationDots
       className={styles.dots}
-      appearance="plain"
-      spacing="wide"
+      appearance="lobby"
       count={pages}
       current={active}
       onSelect={onSelect}

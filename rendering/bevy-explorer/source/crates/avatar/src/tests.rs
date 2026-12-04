@@ -149,7 +149,7 @@ fn an_avatar_that_stops_its_emote_releases_the_emotes_downloads() {
 
 const EQUIPPED_DANCE: &str = "urn:decentraland:matic:collections-v2:0xabc:0";
 const EQUIPPED_CLAP: &str = "urn:decentraland:matic:collections-v2:0xabc:1";
-const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
+pub(crate) const TEST_BODY_SHAPE: &str = "urn:decentraland:off-chain:base-avatars:basemale";
 
 /// An avatar on its idle pose with `emotes` equipped and their pointers resolved; the player
 /// when `primary`.
@@ -228,7 +228,7 @@ fn register_test_emote(world: &mut World, urn: &str, loaded: bool) {
 }
 
 /// Register `urn` as a built-in emote for the test body shape, its clip in `gltf`.
-fn register_test_emote_gltf(world: &mut World, urn: &str, gltf: Handle<Gltf>) {
+pub(crate) fn register_test_emote_gltf(world: &mut World, urn: &str, gltf: Handle<Gltf>) {
     let emote = Emote {
         gltf,
         default_repeat: false,
@@ -1128,7 +1128,7 @@ impl bevy::asset::AssetLoader for TestGltfLoader {
     }
 }
 
-fn gltf_with_scene(default_scene: Option<Handle<Scene>>) -> Gltf {
+pub(crate) fn gltf_with_scene(default_scene: Option<Handle<Scene>>) -> Gltf {
     Gltf {
         scenes: default_scene.iter().cloned().collect(),
         named_scenes: default(),
@@ -1151,7 +1151,16 @@ pub(crate) fn app_with_avatar_scenes() -> App {
     avatar_scenes_app(App::new())
 }
 
+/// `app_with_avatar_scenes`, with `extend` run on the app before it is finished.
+pub(crate) fn app_with_avatar_scenes_and(extend: impl FnOnce(&mut App)) -> App {
+    avatar_scenes_app_and(App::new(), extend)
+}
+
 fn avatar_scenes_app(app: App) -> App {
+    avatar_scenes_app_and(app, |_| ())
+}
+
+fn avatar_scenes_app_and(app: App, extend: impl FnOnce(&mut App)) -> App {
     let mut app = emote_downloads_app(app);
     app.add_plugins((TransformPlugin, ScenePlugin))
         .register_type::<Name>()
@@ -1170,8 +1179,10 @@ fn avatar_scenes_app(app: App) -> App {
         .init_asset::<AnimationGraph>()
         .init_resource::<AssetCache<AvatarMatKey, SceneMaterial>>()
         .init_resource::<AssetCache<AvatarMaskKey, MaskMaterial>>()
+        .init_resource::<AssetCache<crate::material_cache::PropMatKey, SceneMaterial>>()
         .init_resource::<crate::processing_timing::AvatarProcessingRun>()
         .init_resource::<animate::StandingIdle>();
+    extend(&mut app);
     app.finish();
     app.cleanup();
     app
@@ -1820,7 +1831,10 @@ fn a_hidden_players_avatar_takes_no_max_avatars_slot() {
     );
 }
 
-fn render_definition(avatar_outline: bool, disable_dither: bool) -> AvatarRenderDefinition {
+pub(crate) fn render_definition(
+    avatar_outline: bool,
+    disable_dither: bool,
+) -> AvatarRenderDefinition {
     AvatarRenderDefinition {
         body: Wearable {
             category: WearableCategory::BODY_SHAPE,
