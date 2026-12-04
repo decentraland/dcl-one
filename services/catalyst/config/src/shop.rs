@@ -254,7 +254,9 @@ pub struct MarketplaceConfig {
     /// `MARKETPLACE_INDEX_CHAIN_ID_MATIC` names, over that chain's `TRADE_RPC_URLS` entry, else
     /// `RPC_ENDPOINT_POLYGON` where it is the chain `ETH_NETWORK` pairs.
     /// On unless turned off: the builder reads the curation committee from this index
-    /// alone, and answers 503 everywhere it needs one while no node publishes it.
+    /// alone, and answers 503 everywhere it needs one while no node publishes it. The
+    /// `island` and `journey` postures turn it off, so a node under one of them answers
+    /// 503 on every committee decision unless its operator turns it back on.
     #[arg(long, env = "MARKETPLACE_COMMITTEE_INDEX_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub marketplace_committee_index_enabled: bool,
 

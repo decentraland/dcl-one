@@ -107,7 +107,8 @@ the curation committee from the shop's committee index on that node.
   answer 503; once a pass is more than 30 minutes old, saves, deletes and a
   publish answer 503.
 - The shop's committee index on the same node
-  (`MARKETPLACE_COMMITTEE_INDEX_ENABLED` on unless turned off, with a Polygon
+  (`MARKETPLACE_COMMITTEE_INDEX_ENABLED` on unless turned off, and off under
+  the `island` and `journey` postures, with a Polygon
   JSON-RPC for its walk, caught up and publishing), read for the committee: the wallets its
   newest `MemberSet` logs set, at the published block of the cursor bound to
   the builder's chain. A read-only decision takes a read that started up to
