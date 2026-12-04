@@ -3,6 +3,7 @@ import type { PlaceCardData, JumpInModalPlace } from "@dcl/one-ui";
 import { FOUNDATION_CONTACT_NAME } from "@/data/lib/catalyst/jump/jump";
 import type { Destination } from "@/data/lib/catalyst/places/destinations";
 import { placeCreatorAddress, type PlaceCreatorProfile } from "@/data/lib/catalyst/places/discover";
+import { placeHref } from "@/data/lib/catalyst/places/place-path";
 import { sceneTravelHref } from "@/data/lib/catalyst/places/world-scenes";
 import { getAvatarBackgroundColor, getDisplayName, syntheticAvatar } from "@web-core/profile/avatarColor";
 
@@ -10,11 +11,6 @@ import type { DetectedPlatform } from "../download/options";
 import { jumpInFor, mobileLaunch } from "../jump/mobileLaunch";
 
 export type CreatorProfiles = Record<string, PlaceCreatorProfile>;
-
-/** The page a card opens. */
-export function placeHref(place: Pick<Destination, "id">): string {
-  return `/places/${encodeURIComponent(place.id)}`;
-}
 
 /** "SDK" is what sdk-commands writes into every scene it scaffolds: a default, not an author. */
 function declaredAuthor(place: Destination): string | undefined {
@@ -101,8 +97,8 @@ export function placeCard(place: Destination, platform: DetectedPlatform, profil
     ...(users > 0 ? { users, usersLabel: usersLabel(users) } : {}),
     ...(creator ? { creator } : {}),
     ...(coords ? { coords } : {}),
-    world: place.world,
     featured: place.highlighted,
+    ...(place.like_rate == null ? {} : { rating: Math.round(place.like_rate * 100) }),
     live: place.live,
     ...(place.live_event_name ? { liveEventName: place.live_event_name } : {}),
     ...(jumpInHref ? { jumpHref: jumpInHref } : {}),

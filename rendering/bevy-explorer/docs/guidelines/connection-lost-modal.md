@@ -4,8 +4,14 @@ The React HUD follows Unity Explorer's
 [`ErrorPopupWithRetry.prefab`](https://github.com/decentraland/unity-explorer/blob/333aa8826979186f1380058cc75f74b9630e4879/Explorer/Assets/DCL/UI/ErrorPopup/Assets/ErrorPopupWithRetry.prefab)
 and the copy supplied by
 [`MultiplayerConnectionWatchdog.cs`](https://github.com/decentraland/unity-explorer/blob/333aa8826979186f1380058cc75f74b9630e4879/Explorer/Assets/DCL/PluginSystem/Global/MultiplayerConnectionWatchdog.cs).
-`ConnectivityFeedback` composes the existing `ModalShell`, `Button` and popup host;
-the engine remains the sole owner of connectivity policy.
+`ErrorPopup` composes the existing `ModalShell`, `Button` and popup host, and
+`ConnectivityFeedback` opens it; the engine remains the sole owner of connectivity policy.
+The same popup carries the loading's Connection Error (Exit Application, and Continue on the
+web) and Session Ended (Exit Application only, centred at the same 190-pixel width); both stay
+up after Exit Application until the page or the engine goes. The sign-in screens have a
+Connection Error of their own (`features/startup/connectionError.ts`: a plain dialog with Exit and
+Retry and its own text), which unity-explorer also keeps apart from this popup: do not merge the
+two.
 
 At the 1920×1080 reference size, the centered card is 600×417 with a 396×277
 content area and 70-pixel vertical padding. It has a 62×62 connection icon, a
@@ -44,8 +50,10 @@ Unity uses width-based canvas scaling; the HUD uses its existing bounded
 width/height scale. Unity's hover/click audio and Animator controller are not
 ported. CSS and Unity's UI renderer can differ in alpha blending, font rasterization
 and antialiasing; prefab values and original textures are preserved, but pixel parity
-with a running Unity client has not been established. Exit Application follows the
-HUD's existing session sign-out rather than terminating the browser or native process.
+with a running Unity client has not been established. Exit Application leaves the Explorer
+(`features/gate/exitApplication.ts`), as the loading's Connection Error does: the desktop engine
+quits, `/play` asks its shell to exit, and the web goes to the host's exit page. The popup stays up
+meanwhile.
 
 The capture is an isolated React fixture with forced disconnected state:
 

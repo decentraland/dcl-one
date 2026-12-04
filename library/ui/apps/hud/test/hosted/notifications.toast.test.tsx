@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import type { AppNotification } from '@explorer-core/engine/protocol'
+import { pending } from '@explorer-core/lib/analytics'
 import {
   NotificationToastHost,
   TOAST_MS,
@@ -8,6 +9,7 @@ import {
   queueNotificationToasts
 } from '../../features/notifications/NotificationToast'
 import { ago } from '../../features/notifications/summary'
+import { setBackpackOpener } from '../../features/backpack/backpackOpener'
 import { NOTIFICATIONS_KEPT, type NotificationsState } from '../../features/session/useEngineSession'
 import { fakeSession, renderSession, enterAsGuest } from '../harness'
 
@@ -31,6 +33,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => clearNotificationToasts())
+  setBackpackOpener(null)
   vi.useRealTimers()
 })
 
@@ -52,6 +55,49 @@ describe('new-notification toasts', () => {
     act(() => queueNotificationToasts([notif('a'), notif('b')]))
     act(() => screen.getByRole('button', { name: /Title a/ }).click())
     expect(vi.mocked(n.toggle)).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Title b')).toBeTruthy()
+  })
+
+  it('opens Support from a warning toast and counts only that action', () => {
+    const recheck = vi.fn(async () => undefined)
+    const n = { ...fakeSession().notifications, toggle: vi.fn() }
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const from = pending().length
+    const support = () => pending().slice(from).filter((event) => event.event === 'open_support')
+    try {
+      render(<NotificationToastHost notifications={n} platformBan={{ recheck }} />)
+      act(() => queueNotificationToasts([
+        notif('w', { type: 'ban_warning', metadata: {} }),
+        notif('b', { type: 'banned', metadata: {} }),
+        notif('l', { type: 'ban_lifted', metadata: {} })
+      ]))
+      expect(support()).toHaveLength(0)
+      act(() => screen.getByRole('button', { name: /Policy Violation Detected/ }).click())
+      expect(open).toHaveBeenCalledOnce()
+      expect(open.mock.calls[0][0]).toMatch(/\/help\/$/)
+      expect(support()).toHaveLength(1)
+
+      act(() => screen.getByRole('button', { name: /You Have Been Banned/ }).click())
+      expect(recheck).toHaveBeenCalledOnce()
+      expect(n.toggle).not.toHaveBeenCalled()
+      expect(support()).toHaveLength(1)
+
+      act(() => screen.getByRole('button', { name: /Your Access Has Been Restored/ }).click())
+      expect(n.toggle).toHaveBeenCalledOnce()
+      expect(support().map((event) => event.preAuth)).toEqual([undefined])
+    } finally {
+      open.mockRestore()
+    }
+  })
+
+  it('clicking a reward that reached the account opens the Backpack on Wearables, not the panel', () => {
+    const opener = vi.fn()
+    setBackpackOpener(opener)
+    const n = host()
+    act(() => queueNotificationToasts([notif('r', { type: 'reward_assignment' }), notif('b')]))
+    act(() => screen.getByRole('button', { name: /Title r/ }).click())
+    expect(opener).toHaveBeenCalledExactlyOnceWith('wearables')
+    expect(vi.mocked(n.toggle)).not.toHaveBeenCalled()
     expect(screen.getByText('Title b')).toBeTruthy()
   })
 
