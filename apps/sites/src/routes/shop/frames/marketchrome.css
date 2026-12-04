@@ -1,0 +1,58 @@
+/* from: ui@8a63476:src/components/Footer/Footer.css, src/themes/base-theme.css (--footer-height 56px). */
+.shop-mfooter {
+  box-sizing: border-box;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  min-height: 94px;
+  padding: 38px 24px 0;
+  background: #32134c;
+  color: #cfcdd4;
+  font-family: var(--shop-sans);
+  font-size: 15px;
+  line-height: 20px;
+}
+.shop-mfooter__main,
+.shop-mfooter__secondary {
+  display: flex;
+  align-items: center;
+  height: 56px;
+}
+.shop-mfooter__lang { display: inline-flex; align-items: center; gap: 8px; color: #fff; }
+.shop-mfooter__caret {
+  width: 0;
+  height: 0;
+  margin-left: 4px;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 4px solid currentColor;
+}
+.shop-mfooter__links { display: flex; flex-wrap: wrap; }
+.shop-mfooter__links a { margin-left: 16px; color: #cfcdd4; text-decoration: none; }
+.shop-mfooter__links a:hover { color: #fff; }
+.shop-mfooter__social { display: flex; align-items: center; margin-right: 24px; }
+.shop-mfooter__social a { display: inline-flex; color: #cfcdd4; }
+.shop-mfooter__social a + a { margin-left: 26px; }
+.shop-mfooter__social a:hover { color: #ff2d55; }
+.shop-mfooter__icon {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  background-color: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+.shop-mfooter__icon[data-kind="discord"] { --icon: url("./assets/market-discord.svg"); }
+.shop-mfooter__icon[data-kind="reddit"] { --icon: url("./assets/market-reddit.svg"); }
+.shop-mfooter__icon[data-kind="github"] { --icon: url("./assets/market-github.svg"); }
+.shop-mfooter__icon[data-kind="twitter"] { --icon: url("./assets/market-twitter.svg"); }
+.shop-mfooter__copy { white-space: nowrap; }
+@media (max-width: 1024px) {
+  .shop-mfooter { flex-direction: column; justify-content: center; gap: 12px; padding: 32px 16px; }
+  .shop-mfooter__main,
+  .shop-mfooter__secondary { flex-direction: column; height: auto; gap: 12px; }
+  .shop-mfooter__links { justify-content: center; }
+  .shop-mfooter__links a { margin: 0 8px 8px; }
+  .shop-mfooter__social { margin-right: 0; }
+}

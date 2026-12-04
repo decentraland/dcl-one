@@ -35,12 +35,18 @@ import { fakeSession, renderSettled } from './harness'
 const settle = () => act(async () => {})
 let changed: () => void
 let balance: ReturnType<typeof vi.fn<() => Promise<number | null>>>
+let canBuy: ReturnType<typeof vi.fn<() => Promise<boolean>>>
+let buy: ReturnType<typeof vi.fn<(input?: 'pointer' | 'keyboard') => Promise<void>>>
 
 beforeEach(() => {
   changed = () => undefined
   balance = vi.fn(async () => 1250)
+  canBuy = vi.fn(async () => false)
+  buy = vi.fn(async () => undefined)
   host.credits = {
     balance,
+    canBuy,
+    buy,
     onChange: (fn) => {
       changed = fn
       return () => {
@@ -157,13 +163,13 @@ describe('the Credits balance', () => {
 })
 
 describe('where the balance shows', () => {
-  it("the navigation bar's Shop panel shows it once opened", async () => {
-    await renderSettled(<Sidebar session={fakeSession()} />)
-    expect(balance).not.toHaveBeenCalled()
+  it("the navigation bar's Shop button opens the Shop itself, and asks for no balance", async () => {
+    const session = fakeSession()
+    await renderSettled(<Sidebar session={session} />)
     await userEvent.click(screen.getByRole('button', { name: 'Shop' }))
-    const panel = within(screen.getByRole('dialog', { name: 'Shop' }))
-    expect(await panel.findByText('1250')).toBeInTheDocument()
-    expect(panel.getByRole('img', { name: 'Credits' })).toBeInTheDocument()
+    expect(session.shop.toggle).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog', { name: 'Shop' })).toBeNull()
+    expect(balance).not.toHaveBeenCalled()
   })
 
   it("the lobby's top bar shows it before Notifications, and opens the credits page", async () => {
@@ -183,6 +189,26 @@ describe('where the balance shows', () => {
     const [url, target, features] = open.mock.calls[0]!
     expect(String(url).startsWith(`${checkoutSiteUrl('/shop/credits')}?utm_source=`)).toBe(true)
     expect([target, features]).toEqual(['_blank', 'noopener'])
+  })
+
+  it("the lobby's Credits open the host's dialog where this session can buy there, and no page", async () => {
+    canBuy.mockResolvedValue(true)
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const session = fakeSession()
+    render(
+      <SessionProvider value={session}>
+        <LobbyHome onPick={session.pickDestination} setEngineViewport={session.setEngineViewport} />
+      </SessionProvider>
+    )
+    await settle()
+    const pill = await within(screen.getByRole('navigation', { name: 'Lobby' })).findByRole('button', { name: '1250 Credits. Buy Credits' })
+    await userEvent.click(pill)
+    expect(buy).toHaveBeenLastCalledWith('pointer')
+    pill.focus()
+    await userEvent.keyboard('{Enter}')
+    expect(buy).toHaveBeenLastCalledWith('keyboard')
+    expect(buy).toHaveBeenCalledTimes(2)
+    expect(open).not.toHaveBeenCalled()
   })
 
   it("the lobby's top bar has no Credits where there is none to show", async () => {

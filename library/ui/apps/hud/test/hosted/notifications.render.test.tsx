@@ -44,6 +44,23 @@ describe('NotificationsPanel rendering', () => {
     expect(screen.getByText('Sold for 120 MANA.')).toBeInTheDocument()
   })
 
+  it('words a platform ban, its warning and its lifting', () => {
+    const list: AppNotification[] = ['banned', 'ban_warning', 'ban_lifted'].map((type) => ({
+      id: type,
+      type,
+      timestamp: new Date().toISOString(),
+      read: false,
+      metadata: { reason: 'spam' }
+    }))
+    render(<NotificationsPanel notifications={panel(list)} />)
+    expect(screen.getByText('You Have Been Banned')).toBeInTheDocument()
+    expect(screen.getByText('Contact Support for more details.')).toBeInTheDocument()
+    expect(screen.getByText('Policy Violation Detected')).toBeInTheDocument()
+    expect(screen.getByText('Your account has been flagged. Contact Support for more details.')).toBeInTheDocument()
+    expect(screen.getByText('Your Access Has Been Restored')).toBeInTheDocument()
+    expect(screen.getByText('Your ban has been lifted, and your account is now active again.')).toBeInTheDocument()
+  })
+
   it('formats title-less types (community_*, credit reminders) instead of the raw humanized type', () => {
     const list: AppNotification[] = [
       { id: 'cp', type: 'community_post_added', timestamp: new Date().toISOString(), read: false, metadata: { communityName: 'Toxic Events', thumbnailUrl: 'https://x/c.png' } },

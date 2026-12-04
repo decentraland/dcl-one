@@ -377,7 +377,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             for job in re.split(r'(?m)^  (?=[\w-]+:\n)', jobs):
                 steps = re.split(r'(?m)^      - ', job)
                 for i, step in enumerate(steps):
-                    if not step.startswith('uses: cachix/install-nix-action@'):
+                    if not step.startswith('uses: ./.github/actions/install-nix\n'):
                         continue
                     installs += 1
                     snapshot, roots = steps[i + 1], steps[i + 2]
@@ -386,10 +386,10 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     self.assertTrue(snapshot.startswith('uses: nix-community/cache-nix-action@'), name)
                     self.assertIn('primary-key: ' + key + "${{ hashFiles('flake.nix', 'flake.lock', ", snapshot)
                     self.assertIn('restore-prefixes-first-match: ' + key + '\n', snapshot)
-                    # One Rust test shard and the web job's ui3 leg save; the other jobs save from every main run.
+                    # One Rust test shard and the web job's Sites leg save; the other jobs save from every main run.
                     self.assertIn("save: ${{ github.ref == 'refs/heads/main' && github.run_attempt == '1'"
                                   + (' && matrix.shard == 1 }}' if 'shard: [' in job else
-                                     " && matrix.app == 'ui3' }}" if 'app: [sites, ui3]' in job else ' }}'), snapshot)
+                                     " && matrix.app == 'sites' }}" if 'app: [sites, play]' in job else ' }}'), snapshot)
                     self.assertIn('gc-max-store-size: 0', snapshot)
                     self.assertIn('mkdir -p .cache/nix-roots\n', roots)
                     self.assertIn('nix develop ' + ('.#ci ' if shell == 'ci' else '') + '--profile .cache/nix-roots/env --command true', roots)
@@ -397,6 +397,18 @@ class DevelopmentWorkflowTest(unittest.TestCase):
                     for command in re.findall(r'nix develop(?: \.#\w+)?', job):
                         self.assertEqual(command, 'nix develop .#ci' if shell == 'ci' else 'nix develop', name)
         self.assertEqual(installs, 7)
+
+    def test_nix_installs_go_through_the_retrying_action(self):
+        github = WORKFLOW.parents[1]
+        shared = github / 'actions/install-nix/action.yml'
+        text = shared.read_text()
+        self.assertIn('retry-all-errors', text)
+        self.assertIn('> "$RUNNER_TEMP/install-nix-curl/.curlrc"\n', text)
+        self.assertIn('      env:\n        CURL_HOME: ${{ runner.temp }}/install-nix-curl\n', text)
+        self.assertRegex(text, r'uses: cachix/install-nix-action@[0-9a-f]{40} # v')
+        for path in github.rglob('*.y*ml'):
+            if path != shared:
+                self.assertFalse('cachix/install-nix-action@' in path.read_text(), path)
 
     def test_smoke_snapshots_are_saved_only_from_passing_main_pushes(self):
         def allowed(event, ref, platform, passed=True, hit=False):
@@ -508,6 +520,11 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             {'id': 34, 'ref': 'refs/heads/main', 'key': 'bevy-explorer-patch-bases-' + 'a' * 64},
             {'id': 35, 'ref': 'refs/heads/main', 'key': 'bevy-explorer-web-image-linux-arm64-' + 'c' * 40,
              'created_at': '2026-01-03T00:00:00Z'},
+            # The v2 key is a family of its own: its newest generation stays beside v1's newest.
+            {'id': 36, 'ref': 'refs/heads/main', 'key': 'bevy-explorer-web-v2-' + 'd' * 64,
+             'created_at': '2026-01-04T00:00:00Z'},
+            {'id': 37, 'ref': 'refs/heads/main', 'key': 'bevy-explorer-web-v2-' + 'e' * 64,
+             'created_at': '2026-01-03T00:00:00Z'},
         ]
         with patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'schedule', 'PR_NUMBER': '',
                                      'GITHUB_REPOSITORY': 'decentraland/dcl-one'}), \
@@ -529,6 +546,7 @@ class DevelopmentWorkflowTest(unittest.TestCase):
             'repos/decentraland/dcl-one/actions/caches/28',
             'repos/decentraland/dcl-one/actions/caches/30',
             'repos/decentraland/dcl-one/actions/caches/33',
+            'repos/decentraland/dcl-one/actions/caches/37',
         ])
         self.assertEqual(sum('graphql' in call.args[0] for call in cli.call_args_list), 1)
 
@@ -580,8 +598,10 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         def ui_paths(paths):
             return {path for path in paths if path.startswith('library/ui/')}
 
-        self.assertEqual(ui_paths(push_patterns), shared_filter)
-        for path in ['library/ui/components/Tooltip/Tooltip.tsx',
+        renderer_filter = shared_filter | {'library/ui/apps/creatorHub.ts', 'library/ui/components/ParcelAtlas/**'}
+        self.assertEqual(ui_paths(push_patterns), renderer_filter)
+        for path in ['library/ui/apps/creatorHub.ts', 'library/ui/components/ParcelAtlas/ParcelAtlas.tsx',
+                     'library/ui/components/Tooltip/Tooltip.tsx',
                      'library/ui/components/Tooltip/Tooltip.module.css', 'library/ui/package.json']:
             with self.subTest(path=path):
                 self.assertTrue(any(fnmatch.fnmatch(path, pattern) for pattern in push_patterns))
@@ -593,12 +613,12 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         for workflow in ['build', 'e2e']:
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
             cached = re.findall(r"'(library/ui/[^']+)'", source)
-            self.assertEqual(set(cached), shared_filter, workflow)
-        sources = {path.removesuffix('/**') for path in shared_filter}
+            self.assertEqual(set(cached), renderer_filter if workflow == 'build' else shared_filter, workflow)
         for workflow in ['inspector', 'desktop']:
             source = CREATOR_HUB.with_name(f'creator-hub-{workflow}.yml').read_text()
             version_paths = re.search(r'change_path: "([^"]+)"', source)[1].split()
-            self.assertEqual(ui_paths(version_paths), sources, workflow)
+            patterns = renderer_filter if workflow == 'desktop' else shared_filter
+            self.assertEqual(ui_paths(version_paths), {path.removesuffix('/**') for path in patterns}, workflow)
             if workflow == 'inspector':
                 note_paths = re.search(r"paths: '([^']+)'", source)[1].split(',')
                 sections = re.search(r"section_names: '([^']+)'", source)[1].split(',')
@@ -610,18 +630,38 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         found = dict(re.findall(r'(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)', source))
         label = "contains(github.event.pull_request.labels.*.name, 'ci:desktop')"
         linux = "contains(github.event.pull_request.labels.*.name, 'ci:linux')"
-        # main always builds; a skipped build is not a failure for the required check.
-        self.assertIn(f"    if: github.event_name != 'pull_request' || {label} || {linux}\n", found['creator-hub'])
+        # main always builds, in its own job; a skipped build is not a failure for the required check.
+        self.assertIn("    if: github.event_name != 'pull_request'\n", found['creator-hub'])
+        self.assertIn(f"    if: ${{{{ !cancelled() && needs.inspector-pr.result == 'success' "
+                      f"&& github.event_name == 'pull_request' && ({label} || {linux}) }}}}\n",
+                      found['creator-hub-pr'])
         # ci:desktop builds macOS, Windows and Linux, ci:linux builds Linux alone; main builds all three.
-        self.assertIn(f"      macos-windows: ${{{{ github.event_name != 'pull_request' || {label} }}}}\n", found['creator-hub'])
-        self.assertIn(f"      linux: ${{{{ github.ref == 'refs/heads/main' || {label} || {linux} }}}}\n", found['creator-hub'])
+        self.assertIn('      macos-windows: true\n', found['creator-hub'])
+        self.assertIn("      linux: ${{ github.ref == 'refs/heads/main' }}\n", found['creator-hub'])
+        self.assertIn(f'      macos-windows: ${{{{ {label} }}}}\n', found['creator-hub-pr'])
+        self.assertIn('      linux: true\n', found['creator-hub-pr'])
+        # Each event has its own package jobs: main and manual runs publish after the checks and the
+        # drop; a pull request builds after `changes` and the pending comment, without the checks.
+        self.assertIn("    if: github.event_name != 'pull_request'\n", found['drop_pre_release'])
+        self.assertIn("    if: github.event_name != 'pull_request'\n", found['asset-packs'])
+        self.assertIn('    needs: [ drop_pre_release ]\n', found['asset-packs'])
+        self.assertIn('    needs: [ changes, test_builds_pending ]\n', found['asset-packs-pr'])
+        self.assertIn("    if: ${{ !cancelled() && github.event_name == 'pull_request' "
+                      "&& needs.changes.outputs.creator-hub == 'true' }}\n", found['asset-packs-pr'])
+        self.assertIn('    needs: [ asset-packs-pr ]\n', found['inspector-pr'])
+        self.assertIn("    if: ${{ !cancelled() && needs.asset-packs-pr.result == 'success' }}\n",
+                      found['inspector-pr'])
+        self.assertIn('    needs: [ test_builds_pending, asset-packs-pr, inspector-pr, creator-hub-pr ]\n',
+                      found['test_builds_ended'])
+        self.assertIn("    if: ${{ always() && needs.test_builds_pending.result != 'skipped' }}\n",
+                      found['test_builds_ended'])
         self.assertIn('    needs: [ changes, creator-hub ]\n', found['prune_pre_releases'])
-        self.assertIn('creator-hub, prune_pre_releases ]', found['result'])
+        self.assertIn('creator-hub, asset-packs-pr, inspector-pr, creator-hub-pr, prune_pre_releases ]', found['result'])
         self.assertIn('any(.value.result == "failure" or .value.result == "cancelled")', found['result'])
         # No other job reads the label: the checks every pull request needs stay unconditional.
         conditions = {name: re.findall(r'(?m)^    if: (.*)$', job) for name, job in found.items()}
         self.assertEqual([name for name, lines in conditions.items() if any('ci:desktop' in line for line in lines)],
-                         ['creator-hub'])
+                         ['creator-hub-pr'])
         self.assertIn(f'          DESKTOP: ${{{{ {label} }}}}\n', found['changes'])
         self.assertIn('Add the ci:desktop label', found['changes'])
 
@@ -635,11 +675,13 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         # Every job that publishes, or deletes a published pre-release, follows that decision.
         dry_run = "      dry-run: ${{ needs.changes.outputs.release != 'true' }}\n"
         self.assertEqual([name for name, job in found.items() if 'dry-run:' in job],
-                         ['drop_pre_release', 'creator-hub', 'prune_pre_releases'])
+                         ['drop_pre_release', 'creator-hub', 'creator-hub-pr', 'prune_pre_releases'])
         for name in ('drop_pre_release', 'creator-hub', 'prune_pre_releases'):
             with self.subTest(name=name):
                 self.assertIn(dry_run, found[name])
                 self.assertRegex(found[name], r'(?m)^    needs: \[ changes, ')
+        # The pull request's desktop build never publishes.
+        self.assertIn('      dry-run: true\n', found['creator-hub-pr'])
 
     def test_every_pull_request_runs_the_workflow_tests(self):
         changes = jobs()['changes']
@@ -660,27 +702,27 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.assertIn('BASE_SHA: ${{ github.event.pull_request.base.sha }}', changes)
         self.assertIn('web-units: ${{ steps.web-coverage.outputs.run-web-unit-tests }}', changes)
         self.assertIn('fail-fast: false', web)
-        self.assertIn('app: [sites, ui3]', web)
+        self.assertIn('app: [sites, play]', web)
         steps = re.split(r'^      - ', web, flags=re.M)[1:]
         selected = [step for step in steps if 'needs.changes.outputs.web-units' in step]
         self.assertEqual(len(selected), 4)
-        for app, command in [('ui3', 'ui3 test'), ('ui3', 'ui3 test:browser'),
-                             ('ui3', 'ui3/editor-scene test'), ('sites', 'sites test')]:
+        for app, command in [('play', 'bevy-explorer/src/play test'), ('play', 'bevy-explorer/src/play test:browser'),
+                             ('sites', 'sites test'),
+                             ('sites', 'sites test:browser')]:
             step = next(step for step in selected if f'pnpm --dir apps/{command}\n' in step)
             self.assertIn(f"if: matrix.app == '{app}' && needs.changes.outputs.web-units != 'false'", step)
-        for app in ('ui3', 'sites'):
-            contracts = next(step for step in steps if f'pnpm --dir apps/{app} typecheck\n' in step)
+        # The /play web host's types (and library/shop's and library/web-core's) are checked in the play leg.
+        for package, app in (('bevy-explorer/src/play', 'play'), ('sites', 'sites')):
+            contracts = next(step for step in steps if f'pnpm --dir apps/{package} typecheck\n' in step)
             self.assertIn(f"if: matrix.app == '{app}'\n", contracts)
         self.assertIn('typecheck:scripts', contracts)
         self.assertIn('gen:schemas:check', contracts)
-        # Both legs share the pnpm cache key, so only the UI3 leg saves it, after the editor scene
-        # install: a store saved from the Sites leg would lack the UI3-only packages.
         save = next(step for step in steps if step.startswith('name: Save the pnpm store from main'))
-        self.assertIn("if: matrix.app == 'ui3' && github.ref == 'refs/heads/main'", save)
+        self.assertIn("if: matrix.app == 'sites' && github.ref == 'refs/heads/main'", save)
         installs = [i for i, step in enumerate(steps)
-                    if 'pnpm --dir apps/sites install' in step or 'pnpm --dir apps/ui3/editor-scene install' in step]
-        self.assertEqual(len(installs), 2)
-        self.assertLess(max(installs), steps.index(save))
+                    if 'pnpm --dir apps/sites install' in step]
+        self.assertEqual(len(installs), 1)
+        self.assertLess(installs[0], steps.index(save))
 
 
 class WindowsMetricsWorkflowTest(unittest.TestCase):
@@ -728,7 +770,7 @@ class RustDependencyWorkflowTest(unittest.TestCase):
         text = self.DEPS.read_text()
         self.assertIn('\npermissions:\n  contents: read\nconcurrency:', text)
         self.assertNotRegex(text, r':\s*write\b|secrets\.')
-        for action in re.findall(r'uses: (\S+)', text):
+        for action in re.findall(r'uses: (?!\./)(\S+)', text):
             self.assertRegex(action, r'@[0-9a-f]{40}$')
         self.assertIn('checks: [advisories, bans licenses sources]', text)
         for manifest in ('services/catalyst/Cargo.toml', 'services/catalyst/cast-bot/Cargo.toml'):

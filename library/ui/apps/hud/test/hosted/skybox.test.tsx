@@ -6,7 +6,7 @@ import { SkyboxMenu, formatHours } from '../../features/skybox/SkyboxMenu'
 import { useEngineSession, type EngineSession } from '../../features/session/useEngineSession'
 import { enterAsGuest, FakeDriver, fakeSession, renderSession, renderSettled, type Harness } from '../harness'
 
-// the bar draws the Shop panel where the host runs the in-world Shop
+// the bar's Shop opens the in-world Shop page where the host runs it, not a panel beside the bar
 vi.mock('@hud-host', async (original) => ({ ...(await original<object>()), IN_WORLD_SHOP: true }))
 // the Map button shows the minimap, which reads the map's layers and the place under the player
 vi.mock('@explorer-core/features/map/mapApi', async (original) => ({
@@ -45,7 +45,6 @@ const dialog = (name: string): HTMLElement | null => screen.queryByRole('dialog'
 const RAIL_PANELS: [string, string][] = [
   ['Me', 'Me'],
   ['Discover', 'Discover'],
-  ['Shop', 'Shop'],
   ['System', 'System'],
   ['Volume', 'Volume'],
   ['Camera', 'Camera'],
