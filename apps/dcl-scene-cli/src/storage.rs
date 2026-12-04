@@ -420,9 +420,9 @@ impl Db {
             None
         } else {
             match std::fs::read_to_string(&legacy) {
-                // An interrupted writer may leave an empty legacy file. Keep
-                // accepting an empty project, and retry if the file is repaired.
-                Ok(text) if text.trim().is_empty() => return Ok(()),
+                // Whitespace represents an empty store. Record completion below so
+                // subsequent openers can use the read-only marker check.
+                Ok(text) if text.trim().is_empty() => None,
                 Ok(text) => Some(text),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => {
@@ -1157,6 +1157,19 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_blank_legacy_store_records_completion() {
+        let root = tmp("legacy-blank");
+        std::fs::create_dir_all(root.join(".dcl-one")).unwrap();
+        std::fs::write(legacy_path(&root), "  \n").unwrap();
+        let db = open(&root).unwrap();
+        assert_eq!(
+            db.setting("legacy_import_complete").unwrap().as_deref(),
+            Some("1")
+        );
+        assert!(db.activity(5).unwrap().is_empty());
     }
 
     #[test]

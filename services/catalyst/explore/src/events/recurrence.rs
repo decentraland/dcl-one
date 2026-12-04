@@ -246,11 +246,32 @@ const REROLL_BATCH: i64 = 500;
 /// left as stored (`cron.ts:27-38`). Answers the number of rows changed.
 pub(crate) async fn run_once(pool: &PgPool, now: DateTime<Utc>) -> anyhow::Result<usize> {
     let mut changed = 0;
+    let mut failed = 0;
     for id in due_series(pool, now).await? {
-        if reroll(pool, &id, now).await? {
-            changed += 1;
+        match reroll(pool, &id, now).await {
+            Ok(true) => changed += 1,
+            Ok(false) => {}
+            Err(error) => {
+                failed += 1;
+                tracing::warn!(%id, %error, "could not expand recurring event");
+                // The failing write rolled back its check time. Rotate this series
+                // independently so later pages can advance across restarts.
+                if let Err(stamp_error) = sqlx::query(
+                    "UPDATE explore.event SET recurrence_checked_at=timezone('UTC',clock_timestamp()) WHERE id=$1 AND origin='local'",
+                )
+                .bind(&id)
+                .execute(pool)
+                .await
+                {
+                    tracing::warn!(%id, %stamp_error, "could not record recurrence attempt");
+                }
+            }
         }
     }
+    anyhow::ensure!(
+        failed == 0,
+        "{failed} recurrence expansion(s) failed, {changed} updated"
+    );
     Ok(changed)
 }
 
@@ -613,6 +634,38 @@ mod tests {
             due_series(&pool, now).await.unwrap(),
             ["b-valid", "a-too-old"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_series_advances_and_later_series_are_updated() {
+        let Some(pool) = crate::db::scratch::isolated_pool(2).await else {
+            return;
+        };
+        let written = parse_rfc3339("2099-01-01T00:00:00Z").unwrap();
+        let now = parse_rfc3339("2099-07-10T12:30:00Z").unwrap();
+        let mut raw = hourly_year();
+        recompute(&mut raw, written).unwrap();
+        for id in ["a-broken", "b-valid"] {
+            insert(&pool, id, "local", &raw).await;
+        }
+        sqlx::raw_sql("CREATE FUNCTION explore.fail_one_expansion() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.id='a-broken' THEN RAISE EXCEPTION 'failed expansion'; END IF; RETURN NEW; END $$;
+            CREATE TRIGGER fail_one_expansion BEFORE UPDATE OF raw ON explore.event
+            FOR EACH ROW EXECUTE FUNCTION explore.fail_one_expansion()")
+            .execute(&pool).await.unwrap();
+        let error = run_once(&pool, now).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("1 recurrence expansion(s) failed, 1 updated")
+        );
+        let checked: bool = sqlx::query_scalar(
+            "SELECT recurrence_checked_at IS NOT NULL FROM explore.event WHERE id='a-broken'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(checked);
     }
 
     /// A moderation write that lands between the batch read and the row's

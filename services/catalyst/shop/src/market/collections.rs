@@ -320,6 +320,9 @@ async fn all_collection_contracts(
     .map_err(ApiError::internal)
 }
 
+/// Lists the curated Ethereum contracts and approved Polygon wearable collections.
+/// An unfiltered request combines the two sources. Ethereum mirror rows do not
+/// extend the curated list or contribute to its total.
 pub async fn get_contracts(
     State(state): State<SharedState>,
     Query(pairs): Query<Vec<(String, String)>>,

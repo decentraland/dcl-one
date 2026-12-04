@@ -451,7 +451,6 @@ CREATE FUNCTION explore.event_live_until_e38602ad6107(next_start_at timestamp wi
 -- columns store the reads of raw the lists filter and order by (events/mod.rs
 -- build_where pins the textsearch expression).
 CREATE TABLE explore.event (
-    recurrence_checked_at timestamp without time zone,
     id              text PRIMARY KEY,
     name            text NOT NULL,
     start_at        timestamp without time zone,
@@ -483,6 +482,7 @@ CREATE TABLE explore.event (
     -- 'upstream': the mirror's row, whose own fields are never edited here;
     -- 'local': created on this node (events/moderation.rs create_as).
     origin          text NOT NULL DEFAULT 'upstream',
+    recurrence_checked_at timestamp without time zone,
     CONSTRAINT event_origin_known CHECK (origin IN ('upstream', 'local'))
 );
 

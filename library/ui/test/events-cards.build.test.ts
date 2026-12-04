@@ -24,7 +24,7 @@ async function evaluate<T = unknown>(expression: string): Promise<T> {
 beforeAll(async () => {
   ;({ server, disruptions } = await serveConsumerPage(
     'test/consumer/events-cards-browser.tsx',
-    '<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#21102f}main{margin:0 auto;padding:0 32px;max-width:1280px}[data-day],[data-live-day],[data-live-small],[data-calendar]{width:300px}</style>'
+    '<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#21102f}main{margin:0 auto;padding:0 32px;max-width:1280px}[data-day],[data-live-day],[data-live-small]{width:300px}[data-calendar]{width:360px}</style>'
   ))
   session = await openSession(
     await findBrowser([
@@ -108,7 +108,7 @@ describe('when Events cards reveal their controls', () => {
       expect(sectionAfter.y - after.y).toBeCloseTo(sectionBefore.y - before.y, 1)
     }
   )
-  it('should swap time for controls without resizing the day card on hover and focus', async () => {
+  it('should open the actions under the time without resizing the day card on hover and focus', async () => {
     const variant = 'day'
     await session.send('Emulation.setDeviceMetricsOverride', {
       width: 1440,
@@ -125,42 +125,56 @@ describe('when Events cards reveal their controls', () => {
     const after = await rect(selector)
     expect(after.width).toBeCloseTo(before.width, 1)
     expect(after.height).toBeCloseTo(before.height, 1)
-    const state = await evaluate<{ opacity: string; time: string; buttons: number }>(
-      `(()=>{const card=document.querySelector(${JSON.stringify(selector)});return {opacity:getComputedStyle(card.querySelector('[class*="actions"]')).opacity,time:getComputedStyle(card.querySelector('[class*="time"]')).opacity,buttons:card.querySelectorAll('button,a[aria-label*="calendar"]').length}})()`
+    const state = await evaluate<{
+      opacity: string
+      time: string
+      buttons: number
+      sizes: number[]
+      timeAboveActions: boolean
+    }>(
+      `(()=>{const card=document.querySelector(${JSON.stringify(selector)}),row=card.querySelector('[class*="showOnHover"]'),time=card.querySelector('[class*="time"]'),buttons=[...card.querySelectorAll('button,a[aria-label*="calendar"]')];return {opacity:getComputedStyle(row).opacity,time:getComputedStyle(time).opacity,buttons:buttons.length,sizes:buttons.map(b=>b.getBoundingClientRect().height),timeAboveActions:time.getBoundingClientRect().bottom<=buttons[0].getBoundingClientRect().top}})()`
     )
-    expect(state).toEqual({ opacity: '1', time: '0', buttons: 3 })
+    expect(state).toEqual({
+      opacity: '1',
+      time: '1',
+      buttons: 3,
+      sizes: [48, 48, 48],
+      timeAboveActions: true
+    })
     await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
     await evaluate(
       `document.querySelector(${JSON.stringify(selector)}).querySelector('h3 a').focus()`
     )
-    // Leaving the card starts the fade-out; focus reverses it from wherever it is, so read it once it ends.
+    // Leaving the card starts the fold; focus reverses it from wherever it is, so read it once it ends.
     expect(
       await evaluate(
-        `(async()=>{const actions=document.querySelector(${JSON.stringify(selector)}).querySelector('[class*="actions"]');await Promise.all(actions.getAnimations().map(a=>a.finished));return getComputedStyle(actions).opacity})()`
+        `(async()=>{const row=document.querySelector(${JSON.stringify(selector)}).querySelector('[class*="showOnHover"]');await new Promise(r=>setTimeout(r,50));await Promise.all(row.getAnimations().map(a=>a.finished));return getComputedStyle(row).opacity})()`
       )
     ).toBe('1')
     expect((await rect(selector)).height).toBeCloseTo(before.height, 1)
   })
   describe('and a live event is in the desktop day column', () => {
-    it('should grow only the cover on hover and keep Jump In visible at rest', async () => {
+    it('should yield the lower part of the cover to JUMP IN on hover, keeping the card in place', async () => {
       const card = '[data-live-day] article'
-      const cover = card + ' [class*="media"]'
+      const cover = card + ' [class*="cover"]'
       const before = await rect(card)
-      const mediaBefore = await rect(cover)
+      const originalCover = await rect(cover)
       await hover(card)
       const after = await rect(card)
       expect(after.width).toBe(before.width)
-      expect((await rect(cover)).height).toBeGreaterThan(mediaBefore.height)
+      expect(after.height).toBeCloseTo(before.height, 1)
+      expect((await rect(cover)).height).toBeCloseTo(originalCover.height - 64, 1)
+      expect(await evaluate(`document.querySelector('${card} time').textContent`)).toBe(
+        'Tomorrow at noon'
+      )
       expect(await evaluate(`getComputedStyle(document.querySelector('${card}')).boxShadow`)).toBe(
         'none'
       )
-      await evaluate(`document.querySelector('${card}').scrollIntoView({block:"center"})`)
-      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
       expect(
         await evaluate(`(() => {
           const link = document.querySelector('${card} a[href^="/play"]')
           const r = link.getBoundingClientRect()
-          return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('a') === link
+          return r.height === 48 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('a') === link
         })()`)
       ).toBe(true)
     })
@@ -172,15 +186,13 @@ describe('when Events cards reveal their controls', () => {
     const future = column + ' li:nth-child(2) article'
 
     describe('and the first cover expands above a stationary pointer', () => {
-      it('should keep the live accent and hover stable', async () => {
+      it('should keep the live accent and the card steady under a stationary pointer', async () => {
         await evaluate(`document.querySelector('${column}').scrollIntoView({block:'center'})`)
         const box = await rect(live)
-        const cover = live + ' [class*="media"]'
-        const initial = (await rect(cover)).height
         await session.send('Input.dispatchMouseEvent', {
           type: 'mouseMoved',
           x: box.x + box.width / 2,
-          y: box.y + initial / 2
+          y: box.y + 40
         })
         const result = await evaluate<{
           heights: number[]
@@ -188,23 +200,17 @@ describe('when Events cards reveal their controls', () => {
           shadow: string
         }>(`(async () => {
         const card = document.querySelector('${live}')
-        const cover = document.querySelector('${cover}')
         const heights = []
         for (let i = 0; i < 8; i++) {
           await new Promise(resolve => setTimeout(resolve, 55))
-          heights.push(cover.getBoundingClientRect().height)
+          heights.push(card.getBoundingClientRect().height)
         }
         return { heights, accent: getComputedStyle(card, '::before').width, shadow: getComputedStyle(card).boxShadow }
       })()`)
         expect(result.accent).toBe('5px')
         expect(result.shadow).toBe('none')
-        expect(result.heights.at(-1)).toBeGreaterThan(initial)
-        expect(result.heights.at(-1)).toBe(result.heights.at(-2))
-        expect(
-          result.heights.every(
-            (height, index) => index === 0 || height >= result.heights[index - 1]!
-          )
-        ).toBe(true)
+        expect(new Set(result.heights).size).toBe(1)
+        expect(result.heights[0]).toBeCloseTo(box.height, 1)
         expect((await rect(live)).x).toBe(box.x)
       })
     })
@@ -224,7 +230,12 @@ describe('when Events cards reveal their controls', () => {
         x: before.x + before.width / 2,
         y: bounds.y + 20
       })
-      await evaluate(`new Promise(resolve => setTimeout(resolve, 250))`)
+      // The reveal runs the card's motion: wait for it to end, whatever its length.
+      await evaluate(`(async () => {
+        await new Promise(resolve => setTimeout(resolve, 50))
+        const row = document.querySelector('${future} [class*="_actions_"]')
+        await Promise.all(row.getAnimations().map(animation => animation.finished))
+      })()`)
       expect(await rect(future)).toEqual(before)
       expect(
         await evaluate(`(() => {
@@ -272,7 +283,7 @@ describe('when Events cards reveal their controls', () => {
           const calendar = card.querySelector('a[aria-label^="Add to calendar:"]').getBoundingClientRect()
           return {
             visible: getComputedStyle(row).opacity === '1',
-            fitsButton: label.left >= bounds.left && label.right <= bounds.right,
+            fitsButton: label.width > 0 && label.left >= bounds.left && label.right <= bounds.right,
             beforeCalendar: label.right <= calendar.left
           }
         })()`)
@@ -281,16 +292,20 @@ describe('when Events cards reveal their controls', () => {
     )
 
     it('should keep all three future actions inside a narrow desktop day card', async () => {
-      await evaluate(`document.querySelector('[data-calendar]').style.width = '212px'`)
+      await evaluate(`document.querySelector('[data-calendar]').style.width = '208px'`)
       await hover(future)
       const fits = await evaluate(`(() => {
         const card = document.querySelector('${future}')
         const button = card.querySelector('button[aria-pressed]')
         const row = button.parentElement
         const label = button.lastElementChild
-        const copy = row.lastElementChild
-        return label.clientWidth === label.scrollWidth &&
-          copy.getBoundingClientRect().right <= card.getBoundingClientRect().right
+        const bounds = card.getBoundingClientRect()
+        const controls = [...row.querySelectorAll('a, button')]
+        return getComputedStyle(label).display === 'none' && button.getAttribute('aria-label')?.includes('Remind me') &&
+          controls.length === 3 && controls.every((control) => {
+            const target = control.getBoundingClientRect()
+            return target.width >= 44 && target.height >= 44 && target.left >= bounds.left && target.right <= bounds.right
+          })
       })()`)
       expect(fits).toBe(true)
     })
@@ -342,7 +357,7 @@ describe('when Events cards reveal their controls', () => {
         return {
           small: card.className.includes('small'),
           hover: matchMedia('(hover: hover)').matches,
-          media: [image.width, image.height],
+          flush: image.height === card.getBoundingClientRect().height,
           action: launch.getAttribute('href'),
           visible: launch.getBoundingClientRect().width > 0 && launch.getBoundingClientRect().height > 0
         }
@@ -350,12 +365,53 @@ describe('when Events cards reveal their controls', () => {
         expect(state).toEqual({
           small: true,
           hover: false,
-          media: [135, 135],
+          flush: true,
           action: '/play?realm=gallery.dcl.eth',
           visible: true
         })
       })
     })
+  })
+
+  it('should open the event detail from the visible image of a large card', async () => {
+    const card = '[data-live-day] article'
+    await hover(card)
+    const media = await rect(card + ' [class*="_media_"]')
+    expect(
+      await evaluate(
+        `document.elementFromPoint(${media.x + media.width / 2}, ${media.y + 12})?.closest('a')?.getAttribute('href')`
+      )
+    ).toBe('/events?id=event')
+  })
+
+  it('should deliver pointer presses to the reminder and share controls on a large card', async () => {
+    await hover('[data-day] article')
+    await evaluate(`Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: async () => {} }
+    })`)
+    for (const label of ['Remind me', 'Copy link']) {
+      const selector = '[data-day] button[aria-label^="' + label + '"]'
+      const box = await rect(selector)
+      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await session.send('Input.dispatchMouseEvent', {
+          type,
+          ...point,
+          button: 'left',
+          clickCount: 1
+        })
+      }
+      if (label === 'Remind me') {
+        expect(
+          await evaluate(`document.querySelector('${selector}').getAttribute('aria-pressed')`)
+        ).toBe('true')
+      } else {
+        expect(
+          await evaluate(`document.querySelector('[data-day] [role="status"]').textContent`)
+        ).toBe('Copied')
+      }
+    }
   })
 
   describe('and the card link is copied', () => {
@@ -435,6 +491,13 @@ describe('when Events cards reveal their controls', () => {
       `(()=>{const card=document.querySelector(${JSON.stringify(selector)});return {actions:getComputedStyle(card.querySelector('[class*="showOnHover"]')).opacity,host:getComputedStyle(card.querySelector('[class*="hideOnHover"]')).opacity,time:getComputedStyle(card.querySelector('[class*="smallTime"]').closest('[class*="reveal"]')).opacity,buttons:card.querySelectorAll('button,a[aria-label*="calendar"]').length}})()`
     )
     expect(state).toEqual({ actions: '1', host: '0', time: '1', buttons: 3 })
+    // The card stays where it is: no lift, no glow, and the design's 135px.
+    expect(
+      await evaluate(
+        `(()=>{const style=getComputedStyle(document.querySelector(${JSON.stringify(selector)}));return [style.transform,style.boxShadow]})()`
+      )
+    ).toEqual(['none', 'none'])
+    expect(after.height).toBe(135)
     // The host folds away under the pointer, so it holds no link a pointer could not reach.
     expect(
       await evaluate(
@@ -469,7 +532,7 @@ describe('when Events cards reveal their controls', () => {
     expect(state).toEqual({ folded: ['0', '0'], jump: true, share: true, inside: true })
   })
   it.each([390, 768, 1024, 1440])(
-    'should retain two complete title lines with and without a creator at %ipx',
+    'should keep the title on one line ending in an ellipsis, with and without a creator, at %ipx',
     async (width) => {
       await session.send('Emulation.setDeviceMetricsOverride', {
         width,
@@ -483,15 +546,27 @@ describe('when Events cards reveal their controls', () => {
           maxTouchPoints: 1
         })
       const titles = await evaluate<
-        { height: number; lineHeight: number; footerInside: boolean; clamp: string }[]
+        {
+          height: number
+          lineHeight: number
+          overflow: string
+          cut: boolean
+          clearOfCover: boolean
+          footerInside: boolean
+          card: number
+        }[]
       >(
-        `(()=>[...document.querySelectorAll(${JSON.stringify(UPCOMING)})].map(card=>{const title=card.querySelector('h3'),style=getComputedStyle(title),footer=card.querySelector('[class*="actionsRow"]');return {height:title.getBoundingClientRect().height,lineHeight:parseFloat(style.lineHeight),clamp:style.webkitLineClamp,footerInside:footer.getBoundingClientRect().bottom<=card.getBoundingClientRect().bottom}}))()`
+        `(()=>[...document.querySelectorAll(${JSON.stringify(UPCOMING)})].map(card=>{const title=card.querySelector('h3'),style=getComputedStyle(title),box=title.getBoundingClientRect(),cover=card.querySelector('[class*="media"]').getBoundingClientRect(),footer=card.querySelector('[class*="showOnHover"]');return {height:box.height,lineHeight:parseFloat(style.lineHeight),overflow:style.textOverflow,cut:title.scrollWidth>title.clientWidth,clearOfCover:box.right<=cover.left,footerInside:footer.getBoundingClientRect().bottom<=card.getBoundingClientRect().bottom,card:card.getBoundingClientRect().height}}))()`
       )
       expect(titles).toHaveLength(2)
       for (const title of titles) {
-        expect(title.height).toBeGreaterThanOrEqual(title.lineHeight * 2 - 0.5)
-        expect(title.clamp).toBe('2')
+        expect(title.height).toBeCloseTo(title.lineHeight, 0)
+        expect(title.overflow).toBe('ellipsis')
+        expect(title.cut).toBe(true)
+        expect(title.clearOfCover).toBe(true)
         expect(title.footerInside).toBe(true)
+        // On a device that hovers the card is the design's 135px whatever the title's length.
+        if (width >= 768) expect(title.card).toBe(135)
       }
     }
   )
@@ -535,17 +610,16 @@ describe('when Events cards reveal their controls', () => {
     )
     expect(focused.label).toContain('Copy link:')
     expect(focused.first).toBe(true)
-    await evaluate(`new Promise(r=>setTimeout(r,250))`)
     expect(
       await evaluate(
-        `getComputedStyle(document.querySelector(${JSON.stringify(UPCOMING)}).querySelector('[class*="showOnHover"]')).opacity`
+        `(async()=>{const row=document.querySelector(${JSON.stringify(UPCOMING)}).querySelector('[class*="showOnHover"]');await new Promise(r=>setTimeout(r,50));await Promise.all(row.getAnimations().map(a=>a.finished));return getComputedStyle(row).opacity})()`
       )
     ).toBe('1')
   })
   it('should let uncovered action row space open the card instead of intercepting the pointer', async () => {
     await hover(UPCOMING)
     const hit = await evaluate<boolean>(
-      `(()=>{const card=document.querySelector(${JSON.stringify(UPCOMING)}),footer=card.querySelector('[class*="actionsRow"]').getBoundingClientRect(),target=document.elementFromPoint(footer.right-1,footer.top+footer.height/2);return target?.closest('a')===card.querySelector('h3 a')})()`
+      `(()=>{const card=document.querySelector(${JSON.stringify(UPCOMING)}),footer=card.querySelector('[class*="showOnHover"]').getBoundingClientRect(),target=document.elementFromPoint(footer.right-1,footer.top+footer.height/2);return target?.closest('a')===card.querySelector('h3 a')})()`
     )
     expect(hit).toBe(true)
   })
@@ -562,41 +636,109 @@ describe('when Events cards reveal their controls', () => {
     )
     expect(contained).toBe(true)
   })
-  it('should expose usable action targets without hover on a touch viewport', async () => {
+  it.each([320, 390, 720])(
+    'should fit the active contents and tap targets on a %ipx touch screen',
+    async (width) => {
+      await session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: true
+      })
+      await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
+      const inspect = (selector: string) =>
+        evaluate<{
+          flush: boolean
+          centered: boolean
+          inside: boolean
+          hiddenHost: boolean
+          time: boolean
+          targets: number[]
+        }>(`(() => {
+      const card = document.querySelector(${JSON.stringify(selector)}), r = card.getBoundingClientRect()
+      const media = card.querySelector('[class*="_media_"]').getBoundingClientRect()
+      const heading = card.querySelector('h3').getBoundingClientRect()
+      const buttons = [...card.querySelectorAll('button, a[aria-label]')].map(el => el.getBoundingClientRect())
+      const bottom = Math.max(...buttons.map(b => b.bottom))
+      return {
+        flush: media.top === r.top && media.right === r.right && media.bottom === r.bottom,
+        centered: Math.abs((heading.top-r.top)-(r.bottom-bottom)) < 2 && heading.top-r.top >= 11,
+        inside: buttons.every(b => b.left >= r.left && b.right <= media.left+1 && b.bottom <= r.bottom),
+        hiddenHost: !card.querySelector('[class*="smallBy"]').getBoundingClientRect().height,
+        time: !!card.querySelector('time').getBoundingClientRect().height,
+        targets: buttons.map(b=>Math.min(b.width,b.height))
+      }
+    })()`)
+      for (const [selector, live] of [
+        [UPCOMING, false],
+        ['[data-live-small] article', true]
+      ] as const) {
+        const layout = await inspect(selector)
+        expect(layout).toMatchObject({
+          flush: true,
+          centered: true,
+          inside: true,
+          hiddenHost: true,
+          time: !live
+        })
+        expect(layout.targets).toHaveLength(live ? 2 : 3)
+        expect(layout.targets.every((size) => size >= 44)).toBe(true)
+      }
+    }
+  )
+
+  it.each([
+    [390, 1],
+    [720, 2]
+  ])('should size the Upcoming rail for %ipx', async (width, columns) => {
     await session.send('Emulation.setDeviceMetricsOverride', {
-      width: 390,
+      width,
       height: 900,
       deviceScaleFactor: 1,
       mobile: true
     })
-    await session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
-    await evaluate(`document.activeElement?.blur()`)
-    const state = await evaluate<{ hover: boolean; visible: boolean; sizes: number[] }>(
-      `(()=>{const card=document.querySelector(${JSON.stringify(UPCOMING)});return {hover:matchMedia('(hover: hover)').matches,visible:card.querySelector('[class*="showOnHover"]').getBoundingClientRect().height>0&&getComputedStyle(card.querySelector('[class*="showOnHover"]')).opacity==='1',sizes:[...card.querySelectorAll('button,a[aria-label*="calendar"]')].map(el=>el.getBoundingClientRect().height)}})()`
-    )
-    expect(state.hover).toBe(false)
-    expect(state.visible).toBe(true)
-    expect(state.sizes).toEqual([44, 44, 44])
-    const layout = await evaluate<{
-      cover: number[]
-      card: number
-      host: string
-      hostShown: boolean
-    }>(
-      `(()=>{const card=document.querySelector(${JSON.stringify(UPCOMING)}),cover=card.querySelector('[class*="media"]').getBoundingClientRect(),host=card.querySelector('[class*="hideOnHover"]');return {cover:[cover.width,cover.height],card:card.getBoundingClientRect().height,host:getComputedStyle(host).opacity,hostShown:host.getBoundingClientRect().height>0}})()`
-    )
-    expect(layout.cover).toEqual([135, 135])
-    expect(layout.card).toBeGreaterThan(135)
-    expect(layout).toMatchObject({ host: '1', hostShown: true })
-    const live = await evaluate<{ jump: boolean; share: boolean; time: boolean }>(
-      `(()=>{const card=document.querySelector('[data-live-small] article');return {jump:Boolean(card.querySelector('a[aria-label^="Jump in"]')?.getBoundingClientRect().height),share:Boolean(card.querySelector('button[aria-label^="Copy link"]')?.getBoundingClientRect().height),time:Boolean(card.querySelector('time')?.getBoundingClientRect().height)}})()`
-    )
-    expect(live).toEqual({ jump: true, share: true, time: true })
-    expect(
+    const sizes = await evaluate<{ card: number; track: number; gap: number }>(`(() => {
+      const section=[...document.querySelectorAll('section')].find(s=>s.querySelector('h2')?.textContent==='Upcoming')
+      const track=section.querySelector('ul')
+      document.querySelector('main').style.padding='0'
+      return {card: track.firstElementChild.getBoundingClientRect().width,track:track.clientWidth,gap:parseFloat(getComputedStyle(track).columnGap)}
+    })()`)
+    expect(sizes.card * columns + sizes.gap * (columns - 1)).toBeCloseTo(sizes.track, 0)
+  })
+
+  it('should keep the moving strip below the image transparent throughout the day card reveal and reversal', async () => {
+    for (const card of [
+      '[data-calendar] li:nth-child(2) article',
+      '[data-live-day] article',
+      '[data-calendar] li:nth-child(3) article'
+    ]) {
       await evaluate(
-        `getComputedStyle(document.querySelector(${JSON.stringify(UPCOMING)}).querySelector('[class*="smallTime"]')).opacity`
+        `document.querySelector('${card}').scrollIntoView({block:'center'}); document.activeElement?.blur()`
       )
-    ).toBe('1')
+      const box = await rect(card)
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: box.x + 8,
+        y: box.y + 8
+      })
+      const read = () =>
+        evaluate<{ background: string; moving: boolean; duration: string }>(`(() => {
+        const media=document.querySelector('${card} [class*="_media_"]'), style=getComputedStyle(media)
+        const gap=-parseFloat(style.marginBottom)
+        return {background:style.backgroundColor,moving:gap>0 && gap<64,duration:style.transitionDuration}
+      })()`)
+      await evaluate('new Promise(r=>setTimeout(r,100))')
+      expect(await read()).toEqual({
+        background: 'rgba(0, 0, 0, 0)',
+        moving: true,
+        duration: '0.25s'
+      })
+      await session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })
+      await evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))')
+      expect(await read()).toMatchObject({ background: 'rgba(0, 0, 0, 0)' })
+      await evaluate('new Promise(r=>setTimeout(r,280))')
+      expect(await read()).toMatchObject({ moving: false })
+    }
   })
 })
 
