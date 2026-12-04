@@ -65,12 +65,12 @@ pub mod errors;
 pub mod events;
 pub use crate::shared::livekit;
 pub mod message_router;
-pub(crate) mod room_metadata;
 pub mod moderation;
 pub(crate) mod removal;
 pub mod removed_places;
 pub mod reports;
 pub mod revocation;
+pub(crate) mod room_metadata;
 pub mod streaming;
 pub mod voice;
 pub mod webhook;
@@ -937,9 +937,9 @@ impl CommsState {
             "comms-place-maintenance",
             PeriodicCfg::every(Duration::from_secs(60))
                 .with_error_backoff(Duration::from_secs(600)),
-            move |_ctx| {
+            move |ctx| {
                 let state = state.clone();
-                async move { moderation::maintenance::run_once(&state).await }
+                async move { moderation::maintenance::run_until(&state, &ctx.cancel).await }
             },
         );
         let pool = self.pool.clone();

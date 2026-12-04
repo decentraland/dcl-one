@@ -690,7 +690,18 @@ pub async fn load_state(pool: &PgPool) -> Result<Option<MirrorState>, sqlx::Erro
     }))
 }
 
-async fn save_state(pool: &PgPool, s: &MirrorState) -> Result<(), sqlx::Error> {
+/// The state row, written whole from the pass's copy and committed only
+/// while `fence` is the lease's latest claim: a pass still running after
+/// another process took the lease would otherwise put back the row it read,
+/// with the cursor behind and `completed_at` before the pass its successor
+/// started, and the order book routes would answer unavailable until the
+/// next pass completes.
+async fn save_state(
+    pool: &PgPool,
+    fence: Option<&crate::jobs::Fence>,
+    s: &MirrorState,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO shop.trades_mirror \
              (id, upstream_url, pass, next_skip, started_at, completed_at, pages_fetched, rows_fetched, \
@@ -716,13 +727,15 @@ async fn save_state(pool: &PgPool, s: &MirrorState) -> Result<(), sqlx::Error> {
     .bind(s.bytes_downloaded)
     .bind(s.list_downloads)
     .bind(&s.last_error)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    super::mirrors::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
 /// The parsed body and its size in bytes.
-async fn fetch_json(
+pub(crate) async fn fetch_json(
     state: &MarketplaceState,
     url: &str,
     cap: usize,
@@ -990,7 +1003,7 @@ pub async fn run_pass(
         s.bytes_downloaded = 0;
         s.list_downloads = 0;
         s.last_error = None;
-        save_state(pool, &s).await?;
+        save_state(pool, ctx.fence(), &s).await?;
         tracing::info!(pass = s.pass, "trades mirror: pass started");
     } else {
         tracing::info!(
@@ -1042,7 +1055,7 @@ pub async fn run_pass(
                     Ok(b) => b,
                     Err(e) => {
                         s.last_error = Some(format!("page at skip {}: {e}", s.next_skip));
-                        save_state(pool, &s).await?;
+                        save_state(pool, ctx.fence(), &s).await?;
                         anyhow::bail!("upstream list at skip {}: {e}", s.next_skip);
                     }
                 };
@@ -1094,7 +1107,7 @@ pub async fn run_pass(
             // next tick fetches the rest (the held rows then cost a scan).
             s.rows_inserted += crate::market::casts::len_i64(stats.new);
             s.rows_failed += crate::market::casts::len_i64(stats.failed);
-            save_state(pool, &s).await?;
+            save_state(pool, ctx.fence(), &s).await?;
             tracing::info!(
                 pass = s.pass,
                 skip = s.next_skip,
@@ -1126,7 +1139,7 @@ pub async fn run_pass(
                 hold_list(state, None);
             }
         }
-        save_state(pool, &s).await?;
+        save_state(pool, ctx.fence(), &s).await?;
         tracing::info!(
             pass = s.pass,
             fetched = stats.fetched,
@@ -1935,6 +1948,43 @@ mod tests {
             s.in_progress(),
             "a newer start than the last completion is a running pass"
         );
+    }
+
+    /// A pass still running after another process took the lease holds the
+    /// state it read before its successor's pass completed: saved, it would
+    /// put `completed_at` back behind `started_at` and the order book routes
+    /// would answer unavailable until the next pass.
+    #[tokio::test]
+    async fn a_stale_save_leaves_the_complete_pass_marker() {
+        let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+            return;
+        };
+        let upstream = "https://marketplace.example/v1/trades";
+        let now = Utc::now().naive_utc();
+        let mut done = MirrorState::fresh(upstream);
+        done.pass = 4;
+        done.started_at = Some(now - chrono::Duration::minutes(5));
+        done.completed_at = Some(now);
+        save_state(&pool, None, &done).await.unwrap();
+        let stored = load_state(&pool).await.unwrap().unwrap();
+        assert!(!stored.in_progress());
+
+        let fence = crate::market::mirrors::tests::superseded_fence(&pool, "trades-mirror").await;
+        let mut stale = MirrorState::fresh(upstream);
+        stale.pass = 4;
+        stale.started_at = done.started_at;
+        stale.next_skip = 1000;
+        let refused = save_state(&pool, Some(&fence), &stale).await.unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("was taken again"),
+            "{refused:#}"
+        );
+        let after = load_state(&pool).await.unwrap().unwrap();
+        assert_eq!(
+            (after.completed_at, after.next_skip, after.updated_at),
+            (stored.completed_at, stored.next_skip, stored.updated_at)
+        );
+        pool.close().await;
     }
 
     #[tokio::test]
