@@ -10,7 +10,7 @@ const cacheSource = await readFile(new URL('../../bevy-explorer/source/deploy/we
 // tools/package.py writes the published build's content-hashed names into FILES.
 const PACKAGED = { 'pkg/': './pkg.0123456789abcdef/', 'pkg-gl/': './pkg-gl.fedcba9876543210/' };
 
-async function preview(backend, missingCache = false, files = null, initialise = async () => {}, query = '&disableDefaultEmotes=true', fetchFor = null) {
+async function preview(backend, missingCache = false, files = null, initialise = async () => {}, query = '&disableDefaultEmotes=true', fetchFor = null, stored = {}) {
   const messages = [];
   const imports = [];
   const trims = [];
@@ -35,6 +35,11 @@ async function preview(backend, missingCache = false, files = null, initialise =
       getElementById() { return null; },
     },
     console: { log() {}, warn() {}, error() {} },
+    // the page's storage, as an earlier visit left it
+    localStorage: {
+      getItem: (key) => (key in stored ? stored[key] : null),
+      setItem: (key, value) => { stored[key] = String(value); },
+    },
   });
   const source = files ? previewSource.replace('const FILES = null;', `const FILES = ${JSON.stringify(files)};`) : previewSource;
   assert.notEqual(source.includes('const FILES = null;'), Boolean(files));
@@ -297,3 +302,43 @@ for (const [name, answer] of [['rejects', () => { throw new TypeError('network d
     assert.equal(outfitOf(page.commands).length, 0);
   });
 }
+
+// one wearable on the catalyst, for both body shapes: the page has an item view
+const HAT = 'urn:decentraland:off-chain:base-avatars:test_hat';
+const hatFetch = async (url) => (String(url).endsWith('/content/entities/active')
+  ? { ok: true, json: async () => [{ type: 'wearable', pointers: [HAT], metadata: { data: { category: 'hat', representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'] }] } } }] }
+  : null);
+
+// the page's view and screenshot commands from the screenshot request on, and its answer
+async function screenshot(query, width, height) {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}${query}`, hatFetch, { PreviewAvatarShown: '1' });
+  await page.boot();
+  const from = page.commands.length;
+  const id = page.request('scene', 'getScreenshot', width == null ? [] : [width, height]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const sent = page.commands.slice(from).filter((command) => ['view', 'screenshot'].includes(command.op))
+    .map(({ op, item, instant }) => (op === 'view' ? { op, item, instant } : { op }));
+  return { sent, response: page.response(id), opened: page.commands.filter((command) => command.op === 'view').slice(0, from)[0] };
+}
+
+test('a page without mode or type screenshots the item view whatever view was last picked', async () => {
+  const shot = await screenshot('', 1024, 1024);
+  // the stored choice still opens the avatar view on screen
+  assert.deepEqual(shot.opened, { op: 'view', item: false });
+  assert.deepEqual(shot.sent, [
+    { op: 'view', item: true, instant: true },
+    { op: 'screenshot' },
+    { op: 'view', item: false, instant: true },
+  ]);
+  assert.equal(shot.response.result, 'data:image/png;base64,AAAA');
+});
+
+test('the stored view stays in a screenshot of a page that names its view, or one without a size', async () => {
+  for (const [query, width, height] of [['&type=avatar', 1024, 1024], ['&mode=marketplace', 1024, 1024], ['', undefined, undefined]]) {
+    const shot = await screenshot(query, width, height);
+    assert.deepEqual(shot.sent, [{ op: 'screenshot' }], query || 'no size');
+  }
+});

@@ -183,6 +183,8 @@ fn setup_stage(mut commands: Commands, orbit: Res<OrbitCamera>, flags: Res<Stage
         },
         host::projection_for(&orbit),
         Transform::from_xyz(0.0, 1.0, 6.0).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y),
+        // the subject and the stage (its floors and boundaries)
+        stage::live_layers(),
         PreviewCamera,
     ));
     dress_camera(&mut camera, &flags);

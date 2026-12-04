@@ -126,9 +126,12 @@ pub enum Command {
     Platform {
         shown: bool,
     },
-    /// Which subject is shown: the item alone, or the avatar wearing it.
+    /// Which subject is shown: the item alone, or the avatar wearing it. `instant` switches
+    /// without the glide (the page's switch for a screenshot of the item view).
     View {
         item: bool,
+        #[serde(default)]
+        instant: bool,
     },
     /// The orbit camera; every field optional, unset fields keep their value.
     #[serde(rename_all = "camelCase")]
@@ -773,7 +776,7 @@ fn apply_commands(
             Command::Platform { shown } => {
                 orbit.platform = shown;
             }
-            Command::View { item } => {
+            Command::View { item, instant } => {
                 if orbit.item_view != item {
                     // the camera glides from one subject to the other, as the Unity renderer
                     // blends its cameras, and the view starts over, as it resets its rotator
@@ -781,7 +784,7 @@ fn apply_commands(
                     orbit.item_view = item;
                     orbit.reset_view();
                     orbit.alpha = 0.0;
-                    orbit.blend = Some(from);
+                    orbit.blend = (!instant).then_some(from);
                 }
             }
             Command::Camera {
@@ -1031,8 +1034,10 @@ fn apply_commands(
                     });
                     continue;
                 };
-                // a second camera where the live one stands, rendering the view off screen at the
-                // requested size, with the same look
+                // a second camera where the live one stands (and following it until the read-back,
+                // so a view switched in the same batch is the one captured), rendering the view off
+                // screen at the requested size, with the same look but without the stage's floors
+                // and boundaries
                 let mut image = Image::new_fill(
                     bevy::render::render_resource::Extent3d {
                         width,
@@ -1061,6 +1066,8 @@ fn apply_commands(
                     },
                     projection.clone(),
                     *transform,
+                    // the default layer alone: not `stage::STAGE_LAYER`
+                    bevy::render::view::RenderLayers::layer(0),
                 ));
                 crate::dress_camera(&mut capture, &flags);
                 capture.insert((
@@ -2070,8 +2077,25 @@ pub struct Capture {
     frames: u32,
 }
 
-fn run_captures(mut commands: Commands, mut captures: Query<(Entity, &mut Capture)>) {
-    for (camera, mut capture) in captures.iter_mut() {
+#[allow(clippy::type_complexity)]
+fn run_captures(
+    mut commands: Commands,
+    mut captures: Query<
+        (Entity, &mut Capture, &mut Transform, &mut Projection),
+        Without<PreviewCamera>,
+    >,
+    live: Query<(&Transform, &Projection), With<PreviewCamera>>,
+) {
+    let live = live.single().ok();
+    for (camera, mut capture, mut transform, mut projection) in captures.iter_mut() {
+        // where the live camera stands this frame: a view switch sent with the request (the item
+        // view for a host's thumbnail) has moved it since the capture camera was placed
+        if capture.id.is_some() {
+            if let Some((live_transform, live_projection)) = live {
+                *transform = *live_transform;
+                *projection = live_projection.clone();
+            }
+        }
         if capture.frames > 0 {
             capture.frames -= 1;
             continue;

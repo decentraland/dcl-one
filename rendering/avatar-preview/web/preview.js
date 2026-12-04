@@ -717,8 +717,25 @@ const controller = {
     // is, as the Unity renderer's wrapper asks for them
     getScreenshot: async (width, height) => {
       const sized = Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0;
-      const reply = await request('screenshot', sized ? { width, height } : {});
-      return `data:image/png;base64,${reply.png}`;
+      // a page that names neither `mode` nor `type` (the creators pages, which keep a sized
+      // screenshot of each new item as its thumbnail) captures the item on its own, whichever view
+      // the visitor last picked: the view switches at once for the capture and back after it
+      const o = options();
+      const itemShot = sized && !o.mode && !o.type && !!state.solo && !state.locked && state.view !== 'item';
+      if (itemShot) {
+        command({ op: 'camera', autoRotate: false });
+        command({ op: 'view', item: true, instant: true });
+      }
+      try {
+        const reply = await request('screenshot', sized ? { width, height } : {});
+        return `data:image/png;base64,${reply.png}`;
+      } finally {
+        // back to the page's view, as an update meanwhile may have set it
+        if (itemShot) {
+          command({ op: 'view', item: state.view === 'item', instant: true });
+          command({ op: 'camera', autoRotate: autoRotateFor(options()) });
+        }
+      }
     },
     getMetrics: async () => { const m = await request('metrics'); return { triangles: m.triangles, materials: m.materials, textures: m.textures, meshes: m.meshes, bodies: m.bodies, entities: m.entities }; },
     // Babylon's zoom buttons: the delta feeds an inertial offset that decays by 0.9 a frame, so the

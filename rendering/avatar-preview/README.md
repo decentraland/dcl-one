@@ -39,8 +39,10 @@ for avatars, wearables and emotes, replacing the Unity renderer slot of
   fallback); `TIMELINE` captures the page at set seconds after it opens.
   `--scenario <file>` drives the page through a scenario file instead (`tools/scenarios/`: `update`
   (with `blob`, a repository file sent as a wearable the way Sites' creators pages send a draft),
-  `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals` and `rejects` expectations on their
-  results) and exits 0 only when every expectation holds.
+  `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals`, `rejects`, `sameAs` (two results
+  are equal: two screenshots are the same bytes) and `alphaZero` (a screenshot's corners, bottom row
+  or edges are fully transparent) expectations on their results), saves each screenshot a step
+  returns as `<outPrefix>-step<index>.png`, and exits 0 only when every expectation holds.
   The `update-replaces` scenario reads the page's debug log, so it runs with `debug=1` (its `query` sets it).
 - `tools/package.py`: lays a build out for publication (below): the page, and every file it loads
   under a content-hashed name; `--max-wasm-gzip` fails it over a size limit.
@@ -87,7 +89,7 @@ Commands, as JSON objects with an `op`:
 | `outfit` | `bodyShape`, `wearables[]`, `skin`, `hair`, `eyes` (`#rrggbb`), `forceRender[]` (categories no other wearable hides), `hideFace` (no eyes, eyebrows or mouth) | the avatar; the first one spawns it |
 | `item` | `urn` (or null), `bodyShape`, `skin`, `hair`, `eyes`, `keepHead` | the wearable shown on its own: a second avatar wearing only it, its body hidden (but the head, for a facial feature), framed once before `load` |
 | `boundaries` | `shown` | the scene boundaries: a cylinder 1 m round and 3 m tall on a grid floor, framed with the avatar |
-| `view` | `item` | the item on its own, or the avatar wearing it; a switch glides the camera across and starts the view over |
+| `view` | `item`, `instant` | the item on its own, or the avatar wearing it; a switch glides the camera across (`instant`: at once) and starts the view over |
 | `camera` | `alpha`, `beta` (radians), `radius` (m), `fov` (degrees), `orthographic`, `target[3]`, `autoRotate`, `autoRotateSpeed`, `interactive`, `lockAlpha`, `lockBeta` (the item view's vertical drag), `lockRadius`, `zoomMin`, `zoomMax`, `zoomStart` (factors over the framed view, closer is larger; a reset starts at `zoomStart`), `autoCenter` (bring a fitted subject's middle onto the view axis), `fitSubject` (fit the avatar whatever its size, the builder view) | the orbit camera; unset fields keep their value |
 | `zoomBy` | `radius` (m) | a step in the Babylon preview's metres (its orbit stands 3.5 m off), positive pulls back, within the zoom range |
 | `background` | `color` (`#rrggbb` or null for transparent) | the clear colour |
@@ -98,7 +100,7 @@ Commands, as JSON objects with an `op`:
 | `sound` | `enabled` | emote sound on or off |
 | `light` | `illuminance` (lux), `ambient`, `exposure` (stops), `yaw`, `pitch` (radians, relative to the camera), `shadow` (0..1), `shadowReach` (metres) | the light rig; unset fields keep their value. The toon shading ignores ambient light: `exposure` is what brightens or darkens the avatar |
 | `collectible` | `kind` (`wearable` or `emote`), `urn`, `definition` (an entity definition json, by url), `files` (name to url) | an item not on the catalyst; send it before the outfit or emote naming the urn |
-| `screenshot` | `id`, `width`, `height` (optional) | a PNG: with a size, rendered off screen at exactly that size (up to 4096 a side) by a camera copying the live one, its vertical framing kept and the requested aspect setting the width; without, the canvas as it is. Fails with `requestFailed` while a load is under way |
+| `screenshot` | `id`, `width`, `height` (optional) | a PNG: with a size, rendered off screen at exactly that size (up to 4096 a side) by a camera following the live one, its vertical framing kept and the requested aspect setting the width, without the floors and the scene boundaries; without, the canvas as it is. Fails with `requestFailed` while a load is under way |
 | `metrics` | `id` | the item view's wearable alone: its triangles, distinct materials and textures, its meshes (`meshes` and `bodies`) and `entities` 1. Fails with `requestFailed` `No requested item is loaded` when there is no such item or its model has not loaded, and `The preview is reloading` from an outfit command until `load` or while a mesh is not in place |
 
 Events reach `onEvent` as JSON strings with a `type`: `load` (the avatar is dressed and
@@ -188,8 +190,13 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   renderer's tooltip. The previewed items' categories are force-rendered on the avatar.
 
 - its screenshots: `getScreenshot(width, height)` renders the view off screen at exactly that size
-  with the live look and vertical framing, no controls; without a size, the canvas as it is; an
-  invalid size, one over 4096, or a request while loading fails as the renderer's does.
+  with the live look and vertical framing, no controls, and nothing under the subject (no floor
+  shadow or glow, no scene boundaries; the live view keeps them): the subject alone on a
+  transparent background, as the renderer's. On a page that names neither `mode` nor `type`, a
+  sized screenshot of a wearable that has an item view captures the item view, whichever view the
+  visitor last picked: the view switches at once for the capture and back after it. Without a size,
+  the canvas as it is; an invalid size, one over 4096, or a request while loading fails as the
+  renderer's does.
 - its metrics: `getMetrics()` counts the previewed wearable's own model, not the avatar, the
   item's hidden body or the stage, and rejects with `No requested item is loaded` when there is
   none, the text hosts read as "the model is not in yet". From an `update` until its `load` it
