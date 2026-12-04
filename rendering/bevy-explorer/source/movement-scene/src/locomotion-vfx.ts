@@ -1,6 +1,7 @@
 // The local player's locomotion effects: dust where a jump leaves the ground and where a fall lands, a ring where an
-// air jump starts, and dust at the foot of each footstep. The scene finds the events in its own movement model and
-// draws them with the SDK's ParticleSystem, from a fixed pool of emitters that cost nothing while they wait.
+// air jump starts, dust at the foot of each footstep, and wind along the glider's wing. The scene finds the events in
+// its own movement model and draws them with the SDK's ParticleSystem, from a fixed set of emitters that cost nothing
+// while they wait.
 import {
   AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem, PBParticleSystem_BlendMode,
   PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform,
@@ -261,5 +262,71 @@ export class LocomotionVfx {
       this.lastLandingDust = now;
     }
     if (events.airJump) this.ring.burst(now);
+  }
+}
+
+// ---------------------------------------------------------------- glider wind
+
+// m/s: the glider throws wind while it glides faster than this across the ground.
+export const GLIDER_WIND_SPEED = 1;
+// m: the emitter's height above the feet, at the glider's wing.
+export const GLIDER_WING_HEIGHT = 2;
+
+// Points of 0.09 m thrown back at 5 m/s, 10 a second, from a line 2 m long across the avatar, living 1.6 s.
+export const GLIDER_WIND: PBParticleSystem = {
+  rate: 10,
+  loop: true,
+  maxParticles: 16,
+  lifetime: 1.6,
+  initialSize: { start: 0.09, end: 0.09 },
+  initialVelocitySpeed: { start: 5, end: 5 },
+  colorOverTime: { start: Color4.White(), end: Color4.create(1, 1, 1, 0) },
+  texture: SOFT_DOT,
+  blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
+  simulationSpace: PBParticleSystem_SimulationSpace.PSS_WORLD,
+  // a box throws along the emitter's forward
+  shape: { $case: 'box', box: { size: { x: 2, y: 0.05, z: 0.05 } } },
+};
+// The emitter faces back: it throws the wind behind the glider.
+const BACK = Quaternion.fromEulerDegrees(0, 180, 0);
+
+// The glider's wind: one looping emitter at the wing, on an entity the engine attaches to the avatar's position, so it
+// follows the avatar and hides with it. It emits while the avatar glides faster than GLIDER_WIND_SPEED across the
+// ground. Once it stops emitting, it stops playing when its last particles are gone: a playing emitter costs the engine
+// a simulation step every frame, even with no particles.
+export class GliderWind {
+  emitter: Entity | undefined;
+  // s: when the last particles are gone, while the emitter plays without emitting
+  private fadedAt: number | undefined = undefined;
+
+  init() {
+    const avatar = engine.addEntity();
+    AvatarAttach.create(avatar, { anchorPointId: AvatarAnchorPointType.AAPT_POSITION });
+    this.emitter = engine.addEntity();
+    Transform.create(this.emitter, { parent: avatar, position: { x: 0, y: GLIDER_WING_HEIGHT, z: 0 }, rotation: BACK });
+    ParticleSystem.create(this.emitter, { ...GLIDER_WIND, active: false, playbackState: PBParticleSystem_PlaybackState.PS_STOPPED });
+  }
+
+  // A tick at `now` s: whether the avatar glides, and its speed across the ground in m/s.
+  update(now: number, gliding: boolean, horizontalSpeed: number) {
+    if (this.emitter === undefined) return;
+    const blowing = gliding && horizontalSpeed > GLIDER_WIND_SPEED;
+    const particles = ParticleSystem.get(this.emitter);
+    const playing = particles.playbackState !== PBParticleSystem_PlaybackState.PS_STOPPED;
+    if (blowing) {
+      if (!playing || particles.active !== true) {
+        const mutable = ParticleSystem.getMutable(this.emitter);
+        mutable.active = true;
+        mutable.playbackState = PBParticleSystem_PlaybackState.PS_PLAYING;
+      }
+    } else if (playing) {
+      if (particles.active === true) {
+        ParticleSystem.getMutable(this.emitter).active = false;
+        this.fadedAt = now + (GLIDER_WIND.lifetime ?? 0);
+      } else if (this.fadedAt !== undefined && now >= this.fadedAt) {
+        ParticleSystem.getMutable(this.emitter).playbackState = PBParticleSystem_PlaybackState.PS_STOPPED;
+        this.fadedAt = undefined;
+      }
+    }
   }
 }

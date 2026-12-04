@@ -1540,6 +1540,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The step does not name its foot: the scene puffs at the lower foot, by the pose the engine
     wrote back on its last frame, where unity-explorer's step events name the foot.
   - The puff is the jump's: one lifetime of 0.2 s and a soft dot, not a dust mesh.
+- **The glider's wind is points without trails.** The movement scene throws the local player's
+  glider wind with the SDK `ParticleSystem` (`movement-scene/src/locomotion-vfx.ts`), unity-explorer's
+  rate, speed, size and lifetime (10 a second, 5 m/s, 0.09 m, 1.6 s) along a 2 m line across the
+  avatar. Differences:
+  - unity-explorer draws only the particles' trails; the SDK particle system has no trails, so the
+    wind is soft dots that fade out over their life.
+  - The wind blows above 1 m/s across the ground, not 1 m/s in any direction, so a glider sinking
+    straight down throws none.
+  - The emitter sits 2 m above the avatar's feet and throws straight back, not from the glider
+    prop's wing, which exists only in the clips.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left

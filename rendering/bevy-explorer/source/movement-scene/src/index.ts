@@ -12,7 +12,7 @@ import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
-import { BurstEmitters, DUST, FootDust, LocomotionVfx, MovementEventDetector, movementTick, RING } from './locomotion-vfx';
+import { BurstEmitters, DUST, FootDust, GliderWind, LocomotionVfx, MovementEventDetector, movementTick, RING } from './locomotion-vfx';
 
 // Avatar-bus audio clip pools published via MovementAnimation.sounds. Engine
 // plays each listed clip once per frame on the avatar's local audio bus — the
@@ -82,6 +82,7 @@ export function main() {
   dust.init(engine.PlayerEntity);
   ring.init(engine.PlayerEntity);
   footDust.init();
+  gliderWind.init();
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
@@ -158,6 +159,7 @@ const dust = new BurstEmitters(DUST);
 const ring = new BurstEmitters(RING);
 const footDust = new FootDust();
 const vfx = new LocomotionVfx(dust, ring, footDust);
+const gliderWind = new GliderWind();
 // The clip whose footstep sound this tick plays, set by locomotionAnimation: the footstep's dust plays on it too.
 var footstep: string | undefined = undefined;
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
@@ -254,6 +256,7 @@ function selectAnimation(): MovementAnimation {
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
   vfx.update(time, events, footstep);
+  gliderWind.update(time, isGliding, horizontalSpeed);
   const sounds = [
     ...(newJump ? [pickRandom(JUMP_SOUNDS)] : []),
     ...(events.landing ? [pickRandom(LAND_SOUNDS)] : []),

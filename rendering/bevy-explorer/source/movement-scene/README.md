@@ -67,8 +67,9 @@ the capsule along the facing (1.3m) and a ray down onto the tread past the face 
 
 ## Locomotion effects
 
-The scene draws the local player's jump, landing and footstep dust and the air jump's ring with the
-SDK's `ParticleSystem` (`src/locomotion-vfx.ts`), from the events of its own movement model:
+The scene draws the local player's jump, landing and footstep dust, the air jump's ring and the
+glider's wind with the SDK's `ParticleSystem` (`src/locomotion-vfx.ts`), from the events of its own
+movement model:
 
 - dust where a jump leaves the ground, and where the avatar lands from more than 0.5 m (the landing
   sound's event), each at most once every 0.25 s;
@@ -78,16 +79,20 @@ SDK's `ParticleSystem` (`src/locomotion-vfx.ts`), from the events of its own mov
   emitter on an entity attached to its bone (`AvatarAttach`), so the dust follows the foot and hides
   with the avatar. The step's foot is the lower one in the pose the engine writes back to those
   entities, and each burst turns its emitter up from the foot's rotation in that pose.
+- wind along the glider's wing while the avatar glides faster than 1 m/s across the ground: one
+  looping emitter 2 m above the feet, on an entity attached to the avatar's position, throws points
+  back from a 2 m line across the avatar. Once the wind stops, the emitter plays on until its last
+  particles are gone (1.6 s), then stops.
 
-Each effect has a fixed pool of emitters (dust 4, ring 3, one on each foot). The jump, landing and
-ring emitters are children of the player's entity at its feet, so the engine plays each burst where the avatar is on that frame, not
-where the scene last saw it. An emitter waits stopped, which costs the engine nothing; an event
-plays its one burst. Once the particles are gone it stops, and it stays stopped for two ticks so
-the engine sees the stop before the next play. An event that finds every emitter of its pool busy
-is dropped. The particles are a soft dot, `assets/textures/dust.png`, and stay where they were
-thrown (world space).
+Each burst effect has a fixed pool of emitters (dust 4, ring 3, one on each foot). The jump,
+landing and ring emitters are children of the player's entity at its feet, so the engine plays each
+burst where the avatar is on that frame, not where the scene last saw it. An emitter waits stopped,
+which costs the engine nothing; an event plays its one burst. Once the particles are gone it stops,
+and it stays stopped for two ticks so the engine sees the stop before the next play. An event that
+finds every emitter of its pool busy is dropped. The particles are a soft dot,
+`assets/textures/dust.png`, and stay where they were thrown (world space).
 
-Other players get no effects: the scene does not see when they jump or land.
+Other players get no effects: the scene does not see when they jump, land, step or glide.
 
 ## Publication
 

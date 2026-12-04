@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem_PlaybackState, Transform } from '@dcl/sdk/ecs'
+import {
+  AvatarAnchorPointType, AvatarAttach, engine, Entity, ParticleSystem, PBParticleSystem_PlaybackState,
+  PBParticleSystem_SimulationSpace, Transform,
+} from '@dcl/sdk/ecs'
 import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
-  BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, FootDust, LocomotionVfx, MovementEventDetector, MovementEvents,
-  MovementTick, movementTick, RING,
+  BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, FootDust, GLIDER_WING_HEIGHT, GliderWind, LocomotionVfx,
+  MovementEventDetector, MovementEvents, MovementTick, movementTick, RING,
 } from '../src/locomotion-vfx'
 import { LOCOMOTION } from '../src/character-animator'
 import { DT, Player } from './player'
@@ -236,4 +239,64 @@ test("a foot's emitter plays one puff at a time: a step on a busy foot is droppe
   writeBack(left, 0.3, Quaternion.Identity())
   writeBack(right, 0.1, Quaternion.Identity())
   assert.ok(footDust.burst(1.1))
+})
+
+// The glider wind's emitter state: stopped, or playing and emitting or not.
+function windOf(wind: GliderWind): 'stopped' | 'emitting' | 'fading' {
+  const { playbackState, active } = ParticleSystem.get(wind.emitter!)
+  if (playbackState === PBParticleSystem_PlaybackState.PS_STOPPED) return 'stopped'
+  assert.equal(playbackState, PBParticleSystem_PlaybackState.PS_PLAYING)
+  return active === true ? 'emitting' : 'fading'
+}
+
+test("the glider wind loops at the wing, behind the avatar, on an entity attached to the avatar's position", () => {
+  const wind = new GliderWind()
+  wind.init()
+  const { parent, position, rotation } = Transform.get(wind.emitter!)
+  assert.equal(AvatarAttach.get(parent!).anchorPointId, AvatarAnchorPointType.AAPT_POSITION)
+  assert.deepEqual(position, Vector3.create(0, GLIDER_WING_HEIGHT, 0))
+  const throws = Vector3.rotate(Vector3.Forward(), rotation)
+  assert.ok(Vector3.distance(throws, Vector3.Backward()) < 1e-6, 'it throws the wind back')
+  const particles = ParticleSystem.get(wind.emitter!)
+  assert.equal(particles.loop, true)
+  assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_WORLD)
+  assert.equal(windOf(wind), 'stopped', 'it waits stopped')
+})
+
+test('the glider wind blows only while the avatar glides faster than 1 m/s across the ground', () => {
+  const wind = new GliderWind()
+  wind.init()
+  wind.update(1, false, 8)
+  assert.equal(windOf(wind), 'stopped', 'not gliding')
+  wind.update(2, true, 1)
+  assert.equal(windOf(wind), 'stopped', 'gliding at 1 m/s')
+  wind.update(3, true, 1.1)
+  assert.equal(windOf(wind), 'emitting')
+  wind.update(4, true, 6)
+  assert.equal(windOf(wind), 'emitting')
+})
+
+test('once the glider wind stops blowing, its emitter plays on until its last particles are gone, then stops', () => {
+  const wind = new GliderWind()
+  wind.init()
+  wind.update(1, true, 6)
+  wind.update(10, true, 0.5) // too slow: the last particles leave now and live 1.6 s
+  assert.equal(windOf(wind), 'fading')
+  wind.update(11.59, false, 0)
+  assert.equal(windOf(wind), 'fading')
+  wind.update(11.6, false, 0)
+  assert.equal(windOf(wind), 'stopped')
+  wind.update(12, true, 6)
+  assert.equal(windOf(wind), 'emitting', 'it blows again')
+})
+
+test('the glider wind that blows again while it fades keeps playing', () => {
+  const wind = new GliderWind()
+  wind.init()
+  wind.update(1, true, 6)
+  wind.update(2, false, 6) // the glider closes
+  wind.update(3, true, 6)
+  assert.equal(windOf(wind), 'emitting')
+  wind.update(4, true, 6)
+  assert.equal(windOf(wind), 'emitting', 'the fade that started at 2 s does not stop it')
 })
