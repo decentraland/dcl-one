@@ -85,8 +85,8 @@ fn spawn_in_scene_loop(
     }
 }
 
-#[test]
-fn first_input_uses_propagated_transforms_for_new_and_replaced_shapes() {
+/// An app that runs the collider systems as the scene runner orders them, and its scene root.
+fn collider_app() -> (App, Entity) {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin))
         .init_asset::<Mesh>()
@@ -94,7 +94,6 @@ fn first_input_uses_propagated_transforms_for_new_and_replaced_shapes() {
         .init_asset::<GltfMesh>()
         .init_asset::<GltfNode>()
         .init_resource::<FrameCount>()
-        .init_resource::<InputIntersections>()
         .insert_resource(IpfsResource {
             inner: Arc::new(IpfsIo::new(
                 false,
@@ -119,8 +118,6 @@ fn first_input_uses_propagated_transforms_for_new_and_replaced_shapes() {
             )
                 .in_set(SceneSets::Init),
         )
-        .add_systems(Update, inspect_input.in_set(SceneSets::Input))
-        .add_systems(Update, spawn_in_scene_loop.in_set(SceneSets::RunLoop))
         .add_systems(
             PostUpdate,
             (
@@ -153,6 +150,15 @@ fn first_input_uses_propagated_transforms_for_new_and_replaced_shapes() {
             false,
         ),
     ));
+    (app, root)
+}
+
+#[test]
+fn first_input_uses_propagated_transforms_for_new_and_replaced_shapes() {
+    let (mut app, _) = collider_app();
+    app.init_resource::<InputIntersections>()
+        .add_systems(Update, inspect_input.in_set(SceneSets::Input))
+        .add_systems(Update, spawn_in_scene_loop.in_set(SceneSets::RunLoop));
 
     // Scene messages introduce Transform and collider components after Init/Input.
     // Let Bevy propagate GlobalTransform itself; supplying it by hand would hide
@@ -187,4 +193,59 @@ fn first_input_uses_propagated_transforms_for_new_and_replaced_shapes() {
         );
         assert_eq!(positive, &[id(515)]);
     }
+}
+
+// a single-copy node whose collider went holds no shape; adding the collider again rebuilds it
+#[test]
+fn a_collider_added_again_rebuilds_the_shape_its_node_held_weakly() {
+    let (mut app, root) = collider_app();
+    app.init_resource::<SingleColliderCopy>()
+        .add_observer(on_collider_removed::<CtCollider>);
+    let mesh = Mesh::new(
+        bevy::render::mesh::PrimitiveTopology::TriangleList,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+    );
+    let shape = mesh_to_parry_shape(&mesh).unwrap();
+    let h_mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+    let entity = app.world_mut().spawn_empty().id();
+    app.world_mut().entity_mut(entity).insert((
+        ContainerEntity {
+            container: entity,
+            root,
+            container_id: id(512).entity,
+        },
+        Transform::default(),
+        MeshCollider::<CtCollider> {
+            shape: MeshColliderShape::Shape(MeshShape::Strong(shape), h_mesh),
+            collision_mask: CUSTOM1,
+            ..Default::default()
+        },
+    ));
+    app.update();
+    let held = |app: &App| match &app
+        .world()
+        .get::<MeshCollider<CtCollider>>(entity)
+        .unwrap()
+        .shape
+    {
+        MeshColliderShape::Shape(MeshShape::Weak(shape), _) => shape.strong_count(),
+        other => panic!("the node holds {other:?}"),
+    };
+    assert!(held(&app) > 0);
+
+    // the collider goes with its marker, as when the model is hidden and shown again
+    app.world_mut()
+        .entity_mut(entity)
+        .remove::<HasCollider<CtCollider>>();
+    assert_eq!(held(&app), 0);
+    app.update();
+
+    let scene = app.world().get::<SceneColliderData>(root).unwrap();
+    let handle = scene.get_collider_handle(&id(512)).expect("the collider");
+    let collider = scene.collider_set.get(handle).unwrap();
+    assert_eq!(collider.shape().compute_local_aabb().extents().x, 1.0);
 }
