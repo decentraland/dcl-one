@@ -1,7 +1,7 @@
 // An avatar dressed in a set of items, in the preview iframe: the fitting room and the outfit pages, as
 // decentraland.org's Shop draws them (shop@32377959 FittingRoom, OutfitPreview). The Bevy avatar preview where the
 // Bevy avatar preview on every device with WebGL; Unity only once Bevy failed, with the `unity-wearable-preview` flag on
-// and a full device. A renderer that fails or stays silent is not asked for again for the rest of the stage's life, and
+// and a full device. A renderer that fails to start or stays silent is not asked for again for the rest of the stage's life (one that errors after drawing, only for those options), and
 // where neither can draw the stage shows its still image. Covered until the preview has drawn what it was last sent.
 
 import { useState, type ReactNode } from 'react'
@@ -41,11 +41,18 @@ export function AvatarStage({
   // A renderer failing sends the stage to the next one for the rest of its life.
   const [bevyFailed, setBevyFailed] = useState(false)
   const [unityFailed, setUnityFailed] = useState(false)
+  // An error after the preview has drawn is the visit's alone (a wearable that did not resolve): the options it was for
+  // stay without Bevy, and the next change of options asks again.
+  const optionsKey = `${unityMode}|${JSON.stringify(options)}`
+  const [erroredOptions, setErroredOptions] = useState<string | null>(null)
 
   const renderer =
     device === null
       ? null
-      : frameRenderer(device, unityFlag, { bevy: bevyFailed, unity: unityFailed })
+      : frameRenderer(device, unityFlag, {
+          bevy: bevyFailed || erroredOptions === optionsKey,
+          unity: unityFailed
+        })
   const settled = renderer !== null
   // The renderer and its mode are read once, from the mount URL: a new one is a new frame, drawn again from the start.
   const drawing = renderer === 'bevy' || renderer === 'unity' ? renderer : null
@@ -69,7 +76,12 @@ export function AvatarStage({
           onLoad={() => setVisit((v) => (v.scene === scene ? { ...v, drawn: true } : v))}
           // A fresh iframe has drawn nothing yet, even for the same items (a renderer booting again).
           onReplaced={() => setVisit((v) => (v.scene === scene ? { ...v, drawn: false } : v))}
-          onError={() => (drawing === 'bevy' ? setBevyFailed(true) : setUnityFailed(true))}
+          onError={() => {
+            if (drawing === 'bevy') {
+              if (current.drawn) setErroredOptions(optionsKey)
+              else setBevyFailed(true)
+            } else setUnityFailed(true)
+          }}
         />
       ) : null}
       {ready ? null : settled && !mounted ? (unavailable ?? cover) : cover}

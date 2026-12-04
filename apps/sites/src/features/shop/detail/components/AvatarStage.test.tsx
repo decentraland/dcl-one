@@ -150,6 +150,27 @@ describe("when Bevy fails", () => {
     expect(cover()).toBeNull();
   });
 
+  test("an error after Bevy has drawn is that visit's alone: the next change of options mounts Bevy again", () => {
+    env.device = "lite";
+    const { change } = stage();
+    mountsBevy();
+    bevyDraws();
+    bevyFails();
+    expect(frame()).toBeNull();
+    change({ ...OUTFIT, urns: [HOODIE, HAT] });
+    mountsBevy();
+    expect(params().getAll("urn")).toEqual([HOODIE, HAT]);
+  });
+
+  test("a Bevy that never started stays failed across a change of options", () => {
+    env.device = "lite";
+    const { change } = stage();
+    bevyFails();
+    expect(frame()).toBeNull();
+    change({ ...OUTFIT, urns: [HOODIE, HAT] });
+    expect(frame()).toBeNull();
+  });
+
   test("on a lighter device the unavailable state shows and no frame is mounted", () => {
     env.device = "lite";
     env.reason = "mobile";

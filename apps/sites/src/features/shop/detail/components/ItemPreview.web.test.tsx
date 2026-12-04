@@ -318,6 +318,16 @@ describe("when Bevy fails", () => {
     expect(params().get("type")).toBe("avatar");
   });
 
+  test("an item change after Bevy failed on a light device mounts Bevy again", () => {
+    env.device = "lite";
+    const view = render(<ItemPreview item={item()} />);
+    bevyFails();
+    expect(frame()).toBeNull();
+    const next = "urn:decentraland:matic:collections-v2:0x0768847951fddd4e73e670800da26d953a77059b:1";
+    view.rerender(<ItemPreview item={item({ id: "item-1", urn: next })} />);
+    mountsBevy();
+  });
+
   test("under Unity a drawn frame that boots again shows the thumbnail until its replacement draws", () => {
     render(<ItemPreview item={item()} renderer="full" />);
     bevyFails();
