@@ -186,14 +186,20 @@ struct RankedMetrics {
 pub async fn recalculate(pool: &PgPool, now: NaiveDateTime) -> anyhow::Result<u64> {
     let mut after = Uuid::nil();
     let mut total = 0;
+    let mut first_error = None;
     loop {
         let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM social.communities WHERE origin='local' AND active AND id>$1 ORDER BY id LIMIT 100")
             .bind(after).fetch_all(pool).await?;
         let Some(&last) = ids.last() else {
-            return Ok(total);
+            return first_error.map_or(Ok(total), Err);
         };
-        recalculate_ids(pool, &ids, now).await?;
-        total += ids.len() as u64;
+        match recalculate_ids(pool, &ids, now).await {
+            Ok(()) => total += ids.len() as u64,
+            Err(error) => {
+                tracing::warn!(%error, %last, "community ranking batch deferred");
+                first_error.get_or_insert(error);
+            }
+        }
         after = last;
     }
 }
@@ -220,7 +226,7 @@ pub(crate) async fn recalculate_ids(
         .collect();
     // The importer compares updated_at to decide which metadata edit is newer.
     sqlx::query("UPDATE social.communities c SET ranking_score=v.score
-        FROM UNNEST($1::uuid[],$2::real[]) v(id,score) WHERE c.id=v.id AND c.origin='local' AND c.active")
+        FROM UNNEST($1::uuid[],$2::real[]) v(id,score) WHERE c.id=v.id AND c.origin='local' AND c.active AND c.ranking_score IS DISTINCT FROM v.score")
         .bind(updates).bind(scores).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
@@ -417,11 +423,12 @@ pub fn spawn_jobs(state: &Arc<super::State>, jobs: &crate::jobs::Jobs) {
         }
     });
     let pool = state.pool.clone();
-    // Daily, first pass on every lease acquisition; a failed pass waits the
-    // same day as a successful one.
+    // Refresh daily. A failed batch leaves later communities eligible in this
+    // pass and retries in an hour.
     jobs.spawn_periodic_leased(
         "community-ranking",
-        crate::jobs::PeriodicCfg::every(Duration::from_secs(86_400)),
+        crate::jobs::PeriodicCfg::every(Duration::from_secs(86_400))
+            .with_error_backoff(Duration::from_secs(3_600)),
         move |_ctx| {
             let pool = pool.clone();
             async move {

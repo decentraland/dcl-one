@@ -878,6 +878,53 @@ async fn daily_stats_rolls_a_day_up_and_rebuilds_on_rerun() {
         .unwrap();
 }
 
+#[tokio::test]
+async fn rollup_recovers_missing_days_in_batches_and_keeps_completed_summaries() {
+    let _lock = DB_LOCK.lock().await;
+    let Some(state) = state(FakeSources::default(), true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    let first = NaiveDate::from_ymd_opt(1972, 2, 1).unwrap();
+    let yesterday = first + Duration::days(6);
+    let mut ids = Vec::new();
+    for n in 0..6 {
+        let at = (first + Duration::days(n)).and_hms_opt(12, 0, 0).unwrap();
+        ids.push(store_snapshot(pool, &sample(at.and_utc())).await.unwrap());
+    }
+    // The later summary survives input retention while the earlier gap is filled.
+    collector::aggregate_day(pool, first + Duration::days(5))
+        .await
+        .unwrap();
+    delete_snapshots(pool, &ids[5..]).await;
+    assert!(
+        !collector::backfill_days(pool, yesterday, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        collector::backfill_days(pool, yesterday, None)
+            .await
+            .unwrap()
+    );
+    let counts: Vec<i32> = sqlx::query_scalar(
+        "SELECT snapshots_taken FROM presence.daily_stats WHERE date BETWEEN $1 AND $2 ORDER BY date",
+    )
+    .bind(first)
+    .bind(yesterday)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, vec![1, 1, 1, 1, 1, 1, 0]);
+    delete_snapshots(pool, &ids).await;
+    sqlx::query("DELETE FROM presence.daily_stats WHERE date BETWEEN $1 AND $2")
+        .bind(first)
+        .bind(yesterday)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 mod module_sources {
     use crate::comms::{
         gatekeeper::bus::InProcessBus,

@@ -73,6 +73,7 @@ pub struct JobReport {
 
 #[derive(Default)]
 struct Trace {
+    progress_version: u64,
     progress: Option<String>,
     last_error: Option<String>,
     state: Option<JobState>,
@@ -267,7 +268,9 @@ impl JobContext {
 
     /// One line of where the job is; replaces the previous one.
     pub fn progress(&self, msg: impl Into<String>) {
-        self.trace.lock().progress = Some(msg.into());
+        let mut trace = self.trace.lock();
+        trace.progress_version = trace.progress_version.wrapping_add(1);
+        trace.progress = Some(msg.into());
     }
 
     /// The most recent error the job survived (a stream reconnect, a failed cycle).
@@ -813,6 +816,7 @@ async fn run_periodic(
     loop {
         pass += 1;
         let started = tokio::time::Instant::now();
+        let version = ctx.trace.lock().progress_version;
         let observation = metrics.begin();
         let outcome = catch_panic(async {
             let fut = (task.lock().await)(ctx.clone());
@@ -833,7 +837,14 @@ async fn run_periodic(
             Ok(Ok(())) => {
                 failures = 0;
                 tracing::debug!(job = %log_name, pass, elapsed_ms, "pass ok");
-                ctx.progress(format!("pass {pass} ok in {elapsed_ms} ms"));
+                let mut trace = ctx.trace.lock();
+                let detail = (trace.progress_version != version)
+                    .then(|| trace.progress.take())
+                    .flatten();
+                trace.progress = Some(match detail {
+                    Some(detail) => format!("pass {pass} ok in {elapsed_ms} ms: {detail}"),
+                    None => format!("pass {pass} ok in {elapsed_ms} ms"),
+                });
                 cfg.interval
             }
             Ok(Err(err)) => {

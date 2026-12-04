@@ -816,10 +816,10 @@ fn local_storage_round_trips_per_player() {
     let outcome = eval(
         &mut runtime,
         r#"
-        localStorage.setItem("a", "1");
         localStorage.b = "2";
+        localStorage.setItem("a", "1");
         const first = [localStorage.length, localStorage.getItem("a"), localStorage.b,
-            localStorage.key(0), Object.keys(localStorage).sort().join(), "a" in localStorage];
+            localStorage.key(0), localStorage.key(1), localStorage.key(2), Object.keys(localStorage).join(), "a" in localStorage];
         localStorage.removeItem("a");
         const removed = [localStorage.length, localStorage.getItem("a")];
         JSON.stringify([first, removed])
@@ -827,7 +827,7 @@ fn local_storage_round_trips_per_player() {
         .to_owned(),
     )
     .unwrap();
-    assert_eq!(outcome, r#"[[2,"1","2","a","a,b",true],[1,null]]"#);
+    assert_eq!(outcome, r#"[[2,"1","2","a","b",null,"a,b",true],[1,null]]"#);
     drop(runtime);
 
     // another player on the same machine sees none of it, and clearing leaves it in place

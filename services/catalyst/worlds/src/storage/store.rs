@@ -246,8 +246,7 @@ impl Store {
         Ok(())
     }
 
-    /// The listing and its count in one statement; an empty page past the
-    /// start falls back to the count so `total` stays exact.
+    /// The count supplies one row even when the requested page is empty.
     pub async fn world_list_page(
         &self,
         ns: &SceneNamespace,
@@ -257,10 +256,14 @@ impl Store {
     ) -> Result<(Vec<StorageEntry>, i64), ApiError> {
         let pat = prefix_pattern(prefix);
         let rows = sqlx::query(
-            "SELECT key, value::text AS value, count(*) OVER ()::bigint AS total FROM worlds.world_storage
-             WHERE realm = $1 AND scene_namespace = $2
-               AND ($3::text IS NULL OR key LIKE $3)
-             ORDER BY key ASC LIMIT $4 OFFSET $5",
+            "WITH entries AS NOT MATERIALIZED (
+                 SELECT key, value FROM worlds.world_storage WHERE realm = $1 AND scene_namespace = $2
+                   AND ($3::text IS NULL OR key LIKE $3)
+             )
+             SELECT page.key, page.value::text AS value, totals.total
+             FROM (SELECT count(*) AS total FROM entries) totals
+             LEFT JOIN (SELECT key, value FROM entries ORDER BY key LIMIT $4 OFFSET $5) page ON true
+             ORDER BY page.key",
         )
         .bind(ns.realm())
         .bind(ns.scene_namespace())
@@ -269,16 +272,14 @@ impl Store {
         .bind(offset)
         .fetch_all(&self.pool)
         .await?;
-        let total = match rows.first() {
-            Some(r) => r.get("total"),
-            None if offset > 0 => self.world_count(ns, prefix).await?,
-            None => 0,
-        };
+        let total = rows[0].get("total");
         let entries = rows
             .into_iter()
-            .map(|r| StorageEntry {
-                key: r.get("key"),
-                value: r.get("value"),
+            .filter_map(|r| {
+                Some(StorageEntry {
+                    key: r.get::<Option<String>, _>("key")?,
+                    value: r.get("value"),
+                })
             })
             .collect();
         Ok((entries, total))
@@ -417,10 +418,14 @@ impl Store {
     ) -> Result<(Vec<StorageEntry>, i64), ApiError> {
         let pat = prefix_pattern(prefix);
         let rows = sqlx::query(
-            "SELECT key, value::text AS value, count(*) OVER ()::bigint AS total FROM worlds.player_storage
-             WHERE realm = $1 AND scene_namespace = $2 AND player_address = $3
-               AND ($4::text IS NULL OR key LIKE $4)
-             ORDER BY key ASC LIMIT $5 OFFSET $6",
+            "WITH entries AS NOT MATERIALIZED (
+                 SELECT key, value FROM worlds.player_storage WHERE realm = $1 AND scene_namespace = $2 AND player_address = $3
+                   AND ($4::text IS NULL OR key LIKE $4)
+             )
+             SELECT page.key, page.value::text AS value, totals.total
+             FROM (SELECT count(*) AS total FROM entries) totals
+             LEFT JOIN (SELECT key, value FROM entries ORDER BY key LIMIT $5 OFFSET $6) page ON true
+             ORDER BY page.key",
         )
         .bind(ns.realm())
         .bind(ns.scene_namespace())
@@ -430,16 +435,14 @@ impl Store {
         .bind(offset)
         .fetch_all(&self.pool)
         .await?;
-        let total = match rows.first() {
-            Some(r) => r.get("total"),
-            None if offset > 0 => self.player_count(ns, player, prefix).await?,
-            None => 0,
-        };
+        let total = rows[0].get("total");
         let entries = rows
             .into_iter()
-            .map(|r| StorageEntry {
-                key: r.get("key"),
-                value: r.get("value"),
+            .filter_map(|r| {
+                Some(StorageEntry {
+                    key: r.get::<Option<String>, _>("key")?,
+                    value: r.get("value"),
+                })
             })
             .collect();
         Ok((entries, total))

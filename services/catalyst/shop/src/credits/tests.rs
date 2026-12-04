@@ -8446,7 +8446,25 @@ where
 /// ending the listener, and an unflag releases the one wallet it names.
 #[tokio::test]
 async fn a_flag_notified_on_the_wallet_flags_channel_is_applied_and_its_unflag_releases_it() {
-    let Some(pool) = pool().await else { return };
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    // Sequence increments survive rollback, so only the first flag write aborts.
+    sqlx::raw_sql(
+        "CREATE SEQUENCE credits.flag_test_attempt;
+         CREATE FUNCTION credits.abort_first_flag() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF nextval('credits.flag_test_attempt') = 1 THEN
+                 RAISE EXCEPTION 'retry the flag' USING ERRCODE = '40001';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER abort_first_flag BEFORE INSERT ON credits.wallet_flags
+             FOR EACH ROW EXECUTE FUNCTION credits.abort_first_flag()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let credits = Credits::new(pool.clone());
     let addr = scratch_wallet().address;
     let other = scratch_wallet().address;

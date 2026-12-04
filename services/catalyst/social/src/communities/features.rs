@@ -104,6 +104,14 @@ impl super::State {
     /// exists only after this process's first successful refresh: a staleness alert must
     /// also fire while it is absent.
     pub async fn refresh_flags(&self, api: &crate::explore::api::Shared) -> anyhow::Result<()> {
+        self.refresh_flags_fenced(api, None).await
+    }
+
+    async fn refresh_flags_fenced(
+        &self,
+        api: &crate::explore::api::Shared,
+        fence: Option<&crate::jobs::Fence>,
+    ) -> anyhow::Result<()> {
         if !self.flags_configured() {
             return Ok(());
         }
@@ -113,13 +121,14 @@ impl super::State {
         } else {
             settings.timeout
         };
-        crate::explore::api::feature_flags::refresh_app(
+        crate::explore::api::feature_flags::refresh_app_fenced(
             api,
             &self.flags,
             "dapps",
             &format!("{}/dapps.json", settings.base_url.trim_end_matches('/')),
             &settings.audience,
             timeout,
+            fence,
         )
         .await?;
         dcl_metrics::gauge!("social_dapps_flags_last_refresh_timestamp_seconds")
@@ -127,8 +136,8 @@ impl super::State {
         Ok(())
     }
 
-    /// Every process refreshes its own snapshot. The four booleans and the
-    /// moderator variant always come from the same successfully stored document.
+    /// One fleet writer publishes the audience-specific document. Each serving
+    /// process follows committed publications and local overrides.
     pub fn spawn_flags_job(self: &Arc<Self>, jobs: &Jobs, api: crate::explore::api::Shared) {
         if !self.flags_configured() {
             return;
@@ -139,12 +148,33 @@ impl super::State {
         } else {
             state.settings.features.interval
         };
-        jobs.spawn_periodic(
+        jobs.spawn_periodic_leased(
             "social-dapps-flags",
-            PeriodicCfg::every(interval).after_first_interval(),
-            move |_ctx| {
+            PeriodicCfg::every(interval),
+            move |ctx| {
                 let (state, api) = (state.clone(), api.clone());
-                async move { state.refresh_flags(&api).await }
+                async move { state.refresh_flags_fenced(&api, ctx.fence()).await }
+            },
+        );
+        let state = self.clone();
+        jobs.spawn_periodic(
+            "social-dapps-flags-reload",
+            PeriodicCfg::every(Duration::from_secs(5)),
+            move |_| {
+                let state = state.clone();
+                async move {
+                    let published = crate::explore::api::feature_flags::reload_observed(
+                        &state.flags,
+                        &state.pool,
+                        "dapps",
+                    )
+                    .await?;
+                    if let Some(published) = published {
+                        dcl_metrics::gauge!("social_dapps_flags_last_refresh_timestamp_seconds")
+                            .set(published);
+                    }
+                    Ok(())
+                }
             },
         );
     }

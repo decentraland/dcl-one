@@ -1346,9 +1346,6 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .communities
         .set_explorer_flags(explorer_api.flags.clone());
     social.communities.load_flags().await?;
-    if let Err(error) = social.communities.refresh_flags(&explorer_api).await {
-        tracing::warn!(%error,"initial DAPPS flags refresh failed; retaining the stored document");
-    }
     social
         .communities
         .spawn_flags_job(&jobs, explorer_api.clone());

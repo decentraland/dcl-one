@@ -38,7 +38,26 @@ pub fn embedded_document() -> Value {
 /// The mirrored row for `app` (the embedded asset when there is none yet)
 /// with every local override applied to `flags`, into `snapshot`.
 pub async fn reload(snapshot: &Snapshot, pool: &PgPool, app: &str) -> sqlx::Result<()> {
-    let _reload = snapshot.lock_reload().await;
+    reload_observed(snapshot, pool, app).await.map(drop)
+}
+
+/// Follow changes and return the latest upstream publication time for freshness metrics.
+pub async fn reload_observed(
+    snapshot: &Snapshot,
+    pool: &PgPool,
+    app: &str,
+) -> sqlx::Result<Option<f64>> {
+    let mut installed = snapshot.lock_reload().await;
+    let (revision, published): (i64, Option<f64>) = sqlx::query_as(
+        "SELECT COALESCE((SELECT revision FROM meta.projection_revisions WHERE name='flags'),0),
+                (SELECT EXTRACT(EPOCH FROM fetched_at)::float8 FROM explore_api.feature_flags WHERE app=$1)",
+    ).bind(app).fetch_one(pool).await?;
+    if installed
+        .as_ref()
+        .is_some_and(|(held_app, seen)| held_app == app && *seen == revision)
+    {
+        return Ok(published);
+    }
     let (row, overrides): (Option<Value>, Value) = sqlx::query_as(
         "SELECT (SELECT document FROM explore_api.feature_flags WHERE app = $1),
                 COALESCE((SELECT jsonb_object_agg(name, value)
@@ -66,10 +85,20 @@ pub async fn reload(snapshot: &Snapshot, pool: &PgPool, app: &str) -> sqlx::Resu
         );
     }
     snapshot.replace_sourced(doc, sourced);
-    Ok(())
+    *installed = Some((app.to_owned(), revision));
+    Ok(published)
 }
 
 pub async fn store(pool: &PgPool, app: &str, doc: &Value, etag: Option<&str>) -> sqlx::Result<()> {
+    store_on(&mut *pool.acquire().await?, app, doc, etag).await
+}
+
+async fn store_on(
+    conn: &mut sqlx::PgConnection,
+    app: &str,
+    doc: &Value,
+    etag: Option<&str>,
+) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO explore_api.feature_flags (app, document, etag, fetched_at)
          VALUES ($1, $2, $3, timezone('UTC', now()))
@@ -79,7 +108,7 @@ pub async fn store(pool: &PgPool, app: &str, doc: &Value, etag: Option<&str>) ->
     .bind(app)
     .bind(doc)
     .bind(etag)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }
@@ -151,9 +180,24 @@ pub async fn refresh_app(
     referer: &str,
     timeout: std::time::Duration,
 ) -> anyhow::Result<()> {
+    refresh_app_fenced(state, snapshot, app, url, referer, timeout, None).await
+}
+
+pub async fn refresh_app_fenced(
+    state: &Shared,
+    snapshot: &Snapshot,
+    app: &str,
+    url: &str,
+    referer: &str,
+    timeout: std::time::Duration,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<()> {
     let target = state.settings.guarded_url(url)?;
     let doc = fetch_document(&state.http, target, referer, timeout).await?;
-    store(&state.pool, app, &doc, None).await?;
+    let mut tx = state.pool.begin().await?;
+    crate::jobs::check_fence(fence, &mut tx).await?;
+    store_on(&mut tx, app, &doc, None).await?;
+    tx.commit().await?;
     reload(snapshot, &state.pool, app).await?;
     Ok(())
 }

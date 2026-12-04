@@ -8,6 +8,8 @@
 //! and a lost connection is reconnected by the listener, the gap's
 //! notifications gone.
 
+use std::time::Duration;
+
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
@@ -64,9 +66,39 @@ pub async fn run(
             _ = cancel.cancelled() => return Ok(()),
             notification = listener.recv() => notification?,
         };
-        if let Err(error) = apply(credits, notification.payload()).await {
-            tracing::warn!(?error, "wallet flags: notification not applied");
+        let mut delay = Duration::from_millis(250);
+        loop {
+            match apply(credits, notification.payload()).await {
+                Ok(()) => break,
+                Err(ApiError::Database(error)) if retryable(&error) => {
+                    tracing::warn!(?error, ?delay, "wallet flags: retrying notification");
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Ok(()),
+                        _ = tokio::time::sleep(delay) => {}
+                    }
+                    delay = (delay * 2).min(Duration::from_secs(5));
+                }
+                Err(error) => {
+                    tracing::warn!(?error, "wallet flags: notification not applied");
+                    break;
+                }
+            }
         }
+    }
+}
+
+// Retry only failures known to precede acquisition or abort the transaction.
+// A disconnect during commit has an ambiguous outcome and replay could duplicate audit entries.
+fn retryable(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::PoolTimedOut => true,
+        sqlx::Error::Database(error) => {
+            matches!(
+                error.code().as_deref(),
+                Some("40001" | "40P01" | "55P03" | "57014")
+            )
+        }
+        _ => false,
     }
 }
 

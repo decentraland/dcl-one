@@ -1908,7 +1908,6 @@ pub fn build_nfts_on_sale(
     let mut b = Builder::new();
     let mut wheres = Vec::new();
     push_filters(&mut b, f, &mut wheres);
-    let window = b.bind_i64(first + skip);
     let from = if own_tokens {
         Candidates::Every
     } else {
@@ -1927,6 +1926,39 @@ pub fn build_nfts_on_sale(
         last_sale,
         whole,
     );
+    let sort = sort_sql(f.sort_by);
+    let cap = b.bind_i64(MAX_WINDOW + 1);
+    let lim = b.bind_i64(first);
+    let off = b.bind_i64(skip);
+    // The broad Polygon recently-listed feed has one collection leg. Both
+    // consumers need its eligible keys and order, but only the requested
+    // page needs item descriptions, images and latest sale details.
+    if f.network == Some(Network::Matic)
+        && f.sort_by == Some(NftSortBy::RecentlyListed)
+        && f.is_on_sale == Some(true)
+        && wheres.len() == 1
+        && sources.collections
+        && let [leg] = legs.as_slice()
+    {
+        const ORDER_FIELDS: &str = "order_id, order_marketplace, legacy_price, legacy_expires_at, legacy_created_at, legacy_updated_at, v3_price, v3_created_at, order_price, order_created_at";
+        let catalogue = land.map(Catalogue::from_land).unwrap_or(Catalogue::Mainnet);
+        let details = collection_source(ChainNet::Matic, catalogue, last_sale, whole);
+        b.push(&format!(
+            "WITH {prefix}qualified AS MATERIALIZED (
+               SELECT network, contract_address, token_id, {ORDER_FIELDS}
+               FROM ({leg}) c WHERE {predicate}),
+             capped AS (SELECT count(*) AS n FROM (SELECT FROM qualified LIMIT {cap}) x)
+             SELECT capped.n AS on_sale_capped_total, c.* FROM capped LEFT JOIN LATERAL (
+               SELECT b.*, {ORDER_FIELDS}, b.token_id::text AS token_text, b.issued_id::text AS issued_text,
+                      b.item_blockchain_id::text AS item_text, p.legacy_price::text AS legacy_price_text
+               FROM (SELECT * FROM qualified c {sort} LIMIT {lim} OFFSET {off}) p
+               JOIN ({details}) b USING (network, contract_address, token_id)
+             ) c ON true {sort}",
+            predicate = wheres[0],
+        ));
+        return (b.sql, b.args);
+    }
+    let window = b.bind_i64(first + skip);
     // The total's legs read the same prefix: an on-sale read needs the
     // order legs in both.
     let (_, counted, _) = candidate_legs(
@@ -1941,15 +1973,11 @@ pub fn build_nfts_on_sale(
         LastSale::default(),
         whole,
     );
-    let cap = b.bind_i64(MAX_WINDOW + 1);
-    let lim = b.bind_i64(first);
-    let off = b.bind_i64(skip);
     let where_sql = if wheres.is_empty() {
         String::new()
     } else {
         format!("WHERE {}", wheres.join(" AND "))
     };
-    let sort = sort_sql(f.sort_by);
     let tops: Vec<String> = legs
         .iter()
         .map(|leg| format!("(SELECT c.* FROM ({leg}) c {where_sql} {sort} LIMIT {window})"))
@@ -4207,6 +4235,48 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(total, 5);
+        // The Polygon feed pages before loading metadata. Check every projected
+        // value with both sale publications, including the empty-page sentinel.
+        let polygon = parse_filters(&pairs(&[
+            ("network", "MATIC"),
+            ("isOnSale", "true"),
+            ("sortBy", "recently_listed"),
+        ]))
+        .unwrap();
+        let sources = sources_for(&polygon);
+        for last_sale in [LastSale::default(), LastSale::of(&[ChainNet::Matic])] {
+            for (first, skip) in [(24, 0), (1, 1), (24, 2)] {
+                let (reference, args) = build_nfts_page(
+                    &polygon, sources, None, first, skip, now, None, false, last_sale, None,
+                );
+                let expected: Vec<serde_json::Value> = sqlx::query_scalar_with(
+                    sqlx::AssertSqlSafe(format!("SELECT to_jsonb(p) FROM ({reference}) p")),
+                    args,
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                let (combined, args) = build_nfts_on_sale(
+                    &polygon, sources, None, first, skip, now, None, last_sale, false,
+                );
+                let got = sqlx::query_with(
+                    sqlx::AssertSqlSafe(format!(
+                        "SELECT p.on_sale_capped_total, CASE WHEN p.contract_address IS NOT NULL
+                         THEN to_jsonb(p) - 'on_sale_capped_total' END AS page_row FROM ({combined}) p"
+                    )),
+                    args,
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                assert_eq!(got[0].get::<i64, _>("on_sale_capped_total"), 2);
+                let page: Vec<_> = got
+                    .iter()
+                    .filter_map(|r| r.get::<Option<serde_json::Value>, _>("page_row"))
+                    .collect();
+                assert_eq!(page, expected);
+            }
+        }
         // Through the route: the page and its total, a window past the last
         // row (no rows, the same total) and a filter nothing matches.
         let state = MarketplaceState::new(
@@ -4509,7 +4579,7 @@ mod tests {
         let f = parse_filters(&pairs(&[
             ("network", "MATIC"),
             ("isOnSale", "true"),
-            ("sortBy", "cheapest"),
+            ("sortBy", "recently_listed"),
         ]))
         .unwrap();
         let s = sources_for(&f);
