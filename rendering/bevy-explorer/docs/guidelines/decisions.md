@@ -1550,6 +1550,57 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **Jump and landing dust and the air jump ring are the movement scene's.** The scene draws
+  them with the SDK `ParticleSystem` from its own movement model
+  (`movement-scene/src/locomotion-vfx.ts`), so only the local player has them; unity-explorer
+  draws them over every visible avatar from each avatar's animation events. The scene cannot see
+  when other players jump or land. The comparison is against unity-explorer at
+  [`646bc7d2ab`](https://github.com/decentraland/unity-explorer/tree/646bc7d2ab05028136dc762bee0a22120c8093a2)
+  (`dev`). Other differences:
+  - A particle system has one lifetime, where unity-explorer gives each particle its own.
+  - The SDK's colour over a particle's life is linear, so a lump cannot stay opaque and then fade
+    as unity-explorer's do: the lumps fade and shrink only part way, so they keep their shape near
+    the ground rather than reading as dots rising from the feet.
+  - The dust and the ring are flat lumps, not lit dust meshes. The dust starts a light grey, so
+    that over the ground it shows the grey of unity-explorer's shaded lumps, not a white disc.
+  - The ring's lumps leave faster than unity-explorer's, so the ring reaches its width while its
+    lumps are still seen.
+  - The jump's dust plays at the ground on the launch's tick, and the landing's on the
+    touchdown's; unity-explorer's play on the jump and landing clips' events, a little later, a
+    jump's by then in the air.
+  - The dust and the ring play on the jumps, air jumps and landings the scene's sounds hear
+    (`movement-scene/src/sounds.ts`), so a sound and its effect share one rule: a landing too
+    small to sound puffs nothing.
+- **Footstep dust is the movement scene's.** The scene puffs dust at the foot on each step whose
+  sound plays (see "The local player's footsteps"), on that tick, with no least time of its own:
+  the sounds' gates and interval hold the steps apart, as unity-explorer plays a step's sound and
+  its particles together behind one interval. Each puff is at the foot its step's mark names, as
+  unity-explorer's step events name theirs. Only the local player has it; unity-explorer puffs at
+  every visible avatar's steps. Other differences:
+  - The puff is the jump's. A running step's has a lump more and no small lumps, where
+    unity-explorer's run shows larger lumps than its walk: its larger run piles are lumps
+    together, which the lump more gives, so both keep the same top size.
+  - The puff starts under the foot's bone, set down to the sole and not below the player's feet,
+    where unity-explorer's starts at the ground a cast finds under the animated foot.
+- **The glider's wind is tweened streaks, not particle trails.** The SDK particle system has no
+  trails, so the movement scene draws the local player's glider wind
+  (`movement-scene/src/locomotion-vfx.ts`) as the streaks unity-explorer's trails show: thin
+  boxes under an entity attached to the avatar, so they move with it as unity-explorer's
+  local-space trails do, each grown and thinned by a `Tween`. Differences:
+  - Each streak takes its own random turn out to its side and its own tilt up or down.
+    unity-explorer turns every particle out by the same angle and none up or down, and its noise
+    spreads its streaks; the random turn and tilt stand in for that noise, so the fan shows from
+    the side.
+  - A streak is a box, not a trail turned to the camera at one width, so one passing near the
+    camera shows wider than the far ones. It is as thin as the far streaks look, so a near one
+    stays a line, not a wide grey band.
+  - Each streak is straight, takes its alpha from a texture along it and fades by thinning, where
+    unity-explorer's trails follow their particles' noise and fade by colour over the particle's
+    life.
+  - The wind blows above its speed across the ground, not in any direction, so a glider sinking
+    straight down throws none.
+  - When the glider closes, its streaks thin out quickly from where they are; unity-explorer's
+    trails go with the glider prop as it closes.
 - **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
   local player's full-body emote while the movement scene's animation is not idle (moving, in
   the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s

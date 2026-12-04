@@ -20,6 +20,9 @@ export const STEP_MARKS: Record<string, number[]> = {
   [LOCOMOTION.jog]: [frames(3), frames(23)],
   [LOCOMOTION.run]: [frames(1), frames(17)],
 };
+export type Foot = 'right' | 'left';
+// the foot that lands on each mark, in their order
+const MARK_FEET: Foot[] = ['right', 'left'];
 
 // The step sounds of the gait the keys ask for, or the gait a move the engine makes plays, whichever clip the movement
 // blend plays, and the least time (s) between two of its steps: a clip a scene speeds up, or a switch of clip on the way
@@ -54,7 +57,17 @@ export type SoundTick = {
   height: number; // m, the player's
 };
 
+// A step heard on a tick: the clip that stepped and the foot that landed.
+export type Footstep = { src: string; foot: Foot };
+
 export class AvatarSounds {
+  // The step this tick's update heard, the moment its sound plays, or undefined: the footstep dust plays on it.
+  heardStep: Footstep | undefined = undefined;
+  // Whether this tick's update heard a ground jump, an air jump and a landing, as their sounds play: their dust and the
+  // air jump's ring play on them.
+  heardJump = false;
+  heardAirJump = false;
+  heardLanding = false;
   // The playback time of the clip last tracked for footsteps, keyed by its src so a switch of clip resets it.
   private trackedSrc: string | undefined = undefined;
   private trackedTime = 0;
@@ -68,6 +81,7 @@ export class AvatarSounds {
 
   // The clips to play on this tick.
   update(t: SoundTick): string[] {
+    this.heardStep = undefined;
     if (t.jumpingOrFalling) this.topHeight = Math.max(this.topHeight, t.height);
     const landed = this.wasJumpingOrFalling && !t.jumpingOrFalling;
     this.wasJumpingOrFalling = t.jumpingOrFalling;
@@ -77,11 +91,14 @@ export class AvatarSounds {
     const marks = t.pose.scene === 'locomotion' ? STEP_MARKS[t.locomotion.src] : undefined;
     // An air jump sounds as it starts the Double Jump state, on its press; its launch, still in that state, is silent.
     const airJump = t.pose.state === 'Double Jump';
+    this.heardJump = t.newJump && !airJump;
+    this.heardAirJump = airJump && t.pose.entered;
+    this.heardLanding = landed && drop > LAND_DROP;
     return [
       ...(marks !== undefined ? this.footstep(t, marks) : []),
-      ...(t.newJump && !airJump ? [this.pick(JUMP_SOUNDS)] : []),
-      ...(airJump && t.pose.entered ? [AIR_JUMP_SOUND] : []),
-      ...(landed && drop > LAND_DROP ? [this.pick(LAND_SOUNDS)] : []),
+      ...(this.heardJump ? [this.pick(JUMP_SOUNDS)] : []),
+      ...(this.heardAirJump ? [AIR_JUMP_SOUND] : []),
+      ...(this.heardLanding ? [this.pick(LAND_SOUNDS)] : []),
     ];
   }
 
@@ -98,19 +115,21 @@ export class AvatarSounds {
     const prev = this.trackedSrc === src ? this.trackedTime : cur;
     this.trackedSrc = src;
     this.trackedTime = cur;
-    const since = sinceMarkCrossed(prev, cur, played.duration, marks);
-    if (since === undefined) return [];
+    const crossed = latestMarkCrossed(prev, cur, played.duration, marks);
+    if (crossed === undefined) return [];
     // The time the foot landed: a tick hears its step up to a tick late, so the interval between two steps counts from
     // their marks, not from the ticks that hear them.
-    return this.step(t, played.speed > 0 ? t.time - since / played.speed : t.time);
+    const { since, mark } = crossed;
+    return this.step(t, played.speed > 0 ? t.time - since / played.speed : t.time, MARK_FEET[mark]);
   }
 
-  // The step of a foot that landed at `time`: heard on the ground, above the least movement blend and no sooner than
-  // the gait's interval after the last one.
-  private step(t: SoundTick, time: number): string[] {
+  // The step of the `foot` that landed at `time`: heard on the ground, above the least movement blend and no sooner
+  // than the gait's interval after the last one.
+  private step(t: SoundTick, time: number, foot: Foot): string[] {
     const steps = STEPS[t.gait];
     if (t.jumpingOrFalling || t.moveBlend <= STEP_MOVE_BLEND || time - this.stepTime < steps.interval) return [];
     this.stepTime = time;
+    this.heardStep = { src: t.locomotion.src, foot };
     return [this.pick(steps.sounds)];
   }
 
@@ -119,19 +138,22 @@ export class AvatarSounds {
   }
 }
 
-// The playback time (s) since the latest of the marks (s) the clip crossed while playing forward from `prev` to `cur`,
-// or undefined when it crossed none. Backward motion (a playback time that goes back without a loop) is ignored so a
-// scrubbing clip can't fire a storm of sounds. A genuine loop wrap is told from backward play by its apparent reverse
-// jump spanning more than half the clip.
-export function sinceMarkCrossed(prev: number, cur: number, duration: number, marks: number[]): number | undefined {
+// The latest of the marks (s) the clip crossed while playing forward from `prev` to `cur`: its index in `marks` and the
+// playback time (s) since it, or undefined when it crossed none. Backward motion (a playback time that goes back without
+// a loop) is ignored so a scrubbing clip can't fire a storm of sounds. A genuine loop wrap is told from backward play by
+// its apparent reverse jump spanning more than half the clip.
+export function latestMarkCrossed(
+  prev: number, cur: number, duration: number, marks: number[],
+): { mark: number; since: number } | undefined {
   if (cur === prev) return undefined;
   const isLoopWrap = cur < prev && duration > 0 && prev - cur > duration * 0.5;
   if (cur < prev && !isLoopWrap) return undefined;
-  let since: number | undefined = undefined;
-  for (const m of marks) {
-    const s = isLoopWrap ? (m > prev ? cur + duration - m : m <= cur ? cur - m : undefined)
+  let latest: { mark: number; since: number } | undefined = undefined;
+  for (let mark = 0; mark < marks.length; mark++) {
+    const m = marks[mark];
+    const since = isLoopWrap ? (m > prev ? cur + duration - m : m <= cur ? cur - m : undefined)
       : m > prev && m <= cur ? cur - m : undefined;
-    if (s !== undefined && (since === undefined || s < since)) since = s;
+    if (since !== undefined && (latest === undefined || since < latest.since)) latest = { mark, since };
   }
-  return since;
+  return latest;
 }

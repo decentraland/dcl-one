@@ -13,6 +13,9 @@ import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 import { AvatarSounds } from './sounds';
+import {
+  BurstEmitters, DUST, EFFECT_WARM_UPS, FootDust, GliderRibbons, LocomotionVfx, RING, soundsThenEffects, warmUpEffects,
+} from './locomotion-vfx';
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
 // clip hitches while its GLB streams in (most visible on the first jump/glide of a session).
@@ -25,10 +28,16 @@ export * from '@dcl/sdk'
 export function main() {
   // Pre-load every movement clip up front so playback never hitches on first use.
   AssetLoad.create(engine.addEntity(), { assets: PRELOAD_CLIPS });
+  // Draw unseen copies of the locomotion effects from the start, so their first use does not hitch either.
+  warmUpEffects(engine.PlayerEntity, EFFECT_WARM_UPS);
 
   initGroundRaycast();
   initStepCasts();
   initWalkSystem();
+  dust.init(engine.PlayerEntity);
+  ring.init(engine.PlayerEntity);
+  footDust.init();
+  gliderWind.init();
 
   engine.addSystem(initFrame, 100000 + 1);
   engine.addSystem(applyMovement, 100000 - 3);
@@ -106,6 +115,12 @@ function initFrame() {
     && Vector3.distanceSquared(prevPlayerPosition, playerPosition) > 1e-8;
 }
 
+// The locomotion effects (locomotion-vfx.ts).
+const dust = new BurstEmitters(DUST);
+const ring = new BurstEmitters(RING);
+const footDust = new FootDust();
+const gliderWind = new GliderRibbons();
+const vfx = new LocomotionVfx(dust, ring, footDust, gliderWind);
 // The engine's report of the scene animation it plays, read in initFrame: the glide pose swap and the footsteps read
 // its playback time.
 var activeAnimationState: AvatarAnimationState | undefined = undefined;
@@ -174,10 +189,10 @@ function selectAnimation(): MovementAnimation {
   }
   // A published animation that is not idle holds a requested emote back.
   if (emoteWaits(animator, jumpingOrFalling, animationParameters.moveBlend)) animation.idle = false;
-  animation.sounds = avatarSounds.update({
+  animation.sounds = soundsThenEffects(avatarSounds, vfx, {
     time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y,
-  });
+  }, { gliding: isGliding, horizontalSpeed });
   return animation;
 }
 
