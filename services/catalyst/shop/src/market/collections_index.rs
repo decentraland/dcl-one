@@ -784,8 +784,13 @@ impl ChainIndex for CollectionsIndex {
     /// projection and the publication never disagree.
     async fn publish(&self, conn: &mut PgConnection, upto: i64) -> anyhow::Result<()> {
         if self.project {
-            let out =
-                super::collections_projection::project_in(conn, ChainNet::Matic, upto).await?;
+            let out = super::collections_projection::project_in(
+                conn,
+                ChainNet::Matic,
+                self.factories.chain,
+                upto,
+            )
+            .await?;
             tracing::info!(
                 upto,
                 rebuilt = out.rebuilt,
@@ -4548,6 +4553,7 @@ mod tests {
                 &pool,
                 &owner,
                 ChainNet::Matic,
+                POLYGON.chain,
                 97_895_000,
             )
             .await

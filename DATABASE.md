@@ -7475,7 +7475,12 @@ log and the Polygon creation reads in the transaction that publishes
 the fold (`chain_walk::mark_folded` and `ChainIndex::publish`). The
 walk's owner fences the transaction. Readers see the rows, their
 projection height and the publication together. A walk outside the
-ownership list keeps logging events without projecting them.
+ownership list keeps logging events without projecting them. The rows
+carry the chain the walk reads (`chain_id`), and off that network's
+mainnet chain they carry `testnet_verified`: reading the chain's own logs
+is the proof a pinned mirror pass gives. So the catalogue, the orders, the
+bids and the NFT walk, which ask a testnet row for both, read what the
+fold published.
 `shop.collection_projection` holds one row per network:
 - `owned_at` is set in the transaction of the first projection, even when
   Polygon still has unresolved collection creations and commits with
