@@ -29,7 +29,6 @@ use bevy::{
     prelude::*,
     tasks::{IoTaskPool, Task},
 };
-use serde::{Deserialize, Serialize};
 
 use crate::{
     base_domain::{self, Service},
@@ -93,20 +92,8 @@ impl FlagsSource {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct FlagPayload {
-    /// Unleash's payload type: `string`, `json`, `csv` or `number`.
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub value: String,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub struct FlagVariant {
-    pub name: String,
-    pub enabled: bool,
-    pub payload: Option<FlagPayload>,
-}
+/// A flag's variant and its payload, as the system scene also reads them.
+pub use system_api_types::{FeatureFlagPayload as FlagPayload, FeatureFlagVariant as FlagVariant};
 
 /// The `ff` overrides.
 #[derive(Default, Clone, PartialEq, Eq, Debug)]
