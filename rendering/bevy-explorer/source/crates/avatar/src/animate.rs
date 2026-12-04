@@ -9,6 +9,7 @@ use bevy::{
         RepeatAnimation,
     },
     app::PropagateStop,
+    asset::LoadState,
     ecs::{
         schedule::ScheduleConfigs,
         system::{ScheduleSystem, SystemParam},
@@ -165,11 +166,96 @@ impl MaskedEmote {
     }
 }
 
+/// Holds an avatar in a standing idle at time 0: no fade-in, no motion, the same pose in every
+/// run, as production's pictures show it. The headless picture renderer sets it on its booth
+/// avatars (`BoothInstance::frozen`); nothing else does, so every other avatar animates as
+/// before.
+///
+/// The clip is the movement scene's standing idle (`STANDING_IDLE_ASSET`), not the in-world
+/// `Idle_Male`. The avatar is not processed until that clip has loaded; `process_avatar` then
+/// puts it on the player at speed 0 and time 0, and `animate` leaves the avatar alone, so
+/// nothing moves it afterwards. A clip that fails to load is recorded as `FrozenPoseFailed`
+/// and the avatar stays unbuilt, so a T-pose is never photographed. IK needs `AvatarShape`,
+/// which booth avatars lack, and spring bones simulate only for the player or for avatars in
+/// front of a `PrimaryCamera`, so neither moves a booth avatar.
+#[derive(Component, Default, Debug, Clone, Copy)]
+pub(crate) struct FrozenPose;
+
+/// Why a frozen avatar has no pose: its standing clip could not be loaded. The renderer that
+/// set `FrozenPose` reads it and ends the run.
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct FrozenPoseFailed(pub String);
+
+/// The path of the standing idle among the embedded assets, written once: the binary that
+/// embeds the clip and the load of it read the same literal.
+macro_rules! standing_idle_asset {
+    () => {
+        "animations/idle_standing.glb"
+    };
+}
+
+/// The standing idle a frozen pose is taken from: the Idle clip of the movement scene
+/// (`movement-scene/assets/animations/Idle.glb`, byte for byte), whose legs stand level. The
+/// embedded `Idle_Male` that avatars play in the world shifts its weight onto one leg, in every
+/// frame of its loop, so no time of it is the symmetric stance of production's pictures.
+///
+/// The clip is not part of the engine's embedded assets, which ship in every build: the binary
+/// that freezes avatars embeds it under this path.
+pub const STANDING_IDLE_ASSET: &str = standing_idle_asset!();
+const STANDING_IDLE_PATH: &str = concat!("embedded://", standing_idle_asset!());
+const STANDING_IDLE_CLIP: &str = "Idle";
+
+/// The standing idle's glTF, loaded when the first frozen avatar appears.
+#[derive(Resource, Default)]
+pub(crate) struct StandingIdle {
+    pub(crate) gltf: Option<Handle<Gltf>>,
+}
+
+pub(crate) enum StandingClip {
+    Loading,
+    Ready(Handle<AnimationClip>),
+    Failed(String),
+}
+
+impl StandingIdle {
+    pub(crate) fn clip(&self, gltfs: &Assets<Gltf>, server: &AssetServer) -> StandingClip {
+        let Some(handle) = &self.gltf else {
+            return StandingClip::Loading;
+        };
+        if let Some(gltf) = gltfs.get(handle) {
+            return match gltf.named_animations.get(STANDING_IDLE_CLIP) {
+                Some(clip) => StandingClip::Ready(clip.clone()),
+                None => StandingClip::Failed(format!(
+                    "{STANDING_IDLE_PATH} has no {STANDING_IDLE_CLIP} animation"
+                )),
+            };
+        }
+        match server.load_state(handle) {
+            LoadState::Failed(error) => {
+                StandingClip::Failed(format!("{STANDING_IDLE_PATH} failed to load: {error}"))
+            }
+            _ => StandingClip::Loading,
+        }
+    }
+}
+
+fn load_standing_idle(
+    _trigger: Trigger<OnAdd, FrozenPose>,
+    server: Res<AssetServer>,
+    mut idle: ResMut<StandingIdle>,
+) {
+    if idle.gltf.is_none() {
+        idle.gltf = Some(server.load(STANDING_IDLE_PATH));
+    }
+}
+
 pub struct AvatarAnimationPlugin;
 
 impl Plugin for AvatarAnimationPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<PlayerEmoteTriggered>();
+        app.init_resource::<StandingIdle>();
+        app.add_observer(load_standing_idle);
         app.add_systems(
             Update,
             (
@@ -702,16 +788,19 @@ fn identity(playback: &EmotePlayback) -> (&EmoteUrn, EmoteMask, i64) {
 // lots of magic numbers that don't even deserve to be constants, needs reworking
 pub(crate) fn animate(
     mut commands: Commands,
-    mut avatars: Query<(
-        Entity,
-        &mut AvatarDynamicState,
-        Option<&EmoteCommand>,
-        &GlobalTransform,
-        Option<(&mut ActiveEmote, &mut AvatarAnimState, &mut MaskedEmote)>,
-        Option<&ForeignAvatar>,
-        Option<&mut LastEmoteCommand>,
-        Option<Ref<SceneDrivenAnim>>,
-    )>,
+    mut avatars: Query<
+        (
+            Entity,
+            &mut AvatarDynamicState,
+            Option<&EmoteCommand>,
+            &GlobalTransform,
+            Option<(&mut ActiveEmote, &mut AvatarAnimState, &mut MaskedEmote)>,
+            Option<&ForeignAvatar>,
+            Option<&mut LastEmoteCommand>,
+            Option<Ref<SceneDrivenAnim>>,
+        ),
+        Without<FrozenPose>,
+    >,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,

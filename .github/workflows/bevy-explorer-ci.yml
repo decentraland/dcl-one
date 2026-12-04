@@ -158,6 +158,7 @@ jobs:
       test: ${{ steps.plan.outputs.test }}
       headless: ${{ steps.plan.outputs.headless }}
       web: ${{ steps.plan.outputs.web }}
+      benchmark: ${{ steps.plan.outputs.benchmark }}
       relay-wake: ${{ steps.plan.outputs.relay-wake }}
       movement-scene: ${{ steps.plan.outputs.movement-scene }}
       native-matrix: ${{ steps.plan.outputs.native-matrix == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
@@ -452,6 +453,14 @@ jobs:
             debug_imposters::tests::debug_imposter_colors_render -- --ignored --exact --test-threads=1 \
             | tee "$RUNNER_TEMP/explorer-imposter-shader-test.log"
           grep -Fx 'test debug_imposters::tests::debug_imposter_colors_render ... ok' "$RUNNER_TEMP/explorer-imposter-shader-test.log"
+      - name: Test the avatar renderer binary
+        # The node's profile-image renderer. The bin needs its feature, which `cargo test --all` does not enable;
+        # this is the feature set apps/bevy-explorer/build-avatar-render.py ships. Linux only, as the node is.
+        if: runner.os == 'Linux'
+        run: |
+          cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked --no-run --message-format=json-render-diagnostics \
+            > target/cargo-messages/avatar-render.jsonl
+          cargo test -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --profile ci-test --locked
       - name: Use Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -489,9 +498,8 @@ jobs:
       - name: Test scene request routing
         run: node --test react-web/e2e/scene-routes.test.mjs
       - name: Build the benchmark runner
-        # The benchmark runner, for each OS: the fleet's laptops (Windows and macOS) run the legs with
-        # it and Bevy Explorer / Benchmark writes the report with the Linux one. Name:
-        # bevy-explorer-benchmark-<os>-<arch>-<sha>, as the other products.
+        # performance-testing uses the Windows and macOS binaries from main on the laptops
+        # and the Linux binary to assemble the report.
         env:
           RUSTC_WRAPPER: ${{ runner.os == 'Windows' && steps.compiler-cache.outcome == 'success' && 'sccache' || '' }}
         run: |
@@ -827,6 +835,11 @@ jobs:
       - name: Avatar crate without the explorer feature
         run: cargo check --locked -p avatar --no-default-features --message-format=json-render-diagnostics > target/cargo-messages/avatar.jsonl
         shell: bash
+      # `--workspace --all-targets` skips the bin: it needs a feature the default set lacks. This is the feature
+      # set apps/bevy-explorer/build-avatar-render.py ships.
+      - name: Avatar renderer binary with its feature
+        run: cargo clippy --locked -p decentra-bevy --no-default-features --features=avatar_render --bin avatar_render --message-format=json-render-diagnostics -- -D warnings > target/cargo-messages/avatar-render.jsonl
+        shell: bash
       - name: Record the path dependencies' file times for the cache
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" record target
       # Main saves an entry for each change of the workspace. A pull request of this repository
@@ -1017,9 +1030,12 @@ jobs:
       # The Segment source the engine reports to (crates/analytics); unset, the shared key. Part
       # of the compiled engine's cache key (tooling/play-artifact.py engine-cache-key).
       BEVY_SEGMENT_WRITE_KEY: ${{ vars.BEVY_SEGMENT_WRITE_KEY }}
-      # Bevy Explorer / Benchmark refuses unoptimized web apps; while its fleet is off ('none'),
-      # nothing measures a PR's, so PR builds skip wasm-opt.
-      BEVY_WEB_OPT: ${{ github.event_name == 'pull_request' && vars.BENCHMARK_ENABLED_RUNNERS == 'none' && 'unoptimized' || 'optimized' }}
+      # The remote benchmark requires an optimized web build. Until the laptops can take every
+      # Explorer PR, only a PR with the performance-suite label is benchmarked (benchmark.md,
+      # "Remote PR benchmarking"), so only that PR runs wasm-opt.
+      BEVY_WEB_OPT: >-
+        ${{ github.event_name == 'pull_request' && !(vars.BEVY_PERF_REMOTE_ENABLED == 'true' &&
+        contains(github.event.pull_request.labels.*.name, 'performance-suite')) && 'unoptimized' || 'optimized' }}
       # A same-repo PR publishes under the pr-<n> dist-tag as a preview, which the CI status
       # comment links; no PR job reads the publication. Fork PRs have no secrets. oddish tags a
       # main/master branch next whatever custom-tag says, so a PR from one never publishes.
@@ -1267,6 +1283,7 @@ jobs:
           path: .cache/avatar-preview
           key: ${{ steps.preview-cache.outputs.cache-primary-key }}
       - name: Upload the complete web app
+        id: web_artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bevy-explorer-web-${{ github.sha }}
@@ -1274,6 +1291,18 @@ jobs:
           if-no-files-found: error
           # Sites reuses matching tested main builds without recompiling the engine.
           retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
+      - name: Publish the build manifest for a Bevy benchmark
+        # The label condition is the one BEVY_WEB_OPT has: the manifest says this build is optimized.
+        if: >-
+          github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+          vars.BEVY_PERF_REMOTE_ENABLED == 'true' && needs.changes.outputs.benchmark == 'true' &&
+          contains(github.event.pull_request.labels.*.name, 'performance-suite')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bevy-benchmark-input-${{ steps.web_artifact.outputs.artifact-id }}
+          path: apps/bevy-explorer/dist/web/sites-play.json
+          if-no-files-found: error
+          retention-days: 7
     defaults:
       run:
         working-directory: rendering/bevy-explorer/source
@@ -1563,10 +1592,11 @@ jobs:
     # next run on main starts when this run ends, so the job has a short time limit. It runs on
     # the runner of the web job and with its environment, because Cargo reuses a target only for
     # the same paths, toolchain and variables. Only a first attempt runs: the hourly cleanup keeps
-    # the newest entry, and a later attempt of an older run would save a newer one.
+    # the newest entry, and a later attempt of an older run would save a newer one. It runs with
+    # remote benchmarks on or off: a PR without the performance-suite label builds this way in both.
     if: >-
       needs.changes.outputs.web == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      vars.BENCHMARK_ENABLED_RUNNERS == 'none' && github.run_attempt == '1'
+      github.run_attempt == '1'
     name: Web target cache for pull requests
     runs-on: ${{ vars.RUNNER_LINUX_X86_UBUNTU_24_04_16CORE || 'ubuntu-24.04-16core' }}
     env:

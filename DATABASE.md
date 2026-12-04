@@ -482,7 +482,40 @@ budget of writes per refill window per process. A refund is one keyed update.
 Rows live from a key's first spend until its bucket refills: one window at most,
 between a minute and a day by limit. The row count is the number of identities
 that spent within their limit's window. Production rates and latency are
-unmeasured; no caller uses the table yet.
+unmeasured.
+
+Limits that spend here, by scope (the key in parentheses):
+
+| Scope | Budget | Spent by |
+| --- | --- | --- |
+| `social.mls_claims_claimer` (claimer) | 500 an hour | each key-package claim request |
+| `social.mls_claims_owner` (owner) | 60 an hour | a claim that reaches the owner's stock; refunded when no package was consumed |
+| `social.mls_claims_pair` (claimer:owner) | 10 an hour | the same claim, after the owner's spend; refunded with it |
+| `social.mls_blob_kib` (signer) | 16 MiB an hour, in KiB | a group create, commit or message before it stores its blobs; refunded when no blob was created |
+| `social.dm_sends` (signer) | 60 a minute | each direct message send |
+| `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
+| `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
+| `shop.trades_source` (client address bucket) | 120 a minute | each signed trade post from a distinct client address, after its signature verifies; an unsigned post is counted only in the process's memory |
+| `shop.trades_signer` (signer) | 30 a minute | each signed trade post |
+| `shop.studio_grants` (operator) | 60 a minute | each grant request of a wallet that acts for the studio |
+| `shop.fed_calls` (signer) | 120 a minute | each signed Shop federation call |
+| `explore.place_reports_wallet` (reporter) | 20 an hour | each place report, by either route, once its place is found |
+| `explore.place_reports_network` (client network, IPv6 by its /64) | 60 an hour | the same report, after the wallet's spend, when its network is known; a refusal refunds the wallet |
+| `explore.poster_uploads` (signer) | 30 an hour | each event poster upload |
+| `comms.report_evidence_slots` (client address) | 100 a day | a player report presign, one token per evidence slot |
+| `comms.report_evidence_kib` (client address) | 500 MiB a day, in KiB | each evidence `PUT` of the declared size and type; refunded when the node failed to store it |
+
+A key-package claim spends up to three buckets and a refused or empty claim
+refunds two, each its own statement. The claim's immediate refusal, before it
+takes a connection, reads only the process's own buckets. The owner and pair
+spends and their refunds run on the connection the claim checked out, before its
+transaction opens and after it ends, so a claim waits for no second connection;
+a claim whose statement failed releases the connection and refunds in a task.
+
+A group create, commit or message spends its blob budget before it opens its
+transaction. Its refund returns the process's own bucket at once and updates the
+shared row in a task, so the request neither waits for the store while it holds
+its transaction nor loses the refund when the client disconnects.
 
 Each spend runs under a 250 ms client deadline that includes the pool wait. On
 an error or a missed deadline the process's own bucket decides and
@@ -498,6 +531,36 @@ synchronized clocks. There is no foreign key: a key need not name a stored
 account. The rows are disposable; a restore or failover that loses them re-opens
 each budget once. The table arrives through the additive object pass, and the TS
 importer does not read or write it.
+
+## Social flags document
+
+Social's DAPPS flags are one row of `explore_api.feature_flags` (`app = 'dapps'`),
+the document as the flags service answered Social's audience. Workload: the
+leased `social-dapps-flags` job fetches it when it takes the lease and then every
+`FEATURE_FLAG_REFRESH_INTERVAL_IN_MS` (240 s), and replaces the row in a
+transaction that checks the lease's fence ("Fleet job leases"); a failed fetch or
+an invalid document writes nothing. Every process reads the row and the `dapps`
+rows of `explore_api.feature_flags_local` by primary key every 30 s
+(`social-dapps-flags-reload`: one statement, and one more for `fetched_at`), and
+once at start. At start it also fetches the document itself, only when the row
+is absent or older than the interval, and stores it in one statement that
+writes only while the row still has the `fetched_at` it read. So the flags
+service gets one request per interval from the node, one more per lease
+takeover, and one per process start that finds no fresh document.
+
+Invariants:
+
+- A process that does not hold the lease serves the stored document within one
+  reload interval of its store. A failed reload keeps the held snapshot.
+- A fetch that lost its lease, or a start fetch that another store overtook,
+  does not replace the row.
+- While a process holds the lease and the flags service answers, the stored
+  document is at most one interval old, plus the time a takeover takes.
+- The four booleans and the moderator variant a process answers with come from
+  one stored document.
+- `social_dapps_flags_last_refresh_timestamp_seconds` is the row's `fetched_at`
+  as the process last read it, in the process that fetched it too, so it shows
+  the document's age in every process; it is absent while no document is stored.
 
 ## Worlds, persistent storage and scene hosting
 
@@ -4179,8 +4242,8 @@ an adjustment. Each writes one `ops.admin_audit` row in its own transaction
 `studio.operator.remove`, `studio.budget`). A studio's own operators grant
 Credits to players out of its budget, signed fetch with no admin gate
 (`POST /credits/operator/studios/{id}/grants` and its `/shop-api` twin, paced
-at 60 a minute per operator wallet and per process, counting only wallets
-that act for the studio). Its signature counts over the mount's path or the
+at 60 a minute per operator wallet for the node ("Shared rate limit buckets"),
+counting only wallets that act for the studio). Its signature counts over the mount's path or the
 credits host's own route, never a foreign prefix ending with it; a contract
 wallet's is checked with the uncached EIP-1654 validator; a signed
 `bodySha256` must be the body's, and one that signs none is refused while
@@ -9317,15 +9380,18 @@ abandoned form never locks a wallet out for good.
 A fresh key is a new wallet, so the wallet limits alone bound nothing. Each
 client address (the one `serve` pins to the socket peer or takes from a
 trusted proxy, IPv6 by its /64) therefore has two budgets that no key
-escapes, both buckets that refill over a day, held in the memory of each
-`serve` process: 100 presigned slots (`SOURCE_SLOTS_PER_DAY`, four wallets'
+escapes, both buckets that refill over a day, one of each for the node in
+`ops.rate_limit_buckets` ("Shared rate limit buckets", scopes
+`comms.report_evidence_slots` and `comms.report_evidence_kib`): 100 presigned slots (`SOURCE_SLOTS_PER_DAY`, four wallets'
 pending quotas, for the people one address stands for) and 500 MiB sent to
 the store (`SOURCE_KIB_PER_DAY`, those slots filled once at the file cap;
 every `PUT` of the declared size and type spends its size, also one the slot
 then refuses). Both refuse with `429`.
 
-A sender with many addresses has as many budgets, and a process that
-restarts forgets them, so one bound holds for the whole node, and each
+A sender with many addresses has as many budgets, and the buckets are
+disposable (a failover that loses them re-opens each once; while the store
+does not answer, each process's own bucket decides), so one bound holds for
+the whole node, and each
 client address bucket has a share of it. Workload: one more read per
 presign, after the wallet quotas and the address budget pass: the sum of
 `greatest(declared_size, 262144)` over the slots that count, for the node
@@ -10021,6 +10087,19 @@ answers the same rows; the LAND source names those tokens on the registry's
 own rows, so its per-token lookups run for the listed parcels only. The
 capped total reads the order legs only when a filter needs them: they are
 left joins of at most one row, so a sort on them changes no count.
+
+`on_sale` narrows its candidate listings by seller, signer or registry. A read that builds it keeps only rows with an order price, and that price is the token owner's own order: the legacy lookup needs the seller, and the v3 lookups the signer, to be the row's owner. So a listing the filter drops could never price a row. A listing it keeps may still price none: an owner's listing of a token now held by someone else stays a candidate, and the final owner join rules it out.
+- **An owner's read** keeps the legacy orders whose seller is that owner and the v3 listings that owner signed. It reads the legacy orders through `nft_order_open_seller_idx` (`(seller, expires_at) INCLUDE (network, contract_address, token_id) WHERE status = 'open'`), index-only. A lessor's page is not scoped, because it also holds the LAND the venue holds for it, and the venue lists that LAND.
+- **A read of the LAND registries or the NAME registrar alone** keeps those contracts' listings, through `nft_order_open_idx`.
+- **Unscoped**, `on_sale` holds every listed token. An owner's on-sale read then probed every listed token's row to find the owner's. For the seller with the most open orders on the dev database, that took 23.3 s cold (48,433 blocks read) and 6.2 s warm. Scoped, without the index, it takes 4.0 s and 0.48 s. The index replaces that read's sequential scan of `shop.nft_order` (12,166 blocks on an 85% copy) with 34 blocks. See [On-sale NFT reads](METRICS.md#on-sale-nft-reads-2026-12-03).
+
+The migrate object pass builds the index with a plain `CREATE INDEX`, holding NFT fold writes to `shop.nft_order` until the migration commits. On a live database, build it first:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS nft_order_open_seller_idx
+  ON shop.nft_order (seller, expires_at) INCLUDE (network, contract_address, token_id)
+  WHERE status = 'open';
+```
 
 A sort by price or listing time (`cheapest`, `recently_listed`) puts the
 rows with no order last, by contract and token. Without an owner and
