@@ -75,6 +75,10 @@ impl CheckedContent<'_> {
     pub async fn retrieve(&self) -> Result<Option<Bytes>, StorageError> {
         self.storage.retrieve_checked(self.hash).await
     }
+
+    pub async fn file_info(&self) -> Result<Option<FileInfo>, StorageError> {
+        self.storage.file_info_checked(self.hash).await
+    }
 }
 
 impl Storage {

@@ -3386,6 +3386,16 @@ verify `pg_index.indisvalid` for each and compare
 leaves an invalid index of that name: drop it and rebuild it before running
 migrate.
 
+## Community thumbnail reads
+
+`social.community_imports` records one upstream community ID per SQL import, keyed by community ID
+and removed with its community. Imported communities have local authority, so `communities.origin`
+alone cannot distinguish them from locally created ones. The raw-thumbnail lookup uses the primary
+keys of the community, thumbnail and import tables. Local bytes take precedence over a short-lived
+redirect to the configured upstream CDN.
+
+An authoritative moderation denial returns 404 without a redirect. A conditional request still requires the checked blob's metadata before returning 304.
+
 ## Community place ids
 
 `social.community_places.place_id` holds a places catalogue id or a world name,

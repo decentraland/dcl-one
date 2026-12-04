@@ -1432,11 +1432,14 @@ async fn checked_reads_do_not_repeat_authority_and_invalid_ids_do_not_query() {
         storage.item_files().unwrap().denylist()
     ));
     assert_eq!(checked.hash(), HASH);
+    assert_eq!(checked.file_info().await.unwrap().unwrap().size, 7);
     assert!(checked.open().await.unwrap().is_some());
     assert_eq!(
         checked.retrieve().await.unwrap().unwrap(),
         Bytes::from_static(b"checked")
     );
+    storage.delete(HASH).await.unwrap();
+    assert!(checked.file_info().await.unwrap().is_none());
     assert_eq!(storage.denylist().authority_statement_count(), 1);
     for invalid in ["invalid", "../secret", ""] {
         storage.denylist().operator_insert(invalid);
