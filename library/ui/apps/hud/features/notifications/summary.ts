@@ -4,7 +4,9 @@
 import { openCommunityModal } from '../communities/CommunityModal'
 import { COMMUNITY_REQUEST_NOTIFICATIONS } from '@explorer-core/features/communities/notifications'
 import type { AppNotification } from '@explorer-core/engine/protocol'
-import type { ChatState, FriendsState, VoiceChatSession } from '../session/useEngineSession'
+import type { ChatState, EngineSession, FriendsState, VoiceChatSession } from '../session/useEngineSession'
+import { helpUrl } from '../session/PlatformBanDialog'
+import { openExternal, type OpenExternalUrl } from '../gallery/reelActions'
 import { nativeProfileImage, siteUrl } from '@hud-host'
 import { notificationTimeMs } from '@explorer-core/lib/notificationTime'
 import { relationshipOf } from '@explorer-core/lib/relationship'
@@ -101,7 +103,10 @@ const TEMPLATES: Record<string, (m: Record<string, unknown>) => { title: string;
   credits_reminder_usage: () => ({ title: 'Marketplace Credits', body: "Don't forget to use your Credits." }),
   credits_reminder_usage_24_hours: () => ({ title: 'Marketplace Credits', body: 'Your Credits expire soon — use them now.' }),
   credits_reminder_do_not_miss_out: () => ({ title: 'Marketplace Credits', body: "Don't miss out on your Credits." }),
-  credits_new_season_reminder: () => ({ title: 'New Credits Season', body: 'A new Marketplace Credits season has started.' })
+  credits_new_season_reminder: () => ({ title: 'New Credits Season', body: 'A new Marketplace Credits season has started.' }),
+  banned: () => ({ title: 'You Have Been Banned', body: 'Contact Support for more details.' }),
+  ban_warning: () => ({ title: 'Policy Violation Detected', body: 'Your account has been flagged. Contact Support for more details.' }),
+  ban_lifted: () => ({ title: 'Your Access Has Been Restored', body: 'Your ban has been lifted, and your account is now active again.' })
 }
 
 // The picture a type shows when its metadata carries none, fitted whole inside the frame, as unity-explorer's
@@ -179,6 +184,14 @@ export function referralTarget(n: AppNotification): (() => void) | undefined {
       window.open(siteUrl(`/profile/${encodeURIComponent(referrer.toLowerCase())}/referral-rewards`), '_blank', 'noopener')
     }
   }
+  return undefined
+}
+
+/** A platform ban's notifications: a warning opens Support, and a ban has the engine check again,
+ *  which opens the ban notice while it still stands. A lifted ban leads nowhere. */
+export function banTarget(n: AppNotification, platformBan?: Pick<EngineSession['platformBan'], 'recheck'>, openExternalUrl?: OpenExternalUrl): (() => void) | undefined {
+  if (n.type === 'ban_warning') return () => openExternal(helpUrl(), openExternalUrl)
+  if (n.type === 'banned' && platformBan != null) return () => void platformBan.recheck()
   return undefined
 }
 

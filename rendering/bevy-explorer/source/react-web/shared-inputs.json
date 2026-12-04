@@ -11556,7 +11556,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "f994186910eb5455ddc92e2dd6f648e7c434a69482eb56d2944bdc5b4923a5a1"
+      "sha256": "30660d97dd11eea4d2af2932dd8b43497439ce32ee8bd8e3b113627b308df1fe"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -12366,7 +12366,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "a4c52ac77dc17e182f00d218464dfa23e57472907883b4d59840060ebc5fbcfd"
+      "sha256": "79d84374324a46d2dc74dbe6e62208cc3ea27d452644d07bc177f1b216ce1f56"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -12406,7 +12406,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "da2b964a78e3f38d536cfbc9d1277568b0898f104b134aa0a569b67382cb0225"
+      "sha256": "0800d5827e72baa2426c85796632ee6c3f6e139549abd16a749b7dd74f055100"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
@@ -13102,7 +13102,7 @@
     },
     {
       "path": "library/ui/apps/hud/App.tsx",
-      "sha256": "f32567d1a6c132e82fa02b5de5b3dc7c260b702ea705c203a909c87b320869b4"
+      "sha256": "b800f0bf53d21212366a7375c49c405714f1557dc44abd08a460ffcd29f1e131"
     },
     {
       "path": "library/ui/apps/hud/assets/backpack/add-gradient.webp",
@@ -15718,7 +15718,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationToast.tsx",
-      "sha256": "eb3d458d97b23f0646546abb7d73f250f858478a27ccf221af60a5e3864739be"
+      "sha256": "0fe341a66bf2d03274378ecb00386840a0d503c3c016c27a3445c4f5b2f74ac5"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationsPanel.module.css",
@@ -15726,7 +15726,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
-      "sha256": "37e5518fdeaf37114e930db1e3f1e676f748a87d0d777359b4b85aecc50e6b43"
+      "sha256": "55877835cd34f54f2eea96b55e5e2cf1255831d3dffd4d652346fe538025f0c3"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/arrivalPopups.ts",
@@ -15734,7 +15734,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/notifications/summary.ts",
-      "sha256": "ec6a7dae1610dcaa88521b2eb7c09a76b9b10e87f4c4fd1b72f2da1c5960a873"
+      "sha256": "4172e585e2e34e394a3dbc45e61db42a7820f37c93a49b9b5859cd7059e52847"
     },
     {
       "path": "library/ui/apps/hud/features/permissions/PermissionDialog.module.css",
@@ -15894,7 +15894,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/PlatformBanDialog.tsx",
-      "sha256": "748b10c769c0f99547619014292e22862ab991ddf1f7734d8199cdd858cacb43"
+      "sha256": "7e1638abc2874ce58d6d73bbda9d46d764aa8abd7e414457a8123e2600787c18"
     },
     {
       "path": "library/ui/apps/hud/features/session/SceneLoadingOverlay.module.css",
@@ -15926,7 +15926,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/session/useEngineSession.ts",
-      "sha256": "e28032953088453a121a4384bf2a7a52ceb0fedbe3ced1e9386ca630972db435"
+      "sha256": "a16647bc4652744cdc697ce848986e4dbe6b80b8287d57edf2bb5efe4e477b1d"
     },
     {
       "path": "library/ui/apps/hud/features/settings/KeyBindingsTab.module.css",
@@ -16306,7 +16306,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/harness.tsx",
-      "sha256": "0b125207d43a1a2f847ef4e6334243033752da3908c5008ac537c66b49eaa384"
+      "sha256": "7749e37600af34f8bf72a293985cf2a6ec12a3b6432e48ee1a3ca4a1c0ee1a97"
     },
     {
       "path": "library/ui/apps/hud/test/hintsButton.test.tsx",
@@ -16690,11 +16690,11 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.clicks.test.tsx",
-      "sha256": "477b3085f43912a830bc9fca2f996ca596df4b9168185e5df820c73b52561f94"
+      "sha256": "9e08fa9be065334eb354c63b5545efe87f9c26a25a5a985ac860d4e81f933970"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.render.test.tsx",
-      "sha256": "3a7dee2cbd0e61bf01357b379944d060d481e346bfd79cbba8c77b3ad22bf9d4"
+      "sha256": "65f95aea074b5a797b0f57474aef2b9b82123c5a686652b1613ead42aa51af57"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.test.tsx",
@@ -16702,7 +16702,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.toast.test.tsx",
-      "sha256": "a9fa03a91686ffd16a329c0f5e69b8511d071efa2fbecd48878f9a525bc6d1fb"
+      "sha256": "739fd649232896196b2e8539965696302309fea3b4b6f9bd35db9bb894da6608"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
@@ -16738,7 +16738,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/platformBan.test.tsx",
-      "sha256": "cd09486ef06301b122dffef3eacdcd0fe0a4a27a1ecc62afe5a12174e910cf8d"
+      "sha256": "5ed81cac7c1354c0e77a2699ab5e45f1cf9630bccd1ac118b1cffcdc62a111ee"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/pointer.test.tsx",
@@ -40567,6 +40567,21 @@
     },
     {
       "from": "library/ui/apps/hud/features/notifications/summary.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/summary.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/summary.ts",
+      "to": "library/ui/apps/hud/features/gallery/reelActions.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/summary.ts",
       "to": "library/ui/apps/hud/features/gifting/GiftReceivedPopup.tsx",
       "kind": "native:runtime"
     },
@@ -40593,6 +40608,21 @@
     {
       "from": "library/ui/apps/hud/features/notifications/summary.ts",
       "to": "library/ui/apps/hud/features/profile/Passport.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/summary.ts",
+      "to": "library/ui/apps/hud/features/session/PlatformBanDialog.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/summary.ts",
+      "to": "library/ui/apps/hud/features/session/PlatformBanDialog.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/summary.ts",
+      "to": "library/ui/apps/hud/features/session/PlatformBanDialog.tsx",
       "kind": "test:runtime"
     },
     {

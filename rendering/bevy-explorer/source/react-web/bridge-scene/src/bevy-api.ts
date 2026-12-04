@@ -260,6 +260,9 @@ export type BevyApiInterface = {
   /** The signed-in wallet's platform ban: now, then again on every change. Optional: absent on
    *  runtimes whose SystemApi predates it. */
   getPlatformBanStream?: () => Promise<AsyncIterable<PlatformBanNotice>>
+  /** Checks the platform ban now; resolves with what is known once that check ends. Optional:
+   *  absent on runtimes whose SystemApi predates it. */
+  checkPlatformBan?: () => Promise<PlatformBanNotice>
   /** The local user's scene or world ban for the current scene: now, then again on every change.
    *  Optional: absent on runtimes whose SystemApi predates it. */
   getSceneBanStream?: () => Promise<AsyncIterable<SceneBanNotice>>

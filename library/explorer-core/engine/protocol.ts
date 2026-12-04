@@ -303,6 +303,7 @@ export type PageToScene =
   | AcceptWelcomeRequest
   | OpenLegalRequest
   | OpenExternalUrlRequest
+  | CheckPlatformBanRequest
   | GetSatelliteTileRequest
   | TeleportRequest
   | ChangeRealmRequest
@@ -1259,6 +1260,21 @@ export const PLATFORM_BANNED_REFUSAL = 'You are banned from Decentraland'
 export interface PlatformBanMessage {
   kind: 'platformBan'
   ban: PlatformBanNotice
+}
+
+/** Check the platform ban now (a click on a ban notification). Answered by a
+ *  PlatformBanCheckedMessage once the engine's check ends. */
+export interface CheckPlatformBanRequest {
+  kind: 'checkPlatformBan'
+  requestId: number
+}
+
+/** What the engine knows after the check a `checkPlatformBan` asked for: a failed check keeps a
+ *  ban it already knew. `ban` is null when the engine gave no answer. */
+export interface PlatformBanCheckedMessage {
+  kind: 'platformBanChecked'
+  requestId: number
+  ban: PlatformBanNotice | null
 }
 
 /** The local user's scene or world ban for the scene they stand in, whole on subscribe and on every
@@ -2933,6 +2949,7 @@ export type SceneToPage =
   | ItemPurchaseRequestMessage
   | ShopRequestMessage
   | PlatformBanMessage
+  | PlatformBanCheckedMessage
   | SceneBanMessage
   | EditorSceneResultMessage
   | PortablesMessage

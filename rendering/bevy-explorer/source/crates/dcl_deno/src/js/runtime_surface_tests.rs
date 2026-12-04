@@ -501,6 +501,12 @@ fn system_op_results_are_ordinary_objects() {
                         expires_at: None,
                     });
                 }
+                SystemApi::CheckPlatformBan(response) => response.send(PlatformBanNotice {
+                    banned: true,
+                    reason: "r".to_owned(),
+                    custom_message: None,
+                    expires_at: None,
+                }),
                 SystemApi::GetSceneBanStream(stream) => {
                     let _ = stream.send(SceneBanNotice {
                         scope: Some(SceneBanScope::Scene),
@@ -525,10 +531,12 @@ fn system_op_results_are_ordinary_objects() {
             const access = await ops.op_get_world_access("world.dcl.eth");
             const pins = await ops.op_read_map_pins_stream(await ops.op_get_map_pins_stream());
             const ban = await ops.op_read_platform_ban_stream(await ops.op_get_platform_ban_stream());
+            const checked = await ops.op_check_platform_ban();
             const sceneBan = await ops.op_read_scene_ban_stream(await ops.op_get_scene_ban_stream());
             const reaction = await ops.op_read_reaction_stream(await ops.op_get_reaction_stream());
             return JSON.stringify([
-                access, plain(pins[0]), `${pins[0]}`, plain(ban), String(ban), plain(sceneBan), sceneBan.scope,
+                access, plain(pins[0]), `${pins[0]}`, plain(ban), String(ban), plain(checked), checked.banned,
+                plain(sceneBan), sceneBan.scope,
                 plain(reaction), String(reaction),
             ]);
         })().then((x) => { globalThis.__outcome = x; }, (e) => { globalThis.__outcome = String(e); });
@@ -540,7 +548,7 @@ fn system_op_results_are_ordinary_objects() {
     let outcome = eval(&mut runtime, "globalThis.__outcome".to_owned()).unwrap();
     assert_eq!(
         outcome,
-        r#"["allowed",true,"[object Object]",true,"[object Object]",true,"scene",true,"[object Object]"]"#
+        r#"["allowed",true,"[object Object]",true,"[object Object]",true,true,true,"scene",true,"[object Object]"]"#
     );
 }
 
