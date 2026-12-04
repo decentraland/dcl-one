@@ -403,9 +403,8 @@ impl IpfsAssetServer<'_, '_> {
         self.load_content_file_variant(file_path, content_hash, "", settings)
     }
 
-    /// As `load_content_file_with_settings`, under an asset path of its own when `variant` is
-    /// not empty. The asset server keeps one asset for a path and the settings of its first
-    /// load, so a file wanted with two sets of settings needs a `variant` naming the second.
+    /// As `load_content_file_with_settings`, on an asset path of its own when `variant` is not
+    /// empty: the asset server keeps one asset for a path, with the settings of its first load.
     pub fn load_content_file_variant<T: Asset, S: Settings>(
         &self,
         file_path: &str,

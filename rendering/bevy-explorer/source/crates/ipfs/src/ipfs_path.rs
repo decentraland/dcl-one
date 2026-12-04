@@ -43,6 +43,8 @@ use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine};
 use multihash_codetable::MultihashDigest;
 
 use bevy::{
+    asset::RenderAssetUsages,
+    gltf::GltfImageSettings,
     image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor},
     log::error,
 };
@@ -436,9 +438,8 @@ where
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum IpfsKey {
     BaseUrl,
-    /// Names nothing to fetch: it gives one file an asset path for each set of loader settings
-    /// it is loaded with (see `IpfsAssetServer::load_content_file_variant`). An image's is
-    /// [`image_variant`].
+    /// Names nothing to fetch: one file has an asset path for each set of loader settings it is
+    /// loaded with. An image's is [`image_variant`].
     Variant,
     /// What part of a file the load takes, when not all of it: [`COLLIDERS_PART`]. The file
     /// resolves, downloads and caches as without it; only the asset path differs, so the part
@@ -446,11 +447,16 @@ pub enum IpfsKey {
     Part,
 }
 
-/// The [`IpfsKey::Variant`] of an image loaded with `sampler` in the given colour space: its
-/// wrap along u and v, its magnification, minification and mip filters, then `s` for sRGB or
-/// `l` for linear data, as in `rc-lln-s`. Loads with equal settings share one asset, and no
-/// two loads with different ones do.
-pub fn image_variant(sampler: &ImageSamplerDescriptor, is_srgb: bool) -> String {
+/// The [`IpfsKey::Variant`] of an image loaded with `sampler` in the given colour space for
+/// `usage`: its wrap along u and v, its magnification, minification and mip filters, `s` for
+/// sRGB or `l` for linear data, then `m` for the main world and `r` for the render world (`0`
+/// for neither), as in `rc-lln-s-r`. Loads with equal settings share one asset, and no two
+/// loads with different ones do.
+pub fn image_variant(
+    sampler: &ImageSamplerDescriptor,
+    is_srgb: bool,
+    usage: RenderAssetUsages,
+) -> String {
     let wrap = |mode: ImageAddressMode| match mode {
         ImageAddressMode::ClampToEdge => 'c',
         ImageAddressMode::Repeat => 'r',
@@ -470,9 +476,34 @@ pub fn image_variant(sampler: &ImageSamplerDescriptor, is_srgb: bool) -> String 
         filter(sampler.mipmap_filter),
         '-',
         if is_srgb { 's' } else { 'l' },
+        '-',
     ]
     .into_iter()
+    .chain(
+        [
+            (RenderAssetUsages::MAIN_WORLD, 'm'),
+            (RenderAssetUsages::RENDER_WORLD, 'r'),
+        ]
+        .into_iter()
+        .filter_map(|(world, letter)| usage.contains(world).then_some(letter)),
+    )
+    .chain(usage.is_empty().then_some('0'))
     .collect()
+}
+
+/// For [`bevy::gltf::GltfPlugin::with_image_path`]: an image a glTF references by uri loads on
+/// the path `IpfsAssetServer::load_content_file_variant` gives its file under the
+/// [`image_variant`] of the glTF's settings, so a scene material with the same settings shares
+/// the asset. A colliders part's placeholder is never sampled and keeps its path.
+pub fn gltf_image_path(path: PathBuf, settings: &GltfImageSettings) -> PathBuf {
+    let Ok(Some(ipfs_path)) = IpfsPath::new_from_path(&path) else {
+        return path;
+    };
+    if ipfs_path.content_path().is_none() || ipfs_path.is_collider_texture() {
+        return path;
+    }
+    let variant = image_variant(&settings.sampler, settings.is_srgb, settings.asset_usage);
+    PathBuf::from(&ipfs_path.with_keyvalue(IpfsKey::Variant, variant))
 }
 
 /// The [`IpfsKey::Part`] of a glTF loaded for its colliders only (`scene_lod`).
@@ -936,11 +967,15 @@ pub fn resolve_content_uri(parent_path: &Path, uri: &str) -> PathBuf {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor};
+    use bevy::{
+        asset::RenderAssetUsages,
+        gltf::GltfImageSettings,
+        image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor},
+    };
 
     use super::{
-        content_file_path, image_variant, is_http_url, resolve_content_uri, CacheKey,
-        ContentPathExt, IpfsKey, IpfsPath, IpfsType, COLLIDERS_PART,
+        content_file_path, gltf_image_path, image_variant, is_http_url, resolve_content_uri,
+        CacheKey, ContentPathExt, IpfsKey, IpfsPath, IpfsType, COLLIDERS_PART,
     };
     use crate::{ContentMap, IpfsContext, IpfsEntity};
 
@@ -1044,14 +1079,27 @@ mod tests {
 
     #[test]
     fn an_image_variant_names_every_setting() {
+        let render = RenderAssetUsages::RENDER_WORLD;
         let clamped = ImageSamplerDescriptor::linear();
-        assert_eq!(image_variant(&clamped, true), "cc-lll-s");
-        assert_eq!(image_variant(&clamped, false), "cc-lll-l");
+        assert_eq!(image_variant(&clamped, true, render), "cc-lll-s-r");
+        assert_eq!(image_variant(&clamped, false, render), "cc-lll-l-r");
+        assert_eq!(
+            image_variant(&clamped, true, RenderAssetUsages::all()),
+            "cc-lll-s-mr"
+        );
+        assert_eq!(
+            image_variant(&clamped, true, RenderAssetUsages::MAIN_WORLD),
+            "cc-lll-s-m"
+        );
+        assert_eq!(
+            image_variant(&clamped, true, RenderAssetUsages::empty()),
+            "cc-lll-s-0"
+        );
         let panorama = ImageSamplerDescriptor {
             address_mode_u: ImageAddressMode::Repeat,
             ..ImageSamplerDescriptor::linear()
         };
-        assert_eq!(image_variant(&panorama, true), "rc-lll-s");
+        assert_eq!(image_variant(&panorama, true, render), "rc-lll-s-r");
         let blocky = ImageSamplerDescriptor {
             address_mode_u: ImageAddressMode::MirrorRepeat,
             address_mode_v: ImageAddressMode::MirrorRepeat,
@@ -1060,11 +1108,85 @@ mod tests {
             mipmap_filter: ImageFilterMode::Nearest,
             ..Default::default()
         };
-        assert_eq!(image_variant(&blocky, true), "mm-nln-s");
+        assert_eq!(image_variant(&blocky, true, render), "mm-nln-s-r");
     }
 
-    /// A variant changes the asset path only: the file it names, and so what is fetched and
-    /// cached, is the plain path's.
+    fn gltf_settings(sampler: ImageSamplerDescriptor) -> GltfImageSettings {
+        GltfImageSettings {
+            is_srgb: true,
+            sampler,
+            asset_usage: RenderAssetUsages::RENDER_WORLD,
+        }
+    }
+
+    /// The glTF resolver builds an image's path by string and `IpfsPath` writes a content file
+    /// its own way; under a variant both name one asset path.
+    #[test]
+    fn a_gltf_image_loads_on_the_variant_path_of_its_file() {
+        let parent = Path::new("$ipfs/$content_file/bafyhash/models");
+        let resolved = resolve_content_uri(parent, "../images/lava.jpg");
+        let clamped = gltf_image_path(
+            resolved.clone(),
+            &gltf_settings(ImageSamplerDescriptor::linear()),
+        );
+        let by_file = IpfsPath::new(IpfsType::new_content_file(
+            "bafyhash".to_owned(),
+            "images/lava.jpg".to_owned(),
+        ))
+        .with_keyvalue(IpfsKey::Variant, "cc-lll-s-r".to_owned());
+        assert_eq!(clamped, PathBuf::from(&by_file));
+
+        let repeated = gltf_image_path(
+            resolved.clone(),
+            &gltf_settings(ImageSamplerDescriptor {
+                address_mode_u: ImageAddressMode::Repeat,
+                address_mode_v: ImageAddressMode::Repeat,
+                ..ImageSamplerDescriptor::linear()
+            }),
+        );
+        assert_ne!(clamped, repeated);
+        assert_ne!(clamped, resolved);
+        for path in [&clamped, &repeated] {
+            let parsed = IpfsPath::new_from_path(path).unwrap().unwrap();
+            assert_eq!(parsed.content_path(), Some("images/lava.jpg"));
+        }
+    }
+
+    #[test]
+    fn a_gltf_image_sourced_from_a_url_keeps_its_url() {
+        let parent = Path::new("$ipfs/$content_file/bafyhash/https://example.com/models");
+        for (uri, url) in [
+            ("tex.png", "https://example.com/models/tex.png"),
+            ("../shared/tex.png", "https://example.com/shared/tex.png"),
+            ("../../tex.png", "https://example.com/../tex.png"),
+        ] {
+            let path = gltf_image_path(
+                resolve_content_uri(parent, uri),
+                &gltf_settings(ImageSamplerDescriptor::linear()),
+            );
+            let parsed = IpfsPath::new_from_path(&path).unwrap().unwrap();
+            assert_eq!(parsed.content_path(), Some(url));
+            assert_eq!(parsed.get(&IpfsKey::Variant), Some("cc-lll-s-r"));
+        }
+    }
+
+    #[test]
+    fn a_path_with_no_image_file_to_vary_is_left_alone() {
+        let settings = gltf_settings(ImageSamplerDescriptor::linear());
+        let placeholder = resolve_content_uri(
+            Path::new("$ipfs/&part/colliders/$content_file/bafyhash/models"),
+            "tex.png",
+        );
+        assert!(IpfsPath::new_from_path(&placeholder)
+            .unwrap()
+            .unwrap()
+            .is_collider_texture());
+        assert_eq!(gltf_image_path(placeholder.clone(), &settings), placeholder);
+
+        let bundled = PathBuf::from("models/tex.png");
+        assert_eq!(gltf_image_path(bundled.clone(), &settings), bundled);
+    }
+
     #[test]
     fn a_variant_is_another_asset_path_of_the_same_file() {
         let plain = IpfsPath::new(IpfsType::new_content_file(

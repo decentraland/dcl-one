@@ -424,15 +424,14 @@ impl TextureResolver<'_, '_> {
                     ..default()
                 };
 
-                // one asset for each sampler and colour space the image is used with, always
-                // under a variant: no other loader of the file shares an asset path with these
+                // always under a variant, so no other loader of the file shares this asset path
                 Ok(ResolvedTexture {
                     image: self
                         .ipfas
                         .load_content_file_variant::<Image, _>(
                             &texture.src,
                             &scene.hash,
-                            &image_variant(&sampler, is_srgb),
+                            &image_variant(&sampler, is_srgb, RenderAssetUsages::RENDER_WORLD),
                             move |s: &mut ImageLoaderSettings| {
                                 s.is_srgb = is_srgb;
                                 s.sampler = ImageSampler::Descriptor(sampler.clone());

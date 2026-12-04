@@ -187,7 +187,6 @@ fn load_sky_panoramas(
     }
     for (entity, skybox, context) in &skyboxes {
         let handle = skybox.texture.as_deref().and_then(|src| {
-            // the panorama wraps around the horizon and stops at the poles
             let sampler = ImageSamplerDescriptor {
                 address_mode_u: ImageAddressMode::Repeat,
                 address_mode_v: ImageAddressMode::ClampToEdge,
@@ -196,7 +195,7 @@ fn load_sky_panoramas(
             ipfs.load_content_file_variant::<Image, ImageLoaderSettings>(
                 src,
                 &context.hash,
-                &image_variant(&sampler, true),
+                &image_variant(&sampler, true, RenderAssetUsages::RENDER_WORLD),
                 move |settings| {
                     settings.asset_usage = RenderAssetUsages::RENDER_WORLD;
                     settings.sampler = ImageSampler::Descriptor(sampler.clone());
