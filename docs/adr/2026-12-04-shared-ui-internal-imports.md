@@ -10,7 +10,7 @@
 
 ## Decision
 
-A module the entry reaches imports other library modules by relative path, never from `@dcl/one-ui`. The Explorer HUD (`library/ui/apps/hud`) and the in-world Shop modules the entry does not reach are built by their hosts and import shared components from `@dcl/one-ui` like any other consumer ([HUD entry ADR](2026-11-24-explorer-hud-shared-entry.md)).
+A module the entry reaches imports other library modules by relative path, never from `@dcl/one-ui`. A type-only import (`import type`) is erased at compile time, creates no cycle and may name the entry, as `library/ui/apps/shop/ui/ShopNameCard.tsx` does under the in-world Shop's import boundary test. The Explorer HUD (`library/ui/apps/hud`) and the in-world Shop modules the entry does not reach are built by their hosts and import shared components from `@dcl/one-ui` like any other consumer ([HUD entry ADR](2026-11-24-explorer-hud-shared-entry.md)).
 
 ## Consequences
 
