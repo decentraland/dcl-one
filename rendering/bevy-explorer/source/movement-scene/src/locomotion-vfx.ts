@@ -261,11 +261,12 @@ export const RUN_DUST: BurstEffect = {
 export const ANKLE_HEIGHT = 0.1;
 
 // The footstep dust: emitters on each foot, the walk's and the jog's and the run's, under an entity the engine attaches
-// to the foot's bone. A step puffs at the foot further forward along the avatar's facing, the one that comes down: the step's event, the clip time its sound
-// plays at, does not name its foot, and at a heel strike the foot behind, on its toes, has the lower ankle. The engine
-// writes each attached entity's pose back from the player's last frame: its position from the player's, not turned
-// into the player's facing, and its rotation from the player's. An emitter on a bone moves and turns with it, so each
-// burst sets its emitter down to the sole and turns it from the foot's rotation to UP_AND_BACK from the player's.
+// to the foot's bone. A step puffs at the foot further forward along the avatar's facing, the one that comes down: the
+// step's event, the clip time its sound plays at, does not name its foot, and at a heel strike the foot behind, on its
+// toes, has the lower ankle. The engine writes each attached entity's pose back from the player's last frame: its
+// position from the player's, not turned into the player's facing, and its rotation from the player's. An emitter on a
+// bone moves and turns with it, so each burst sets its emitter down to the sole and turns it from the foot's rotation
+// to UP_AND_BACK from the player's.
 export class FootDust implements FeetEmitter {
   // the attached entities, left and right
   readonly feet: Entity[] = [];
