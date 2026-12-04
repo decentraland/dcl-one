@@ -1690,9 +1690,6 @@ async fn access_inner(
     let body = body.ok_or_else(|| ApiError::bad_request("permission and grantee are required"))?;
     let (permission, grantee) = parse_access(&body)?;
     if grant {
-        if is_default_list(id) {
-            return Err(ListsError::ListNotFound(id.to_string()));
-        }
         create_access(&state.pool, id, permission, &grantee, &owner).await?;
         Ok((StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response())
     } else {
