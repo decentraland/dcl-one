@@ -1601,6 +1601,12 @@ export function startMockBridge(opts: Partial<MockOptions> = {}): () => void {
       setTimeout(() => reply({ kind: 'place', requestId: msg.requestId, place: { id: msg.id, user_like: false, user_dislike: false, user_favorite: false, user_visits: 1234, updated_at: new Date().toISOString() } }), 300)
       return
     }
+    if (msg.kind === 'getFeatureFlags') {
+      // as with every flag off
+      const flags = msg.names.map((name) => ({ name, on: false, variant: null }))
+      setTimeout(() => reply({ kind: 'featureFlags', requestId: msg.requestId, flags }), 300)
+      return
+    }
     if (msg.kind === 'getWorldAccess') {
       setTimeout(() => reply({ kind: 'worldAccess', requestId: msg.requestId, access: 'allowed' }), 300)
       return

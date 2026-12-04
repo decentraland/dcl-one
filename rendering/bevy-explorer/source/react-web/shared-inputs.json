@@ -11601,7 +11601,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bevy-api.ts",
-      "sha256": "614e491272981c24c5bf96553ec14a442fba3f84bdaaee2fa1d3205cb318f521"
+      "sha256": "70606aad02b52cd587b8b9d5c240a35e7168956b1313e0395708d31d2f7abc8f"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/bridge.ts",
@@ -11745,7 +11745,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/session.ts",
-      "sha256": "e1158dd00b70e175d36fd759f40719e5a8c0313315dbaf1efbc4649fd08e5922"
+      "sha256": "3506aeffbb5ea48b1c3df313cffec38dc895f6de306b5723cf3951138f6b519d"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/bridge-scene/src/domains/settings.ts",
@@ -12061,7 +12061,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSession.test.ts",
-      "sha256": "d23e0dcdd485a6d30a20e41e71f99470d7ba1444df70be189b4f19800633b336"
+      "sha256": "1d9c429b40e76eec532ff12de98577fcc40b8375956f79965b16c7859f6a57e6"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeSettings.test.ts",
@@ -12411,7 +12411,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "4d269fbfd2317d5cd9136b49913f9f9f980704e7de8d2bb5d3fd03881f28d19e"
+      "sha256": "b17e87c8f3050114e1840c598ebddbd288fe3b78ea06f4ae333691840ab14417"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
@@ -12451,7 +12451,7 @@
     },
     {
       "path": "library/explorer-core/engine/protocol.ts",
-      "sha256": "7cdc92400dc1527ad87a656b6934e444abb2e9c349671aa47d0b902d80f6aba1"
+      "sha256": "c14ef95792a926852042ad9a2b02f4261f8c5643263f1680a09390ef50d73060"
     },
     {
       "path": "library/explorer-core/engine/requestIds.ts",
