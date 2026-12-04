@@ -489,7 +489,8 @@ export function CreationCard({
       variant="catalogue"
       headingLevel={3}
       actions={
-        !actions ? undefined : item.payment.kind !== 'none' && item.payment.kind !== 'resalesUnknown' ? (
+        !actions ? undefined : item.payment.kind !== 'none' &&
+          item.payment.kind !== 'resalesUnknown' ? (
           <Button href={href} onClick={onNavigate} size="md" aria-label={`Buy ${item.name}`}>
             Buy
           </Button>
