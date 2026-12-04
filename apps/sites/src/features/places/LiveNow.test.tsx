@@ -70,6 +70,15 @@ describe("when Live Now has cards", () => {
       expect(within(places[0]!).getByRole("link", { name: "Jump in: Scene 1" }).getAttribute("href")).toBe("/play?position=1");
     });
 
+    it("should name each dot after its card", () => {
+      expect(screen.getAllByRole("button", { name: /^Show / }).map((dot) => dot.getAttribute("aria-label"))).toEqual([
+        "Show Scene 1 (1)",
+        "Show Scene 2 (2)",
+        "Show Scene 3 (3)",
+        "Show Scene 4 (4)",
+      ]);
+    });
+
     it("should mark the first dot current", () => {
       expect(screen.getByRole("button", { name: "Show Scene 1 (1)" }).getAttribute("aria-current")).toBe("true");
     });
@@ -80,7 +89,9 @@ describe("when Live Now has cards", () => {
       });
 
       it("should scroll to the card the dot names", () => {
+        const places = within(screen.getByRole("group", { name: "Live Now" })).getAllByRole("listitem");
         expect(scrollIntoView).toHaveBeenCalledOnce();
+        expect(scrollIntoView.mock.contexts[0]).toBe(places[2]);
       });
     });
   });

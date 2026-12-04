@@ -1697,6 +1697,15 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     does, isn't supported by the layout.
   - An absolute `<size>` on an auto-sized `TextShape` is taken against its `fontSize`, not the
     size the fit chose, because the spans are built before the fit.
+- **Loading screen tips follow `alfa-audience-loading-screen-tips` only.** The flag's `tips`
+  variant lists the tips for new players and for players on their third launch or later. The HUD
+  asks the engine for the flag and reads the payload as the engine reads one (the enabled `tips`
+  variant); keys match in any case, and keys this client has no tip for are left out. When an
+  audience's list has none left, the HUD shows its own list for that audience, which mirrors the
+  flag's value; unity-explorer falls back to its older tips there, filtered by `alfa-loading-screen-tips` or
+  `alfa-temporal-loading-screen-tip`. Neither of those flags is read, and the older tips are not
+  ported. The tips are asked once the bridge scene is up and answered once the flags are read, so
+  a loading screen that opens before then shows the built-in tips.
 
 ## Deliberate choices that look like mistakes
 
@@ -1727,6 +1736,27 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **glTF occlusion textures are ignored.** Scene materials drop a glTF's occlusion texture, so
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.
+- **A player walks out through a collider it was placed inside.** A collider the player
+  overlaps when `movePlayerTo` completes or is cancelled part way (a chair's seat), and one that
+  is put in place, or switched back on by the size and bounds checks, around the player (a level
+  built after the player was moved to its spawn), is left out of the player's collision while the
+  overlap needs correcting: it crosses the capsule's centre line or would push the player more
+  than 1 mm. The
+  player is not pushed out of it sideways, walks through it, and cannot move further into it
+  where it only partly overlaps the capsule. Once the scene moves the player, the player is
+  lifted out of one whose way out is up (a floor it was placed slightly inside), and the collider
+  is solid again. Getting out is never reported as a collision push in `AvatarMovementInfo`,
+  because the movement scene adds a push to its velocity and a 0.3 m push-out in one frame would
+  launch the player. Every other collider stays solid meanwhile. A collider that moves onto the
+  player does not join: it pushes, and the push is reported. That includes one whose scene puts
+  its `MeshCollider` again as it moves: a collider that replaces one of the same entity that was
+  in place, on and in the player's collision has moved, not appeared. One that was pointer-only
+  and becomes physical (a seat as the player sits) has appeared, and so has one of another
+  entity under the same id (a replacement glTF's). The colliders the player overlaps at
+  `movePlayerTo` are taken after the tick's collider moves, so a piece the scene brings to the
+  destination in the same tick joins. Two consequences: a collider a scene spawns on the player
+  to hold it (a cage, a door closing on it) does not hold it, and a collider switched back on by
+  removing `DisableCollisions` does not count as appeared, so it pushes and the push is reported.
 - **Colliders are bounded by the scene's rectangle, meshes by its parcels.** A scene collider is
   off as a whole while its box reaches outside the rectangle around the scene's parcels or above
   the scene's height limit; the shaders clip meshes to the parcels themselves. One large collider
