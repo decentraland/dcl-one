@@ -7,7 +7,7 @@ use chrono::NaiveDateTime;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::super::{CommsState, errors::ApiError};
+use super::super::{CommsState, STREAMING_CLEANUP_JOB, errors::ApiError};
 use crate::Address;
 use crate::gatekeeper::removed_places::{PlaceContext, RemovedPlaces};
 use crate::interfaces::{StreamingNotification, StreamingNotificationKind};
@@ -57,7 +57,7 @@ pub fn spawn_jobs(state: &Arc<CommsState>, jobs: &Jobs) {
         ("comms-streaming-ttl", 60, Workflow::Streaming),
         ("comms-streaming-key-expiry", 600, Workflow::Keys),
         ("comms-streaming-key-recheck", 600, Workflow::Recheck),
-        ("comms-streaming-cleanup", 60, Workflow::Cleanup),
+        (STREAMING_CLEANUP_JOB, 60, Workflow::Cleanup),
     ] {
         let (state, cursor) = (state.clone(), Arc::new(parking_lot::Mutex::default()));
         jobs.spawn_periodic_leased(
