@@ -75,15 +75,15 @@ export type Emitter = {
 };
 
 // The footstep dust: a burst at the `foot` that comes down, the run's puff when `run`.
-export type FeetEmitter = {
+type FeetEmitter = {
   tick(now: number): void;
   burst(now: number, run: boolean, foot: Foot): boolean;
 };
 
 // An emitter's position and rotation from its parent.
-export type Place = { position: Vector3.ReadonlyVector3; rotation: Quaternion.ReadonlyQuaternion };
+type Place = { position: Vector3.ReadonlyVector3; rotation: Quaternion.ReadonlyQuaternion };
 
-export type BurstEffect = {
+type BurstEffect = {
   particles: PBParticleSystem; // a one-shot burst, simulated in world space
   rotation: Quaternion.ReadonlyQuaternion; // of the emitter
   poolSize: number;
@@ -137,7 +137,7 @@ export class BurstEmitters implements Emitter {
 // The cone's axis is the emitter's forward. Turned up, it throws the particles up and out from the feet; the dust's
 // leans back, 50 degrees above the avatar's back, so the dust rises and trails behind it.
 const UP = Quaternion.fromEulerDegrees(-90, 0, 0);
-export const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
+const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
 // the dust's and the ring's lump: a solid core half its size and a soft edge, still half opaque across three quarters
 // of it (tools/textures.ts)
 const LUMP = { src: 'assets/textures/lump.png' };
@@ -317,7 +317,7 @@ export function soundsThenEffects(
 // ---------------------------------------------------------------- glider wind
 
 // m/s: the glider throws wind while it glides faster than this across the ground.
-export const GLIDER_WIND_SPEED = 1;
+const GLIDER_WIND_SPEED = 1;
 // The wing's entity faces back: the streaks grow behind the glider.
 const BACK = Quaternion.fromEulerDegrees(0, 180, 0);
 
@@ -497,7 +497,7 @@ const CLEAR = Color4.create(1, 1, 1, 0);
 
 // An effect's particles, unseen: its shape, space, texture, facing and changes over time, which pick the engine's
 // shaders, with transparent particles that it emits all along.
-export function unseenParticles(particles: PBParticleSystem): WarmUpCopy {
+function unseenParticles(particles: PBParticleSystem): WarmUpCopy {
   return (entity) => ParticleSystem.create(entity, {
     ...particles,
     initialColor: { start: CLEAR, end: CLEAR },
@@ -513,7 +513,7 @@ export function unseenParticles(particles: PBParticleSystem): WarmUpCopy {
 // m: an unseen ribbon's size, far under a pixel
 export const UNSEEN_SIZE = 0.001;
 // A ribbon streak, unseen: its box and material, far under a pixel.
-export const unseenRibbon: WarmUpCopy = (entity) => {
+const unseenRibbon: WarmUpCopy = (entity) => {
   Transform.getMutable(entity).scale = Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE);
   MeshRenderer.setBox(entity);
   Material.setBasicMaterial(entity, ribbonMaterial());
