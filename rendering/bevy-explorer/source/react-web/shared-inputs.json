@@ -18660,11 +18660,11 @@
     },
     {
       "path": "library/ui/apps/sites/help/HelpChatBanner.module.css",
-      "sha256": "3dfdc339bb973d1c0d5016b614371d6dcb9d746df3e45742468a13974789c644"
+      "sha256": "cf40b273ddeb6a45891f279c961a3ddcc08a9b9df284ea1cbdea08b700e01885"
     },
     {
       "path": "library/ui/apps/sites/help/HelpChatBanner.tsx",
-      "sha256": "9ed7d65524925c20545411fe14502c719820cfe892a79c307b1948b6e7e498fc"
+      "sha256": "9f37b6baea84059a019eaaf7c5a97aef386b93974733875a203f4be00e3b4782"
     },
     {
       "path": "library/ui/apps/sites/help/HelpPage.module.css",
