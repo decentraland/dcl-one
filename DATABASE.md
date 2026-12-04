@@ -497,7 +497,15 @@ Limits that spend here, by scope (the key in parentheses):
 
 A key-package claim spends up to three buckets and a refused or empty claim
 refunds two, each its own statement. The claim's immediate refusal, before it
-takes a connection, reads only the process's own buckets.
+takes a connection, reads only the process's own buckets. The owner and pair
+spends and their refunds run on the connection the claim checked out, before its
+transaction opens and after it ends, so a claim waits for no second connection;
+a claim whose statement failed releases the connection and refunds in a task.
+
+A group create, commit or message spends its blob budget before it opens its
+transaction. Its refund returns the process's own bucket at once and updates the
+shared row in a task, so the request neither waits for the store while it holds
+its transaction nor loses the refund when the client disconnects.
 
 Each spend runs under a 250 ms client deadline that includes the pool wait. On
 an error or a missed deadline the process's own bucket decides and
