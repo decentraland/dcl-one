@@ -9285,6 +9285,10 @@
           "kind": "directory"
         },
         {
+          "name": "EventEntry",
+          "kind": "directory"
+        },
+        {
           "name": "FieldLabel",
           "kind": "directory"
         },
@@ -10084,6 +10088,27 @@
         },
         {
           "name": "EventCard.tsx",
+          "kind": "regular"
+        }
+      ]
+    },
+    {
+      "path": "library/ui/components/EventEntry",
+      "entries": [
+        {
+          "name": "EventEntry.figma.ts",
+          "kind": "regular"
+        },
+        {
+          "name": "EventEntry.module.css",
+          "kind": "regular"
+        },
+        {
+          "name": "EventEntry.test.tsx",
+          "kind": "regular"
+        },
+        {
+          "name": "EventEntry.tsx",
           "kind": "regular"
         }
       ]
@@ -15849,7 +15874,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationToast.tsx",
-      "sha256": "0fe341a66bf2d03274378ecb00386840a0d503c3c016c27a3445c4f5b2f74ac5"
+      "sha256": "e4c9689891ab2073c95c5c798da8f074b40bb6571d799d269e706b7a45335fb7"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationsPanel.module.css",
@@ -15857,7 +15882,7 @@
     },
     {
       "path": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
-      "sha256": "55877835cd34f54f2eea96b55e5e2cf1255831d3dffd4d652346fe538025f0c3"
+      "sha256": "f008d8cfd5d10a8517c1e650f772b6e0a448c0b9829760838ead7fe86f40b726"
     },
     {
       "path": "library/ui/apps/hud/features/notifications/arrivalPopups.ts",
@@ -16829,7 +16854,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.render.test.tsx",
-      "sha256": "65f95aea074b5a797b0f57474aef2b9b82123c5a686652b1613ead42aa51af57"
+      "sha256": "0b95557094459bbb33e323c053361204a9b9131d1b22f458d55fd5410ef7fbe1"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.test.tsx",
@@ -16837,7 +16862,7 @@
     },
     {
       "path": "library/ui/apps/hud/test/hosted/notifications.toast.test.tsx",
-      "sha256": "6099587bc4f05ef77d8f0b864f93c9e94f28574cc235e0a752bbb05f744d7cda"
+      "sha256": "57e99026e80e0ab5f9d43eca82f3cf65e79c6d83cc7fd1a694d8ed8c8eaad4af"
     },
     {
       "path": "library/ui/apps/hud/test/hosted/passport.container.test.tsx",
@@ -18397,7 +18422,7 @@
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
-      "sha256": "50a2147c38dfbaffeba8afdfc877b261889c7a52c4fc7e71d5165effa6dfe947"
+      "sha256": "799d8f32cbebf02e3d0d3f8983f08e31c3fdbd39a620dbfd58cbd0abea160ce5"
     },
     {
       "path": "library/ui/apps/sites/chrome/SitesSectionNavigation.module.css",
@@ -18605,11 +18630,11 @@
     },
     {
       "path": "library/ui/apps/sites/events/Rail.module.css",
-      "sha256": "9ac516b7896fde55d19b24347211c747d60096cecdeba762826f2d2e54b61c44"
+      "sha256": "13764e91e54ffe1a4ace685d42aae6556e156140d8cd172b3ad20dbe47b81f11"
     },
     {
       "path": "library/ui/apps/sites/events/Rail.tsx",
-      "sha256": "0647782a44eb8d544bc8866228a9d50032127cd72cff3a4c268f9d93a6daf243"
+      "sha256": "f5dab4c8965d9d6137fee90b2f9c132c897c708d032ca8680216869d4e038e22"
     },
     {
       "path": "library/ui/apps/sites/events/RejectEventModal.tsx",
@@ -19376,6 +19401,14 @@
       "sha256": "91122252ddceadea328caa1d81d75fdb10eca2011715e077be56c06497d3f9b1"
     },
     {
+      "path": "library/ui/components/EventEntry/EventEntry.module.css",
+      "sha256": "06584e0ba8319b2b161ca09a9df973a2d7dfc184f1d589db2905980a4ccb76c0"
+    },
+    {
+      "path": "library/ui/components/EventEntry/EventEntry.tsx",
+      "sha256": "e9e8ccffd190d58ea299eee86e9db17f34dda57e161149a1f1f50880f3d28562"
+    },
+    {
       "path": "library/ui/components/FieldLabel/FieldLabel.module.css",
       "sha256": "6fe49f96e02a234687a4fb5e0308ebd3839f36d231c1904220f6562bf2ffb98e"
     },
@@ -19481,11 +19514,11 @@
     },
     {
       "path": "library/ui/components/NavArrow/NavArrow.module.css",
-      "sha256": "7d26d95ced6a83be944654a5056e5c05d9c003cebcc73870a08cc739203befd8"
+      "sha256": "0768b8ba9f301c155e7668901456ebc8bf92b5c3c17589071abe9121675aaabf"
     },
     {
       "path": "library/ui/components/NavArrow/NavArrow.tsx",
-      "sha256": "e13dffe9eaefa03e72380853d7c173d1ea76a8ffc2730832bd045d6fd1e9d63f"
+      "sha256": "0441500c3e8f4943ceb3266e6d2e2659fb898d7df5110368197ffc51a46a8886"
     },
     {
       "path": "library/ui/components/NavBar/NavBar.module.css",
@@ -19941,7 +19974,7 @@
     },
     {
       "path": "library/ui/index.ts",
-      "sha256": "27c014852b2f06e10da85a9d425a0281283e65ce199e3470ddb3305791f7d2dd"
+      "sha256": "e439a4c37c79c3ea04d52e9aed14b1a143db562d126756650e81f30d214b401b"
     },
     {
       "path": "library/ui/link.helpers.ts",
@@ -40956,6 +40989,21 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/apps/hud/features/notifications/NotificationToast.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationToast.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationToast.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
       "to": "library/ui/apps/hud/design/index.ts",
       "kind": "native:runtime"
@@ -40998,6 +41046,21 @@
     {
       "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
       "to": "library/ui/apps/hud/features/notifications/summary.ts",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/ui/index.ts",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/hud/features/notifications/NotificationsPanel.tsx",
+      "to": "library/ui/index.ts",
       "kind": "test:runtime"
     },
     {
@@ -64132,6 +64195,21 @@
     },
     {
       "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/EventEntry/EventEntry.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/EventEntry/EventEntry.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
+      "to": "library/ui/components/EventEntry/EventEntry.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/apps/sites/chrome/SitesNotificationsDialog.tsx",
       "to": "library/ui/foundations/icons/notifications.tsx",
       "kind": "native:runtime"
     },
@@ -73101,6 +73179,81 @@
       "kind": "test:runtime"
     },
     {
+      "from": "library/ui/components/EventEntry/EventEntry.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "native:composes"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "production:composes"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.module.css",
+      "to": "library/ui/foundations/typography/text-styles.module.css",
+      "kind": "test:composes"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/components/CloseButton/CloseButton.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/components/EventEntry/EventEntry.module.css",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/components/EventEntry/EventEntry.module.css",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/components/EventEntry/EventEntry.module.css",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/foundations/icons/general.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/foundations/icons/notifications.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/foundations/icons/notifications.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/components/EventEntry/EventEntry.tsx",
+      "to": "library/ui/foundations/icons/notifications.tsx",
+      "kind": "test:runtime"
+    },
+    {
       "from": "library/ui/components/FieldLabel/FieldLabel.tsx",
       "to": "library/ui/components/FieldLabel/FieldLabel.module.css",
       "kind": "native:runtime"
@@ -75723,6 +75876,21 @@
     {
       "from": "library/ui/index.ts",
       "to": "library/ui/components/EventCard/EventCard.tsx",
+      "kind": "test:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventEntry/EventEntry.tsx",
+      "kind": "native:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventEntry/EventEntry.tsx",
+      "kind": "production:runtime"
+    },
+    {
+      "from": "library/ui/index.ts",
+      "to": "library/ui/components/EventEntry/EventEntry.tsx",
       "kind": "test:runtime"
     },
     {
@@ -81913,6 +82081,11 @@
     {
       "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
       "to": "library/ui/components/EventCard/EventCard.tsx",
+      "kind": "type"
+    },
+    {
+      "from": "rendering/bevy-explorer/source/react-web/tsconfig.json",
+      "to": "library/ui/components/EventEntry/EventEntry.tsx",
       "kind": "type"
     },
     {
