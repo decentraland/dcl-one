@@ -12,7 +12,7 @@ import { endEmoteOnInput } from './emote';
 import { Animator } from './animator';
 import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator';
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
-import { BurstEmitters, DUST, LocomotionVfx, MovementEventDetector, RING } from './locomotion-vfx';
+import { BurstEmitters, DUST, LocomotionVfx, MovementEventDetector, movementTick, RING } from './locomotion-vfx';
 
 // Avatar-bus audio clip pools published via MovementAnimation.sounds. Engine
 // plays each listed clip once per frame on the avatar's local audio bus — the
@@ -228,17 +228,15 @@ function stepTriggered(prev: number, cur: number, duration: number, triggers: nu
 
 function selectAnimation(): MovementAnimation {
   const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
-  const { params, jumpingOrFalling, newJump, locomotion } = animationParameters.update({
+  const animationTick = animationParameters.update({
     gait, horizontalSpeed: moveSpeed, verticalSpeed: velocity.y, grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
     glideProp,
     // the model may count the touchdown a frame after this one: landingStuns() tells it before
     stunned: stunned() || landingStuns(),
   }, tickTime, activeAnimationState, stepTime);
+  const { params, jumpingOrFalling, newJump, locomotion } = animationTick;
 
-  const events = movementEvents.update({
-    newJump, isDoubleJump, airJumpStart: params.Jump === true && Number(params.JumpCount) > 1, airborne: jumpingOrFalling,
-    y: playerPosition.y,
-  });
+  const events = movementEvents.update(movementTick(animationTick, isDoubleJump, playerPosition.y));
   vfx.update(time, events, playerPosition);
 
   const pose = animator.update(params, tickTime);

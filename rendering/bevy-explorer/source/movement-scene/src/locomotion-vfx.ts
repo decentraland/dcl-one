@@ -6,6 +6,7 @@ import {
   PBParticleSystem_SimulationSpace, Transform,
 } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
+import type { AnimationTick } from './animation-parameters'
 
 // m: a landing makes its sound and its dust only when its fall started more than this above it, so a step off a curb
 // stays quiet.
@@ -23,6 +24,15 @@ export type MovementTick = {
   airborne: boolean; // a jump rises or the avatar is off the ground
   y: number; // feet height
 };
+
+// The tick the detector reads: the animation parameters' tick, the model's air jump flag and the feet height. The
+// animator starts an air jump on its Jump trigger with a JumpCount above 1.
+export function movementTick(
+  { params, newJump, jumpingOrFalling }: AnimationTick, isDoubleJump: boolean, y: number,
+): MovementTick {
+  const airJumpStart = params.Jump === true && Number(params.JumpCount) > 1;
+  return { newJump, isDoubleJump, airJumpStart, airborne: jumpingOrFalling, y };
+}
 
 export type MovementEvents = {
   jump: boolean; // a jump leaves the ground

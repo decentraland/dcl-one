@@ -5,7 +5,7 @@ import { Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
   BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, LocomotionVfx, MovementEventDetector, MovementEvents,
-  MovementTick, RING,
+  MovementTick, movementTick, RING,
 } from '../src/locomotion-vfx'
 import { DT, Player } from './player'
 
@@ -13,7 +13,7 @@ const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
 const AT = Vector3.create(3, 1, 4)
 
 // The player with the events as the scene finds them each tick: the model steps, the animation parameters update from
-// its state, and the detector reads both. Records the events of every tick.
+// its state, and the detector reads both through movementTick, as index.ts does. Records the events of every tick.
 class EventPlayer extends Player {
   readonly parameters = new AnimationParameters()
   readonly detector = new MovementEventDetector()
@@ -22,11 +22,8 @@ class EventPlayer extends Player {
   override tick(onGround: boolean, frames = 1) {
     super.tick(onGround, frames)
     const model = this.model(onGround)
-    const { params, newJump, jumpingOrFalling } = this.parameters.update(model, frames * DT)
-    this.events.push(this.detector.update({
-      newJump, isDoubleJump: model.isDoubleJump, airJumpStart: params.Jump === true && Number(params.JumpCount) > 1,
-      airborne: jumpingOrFalling, y: this.s.y,
-    }))
+    const tick = this.parameters.update(model, frames * DT)
+    this.events.push(this.detector.update(movementTick(tick, model.isDoubleJump, this.s.y)))
   }
 
   // the ticks, counted from 0, on which `kind` happened
@@ -35,9 +32,10 @@ class EventPlayer extends Player {
   }
 }
 
-test('a ground jump puffs dust on its launch tick; an air jump starts the ring on its press tick and puffs no dust', () => {
+test("from the model: dust at a ground jump's launch, the ring at an air jump's press, a landing at touchdown", () => {
   const player = new EventPlayer()
   player.ticks(30, true)
+  const ground = player.s.y
   player.press()
   player.tick(true) // tick 30: the jump launches
   player.ticks(5, false)
@@ -50,6 +48,10 @@ test('a ground jump puffs dust on its launch tick; an air jump starts the ring o
   assert.deepEqual(player.ticksOf('jump'), [30])
   assert.deepEqual(player.ticksOf('airJump'), [54])
   assert.ok(player.s.airLaunchT < player.s.t, 'the air jump has launched')
+  assert.deepEqual(player.ticksOf('landing'), [], 'in the air')
+  while (player.s.y > ground) player.tick(false)
+  player.tick(true) // the touchdown
+  assert.deepEqual(player.ticksOf('landing'), [player.events.length - 1])
 })
 
 // The ticks of a fall: airborne from `top` down to `ground`, then on the ground.
