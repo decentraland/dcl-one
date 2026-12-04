@@ -218,19 +218,20 @@ export const DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_B
 // Air jumps come at least AIR_JUMP_COOLDOWN (0.32 s) apart, so three slots hold every ring while a ring holds its slot
 // less than 0.96 s: 0.2 s plus at most three ticks stays under that for ticks up to 0.25 s, the longest the scene runs.
 export const RING: BurstEffect = { particles: RING_PARTICLES, rotation: UP, poolSize: 3 };
-// A footstep's puff, the jump's. One emitter on each foot. While the scene picks the feet in turn, a foot's puffs come
-// at least two STEP_INTERVALs (0.5 s) apart, longer than a puff holds its slot for ticks up to 0.1 s. It may pick the
-// same foot twice (on stairs the lower foot is the back one; at a run either may be the lower on the step's frame): a
-// puff that finds its foot's emitter busy is dropped.
-export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 1 };
+// A footstep's puff, the jump's, from two emitters on each foot. Steps come at least a STEP_INTERVAL apart (0.25 s
+// running), and the scene usually picks the feet in turn, but it may pick the same foot on two steps in a row (a sharp
+// turn, a stair): two emitters on each foot hold every puff while a puff holds its slot less than two STEP_INTERVALs,
+// for ticks up to 0.1 s. A puff that finds both of its foot's emitters busy is dropped.
+export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 2 };
 // m: a footstep's puff starts at most this far below the foot's bone, at the sole: on the ground under a planted foot.
 export const ANKLE_HEIGHT = 0.1;
 
-// The footstep dust: an emitter on each foot, on an entity the engine attaches to the foot's bone. A step puffs at the
-// foot the scene takes for the stepping one: the lower one, by the pose the engine writes back to the attached entities
-// (the foot's position and rotation from the player's, from its last frame). An emitter on a bone moves and turns with
-// it, so each burst sets its emitter down to the sole and turns it from the foot's rotation to UP_AND_BACK from the
-// player's.
+// The footstep dust: emitters on each foot, under an entity the engine attaches to the foot's bone. A step puffs at the
+// foot further forward along the avatar's facing, the one that comes down: the step's event, the clip time its sound
+// plays at, does not name its foot, and at a heel strike the foot behind, on its toes, has the lower ankle. The engine
+// writes each attached entity's pose back from the player's last frame: its position from the player's, not turned
+// into the player's facing, and its rotation from the player's. An emitter on a bone moves and turns with it, so each
+// burst sets its emitter down to the sole and turns it from the foot's rotation to UP_AND_BACK from the player's.
 export class FootDust implements Emitter {
   // the attached entities, left and right
   readonly feet: Entity[] = [];
@@ -251,8 +252,10 @@ export class FootDust implements Emitter {
 
   burst(now: number): boolean {
     const [left, right] = this.feet.map((foot) => Transform.getOrNull(foot));
+    const facing = Vector3.rotate(Vector3.Forward(), Transform.getOrNull(engine.PlayerEntity)?.rotation ?? Quaternion.Identity());
+    const ahead = (pose: Place | null) => (pose === null ? -Infinity : Vector3.dot(pose.position, facing));
     // the left foot until the engine has written a pose back
-    const i = (right?.position.y ?? Infinity) < (left?.position.y ?? Infinity) ? 1 : 0;
+    const i = ahead(right) > ahead(left) ? 1 : 0;
     const pose = i === 1 ? right : left;
     return this.emitters[i].burst(now, pose ? underFoot(pose) : undefined);
   }

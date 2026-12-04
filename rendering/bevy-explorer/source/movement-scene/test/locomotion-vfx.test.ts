@@ -255,25 +255,35 @@ test("the effects hand each tick's glide to the glider wind", () => {
   assert.deepEqual(wind.updates, [[1, false, 0], [1.1, true, 6]])
 })
 
-// The pose the engine writes back to a foot's attached entity: from the player's position and rotation.
-function writeBack(foot: Entity, y: number, rotation: Quaternion.ReadonlyQuaternion) {
-  Transform.createOrReplace(foot, { position: Vector3.create(0.1, y, 0.2), rotation })
+// The pose the engine writes back to a foot's attached entity: its position from the player's, not turned into the
+// player's facing, and its rotation from the player's.
+function writeBack(foot: Entity, position: Vector3.ReadonlyVector3, rotation = Quaternion.Identity()) {
+  Transform.createOrReplace(foot, { position: Vector3.clone(position), rotation })
 }
 
-test("a footstep puffs under the lower foot's bone, at its sole, up and back from the avatar whatever the foot's turn", () => {
+// The player's entity facing `heading` degrees about the vertical, as the engine writes it.
+function facing(heading: number) {
+  Transform.createOrReplace(engine.PlayerEntity, { position: Vector3.create(8, 0, 8), rotation: Quaternion.fromEulerDegrees(0, heading, 0) })
+}
+
+// A foot's emitters, under its attached entity.
+function emittersOf(foot: Entity): Entity[] {
+  return [...engine.getEntitiesWith(Transform, ParticleSystem)].filter(([, t]) => t.parent === foot).map(([e]) => e)
+}
+const playing = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
+const puffing = (foot: Entity) => emittersOf(foot).filter(playing)
+
+test("a footstep puffs at the foot further forward along the facing, at its sole, up and back whatever the foot's turn", () => {
   const footDust = new FootDust()
   footDust.init()
   const [left, right] = footDust.feet
   assert.equal(AvatarAttach.get(left).anchorPointId, AvatarAnchorPointType.AAPT_LEFT_FOOT)
   assert.equal(AvatarAttach.get(right).anchorPointId, AvatarAnchorPointType.AAPT_RIGHT_FOOT)
-  const emitterOf = (foot: Entity) => {
-    const children = [...engine.getEntitiesWith(Transform, ParticleSystem)].filter(([, t]) => t.parent === foot)
-    assert.equal(children.length, 1, 'one emitter on each foot')
-    return children[0][0]
-  }
-  const playing = (e: Entity) => ParticleSystem.get(e).playbackState === PBParticleSystem_PlaybackState.PS_PLAYING
+  assert.equal(emittersOf(left).length, FOOT_DUST.poolSize)
+  assert.equal(FOOT_DUST.poolSize, 2, 'two emitters on each foot')
   // the emitter's place from the player: its own, turned and moved by the foot's
-  const puffs = (foot: Entity, emitter: Entity, at: Vector3.ReadonlyVector3) => {
+  const puffs = (foot: Entity, at: Vector3.ReadonlyVector3) => {
+    const [emitter] = puffing(foot)
     const bone = Transform.get(foot)
     const { position, rotation } = Transform.get(emitter)
     const axis = Vector3.rotate(Vector3.Forward(), Quaternion.multiply(bone.rotation, rotation))
@@ -283,38 +293,57 @@ test("a footstep puffs under the lower foot's bone, at its sole, up and back fro
     assert.ok(Vector3.distance(start, at) < 1e-6, `starts at ${JSON.stringify(start)}`)
   }
 
+  // a heel strike, walking east: the left foot comes down 0.35 m ahead on its heel, its ankle 0.12 m up; the right
+  // pushes off 0.3 m behind on its toes, its ankle lower. Across the facing the right foot is the further north.
+  facing(90)
   const leftTurn = Quaternion.fromEulerDegrees(20, 70, -100)
   const rightTurn = Quaternion.fromEulerDegrees(-35, 10, 80)
-  writeBack(left, 0.3, leftTurn)
-  writeBack(right, 0.08, rightTurn)
+  writeBack(left, Vector3.create(0.35, 0.12, -0.1), leftTurn)
+  writeBack(right, Vector3.create(-0.3, 0.08, 0.1), rightTurn)
   footDust.tick(1)
   assert.ok(footDust.burst(1))
-  assert.ok(playing(emitterOf(right)) && !playing(emitterOf(left)), 'the right foot is lower')
-  puffs(right, emitterOf(right), Vector3.create(0.1, 0, 0.2)) // planted: on the ground under the foot
+  assert.equal(puffing(left).length, 1, 'the left foot is ahead')
+  assert.deepEqual(puffing(right), [])
+  puffs(left, Vector3.create(0.35, 0.02, -0.1))
 
-  // on stairs: the lower foot stands a step above the player's feet
-  writeBack(left, 0.3, leftTurn)
-  writeBack(right, 0.5, rightTurn)
+  // the next step, facing west: the right foot comes down ahead, on the ground
+  facing(270)
+  writeBack(left, Vector3.create(0.3, 0.1, 0), leftTurn)
+  writeBack(right, Vector3.create(-0.35, 0.05, 0), rightTurn)
   footDust.tick(1.5)
   assert.ok(footDust.burst(1.5))
-  assert.ok(playing(emitterOf(left)), 'the left foot is lower')
-  puffs(left, emitterOf(left), Vector3.create(0.1, 0.3 - ANKLE_HEIGHT, 0.2))
+  assert.equal(puffing(right).length, 1, 'the right foot is ahead')
+  puffs(right, Vector3.create(-0.35, 0, 0))
+
+  // up a stair: the foot ahead stands a step above the player's feet
+  facing(0)
+  writeBack(left, Vector3.create(0, 0.3, 0.3), leftTurn)
+  writeBack(right, Vector3.create(0, 0.05, -0.2), rightTurn)
+  footDust.tick(2)
+  assert.ok(footDust.burst(2))
+  assert.equal(puffing(left).length, 1, 'the left foot is ahead, higher')
+  puffs(left, Vector3.create(0, 0.3 - ANKLE_HEIGHT, 0.3))
 })
 
-test("a foot's emitter plays one puff at a time: a step on a busy foot is dropped, the other foot's is free", () => {
+test("a foot's two emitters play two puffs at a time: a third step on the same foot is dropped, the other foot's is free", () => {
   const footDust = new FootDust()
   footDust.init()
   const [left, right] = footDust.feet
-  writeBack(left, 0.1, Quaternion.Identity())
-  writeBack(right, 0.3, Quaternion.Identity())
+  facing(0)
+  writeBack(left, Vector3.create(0, 0.1, 0.3))
+  writeBack(right, Vector3.create(0, 0.1, -0.3))
   footDust.tick(1)
   assert.ok(footDust.burst(1))
   footDust.tick(1.1)
-  assert.equal(footDust.burst(1.1), false, 'the left foot is still puffing')
+  assert.ok(footDust.burst(1.1), 'the left foot again, on its second emitter')
+  assert.equal(puffing(left).length, 2)
+  footDust.tick(1.15)
+  assert.equal(footDust.burst(1.15), false, "both of the left foot's emitters are still puffing")
   assert.equal(footDust.emitters[0].pool.dropped, 1)
-  writeBack(left, 0.3, Quaternion.Identity())
-  writeBack(right, 0.1, Quaternion.Identity())
-  assert.ok(footDust.burst(1.1))
+  writeBack(left, Vector3.create(0, 0.1, -0.3))
+  writeBack(right, Vector3.create(0, 0.1, 0.3))
+  assert.ok(footDust.burst(1.15))
+  assert.equal(puffing(right).length, 1)
 })
 
 // The glider wind's emitter state: stopped, or playing and emitting or not.

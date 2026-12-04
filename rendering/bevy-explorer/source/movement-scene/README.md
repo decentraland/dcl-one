@@ -75,13 +75,14 @@ movement model:
   sound's event), each at most once every 0.25 s;
 - a ring where an air jump starts, on its press, as its clip starts;
 - dust at a foot on each step of the walk, jog and run clips, on the footstep sound's event, at
-  most once every 0.37 s walking, 0.31 s jogging and 0.25 s running. Each foot has an emitter on an
-  entity attached to its bone (`AvatarAttach`), so the dust follows the foot. The scene takes the
-  lower foot in the pose the engine writes back to those entities for the stepping one, and each
-  burst sets its emitter down to the foot's sole (at most 0.1 m below the bone, and not below the
-  player's feet) and turns it from the foot's rotation in that pose. That is usually the foot that
-  steps; on stairs the lower foot is the back one, and a step that picks the foot that puffed last
-  while its emitter still plays is dropped.
+  most once every 0.37 s walking, 0.31 s jogging and 0.25 s running. Each foot has two emitters
+  under an entity attached to its bone (`AvatarAttach`), so the dust follows the foot. The step's
+  event does not name its foot, so the scene takes the foot further forward along the avatar's
+  facing, in the pose the engine writes back to those entities, for the one that comes down; at a
+  heel strike the foot behind, on its toes, has the lower ankle. Each burst sets its emitter down
+  to the foot's sole (at most 0.1 m below the bone, and not below the player's feet) and turns it
+  from the foot's rotation in that pose. A step that finds both of its foot's emitters playing is
+  dropped.
 - wind 2 m above the feet while the avatar glides faster than 1 m/s across the ground: one looping
   emitter on an entity attached to the avatar's position throws points of 0.05 to 0.09 m back at
   5 m/s from a 3.5 m line across the avatar, half opaque and fading out over 1.2 s. They move with
@@ -94,7 +95,7 @@ to 3.5 m/s along a cone 50 degrees above the avatar's back: over their 0.2 s the
 0.55 m and drift back at about 1.8 m/s. The ring is 20 particles of 0.1 m thrown out level at 2 m/s
 from a disc of 0.2 m: it is 1.2 m across when it fades, 0.2 s later.
 
-Each burst effect has a fixed pool of emitters (dust 4, ring 3, one on each foot). The jump,
+Each burst effect has a fixed pool of emitters (dust 4, ring 3, two on each foot). The jump,
 landing and ring emitters are children of the player's entity at its feet, so the engine plays each
 burst where the avatar is on that frame, not where the scene last saw it. An emitter waits stopped,
 which costs the engine nothing; an event plays its one burst. Once the particles are gone it stops,

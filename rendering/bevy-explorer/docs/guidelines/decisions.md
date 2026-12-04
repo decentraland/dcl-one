@@ -1543,10 +1543,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   walk, jog and run clips, from the clip times its footstep sounds play at, with unity-explorer's
   least time between puffs for each gait (0.37, 0.31 and 0.25 s). Only the local player has it;
   unity-explorer puffs at every visible avatar's steps. Other differences:
-  - The step does not name its foot: the scene puffs at the lower foot, by the pose the engine
-    wrote back on its last frame, where unity-explorer's step events name the foot. On stairs the
-    lower foot is the back one, and at a run the same foot may be the lower on two steps in a row;
-    a step on the foot whose puff still plays is dropped.
+  - The step does not name its foot: its event is the clip time its sound plays at, so the scene
+    puffs at the foot further forward along the avatar's facing, by the pose the engine wrote
+    back on its last frame, where unity-explorer's step events name the foot. On a sharp turn or a
+    stair the same foot may be the further forward on two steps in a row; each foot has two
+    emitters, and a step that finds both playing is dropped.
   - The puff is the jump's: one lifetime of 0.2 s and a soft dot, not a dust mesh.
   - The puff starts under the foot's bone, at most 0.1 m below it and not below the player's
     feet, where unity-explorer's starts at the ground a cast finds under the animated foot.
