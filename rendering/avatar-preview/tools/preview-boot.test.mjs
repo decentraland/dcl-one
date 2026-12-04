@@ -10,6 +10,9 @@ const cacheSource = await readFile(new URL('../../bevy-explorer/source/deploy/we
 // tools/package.py writes the published build's content-hashed names into FILES.
 const PACKAGED = { 'pkg/': './pkg.0123456789abcdef/', 'pkg-gl/': './pkg-gl.fedcba9876543210/' };
 
+// set by a test whose engine fails to start
+let engineStartError = null;
+
 async function preview(backend, missingCache = false, files = null, initialise = async () => {}, query = '&disableDefaultEmotes=true', fetchFor = null, stored = {}) {
   const messages = [];
   const imports = [];
@@ -60,6 +63,7 @@ async function preview(backend, missingCache = false, files = null, initialise =
         dependency = new SyntheticModule(['default', 'start', 'preview_command'], function () {
           this.setExport('default', initialise);
           this.setExport('start', (canvas, baseDomain, onEvent) => {
+            if (engineStartError) throw engineStartError;
             onEngineEvent = onEvent;
             assert.equal(typeof window.__contentCacheTrim, 'function');
             assert.equal(typeof window.__contentCacheTouch, 'function');
@@ -156,6 +160,55 @@ test('the second failure is reported', async () => {
   const errors = page.messages.filter(message => message.type === 'error');
   assert.equal(errors.length, 1);
   assert.match(errors[0].payload.message, /^renderer failed to start/);
+});
+
+// the order of the page's messages to the host, by type
+const types = (page) => page.messages.map((message) => message.type);
+
+test('started is posted once, after ready and before the first load', async () => {
+  const page = await preview('webgpu');
+  await page.boot();
+  assert.deepEqual(types(page).slice(0, 2), ['ready', 'started']);
+  page.engine({ type: 'load' });
+  const order = types(page);
+  assert.ok(order.indexOf('started') < order.indexOf('load'));
+  await page.update({ emote: 'wave' });
+  page.engine({ type: 'load' });
+  assert.equal(types(page).filter((type) => type === 'started').length, 1);
+});
+
+test('a module that fails to load posts error and never started', async () => {
+  const page = await preview('webgpu', false, null, async () => { throw new TypeError('WebAssembly compilation aborted'); });
+  await assert.rejects(page.boot(), /WebAssembly compilation aborted/);
+  assert.deepEqual(types(page), ['ready', 'error']);
+});
+
+test('an engine that fails to start posts error and never started', async () => {
+  engineStartError = new Error('no adapter');
+  try {
+    const page = await preview('webgpu');
+    await assert.rejects(page.boot(), /no adapter/);
+    assert.deepEqual(types(page), ['ready', 'error']);
+  } finally {
+    engineStartError = null;
+  }
+});
+
+test('a model that fails to load is reported after started', async () => {
+  const page = await preview('webgpu');
+  await page.boot();
+  page.engine({ type: 'error', message: 'the model could not be read' });
+  assert.deepEqual(types(page).slice(0, 3), ['ready', 'started', 'error']);
+});
+
+test('a failed profile lookup is reported after started', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, async (url) =>
+    (String(url).includes('/lambdas/profiles/') ? { ok: false, status: 503 } : null));
+  await page.boot();
+  const order = types(page);
+  assert.equal(order.filter((type) => type === 'error').length, 1);
+  assert.deepEqual(order.slice(0, 2), ['ready', 'started']);
+  assert.ok(order.indexOf('started') < order.indexOf('error'));
 });
 
 // the emote commands the page sent to the engine, in order
