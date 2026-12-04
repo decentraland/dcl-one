@@ -691,6 +691,8 @@ pub async fn check_venues(
     if index.chain == AMOY.chain {
         // Existing databases already have sale_venue; the schema object pass
         // only seeds a newly created table. Preserve any existing pinned cut.
+        // No owner check: the rows are constants of the chain and an
+        // existing row is kept, so a superseded process writes nothing else.
         sqlx::query(
             "INSERT INTO shop.sale_venue (network, address, kind, royalties_cut_per_million) \
              VALUES ('matic', $1, 'marketplace_v2', 25000), ('matic', $2, 'bid_v2', 25000), \

@@ -274,7 +274,8 @@ pub(crate) enum Recheck {
 /// bytes `raw`, unless it has a receipt, and releases it once two dead looks
 /// agree. For an escrow `release`, the release also puts back the usage
 /// grant the release worker or the admin release marked `released` at send,
-/// so the item is released again. A `RelayerTimeout` (another transaction
+/// so the item is released again; a released reclaim is sent again by the
+/// reconciler. A `RelayerTimeout` (another transaction
 /// holds the nonce but is not final) is returned for the caller to retry.
 pub(crate) async fn recheck(
     pool: &PgPool,
@@ -352,15 +353,20 @@ async fn clear_dead_look(
 /// worker (key `release:grant:{id}`) and the admin release (key
 /// `admin:release:{escrow_ref}`) mark the grant `released` then. The same
 /// statement puts that grant back to `active`, so the worker releases the
-/// item again under the same key. A reclaim's grant stays `revoked`: the
-/// admin reclaim resumes from there with its own key.
+/// item again under the same key. A reclaim's grant is left as it is: the
+/// item is still in escrow, and the reconciler sends the reclaim again
+/// (`super::reconcile`, which says when), as the admin reclaim does when
+/// called again with the same key. A released reclaim the reconciler will
+/// not send again (`super::reconcile::reclaim_not_retried`: at the cap,
+/// too old, or an admin grant reclaim whose grant is not revoked) is logged
+/// once here, with the reason, for an operator.
 async fn release_dead(
     pool: &PgPool,
     ledger: Ledger,
     id: i64,
     tx_hash: &str,
 ) -> Result<bool, ApiError> {
-    let released: Option<(Option<String>, Option<String>)> = match ledger {
+    let released: Option<(Option<String>, Option<String>, Option<i32>)> = match ledger {
         Ledger::EscrowActions => {
             sqlx::query_as(
                 "WITH released AS (\
@@ -369,7 +375,8 @@ async fn release_dead(
                  dead_seen_at = NULL, recorded_at = NULL, updated_at = timezone('UTC', now()) \
                WHERE id = $1 AND status = 'sent' AND tx_hash = $2 AND signed_tx IS NOT NULL \
                  AND dead_seen_at <= timezone('UTC', now()) - make_interval(secs => $3) \
-               RETURNING action, idempotency_key, collection, token_id\
+               RETURNING action, idempotency_key, collection, token_id, \
+                 cardinality(released_tx_hashes) AS released\
              ), regranted AS (\
                UPDATE shop.usage_grants g SET status = 'active' \
                FROM released r \
@@ -379,7 +386,7 @@ async fn release_dead(
                       OR r.idempotency_key = 'admin:release:' || g.escrow_ref) \
                RETURNING g.id\
              ) \
-             SELECT r.action, (SELECT string_agg(id::text, ',') FROM regranted) \
+             SELECT r.action, (SELECT string_agg(id::text, ',') FROM regranted), r.released \
              FROM released r",
             )
             .bind(id)
@@ -394,7 +401,7 @@ async fn release_dead(
                dead_seen_at = NULL, recorded_at = NULL, updated_at = timezone('UTC', now()) \
              WHERE id = $1 AND status = 'sent' AND tx_hash = $2 AND signed_tx IS NOT NULL \
                AND dead_seen_at <= timezone('UTC', now()) - make_interval(secs => $3) \
-             RETURNING NULL::text, NULL::text",
+             RETURNING NULL::text, NULL::text, NULL::int",
         )
         .bind(id)
         .bind(tx_hash)
@@ -402,16 +409,37 @@ async fn release_dead(
         .fetch_optional(pool)
         .await?,
     };
-    let Some((action, regranted)) = released else {
+    let Some((action, regranted, released)) = released else {
         return Ok(false);
     };
-    tracing::error!(
-        row_id = id,
-        ledger = ledger.noun(),
-        tx_hash = %tx_hash,
-        action = action.as_deref().unwrap_or(""),
-        regranted_usage_grants = regranted.as_deref().unwrap_or(""),
-        "recorded transaction can never mine; row released to 'error' for its key to send again"
-    );
+    let not_retried = if action.as_deref() == Some("reclaim") {
+        match super::reconcile::reclaim_not_retried(pool, id).await {
+            Ok(reason) => reason,
+            Err(e) => {
+                tracing::warn!(row_id = id, error = %e, "could not tell whether the released reclaim is retried");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    match not_retried {
+        Some(reason) => tracing::error!(
+            row_id = id,
+            ledger = ledger.noun(),
+            tx_hash = %tx_hash,
+            released,
+            reason = %reason,
+            "recorded escrow reclaim can never mine; row released to 'error' and not sent again automatically (DATABASE.md, reclaims left in escrow)"
+        ),
+        None => tracing::error!(
+            row_id = id,
+            ledger = ledger.noun(),
+            tx_hash = %tx_hash,
+            action = action.as_deref().unwrap_or(""),
+            regranted_usage_grants = regranted.as_deref().unwrap_or(""),
+            "recorded transaction can never mine; row released to 'error' to be sent again"
+        ),
+    }
     Ok(true)
 }

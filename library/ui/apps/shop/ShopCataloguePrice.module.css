@@ -39,14 +39,6 @@
   .mark {
     align-self: center;
   }
-  .alternate {
-    flex-basis: 100%;
-    text-align: right;
-    white-space: normal;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--ui-muted, var(--dcl-text-secondary));
-  }
   .price[data-kind='credits-unavailable'] {
     color: var(--dcl-feedback-warning);
     font-size: 13px;
@@ -55,13 +47,21 @@
   .price[data-kind='mana-at-checkout'] {
     align-items: center;
   }
-  .price[data-kind='sold-out'],
-  .price[data-kind='not-for-sale'] {
+  .price[data-kind='sold-out'] {
     color: #cfcdd4;
     font-size: 8px;
     line-height: 20px;
     text-transform: uppercase;
     letter-spacing: 0.02em;
+  }
+  /* The design system's shop-card (type=not-for-sale): label/xs-caps in Text/Secondary, no price. */
+  .price[data-kind='not-for-sale'] {
+    color: var(--dcl-text-secondary);
+    font-weight: 600;
+    font-size: var(--dcl-font-size-label-xs-caps);
+    line-height: 1.25;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
   }
   @media (max-width: 720px) {
     .price {
@@ -74,9 +74,6 @@
     .price[data-sale] {
       max-width: none;
       row-gap: 2px;
-    }
-    .alternate {
-      text-align: left;
     }
   }
   .unit {
