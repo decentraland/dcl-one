@@ -136,6 +136,8 @@ const state = {
   // `apply` runs not yet settled: until they have sent their commands the engine still shows the
   // earlier options, so a metrics read would count the earlier item
   applyRuns: 0,
+  // sized screenshots in flight that hold the item view for their capture
+  itemShots: 0,
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
   // emote events wait for `load`: a host expects the avatar before its animation
   loadSent: false,
@@ -604,7 +606,8 @@ function cameraFrom(o) {
     op: 'camera',
     alpha: c.alpha, beta: c.beta, radius: c.radius, target: c.target,
     orthographic: o.projection === 'orthographic',
-    autoRotate: autoRotateFor(o),
+    // no turn while a sized capture holds the item view; its end turns it back on
+    autoRotate: state.itemShots === 0 && autoRotateFor(o),
     autoRotateSpeed: o.autoRotateSpeed ?? 0.2,
     interactive,
     dragSpeed: ((mode === 'builder' ? 2 : 0.5) * Math.PI) / 180,
@@ -643,8 +646,11 @@ const saveAvatarShown = (shown) => { try { localStorage.setItem(AVATAR_SHOWN, sh
 
 function showView(o, item) {
   state.view = item ? 'item' : 'avatar';
-  command({ op: 'view', item });
-  command({ op: 'camera', autoRotate: autoRotateFor(o) });
+  // a sized capture holds the item view still: the capture's end sends this view and turn
+  if (state.itemShots === 0) {
+    command({ op: 'view', item });
+    command({ op: 'camera', autoRotate: autoRotateFor(o) });
+  }
   ui.switcher(o);
 }
 
@@ -659,6 +665,8 @@ const PROFILE_PITCH = Math.asin(0.1436);
 // the wrapper hid the Unity renderer's controls whenever the host frames the canvas itself
 const hidesControls = (o) => !!o.hideControls || o.zoom != null || o.wheelZoom != null
   || !!o.showThumbnailBoundaries || o.camera === 'static';
+// whether a visitor can pick the view: the switcher shows with the page's controls
+const switcherAvailable = (o) => !o.disableSwitcher && !hidesControls(o);
 
 function sendCamera() {
   const c = state.camera;
@@ -678,8 +686,11 @@ async function apply() {
     state.solo = solo;
     state.locked = locked;
     state.lastBodyShape = outfit.bodyShape;
-    // the view the page asks for (`type`), else the one last picked, else the item, as Unity opens
-    const itemView = !!solo && (locked || (o.type === 'wearable' ? true : o.type === 'avatar' ? false : !savedAvatarShown()));
+    // the view the page asks for (`type`), else the one last picked, else the item, as Unity opens;
+    // a page with neither `mode` nor `type` that offers no switcher (the creators' thumbnail
+    // editor frames the item under its own controls) opens on the item whatever was picked
+    const itemView = !!solo && (locked || (o.type === 'wearable' ? true : o.type === 'avatar' ? false
+      : !o.mode && !switcherAvailable(o) ? true : !savedAvatarShown()));
     state.view = itemView ? 'item' : 'avatar';
     ui.configure(o);
     command(cameraFrom(o));
@@ -728,8 +739,32 @@ const controller = {
     // is, as the Unity renderer's wrapper asks for them
     getScreenshot: async (width, height) => {
       const sized = Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0;
-      const reply = await request('screenshot', sized ? { width, height } : {});
-      return `data:image/png;base64,${reply.png}`;
+      // a page that names neither `mode` nor `type` (the creators pages, which keep a sized
+      // screenshot of each new item as its thumbnail) captures the item on its own, whichever view
+      // the visitor last picked: the view switches at once for the capture and back after it, the
+      // visitor's turn, zoom and pan put back. Overlapping captures share one switch: the view goes
+      // back when the last of them has answered
+      const o = options();
+      const itemShot = sized && !o.mode && !o.type && !!state.solo && !state.locked
+        && (state.view !== 'item' || state.itemShots > 0);
+      let held = false;
+      try {
+        if (itemShot) {
+          held = true;
+          if (state.itemShots++ === 0) {
+            command({ op: 'camera', autoRotate: false });
+            command({ op: 'view', item: true, instant: true });
+          }
+        }
+        const reply = await request('screenshot', sized ? { width, height } : {});
+        return `data:image/png;base64,${reply.png}`;
+      } finally {
+        // back to the page's view, as an update or a click meanwhile may have set it
+        if (held && --state.itemShots === 0) {
+          command({ op: 'view', item: state.view === 'item', instant: true });
+          command({ op: 'camera', autoRotate: autoRotateFor(options()) });
+        }
+      }
     },
     getMetrics: async () => { const m = await request('metrics'); return { triangles: m.triangles, materials: m.materials, textures: m.textures, meshes: m.meshes, bodies: m.bodies, entities: m.entities }; },
     // Babylon's zoom buttons: the delta feeds an inertial offset that decays by 0.9 a frame, so the

@@ -126,9 +126,13 @@ pub enum Command {
     Platform {
         shown: bool,
     },
-    /// Which subject is shown: the item alone, or the avatar wearing it.
+    /// Which subject is shown: the item alone, or the avatar wearing it. `instant` switches
+    /// without the glide, and an instant switch back puts the framing back (the page's switch
+    /// for a screenshot of the item view).
     View {
         item: bool,
+        #[serde(default)]
+        instant: bool,
     },
     /// The orbit camera; every field optional, unset fields keep their value.
     #[serde(rename_all = "camelCase")]
@@ -409,6 +413,9 @@ pub struct OrbitCamera {
     /// a view switch glides from where the camera was: its pivot, distance and pitch then, and
     /// how far through the glide it is (0..1)
     blend: Option<(Vec3, f32, f32, f32)>,
+    /// the framing an instant switch left (which view, turn, zoom, pan), put back by an instant
+    /// switch to that view
+    stash: Option<(bool, f32, f32, Vec2)>,
     dragging: bool,
     velocity: f32,
     since_drag: f32,
@@ -452,6 +459,7 @@ impl Default for OrbitCamera {
             tilt: 0.0,
             tilt_velocity: 0.0,
             blend: None,
+            stash: None,
             dragging: false,
             velocity: 0.0,
             since_drag: f32::MAX,
@@ -480,6 +488,33 @@ impl OrbitCamera {
             self.item_target
         } else {
             self.target + self.fit_target
+        }
+    }
+
+    /// Switches the subject. A switch starts the view over, and glides the camera across unless
+    /// `instant`. An instant switch keeps the framing it leaves, and an instant switch back to
+    /// that view puts it back: the page's switch around a screenshot leaves the visitor's turn,
+    /// zoom and pan as they were. Any other switch drops what was kept.
+    pub fn switch_view(&mut self, item: bool, instant: bool) {
+        if self.item_view == item {
+            return;
+        }
+        let from = (self.pivot(), self.distance(), self.pitch(), 0.0);
+        let left = (self.item_view, self.alpha, self.zoom, self.pan);
+        self.item_view = item;
+        self.reset_view();
+        self.alpha = 0.0;
+        self.blend = (!instant).then_some(from);
+        let kept = self.stash.take();
+        if instant {
+            match kept {
+                Some((view, alpha, zoom, pan)) if view == item => {
+                    self.alpha = alpha;
+                    self.zoom = zoom;
+                    self.pan = pan;
+                }
+                _ => self.stash = Some(left),
+            }
         }
     }
 
@@ -773,15 +808,11 @@ fn apply_commands(
             Command::Platform { shown } => {
                 orbit.platform = shown;
             }
-            Command::View { item } => {
+            Command::View { item, instant } => {
+                // the camera glides from one subject to the other, as the Unity renderer blends
+                // its cameras, and the view starts over, as it resets its rotator
                 if orbit.item_view != item {
-                    // the camera glides from one subject to the other, as the Unity renderer
-                    // blends its cameras, and the view starts over, as it resets its rotator
-                    let from = (orbit.pivot(), orbit.distance(), orbit.pitch(), 0.0);
-                    orbit.item_view = item;
-                    orbit.reset_view();
-                    orbit.alpha = 0.0;
-                    orbit.blend = Some(from);
+                    orbit.switch_view(item, instant);
                 }
             }
             Command::Camera {
@@ -1031,8 +1062,10 @@ fn apply_commands(
                     });
                     continue;
                 };
-                // a second camera where the live one stands, rendering the view off screen at the
-                // requested size, with the same look
+                // a second camera where the live one stands (and following it until the read-back,
+                // so a view switched in the same batch is the one captured), rendering the view off
+                // screen at the requested size, with the same look but without the stage's floors
+                // and boundaries
                 let mut image = Image::new_fill(
                     bevy::render::render_resource::Extent3d {
                         width,
@@ -1061,6 +1094,8 @@ fn apply_commands(
                     },
                     projection.clone(),
                     *transform,
+                    // the default layer alone: not `stage::STAGE_LAYER`
+                    bevy::render::view::RenderLayers::layer(0),
                 ));
                 crate::dress_camera(&mut capture, &flags);
                 capture.insert((
@@ -2070,8 +2105,25 @@ pub struct Capture {
     frames: u32,
 }
 
-fn run_captures(mut commands: Commands, mut captures: Query<(Entity, &mut Capture)>) {
-    for (camera, mut capture) in captures.iter_mut() {
+#[allow(clippy::type_complexity)]
+fn run_captures(
+    mut commands: Commands,
+    mut captures: Query<
+        (Entity, &mut Capture, &mut Transform, &mut Projection),
+        Without<PreviewCamera>,
+    >,
+    live: Query<(&Transform, &Projection), With<PreviewCamera>>,
+) {
+    let live = live.single().ok();
+    for (camera, mut capture, mut transform, mut projection) in captures.iter_mut() {
+        // where the live camera stands this frame: a view switch sent with the request (the item
+        // view for a host's thumbnail) has moved it since the capture camera was placed
+        if capture.id.is_some() {
+            if let Some((live_transform, live_projection)) = live {
+                *transform = *live_transform;
+                *projection = live_projection.clone();
+            }
+        }
         if capture.frames > 0 {
             capture.frames -= 1;
             continue;
@@ -2123,6 +2175,39 @@ mod tests {
             material,
             textures: textures.to_vec(),
         }
+    }
+
+    #[test]
+    fn an_instant_switch_back_puts_the_framing_back() {
+        let mut orbit = OrbitCamera {
+            alpha: 0.7,
+            zoom: 1.4,
+            pan: Vec2::new(0.1, -0.2),
+            ..default()
+        };
+        orbit.switch_view(true, true);
+        assert!(orbit.item_view && orbit.blend.is_none());
+        assert_eq!((orbit.alpha, orbit.zoom, orbit.pan), (0.0, 1.0, Vec2::ZERO));
+        orbit.switch_view(false, true);
+        assert!(!orbit.item_view && orbit.blend.is_none());
+        assert_eq!(
+            (orbit.alpha, orbit.zoom, orbit.pan),
+            (0.7, 1.4, Vec2::new(0.1, -0.2))
+        );
+    }
+
+    #[test]
+    fn a_gliding_switch_starts_the_view_over() {
+        let mut orbit = OrbitCamera {
+            alpha: 0.7,
+            zoom: 1.4,
+            ..default()
+        };
+        orbit.switch_view(true, true);
+        orbit.switch_view(false, false);
+        assert!(orbit.blend.is_some());
+        assert_eq!((orbit.alpha, orbit.zoom), (0.0, 1.0));
+        assert!(orbit.stash.is_none());
     }
 
     #[test]

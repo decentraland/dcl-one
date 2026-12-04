@@ -10,13 +10,16 @@ const cacheSource = await readFile(new URL('../../bevy-explorer/source/deploy/we
 // tools/package.py writes the published build's content-hashed names into FILES.
 const PACKAGED = { 'pkg/': './pkg.0123456789abcdef/', 'pkg-gl/': './pkg-gl.fedcba9876543210/' };
 
-async function preview(backend, missingCache = false, files = null, initialise = async () => {}, query = '&disableDefaultEmotes=true', fetchFor = null) {
+async function preview(backend, missingCache = false, files = null, initialise = async () => {}, query = '&disableDefaultEmotes=true', fetchFor = null, stored = {}) {
   const messages = [];
   const imports = [];
   const trims = [];
   const fetches = [];
   const commands = [];
   const listeners = {};
+  // the view switcher's buttons: a click runs the page's own listener
+  const button = () => ({ clicks: [], addEventListener(type, listener) { if (type === 'click') this.clicks.push(listener); }, classList: { toggle() {} } });
+  const elements = { 'show-item': button(), 'show-avatar': button() };
   let started = false;
   let onEngineEvent = null;
   const window = {
@@ -32,9 +35,14 @@ async function preview(backend, missingCache = false, files = null, initialise =
     document: {
       body: { classList: { toggle() {} } },
       documentElement: { style: { setProperty() {} } },
-      getElementById() { return null; },
+      getElementById(id) { return elements[id] ?? null; },
     },
     console: { log() {}, warn() {}, error() {} },
+    // the page's storage, as an earlier visit left it
+    localStorage: {
+      getItem: (key) => (key in stored ? stored[key] : null),
+      setItem: (key, value) => { stored[key] = String(value); },
+    },
   });
   const source = files ? previewSource.replace('const FILES = null;', `const FILES = ${JSON.stringify(files)};`) : previewSource;
   assert.notEqual(source.includes('const FILES = null;'), Boolean(files));
@@ -85,7 +93,8 @@ async function preview(backend, missingCache = false, files = null, initialise =
     return reply && JSON.parse(JSON.stringify(reply.payload));
   };
   const engine = (event) => onEngineEvent(JSON.stringify(event));
-  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine, imports, trims, fetches, started: () => started };
+  const click = (id) => elements[id].clicks.forEach((listener) => listener());
+  return { boot: () => module.namespace.boot({ canvas: '#preview' }), messages, commands, update, request, response, engine, click, stored, imports, trims, fetches, started: () => started };
 }
 
 for (const backend of ['webgpu', 'webgl2']) {
@@ -332,3 +341,146 @@ for (const [name, answer] of [['rejects', () => { throw new TypeError('network d
     assert.equal(outfitOf(page.commands).length, 0);
   });
 }
+
+// one wearable on the catalyst, for both body shapes: the page has an item view
+const HAT = 'urn:decentraland:off-chain:base-avatars:test_hat';
+const hatFetch = async (url) => (String(url).endsWith('/content/entities/active')
+  ? { ok: true, json: async () => [{ type: 'wearable', pointers: [HAT], metadata: { data: { category: 'hat', representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'] }] } } }] }
+  : null);
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const views = (commands) => commands.filter((command) => ['view', 'screenshot'].includes(command.op))
+  .map(({ op, item, instant }) => (op === 'view' ? { op, item, instant } : { op }));
+
+// a booted page showing the hat, the avatar view last picked
+async function hatPage(query) {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}${query}`, hatFetch, { PreviewAvatarShown: '1' });
+  await page.boot();
+  return page;
+}
+
+// the view the page opened on, its view and screenshot commands from a screenshot request on,
+// and the request's answer (`failure` makes the engine refuse the capture)
+async function screenshot(query, width, height, failure = null) {
+  const page = await hatPage(query);
+  const from = page.commands.length;
+  const id = page.request('scene', 'getScreenshot', width == null ? [] : [width, height]);
+  await tick();
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine(failure ? { type: 'requestFailed', id: asked.id, message: failure } : { type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  return { sent: views(page.commands.slice(from)), response: page.response(id), opened: page.commands.slice(0, from).find((command) => command.op === 'view'), stored: page.stored };
+}
+
+test('a page without mode or type screenshots the item view whatever view was last picked', async () => {
+  const shot = await screenshot('', 1024, 1024);
+  // the stored choice still opens the avatar view on screen
+  assert.deepEqual(shot.opened, { op: 'view', item: false });
+  assert.deepEqual(shot.sent, [
+    { op: 'view', item: true, instant: true },
+    { op: 'screenshot' },
+    { op: 'view', item: false, instant: true },
+  ]);
+  assert.equal(shot.response.result, 'data:image/png;base64,AAAA');
+});
+
+test('a refused screenshot still puts the view back', async () => {
+  const shot = await screenshot('', 1024, 1024, 'The preview is reloading');
+  assert.deepEqual(shot.sent, [
+    { op: 'view', item: true, instant: true },
+    { op: 'screenshot' },
+    { op: 'view', item: false, instant: true },
+  ]);
+  assert.deepEqual([shot.response.ok, shot.response.error], [false, 'The preview is reloading']);
+});
+
+test('overlapping screenshots share one switch to the item view', async () => {
+  const page = await hatPage('');
+  const from = page.commands.length;
+  const first = page.request('scene', 'getScreenshot', [1024, 1024]);
+  const second = page.request('scene', 'getScreenshot', [512, 512]);
+  await tick();
+  const [a, b] = page.commands.filter((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: a.id, png: 'AAAA' });
+  await tick();
+  // the first answer leaves the item view to the capture still in flight
+  assert.deepEqual(views(page.commands.slice(from)), [{ op: 'view', item: true, instant: true }, { op: 'screenshot' }, { op: 'screenshot' }]);
+  page.engine({ type: 'screenshot', id: b.id, png: 'BBBB' });
+  await tick();
+  assert.deepEqual(views(page.commands.slice(from)).at(-1), { op: 'view', item: false, instant: true });
+  // both requests carry the same host id here (the helper numbers them by messages sent): the
+  // answers, in order
+  assert.equal(first, second);
+  assert.deepEqual(page.messages.filter((message) => message.type === 'controller_response').map((message) => message.payload.result),
+    ['data:image/png;base64,AAAA', 'data:image/png;base64,BBBB']);
+});
+
+test('a view change during a screenshot waits for it to end', async () => {
+  const page = await hatPage('');
+  const from = page.commands.length;
+  const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  // the visitor picks the item view, then the avatar view, and the host sends an update, all
+  // while the capture is in flight: none of it reaches the engine before the capture answers
+  page.click('show-item');
+  page.click('show-avatar');
+  await page.update({});
+  const during = page.commands.slice(from);
+  assert.deepEqual(views(during), [{ op: 'view', item: true, instant: true }, { op: 'screenshot' }]);
+  assert.equal(during.some((command) => command.op === 'camera' && command.autoRotate === true), false);
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  assert.equal(page.response(id).ok, true);
+  // then the view the page holds now, and the turn
+  const after = page.commands.slice(from + during.length);
+  assert.deepEqual(views(after), [{ op: 'view', item: false, instant: true }]);
+  assert.deepEqual(after.filter((command) => command.op === 'camera').map((command) => command.autoRotate), [true]);
+});
+
+test('a screenshot whose switch throws still lets later ones put the view back', async () => {
+  const page = await hatPage('');
+  const push = page.commands.push;
+  page.commands.push = () => { throw new Error('engine gone'); };
+  const failed = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  page.commands.push = push;
+  assert.equal(page.response(failed).ok, false);
+  // the next one switches and switches back as usual
+  const from = page.commands.length;
+  page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  const asked = page.commands.slice(from).find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  assert.deepEqual(views(page.commands.slice(from)), [
+    { op: 'view', item: true, instant: true },
+    { op: 'screenshot' },
+    { op: 'view', item: false, instant: true },
+  ]);
+});
+
+test('the stored view stays in a screenshot of a page that names its view, or one without a size', async () => {
+  for (const [query, width, height] of [['&type=avatar', 1024, 1024], ['&mode=marketplace', 1024, 1024], ['', undefined, undefined]]) {
+    const shot = await screenshot(query, width, height);
+    assert.deepEqual(shot.sent, [{ op: 'screenshot' }], query || 'no size');
+  }
+});
+
+test("the creators' thumbnail editor, with no switcher, opens on the item and captures it as framed", async () => {
+  // its mount: no mode, no type, the framing under its own zoom (which hides the page's controls)
+  const shot = await screenshot('&disableBackground=true&disableAutoRotate=true&projection=perspective&zoom=50&wheelZoom=2', 1024, 1024);
+  assert.deepEqual(shot.opened, { op: 'view', item: true });
+  assert.deepEqual(shot.sent, [{ op: 'screenshot' }]);
+  assert.equal(shot.stored.PreviewAvatarShown, '1');
+});
+
+test('a page with a switcher opens on the stored view and follows the visitor', async () => {
+  const page = await hatPage('');
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: false, instant: undefined });
+  page.click('show-item');
+  assert.deepEqual(views(page.commands).at(-1), { op: 'view', item: true, instant: undefined });
+  assert.equal(page.stored.PreviewAvatarShown, '0');
+  const disabled = await hatPage('&disableSwitcher=true');
+  assert.deepEqual(views(disabled.commands).at(-1), { op: 'view', item: true, instant: undefined });
+});
