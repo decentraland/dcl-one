@@ -711,6 +711,30 @@ EXPLAIN took 7.42 s with both trade kinds and 0.95 s with primaries alone.
 Each median uses six alternating executions per variant. The full rows
 and totals matched at offsets 0, 12, 480, and 20,000 in both plan modes.
 
+### Open-trade index and per-kind reads (2026-12-04)
+
+**The fault.** On the dev database, each default feed statement read every received trade asset (63,102 rows), then probed `trades_pkey` once per asset to test the trade's kind and expiry. That probe node cost 263,665 of the statement's 285,841 buffers, 11,257 of them in the verdict check it ran on each unexpired trade, and 668 trades survived it. The listable check also read the trade-events cursor once per unexpired trade.
+
+**The fix.** `idx_trades_type_expires` lets a read of item orders start from the 1,428 unexpired ones. A read of both kinds reads each kind apart, and the NFT-order arm starts from `idx_trade_assets_received_usd`. The cursors are read once per statement. See [DATABASE.md](DATABASE.md#shop-open-trade-feeds-that-name-no-contract).
+
+**Method.** I copied the trade, catalogue, coupon and cursor tables of the dev database, read in one snapshot on December 4, into a database built from `schemas/` (PostgreSQL 17.6, 128 MiB shared buffers). They held 81,255 trades: 1,428 unexpired item orders, 668 of them listable, and 19,532 unexpired NFT orders, none paid in USD-pegged MANA. I replayed the six default feeds and the deals rail at a fixed clock with their captured binds: before, the statements the dev deployment ran, without the indexes; after, this tree's statements with both indexes. A warm run read once beforehand. A cold run restarted PostgreSQL and evicted the database's files from the OS cache first. These are laptop times without HTTP.
+
+| Statement | Warm buffers before | Warm buffers after | Cold reads before | Cold reads after | Cold before | Cold after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| All, both kinds | 282,273 | 35,321 | 14,325 | 4,735 | 609 ms | 283 ms |
+| Wearables, both kinds | 281,838 | 34,886 | 14,325 | 4,735 | 786 ms | 245 ms |
+| Emotes, both kinds | 280,630 | 33,678 | 14,325 | 4,735 | 690 ms | 226 ms |
+| All, primary | 282,273 | 29,172 | 14,325 | 4,308 | 632 ms | 240 ms |
+| Wearables, primary | 281,838 | 28,737 | 14,325 | 4,308 | 628 ms | 223 ms |
+| Emotes, primary | 280,630 | 27,529 | 14,325 | 4,308 | 603 ms | 211 ms |
+| Deals rail (12, primary) | 280,553 | 27,452 | 13,500 | 3,483 | 583 ms | 212 ms |
+
+Each statement made 63,102 `trades_pkey` probes before. After, a primary read makes none, and a read of both kinds makes 746 from the USD-pegged payments index. The cursor reads fell from about 3,400 buffers to 8. The rest is spent per unexpired trade (its verdict) and per listable trade (its assets, item and collection), and in the store-mint branch, which reads `shop.items`. Under a forced generic plan the reads chose the same indexes.
+
+**Results didn't change.** Each statement returned the same rows before and after. With the previous SQL, the LAND map, a contract-scoped catalogue read, trending's enrichment and three `/v3/catalog/items` reads kept their plans and buffers whether or not the two indexes existed. With this change, trending's item lookup by key (`build_items_by_keys_sql`) passes reads like the feeds, so it reads each kind apart too, and its plan and buffers can change; its rows don't.
+
+**Size.** `idx_trades_type_expires` is 952 kB and built in 61 ms with the heap cached; `idx_trade_assets_received_usd` is 40 kB and built in 8 ms.
+
 ## Latest sale per token
 
 The fixtures below are synthetic, measured on a laptop with PostgreSQL 17.6 while other builds were running. Treat the ranges as an order of magnitude.

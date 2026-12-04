@@ -372,21 +372,20 @@ fn legacy_primaries_only(filters: &UnifiedCatalogFilters) -> bool {
     !filters.include_legacy_secondary
 }
 
-/// The rows of `unified_trades` some trade branch of `filters` takes ([`branch_base`]), as a
-/// predicate over the CTE's trade `t` and received asset `recv`: a USD-pegged trade for the
-/// native branch, and a MANA one for the legacy branch, a primary only unless the read
-/// includes legacy resales. The CTE verifies no other row: none of them could reach the read.
-pub(super) fn trades_read_by(filters: &UnifiedCatalogFilters) -> String {
+/// The rows of `unified_trades` some trade branch of `filters` takes ([`branch_base`]) of the
+/// trades of `kind` (`Primary`: item orders, `Secondary`: NFT orders), as a predicate over the
+/// CTE's received asset `recv`: a USD-pegged trade for the native branch, and a MANA one for the
+/// legacy branch, a primary only unless the read includes legacy resales. The CTE verifies no
+/// other row: none of them could reach the read.
+pub(crate) fn trades_read_by(filters: &UnifiedCatalogFilters, kind: ShopListingType) -> String {
     let mut reads = Vec::new();
     if filters.source.is_none_or(|s| s == UnifiedSource::Native) {
         reads.push(format!("recv.asset_type = {ASSET_TYPE_USD_PEGGED_MANA}"));
     }
-    if filters.source.is_none_or(|s| s == UnifiedSource::Legacy) {
-        reads.push(if legacy_primaries_only(filters) {
-            format!("(recv.asset_type = {ASSET_TYPE_ERC20} AND t.type = 'public_item_order')")
-        } else {
-            format!("recv.asset_type = {ASSET_TYPE_ERC20}")
-        });
+    if filters.source.is_none_or(|s| s == UnifiedSource::Legacy)
+        && (kind == ShopListingType::Primary || !legacy_primaries_only(filters))
+    {
+        reads.push(format!("recv.asset_type = {ASSET_TYPE_ERC20}"));
     }
     match reads.as_slice() {
         [] => "FALSE".to_string(),
@@ -488,7 +487,7 @@ fn with_trades(
         &since_p,
         contracts_p.as_deref(),
         listing_type,
-        Some(&trades_read_by(reads)),
+        Some(&|kind| trades_read_by(reads, kind)),
     ));
     b.push(" ");
     now_p
@@ -801,12 +800,20 @@ pub fn build_related_items_sql(
 mod tests {
     use super::*;
 
+    /// Every part of the open-trade CTE filters the trade kinds the read lists before it
+    /// verifies anything. A read of both kinds reads each kind's live trades apart, so each part
+    /// can start from its kind's open trades; the listing legs read both at once.
     #[test]
     fn feeds_limit_trade_proofs_to_the_requested_listing_type() {
-        for (listing_type, predicate) in [
-            (Some(ShopListingType::Primary), "= 'public_item_order'"),
-            (Some(ShopListingType::Secondary), "= 'public_nft_order'"),
-            (None, "IN ('public_item_order', 'public_nft_order')"),
+        const ITEM: &str = "= 'public_item_order'";
+        const NFT: &str = "= 'public_nft_order'";
+        for (listing_type, predicates) in [
+            (Some(ShopListingType::Primary), &[ITEM][..]),
+            (Some(ShopListingType::Secondary), &[NFT][..]),
+            (
+                None,
+                &[ITEM, NFT, "IN ('public_item_order', 'public_nft_order')"][..],
+            ),
         ] {
             let rate = ManaUsdRate::parse_usd_per_mana("0.02").unwrap();
             let clock = FeedClock::unbounded();
@@ -837,11 +844,22 @@ mod tests {
                 build_unified_items_sql(&unified, rate, clock),
                 build_unified_listings_sql(&unified, rate, clock),
             ] {
-                let (_, listing_filter) = query.sql.split_once("WHERE t.type ").unwrap();
+                let kinds: Vec<&str> = query
+                    .sql
+                    .split("WHERE t.type ")
+                    .skip(1)
+                    .filter_map(|rest| rest.split(" AND ").next())
+                    .collect();
                 assert!(
-                    listing_filter.starts_with(&format!("{predicate} AND t.expires_at")),
-                    "{listing_type:?}: {listing_filter}"
+                    !kinds.is_empty() && kinds.iter().all(|kind| predicates.contains(kind)),
+                    "{listing_type:?}: {kinds:?}"
                 );
+                if listing_type.is_none() {
+                    assert!(
+                        kinds.contains(&ITEM) && kinds.contains(&NFT),
+                        "the live trades of each kind are read apart: {kinds:?}"
+                    );
+                }
             }
         }
     }
