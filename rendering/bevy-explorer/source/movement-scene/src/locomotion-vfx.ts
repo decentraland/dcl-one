@@ -1,7 +1,8 @@
 // The local player's locomotion effects: dust where a jump leaves the ground and where a fall lands, a ring where an
-// air jump starts, dust at the foot of each footstep, and the glider's wind. The scene finds the events in
-// its own movement model and draws the dust and the ring with the SDK's ParticleSystem and the wind with tweened boxes,
-// from a fixed set of emitters and boxes that cost nothing while they wait.
+// air jump starts, dust at the foot of each footstep, and the glider's wind. The dust plays on the jumps, landings and
+// steps the scene's sounds hear (sounds.ts), the ring on the air jumps its animator starts. The scene draws the dust and
+// the ring with the SDK's ParticleSystem and the wind with tweened boxes, from a fixed set of emitters and boxes that
+// cost nothing while they wait.
 import {
   AvatarAnchorPointType, AvatarAttach, AvatarMovementInfo, EasingFunction, engine, Entity, Material, MeshRenderer, ParticleSystem,
   PBParticleSystem, PBParticleSystem_BlendMode, PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace,
@@ -11,53 +12,23 @@ import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 import type { AnimationTick } from './animation-parameters'
 import { LOCOMOTION } from './character-animator'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from './constants'
-import { type AvatarSounds, type Foot, type Footstep, LAND_DROP, type SoundTick } from './sounds'
+import { type AvatarSounds, type Foot, type Footstep, type SoundTick } from './sounds'
 
-// m: a landing makes its dust only when its fall started more than this above it, so a step off a curb stays quiet:
-// the landing sound's drop (sounds.ts).
-export const LANDING_EFFECT_DROP = LAND_DROP
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
 export const DUST_INTERVAL = 0.25
 
 // ---------------------------------------------------------------- events
 
-// The movement model's state at the end of a tick, as the effects read it.
-export type MovementTick = {
-  newJump: boolean; // a jump launched on this tick, from the ground or in the air
-  isDoubleJump: boolean; // from an air jump's press until the landing or a glide
-  airJumpStart: boolean; // the animator starts an air jump on this tick: at the press, as its clip starts
-  airborne: boolean; // a jump rises or the avatar is off the ground
-  y: number; // feet height
-};
-
-// The tick the detector reads: the animation parameters' tick, the model's air jump flag and the feet height. The
-// animator starts an air jump on its Jump trigger with a JumpCount above 1.
-export function movementTick(
-  { params, newJump, jumpingOrFalling }: AnimationTick, isDoubleJump: boolean, y: number,
-): MovementTick {
-  const airJumpStart = params.Jump === true && Number(params.JumpCount) > 1;
-  return { newJump, isDoubleJump, airJumpStart, airborne: jumpingOrFalling, y };
-}
-
 export type MovementEvents = {
-  jump: boolean; // a jump leaves the ground
+  jump: boolean; // a jump leaves the ground: the jump sound plays
   airJump: boolean; // an air jump starts
-  landing: boolean; // the avatar lands from more than LANDING_EFFECT_DROP, as the landing sound does
+  landing: boolean; // the avatar lands: the landing sound plays
 };
 
-export class MovementEventDetector {
-  private wasAirborne = false;
-  // the highest feet height since the avatar left the ground
-  private top = -Infinity;
-
-  update(t: MovementTick): MovementEvents {
-    if (t.airborne) this.top = Math.max(this.top, t.y);
-    const landed = this.wasAirborne && !t.airborne;
-    this.wasAirborne = t.airborne;
-    const drop = this.top - t.y;
-    if (landed) this.top = -Infinity;
-    return { jump: t.newJump && !t.isDoubleJump, airJump: t.airJumpStart, landing: landed && drop > LANDING_EFFECT_DROP };
-  }
+// Whether the animator starts an air jump on the tick of these parameters: its Jump trigger with a JumpCount above 1,
+// at the air jump's press, as its clip starts.
+export function airJumpStarts(params: AnimationTick['params']): boolean {
+  return params.Jump === true && Number(params.JumpCount) > 1;
 }
 
 // ---------------------------------------------------------------- emitter pool
@@ -343,13 +314,14 @@ export class LocomotionVfx {
   }
 }
 
-// A tick's sounds, then its effects, both at the sounds' clock: the footstep's dust takes the step the sounds heard on
-// this tick, so it plays with that step's sound. The clips the sounds play on the tick.
+// A tick's sounds, then its effects, both at the sounds' clock: the dust takes the jump, the landing and the footstep
+// the sounds heard on this tick, so it plays with their sounds, and the ring takes the tick's `airJump`
+// (airJumpStarts). The clips the sounds play on the tick.
 export function soundsThenEffects(
-  sounds: AvatarSounds, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick, events: MovementEvents, glide: Glide,
+  sounds: AvatarSounds, vfx: Pick<LocomotionVfx, 'update'>, t: SoundTick, airJump: boolean, glide: Glide,
 ): string[] {
   const clips = sounds.update(t);
-  vfx.update(t.time, events, sounds.heardStep, glide);
+  vfx.update(t.time, { jump: sounds.heardJump, airJump, landing: sounds.heardLanding }, sounds.heardStep, glide);
   return clips;
 }
 

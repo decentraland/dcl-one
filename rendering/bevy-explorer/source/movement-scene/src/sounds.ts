@@ -39,7 +39,7 @@ export const STEPS: Record<Gait, Steps> = {
 const STEP_MOVE_BLEND = 0.1;
 
 // A landing from a drop of at least this height (m) sounds, so stepping off a small curb stays silent.
-export const LAND_DROP = 0.5;
+const LAND_DROP = 0.5;
 
 // One tick of the scene as its sounds read it.
 export type SoundTick = {
@@ -63,6 +63,9 @@ export type Footstep = { src: string; foot: Foot };
 export class AvatarSounds {
   // The step this tick's update heard, the moment its sound plays, or undefined: the footstep dust plays on it.
   heardStep: Footstep | undefined = undefined;
+  // Whether this tick's update heard a ground jump and a landing, as their sounds play: their dust plays on them.
+  heardJump = false;
+  heardLanding = false;
   // The playback time of the clip last tracked for footsteps, keyed by its src so a switch of clip resets it.
   private trackedSrc: string | undefined = undefined;
   private trackedTime = 0;
@@ -86,11 +89,13 @@ export class AvatarSounds {
     const marks = t.pose.scene === 'locomotion' ? STEP_MARKS[t.locomotion.src] : undefined;
     // An air jump sounds as it starts the Double Jump state, on its press; its launch, still in that state, is silent.
     const airJump = t.pose.state === 'Double Jump';
+    this.heardJump = t.newJump && !airJump;
+    this.heardLanding = landed && drop > LAND_DROP;
     return [
       ...(marks !== undefined ? this.footstep(t, marks) : []),
-      ...(t.newJump && !airJump ? [this.pick(JUMP_SOUNDS)] : []),
+      ...(this.heardJump ? [this.pick(JUMP_SOUNDS)] : []),
       ...(airJump && t.pose.entered ? [AIR_JUMP_SOUND] : []),
-      ...(landed && drop > LAND_DROP ? [this.pick(LAND_SOUNDS)] : []),
+      ...(this.heardLanding ? [this.pick(LAND_SOUNDS)] : []),
     ];
   }
 

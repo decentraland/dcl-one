@@ -5,37 +5,37 @@ import {
   PBParticleSystem, PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace, Transform, Tween, VisibilityComponent,
 } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
-import { AnimationParameters, ModelState } from '../src/animation-parameters'
+import { ModelState } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, DUST_TICK, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust,
-  Glide, GLIDER_RIBBONS, GliderRibbons, LocomotionVfx, MovementEventDetector, MovementEvents, MovementTick,
-  movementTick, playerInWorld, RING, RUN_DUST, slotsFor, UNSEEN_SIZE, WARM_UP_TIME, warmUpEffects, Wind,
+  Glide, GLIDER_RIBBONS, GliderRibbons, LocomotionVfx, MovementEvents, playerInWorld, RING, RUN_DUST, slotsFor,
+  UNSEEN_SIZE, WARM_UP_TIME, warmUpEffects, Wind,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { Foot, Footstep, STEPS } from '../src/sounds'
 import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
-import { initialVState, setGroundHeight } from '../src/vertical'
+import { initialVState } from '../src/vertical'
 import { linearToSrgb, lumpAlpha, srgbToLinear } from '../tools/textures'
 import { DT, Player } from './player'
-import { model, name, Scene, STEP } from './scene'
+import { Heard, model, name, Scene, STEP } from './scene'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
 const GROUND: Glide = { gliding: false, horizontalSpeed: 0 }
 // a tick on which the `src` clip plays the `foot`'s footstep sound
 const step = (src: string, foot: Foot = 'right'): Footstep => ({ src, foot })
 
-// The player with the events as the scene finds them each tick: the model steps, the animation parameters update from
-// its state, and the detector reads both through movementTick, as index.ts does. Records the events of every tick.
+// The player with the scene's animation, sounds and effects (scene.ts) each tick, as index.ts drives them: the model
+// steps, and the scene reads its state and the feet's height. The events of every tick, as the effects take them.
 class EventPlayer extends Player {
-  readonly parameters = new AnimationParameters()
-  readonly detector = new MovementEventDetector()
-  readonly events: MovementEvents[] = []
+  readonly scene = new Scene()
 
   override tick(onGround: boolean, frames = 1) {
     super.tick(onGround, frames)
-    const model = this.model(onGround)
-    const tick = this.parameters.update(model, frames * DT)
-    this.events.push(this.detector.update(movementTick(tick, model.isDoubleJump, this.s.y)))
+    this.scene.tick(this.model(onGround), this.s.y, frames * DT)
+  }
+
+  get events(): MovementEvents[] {
+    return this.scene.heard.map((h) => h.events)
   }
 
   // the ticks, counted from 0, on which `kind` happened
@@ -66,57 +66,97 @@ test("from the model: dust at a ground jump's launch, the ring at an air jump's 
   assert.deepEqual(player.ticksOf('landing'), [player.events.length - 1])
 })
 
-// A short ground jump, `air` ticks in the air, a press of the jump key on the next tick, then the fall to the ground at
-// the feet's height before the jump, and the ground. Returns the player and whether its press step started above the
-// ground, reached it, and spent the press.
-function airPressAfter(air: number): { player: EventPlayer; reachedGround: boolean } {
+// A short ground jump, `air` ticks in the air, a press of the jump key on the next tick, then at least `lag` ticks in
+// the air, as the engine may report the ground a tick or two after the model reaches it, until the model is down at the
+// ground, the feet's height before the jump; then the ground. Returns the player and whether its press step started
+// above the ground, reached it, and spent the press.
+function airPressAfter(air: number, lag: number): { player: EventPlayer; reachedGround: boolean } {
   const player = new EventPlayer()
   player.ticks(30, true)
   const ground = player.s.y
-  setGroundHeight(ground)
-  try {
-    player.press()
-    player.tick(true)
-    player.release()
-    player.ticks(air, false)
-    const above = player.s.y > ground
-    player.press()
-    player.tick(false)
-    player.release()
-    const reachedGround = above && player.s.y <= ground && player.s.triggerT === initialVState().triggerT
-    while (player.s.y > ground) player.tick(false)
-    player.ticks(5, true)
-    return { player, reachedGround }
-  } finally {
-    setGroundHeight(-Infinity)
+  player.ground = ground
+  player.press()
+  player.tick(true)
+  player.release()
+  player.ticks(air, false)
+  const above = player.s.y > ground
+  player.press()
+  player.tick(false)
+  player.release()
+  const reachedGround = above && player.s.y <= ground && player.s.triggerT === initialVState().triggerT
+  for (let i = 0; i < lag || player.s.y > ground; i++) player.tick(false)
+  player.ticks(5, true)
+  return { player, reachedGround }
+}
+
+test('an air jump whose press step reaches the ground never launches and starts no ring, with the ground reported a tick or two late', () => {
+  const late = Array.from({ length: 120 }, (_, air) => air).find((air) => airPressAfter(air, 1).reachedGround)
+  assert.ok(late !== undefined, 'a press late enough that its step reaches the ground')
+  for (const lag of [1, 2]) {
+    const earlier: EventPlayer = airPressAfter(late - 1, lag).player
+    assert.deepEqual(earlier.ticksOf('airJump'), [31 + late - 1], `${lag}: a tick earlier the press step stays above the ground`)
+    const { player, reachedGround } = airPressAfter(late, lag)
+    assert.ok(reachedGround)
+    assert.deepEqual(player.ticksOf('airJump'), [], `${lag}: no ring for the press the ground cancels`)
+    assert.deepEqual(player.ticksOf('jump'), [30])
+  }
+})
+
+// The jump and landing sounds, as the scene lists them.
+const JUMP_SOUND = /^avatar_footstep_jump0[1-3]\.wav$/
+const LAND_SOUND = /^avatar_footstep_land0[12]\.wav$/
+
+// The ticks of `heard` that hand the effects a jump, and those that play the jump sound; the same for landings.
+function dustAndSounds(heard: Heard[]): { jumps: [number[], number[]]; landings: [number[], number[]] } {
+  const ticks = (f: (h: Heard) => boolean) => heard.flatMap((h, i) => (f(h) ? [i] : []))
+  return {
+    jumps: [ticks((h) => h.events.jump), ticks((h) => h.sounds.some((s) => JUMP_SOUND.test(s)))],
+    landings: [ticks((h) => h.events.landing), ticks((h) => h.sounds.some((s) => LAND_SOUND.test(s)))],
   }
 }
 
-test('an air jump whose press step reaches the ground never launches, and starts no ring', () => {
-  const late = Array.from({ length: 120 }, (_, air) => air).find((air) => airPressAfter(air).reachedGround)
-  assert.ok(late !== undefined, 'a press late enough that its step reaches the ground')
-  const earlier = airPressAfter(late - 1).player
-  assert.deepEqual(earlier.ticksOf('airJump'), [31 + late - 1], 'a tick earlier the press step stays above the ground')
-  const { player } = airPressAfter(late)
-  assert.deepEqual(player.ticksOf('airJump'), [], 'no ring for the press the ground cancels')
-  assert.deepEqual(player.ticksOf('jump'), [30])
-})
+// One rule for the sound and the dust: a change to the jump or the landing the sounds hear (sounds.ts) moves the dust
+// with it, and dust on a rule of its own parts from the sounds here.
+test('the jump and landing dust play on the ticks their sounds play, and on no other', () => {
+  // a ground jump, an air jump and its launch, a press just before the touchdown that jumps again as it lands, and the
+  // landing
+  const player = new EventPlayer()
+  player.ticks(30, true)
+  const ground = player.s.y
+  player.press()
+  player.tick(true)
+  player.ticks(5, false)
+  player.release()
+  player.ticks(18, false)
+  player.press()
+  player.tick(false)
+  player.release()
+  player.ticks(30, false)
+  while (player.s.y > ground + 0.3) player.tick(false)
+  player.press()
+  while (player.s.y > ground) player.tick(false)
+  player.tick(true)
+  player.release()
+  player.ticks(5, false)
+  while (player.s.y > ground) player.tick(false)
+  player.ticks(10, true)
+  const { jumps, landings } = dustAndSounds(player.scene.heard)
+  assert.equal(jumps[1].length, 2, `the ground jumps: ${jumps[1]}`)
+  assert.deepEqual(jumps[0], jumps[1], 'jumps')
+  assert.deepEqual(landings[0], landings[1], 'landings')
+  assert.equal(landings[1].length, 1, 'the last landing; the first jumps again as it lands')
 
-// The ticks of a fall: airborne from `top` down to `ground`, then on the ground.
-function fall(top: number, ground: number): MovementTick[] {
-  const air = (y: number): MovementTick => ({ newJump: false, isDoubleJump: false, airJumpStart: false, airborne: true, y })
-  return [
-    { newJump: false, isDoubleJump: false, airJumpStart: false, airborne: false, y: ground },
-    air(top), air((top + ground) / 2), air(ground),
-    { newJump: false, isDoubleJump: false, airJumpStart: false, airborne: false, y: ground },
-  ]
-}
-
-test('a landing from more than 0.5 m is an event on its touchdown tick; a drop of 0.5 m or less is none', () => {
-  const detector = new MovementEventDetector()
-  assert.deepEqual(fall(2.6, 2).map((t) => detector.update(t).landing), [false, false, false, false, true])
-  assert.deepEqual(fall(2.5, 2).map((t) => detector.update(t).landing), [false, false, false, false, false])
-  assert.deepEqual(fall(2.4, 2).map((t) => detector.update(t).landing), [false, false, false, false, false])
+  // falls from just under and just over the landing sound's drop, and from high up
+  for (const drop of [0.45, 0.55, 3]) {
+    const scene = new Scene()
+    for (let i = 0; i < 30; i++) scene.tick(model())
+    for (let i = 0; i < 10; i++) scene.tick(model({ grounded: false, verticalSpeed: -1 }), drop * (1 - i / 10))
+    for (let i = 0; i < 10; i++) scene.tick(model(), 0)
+    const fall = dustAndSounds(scene.heard)
+    assert.deepEqual(fall.landings[0], fall.landings[1], `a drop of ${drop} m`)
+    assert.equal(fall.landings[1].length, drop > 0.5 ? 1 : 0, `a drop of ${drop} m`)
+    assert.deepEqual(fall.jumps, [[], []])
+  }
 })
 
 // An emitter that records its bursts, and for the feet whether each is the run's, and accepts them while `accepting`.

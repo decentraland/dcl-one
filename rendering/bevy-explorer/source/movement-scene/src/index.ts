@@ -14,8 +14,8 @@ import { CHARACTER_ANIMATOR, GLIDE_POSE, LOCOMOTION } from './character-animator
 import { AnimationParameters, emoteWaits, LocomotionClip } from './animation-parameters';
 import { AvatarSounds } from './sounds';
 import {
-  BurstEmitters, DUST, EFFECT_WARM_UPS, FootDust, GliderRibbons, LocomotionVfx, MovementEventDetector, movementTick, RING,
-  soundsThenEffects, warmUpEffects,
+  airJumpStarts, BurstEmitters, DUST, EFFECT_WARM_UPS, FootDust, GliderRibbons, LocomotionVfx, RING, soundsThenEffects,
+  warmUpEffects,
 } from './locomotion-vfx';
 
 // Every GLB clip the scene can drive, pre-loaded by a single AssetLoad entity in main(): otherwise the first use of a
@@ -116,8 +116,7 @@ function initFrame() {
     && Vector3.distanceSquared(prevPlayerPosition, playerPosition) > 1e-8;
 }
 
-// The jumps, air jumps and landings the effects play on (locomotion-vfx.ts).
-const movementEvents = new MovementEventDetector();
+// The locomotion effects (locomotion-vfx.ts).
 const dust = new BurstEmitters(DUST);
 const ring = new BurstEmitters(RING);
 const footDust = new FootDust();
@@ -173,16 +172,13 @@ function glidePoseAnimation(horizontalSpeed: number, entered: boolean): Movement
 function selectAnimation(): MovementAnimation {
   const horizontalSpeed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
   const engineMoveSpeed = engineMoveVelocity === undefined ? undefined : Math.hypot(engineMoveVelocity.x, engineMoveVelocity.z);
-  const animationTick = animationParameters.update({
+  const { params, jumpingOrFalling, newJump, locomotion, gait: animatedGait } = animationParameters.update({
     gait, horizontalSpeed: moveSpeed, engineMoveSpeed,
     verticalSpeed: velocity.y, grounded, jumpCount: jumpCount(), isDoubleJump, jumpStartHeight,
     glideProp,
     // the model may count the touchdown a frame after this one: landingStuns() tells it before
     stunned: stunned() || landingStuns(),
   }, tickTime, activeAnimationState, stepTime);
-  const { params, jumpingOrFalling, newJump, locomotion, gait: animatedGait } = animationTick;
-
-  const events = movementEvents.update(movementTick(animationTick, isDoubleJump, playerPosition.y));
 
   const pose = animator.update(params, tickTime);
   const animation: MovementAnimation = pose.scene === 'locomotion' ? locomotionAnimation(locomotion)
@@ -197,7 +193,7 @@ function selectAnimation(): MovementAnimation {
   animation.sounds = soundsThenEffects(avatarSounds, vfx, {
     time, pose, locomotion, start: animation.playbackTime, played: activeAnimationState, gait: animatedGait,
     moveBlend: animationParameters.moveBlend, jumpingOrFalling, newJump, height: playerPosition.y,
-  }, events, { gliding: isGliding, horizontalSpeed });
+  }, airJumpStarts(params), { gliding: isGliding, horizontalSpeed });
   return animation;
 }
 

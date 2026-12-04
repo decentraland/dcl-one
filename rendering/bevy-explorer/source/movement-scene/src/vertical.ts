@@ -142,10 +142,9 @@ var prevRunning = false;
 
 // Ground height under the avatar this tick (-Infinity: none in range).
 var groundY = -Infinity;
-export function setGroundHeight(y: number) { groundY = y; }
-function airJumpAllowed(s: VState): boolean {
+function airJumpAllowed(s: VState, ground: number): boolean {
   return maxAirJumps > 0 && s.jumpCount >= 1 && Math.max(s.jumpCount, 1) <= maxAirJumps
-    && s.t0 - s.consumedT >= AIR_JUMP_COOLDOWN - EPS && s.y > groundY;
+    && s.t0 - s.consumedT >= AIR_JUMP_COOLDOWN - EPS && s.y > ground;
 }
 
 function launchFor(height: number): number {
@@ -163,9 +162,10 @@ function launchSpeed(running: boolean): number {
   return launchFor(currentJumpHeight);
 }
 
+// `ground`: the ground's height under the avatar (-Infinity: none in range).
 function vstep(
   s: VState, pressed: boolean, running: boolean, onGroundTick: boolean, touchdown: boolean, noGravity: boolean,
-  h: number,
+  h: number, ground: number,
 ) {
   const prevT0 = s.t0;
   const t0 = s.t;
@@ -215,7 +215,7 @@ function vstep(
       s.jumpCount++;
       s.triggerT = NEVER;
       s.consumedT = t0;
-    } else if (wants && !onGround && airJumpAllowed(s)) {
+    } else if (wants && !onGround && airJumpAllowed(s, ground)) {
       // air jump: gravity still acts on this step, and the hover starts on the next one
       airPress = true;
       vb0 = keepPush(s);
@@ -228,7 +228,7 @@ function vstep(
   }
 
   // the model's height: the avatar reaches it at the end of the frame
-  const canGlide = glideEnabled && s.jumpCount > maxAirJumps && !onGround && s.y - groundY > GLIDE_MIN_GROUND_DISTANCE;
+  const canGlide = glideEnabled && s.jumpCount > maxAirJumps && !onGround && s.y - ground > GLIDE_MIN_GROUND_DISTANCE;
   // Once the prop starts opening it opens fully, through a release or a landing, then closes on the next step.
   if (s.prop === GlideProp.OPENING && t0 - s.propT >= GLIDE_OPEN_TIME - EPS) {
     s.prop = GlideProp.GLIDING;
@@ -301,7 +301,7 @@ function vstep(
   s.yo += own;
   s.ye += push;
 
-  if (airPress && s.y <= groundY) {
+  if (airPress && s.y <= ground) {
     // the press step reaches the ground: the landing cancels the air jump and spends the press, which counts no jump, so
     // the animation starts no air jump and the effects play no ring for it
     s.airLaunchT = NEVER;
@@ -411,13 +411,15 @@ function heldUntil(s: VState, pressed: boolean): number {
   return pressed ? s.consumedT + JUMP_HOLD_TIME : -Infinity;
 }
 
-// Advances the model by `time` (s) in steps of the frame's length.
-export function vadvance(s: VState, pressed: boolean, running: boolean, onGround: boolean, noGravity: boolean, time: number) {
+// Advances the model by `time` (s) in steps of the frame's length, over the ground at `ground` (the tick's).
+export function vadvance(
+  s: VState, pressed: boolean, running: boolean, onGround: boolean, noGravity: boolean, time: number, ground = groundY,
+) {
   const n = stepsFor(time);
   // the tick that finds the ground after the air (see vstep's glide close)
   const touchdown = onGround && !s.groundedLast;
   for (let k = 0; k < n; k++) {
-    vstep(s, pressed, running, onGround, touchdown && onGround, noGravity, time / n);
+    vstep(s, pressed, running, onGround, touchdown && onGround, noGravity, time / n, ground);
     if (s.launched) onGround = false;
   }
 }
@@ -435,7 +437,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     vstate.ve = 0;
   }
 
-  setGroundHeight(groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity);
+  groundY = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
   // While the model hovers above the ground in an air jump, the avatar reaching the ground on a late reply is not a
   // landing.
   if (grounded && vstate.airLaunchT !== NEVER && vstate.t < vstate.airLaunchT - EPS && vstate.y > groundY && !pushLaunched) {
