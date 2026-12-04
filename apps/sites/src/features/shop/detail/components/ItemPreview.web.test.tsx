@@ -269,6 +269,21 @@ describe("when Bevy fails", () => {
     }
   });
 
+  test("Bevy silent for 45 seconds on a light device leaves the thumbnail and never mounts Unity", () => {
+    vi.useFakeTimers();
+    try {
+      env.device = "lite";
+      render(<ItemPreview item={item()} />);
+      mountsBevy();
+      act(() => vi.advanceTimersByTime(45_000));
+      expect(frame()).toBeNull();
+      expect(thumb()).not.toBeNull();
+      expect(screen.getByRole("status")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("Unity failing too leaves the thumbnail with the unavailable note", () => {
     render(<ItemPreview item={item()} renderer="full" />);
     bevyFails();

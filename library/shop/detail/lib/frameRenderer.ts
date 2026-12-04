@@ -25,6 +25,9 @@ export function frameRenderer(
 }
 
 /** The options that ask the iframe for this renderer. Unity's mode is Bevy's too. */
-export function rendererOptions(renderer: FrameRenderer, mode: "marketplace" | "builder") {
+export function rendererOptions(
+  renderer: FrameRenderer,
+  mode: "marketplace" | "builder",
+): { bevy?: true; unity?: true; unityMode: "marketplace" | "builder" } {
   return { bevy: renderer === "bevy" || undefined, unity: renderer === "unity" || undefined, unityMode: mode };
 }

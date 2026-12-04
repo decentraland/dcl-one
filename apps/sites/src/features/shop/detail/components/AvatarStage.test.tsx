@@ -130,6 +130,17 @@ describe("when Bevy fails", () => {
     mountsUnity();
   });
 
+  test("silent for 45 seconds on a light device shows the unavailable state and never mounts Unity", () => {
+    vi.useFakeTimers();
+    env.device = "lite";
+    env.reason = "mobile";
+    stage(OUTFIT, { unavailable: <span data-testid="unavailable" /> });
+    mountsBevy();
+    act(() => vi.advanceTimersByTime(45_000));
+    expect(frame()).toBeNull();
+    expect(screen.queryByTestId("unavailable")).not.toBeNull();
+  });
+
   test("with the Unity flag off the unavailable state shows and no frame is mounted", () => {
     primeRemoteFlags({ "dapps-unity-wearable-preview": false });
     stage(OUTFIT, { unavailable: <span data-testid="unavailable" /> });

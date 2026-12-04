@@ -1,5 +1,5 @@
-// Shop item preview with avatar, wearable, and emote states. On the web the avatar is the wearable-preview iframe that
-// decentraland.org's Shop embeds; inside the Explorer it is the Explorer's own preview host, fed the worn outfit.
+// Shop item preview with avatar, wearable, and emote states. On the web the avatar is the Bevy avatar preview iframe at
+// /avatar-preview/, with wearable-preview's Unity only as the flagged fallback; inside the Explorer it is the Explorer's own preview host, fed the worn outfit.
 
 import { useEffect, useState } from "react";
 import { PreviewSurface, WebItemPreview } from "@dcl/one-ui/apps/shop/preview";

@@ -1,4 +1,4 @@
-// An avatar dressed in a set of items, in the wearable-preview iframe: the fitting room and the outfit pages, as
+// An avatar dressed in a set of items, in the preview iframe: the fitting room and the outfit pages, as
 // decentraland.org's Shop draws them (shop@32377959 FittingRoom, OutfitPreview). The Bevy avatar preview where the
 // Bevy avatar preview on every device with WebGL; Unity only once Bevy failed, with the `unity-wearable-preview` flag on
 // and a full device. A renderer that fails or stays silent is not asked for again for the rest of the stage's life, and
