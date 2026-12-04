@@ -84,14 +84,15 @@ events of its own movement model:
   puffs. The run plays the same times on its 0.533 s clip, so its feet come down 0.21 and 0.323 s
   apart, and the 0.2 s least time drops some of the steps 0.21 s after the last: about 14% of the
   run's steps (8 to 17% over seeded 20 s runs), until the run has footstep times of its own.
-  Each foot has two emitters
+  A running step's puff has a lump more always: three to six. Each foot has two emitters for
+  walking and jogging and two for running
   under an entity attached to its bone (`AvatarAttach`), so the dust follows the foot. The step's
   event does not name its foot, so the scene takes the foot further forward along the avatar's
   facing, in the pose the engine writes back to those entities, for the one that comes down; at a
   heel strike the foot behind, on its toes, has the lower ankle. Each burst sets its emitter down
   to the foot's sole (at most 0.1 m below the bone, and not below the player's feet) and turns it
-  from the foot's rotation in that pose. A step that finds both of its foot's emitters playing is
-  dropped.
+  from the foot's rotation in that pose. A step that finds both of its gait's emitters on its foot
+  playing is dropped.
 - wind while the avatar glides faster than 1 m/s across the ground: three thin streaks a second,
   three or four at once (`GliderRibbons`). Each starts 0.5 to 1 m behind a line 3.5 m across the
   avatar at the glider's wing, 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to
@@ -110,7 +111,8 @@ SDK's colour over a particle's life is linear, so the lumps fade only to 0.4 opa
 half opaque (the ring). They keep their shape, shrinking only to 0.6 (the dust) or 0.7 (the ring) of
 their size: three quarters into their life the dust is still half opaque and the ring 0.6.
 
-Each burst effect has a fixed pool of emitters (dust 4, ring 3, two on each foot). The jump,
+Each burst effect has a fixed pool of emitters (dust 4, ring 3, two on each foot for walking and
+jogging and two for running). The jump,
 landing and ring emitters are children of the player's entity at its feet, so the engine plays each
 burst where the avatar is on that frame, not where the scene last saw it. An emitter waits stopped,
 which costs the engine nothing; an event plays its one burst. Once the particles are gone it stops,

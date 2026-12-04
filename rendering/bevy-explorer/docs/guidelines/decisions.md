@@ -1579,7 +1579,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     back on its last frame, where unity-explorer's step events name the foot. On a sharp turn or a
     stair the same foot may be the further forward on two steps in a row; each foot has two
     emitters, and a step that finds both playing is dropped.
-  - The puff is the jump's: one lifetime of 0.2 s and flat lumps, not dust meshes.
+  - The puff is the jump's: one lifetime of 0.2 s and flat lumps, not dust meshes. A running
+    step's has a lump more always, three to six, where unity-explorer's run shows 2 to 4 lumps
+    larger than its walk's; the walk's stays the jump's, as large as unity-explorer's walk dust.
+    Each foot has two more emitters for the run's puffs.
   - The puff starts under the foot's bone, at most 0.1 m below it and not below the player's
     feet, where unity-explorer's starts at the ground a cast finds under the animated foot.
 - **The glider's wind is tweened streaks, not particle trails.** The movement scene draws the

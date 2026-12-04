@@ -123,6 +123,12 @@ export type Emitter = {
   burst(now: number): boolean;
 };
 
+// The footstep dust: a burst at the foot that comes down, the run's puff when `run`.
+export type FeetEmitter = {
+  tick(now: number): void;
+  burst(now: number, run: boolean): boolean;
+};
+
 // An emitter's position and rotation from its parent.
 export type Place = { position: Vector3.ReadonlyVector3; rotation: Quaternion.ReadonlyQuaternion };
 
@@ -236,24 +242,37 @@ export const DUST: BurstEffect = { particles: DUST_PARTICLES, rotation: UP_AND_B
 // Air jumps come at least AIR_JUMP_COOLDOWN (0.32 s) apart, so three slots hold every ring while a ring holds its slot
 // less than 0.96 s: 0.2 s plus at most three ticks stays under that for ticks up to 0.25 s, the longest the scene runs.
 export const RING: BurstEffect = { particles: RING_PARTICLES, rotation: UP, poolSize: 3 };
-// A footstep's puff, the jump's, from two emitters on each foot. Puffs come at least a STEP_INTERVAL apart (0.2 s
-// running), and the scene usually picks the feet in turn, but it may pick the same foot on two steps in a row (a sharp
-// turn, a stair): two emitters on each foot hold every puff while a puff holds its slot less than two STEP_INTERVALs
-// (0.4 s), for ticks up to 1/15 s. A puff that finds both of its foot's emitters busy is dropped.
+// A walking or jogging step's puff, the jump's, from two emitters on each foot; a running step's, from two more. Puffs
+// come at least a STEP_INTERVAL apart (0.2 s running), and the scene usually picks the feet in turn, but it may pick
+// the same foot on two steps in a row (a sharp turn, a stair): two emitters on each foot hold every puff of a gait
+// while a puff holds its slot less than two STEP_INTERVALs (0.4 s), for ticks up to 1/15 s. A puff that finds both of
+// its foot's emitters busy is dropped.
 export const FOOT_DUST: BurstEffect = { ...DUST, poolSize: 2 };
+// A running step's puff: the walk's with a lump more always, three lumps and three more at even odds each.
+export const RUN_DUST: BurstEffect = {
+  ...FOOT_DUST,
+  particles: {
+    ...DUST_PARTICLES,
+    maxParticles: 6,
+    bursts: { values: [{ time: 0, count: 3 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
+  },
+};
 // m: a footstep's puff starts at most this far below the foot's bone, at the sole: on the ground under a planted foot.
 export const ANKLE_HEIGHT = 0.1;
 
-// The footstep dust: emitters on each foot, under an entity the engine attaches to the foot's bone. A step puffs at the
-// foot further forward along the avatar's facing, the one that comes down: the step's event, the clip time its sound
+// The footstep dust: emitters on each foot, the walk's and the jog's and the run's, under an entity the engine attaches
+// to the foot's bone. A step puffs at the foot further forward along the avatar's facing, the one that comes down: the step's event, the clip time its sound
 // plays at, does not name its foot, and at a heel strike the foot behind, on its toes, has the lower ankle. The engine
 // writes each attached entity's pose back from the player's last frame: its position from the player's, not turned
 // into the player's facing, and its rotation from the player's. An emitter on a bone moves and turns with it, so each
 // burst sets its emitter down to the sole and turns it from the foot's rotation to UP_AND_BACK from the player's.
-export class FootDust implements Emitter {
+export class FootDust implements FeetEmitter {
   // the attached entities, left and right
   readonly feet: Entity[] = [];
+  // the walk's and the jog's, left and right
   readonly emitters = [new BurstEmitters(FOOT_DUST), new BurstEmitters(FOOT_DUST)];
+  // the run's, left and right
+  readonly runEmitters = [new BurstEmitters(RUN_DUST), new BurstEmitters(RUN_DUST)];
 
   init() {
     [AvatarAnchorPointType.AAPT_LEFT_FOOT, AvatarAnchorPointType.AAPT_RIGHT_FOOT].forEach((anchorPointId, i) => {
@@ -261,21 +280,22 @@ export class FootDust implements Emitter {
       AvatarAttach.create(foot, { anchorPointId });
       this.feet.push(foot);
       this.emitters[i].init(foot);
+      this.runEmitters[i].init(foot);
     });
   }
 
   tick(now: number) {
-    for (const emitter of this.emitters) emitter.tick(now);
+    for (const emitter of [...this.emitters, ...this.runEmitters]) emitter.tick(now);
   }
 
-  burst(now: number): boolean {
+  burst(now: number, run: boolean): boolean {
     const [left, right] = this.feet.map((foot) => Transform.getOrNull(foot));
     const facing = Vector3.rotate(Vector3.Forward(), Transform.getOrNull(engine.PlayerEntity)?.rotation ?? Quaternion.Identity());
     const ahead = (pose: Place | null) => (pose === null ? -Infinity : Vector3.dot(pose.position, facing));
     // the left foot until the engine has written a pose back
     const i = ahead(right) > ahead(left) ? 1 : 0;
     const pose = i === 1 ? right : left;
-    return this.emitters[i].burst(now, pose ? underFoot(pose) : undefined);
+    return (run ? this.runEmitters : this.emitters)[i].burst(now, pose ? underFoot(pose) : undefined);
   }
 }
 
@@ -309,7 +329,7 @@ export class LocomotionVfx {
   private lastStepDust = -Infinity;
 
   constructor(
-    private readonly dust: Emitter, private readonly ring: Emitter, private readonly feet: Emitter,
+    private readonly dust: Emitter, private readonly ring: Emitter, private readonly feet: FeetEmitter,
     private readonly wind: Wind,
   ) {}
 
@@ -320,7 +340,7 @@ export class LocomotionVfx {
     this.feet.tick(now);
     this.wind.update(now, glide.gliding, glide.horizontalSpeed);
     const stepInterval = (animation.sounds?.length ?? 0) > 0 ? STEP_INTERVAL[animation.src] : undefined;
-    if (stepInterval !== undefined && now - this.lastStepDust >= stepInterval && this.feet.burst(now)) {
+    if (stepInterval !== undefined && now - this.lastStepDust >= stepInterval && this.feet.burst(now, animation.src === LOCOMOTION.run)) {
       this.lastStepDust = now;
     }
     if (events.jump && now - this.lastJumpDust >= DUST_INTERVAL && this.dust.burst(now)) {

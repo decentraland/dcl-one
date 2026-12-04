@@ -9,7 +9,7 @@ import { AnimationParameters } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
   GliderRibbons, LocomotionVfx, MovementEventDetector, MovementEvents, MovementTick, movementTick, playerInWorld,
-  PublishedAnimation, RING, STEP_INTERVAL, UNSEEN_SIZE, WARM_UP_TIME, warmUpEffects, Wind,
+  PublishedAnimation, RING, RUN_DUST, STEP_INTERVAL, UNSEEN_SIZE, WARM_UP_TIME, warmUpEffects, Wind,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { FOOTSTEPS, stepTriggered } from '../src/index'
@@ -82,14 +82,18 @@ test('a landing from more than 0.5 m is an event on its touchdown tick; a drop o
   assert.deepEqual(fall(2.4, 2).map((t) => detector.update(t).landing), [false, false, false, false, false])
 })
 
-// An emitter that records its bursts and accepts them while `accepting`.
+// An emitter that records its bursts, and for the feet whether each is the run's, and accepts them while `accepting`.
 class Recorder implements Emitter {
   bursts: number[] = []
+  runs: boolean[] = []
   ticks = 0
   accepting = true
   tick() { this.ticks += 1 }
-  burst(now: number) {
-    if (this.accepting) this.bursts.push(now)
+  burst(now: number, run = false) {
+    if (this.accepting) {
+      this.bursts.push(now)
+      this.runs.push(run)
+    }
     return this.accepting
   }
 }
@@ -296,6 +300,7 @@ test("footstep dust puffs on the footstep's event, at most once a gait's interva
   vfx.update(2.85, NONE, step(LOCOMOTION.run), GROUND)
   vfx.update(3.5, NONE, step(LOCOMOTION.idle), GROUND) // a clip without footsteps
   assert.deepEqual(feet.bursts, [2, 2.38, 2.64, 2.85])
+  assert.deepEqual(feet.runs, [false, false, false, true], "the run's puff on a running step")
 })
 
 // The ticks of `seconds` of steady stepping in the `src` clip, played at its own rate from its start, the rate of its
@@ -464,8 +469,8 @@ test("a footstep puffs at the foot further forward along the facing, at its sole
   const [left, right] = footDust.feet
   assert.equal(AvatarAttach.get(left).anchorPointId, AvatarAnchorPointType.AAPT_LEFT_FOOT)
   assert.equal(AvatarAttach.get(right).anchorPointId, AvatarAnchorPointType.AAPT_RIGHT_FOOT)
-  assert.equal(emittersOf(left).length, FOOT_DUST.poolSize)
-  assert.equal(FOOT_DUST.poolSize, 2, 'two emitters on each foot')
+  assert.equal(emittersOf(left).length, FOOT_DUST.poolSize + RUN_DUST.poolSize)
+  assert.deepEqual([FOOT_DUST.poolSize, RUN_DUST.poolSize], [2, 2], "two emitters on each foot, and two more for the run's puffs")
   // the emitter's place from the player: its own, turned and moved by the foot's
   const puffs = (foot: Entity, at: Vector3.ReadonlyVector3) => {
     const [emitter] = puffing(foot)
@@ -486,7 +491,7 @@ test("a footstep puffs at the foot further forward along the facing, at its sole
   writeBack(left, Vector3.create(0.35, 0.12, -0.1), leftTurn)
   writeBack(right, Vector3.create(-0.3, 0.08, 0.1), rightTurn)
   footDust.tick(1)
-  assert.ok(footDust.burst(1))
+  assert.ok(footDust.burst(1, false))
   assert.equal(puffing(left).length, 1, 'the left foot is ahead')
   assert.deepEqual(puffing(right), [])
   puffs(left, Vector3.create(0.35, 0.02, -0.1))
@@ -496,7 +501,7 @@ test("a footstep puffs at the foot further forward along the facing, at its sole
   writeBack(left, Vector3.create(0.3, 0.1, 0), leftTurn)
   writeBack(right, Vector3.create(-0.35, 0.05, 0), rightTurn)
   footDust.tick(1.5)
-  assert.ok(footDust.burst(1.5))
+  assert.ok(footDust.burst(1.5, false))
   assert.equal(puffing(right).length, 1, 'the right foot is ahead')
   puffs(right, Vector3.create(-0.35, 0, 0))
 
@@ -505,7 +510,7 @@ test("a footstep puffs at the foot further forward along the facing, at its sole
   writeBack(left, Vector3.create(0, 0.3, 0.3), leftTurn)
   writeBack(right, Vector3.create(0, 0.05, -0.2), rightTurn)
   footDust.tick(2)
-  assert.ok(footDust.burst(2))
+  assert.ok(footDust.burst(2, false))
   assert.equal(puffing(left).length, 1, 'the left foot is ahead, higher')
   puffs(left, Vector3.create(0, 0.3 - ANKLE_HEIGHT, 0.3))
 })
@@ -518,17 +523,47 @@ test("a foot's two emitters play two puffs at a time: a third step on the same f
   writeBack(left, Vector3.create(0, 0.1, 0.3))
   writeBack(right, Vector3.create(0, 0.1, -0.3))
   footDust.tick(1)
-  assert.ok(footDust.burst(1))
+  assert.ok(footDust.burst(1, false))
   footDust.tick(1.1)
-  assert.ok(footDust.burst(1.1), 'the left foot again, on its second emitter')
+  assert.ok(footDust.burst(1.1, false), 'the left foot again, on its second emitter')
   assert.equal(puffing(left).length, 2)
   footDust.tick(1.15)
-  assert.equal(footDust.burst(1.15), false, "both of the left foot's emitters are still puffing")
+  assert.equal(footDust.burst(1.15, false), false, "both of the left foot's emitters are still puffing")
   assert.equal(footDust.emitters[0].pool.dropped, 1)
   writeBack(left, Vector3.create(0, 0.1, -0.3))
   writeBack(right, Vector3.create(0, 0.1, 0.3))
-  assert.ok(footDust.burst(1.15))
+  assert.ok(footDust.burst(1.15, false))
   assert.equal(puffing(right).length, 1)
+})
+
+test("a running step's puff has a lump more always, 3 to 6, from the run's own two emitters on the foot", () => {
+  const strip = (p: PBParticleSystem) => ({ ...p, bursts: undefined, maxParticles: undefined })
+  assert.deepEqual(strip(RUN_DUST.particles), strip(FOOT_DUST.particles), "otherwise the walk's puff")
+  assert.deepEqual([RUN_DUST.rotation, RUN_DUST.poolSize], [FOOT_DUST.rotation, FOOT_DUST.poolSize])
+  assert.deepEqual(counts(FOOT_DUST.particles), [2, 5])
+  assert.deepEqual(counts(RUN_DUST.particles), [3, 6])
+  assert.equal(RUN_DUST.particles.maxParticles, 6)
+
+  const footDust = new FootDust()
+  footDust.init()
+  const [left, right] = footDust.feet
+  facing(0)
+  writeBack(left, Vector3.create(0, 0.1, 0.3))
+  writeBack(right, Vector3.create(0, 0.1, -0.3))
+  const lumps = (entity: Entity) => counts(ParticleSystem.get(entity) as PBParticleSystem)
+  footDust.tick(1)
+  assert.ok(footDust.burst(1, true))
+  const [run] = puffing(left)
+  assert.deepEqual(lumps(run), [3, 6])
+  footDust.tick(1.1)
+  assert.ok(footDust.burst(1.1, true), "the left foot again, on the run's second emitter")
+  footDust.tick(1.15)
+  assert.equal(footDust.burst(1.15, true), false, "both of the run's emitters on the left foot are still puffing")
+  assert.equal(footDust.runEmitters[0].pool.dropped, 1)
+  assert.ok(footDust.burst(1.15, false), "a walking step's emitters are its own")
+  assert.deepEqual(puffing(left).map(lumps).sort(), [[2, 5], [3, 6], [3, 6]])
+  for (const t of [1.4, 1.45, 1.5]) footDust.tick(t)
+  assert.ok(footDust.burst(1.5, true), "the run's emitters play again once their puffs are gone")
 })
 
 // A random source that cycles through `values`.
@@ -820,7 +855,7 @@ test("each effect has an unseen copy that draws as it does: particles transparen
     return copy === null ? [] : [copy as PBParticleSystem]
   })
   const warmed = new Set(particles.map(shaders))
-  for (const { particles } of [DUST, RING, FOOT_DUST]) {
+  for (const { particles } of [DUST, RING, FOOT_DUST, RUN_DUST]) {
     assert.ok(warmed.has(shaders(particles)), `no copy draws as ${shaders(particles)}`)
   }
   for (const copy of particles) {
