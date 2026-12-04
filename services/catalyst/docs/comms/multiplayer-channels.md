@@ -350,7 +350,8 @@ grant before that.
 
 **Binding.** Pulse admits the listener only when the address that signed the handshake's
 `auth_chain` equals `Session`. Every pod's engine has its own guest address, so pods never collide
-on Pulse's per-signer session key. A grant copied to another pod fails that check.
+on Pulse's per-signer session key. A grant copied to another pod fails that check. The
+authoritative key signs grants and also listens as the shared scene host, without one (below).
 
 **Proto.** A new message and field in `library/protocol/proto/decentraland/pulse/pulse_client.proto`:
 
@@ -375,13 +376,17 @@ Field 3 is `reserved`. `SceneListenerGrant` and field 5 exist only in dcl-one, n
 **Scope rules.**
 - Handshake: the AoI must name exactly the grant's realm, and every parcel rectangle must lie
   inside the grant's rectangles. Otherwise Pulse refuses the session with disconnect reason 20.
-- `SceneListenerUpdate`: the update is validated and priced against the parcel budget as sent,
-  overlaps counted per rectangle (otherwise disconnect 19). Rectangles outside the grant are then
+- `SceneListenerUpdate`: the update is validated and, unless its source IP is trusted (below),
+  priced against the parcel budget as sent, overlaps counted per rectangle (otherwise disconnect
+  19). Rectangles outside the grant are then
   clipped to it, overlaps are counted once; the update is applied
   and `pulse_scene_listener_aoi_clipped_total` counts it; an update clipped to nothing leaves the
   listener observing nothing.
-- `PULSE_SCENE_LISTENER_MAX_PARCELS` still applies, and a granted listener is always priced:
-  `PULSE_IP_LIMITER_WHITELIST` waives the budget only for an unscoped listener.
+- `PULSE_SCENE_LISTENER_MAX_PARCELS` applies to a granted listener on handshakes and updates. The
+  authoritative host's exemption never reaches it. `PULSE_IP_LIMITER_WHITELIST` waives the budget
+  for a granted listener as for any other, up to a 4096-byte encoded AoI; an update from such an
+  address is still refused (disconnect 19) when the granted parcels its rectangles cover, overlaps
+  counted per rectangle, exceed the budget.
 
 The engine announces its scene's exact parcels, so a one-scene listener's AoI is the grant's
 rectangles. A scene whose grant fits 1536 bytes stays well inside the engine's announcement
@@ -391,16 +396,16 @@ budget and is never announced as a bounding box, which the grant would refuse.
 `comms::pulse::hardening::DisconnectReason` covers a presented grant that is malformed, expired,
 wrongly signed, wrongly bound or too large, and an out-of-scope handshake. The engine treats it as
 terminal for that grant: it never retries with the same grant, and dials again once a new grant
-arrives. A listener that presents no grant and is not on the development list below is refused
+arrives. A listener that presents no grant and is not a configured listener (below) is refused
 with `AuthFailed` (3).
 
-**Authoritative address.** `AUTHORITATIVE_SERVER_ADDRESS` signs grants and cannot open a
-listener: it is not admitted without a grant, and a grant whose `Session` or whose signing
-wallet is a signer's address is refused.
-
-**Development path.** `PULSE_SCENE_LISTENER_WALLETS` is an unscoped allow-list for local
-development: a listed wallet is admitted without a grant. Production deployments leave it
-unset, and Pulse logs a warning at startup when it is set.
+**Configured listeners.** `AUTHORITATIVE_SERVER_ADDRESS` signs grants and is also admitted as a
+listener itself, without a grant: it is the shared scene host, unscoped and exempt from the
+parcel budget up to a 4096-byte encoded AoI. `PULSE_SCENE_LISTENER_WALLETS` lists further wallets
+admitted without a grant, unscoped and within the parcel budget. Pulse matches both on the wallet
+that roots the handshake's `auth_chain`. A grant presented by a configured listener is ignored:
+it neither scopes nor refuses the session, and gives it no expiry. A pod's engine signs with its
+own guest wallet, which is never configured, so it is admitted only by its grant.
 
 ## Telemetry export
 
