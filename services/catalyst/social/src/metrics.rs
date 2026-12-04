@@ -3,7 +3,7 @@ use dcl_metrics::{CounterFamily, Descriptor, Unit};
 
 pub(crate) const PRIVATE_RING_RECOVERY_MISSES: CounterFamily<2> = CounterFamily::new(
     "social_private_ring_recovery_misses_total",
-    "Private ring recovery page and delivery guard misses by reason.",
+    "Private ring recovery misses by reason and stage (pass, page or delivery guard).",
     Some(Unit::Count),
     &["reason", "stage"],
 );

@@ -44,11 +44,17 @@ pub(super) async fn reconcile(ctx: &Context, bus: &dyn NatsBus, catch_up: &Notif
         catch_up.notified().await;
         // A readiness revision can finish on the same connection without
         // another restoration notice. Keep this pass for the call lifetime.
-        let _ = tokio::time::timeout(
+        if tokio::time::timeout(
             recovery_window(ctx),
             recover_subscriptions(ctx, bus, budget),
         )
-        .await;
+        .await
+        .is_err()
+        {
+            PRIVATE_RING_RECOVERY_MISSES
+                .handle(["timeout", "pass"])
+                .increment(1);
+        }
         // A burst during a pass leaves at most one more pass waiting.
         tokio::time::sleep(CATCH_UP_COOLDOWN).await;
     }
@@ -185,7 +191,7 @@ mod tests {
     use crate::rpc::{State, pubsub::SocialEvent};
 
     #[tokio::test(start_paused = true)]
-    async fn recovery_counts_read_failures_once_per_page_or_guard() {
+    async fn recovery_counts_deadlines_and_read_failures_at_their_stage() {
         let recorder = dcl_metrics::Registry::new(&[crate::SERVICE_FAMILIES])
             .unwrap()
             .build_recorder(dcl_metrics::PrometheusBuilder::new())
@@ -193,7 +199,15 @@ mod tests {
         let _recording = dcl_metrics::set_default_local_recorder(&recorder);
         let pool = crate::rpc::tests::closed_pool();
         pool.close().await;
-        let state = State::new(pool, Default::default(), None, Arc::new(NoVoiceRuntime));
+        let state = State::new(
+            pool,
+            crate::rpc::Settings {
+                private_voice_chat_expiration_ms: 20,
+                ..Default::default()
+            },
+            None,
+            Arc::new(NoVoiceRuntime),
+        );
         let ctx = &state.ctx;
         let pubsub = ctx.pubsub();
         pubsub.enable_ring_recovery(1);
@@ -218,12 +232,24 @@ mod tests {
             assert!(!guard().await.unwrap());
         };
         let held = budget.acquire().await.unwrap();
+        let catch_up = Notify::new();
+        catch_up.notify_one();
+        tokio::select! {
+            () = reconcile(ctx, &bus, &catch_up) => panic!("reconciler stopped"),
+            () = tokio::time::sleep(recovery_window(ctx) + Duration::from_millis(1)) => {}
+        }
         check().await;
         drop(held);
         check().await;
 
         let scrape = recorder.handle().render();
         let name = "social_private_ring_recovery_misses_total";
+        assert!(
+            scrape.contains(
+                r#"social_private_ring_recovery_misses_total{reason="timeout",stage="pass"} 1"#
+            ),
+            "{scrape}"
+        );
         for stage in ["page", "guard"] {
             for reason in ["timeout", "error"] {
                 let expected = format!(r#"{name}{{reason="{reason}",stage="{stage}"}} 1"#);

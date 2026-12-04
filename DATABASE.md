@@ -3557,6 +3557,10 @@ errors. A guard also counts `not_pending` when its row is missing, locked or
 belongs to another recipient, when the call has expired or been answered, or
 when either party has blocked the other.
 
+A catch-up pass that reaches its call-lifetime deadline increments
+`stage="pass", reason="timeout"` once. It counts interrupted passes,
+including those with no pending call.
+
 At 10,000 open private subscriptions a catch-up pass takes 40 page queries.
 The default call lifetime is 60 seconds. Production recovery latency and
 capacity remain unmeasured.

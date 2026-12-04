@@ -191,8 +191,9 @@ pub struct NodeConfig {
     pub fleet_jobs_enabled: bool,
 
     /// Allow this serve to take the durable Comms cleanup leases even when
-    /// FLEET_JOBS_ENABLED=false. Use the primary's PostgreSQL database,
-    /// lease namespace, NATS broker and LiveKit deployment on each eligible instance.
+    /// FLEET_JOBS_ENABLED=false. Enable job leases on the primary and standby.
+    /// Match their database, lease namespace, NATS broker, LiveKit deployment
+    /// and voice expiry settings.
     #[arg(long, env = "COMMS_CLEANUP_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
     pub comms_cleanup_standby: bool,
 

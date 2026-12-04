@@ -606,8 +606,15 @@ async fn reconnect_only_recovers_current_unanswered_calls() {
         silent.push((terminal, stream));
     }
 
-    // The last subscription in the same page still has a pending call. Its ring
-    // establishes that the reconnect inspected the preceding subscriptions.
+    // Fill the first page so only the second page can deliver the pending call.
+    let idle: Vec<_> = (silent.len()..256)
+        .map(|_| {
+            receiver
+                .ctx
+                .pubsub()
+                .subscribe_updates::<PrivateVoiceChatUpdate>(&addr("idle"))
+        })
+        .collect();
     let callee = addr("pending");
     let mut pending = receiver
         .ctx
@@ -629,6 +636,7 @@ async fn reconnect_only_recovers_current_unanswered_calls() {
     for (terminal, stream) in silent {
         assert_eq!(stream.len(), 0, "reconnect replayed an {terminal} call");
     }
+    assert!(idle.iter().all(|stream| stream.len() == 0));
     jobs.shutdown(Duration::from_secs(2)).await;
     database.drop().await;
 }
