@@ -842,6 +842,9 @@ pub struct PassCounts {
     pub resumed_skips: usize,
     pub missing_thumbs: usize,
     pub retained_thumbs: usize,
+    pub denied_absent: usize,
+    pub denied_expired: usize,
+    pub denied_missing_blob: usize,
     pub failed: usize,
     pub pruned: u64,
 }
@@ -943,6 +946,9 @@ pub async fn run_pass(state: &Shared, ctx: &JobContext, now: NaiveDateTime) -> a
             resumed_skips = counts.resumed_skips,
             thumbs_absent = counts.missing_thumbs,
             thumbs_retained = counts.retained_thumbs,
+            denied_absent = counts.denied_absent,
+            denied_expired = counts.denied_expired,
+            denied_missing_blob = counts.denied_missing_blob,
             pruned = counts.pruned,
             %started_at,
             "satellite regions mirrored"
@@ -1002,9 +1008,6 @@ pub async fn pass_body(
         .satellite_interval
         .max(Duration::from_secs(60))
         .saturating_mul(4);
-    let mut denied_absent = 0usize;
-    let mut denied_expired = 0usize;
-    let mut denied_missing_blob = 0usize;
     let mut last_error: Option<String> = None;
     for &(cx, cy) in &manifest {
         for variant in Variant::ALL {
@@ -1027,15 +1030,15 @@ pub async fn pass_body(
                 Ok(RegionOutcome::ThumbAbsent) => counts.missing_thumbs += 1,
                 Ok(RegionOutcome::ThumbDeniedAbsent) => {
                     counts.missing_thumbs += 1;
-                    denied_absent += 1;
+                    counts.denied_absent += 1;
                 }
                 Ok(RegionOutcome::ThumbExpired) => {
                     counts.missing_thumbs += 1;
-                    denied_expired += 1;
+                    counts.denied_expired += 1;
                 }
                 Ok(RegionOutcome::ThumbBlobLost) => {
                     counts.missing_thumbs += 1;
-                    denied_missing_blob += 1;
+                    counts.denied_missing_blob += 1;
                 }
                 Err(e) => {
                     counts.failed += 1;
@@ -1050,13 +1053,18 @@ pub async fn pass_body(
             counts.fetched, counts.not_modified, counts.failed
         ));
     }
-    if counts.retained_thumbs + denied_absent + denied_expired + denied_missing_blob > 0 {
+    if counts.retained_thumbs + counts.denied_expired + counts.denied_missing_blob > 0 {
         tracing::warn!(
             retained = counts.retained_thumbs,
-            absent = denied_absent,
-            expired = denied_expired,
-            missing_blob = denied_missing_blob,
+            absent = counts.denied_absent,
+            expired = counts.denied_expired,
+            missing_blob = counts.denied_missing_blob,
             "upstream denied satellite thumbnails with HTTP 403"
+        );
+    } else if counts.denied_absent > 0 {
+        tracing::debug!(
+            absent = counts.denied_absent,
+            "upstream returned HTTP 403 for absent optional satellite thumbnails"
         );
     }
     if counts.failed > 0 {
