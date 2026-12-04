@@ -75,9 +75,6 @@ pub struct NewSceneCommand {
     system_api_sender: Option<tokio::sync::mpsc::UnboundedSender<SystemApi>>,
 }
 
-pub use dcl_deno::{SCENE_DROP_SOURCE_ENV, SCENE_HEAP_MB_ENV, SCENE_V8_PLATFORM_THREADS_ENV};
-pub use dcl_js::engine::SKIP_FILTERED_STORE_ENV;
-
 pub static NEW_SCENE_SENDER: Lazy<
     RwLock<Option<tokio::sync::mpsc::UnboundedSender<NewSceneCommand>>>,
 > = Lazy::new(Default::default);
