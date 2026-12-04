@@ -134,19 +134,26 @@ const repoRoot = (() => {
   }
 })();
 
+// like `evaluate`, but an exception in the page throws, so the step fails with its message
+async function evaluateStrict(expression) {
+  const reply = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  if (reply?.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
+  return reply?.result?.value;
+}
+
 // the result of one step: `{ value }`, or `{ error }` for a controller call that rejected
 async function runStep(step) {
   if (step.update) {
-    await evaluate(`window.postMessage({ type: 'update', payload: { options: ${JSON.stringify(step.update)} } }, '*')`);
+    await evaluateStrict(`window.postMessage({ type: 'update', payload: { options: ${JSON.stringify(step.update)} } }, '*')`);
     return {};
   }
   if (step.blobFrom) {
     const bytes = readFileSync(resolve(repoRoot, step.blobFrom)).toString('base64');
-    return { value: await evaluate(`fetch('data:application/octet-stream;base64,${bytes}').then((r) => r.blob()).then((b) => URL.createObjectURL(b))`) };
+    return { value: await evaluateStrict(`fetch('data:application/octet-stream;base64,${bytes}').then((r) => r.blob()).then((b) => URL.createObjectURL(b))`) };
   }
   if (step.call) {
     const [namespace, method, ...params] = step.call;
-    const reply = await evaluate(`new Promise((done) => {
+    const reply = await evaluateStrict(`new Promise((done) => {
       const id = 'scenario' + Math.random().toString(36).slice(2);
       const listen = (e) => {
         if (e.data?.type !== 'controller_response' || e.data.payload?.id !== id) return;
@@ -155,11 +162,12 @@ async function runStep(step) {
       };
       window.addEventListener('message', listen);
       window.postMessage({ type: 'controller_request', payload: { id, namespace: ${JSON.stringify(namespace)}, method: ${JSON.stringify(method)}, params: ${JSON.stringify(params)} } }, '*');
+      setTimeout(() => done({ ok: false, error: 'no reply within 20 s' }), 20000);
     })`);
     return reply.ok ? { value: reply.result } : { error: reply.error };
   }
-  if (step.probe) return { value: await evaluate(step.probe) };
-  if (step.waitMs) { await sleep(step.waitMs); return {}; }
+  if (step.probe) return { value: await evaluateStrict(step.probe) };
+  if ('waitMs' in step) { await sleep(step.waitMs); return {}; }
   throw new Error(`unknown step ${JSON.stringify(step)}`);
 }
 
@@ -168,7 +176,13 @@ if (scenario) {
   if (!loaded) { console.log('FAIL the page never reported load'); failures++; }
   const results = [];
   for (const [i, step] of scenario.steps.entries()) {
-    results.push(loaded ? await runStep(step) : {});
+    try {
+      results.push(loaded ? await runStep(step) : {});
+    } catch (e) {
+      failures++;
+      results.push({ error: String(e?.message ?? e) });
+      console.log(`FAIL step ${i} threw`, results[i].error);
+    }
     console.log(`step ${i}`, JSON.stringify(step).slice(0, 100), '->', JSON.stringify(results[i]).slice(0, 300));
   }
   for (const want of scenario.expect || []) {
