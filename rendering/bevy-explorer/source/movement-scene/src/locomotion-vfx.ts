@@ -334,8 +334,8 @@ export class LocomotionVfx {
 
 // m/s: the glider throws wind while it glides faster than this across the ground.
 export const GLIDER_WIND_SPEED = 1;
-// m: the emitter's height above the feet.
-export const GLIDER_WING_HEIGHT = 2;
+// m: the wind emitter's height above the feet, below the glider's wing (GLIDER_RIBBONS.wing).
+export const GLIDER_WIND_HEIGHT = 2;
 
 // Points of 0.05 to 0.09 m thrown back at 5 m/s, 10 a second, from a line 3.5 m long across the avatar, living 1.2 s
 // and fading from half opaque. They move with the avatar (local space): while it glides at about 5 m/s they hang
@@ -370,7 +370,7 @@ export class GliderWind implements Wind {
     const avatar = engine.addEntity();
     AvatarAttach.create(avatar, { anchorPointId: AvatarAnchorPointType.AAPT_POSITION });
     this.emitter = engine.addEntity();
-    Transform.create(this.emitter, { parent: avatar, position: { x: 0, y: GLIDER_WING_HEIGHT, z: 0 }, rotation: BACK });
+    Transform.create(this.emitter, { parent: avatar, position: { x: 0, y: GLIDER_WIND_HEIGHT, z: 0 }, rotation: BACK });
     ParticleSystem.create(this.emitter, { ...GLIDER_WIND, active: false, playbackState: PBParticleSystem_PlaybackState.PS_STOPPED });
   }
 

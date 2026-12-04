@@ -8,7 +8,7 @@ import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
-  GLIDER_WIND, GLIDER_WING_HEIGHT, GliderRibbons, GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents,
+  GLIDER_WIND, GLIDER_WIND_HEIGHT, GliderRibbons, GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents,
   STEP_INTERVAL,
   MovementTick, movementTick, playerInWorld, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, WARM_UP_TIME, warmUpEffects, Wind,
 } from '../src/locomotion-vfx'
@@ -209,7 +209,7 @@ test('dust and ring lumps stay mostly opaque, then shrink away: 0.6 opaque at 0.
   }
 })
 
-test("an air jump's ring: 20 particles thrown out level for 0.2 s, about 1.2 m across while still 0.6 opaque", () => {
+test("an air jump's ring: 20 particles thrown out level for 0.2 s, 1.15 m across while still 0.6 opaque", () => {
   const { particles, rotation } = RING
   assert.deepEqual(counts(particles), [20, 20])
   assert.deepEqual(particles.initialSize, { start: 0.16, end: 0.16 })
@@ -225,7 +225,8 @@ test("an air jump's ring: 20 particles thrown out level for 0.2 s, about 1.2 m a
   const across = (t: number) => 2 * (radius! + speed * t)
   // three quarters into their life the lumps are last seen well (0.6 opaque, at 0.4 of their size)
   assert.ok(over(particles, 0.75).alpha >= 0.6)
-  assert.ok(Math.abs(across(0.75 * lifetime) - 1.2) <= 0.06, `${across(0.75 * lifetime)} m across`)
+  // 2.45 to 2.55 m/s
+  assert.ok(Math.abs(across(0.75 * lifetime) - 1.15) <= 0.015, `${across(0.75 * lifetime)} m across`)
 })
 
 test('the emitters ride on the player: children of its entity at its feet, and a burst plays them where they are', () => {
@@ -519,7 +520,7 @@ test("the glider wind loops 2 m above the feet, behind the avatar, on an entity 
   wind.init()
   const { parent, position, rotation } = Transform.get(wind.emitter!)
   assert.equal(AvatarAttach.get(parent!).anchorPointId, AvatarAnchorPointType.AAPT_POSITION)
-  assert.deepEqual(position, Vector3.create(0, GLIDER_WING_HEIGHT, 0))
+  assert.deepEqual(position, Vector3.create(0, GLIDER_WIND_HEIGHT, 0))
   const throws = Vector3.rotate(Vector3.Forward(), rotation)
   assert.ok(Vector3.distance(throws, Vector3.Backward()) < 1e-6, 'it throws the wind back')
   const particles = ParticleSystem.get(wind.emitter!)
@@ -646,14 +647,23 @@ test("the glider's ribbons: three streaks a second while the avatar glides faste
   assert.equal(started(), 3, 'the glide ended: no more start, those started live on')
 })
 
-test('a steady glide shows three or four streaks at once, never more than the pool', () => {
+test('a steady glide starts three streaks a second, none dropped, and shows three or four at once, never more than the pool', () => {
   const ribbons = new GliderRibbons(seeded(7))
   ribbons.init()
   const counts: number[] = []
+  // a streak starts on a tick it grows on and did not grow on before, or grows to a new end
+  let started = 0, last = 1
+  let before = ribbons.streaks.map(({ phase, until }) => ({ phase, until }))
   for (let t = 1; t < 30; t += 1 / 30) {
     ribbons.update(t, true, 6)
+    last = t
+    started += ribbons.streaks.filter((s, i) => s.phase === 'growing' && (before[i].phase !== 'growing' || before[i].until !== s.until)).length
+    before = ribbons.streaks.map(({ phase, until }) => ({ phase, until }))
     if (t > 3) counts.push(ribbons.streaks.filter((s) => s.phase !== 'waiting').length)
   }
+  // the first with the wind, then three a second
+  const due = 1 + GLIDER_RIBBONS.rate * (last - 1)
+  assert.ok(started >= due - 1 && started <= due, `${started} streaks started, ${due} due`)
   const mean = counts.reduce((a, b) => a + b, 0) / counts.length
   assert.ok(mean >= 3 && mean <= 4.5, `${mean} at once`)
   assert.ok(Math.max(...counts) <= GLIDER_RIBBONS.count)
