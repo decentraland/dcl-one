@@ -62,7 +62,7 @@ function fall(top: number, ground: number): MovementTick[] {
   ]
 }
 
-test('a landing from 0.5 m or more is an event on its touchdown tick; a smaller drop is none', () => {
+test('a landing from more than 0.5 m is an event on its touchdown tick; a smaller drop is none', () => {
   const detector = new MovementEventDetector()
   assert.deepEqual(fall(2.6, 2).map((t) => detector.update(t).landing), [false, false, false, false, true])
   assert.deepEqual(fall(2.4, 2).map((t) => detector.update(t).landing), [false, false, false, false, false])

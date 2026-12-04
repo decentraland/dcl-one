@@ -7,7 +7,8 @@ import {
 } from '@dcl/sdk/ecs'
 import { Color4, Quaternion, Vector3 } from '@dcl/sdk/math'
 
-// m: a landing whose fall started less than this above it makes no sound and no dust, so a step off a curb stays quiet.
+// m: a landing makes its sound and its dust only when its fall started more than this above it, so a step off a curb
+// stays quiet.
 export const LANDING_EFFECT_DROP = 0.5
 // s: the least time between two jump puffs, and between two landing puffs. The ring has none.
 export const DUST_INTERVAL = 0.25
@@ -26,7 +27,7 @@ export type MovementTick = {
 export type MovementEvents = {
   jump: boolean; // a jump leaves the ground
   airJump: boolean; // an air jump starts
-  landing: boolean; // the avatar lands from at least LANDING_EFFECT_DROP; the landing sound plays on it too
+  landing: boolean; // the avatar lands from more than LANDING_EFFECT_DROP; the landing sound plays on it too
 };
 
 export class MovementEventDetector {

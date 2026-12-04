@@ -70,7 +70,7 @@ the capsule along the facing (1.3m) and a ray down onto the tread past the face 
 The scene draws the local player's jump and landing dust and the air jump's ring with the SDK's
 `ParticleSystem` (`src/locomotion-vfx.ts`), from the events of its own movement model:
 
-- dust where a jump leaves the ground, and where the avatar lands from 0.5 m or more (the landing
+- dust where a jump leaves the ground, and where the avatar lands from more than 0.5 m (the landing
   sound's event), each at most once every 0.25 s;
 - a ring where an air jump starts, on its press, as its clip starts.
 

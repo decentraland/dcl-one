@@ -1530,7 +1530,7 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     unity-explorer gives each particle between 0.1 and 0.3 s, and 0.5 and 1 s.
   - The ring's 20 particles are thrown from a disc of 0.2 m, the outer ones level, not set on its
     circle, and fade out without fading in. The dust is a soft dot, not a dust mesh.
-  - A landing puffs when the fall started 0.5 m or more above it, the landing sound's rule, so a
+  - A landing puffs when the fall started more than 0.5 m above it, the landing sound's rule, so a
     jump onto a ledge near its top puffs nothing.
   - The dust and the ring show where an avatar modifier area hides the local avatar.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
