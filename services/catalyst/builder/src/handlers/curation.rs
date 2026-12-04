@@ -211,20 +211,24 @@ pub async fn curations(
     headers: HeaderMap,
 ) -> Result<Json<ApiData<Vec<CollectionCurationOut>>>, ApiError> {
     let scope = access::curation_scope(&state, &signer).await?;
-    let mut conn = state.items.pool().acquire().await?;
     let rows = match scope {
-        CurationScope::Every(_) => rows::newest_of_every_collection(&mut conn).await?,
+        CurationScope::Every(_) => {
+            let mut conn = state.items.pool().acquire().await?;
+            rows::newest_of_every_collection(&mut conn).await?
+        }
         CurationScope::Own(wallet) => {
-            chain_state::for_read(
-                &mut conn,
+            let (mut tx, _) = chain_state::read_catalogue(
+                state.items.pool(),
                 &state.items.clock,
                 state.settings.network.chain_id,
             )
             .await?;
-            rows::newest_of_wallet(&mut conn, wallet.address(), &wallet.provider_ids()).await?
+            let rows =
+                rows::newest_of_wallet(&mut tx, wallet.address(), &wallet.provider_ids()).await?;
+            tx.commit().await?;
+            rows
         }
     };
-    drop(conn);
     crate::limits::charge_rows(&state, &headers, Some(signer.as_str()), rows.len());
     Ok(Json(ApiData::ok(rows)))
 }

@@ -1,6 +1,6 @@
 // The Places browser: the 68px header band the menu pages share (title,
 // section pills, Filter & Sort, search), a row of category chips, and a five-column grid of cards.
-// Shared by the in-world PlacesPage and the post-jump-in PlacesPicker; the host supplies an
+// Shared by the in-world PlacesPage and the post-jump-in PlacesPicker; the host supplies a
 // pick action.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -89,6 +89,7 @@ export function PlacesBrowser({
   columns,
   analyticsSource,
   isStartup = false,
+  onTravel,
   onPick
 }: {
   account?: string | null
@@ -98,6 +99,7 @@ export function PlacesBrowser({
   columns?: number
   analyticsSource?: PlaceCardOrigin['source']
   isStartup?: boolean
+  onTravel?: (place: DiscoverPlace, origin?: PlaceCardOrigin) => boolean
   onPick: (place: DiscoverPlace, origin?: PlaceCardOrigin) => void
 }): React.JSX.Element {
   const { places: list, total, loading, loadingMore, hasMore, loadMore, retry, error, signedOut, search, setSearch, category, setCategory, sort, setSort, section, setSection } = usePlaces(account, analyticsSource != null)
@@ -131,14 +133,14 @@ export function PlacesBrowser({
   // A search or a personal section shows everything it returns: hiding is for the unfiltered browse only.
   const filtered = search.trim() !== '' || section !== 'all'
   const mainList = useMemo(() => (filtered ? list : list.filter((p) => !isHiddenPlace(p))), [list, filtered])
+  // The lobby's visit rail and the full Places page keep their own Recent attribution.
+  const fromSection = analyticsSource === 'lobby' && pill === 'recent' ? 'places_recent' : CARD_SECTION[pill]
+  const origin: PlaceCardOrigin | undefined = analyticsSource && { source: analyticsSource, from_section: fromSection, is_startup: isStartup }
   const openPlace = (place: DiscoverPlace, index: number): void => {
-    if (analyticsSource == null) {
+    if (origin == null) {
       onPick(place)
       return
     }
-    // Keep `recent` on the lobby's visit rail and the full Places page.
-    const fromSection = analyticsSource === 'lobby' && pill === 'recent' ? 'places_recent' : CARD_SECTION[pill]
-    const origin: PlaceCardOrigin = { source: analyticsSource, from_section: fromSection, is_startup: isStartup }
     track('place_card_clicked', { ...placeAnalytics(place), ...origin, results_count: total, result_position: index + 1 })
     onPick(place, origin)
   }
@@ -221,7 +223,7 @@ export function PlacesBrowser({
         ) : (
           <div className={styles.grid} style={columns != null ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}>
             {mainList.map((place, index) => (
-              <PlaceCard key={place.id} place={place} onClick={() => openPlace(place, index)} />
+              <PlaceCard key={place.id} place={place} onClick={() => openPlace(place, index)} onTravel={onTravel && ((picked) => onTravel(picked, origin))} />
             ))}
           </div>
         )}

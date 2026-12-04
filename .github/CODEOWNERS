@@ -81,6 +81,8 @@
 # comms
 /services/catalyst/comms/ @decentraland/apis
 /services/catalyst/message-router/ @decentraland/apis
+/services/catalyst/scene-supervisor/ @decentraland/apis
+/.github/workflows/scene-supervisor-images.yml @decentraland/apis
 /services/catalyst/cast-bot/ @decentraland/apis
 /.github/workflows/cast-presenter.yml @decentraland/apis
 /library/vendor/rusty_enet/ @decentraland/apis
@@ -125,9 +127,11 @@
 /.github/workflows/bevy-explorer-*.yml @decentraland/client
 /.github/actions/bevy-explorer-*/ @decentraland/client
 /tooling/bevy-*.py @decentraland/client
+/tooling/benchmark-dispatch.py @decentraland/client
 /tooling/patched-sources.py @decentraland/client
 /tooling/vendor-provenance.py @decentraland/client
 /tooling/tests/test_bevy_*.py @decentraland/client
+/tooling/tests/test_benchmark_dispatch.py @decentraland/client
 /infra/dev/explorer-shell-hook.sh @decentraland/client
 /infra/packages/bevy-explorer-native.nix @decentraland/client
 /infra/packages/bevy-explorer.nix @decentraland/client
