@@ -4,6 +4,7 @@ use bevy::asset::io::{
     memory::{Dir, MemoryAssetReader},
     AssetSource, AssetSourceId,
 };
+use bevy::platform::time::Instant;
 use bevy_kira_audio::prelude::WavLoader;
 use dcl_component::{DclReader, SceneEntityId};
 use dcl_types::SceneId;
@@ -156,7 +157,7 @@ fn spawn_asset_load_of_step(app: &mut App) -> Entity {
 
 /// Runs the app until the step sound's load settles and its load state is reported.
 fn update_until_reported(app: &mut App) {
-    let deadline = std::time::Instant::now() + LOAD_SETTLE_DEADLINE;
+    let deadline = Instant::now() + LOAD_SETTLE_DEADLINE;
     loop {
         app.update();
         let mut loading = app
@@ -166,7 +167,7 @@ fn update_until_reported(app: &mut App) {
             break;
         }
         assert!(
-            std::time::Instant::now() < deadline,
+            Instant::now() < deadline,
             "the step sound's load never settled"
         );
         std::thread::sleep(Duration::from_millis(5));

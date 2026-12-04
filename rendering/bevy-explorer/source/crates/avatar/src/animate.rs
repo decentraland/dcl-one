@@ -2589,7 +2589,9 @@ fn emote_console_command(
 // and re-asserting it on a later frame). Emitters are `OneShotAudio`, so the audio
 // backend despawns them once they finish. A clip the scene's `AssetLoad` holds
 // (`PreloadedAudio`) plays from there; any other clip is loaded for the play and held
-// only by its emitter, so it goes when the sound ends and the next play loads it again.
+// only by its emitter, so a clip that loads goes when its sound ends and the next play
+// loads it again. A clip whose load fails never plays: the audio backend keeps retrying
+// its emitter and never despawns it, so that emitter keeps holding the clip.
 fn play_scene_driven_sounds(
     mut commands: Commands,
     avatars: Query<(Entity, &SceneDrivenAnim)>,
@@ -2838,12 +2840,13 @@ mod stop_tests {
 #[cfg(all(test, feature = "explorer"))]
 mod scene_sound_tests {
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use bevy::asset::{
         io::memory::{Dir, MemoryAssetReader},
         LoadState,
     };
+    use bevy::platform::time::Instant;
     use common::structs::SceneDrivenAnimationRequest;
     use ipfs::{IpfsIo, IpfsResource};
 
@@ -2941,9 +2944,9 @@ mod scene_sound_tests {
             .is_some()
     }
 
-    /// The sounds playing end: the audio backend despawns their one-shot emitters. Each clip's
-    /// load settles first (a play's load fails here: the test serves no files), so no load task
-    /// holds it.
+    /// The sounds playing end: the test despawns their one-shot emitters, as the audio backend
+    /// does once a loaded clip ends. Each clip's load settles first (a play's load fails here:
+    /// the test serves no files), so no load task holds it.
     fn end_sounds(app: &mut App) {
         let deadline = Instant::now() + LOAD_SETTLE_DEADLINE;
         while emitters(app).iter().any(|(_, clip)| {
