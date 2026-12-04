@@ -931,6 +931,76 @@ async fn canonical_webhook_projects_world_scene_lobby_and_shared_identity_once()
     }
 }
 
+/// A verified join and leave in a Genesis scene room and in a world scene room
+/// reach `comms.room_events.v1` once each, with the scene the scheduler starts.
+#[tokio::test]
+async fn canonical_scene_and_world_scene_join_and_leave_reach_the_bus() {
+    use crate::protocol::bus::room_events::{RoomEvent, RoomEventKind, RoomType, SUBJECT};
+    let bus = Arc::new(super::super::bus::InProcessBus::new());
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+        return;
+    };
+    let mut state = canonical_state().with_bus(bus.clone());
+    state.pool = pool;
+    state.livekit.configured = true;
+    state.scenes = Arc::new(RetryCatalogue(std::sync::atomic::AtomicBool::new(false)));
+    let (key, secret) = (
+        state.livekit.api_key.clone(),
+        state.livekit.api_secret.clone(),
+    );
+    let app = super::super::router(Arc::new(state));
+    let rooms = [
+        ("scene:main:GenesisA", RoomType::Scene, "main", "GenesisA"),
+        (
+            "w1:d:mixed.dcl.ethSceneA",
+            RoomType::World,
+            "mixed.dcl.eth",
+            "SceneA",
+        ),
+    ];
+    let mut at = 1718900000u64;
+    let mut posted = Vec::new();
+    for (room, ..) in rooms {
+        for kind in ["participant_joined", "participant_left"] {
+            at += 1;
+            let id = format!("{room}-{kind}");
+            let raw = serde_json::to_vec(&serde_json::json!({"id":id,"createdAt":at,"event":kind,"room":{"name":room},"participant":{"identity":"0xAaAa","sid":format!("PA_{room}")}})).unwrap();
+            posted.push((id, at));
+            let jwt = super::super::webhook::test_support::webhook_jwt(&raw, &key, &secret);
+            assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
+            // A redelivery is not published again.
+            assert_eq!(post_webhook(&app, Some(&jwt), &raw).await, StatusCode::OK);
+        }
+    }
+    let published: Vec<_> = bus
+        .published()
+        .into_iter()
+        .filter(|(subject, _)| subject == SUBJECT)
+        .map(|(_, payload)| RoomEvent::decode(&payload).unwrap())
+        .collect();
+    assert_eq!(published.len(), 4);
+    assert_eq!(posted.len(), 4);
+    for ((pair, posts), (room, room_type, realm, scene)) in
+        published.chunks(2).zip(posted.chunks(2)).zip(rooms)
+    {
+        for ((event, (id, at)), kind) in pair
+            .iter()
+            .zip(posts)
+            .zip([RoomEventKind::Joined, RoomEventKind::Left])
+        {
+            assert_eq!(event.kind(), kind);
+            assert_eq!(event.room, room);
+            assert_eq!(event.room_type(), room_type);
+            assert_eq!(event.realm_name, realm);
+            assert_eq!(event.scene_id, scene);
+            assert_eq!(event.identity, "0xAaAa");
+            assert_eq!(event.participant_sid, format!("PA_{room}"));
+            assert_eq!(event.event_id, *id);
+            assert_eq!(event.event_time_ms, at * 1000);
+        }
+    }
+}
+
 struct RetryCatalogue(std::sync::atomic::AtomicBool);
 #[async_trait::async_trait]
 impl SceneIdentity for RetryCatalogue {
