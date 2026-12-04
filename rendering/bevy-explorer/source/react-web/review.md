@@ -525,7 +525,18 @@ back as `analyticsSession`). Expectations:
   it); a new account (AVATAR_NAMING) picks a starting look and a name, deploys on JUMP IN and goes
   straight in, AUTH_DEPLOY_SUCCESS. LOGIN OR SIGNUP opens the methods screen: Google,
   MetaMask and More options leave for the sign-in page with `?loginMethod=` (SIGN_IN, AUTH_BROWSER_OPEN
-  {method}); an email code is sent and checked in the HUD (the web shell or the bridge scene makes
+  {method}). Where the shell's origin has no sign-in page (its `/auth/login` answers 404: a build
+  on the package CDN, as a pull request's preview is; Decentraland's own sites are not asked), the
+  shell signs in with the browser wallet on its own page instead
+  (`@explorer-core/shell/walletLogin`): MetaMask and Coinbase ask that extension, and no other
+  wallet in its place, to sign a new key for a day. The shell checks the signature is the connected
+  account's, keeps the identity in `sessionStorage` (that origin's `localStorage` is read by every
+  page it serves) and loads the page again as a return from sign-in, so the sign-in holds for that
+  tab and no other. There SIGN_IN and AUTH_BROWSER_OPEN {method} mark the request though no browser
+  opens. The other methods, the email code's hand-over to the sign-in page, a wallet that is not
+  there, a declined or failed request and one the wallet leaves unanswered for 3 minutes leave the
+  methods screen up with a toast saying which, AUTH_ERROR {error: `wallet sign-in: <code>`}. An
+  email code is sent and checked in the HUD (the web shell or the bridge scene makes
   the thirdweb calls) and its account signs in as fully_registered. COMEBACK (after a failed stored
   sign-in), ACCOUNT_GUEST_CREATE, AUTH_BROWSER_OPEN, AUTH_SUCCESS {login_type}, AUTH_ERROR
   {error}. `Guest Wallet Creation` wraps the

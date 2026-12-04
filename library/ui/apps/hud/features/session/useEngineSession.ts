@@ -15,7 +15,8 @@ import { PLATFORM_BANNED_REFUSAL, type UiSound, type EngineViewportRegion, type 
 import { clickButton, screenViewed, sessionId, track, trackPreAuth } from '@explorer-core/lib/analytics'
 import { listenForShellCommerce, trackShop } from '@explorer-core/features/shop/commerceAnalytics'
 import { useStoredProfile } from '../login/useStoredProfile'
-import { inShell, postToShell } from '@explorer-core/lib/shell'
+import { walletLoginFailure } from './walletLoginError'
+import { inShell, onShellMessage, postToShell } from '@explorer-core/lib/shell'
 import { storedLoginType, type LoginType } from '@explorer-core/features/session/sessionAnalytics'
 import type { InteractableArea } from '../../lib/hudInset'
 import type { FatalError } from '@explorer-core/features/error/fatalError'
@@ -5343,10 +5344,23 @@ export function useEngineSession(createDriver: () => LoginDriver, host: SessionH
     window.addEventListener('pageshow', shown)
     return () => window.removeEventListener('pageshow', shown)
   }, [])
+  // Where its origin has no sign-in page the shell signs in with the browser wallet instead of
+  // leaving, and loads the page again once signed in. It answers only when that came to nothing,
+  // a wallet that never answered included: the methods are offered again.
+  useEffect(() => {
+    if (!inShell) return
+    return onShellMessage('bevy-shell:auth-login-failed', (m) => {
+      const failure = walletLoginFailure(m.code)
+      leavingForAuth.current = false
+      screenViewed('AUTH_ERROR', { error: `wallet sign-in: ${failure.code}` })
+      showToast(failure.message, { tone: 'error' })
+    })
+  }, [])
 
   // Fresh sign-in (or signing in with a different account). Web: bounce to the same-domain
   // auth site, which writes the identity back to this origin's localStorage and redirects
-  // here. Native (the driver has loginNew): that redirect would resolve against cef:// and
+  // here; on an origin without that site the shell signs in with the browser wallet itself.
+  // Native (the driver has loginNew): that redirect would resolve against cef:// and
   // 404 into the asset server — instead run the engine's remote-wallet flow, which opens the
   // auth site in the user's EXTERNAL browser and streams back a verification code to show.
   // The auth runs now (not deferred like Jump in — it needs the user at the code panel);
