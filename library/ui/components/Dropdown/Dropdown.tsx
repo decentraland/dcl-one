@@ -210,7 +210,7 @@ function FigmaDropdown<T extends string = string>(props: WithoutAppearance<Dropd
   const trigger = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const { active, setActive, chosen, chosenOptions, open, enabled, show, close, choose, keyDown, optionId } =
-    useDropdownInteraction(
+    useDropdownInteraction<T, DropdownOption<T>>(
       options,
       multiple ? { multiple, value, onChange } : { multiple, value, onChange },
       { disabled, id }
