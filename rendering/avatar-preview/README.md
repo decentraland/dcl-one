@@ -128,7 +128,13 @@ device exists and its frames run), `load {renderer: "bevy"}`, `error`, `emote_ev
 the content is resolved while the engine starts, and its errors wait for `started`. An `error`
 before `started` is a start failure: the module did not load, `start()` threw, or the render device
 could not be created, and `started` never follows. An `error` after `started` is a content or
-runtime error (a model that fails, a failed profile lookup). `controller_request` dispatched to `scene`
+runtime error (a model that fails, a failed profile lookup). When the previewed item's own model
+(a wearable shown on its own, or the emote being previewed) fails to load, `error` ("the requested
+item's model could not be loaded: <urn>", or "the requested emote's ...") comes in place of that
+update's `load`; `getMetrics` then rejects as with no item, `getScreenshot` still answers, and a
+later `update` with a good model loads as usual. A model that is still loading is waited for. A worn
+wearable whose model fails (one of a profile's, not the previewed item) is left out and its
+category falls back to the body's default, and `load` follows. `controller_request` dispatched to `scene`
 (`getScreenshot`, `getMetrics`, `changeZoom`, `panCamera`, `changeCameraPosition`,
 `setUsername`, `cleanup`), `emote` (`play`, `stop`, `isPlaying`, sound getters) and
 `physics`, with `controller_response` back. Profiles resolve on the page through

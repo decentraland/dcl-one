@@ -1055,3 +1055,29 @@ for (const [name, open] of [
     assert.equal(after.some((command) => command.op === 'view'), false);
   });
 }
+
+// --- a previewed item whose model fails ---
+
+test("the item's emote reaches the engine as the item, so a model of it that fails is an error", async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true');
+  await page.boot();
+  await page.update({ blob: { id: 'draft-emote', name: '', description: '', image: '', thumbnail: '', i18n: [],
+    emoteDataADR74: { category: 'dance', tags: [], loop: false,
+      representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale', 'urn:decentraland:off-chain:base-avatars:BaseFemale'], mainFile: 'emote.glb',
+        contents: [{ key: 'emote.glb', url: 'https://files.invalid/emote.glb' }] }] } } });
+  const played = page.commands.filter((command) => command.op === 'emote');
+  assert.equal(played.at(-1).item, true);
+  // the engine's error for it comes in place of `load`, and the next good model loads on the same page
+  page.engine({ type: 'error', message: "the requested emote's model could not be loaded: urn:example" });
+  await page.update({});
+  page.engine({ type: 'load' });
+  assert.deepEqual(lifecycle(page), ['ready', 'started', 'error', 'load']);
+});
+
+test('an emote the page names is not the item', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, '&emote=dance');
+  await page.boot();
+  const played = page.commands.filter((command) => command.op === 'emote');
+  assert.equal(played.length, 1);
+  assert.equal(played[0].item, false);
+});

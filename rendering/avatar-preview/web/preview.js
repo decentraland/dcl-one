@@ -775,7 +775,8 @@ async function apply() {
       || (o.disableDefaultEmotes ? null : await emoteUrn(o.emote, modeOf(o) === 'builder', peer));
     if (urn) {
       state.emote.urn = urn;
-      command({ op: 'emote', urn, loop: false });
+      // `item`: the emote is the previewed item, whose model failing is an `error` in place of `load`
+      command({ op: 'emote', urn, loop: false, item: !!itemEmote && urn === itemEmote });
     } else if (state.emote.urn) {
       // an update that no longer names an emote: the engine keeps playing the last one until told
       state.emote.urn = null;
