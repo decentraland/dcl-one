@@ -217,8 +217,10 @@ export interface ShopNameOperation extends ShopOperationBase {
   /**
    * What the buyer chose from its success dialog: a registered NAME (`live`) to wear as the avatar's name
    * (`assignName`), or a rehearsed one (`simulation`) to see over the avatar here, saved nowhere (`previewName`).
+   * `credits`: a mainnet NAME's review ended for Credits (picked, or the only way that pays), which the HUD buys as it
+   * buys a NAME with Credits.
    */
-  next?: 'assignName' | 'previewName'
+  next?: 'assignName' | 'previewName' | 'credits'
   cart?: undefined
 }
 
@@ -388,6 +390,7 @@ export function parseOperationEvent(message: Record<string, unknown>): ShopOpera
   }
   if (typeof name !== 'string' || !NAME.test(name) || !Array.isArray(items) || items.length !== 0 || cart !== undefined || cartReceipt !== undefined || !isNamesMode(mode)) return null
   if (mode === 'simulation' && typeof txHash === 'string') return null
-  if (next !== undefined && !(succeeded && ((mode === 'live' && next === 'assignName') || (mode === 'simulation' && next === 'previewName')))) return null
+  if (next !== undefined && !(succeeded && ((mode === 'live' && next === 'assignName') || (mode === 'simulation' && next === 'previewName'))) &&
+      !(mode === 'live' && state === 'cancelled' && next === 'credits')) return null
   return { ...base, items: [], name, mode, ...(hold ? { hold } : {}), ...(retry ? { retry } : {}), ...(next ? { next: next as ShopNameOperation['next'] } : {}) }
 }

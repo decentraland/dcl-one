@@ -193,7 +193,8 @@ export interface ShopPurchase {
  * (its dialog is what the buyer sees, so the page sends them nowhere else); `unavailable`, the shell refused
  * otherwise or didn't answer, for the page to offer the web Shop instead.
  */
-export type ShopOpening = 'opened' | 'busy' | 'unavailable'
+/** `credits`: a mainnet NAME's review went straight to Credits (no MANA that pays it): buy it with Credits. */
+export type ShopOpening = 'opened' | 'busy' | 'unavailable' | 'credits'
 
 /**
  * What a request to open a purchase that failed with `e` came to: busy by SHOP_BUSY's code, or, from a shell from
@@ -211,6 +212,8 @@ export interface ShopNameActions {
   observed?: ObservedNamePurchases
   /** A simulated NAME's PREVIEW ON AVATAR, by `buyer`: show it over the avatar here, saving nothing. */
   onPreviewName?(name: string, buyer: string | null): void
+  /** A mainnet NAME's review the buyer ended for Credits: buy that NAME with Credits. */
+  onCreditsName?(name: string): void
 }
 
 /**
@@ -362,6 +365,7 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
           void queryClient.invalidateQueries({ queryKey: ['shop', 'names', 'availability', 1, op.name.toLowerCase()] })
         }
         if (op.mode === 'simulation' && op.next === 'previewName' && once(`${op.operation}:previewName`)) nameActions.current.onPreviewName?.(op.name, op.buyer)
+        if (op.mode === 'live' && op.next === 'credits' && once(`${op.operation}:credits`)) nameActions.current.onCreditsName?.(op.name)
         return
       }
       // Bought: the balance and the listings' supply changed. Once, as the purchase succeeds.
@@ -439,8 +443,8 @@ export function useShopPurchase(onBackpack: () => void, names: ShopNameActions =
     if (!inShell) return 'unavailable'
     const request: ShopBuyNameRequest = { v: SHOP_PROTOCOL, name, ...(mode === 'live' ? { method: 'mana', mode, ...(operation ? { operation } : {}) } as const : { method: 'credits', mode } as const), ...(input ? { input } : {}) }
     try {
-      versioned(await shellRequest<ShopOperation>(SHOP_METHODS.buyName, request, BUY_TIMEOUT_MS))
-      return 'opened'
+      const answer = versioned(await shellRequest<ShopOperation>(SHOP_METHODS.buyName, request, BUY_TIMEOUT_MS))
+      return answer?.name !== undefined && answer.mode === 'live' && answer.next === 'credits' ? 'credits' : 'opened'
     } catch (e) {
       return failedOpening(e, 'NAME purchase', queryClient.getQueryData(purchaseQueries.capabilities().queryKey))
     }

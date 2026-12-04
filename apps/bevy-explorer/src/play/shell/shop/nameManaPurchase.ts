@@ -10,7 +10,7 @@ import { NAME_PRICE_WEI } from '@shop/names/name'
 import { SHOP_EVENT, shopBusy, type ShopBuyNameRequest, type ShopOperationEvent, type ShopOperationState } from '@dcl/one-ui/apps/shop/shopProtocol'
 import { checkNameEvidence, readNameOwnership, sendNameHandoff, type NameReadRpc } from './nameManaGuard'
 import { type HashClaim, holdsName, type ExitBasis, InsufficientNameApproval, NameSenderUnavailable, NameJournalError, nameManaJournal, nameSnapshot, nameState, type NameRecord } from './nameManaJournal'
-import type { DialogSlot } from './purchase'
+import type { DialogSlot, ShellPurchaseItem } from './purchase'
 
 type Evidence = Awaited<ReturnType<typeof checkNameEvidence>>
 
@@ -29,6 +29,8 @@ type Context = {
   post(event: ShopOperationEvent): void
   id(): string
   now(): number
+  /** The NAME's price in whole Credits and the buyer's Credits, for Choose your payment method; null where unread. */
+  credits?(buyer: string): Promise<{ price: number | null; balance: number | null }>
 }
 
 export function productionNameManaBuild() {
@@ -264,12 +266,12 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       if (journal.allowsWeb(saved)) return 'You can buy this NAME on the website. We keep following the original request here.'
       return ambiguous ?? 'You ended this checkout. This NAME stays on hold while we follow the original request.'
     }
-    if (!last.hash && refusals.has(last.id)) return 'This request never reached your wallet. Check again to save that.'
+    if (!last.hash && refusals.has(last.id)) return 'This request never reached your wallet. Check now to save that.'
     if (ambiguous) return ambiguous
     if (!last.hash) return 'We couldn’t confirm this request went out.'
     if (checked === 'missing') return 'Ethereum returned no receipt for this transaction.'
-    if (checked === 'unfinalized') return 'This transaction was found and is awaiting Ethereum finality.'
-    if (checked === 'pending') return 'We couldn’t verify the Ethereum response. Check again.'
+    if (checked === 'unfinalized') return 'Ethereum found this transaction and is still confirming it.'
+    if (checked === 'pending') return 'We couldn’t verify the Ethereum response. Check now to try again.'
     return last.step === 'approve' ? 'We’re checking your Ethereum approval.' : 'We’re checking your NAME registration on Ethereum.'
   }
   return {
@@ -379,10 +381,16 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
               }
             })
           }
-          const message = unboundAnswer ? 'Your wallet returned a transaction hash. Check again to retry saving it and check the receipt.'
-            : anotherSender ? 'Open this NAME in the Explorer tab that sent the wallet request, or check again here after it saves the result.' : pendingMessage(saved, checked)
+          const message = unboundAnswer ? 'Your wallet returned a transaction hash. Check now to retry saving it and check the receipt.'
+            : anotherSender ? 'Open this NAME in the Explorer tab that sent the wallet request, or check here after it saves the result.' : pendingMessage(saved, checked)
+          // The ordinary wait, a bound transaction Ethereum hasn't finalized yet: the dialog's own words and spinner.
+          const waiting = !unboundAnswer && !anotherSender && !saved.released && last.hash !== null && (checked === undefined || checked === 'unfinalized')
           const exit = anotherSender || !basis ? undefined : !saved.released ? warn : journal.allowsWeb(saved) ? undefined : allowWeb
-          ctx.slot.show(op, { step: 'namePending', message, nameTransaction: { step: last.step, hash: last.hash ?? unboundAnswer?.hash ?? null, name, buyer }, ...(saved.released ? { ended: true as const } : {}) }, {
+          ctx.slot.show(op, {
+            step: 'namePending', ...(waiting ? {} : { message }),
+            nameTransaction: { step: last.step, hash: last.hash ?? unboundAnswer?.hash ?? null, name, buyer, ...(last.step === 'approve' || saved.handoffs.length === 2 ? { total: 2 as const } : {}) },
+            ...(saved.released ? { ended: true as const } : {})
+          }, {
             onClose: close, onCheckAgain: () => void check().catch(() => say('Reopen the Shop to check your pending NAME purchase.')),
             ...(exit ? { onEndCheckout: exit } : {})
           })
@@ -391,10 +399,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
             if (active()) ctx.slot.show(op, { step: 'nameApproved', name, buyer }, { onClose: close, onEndCheckout: endCheckout })
           }
         } else if (op.state === 'succeeded') {
-          const hash = saved.handoffs.at(-1)!.hash!
-          ctx.slot.show(op, { step: 'nameMana', name, buyer, result: 'registered', hash }, { onClose: close })
-          const balance = await ctx.balance(buyer).catch(() => undefined)
-          if (active() && balance !== undefined) ctx.slot.show(op, { step: 'nameMana', name, buyer, result: 'registered', hash, balance }, { onClose: close })
+          ctx.slot.show(op, { step: 'success', items: [nameItem(0)] }, { onClose: close })
         } else {
           say(op.state === 'failed' ? 'The Ethereum transaction failed. A network fee may have been charged.' : 'Registration cancelled. Any previous MANA approval may still be active.')
         }
@@ -405,9 +410,10 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       }
       async function review() {
         await allowed()
-        const [{ balance }, chain] = await Promise.all([terms(buyer, name), readChainId(provider!)])
-        if (!active()) return
         const approved = record && nameState(record) === 'reviewing'
+        const [{ balance }, chain, credits] = await Promise.all([terms(buyer, name), readChainId(provider!),
+          approved ? null : ctx.credits?.(buyer).catch(() => null) ?? null])
+        if (!active()) return
         const handlers = { onClose: close, ...(approved ? { onEndCheckout: endCheckout } : {}) }
         if (chain !== CHAIN.ETHEREUM) {
           const view = approved ? { step: 'nameApproved' as const, name, buyer }
@@ -419,7 +425,30 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           })
           return
         }
-        ctx.slot.show(op, { step: 'nameMana', name, buyer, balance, enough: balance >= NAME_PRICE_WEI }, { ...handlers, onConfirm: () => void confirm() })
+        // An approval already confirmed for this checkout: what is left is the registration.
+        if (approved) {
+          ctx.slot.show(op, { step: 'nameApproved', name, buyer }, { ...handlers, onConfirm: () => void confirm() })
+          return
+        }
+        // Ethereum MANA is offered only where it pays the NAME; otherwise the buyer goes straight to Credits.
+        if (balance < NAME_PRICE_WEI) return toCredits()
+        const price = credits?.price ?? null, have = credits?.balance ?? null
+        ctx.slot.show(op, {
+          step: 'method', items: [nameItem(price ?? 0)],
+          credits: { price, balance: have, pays: price != null && have != null && have >= price },
+          mana: { price: NAME_PRICE_WEI, balance, pays: true, network: 'ethereum' }
+        }, { onClose: close, onPay: method => method === 'mana' ? void confirm() : toCredits(true) })
+      }
+      const nameItem = (credits: number): ShellPurchaseItem => ({ kind: 'name', name, creator: '', rarity: '', credits })
+      // Credits, picked here or the only way that pays: the HUD buys it as it does a NAME with Credits (its simulation, or
+      // the web Shop). Picked later, it hears so as an event; at once, in this request's answer.
+      let toCreditsNow = false
+      function toCredits(picked = false) {
+        if (!active()) return
+        op.state = 'cancelled'
+        if (picked) ctx.post({ v: 1, type: SHOP_EVENT, buyer, name, mode: 'live', operation: id, items: [], state: 'cancelled', next: 'credits' })
+        else toCreditsNow = true
+        close()
       }
       async function report(saved: NameRecord) {
         publish(saved)
@@ -496,7 +525,7 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
           return nameSnapshot(record)
         }
         await review()
-        return { v: 1 as const, buyer, name, mode: 'live' as const, operation: id, items: [] as [], state: op.state }
+        return { v: 1 as const, buyer, name, mode: 'live' as const, operation: id, items: [] as [], state: op.state, ...(toCreditsNow ? { next: 'credits' as const } : {}) }
       } catch (e) {
         if (ctx.slot.holds(op)) close()
         throw e

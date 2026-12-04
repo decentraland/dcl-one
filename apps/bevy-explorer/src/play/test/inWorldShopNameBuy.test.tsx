@@ -62,11 +62,11 @@ let balanceReads = 0
  * a shell from before codes), and BUY NAME refused when said, or busy (`busy`, SHOP_BUSY's coded answer unless
  * said) once `busyAfter` of them have opened (their dialog is up).
  */
-function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: number; busy?: () => Error; codedErrors?: boolean; status?: unknown[]; legacyJournal?: boolean; readJournal?: () => Promise<unknown> } = {}): void {
+function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: number; busy?: () => Error; codedErrors?: boolean; status?: unknown[]; legacyJournal?: boolean; readJournal?: () => Promise<unknown>; ethereumMana?: 'selector' | 'credits' } = {}): void {
   let opened = 0
   shell.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'shop.capabilities') {
-      return { v: 1, buyer: BUYER, wallet: 'web3', credits: true, marketplace: false, ...(namesMode ? { namesMode } : {}), ...(opts.codedErrors === false ? {} : { codedErrors: true }) }
+      return { v: 1, buyer: BUYER, wallet: 'web3', credits: true, marketplace: false, ...(namesMode ? { namesMode } : {}), ...(opts.codedErrors === false ? {} : { codedErrors: true }), ...(opts.ethereumMana ? { nameEthereumMana: true } : {}) }
     }
     if (method === 'shop.balance') {
       balanceReads++
@@ -76,6 +76,7 @@ function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: n
       if (opts.refuse) throw new Error('NAMEs are not bought here')
       if (opts.busyAfter != null && opened >= opts.busyAfter) throw (opts.busy ?? shopBusy)()
       opened++
+      if (params?.mode === 'live' && opts.ethereumMana === 'credits') return { v: 1, operation: 'n1', buyer: BUYER, state: 'cancelled', items: [], name: params?.name, mode: 'live', next: 'credits' }
       return { v: 1, operation: 'n1', buyer: BUYER, state: 'reviewing', items: [], name: params?.name, mode: params?.mode }
     }
     if (method === 'shop.nameStatus' && !opts.legacyJournal) return opts.readJournal?.() ?? { v: 1, buyer: BUYER, operations: [] }
@@ -281,6 +282,21 @@ describe('CLAIM NAME in the web shell', () => {
       await waitFor(() => expect(open).toHaveBeenCalledWith(expect.stringContaining('/shop/names?name=Carolo'), '_blank', 'noopener'))
       expect(buyNames()).toEqual([])
     }
+  })
+
+  it.each(['selector', 'credits'] as const)('asks the shell first when the wallet can pay a NAME with Ethereum MANA: %s', async answer => {
+    serve()
+    answerShell(undefined, { ethereumMana: answer })
+    renderShop()
+    await claimName()
+    await waitFor(() => expect(shell.request).toHaveBeenCalledWith('shop.buyName', expect.objectContaining({ name: 'Carolo', method: 'mana', mode: 'live' })))
+    if (answer === 'selector') {
+      // The shell shows Choose your payment method; the HUD leaves the web alone until the buyer picks Credits there.
+      expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
+      await waitFor(() => expect(shell.handlers.has(SHOP_EVENT)).toBe(true))
+      nameEvent({ mode: 'live', state: 'cancelled', next: 'credits' })
+    }
+    expect(await screen.findByText('You will be redirected to the web Shop')).toBeVisible()
   })
 
   it('narrows only the holds present in a fresh journal and rechecks on web Continue', async () => {
