@@ -1,7 +1,7 @@
 // The local player's locomotion effects: dust where a jump leaves the ground and where a fall lands, a ring where an
 // air jump starts, dust at the foot of each footstep, and the glider's wind. The scene finds the events in
-// its own movement model and draws them with the SDK's ParticleSystem, from a fixed set of emitters that cost nothing
-// while they wait.
+// its own movement model and draws the dust and the ring with the SDK's ParticleSystem and the wind with tweened boxes,
+// from a fixed set of emitters and boxes that cost nothing while they wait.
 import {
   AvatarAnchorPointType, AvatarAttach, AvatarMovementInfo, EasingFunction, engine, Entity, Material, MeshRenderer, ParticleSystem,
   PBParticleSystem, PBParticleSystem_BlendMode, PBParticleSystem_PlaybackState, PBParticleSystem_SimulationSpace,
@@ -181,13 +181,10 @@ export class BurstEmitters implements Emitter {
 // leans back, 50 degrees above the avatar's back, so the dust rises and trails behind it.
 const UP = Quaternion.fromEulerDegrees(-90, 0, 0);
 export const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
-// the glider wind's soft dot
-const SOFT_DOT = { src: 'assets/textures/dust.png' };
 // the dust's and the ring's lump: a solid core half its size and a soft edge, still half opaque across three quarters
 // of it (tools/textures.ts)
 const LUMP = { src: 'assets/textures/lump.png' };
-// white, turning a light blue over the particles' lifetime, and fading out or to half opaque
-const FADE_OUT = { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0) };
+// white, turning a light blue over the particles' lifetime, and fading to half opaque
 const TO_HALF = { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0.5) };
 
 // A puff of dust: two lumps, and three more at even odds each, of 0.16 to 0.34 m, half opaque across 0.12 to 0.26 m.
@@ -334,94 +331,10 @@ export class LocomotionVfx {
 
 // m/s: the glider throws wind while it glides faster than this across the ground.
 export const GLIDER_WIND_SPEED = 1;
-// m: the wind emitter's height above the feet, below the glider's wing (GLIDER_RIBBONS.wing).
-export const GLIDER_WIND_HEIGHT = 2;
-
-// Points of 0.05 to 0.09 m thrown back at 5 m/s, 10 a second, from a line 3.5 m long across the avatar, living 1.2 s
-// and fading from half opaque. They move with the avatar (local space): while it glides at about 5 m/s they hang
-// nearly still in the air behind it.
-export const GLIDER_WIND: PBParticleSystem = {
-  rate: 10,
-  loop: true,
-  maxParticles: 16,
-  lifetime: 1.2,
-  initialSize: { start: 0.05, end: 0.09 },
-  initialVelocitySpeed: { start: 5, end: 5 },
-  colorOverTime: { start: Color4.create(1, 1, 1, 0.53), end: Color4.create(1, 1, 1, 0) },
-  texture: SOFT_DOT,
-  blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
-  simulationSpace: PBParticleSystem_SimulationSpace.PSS_LOCAL,
-  // a box throws along the emitter's forward
-  shape: { $case: 'box', box: { size: { x: 3.5, y: 0.05, z: 0.05 } } },
-};
-// The emitter faces back: it throws the wind behind the glider.
+// The wing's entity faces back: the streaks grow behind the glider.
 const BACK = Quaternion.fromEulerDegrees(0, 180, 0);
 
-// The glider's wind: one looping emitter 2 m above the feet, on an entity the engine attaches to the avatar's position, so it
-// follows the avatar. It emits while the avatar glides faster than GLIDER_WIND_SPEED across the
-// ground. Once it stops emitting, it stops playing when its last particles are gone: a playing emitter costs the engine
-// a simulation step every frame, even with no particles.
-export class GliderWind implements Wind {
-  emitter: Entity | undefined;
-  // s: when the last particles are gone, while the emitter plays without emitting
-  private fadedAt: number | undefined = undefined;
-
-  init() {
-    const avatar = engine.addEntity();
-    AvatarAttach.create(avatar, { anchorPointId: AvatarAnchorPointType.AAPT_POSITION });
-    this.emitter = engine.addEntity();
-    Transform.create(this.emitter, { parent: avatar, position: { x: 0, y: GLIDER_WIND_HEIGHT, z: 0 }, rotation: BACK });
-    ParticleSystem.create(this.emitter, { ...GLIDER_WIND, active: false, playbackState: PBParticleSystem_PlaybackState.PS_STOPPED });
-  }
-
-  // A tick at `now` s: whether the avatar glides, and its speed across the ground in m/s.
-  update(now: number, gliding: boolean, horizontalSpeed: number) {
-    if (this.emitter === undefined) return;
-    const blowing = gliding && horizontalSpeed > GLIDER_WIND_SPEED;
-    const particles = ParticleSystem.get(this.emitter);
-    const playing = particles.playbackState !== PBParticleSystem_PlaybackState.PS_STOPPED;
-    if (blowing) {
-      if (!playing || particles.active !== true) {
-        const mutable = ParticleSystem.getMutable(this.emitter);
-        mutable.active = true;
-        mutable.playbackState = PBParticleSystem_PlaybackState.PS_PLAYING;
-      }
-    } else if (playing) {
-      if (particles.active === true) {
-        ParticleSystem.getMutable(this.emitter).active = false;
-        this.fadedAt = now + (GLIDER_WIND.lifetime ?? 0);
-      } else if (this.fadedAt !== undefined && now >= this.fadedAt) {
-        ParticleSystem.getMutable(this.emitter).playbackState = PBParticleSystem_PlaybackState.PS_STOPPED;
-        this.fadedAt = undefined;
-      }
-    }
-  }
-}
-
-// ---------------------------------------------------------------- alternatives on trial
-
-// The air jump's ring as a texture, the alternative to the points: one particle that lies flat (across the cone's
-// axis, turned up), ring.png, whose ring sits at RING_TEXTURE_PEAK of the quad's half-size. It grows from 0.36 to 1.2 m
-// across in 0.18 s and fades out over its 0.2 s.
-export const RING_TEXTURE_PEAK = 0.9;
-export const RING_TEXTURE: BurstEffect = {
-  particles: {
-    ...RING_PARTICLES,
-    maxParticles: 1,
-    initialSize: { start: 0.4, end: 0.4 },
-    sizeOverTime: { start: 1, end: 3.6 },
-    initialVelocitySpeed: { start: 0, end: 0 },
-    colorOverTime: FADE_OUT,
-    texture: { src: 'assets/textures/ring.png' },
-    billboard: false,
-    shape: { $case: 'point', point: {} },
-    bursts: { values: [{ time: 0, count: 1 }] },
-  },
-  rotation: UP,
-  poolSize: RING.poolSize,
-};
-
-// The glider's wind as ribbons, the alternative to the points: thin streaks, three a second while the avatar glides
+// The glider's wind: thin streaks, three a second while the avatar glides
 // faster than GLIDER_WIND_SPEED across the ground, three or four at once. Each starts 0.5 to 1 m behind a line 2 m across
 // the avatar at the glider's wing, 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to 5 m over half
 // its life and thins out over the rest, and lives 1.2 to 1.6 s. It moves with the avatar.
@@ -584,18 +497,18 @@ export function unseenParticles(particles: PBParticleSystem): WarmUpCopy {
   });
 }
 
-// The ribbons' warm-up copy, on trial with them: it goes with the ribbons, or joins EFFECT_WARM_UPS. // vfx-ab
-// m: an unseen ribbon's size, far under a pixel // vfx-ab
-export const UNSEEN_SIZE = 0.001; // vfx-ab
-// A ribbon streak, unseen: its box and material, far under a pixel. // vfx-ab
-export const unseenRibbon: WarmUpCopy = (entity) => { // vfx-ab
-  Transform.getMutable(entity).scale = Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE); // vfx-ab
-  MeshRenderer.setBox(entity); // vfx-ab
-  Material.setBasicMaterial(entity, ribbonMaterial()); // vfx-ab
-}; // vfx-ab
+// m: an unseen ribbon's size, far under a pixel
+export const UNSEEN_SIZE = 0.001;
+// A ribbon streak, unseen: its box and material, far under a pixel.
+export const unseenRibbon: WarmUpCopy = (entity) => {
+  Transform.getMutable(entity).scale = Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE);
+  MeshRenderer.setBox(entity);
+  Material.setBasicMaterial(entity, ribbonMaterial());
+};
 
-// The effects in use: the dust (the footsteps' too) and the ring share their shaders and texture; the wind has its own.
-export const EFFECT_WARM_UPS: WarmUpCopy[] = [unseenParticles(DUST.particles), unseenParticles(GLIDER_WIND)];
+// The effects: the dust (the footsteps' too) and the ring share their shaders and texture; the wind's streaks have
+// their own material.
+export const EFFECT_WARM_UPS: WarmUpCopy[] = [unseenParticles(DUST.particles), unseenRibbon];
 
 // The unseen copies, under `parent` (the player's entity, at its feet, in view), from now until WARM_UP_TIME after the
 // first tick that `inWorld`.

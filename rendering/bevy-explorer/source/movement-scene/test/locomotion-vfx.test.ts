@@ -8,11 +8,9 @@ import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
-  GLIDER_WIND, GLIDER_WIND_HEIGHT, GliderRibbons, GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents,
-  STEP_INTERVAL,
-  MovementTick, movementTick, playerInWorld, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, WARM_UP_TIME, warmUpEffects, Wind,
+  GliderRibbons, LocomotionVfx, MovementEventDetector, MovementEvents, MovementTick, movementTick, playerInWorld,
+  PublishedAnimation, RING, STEP_INTERVAL, UNSEEN_SIZE, WARM_UP_TIME, warmUpEffects, Wind,
 } from '../src/locomotion-vfx'
-import { UNSEEN_SIZE, unseenRibbon } from '../src/locomotion-vfx' // vfx-ab
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { FOOTSTEPS, stepTriggered } from '../src/index'
 import { lumpAlpha } from '../tools/textures'
@@ -507,96 +505,6 @@ test("a foot's two emitters play two puffs at a time: a third step on the same f
   assert.equal(puffing(right).length, 1)
 })
 
-// The glider wind's emitter state: stopped, or playing and emitting or not.
-function windOf(wind: GliderWind): 'stopped' | 'emitting' | 'fading' {
-  const { playbackState, active } = ParticleSystem.get(wind.emitter!)
-  if (playbackState === PBParticleSystem_PlaybackState.PS_STOPPED) return 'stopped'
-  assert.equal(playbackState, PBParticleSystem_PlaybackState.PS_PLAYING)
-  return active === true ? 'emitting' : 'fading'
-}
-
-test("the glider wind loops 2 m above the feet, behind the avatar, on an entity attached to the avatar's position", () => {
-  const wind = new GliderWind()
-  wind.init()
-  const { parent, position, rotation } = Transform.get(wind.emitter!)
-  assert.equal(AvatarAttach.get(parent!).anchorPointId, AvatarAnchorPointType.AAPT_POSITION)
-  assert.deepEqual(position, Vector3.create(0, GLIDER_WIND_HEIGHT, 0))
-  const throws = Vector3.rotate(Vector3.Forward(), rotation)
-  assert.ok(Vector3.distance(throws, Vector3.Backward()) < 1e-6, 'it throws the wind back')
-  const particles = ParticleSystem.get(wind.emitter!)
-  assert.equal(particles.loop, true)
-  assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_LOCAL, 'it moves with the avatar')
-  assert.equal(windOf(wind), 'stopped', 'it waits stopped')
-})
-
-test('the glider wind: 0.05 to 0.09 m points from a 3.5 m line, 10 a second, living 1.2 s from half opaque', () => {
-  assert.equal(GLIDER_WIND.rate, 10)
-  assert.deepEqual(GLIDER_WIND.initialSize, { start: 0.05, end: 0.09 })
-  assert.equal(GLIDER_WIND.lifetime, 1.2)
-  assert.equal(GLIDER_WIND.colorOverTime?.start?.a, 0.53)
-  assert.equal(GLIDER_WIND.colorOverTime?.end?.a, 0)
-  assert.ok(GLIDER_WIND.shape?.$case === 'box')
-  assert.equal(GLIDER_WIND.shape.box.size?.x, 3.5)
-})
-
-test('the glider wind blows only while the avatar glides faster than 1 m/s across the ground', () => {
-  const wind = new GliderWind()
-  wind.init()
-  wind.update(1, false, 8)
-  assert.equal(windOf(wind), 'stopped', 'not gliding')
-  wind.update(2, true, 1)
-  assert.equal(windOf(wind), 'stopped', 'gliding at 1 m/s')
-  wind.update(3, true, 1.1)
-  assert.equal(windOf(wind), 'emitting')
-  wind.update(4, true, 6)
-  assert.equal(windOf(wind), 'emitting')
-})
-
-test('once the glider wind stops blowing, its emitter plays on until its last particles are gone, then stops', () => {
-  const wind = new GliderWind()
-  wind.init()
-  wind.update(1, true, 6)
-  wind.update(10, true, 0.5) // too slow: the last particles leave now and live 1.2 s
-  assert.equal(windOf(wind), 'fading')
-  wind.update(11.19, false, 0)
-  assert.equal(windOf(wind), 'fading')
-  wind.update(11.2, false, 0)
-  assert.equal(windOf(wind), 'stopped')
-  wind.update(12, true, 6)
-  assert.equal(windOf(wind), 'emitting', 'it blows again')
-})
-
-test('the glider wind that blows again while it fades keeps playing', () => {
-  const wind = new GliderWind()
-  wind.init()
-  wind.update(1, true, 6)
-  wind.update(2, false, 6) // the glider closes
-  wind.update(3, true, 6)
-  assert.equal(windOf(wind), 'emitting')
-  wind.update(4, true, 6)
-  assert.equal(windOf(wind), 'emitting', 'the fade that started at 2 s does not stop it')
-})
-
-test("the air jump's ring as a texture: one flat particle whose ring grows to about 1.2 m across at 0.18 s", () => {
-  const { particles, rotation, poolSize } = RING_TEXTURE
-  assert.deepEqual(counts(particles), [1, 1])
-  assert.equal(particles.billboard, false)
-  assert.equal(particles.texture?.src, 'assets/textures/ring.png')
-  // the quad lies across the emitter's forward, turned up
-  assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Up()) < 1e-6, 'it lies flat')
-  assert.deepEqual(particles.initialVelocitySpeed, { start: 0, end: 0 })
-  const lifetime = particles.lifetime!
-  assert.equal(lifetime, 0.2)
-  const across = (t: number): number => {
-    const { start, end } = particles.sizeOverTime!
-    return particles.initialSize!.start * (start + (end - start) * t / lifetime) * RING_TEXTURE_PEAK
-  }
-  assert.ok(Math.abs(across(0) - 0.36) < 0.01, `${across(0)} m across at its start`)
-  assert.ok(Math.abs(across(0.18) - 1.2) < 0.05, `${across(0.18)} m across at 0.18 s`)
-  assert.equal(particles.colorOverTime?.end?.a, 0, 'it fades out')
-  assert.equal(poolSize, RING.poolSize)
-})
-
 // A random source that cycles through `values`.
 function cycle(values: number[]): () => number {
   let i = 0
@@ -779,18 +687,22 @@ function shaders(p: PBParticleSystem) {
   ])
 }
 
-test('every effect in use has an unseen copy that draws with its shaders and texture, transparent and emitting', () => {
+test("each effect has an unseen copy that draws as it does: particles transparent and emitting, a streak far under a pixel", () => {
   const copies = EFFECT_WARM_UPS.map((copy) => {
     const entity = engine.addEntity()
     Transform.create(entity)
     copy(entity)
-    return ParticleSystem.get(entity) as PBParticleSystem
+    return entity
   })
-  const warmed = new Set(copies.map(shaders))
-  for (const { particles } of [DUST, RING, FOOT_DUST, { particles: GLIDER_WIND }]) {
+  const particles = copies.flatMap((entity) => {
+    const copy = ParticleSystem.getOrNull(entity)
+    return copy === null ? [] : [copy as PBParticleSystem]
+  })
+  const warmed = new Set(particles.map(shaders))
+  for (const { particles } of [DUST, RING, FOOT_DUST]) {
     assert.ok(warmed.has(shaders(particles)), `no copy draws as ${shaders(particles)}`)
   }
-  for (const copy of copies) {
+  for (const copy of particles) {
     assert.equal(copy.initialColor?.start?.a, 0)
     assert.equal(copy.initialColor?.end?.a, 0)
     assert.equal(copy.loop, true)
@@ -798,26 +710,24 @@ test('every effect in use has an unseen copy that draws with its shaders and tex
     assert.equal(copy.playbackState, PBParticleSystem_PlaybackState.PS_PLAYING)
     assert.notEqual(copy.active, false)
   }
+  // the wind's streak: its box and material
+  const ribbons = new GliderRibbons()
+  ribbons.init()
+  const streak = ribbons.streaks[0].entity
+  const boxes = copies.filter((entity) => MeshRenderer.getOrNull(entity) !== null)
+  assert.equal(boxes.length, 1, "a copy of the wind's streak")
+  assert.deepEqual(Material.get(boxes[0]), Material.get(streak))
+  assert.deepEqual(MeshRenderer.get(boxes[0]), MeshRenderer.get(streak))
+  assert.deepEqual(Transform.get(boxes[0]).scale, Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE))
+  assert.ok(UNSEEN_SIZE <= 0.001)
 })
-
-test("an unseen ribbon is a streak's box and material, far under a pixel", () => { // vfx-ab
-  const ribbons = new GliderRibbons() // vfx-ab
-  ribbons.init() // vfx-ab
-  const entity = engine.addEntity() // vfx-ab
-  Transform.create(entity) // vfx-ab
-  unseenRibbon(entity) // vfx-ab
-  assert.deepEqual(Material.get(entity), Material.get(ribbons.streaks[0].entity)) // vfx-ab
-  assert.deepEqual(MeshRenderer.get(entity), MeshRenderer.get(ribbons.streaks[0].entity)) // vfx-ab
-  assert.deepEqual(Transform.get(entity).scale, Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE)) // vfx-ab
-  assert.ok(UNSEEN_SIZE <= 0.001) // vfx-ab
-}) // vfx-ab
 
 test('the warm-up copies play under the player from the start, until WARM_UP_TIME after its first tick in the world', async () => {
   let inWorld = false
   const entities = warmUpEffects(engine.PlayerEntity, EFFECT_WARM_UPS, () => inWorld)
   assert.equal(entities.length, EFFECT_WARM_UPS.length)
   for (const entity of entities) assert.equal(Transform.get(entity).parent, engine.PlayerEntity)
-  const present = () => entities.filter((e) => ParticleSystem.getOrNull(e) !== null).length
+  const present = () => entities.filter((e) => Transform.getOrNull(e) !== null).length
   // the realm loads: the scene ticks with the player out of the world, where the engine draws none of its particles
   await engine.update(WARM_UP_TIME * 2)
   await engine.update(1)

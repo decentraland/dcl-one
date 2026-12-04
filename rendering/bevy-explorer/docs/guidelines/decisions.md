@@ -1565,29 +1565,20 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The puff is the jump's: one lifetime of 0.2 s and flat lumps, not dust meshes.
   - The puff starts under the foot's bone, at most 0.1 m below it and not below the player's
     feet, where unity-explorer's starts at the ground a cast finds under the animated foot.
-- **The glider's wind is points without trails.** The movement scene throws the local player's
-  glider wind with the SDK `ParticleSystem` (`movement-scene/src/locomotion-vfx.ts`), unity-explorer's
-  rate, speed and sizes (10 a second, 5 m/s, 0.05 to 0.09 m) along a 3.5 m line across the avatar,
-  in local space as unity-explorer's are. Differences:
-  - unity-explorer draws only the particles' trails; the SDK particle system has no trails, so the
-    wind is soft dots that fade out over their life.
-  - A particle system has one lifetime: the points live 1.2 s, where unity-explorer's live 0.8 to
-    1.6 s. They start half opaque and fade out, where unity-explorer's fade in to about half and out.
+- **The glider's wind is tweened streaks, not particle trails.** The movement scene draws the
+  local player's glider wind (`movement-scene/src/locomotion-vfx.ts`) as thin boxes under an entity
+  attached to the avatar, so they move with it, as unity-explorer's local-space trails do. Three
+  start a second while the avatar glides faster than 1 m/s across the ground, 0.5 to 1 m behind a
+  2 m line at the glider's wing, 2.6 m above the feet; each grows back to 3 to 5 m over half its
+  life with a `Tween` and thins out over the rest, living 1.2 to 1.6 s. Differences:
+  - The SDK particle system has no trails. unity-explorer emits 10 particles a second and draws
+    only their trails, which show three or four streaks at the wing's height; the scene draws
+    those streaks.
+  - Each streak is straight, takes its alpha (0 at its ends, 0.5 in its middle) from a texture
+    along it and fades by thinning, where unity-explorer's trails follow their particles' slight
+    noise and fade by colour over the particle's life.
   - The wind blows above 1 m/s across the ground, not 1 m/s in any direction, so a glider sinking
     straight down throws none.
-  - The emitter sits 2 m above the avatar's feet and throws straight back, not from the glider
-    prop's wing, which exists only in the clips.
-  - The scene also has a ribbons alternative, on trial against the points: thin boxes, three a
-    second, that start 0.5 to 1 m behind a 2 m line at the glider's wing, 2.6 m above the feet,
-    grow back to 3 to 5 m over half their life with a `Tween` and thin out over the rest, living
-    1.2 to 1.6 s. unity-explorer emits 10 a second, but its trails show three or four streaks at
-    the wing's height; ten boxes a second showed twice as many, shorter, below it. Each streak is
-    straight, takes its alpha (0 at its ends, 0.5 in its middle) from a texture along it and fades
-    by thinning, where unity-explorer's trails follow their particles' slight noise and fade by
-    colour over the particle's life.
-  - The air jump's ring also has a texture alternative on trial: one flat particle whose ring
-    grows and fades, which shows thin when seen from its height, where unity-explorer's 20
-    particles on a circle show from every side.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left
