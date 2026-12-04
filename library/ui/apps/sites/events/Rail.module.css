@@ -4,6 +4,7 @@
 
 .track {
   display: flex;
+  isolation: isolate;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
   scroll-behavior: smooth;

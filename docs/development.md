@@ -361,8 +361,8 @@ file reaches.
 Linux jobs run on `ubuntu-26.04` unless they compile the explorer natively or test what
 they compiled. Those run on `ubuntu-24.04`. The uuav runtime set is a Nix build, so its
 libraries do not come from the runner image; its macOS leg runs on `macos-26`. The headless
-server package for Linux and the headless smoke test build on
-`ubuntu-22.04`, so that package needs glibc 2.35 or newer. macOS jobs run on `macos-15`,
+server packages for Linux and the headless smoke test build on
+`ubuntu-22.04` (ARM64 on `ubuntu-22.04-arm`), so those packages need glibc 2.35 or newer. macOS jobs run on `macos-15`,
 Windows jobs on `windows-2025`; `xlarge` and `16core` where the explorer's test suite and
 headless packages need them. The Creator Hub jobs that hold a write permission or a secret
 keep `ubuntu-latest`, `macos-latest` and `windows-latest`. Its other Linux jobs run on
@@ -414,6 +414,7 @@ policy (`library/ui/figma/test/workflows.test.ts`).
 | `RUNNER_LINUX_X86_UBUNTU_24_04` | `ubuntu-24.04` | 4 | bevy-explorer-ci (2), bevy-explorer-scenes, creator-hub-e2e |
 | `RUNNER_LINUX_X86_UBUNTU_24_04_16CORE` | `ubuntu-24.04-16core` | 3 | bevy-explorer-ci (3) |
 | `RUNNER_LINUX_X86` | `ubuntu-26.04` | 55 | apis-sites-compile (2), apis-sites-images (4), bevy-explorer-ci (6), bevy-explorer-ci-status (3), bevy-explorer-e2e, bevy-explorer-headless, bevy-explorer-images (2), bevy-explorer-scenes, cast-presenter, creator-hub-asset-packs (2), creator-hub-build, creator-hub-ci (2), creator-hub-inspector, creator-hub-lint, creator-hub-tests, creator-hub-typechecking, development (7), gateway-images, message-router, protocol, rust-deps, scene-insights-images (2), sdk (3), sdk-release, social-captures, social-voice-release, structure (2), ui-library (3), uuav |
+| `RUNNER_LINUX_ARM_UBUNTU_22_04` | `ubuntu-22.04-arm` | 1 | bevy-explorer-headless-build |
 | `RUNNER_LINUX_ARM` | `ubuntu-26.04-arm` | 5 | apis-sites-compile, apis-sites-images, bevy-explorer-images, gateway-images, scene-insights-images |
 | `RUNNER_WINDOWS` | `windows-2025` | 2 | bevy-explorer-e2e, uuav |
 | `RUNNER_WINDOWS_16CORE` | `windows-2025-16core` | 2 | bevy-explorer-ci, bevy-explorer-headless-build |
