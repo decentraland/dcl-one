@@ -718,6 +718,7 @@ impl PulseServer {
             .as_ref()
             .is_some_and(|scope| scope.overlap(&req.aoi) > max)
         {
+            crate::pulse::metrics::handshake("legacy", "grant_overlap_over_budget");
             return self.reject_gameplay(peer, DisconnectReason::InvalidSceneListenerField);
         }
 

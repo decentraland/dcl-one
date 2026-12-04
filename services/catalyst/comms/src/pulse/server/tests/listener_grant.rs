@@ -833,7 +833,7 @@ async fn granted_updates_over_the_budget_are_refused() {
 }
 
 /// A granted listener gets no host exemption: its budget is waived only for a trusted source IP,
-/// and then an update still pays for the granted parcels it overlaps.
+/// and then a handshake or update still pays for the granted parcels it overlaps.
 #[tokio::test]
 async fn a_granted_listener_is_priced_unless_its_ip_is_trusted() {
     let f = Fixture::new().await;
