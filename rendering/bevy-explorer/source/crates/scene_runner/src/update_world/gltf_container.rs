@@ -70,7 +70,7 @@ use scene_material::{SceneBound, SceneBounds, SceneMaterial};
 use super::{
     animation::{Clips, PlaysOnce},
     lights::LightEntity,
-    mesh_collider::{MeshCollider, MeshColliderShape, MeshShape},
+    mesh_collider::{MeshCollider, MeshColliderShape, MeshShape, SingleColliderCopy},
     transform_and_parent::TransformHelperPub,
     AddCrdtInterfaceExt, ComponentTracker,
 };
@@ -263,9 +263,6 @@ impl Plugin for GltfDefinitionPlugin {
             if common::util::headless_switch("LAZY_VISIBLE_COLLIDERS") {
                 app.insert_resource(LazyColliderShapes);
             }
-            if common::util::headless_switch("SINGLE_COLLIDER_COPY") {
-                app.world_mut().resource_mut::<SharedMeshes>().weak_shapes = true;
-            }
         }
         app.add_systems(SpawnScene, update_ready_gltfs.after(scene_spawner_system));
         app.add_systems(Update, check_gltfs_ready.in_set(SceneSets::PostInit));
@@ -286,6 +283,13 @@ impl Plugin for GltfDefinitionPlugin {
 
         app.add_observer(clear_stale_instance);
         app.add_observer(on_gltf_container_removed);
+    }
+
+    // colliders that keep a single copy are the only holders of their shapes
+    fn finish(&self, app: &mut App) {
+        if app.world().contains_resource::<SingleColliderCopy>() {
+            app.world_mut().resource_mut::<SharedMeshes>().weak_shapes = true;
+        }
     }
 }
 

@@ -19,9 +19,9 @@ use common::{
     sets::{PostUpdateSets, RealmLifecycle},
     structs::{
         server_mode, AppConfig, AppError, CurrentRealm, EditorMode, GlobalCrdtStateUpdate,
-        IVec2Arg, NearbyVoiceDisabled, PlayerParcelChanged, PreviewMode, PrimaryCamera,
-        ReadsMapPins, SceneJsFile, SceneLoadDistance, SceneMeta, SceneTime, StartupScenes,
-        WorldHold, SYSTEM_SCENE_STORAGE_PREFIX,
+        IVec2Arg, NearbyVoiceDisabled, NoRenderApp, PlayerParcelChanged, PreviewMode,
+        PrimaryCamera, ReadsMapPins, SceneJsFile, SceneLoadDistance, SceneMeta, SceneTime,
+        StartupScenes, WorldHold, SYSTEM_SCENE_STORAGE_PREFIX,
     },
     terrain::{Occupancy, TerrainChange, TerrainTargets, BORDER_PADDING},
     util::{TaskExt, TryPushChildrenEx},
@@ -310,7 +310,11 @@ pub(crate) fn load_scene_javascript(
     frame: Res<FrameCount>,
     preview_mode: Res<PreviewMode>,
     mut storage_buffers: Option<ResMut<Assets<ShaderStorageBuffer>>>,
+    no_render_app: Option<Res<NoRenderApp>>,
 ) {
+    // most scenes use few entity ids: a server does not build the whole table for each
+    let lazy_entity_table =
+        no_render_app.is_some() && common::util::headless_switch("LAZY_ENTITY_TABLE");
     for (root, state, h_scene) in loading_scenes
         .iter()
         .filter(|(_, state, _)| matches!(**state, SceneLoading::MainCrdt { .. }))
@@ -526,6 +530,7 @@ pub(crate) fn load_scene_javascript(
             SceneEntityId::ROOT,
             Some(&mut DclReader::new(&buf)),
         );
+        renderer_context.lazy_entity_table = lazy_entity_table;
 
         if let Some(serialized_crdt) = maybe_serialized_crdt {
             // Read main.crdt once into its own store (custom components included). `initial_crdt`
@@ -539,6 +544,7 @@ pub(crate) fn load_scene_javascript(
                 false,
                 false,
             );
+            context.lazy_live_table = lazy_entity_table;
             let mut main_crdt = CrdtStore::default();
             main_crdt.process_message_stream(
                 &mut context,
@@ -778,6 +784,7 @@ pub(crate) fn initialize_scene(
             preview_mode.is_preview,
             server_mode(),
         );
+        scene_context.lazy_live_table = context.lazy_entity_table;
         if mobile_ui.0 && super_user.is_none() {
             scene_context.platform = Some("mobile".to_owned());
         }

@@ -415,9 +415,10 @@ fn grant_credits_answer_crosses_messagepack_bridge() {
     }
 }
 
-// a file crosses the msgpack IPC as one binary value, and still reaches a scene as a list of numbers
+// a file crosses the msgpack IPC as one binary value, and stays a list of numbers in a
+// human-readable format; JSON stands for those here, no scene path uses it
 #[test]
-fn read_file_content_is_binary_on_the_ipc_and_a_number_list_for_scenes() {
+fn read_file_content_is_binary_on_the_ipc_and_a_number_list_when_human_readable() {
     let response = ReadFileResponse {
         content: vec![0, 127, 128, 255],
         hash: "h".into(),
