@@ -2692,6 +2692,7 @@ mod emote_hold_tests {
         }
 
         fn run_for(&mut self, secs: f64) {
+            assert!(secs.is_finite() && secs > 0.0 && secs <= 10.0, "{secs} s");
             for _ in 0..(secs / FRAME).round() as usize {
                 self.app
                     .world_mut()
@@ -2812,6 +2813,7 @@ mod emote_hold_tests {
         harness.request(CLAP);
         harness.run_for(1.0);
         assert_eq!(harness.stand_still(), clap());
+        assert_eq!(harness.started, vec![clap().unwrap()]);
     }
 
     /// A stop (`stopEmote`, an empty urn) while a request is held ends it: past the request's
@@ -2826,15 +2828,19 @@ mod emote_hold_tests {
         harness.assert_ended_unplayed(&stop);
     }
 
-    /// The same emote requested again (a new timestamp) is a new request, held for its own limit.
+    /// The same emote requested again (a new timestamp) is a new request, held for its own limit:
+    /// past the first request's limit nothing ended, and past its own the second request ended
+    /// unplayed.
     #[test]
     fn the_same_emote_requested_again_is_held_for_its_own_limit() {
         let mut harness = Harness::new(true);
-        harness.request(WAVE);
+        let first = harness.request(WAVE);
         harness.run_for(1.0);
-        harness.request(WAVE);
+        let second = harness.request(WAVE);
+        harness.run_for(0.6);
+        assert_ne!(harness.last_command(), Some(&first));
         harness.run_for(1.0);
-        assert_eq!(harness.stand_still(), wave());
+        harness.assert_ended_unplayed(&second);
     }
 
     /// A remote player's request is held with no limit.
@@ -2842,7 +2848,7 @@ mod emote_hold_tests {
     fn a_remote_players_request_waits_without_a_limit() {
         let mut harness = Harness::new(false);
         harness.request(WAVE);
-        harness.run_for(3.0 * EMOTE_HOLD_LIMIT_SECS);
+        harness.run_for(4.5);
         assert_eq!(harness.stand_still(), wave());
     }
 }
