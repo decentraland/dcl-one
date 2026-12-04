@@ -6,11 +6,19 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
 const getIsFeatureEnabled = vi.fn()
+vi.mock('@/data/lib/creators/featureFlags', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/data/lib/creators/featureFlags')>()),
+  getIsFeatureEnabled: () => getIsFeatureEnabled()
+}))
 const measureDownlinkMbps = vi.fn()
+vi.mock('@web-core/connection-speed', () => ({ measureDownlinkMbps: () => measureDownlinkMbps() }))
 const track = vi.fn()
+vi.mock('@/data/lib/creators/analytics', () => ({ track: (...args: unknown[]) => track(...args) }))
 
-// The failure is the page load's: each test starts a fresh one.
+// The failure is the page load's: each test loads the hook as a new module instance, a fresh page load, with the
+// mocks above.
 let hook: typeof import('./usePreviewRenderer')
+let pageLoads = 0
 
 function wrapper({ children }: { children: ReactNode }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -21,15 +29,8 @@ beforeEach(async () => {
   getIsFeatureEnabled.mockReset()
   measureDownlinkMbps.mockReset()
   track.mockReset()
-  vi.resetModules()
-  // Registered for the import below, which loads the hook afresh with them.
-  vi.doMock('@/data/lib/creators/featureFlags', async importOriginal => ({
-    ...(await importOriginal<typeof import('@/data/lib/creators/featureFlags')>()),
-    getIsFeatureEnabled: () => getIsFeatureEnabled()
-  }))
-  vi.doMock('@web-core/connection-speed', () => ({ measureDownlinkMbps: () => measureDownlinkMbps() }))
-  vi.doMock('@/data/lib/creators/analytics', () => ({ track: (...args: unknown[]) => track(...args) }))
-  hook = await import('./usePreviewRenderer')
+  const fresh = `./usePreviewRenderer?page-load=${++pageLoads}`
+  hook = (await import(/* @vite-ignore */ fresh)) as typeof import('./usePreviewRenderer')
 })
 
 describe('usePreviewRenderer', () => {
