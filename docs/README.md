@@ -38,6 +38,7 @@
 - [Community chat message router](adr/2026-11-18-community-chat-message-router.md)
 - [World presence counts as online](adr/2026-11-21-world-presence-counts-as-online.md)
 - [Multiplayer runs one pod per scene](adr/2026-11-28-multiplayer-pod-per-scene.md)
+- [Scene insights server (proposed)](adr/2026-11-29-scene-insights-server.md)
 - [Explorer avatar spring bones (proposed)](adr/2026-11-16-explorer-avatar-spring-bones.md)
 - [A wearable asks for its glTF vertex colours](adr/2026-11-30-wearable-vertex-colour-opt-in.md)
 - [Native scene runtime on upstream deno_core](adr/2026-11-09-native-scene-runtime-on-upstream-deno.md)
