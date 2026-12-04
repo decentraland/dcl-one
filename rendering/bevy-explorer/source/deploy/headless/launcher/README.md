@@ -48,15 +48,18 @@ before the `scene-broken` line of each of those scenes, and keeps running; a lat
 for the scene starts it in a new host. `reason` is `exit` when the process ended or closed its
 connection, `protocol` when the engine ended it over a message or because it read nothing the
 engine sent for 10 seconds, `memory` when it went over `--scene-host-memory-mb`, and `spawn` when
-it could not be started. The engine exits with status 1 only after three host starts in a row
-fail while no other host is running. A removed scene's host process is ended once the scene's
-5-second kill grace period is over, and reported to nobody. A per-scene host starts with an environment
-holding the variables it reads (logging, the scene log budget, temporary files, TLS roots, HTTP proxies,
-time zone, locale and scene storage paths). Proxy URLs are passed intact. Their credentials are
-available to the host process. On Linux the launcher sets a parent-death signal for every host
-and raises the OOM score of per-scene hosts. These settings help clean up after engine exits
-and reclaim memory from a runaway scene host. With the default `shared`, losing the one host
-process exits the engine with status 1. The `starting` event names the mode in `sceneHosts`.
+it could not be started. After three consecutive failed starts with no ready host, the engine cancels
+outstanding starts and exits with status 1 after cleanup. The engine allows 10 seconds from scene
+removal before ending its host, giving the host time to receive the removal and finish its own
+5-second grace period. A normal removal emits no host-loss event. With the default `shared`,
+losing the host exits the orchestrated engine with status 1. The `starting` event names the mode
+in `sceneHosts`.
+
+A per-scene host starts with an allowlisted environment covering logging, the scene log budget,
+temporary files, TLS roots, HTTP proxies, time zone, locale and scene storage paths. Proxy URLs
+are passed intact. Their credentials are available to the host process. On Linux the launcher sets
+a parent-death signal for every host and raises the OOM score of per-scene hosts. These settings
+help clean up after engine exits and reclaim memory from a runaway scene host.
 
 Orchestrators that manage the process themselves can skip the CLI and resolve the engine
 path programmatically:

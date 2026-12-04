@@ -24,8 +24,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 mod pool;
 pub use pool::{
-    drain_host_exits, end_scene_host, init_runtime_with, scene_host_pool, scene_hosts, HostExit,
-    HostExitReason, HostOptions, HostState, Placement, PoolInfo, SceneHostInfo,
+    drain_host_exits, end_scene_host, host_pool_shutdown_ready, init_runtime_with, scene_host_pool,
+    scene_hosts, HostExit, HostExitReason, HostOptions, HostState, Placement, PoolInfo,
+    SceneHostInfo,
 };
 
 // A frame over this ends the scene host. It must stay above the largest frame a host builds:
@@ -71,13 +72,29 @@ impl FrameBudget {
             if tokio::time::Instant::now() >= deadline {
                 // Older frames take a FIFO place. New readers can no longer bypass their claim
                 // on permits as the current holders release them.
-                break self.permits.acquire_many(kib).await.expect("open budget");
+                // A cancelled FIFO acquisition can return permits without dropping a charge.
+                // Declare the guard first so the acquisition returns its permits before we notify.
+                let mut notify_on_cancel = NotifyOnCancel(Some(&self.released));
+                let acquire = self.permits.acquire_many(kib);
+                let permit = acquire.await.expect("open budget");
+                notify_on_cancel.0 = None;
+                break permit;
             }
             let _ = tokio::time::timeout_at(deadline, released).await;
         };
         FrameCharge {
             permit: Some(permit),
             released: &self.released,
+        }
+    }
+}
+
+struct NotifyOnCancel<'a>(Option<&'a tokio::sync::Notify>);
+
+impl Drop for NotifyOnCancel<'_> {
+    fn drop(&mut self) {
+        if let Some(released) = self.0 {
+            released.notify_waiters();
         }
     }
 }
@@ -272,13 +289,10 @@ impl NewSceneCommand {
     }
 }
 
-/// Opt-in for the orchestrated headless server ONLY: when set, a runtime whose IPC
-/// loops end (the JS sidecar was lost) hard-exits the process so the supervisor can
-/// restart the whole engine — otherwise a half-dead engine looks healthy forever and
-/// the parent's engine-down recovery never fires. Left false for the desktop client
-/// and for tests, which build a fresh runtime per app and must not kill the process.
-/// With [`Placement::PerScene`] a lost host ends only its scenes; the process exits only
-/// after three host starts in a row fail.
+/// Lets the headless server restart after losing its scene runtime. With [`Placement::Shared`],
+/// loss of the sidecar exits the process. With [`Placement::PerScene`], three consecutive failed
+/// starts with no ready host cancel outstanding starts. The headless runner exits after cleanup
+/// completes. The desktop client and tests leave this disabled.
 pub static EXIT_ON_SIDECAR_LOSS: AtomicBool = AtomicBool::new(false);
 
 // A fresh runtime is created for each test app, so names are counted within the process.
@@ -666,10 +680,10 @@ pub fn spawn_scene(
     scene_origin: bevy::prelude::Vec3,
     // the web relay wakes on the engine's send; the native scene host needs no flag for it
     _wake: dcl_types::SceneWake,
-) -> (
+) -> anyhow::Result<(
     tokio::sync::mpsc::UnboundedSender<RendererResponse>,
     Option<tokio::sync::oneshot::Sender<()>>,
-) {
+)> {
     let is_super = super_user.is_some();
     let id = scene_context.scene_id;
 
@@ -677,11 +691,10 @@ pub fn spawn_scene(
 
     let pool = pool::POOL.read_ignore_poison();
     let Some(pool) = pool.as_ref() else {
-        error!("scene {id:?} not started: ipc runtime is not initialized");
-        return (main_sx, None);
+        bail!("ipc runtime is not initialized");
     };
 
-    if let Err(e) = pool.place(NewSceneCommand {
+    pool.place(NewSceneCommand {
         id: id.0.to_bits(),
         info: NewSceneInfo {
             initial_crdt_store,
@@ -698,11 +711,9 @@ pub fn spawn_scene(
         global_channel: global_update_receiver,
         response_channel: renderer_sender,
         system_api_sender: super_user,
-    }) {
-        error!("scene {id:?} not started: {e}");
-    }
+    })?;
 
-    (main_sx, None)
+    Ok((main_sx, None))
 }
 
 pub async fn write_msg<T: Serialize>(
