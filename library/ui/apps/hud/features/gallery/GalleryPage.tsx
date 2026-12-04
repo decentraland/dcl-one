@@ -9,7 +9,7 @@ import { usePhotoViewer, type PhotoViewerProps } from './usePhotoViewer'
 import { ReelGrid, type ReelGridLayout, type ReelGridMenu } from './ReelGrid'
 import { useReelList } from './useReelList'
 import { useOwnReelActions } from './useOwnReelActions'
-import { ZIP_WARN_OVER, deleteReels, dismissDeleteRetry, downloadOneReel, downloadReels, useReelBatchBusy } from './reelBatch'
+import { ZIP_WARN_OVER, deleteReels, dismissDeleteRetry, downloadOneReel, followReelBatches, downloadReels, useReelBatchBusy } from './reelBatch'
 import type { GalleryState, ProfileState, TravelOutcome } from '../session/useEngineSession'
 import { REEL_MESSAGES, confirmReelDelete, reelToast, type PhotoPlace } from './reelActions'
 import type { ChatUser } from '../chat/ProfileCardPresentation'
@@ -86,6 +86,12 @@ export function GalleryPage({
     }
   }
   const list = useReelList(active ? `own:${opened}` : null, gallery.fetchPage)
+  // A batch still deleting from another visit (the lobby's Gallery mounts a new list) keeps its photos
+  // out of this one too, and settles it when it ends.
+  const { removeMany, settleOne, settleRemoved, setStorage } = list
+  useEffect(() => {
+    if (active) followReelBatches({ removeMany, settleOne, settleRemoved, setStorage })
+  }, [active, opened, removeMany, settleOne, settleRemoved, setStorage])
   const actions = useOwnReelActions(gallery, list)
   const menu: ReelGridMenu = { showDelete: true, onSetPublic: actions.setPublic, onDelete: (photo) => void actions.remove(photo) }
 

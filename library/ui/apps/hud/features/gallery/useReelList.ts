@@ -24,8 +24,9 @@ export interface ReelList {
   remove: (id: string) => number
   /** Put a dropped photo back at `index` (a write that dropped it first failed). */
   restore: (photo: GalleryPhoto, index: number) => void
-  /** Drop several photos at once, before the service has deleted them. */
-  removeMany: (ids: string[]) => RemovedPhotos
+  /** Drop several photos at once, before the service has deleted them. With `unheld`, ids not held yet
+   *  are kept out of later pages too: a list that opens while another one's batch is still deleting. */
+  removeMany: (ids: string[], unheld?: boolean) => RemovedPhotos
   /** The service has deleted this photo of an open batch: its count no longer includes it. */
   settleOne: (id: string) => void
   /** The batch `removeMany` opened is over: `failed` come back where they were. */
@@ -43,6 +44,8 @@ export interface RemovedPhotos {
   epoch: number
   /** In list order. */
   entries: Array<{ photo: GalleryPhoto; index: number }>
+  /** Ids kept out of pages without being held (`removeMany`'s `unheld`). */
+  unheld?: string[]
 }
 
 const FAILED_PAGE: ReelPage = { ok: false, photos: [], total: 0, max: 0 }
@@ -206,15 +209,15 @@ export function useReelList(key: string | null, fetchPage: (offset: number, limi
   }, [])
 
   const removeMany = useCallback(
-    (ids: string[]): RemovedPhotos => {
+    (ids: string[], unheld = false): RemovedPhotos => {
       const s = state.current
       const want = new Set(ids.filter((id) => s.ids.has(id)))
       const entries: RemovedPhotos['entries'] = []
       photosRef.current.forEach((photo, index) => {
         if (want.has(photo.id)) entries.push({ photo, index })
       })
-      for (const id of want) {
-        s.ids.delete(id)
+      for (const id of want) s.ids.delete(id)
+      for (const id of unheld ? ids : want) {
         s.gone.add(id)
         s.pending.add(id)
       }
@@ -228,7 +231,7 @@ export function useReelList(key: string | null, fetchPage: (offset: number, limi
         s.loading = false
         load()
       }
-      return { epoch: s.epoch, entries }
+      return unheld ? { epoch: s.epoch, entries, unheld: ids.filter((id) => !want.has(id)) } : { epoch: s.epoch, entries }
     },
     [load]
   )
@@ -244,12 +247,19 @@ export function useReelList(key: string | null, fetchPage: (offset: number, limi
       const s = state.current
       s.open = Math.max(0, s.open - 1)
       for (const { photo } of removed.entries) s.pending.delete(photo.id)
-      for (const id of failed) s.gone.delete(id)
+      for (const id of removed.unheld ?? []) s.pending.delete(id)
+      for (const id of failed) {
+        s.gone.delete(id)
+        s.pending.delete(id)
+      }
       // The page that found nothing but these photos can be asked again now, and so can whoever scrolls.
       const resume = s.stalled && s.open === 0
       if (resume) s.stalled = false
       if (s.unmounted) return
-      if (failed.size > 0 && removed.epoch !== s.epoch) {
+      // A failed photo with no place to go back to was kept out of pages without being held (`unheld`):
+      // only a fresh read shows it.
+      const placeless = [...failed].some((id) => !s.ids.has(id) && !removed.entries.some((e) => e.photo.id === id))
+      if ((failed.size > 0 && removed.epoch !== s.epoch) || placeless) {
         // The list was read again meanwhile, while these ids were still hidden: read it once more.
         if (keyRef.current != null) reset()
         return

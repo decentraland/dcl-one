@@ -54,9 +54,32 @@ export function useReelBatchBusy(): boolean {
   return useSyncExternalStore(subscribe, () => running > 0)
 }
 
+/** This many failures in a row end a batch: the service is down or hung, and with a minute's timeout
+ *  per photo the rest would hold the Gallery for hours. What was not tried counts as failed. */
+export const REEL_BATCH_STOP_AFTER = 8
+
+export type BatchList = Pick<ReelList, 'removeMany' | 'settleOne' | 'settleRemoved' | 'setStorage'>
+
+// Delete batches still running, with the photos they have no answer for yet and every list that hides
+// them: the one that started the batch, and any Gallery opened since (the lobby's mounts a new list).
+interface RunningDelete {
+  unanswered: Set<string>
+  lists: Array<{ list: BatchList; removed: RemovedPhotos }>
+}
+const runningDeletes = new Set<RunningDelete>()
+
+/** A Gallery list that opens while a batch deletes keeps the photos it has no answer for out of view,
+ *  and is settled with the batch. Asking again for a list already following is a no-op. */
+export function followReelBatches(list: BatchList): void {
+  for (const batch of runningDeletes) {
+    if (batch.unanswered.size === 0 || batch.lists.some((l) => l.list.removeMany === list.removeMany)) continue
+    batch.lists.push({ list, removed: list.removeMany([...batch.unanswered], true) })
+  }
+}
+
 export interface DeleteHost {
   del: (id: string) => Promise<ReelWrite>
-  list: Pick<ReelList, 'removeMany' | 'settleOne' | 'settleRemoved' | 'setStorage'>
+  list: BatchList
   /** Runs the failed photos again (the toast's Try again). */
   retry: (failed: GalleryPhoto[]) => void
   /** Whether the list that started the batch is still the one on screen. A Try again for a list that
@@ -80,8 +103,10 @@ export async function deleteReels(photos: readonly GalleryPhoto[], host: DeleteH
   const n = photos.length
   if (n === 0) return []
   setRunning(1)
+  const batch: RunningDelete = { unanswered: new Set(photos.map((p) => p.id)), lists: [] }
   try {
-    const removed: RemovedPhotos = host.list.removeMany(photos.map((p) => p.id))
+    batch.lists.push({ list: host.list, removed: host.list.removeMany(photos.map((p) => p.id)) })
+    runningDeletes.add(batch)
     const progress = (settled: number): void => {
       retryOffered = false
       showToast(REEL_MESSAGES.deleting(settled, n), { key: DELETE_TOAST, duration: null, busy: true })
@@ -93,14 +118,22 @@ export async function deleteReels(photos: readonly GalleryPhoto[], host: DeleteH
     // applied them. The count only falls during a batch, so the lowest one is the latest state.
     const storage: { current?: number; max?: number } = {}
     let settled = 0
+    let inARow = 0
     await inLanes(photos, REEL_BATCH_LIMIT, async (photo) => {
-      const r = await host.del(photo.id).catch((e: unknown): ReelWrite => {
-        console.warn('[gallery] delete failed', e)
-        return { ok: false }
-      })
-      if (!r.ok) failed.push(photo)
-      else {
-        host.list.settleOne(photo.id)
+      const r: ReelWrite =
+        inARow >= REEL_BATCH_STOP_AFTER
+          ? { ok: false }
+          : await host.del(photo.id).catch((e: unknown): ReelWrite => {
+              console.warn('[gallery] delete failed', e)
+              return { ok: false }
+            })
+      batch.unanswered.delete(photo.id)
+      if (!r.ok) {
+        inARow += 1
+        failed.push(photo)
+      } else {
+        inARow = 0
+        for (const { list } of batch.lists) list.settleOne(photo.id)
         track('delete_photo')
         if (r.current != null && r.max != null && (storage.current == null || r.current < storage.current)) {
           storage.current = r.current
@@ -111,8 +144,12 @@ export async function deleteReels(photos: readonly GalleryPhoto[], host: DeleteH
     })
 
     // The failed photos are back first: the service's count is the truth after them.
-    host.list.settleRemoved(removed, new Set(failed.map((p) => p.id)))
-    if (storage.current != null && storage.max != null) host.list.setStorage(storage.current, storage.max)
+    runningDeletes.delete(batch)
+    const failedIds = new Set(failed.map((p) => p.id))
+    for (const { list, removed } of batch.lists) {
+      list.settleRemoved(removed, failedIds)
+      if (storage.current != null && storage.max != null) list.setStorage(storage.current, storage.max)
+    }
 
     retryOffered = false
     if (failed.length === 0) {
@@ -134,6 +171,7 @@ export async function deleteReels(photos: readonly GalleryPhoto[], host: DeleteH
     }
     return failed
   } finally {
+    runningDeletes.delete(batch)
     setRunning(-1)
   }
 }
@@ -187,9 +225,16 @@ export async function downloadReels(photos: readonly GalleryPhoto[]): Promise<vo
     let bytes = 0
     let held = 0
     let settled = 0
+    let inARow = 0
     await inLanes(photos.map((photo, at) => ({ photo, at })), REEL_BATCH_LIMIT, async ({ photo, at }) => {
+      // After a run of failures the rest are skipped like photos that failed.
+      if (inARow >= REEL_BATCH_STOP_AFTER) {
+        progress(++settled)
+        return
+      }
       try {
         const data = await fetchReelBlob(photo.url, AbortSignal.timeout(PHOTO_FETCH_TIMEOUT_MS))
+        inARow = 0
         const crc = crc32(new Uint8Array(await data.arrayBuffer()))
         // What the zip can't hold is skipped like a photo that failed.
         if (held < ZIP_MAX_ENTRIES && bytes + data.size + ENTRY_OVERHEAD <= ZIP_MAX_BYTES) {
@@ -198,6 +243,7 @@ export async function downloadReels(photos: readonly GalleryPhoto[]): Promise<vo
           slots[at] = { photo, data, crc }
         }
       } catch (e) {
+        inARow += 1
         console.warn('[gallery] photo download failed', e)
       }
       progress(++settled)

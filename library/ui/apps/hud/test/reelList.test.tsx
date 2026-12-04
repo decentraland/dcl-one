@@ -15,10 +15,10 @@ function service(reel: GalleryPhoto[]): ReturnType<typeof vi.fn<(offset: number,
 }
 
 type Hook = { current: ReturnType<typeof useReelList> }
-function removeMany(result: Hook, removedIds: string[]): RemovedPhotos {
+function removeMany(result: Hook, removedIds: string[], unheld = false): RemovedPhotos {
   let removed!: RemovedPhotos
   act(() => {
-    removed = result.current.removeMany(removedIds)
+    removed = result.current.removeMany(removedIds, unheld)
   })
   return removed
 }
@@ -84,6 +84,25 @@ describe('removeMany', () => {
     act(() => result.current.loadMore(97))
     await waitFor(() => expect(result.current.photos).toHaveLength(148))
     expect(result.current.photos.some((p) => p.id === 'p1' || p.id === 'p2')).toBe(false)
+  })
+
+  it('with unheld, keeps photos it has not read yet out of later pages and off the count', async () => {
+    const reel = reelOf(150)
+    const fetchPage = service(reel)
+    const { result } = await mount(fetchPage)
+    // Another list's batch is deleting p120 and p121; this one has only read the first page.
+    const removed = removeMany(result, ['p120', 'p121'], true)
+    expect(removed.entries).toEqual([])
+    expect(removed.unheld).toEqual(['p120', 'p121'])
+    act(() => result.current.loadMore(99))
+    await waitFor(() => expect(result.current.photos).toHaveLength(148))
+    expect(result.current.photos.some((p) => p.id === 'p120' || p.id === 'p121')).toBe(false)
+    expect(result.current.total).toBe(148)
+    // p121's delete failed: it has no place to go back to, so the reel is read again and shows it.
+    act(() => result.current.settleRemoved(removed, new Set(['p121'])))
+    await waitFor(() => expect(fetchPage.mock.calls.filter(([offset]) => offset === 0)).toHaveLength(2))
+    act(() => result.current.loadMore(99))
+    await waitFor(() => expect(result.current.photos.some((p) => p.id === 'p121')).toBe(true))
   })
 
   it('keeps the optimistic total when a page lands mid-batch', async () => {

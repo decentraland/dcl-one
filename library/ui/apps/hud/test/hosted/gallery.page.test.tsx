@@ -830,6 +830,37 @@ describe('selecting', () => {
     expect(screen.queryByText("1 photo couldn't be deleted.")).toBeNull()
   })
 
+  it("a lobby Gallery reopened mid-batch keeps the photos still being deleted out of view, and shows a failed one again", async () => {
+    const g = gallery(reelOf(3))
+    let answer: (ok: boolean) => void = () => {}
+    vi.mocked(g.remove).mockImplementation(() => new Promise((resolve) => (answer = (ok) => resolve(ok ? { ok: true, current: 2, max: 500 } : { ok: false }))))
+    const lobby = (): React.JSX.Element => <GalleryPage gallery={g} profile={profile} onNavigate={vi.fn()} onJumpIn={vi.fn()} compact={{ onTravel: vi.fn() }} />
+    const first = render(lobby())
+    render(
+      <>
+        <PopupHost />
+        <ToastHost />
+      </>
+    )
+    await loadThumbnails()
+    await press('SELECT')
+    await userEvent.click(boxes()[0])
+    await press('DELETE')
+    await confirmDialog('DELETE')
+    await waitFor(() => expect(g.remove).toHaveBeenCalledWith('r0'))
+    first.unmount()
+
+    // The service still lists r0 and counts it: the reopened Gallery leaves it out all the same.
+    const second = render(lobby())
+    expect(await screen.findByText('Storage 2/500 photos taken')).toBeInTheDocument()
+    expect(await loadThumbnails()).toHaveLength(2)
+
+    await act(async () => answer(false))
+    await waitFor(() => expect(screen.getByText('Storage 3/500 photos taken')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Open photo' })).toHaveLength(3))
+    second.unmount()
+  })
+
   it('a batch that ends after the Gallery closed reports its failures with no Try again', async () => {
     const g = gallery(reelOf(3))
     let answer: () => void = () => {}

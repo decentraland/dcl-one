@@ -9,7 +9,9 @@ const { showToast, dismissToast } = vi.hoisted(() => ({ showToast: vi.fn(), dism
 vi.mock('../design', async (original) => ({ ...(await original<object>()), showToast, dismissToast }))
 
 const { REEL_MESSAGES } = await import('../features/gallery/reelActions')
-const { deleteReels, dismissDeleteRetry, downloadOneReel, downloadReels, inLanes, useReelBatchBusy } = await import('../features/gallery/reelBatch')
+const { REEL_BATCH_STOP_AFTER, deleteReels, dismissDeleteRetry, downloadOneReel, downloadReels, followReelBatches, inLanes, useReelBatchBusy } = await import(
+  '../features/gallery/reelBatch'
+)
 type DeleteHost = Parameters<typeof deleteReels>[1]
 
 const photo = (id: string, url = `https://img/${id}.jpg`): GalleryPhoto => ({ id, url, dateTime: '1707000000' })
@@ -237,11 +239,89 @@ describe('deleteReels', () => {
     expect(host.list.settleRemoved).toHaveBeenCalledWith(expect.anything(), new Set(['p1']))
   })
 
+  it('stops after a run of failures, and what it did not try comes back as failed with Try again', async () => {
+    const del = vi.fn(async () => ({ ok: false }))
+    const { host } = setup(del)
+    const failed = await deleteReels(reel(40), host)
+    expect(failed).toHaveLength(40)
+    // The four lanes finish what they had started when the run reached its end.
+    expect(del.mock.calls.length).toBeGreaterThanOrEqual(REEL_BATCH_STOP_AFTER)
+    expect(del.mock.calls.length).toBeLessThan(REEL_BATCH_STOP_AFTER + 4)
+    expect(lastToast()[0]).toBe("40 photos couldn't be deleted.")
+    expect(lastToast()[1]).toMatchObject({ action: { label: 'Try again' } })
+  })
+
+  it('keeps going through failures that are not in a row', async () => {
+    const del = vi.fn(async (id: string) => ({ ok: Number(id.slice(1)) % 2 === 0 }))
+    const { host } = setup(del)
+    const failed = await deleteReels(reel(40), host)
+    expect(del).toHaveBeenCalledTimes(40)
+    expect(failed).toHaveLength(20)
+  })
+
   it('does nothing for no photos', async () => {
     const { host } = setup(async () => ({ ok: true }))
     expect(await deleteReels([], host)).toEqual([])
     expect(host.list.removeMany).not.toHaveBeenCalled()
     expect(showToast).not.toHaveBeenCalled()
+  })
+})
+
+describe('a list that opens while a batch deletes', () => {
+  const batchList = (): DeleteHost['list'] => ({
+    removeMany: vi.fn(() => ({ epoch: 0, entries: [] })),
+    settleOne: vi.fn(),
+    settleRemoved: vi.fn(),
+    setStorage: vi.fn()
+  })
+
+  it('hides the photos still being deleted, and is settled with the batch', async () => {
+    const photos = reel(3)
+    const gates = new Map(photos.map((p) => [p.id, deferred<{ ok: boolean; current?: number; max?: number }>()]))
+    const host: DeleteHost = { del: (id) => gates.get(id)!.promise, list: batchList(), retry: vi.fn(), current: () => true }
+    const done = deleteReels(photos, host)
+    await act(async () => {})
+    gates.get('p0')!.resolve({ ok: true, current: 2, max: 1000 })
+    await act(async () => {})
+
+    const lobby = batchList()
+    followReelBatches(lobby)
+    followReelBatches(lobby)
+    // Only the photos with no answer yet, kept out of pages it has not read either; once.
+    expect(lobby.removeMany).toHaveBeenCalledTimes(1)
+    expect(lobby.removeMany).toHaveBeenCalledWith(['p1', 'p2'], true)
+
+    gates.get('p1')!.resolve({ ok: true, current: 1, max: 1000 })
+    gates.get('p2')!.resolve({ ok: false })
+    await act(async () => {
+      await done
+    })
+    expect(lobby.settleOne).toHaveBeenCalledWith('p1')
+    expect(lobby.settleOne).not.toHaveBeenCalledWith('p2')
+    expect(lobby.settleRemoved).toHaveBeenCalledWith({ epoch: 0, entries: [] }, new Set(['p2']))
+    expect(lobby.setStorage).toHaveBeenCalledWith(1, 1000)
+    expect(host.list.settleRemoved).toHaveBeenCalledWith(expect.anything(), new Set(['p2']))
+  })
+
+  it('follows nothing once the batch is over', async () => {
+    const host: DeleteHost = { del: async () => ({ ok: true }), list: batchList(), retry: vi.fn(), current: () => true }
+    await deleteReels(reel(2), host)
+    const lobby = batchList()
+    followReelBatches(lobby)
+    expect(lobby.removeMany).not.toHaveBeenCalled()
+  })
+
+  it('does not follow the batch twice from the list that started it', async () => {
+    const gate = deferred<{ ok: boolean }>()
+    const host: DeleteHost = { del: () => gate.promise, list: batchList(), retry: vi.fn(), current: () => true }
+    const done = deleteReels(reel(1), host)
+    await act(async () => {})
+    followReelBatches({ ...host.list })
+    expect(host.list.removeMany).toHaveBeenCalledTimes(1)
+    gate.resolve({ ok: true })
+    await act(async () => {
+      await done
+    })
   })
 })
 
@@ -436,6 +516,18 @@ describe('downloadReels', () => {
     expect(result.current).toBe(false)
     expect(saves).toHaveLength(1)
     expect(sent().filter((e) => e === 'download_photo')).toHaveLength(1)
+  })
+
+  it('stops reading after a run of failures and saves nothing when none was read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const fetch = vi.fn(async () => ({ ok: false, status: 503, body: null }))
+    vi.stubGlobal('fetch', fetch)
+    await downloadReels(reel(40))
+    expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(REEL_BATCH_STOP_AFTER)
+    expect(fetch.mock.calls.length).toBeLessThan(REEL_BATCH_STOP_AFTER + 4)
+    expect(warn).toHaveBeenCalledTimes(fetch.mock.calls.length)
+    expect(saves).toHaveLength(0)
+    expect(lastToast()[0]).toBe(REEL_MESSAGES.downloadedNone)
   })
 
   it('counts download_photo once for each photo in the zip', async () => {
