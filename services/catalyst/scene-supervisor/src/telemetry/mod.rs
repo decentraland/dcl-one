@@ -6,9 +6,12 @@
 //! are kept for drop notices; scene lines go through the per-scene budget ([`limiter`]) and a
 //! limited scene gets a WARN notice at most every 10 s. Stats are exported every 10 s: one
 //! snapshot per [`MIN_SNAPSHOT_INTERVAL_MS`] of the engine's own clock is kept (it sends one per
-//! 10 s), so windows delivered together after a stall all count; at most 360 are pending and 20
-//! go in one export. A failed batch is dropped and counted, never retried: retrying an
-//! ambiguous insert could double a sum. The daily quota is the collector's.
+//! 10 s), so windows delivered together after a stall all count. That spaces snapshots by
+//! `observed_at_ms`, anywhere in the week [`stats::sanitize`] accepts; it does not limit how
+//! fast they arrive. What bounds them is `METRIC_MAX_PENDING` (360 queued or in an export, the
+//! rest dropped) and the flush, which sends the whole queue, `METRIC_MAX_BATCH` (20) per
+//! request. A failed batch is dropped and counted, never retried: retrying an ambiguous insert
+//! could double a sum. The daily quota is the collector's.
 //!
 //! Records carry the scene labels from the pod's annotations; the collector overwrites them
 //! from the pod's identity. Each also carries `dcl.engine.start`, the engine run's
@@ -38,7 +41,7 @@ const LOG_MAX_BATCH: usize = 2_000;
 const METRIC_MAX_PENDING: usize = 360;
 const METRIC_MAX_BATCH: usize = 20;
 /// Snapshots observed closer together are dropped (each carries up to 47 points). Measured on
-/// `observed_at_ms`, or on arrival for a snapshot without one.
+/// `observed_at_ms`, or on arrival for a snapshot without one: spacing, not a rate limit.
 pub const MIN_SNAPSHOT_INTERVAL_MS: i64 = 5_000;
 const MAX_BODY_UTF16: usize = 32 * 1024;
 const NOTICE_INTERVAL_MS: u64 = 10_000;
@@ -82,7 +85,7 @@ struct State {
     snapshots: VecDeque<Snapshot>,
     pending_snapshots: usize,
     order: stats::Ordering,
-    /// When the last kept snapshot was observed, in wall milliseconds.
+    /// `observed_at_ms` of the last kept snapshot, or its arrival when it had none.
     last_snapshot_ms: Option<i64>,
     engine_start: Option<u64>,
     stopped: bool,
@@ -432,7 +435,8 @@ impl TelemetrySink for Telemetry {
             return;
         };
         snapshot.engine_start = state.engine_start;
-        // sums are deltas: a window that arrived late is kept, a repeated or earlier one is not
+        // sums are deltas: a window that arrived late is kept, a repeated or earlier one is not;
+        // this spaces the engine's clock, and METRIC_MAX_PENDING below bounds what is held
         let at_ms = snapshot.observed_at_ms.unwrap_or(snapshot.received_at_ms);
         if state
             .last_snapshot_ms

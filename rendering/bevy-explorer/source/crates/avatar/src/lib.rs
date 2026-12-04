@@ -98,11 +98,11 @@ mod tests;
 use crate::{
     dynamic_nametag::NametagHeadOffset, jump_marker::JumpMarkerPlugin, nametag::NametagPlugin,
 };
+pub use common::runtime_analytics::AvatarLoadReport;
+use common::runtime_analytics::AvatarLoadStage;
 use common::{
     asset_cache::{clean_asset_cache, AssetCache},
-    structs::{
-        AppConfig, AttachPoints, Clips, EmoteCommand, EmoteMask, PrimaryUser, SessionGraphics,
-    },
+    structs::{AppConfig, AttachPoints, Clips, EmoteCommand, EmoteMask, PrimaryUser},
     util::{SceneSpawnerPlus, TryPushChildrenEx},
 };
 #[cfg(feature = "explorer")]
@@ -115,10 +115,10 @@ use comms::{
     global_crdt::{ForeignPlayer, GlobalCrdtState},
     profile::UserProfile,
 };
+#[cfg(any(feature = "explorer", test))]
+use dcl_component::proto_components::sdk::components::common::LoadingState;
 use dcl_component::proto_components::{
-    common::Color3,
-    sdk::components::{common::LoadingState, PbAvatarShape},
-    Color3DclToBevy,
+    common::Color3, sdk::components::PbAvatarShape, Color3DclToBevy,
 };
 #[cfg(feature = "explorer")]
 use dcl_component::{
@@ -144,7 +144,7 @@ use scene_runner::{
 };
 
 use crate::{
-    animate::{AvatarAnimPlayer, LOWER_BODY_BONES, LOWER_BODY_MASK_GROUP},
+    animate::{AvatarAnimPlayer, EmoteProp, LOWER_BODY_BONES, LOWER_BODY_MASK_GROUP},
     material_cache::{bounds_bits, AvatarMaskKey, AvatarMatKey, BoundsBits},
 };
 #[cfg(feature = "explorer")]
@@ -187,8 +187,6 @@ impl Plugin for AvatarRenderPlugin {
         app.add_event::<AvatarLoadReport>();
         // the emote lifecycle feed; comms and the emote report add it too, idempotently
         app.add_event::<common::structs::EmoteLifecycleEvent>();
-        // the session's Max Avatars; the Explorer's settings initialise it too
-        app.init_resource::<SessionGraphics>();
         // read by emote playback; the Explorer's input crate initialises it too
         app.init_resource::<common::structs::SceneDrivenAnimationFeedback>();
         app.add_plugins(processing_timing::AvatarProcessingTimingPlugin);
@@ -275,16 +273,6 @@ pub struct AvatarSceneContext {
     pub hash: String,
 }
 
-/// An avatar's loading progress, for the scene that placed it. `owner` is the entity holding
-/// the `AvatarSelection`; the Explorer's `apply_avatar_load_reports` writes the report into
-/// that entity's scene crdt.
-#[derive(Event, Clone, Debug)]
-pub struct AvatarLoadReport {
-    pub owner: Entity,
-    pub body_shape: String,
-    pub state: LoadingState,
-}
-
 /// Copies the scene's bounds and hash onto a scene-placed avatar whenever its selection changes.
 #[cfg(feature = "explorer")]
 fn sync_avatar_scene_context(
@@ -313,6 +301,9 @@ fn apply_avatar_load_reports(
     timestamp: Res<MonotonicTimestamp<PbAssetLoadLoadingState>>,
 ) {
     for report in reports.read() {
+        let Some((state, body_shape)) = report.scene_state() else {
+            continue;
+        };
         let Ok(scene_ent) = scene_ents.get(report.owner) else {
             continue;
         };
@@ -324,18 +315,18 @@ fn apply_avatar_load_reports(
             CrdtType::GO_ANY,
             scene_ent.id,
             &PbAssetLoadLoadingState {
-                current_state: report.state as i32,
-                asset: report.body_shape.clone(),
+                current_state: state as i32,
+                asset: body_shape.to_owned(),
                 timestamp: timestamp.next_timestamp(),
             },
         );
-        if matches!(report.state, LoadingState::Loading | LoadingState::Finished) {
+        if matches!(state, LoadingState::Loading | LoadingState::Finished) {
             context.update_crdt(
                 SceneComponentId::GLTF_CONTAINER_LOADING_STATE,
                 CrdtType::LWW_ENT,
                 scene_ent.id,
                 &PbGltfContainerLoadingState {
-                    current_state: report.state as i32,
+                    current_state: state as i32,
                     ..Default::default()
                 },
             );
@@ -703,6 +694,25 @@ pub struct AvatarRenderDefinition {
 }
 
 impl AvatarRenderDefinition {
+    /// Identity of the resolved outfit across profile refreshes and scene overrides.
+    /// The renderer already orders visible wearables by category after resolving conflicts.
+    fn outfit_key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let mut hash = DefaultHasher::new();
+        self.body_shape.hash(&mut hash);
+        for (urn, _) in &self.wearables {
+            urn.as_str().hash(&mut hash);
+        }
+        let mut hides: Vec<_> = self.hides.iter().collect();
+        hides.sort_unstable();
+        hides.hash(&mut hash);
+        for color in [self.skin_color, self.hair_color, self.eyes_color] {
+            material_cache::color_bits(color).hash(&mut hash);
+        }
+        hash.finish()
+    }
+
     /// The tag of a mesh of `model`. Avatars are always toon shaded; the outline follows the
     /// setting in the definition, and toggling it re-renders avatars (see
     /// retag_avatars_on_style_change). Wearables can opt out of the outline via
@@ -744,6 +754,9 @@ pub struct RetryRenderAvatar;
 pub struct AvatarLoadFailures {
     bodies: HashSet<WearableUrn>,
     wearables: HashSet<WearableUrn>,
+    /// the wearables, defaults too, whose fetch failed in the last pass over the avatar. A build
+    /// passes over them and the next change of the avatar asks again, so no fallback reads it
+    fetches: HashSet<WearableUrn>,
 }
 
 /// Whether a mesh of `model` glows while its avatar is hovered: a wearable opts out with
@@ -769,6 +782,16 @@ impl AvatarLoadFailures {
     fn wearable_failed(failures: Option<&Self>, urn: &WearableUrn) -> bool {
         failures.is_some_and(|failures| failures.wearables.contains(urn))
     }
+
+    /// The bodies whose model failed, the wearables whose model failed and the wearables whose
+    /// fetch failed, each in order.
+    pub fn sorted(&self) -> [Vec<String>; 3] {
+        [&self.bodies, &self.wearables, &self.fetches].map(|urns| {
+            let mut urns: Vec<_> = urns.iter().map(ToString::to_string).collect();
+            urns.sort_unstable();
+            urns
+        })
+    }
 }
 
 /// The body an avatar shape asks for: its own, else the default body.
@@ -790,6 +813,10 @@ fn abandon_build(
     wearables: Vec<WearableUrn>,
 ) {
     commands.entity(build).try_despawn();
+    commands.send_event(AvatarLoadReport::now(
+        avatar,
+        AvatarLoadStage::Retry { build },
+    ));
     record_avatar_failures(commands, avatar, body, wearables);
 }
 
@@ -810,6 +837,30 @@ fn record_avatar_failures(
         });
 }
 
+/// Keeps, on the avatar on `avatar`, the wearables whose fetch failed in this pass. No rebuild
+/// follows: the build passes over them, and the next change of the avatar asks again.
+fn note_failed_fetches(
+    commands: &mut Commands,
+    avatar: Entity,
+    current: Option<&AvatarLoadFailures>,
+    fetches: HashSet<WearableUrn>,
+) {
+    let unchanged = match current {
+        Some(current) => current.fetches == fetches,
+        None => fetches.is_empty(),
+    };
+    if unchanged {
+        return;
+    }
+    commands
+        .entity(avatar)
+        .queue_silenced(move |mut entity: EntityWorldMut| {
+            let mut failures = entity.take::<AvatarLoadFailures>().unwrap_or_default();
+            failures.fetches = fetches;
+            entity.insert(failures);
+        });
+}
+
 // when the avatar outline setting is toggled, re-render every
 // avatar so their meshes are respawned with the right mesh tags. the tags are set
 // once at mesh creation in process_avatar, so an in-place flip isn't enough.
@@ -818,12 +869,14 @@ fn retag_avatars_on_style_change(
     mut prev: Local<Option<bool>>,
     avatars: Query<Entity, With<AvatarSelection>>,
     mut commands: Commands,
+    mut reports: EventWriter<AvatarLoadReport>,
 ) {
     let cur = config.graphics.avatar_outline;
     if *prev != Some(cur) {
         if prev.is_some() {
             for entity in &avatars {
                 commands.entity(entity).try_insert(RetryRenderAvatar);
+                reports.write(AvatarLoadReport::now(entity, AvatarLoadStage::Resolving));
             }
         }
         *prev = Some(cur);
@@ -836,7 +889,9 @@ fn update_render_avatar(
     query: Query<
         (
             Entity,
-            &AvatarSelection,
+            Ref<AvatarSelection>,
+            Option<&AvatarShape>,
+            Has<PrimaryUser>,
             Option<&Children>,
             Option<&AttachPoints>,
             Option<&AvatarSceneContext>,
@@ -858,6 +913,7 @@ fn update_render_avatar(
     for entity in removed_selections.read() {
         // the outfit's hashes leave the request-slot queue with the component
         commands.entity(entity).try_remove::<PartitionedDownloads>();
+        reports.write(AvatarLoadReport::now(entity, AvatarLoadStage::Cancelled));
         if let Ok((children, attach_points)) = children.get(entity) {
             if let Some(attach_points) = attach_points {
                 commands
@@ -876,6 +932,8 @@ fn update_render_avatar(
     for (
         entity,
         selection,
+        base_shape,
+        primary_user,
         maybe_children,
         maybe_attach_points,
         maybe_scene_ctx,
@@ -886,6 +944,10 @@ fn update_render_avatar(
     {
         commands.entity(entity).try_remove::<RetryRenderAvatar>();
 
+        if selection.is_changed() {
+            reports.write(AvatarLoadReport::now(entity, AvatarLoadStage::Resolving));
+        }
+
         debug!("updating render avatar");
 
         // get body shape, falling back to the default body when the requested one failed
@@ -893,11 +955,12 @@ fn update_render_avatar(
         let Some(body_urn) = AvatarLoadFailures::body(maybe_failures, requested_body.clone())
         else {
             warn!("no body to build {requested_body} with: it and the default body failed");
-            reports.write(AvatarLoadReport {
-                owner: entity,
-                body_shape: requested_body.as_str().to_owned(),
-                state: LoadingState::FinishedWithError,
-            });
+            reports.write(AvatarLoadReport::now(
+                entity,
+                AvatarLoadStage::Failed {
+                    body_shape: requested_body.as_str().to_owned(),
+                },
+            ));
             continue;
         };
         if body_urn != requested_body {
@@ -950,6 +1013,7 @@ fn update_render_avatar(
 
         // get wearables
         let mut all_loaded = true;
+        let mut failed_fetches = HashSet::new();
         let specified_wearables: Vec<_> = selection
             .shape
             .0
@@ -968,6 +1032,10 @@ fn update_render_avatar(
                     }
                     Err(other) => {
                         debug!("skipping failed wearable {wearable:?}: {other:?}");
+                        // absent or unfit for the body is the server's answer, not a failure
+                        if matches!(other, CollectibleError::Failed) {
+                            failed_fetches.insert(wearable);
+                        }
                         None
                     }
                 }
@@ -997,11 +1065,15 @@ fn update_render_avatar(
                     // instead of a retry every frame
                     Err(other) => {
                         warn!("skipping failed default wearable {default:?}: {other:?}");
+                        if matches!(other, CollectibleError::Failed) {
+                            failed_fetches.insert(default.base().to_owned());
+                        }
                         None
                     }
                 }
             })
             .collect();
+        note_failed_fetches(&mut commands, entity, maybe_failures, failed_fetches);
 
         if !all_loaded {
             commands.entity(entity).try_insert(RetryRenderAvatar);
@@ -1059,6 +1131,7 @@ fn update_render_avatar(
 
         let initial_count = wearables.len();
         wearables.retain(|cat, _| !hides.contains(cat));
+        let visible_wearables_count = wearables.len();
         debug!(
             "hides {} / {} categories, leaves {}/{} wearables",
             hides.len(),
@@ -1203,6 +1276,7 @@ fn update_render_avatar(
                 } else {
                     debug!("avatar definition unchanged");
                 }
+                reports.write(AvatarLoadReport::now(entity, AvatarLoadStage::Unchanged));
                 continue;
             }
         }
@@ -1217,17 +1291,27 @@ fn update_render_avatar(
             commands.entity(entity).try_remove::<NametagHeadOffset>();
         }
 
-        reports.write(AvatarLoadReport {
-            owner: entity,
-            body_shape: body_urn.as_str().to_owned(),
-            state: LoadingState::Loading,
-        });
-        commands.entity(entity).try_with_children(|commands| {
-            commands.spawn((
-                Transform::from_rotation(Quat::from_rotation_y(PI)),
-                Visibility::default(),
-                definition,
-                UsedWearables(urns),
+        let outfit_key = base_shape
+            .filter(|base| primary_user && selection.scene.is_none() && base.0 == selection.shape.0)
+            .map(|_| definition.render.outfit_key());
+        commands.entity(entity).try_with_children(|children| {
+            let build = children
+                .spawn((
+                    Transform::from_rotation(Quat::from_rotation_y(PI)),
+                    Visibility::default(),
+                    definition,
+                    UsedWearables(urns),
+                ))
+                .id();
+            reports.write(AvatarLoadReport::now(
+                entity,
+                AvatarLoadStage::Loading {
+                    build,
+                    outfit_key,
+                    body_shape: body_urn.as_str().to_owned(),
+                    wearables_count: initial_count,
+                    visible_wearables_count,
+                },
             ));
         });
 
@@ -1254,16 +1338,55 @@ fn update_render_avatar(
     }
 }
 
-/// Whether a face wearable's texture or mask is still loading. A failed one does not hold the
-/// build: that face is drawn without it.
-fn face_images_loading<'a>(
+/// What the load states of the face textures and masks say.
+#[derive(Default, Debug, PartialEq)]
+struct FaceImages {
+    /// one is still loading: the build waits for it
+    loading: bool,
+    /// the paths of the ones that failed. A failed one does not hold the build: that face is
+    /// drawn without it
+    failed: Vec<String>,
+}
+
+fn face_images<'a>(
     wearables: impl IntoIterator<Item = &'a Wearable>,
     load_state: impl Fn(&Handle<Image>) -> Option<bevy::asset::LoadState>,
-) -> bool {
-    wearables
+) -> FaceImages {
+    let mut face = FaceImages::default();
+    for image in wearables
         .into_iter()
         .flat_map(|wearable| wearable.texture.iter().chain(&wearable.mask))
-        .any(|image| matches!(load_state(image), Some(bevy::asset::LoadState::Loading)))
+    {
+        match load_state(image) {
+            Some(bevy::asset::LoadState::Loading) => face.loading = true,
+            Some(bevy::asset::LoadState::Failed(_)) => face.failed.push(match image.path() {
+                Some(path) => path.to_string(),
+                None => format!("{:?}", image.id()),
+            }),
+            _ => (),
+        }
+    }
+    face
+}
+
+/// On a build that is drawn without face textures or masks, because they failed to load: their
+/// paths. A capture reads it to tell a complete avatar.
+#[derive(Component, Debug)]
+pub struct AvatarFailedFaceImages(pub Vec<String>);
+
+/// Whether a model's textures (its glTF's dependencies) are still loading. The asset server
+/// reports a model failed at its first failed texture, so that one releases the build while the
+/// model's other textures may still be loading.
+fn models_textures_loading<'a>(
+    models: impl IntoIterator<Item = &'a WearableModel>,
+    load_state: impl Fn(&Handle<Gltf>) -> Option<bevy::asset::RecursiveDependencyLoadState>,
+) -> bool {
+    models.into_iter().any(|model| {
+        matches!(
+            load_state(&model.gltf),
+            Some(bevy::asset::RecursiveDependencyLoadState::Loading)
+        )
+    })
 }
 
 #[derive(Component)]
@@ -1371,39 +1494,43 @@ fn spawn_scenes(
     for (ent, def, parent) in query.iter() {
         let def = &def.render;
         let body_urn = || WearableUrn::new(&def.body_shape).ok();
-        let any_loading = def
-            .body
-            .model
-            .iter()
-            .chain(
+        let models = || {
+            def.body.model.iter().chain(
                 def.wearables
                     .iter()
                     .flat_map(|(_, wearable)| wearable.model.as_ref()),
             )
-            .any(|model| {
-                let h_model = &model.gltf;
-                match asset_server.get_load_state(h_model) {
-                    Some(bevy::asset::LoadState::Loading) => true,
-                    // a model whose `glb` variant failed loads again from its original: wait
-                    // for it rather than build the avatar without that piece
-                    Some(bevy::asset::LoadState::Failed(_)) => ipfs
-                        .as_ref()
-                        .zip(h_model.path())
-                        .is_some_and(|(ipfs, path)| {
-                            ipfs.bevy_variant_model_reload_pending(path.path())
-                        }),
-                    _ => false,
-                }
-            });
+        };
+        let any_loading = models().any(|model| {
+            let h_model = &model.gltf;
+            match asset_server.get_load_state(h_model) {
+                Some(bevy::asset::LoadState::Loading) => true,
+                // a model whose `glb` variant failed loads again from its original: wait
+                // for it rather than build the avatar without that piece
+                Some(bevy::asset::LoadState::Failed(_)) => ipfs
+                    .as_ref()
+                    .zip(h_model.path())
+                    .is_some_and(|(ipfs, path)| {
+                        ipfs.bevy_variant_model_reload_pending(path.path())
+                    }),
+                _ => false,
+            }
+        });
 
         // the face's textures and masks too: the avatar on show stays until this one can draw its
         // eyes, eyebrows and mouth, instead of showing a bare face while they load
-        let face_loading = face_images_loading(
+        let face = face_images(
             def.wearables.iter().map(|(_, wearable)| wearable),
             |image| asset_server.get_load_state(image),
         );
 
-        if any_loading || face_loading {
+        // a mesh is not drawn until its material's images load: a build before then shows the
+        // avatar in parts
+        let textures_loading = models_textures_loading(models(), |gltf| {
+            asset_server.get_recursive_dependency_load_state(gltf)
+        });
+
+        if any_loading || face.loading || textures_loading {
             continue;
         }
 
@@ -1537,6 +1664,11 @@ fn spawn_scenes(
             });
 
         debug!("avatar files loaded");
+        if !face.failed.is_empty() {
+            commands
+                .entity(ent)
+                .try_insert(AvatarFailedFaceImages(face.failed));
+        }
         commands.entity(ent).try_insert((
             AvatarLoaded {
                 body_instance,
@@ -1695,6 +1827,14 @@ fn process_avatar(
                     commands.entity(scene_ent).try_insert(Visibility::Hidden);
                 }
 
+                if !def
+                    .body
+                    .model
+                    .as_ref()
+                    .is_some_and(|model| model.use_vertex_color)
+                {
+                    drop_vertex_colors(&mut meshes, h_mesh);
+                }
                 upload_cpu_mesh(&mut meshes, h_mesh);
 
                 let hidden = def.hides.contains(&WearableCategory::BODY_SHAPE)
@@ -2065,6 +2205,9 @@ fn process_avatar(
                 }
 
                 if let Some(h_mesh) = maybe_h_mesh {
+                    if !model.use_vertex_color {
+                        drop_vertex_colors(&mut meshes, h_mesh);
+                    }
                     upload_cpu_mesh(&mut meshes, h_mesh);
                     meshes_top = meshes_top.max(top_above_head(
                         scene_ent,
@@ -2234,12 +2377,13 @@ fn process_avatar(
                 .remove::<PreviousAvatar>();
         }
 
-        // announce state
-        reports.write(AvatarLoadReport {
-            owner: root_player_entity.parent(),
-            body_shape: def.body_shape.clone(),
-            state: LoadingState::Finished,
-        });
+        reports.write(AvatarLoadReport::now(
+            root_player_entity.parent(),
+            AvatarLoadStage::Finished {
+                build: avatar_ent,
+                body_shape: def.body_shape.clone(),
+            },
+        ));
     }
     *run = processing_timing::AvatarProcessingRun {
         spent: started.elapsed(),
@@ -2402,6 +2546,34 @@ fn scale_below(
     Some(scale)
 }
 
+/// The first entity under `root`, `root` included, whose lowercased name is `target_lower`,
+/// depth first and skipping the emote props under it (`EmoteProp`), which carry an armature of
+/// their own: how the IK rigs find the avatar's bones.
+pub(crate) fn find_bone(
+    root: Entity,
+    target_lower: &str,
+    children: &Query<&Children>,
+    names: &Query<&Name>,
+    props: &Query<(), With<EmoteProp>>,
+) -> Option<Entity> {
+    if props.contains(root) {
+        return None;
+    }
+    if let Ok(name) = names.get(root) {
+        if name.as_str().to_lowercase() == target_lower {
+            return Some(root);
+        }
+    }
+    if let Ok(kids) = children.get(root) {
+        for k in kids {
+            if let Some(found) = find_bone(*k, target_lower, children, names, props) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 /// How far a skinned mesh reaches above the head bone, along that bone and in its units, read
 /// from the skin's bind pose. Nothing for a mesh not skinned to a head bone.
 fn top_above_head(
@@ -2492,12 +2664,11 @@ fn set_avatar_visibility(
     shown: Query<&InheritedVisibility>,
     player: Query<&GlobalTransform, With<PrimaryUser>>,
     config: Res<AppConfig>,
-    session: Res<SessionGraphics>,
 ) {
     let Ok(player_pos) = player.single().map(|gt| gt.translation()) else {
         return;
     };
-    let max_avatars = session.max_avatars(&config);
+    let max_avatars = config.avatar_cap();
 
     // an avatar whose player is hidden for another reason (a block or ban, an avatar modifier
     // area, its scene) draws nothing, so it takes no slot from one that would show. The cap
@@ -2726,6 +2897,20 @@ fn remove_attach_points_from_avatar_shape(
         commands.entity(entity).try_remove::<AttachPoints>();
         #[cfg(feature = "explorer")]
         commands.entity(entity).try_remove::<NametagHeadOffset>();
+    }
+}
+
+/// The avatar material multiplies a mesh's glTF vertex colours into its colour; a wearable draws
+/// from its material and texture alone unless its metadata sets `useVertexColor`.
+fn drop_vertex_colors(meshes: &mut Assets<Mesh>, mesh: impl Into<AssetId<Mesh>>) {
+    let id = mesh.into();
+    if meshes
+        .get(id)
+        .is_some_and(|mesh| mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR))
+    {
+        if let Some(mesh) = meshes.get_mut(id) {
+            mesh.remove_attribute(Mesh::ATTRIBUTE_COLOR);
+        }
     }
 }
 

@@ -178,6 +178,7 @@ bcrypt = "0.19.3"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "tiff"] }
 # Camera preserves the pinned service's format detection, codecs and thumbnails.
 image-camera = { package = "image", version = "=0.24.9", default-features = false, features = ["gif", "jpeg", "ico", "png", "pnm", "tga", "tiff", "webp", "bmp", "hdr", "dds", "farbfeld", "openexr", "qoi"] }
+jpeg-decoder = { version = "0.3", default-features = false }
 alloy-sol-types = "1.7.3"
 getrandom = "0.4.3"
 v8 = "=152.2.0"
@@ -297,6 +298,7 @@ catalyst-price = { path = "price", features = ["test-support"] }
 catalyst-storage = { path = "storage", features = ["test-support"] }
 catalyst-config = { path = "config", features = ["test-support"] }
 catalyst-shared = { path = "shared", features = ["test-support"] }
+catalyst-testing = { path = "testing" }
 tokio = { version = "1", features = ["full", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 alloy = { version = "2", default-features = false, features = ["std", "signer-local"] }

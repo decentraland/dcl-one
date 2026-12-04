@@ -7,6 +7,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { registerCancelLayer } from '@explorer-core/lib/cancelLayers'
+import { communityIdOf } from '@explorer-core/engine/communityChannel'
+import { track } from '@explorer-core/lib/analytics'
 import { autoTranslates, setAutoTranslate } from '@explorer-core/features/chat/translation'
 import { GeneralLeftArrow, MenusDelete, MenusNotifications, MenusTranslate } from '@dcl/one-ui'
 import { ContextMenu, type ContextMenuItem } from '../../design'
@@ -41,10 +43,11 @@ export const ChatMenuOpen = createContext<(open: boolean) => void>(() => {})
 /** A menu anchored to the button that opens it, painted in its own layer (the chat panel clips
  *  what it paints). `anchor` places the menu from the button's rectangle and the HUD's scale; the
  *  open menu follows the button when the window or the HUD's scale changes. A press outside or
- *  Escape closes it. Opened from the keyboard (Enter or Space, a click with `detail` 0), the focus
- *  moves into the menu and closing from inside gives it back to the button; opened with the
- *  pointer, neither the button nor the menu keeps the focus, so a later key press (the game's)
- *  rings nothing. */
+ *  Cancel closes it. Opened from the keyboard or a screen reader (`pressedWith`), the focus moves
+ *  into the menu and closing from inside gives it back to the button, and Tab closes it and moves
+ *  on from the button (the menu's layer is at the end of the page); opened with the pointer,
+ *  neither the button nor the menu keeps the focus, so a later key press (the game's) rings
+ *  nothing. */
 export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { left: number; top: number }, onDismiss?: () => void): {
   open: boolean
   at: { left: number; top: number } | null
@@ -103,6 +106,18 @@ export function useAnchoredMenu(anchor: (button: DOMRect, scale: number) => { le
     if (!open || !byKeyboard.current) return
     menu.current?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus()
   }, [open])
+  // Tab leaves the menu from its button, so the browser's Tab moves on from there
+  useEffect(() => {
+    const layer = menu.current
+    if (!open || layer == null) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Tab') return
+      button.current?.focus()
+      dismiss()
+    }
+    layer.addEventListener('keydown', onKey)
+    return () => layer.removeEventListener('keydown', onKey)
+  }, [open, at, dismiss])
   useEffect(() => {
     if (!open) return
     const onDown = (e: PointerEvent): void => {
@@ -140,7 +155,14 @@ export function ConversationMenu({ channel, entries = [] }: { channel: string; e
     page === 'root'
       ? [
           { kind: 'submenu', label: PING_LABEL, icon: <MenusNotifications size={20} />, onClick: () => setPage('ping') },
-          { kind: 'toggle', label: AUTO_TRANSLATE_LABEL, icon: <MenusTranslate size={20} />, checked: translating, onChange: (on) => setAutoTranslate(channel, on) },
+          {
+            kind: 'toggle', label: AUTO_TRANSLATE_LABEL, icon: <MenusTranslate size={20} />, checked: translating,
+            onChange: (on) => {
+              setAutoTranslate(channel, on)
+              const scope = channel === 'Nearby' ? 'NEARBY' : communityIdOf(channel) != null ? 'COMMUNITY' : 'USER'
+              track('switch_autotranslate', { enabled: on, scope })
+            }
+          },
           ...(entries.length > 0 ? [{ kind: 'separator' } as ContextMenuItem] : []),
           ...entries.map((e): ContextMenuItem => ({ label: e.label, danger: e.danger, icon: e.danger ? <MenusDelete size={20} /> : undefined, onClick: () => { close(); e.onClick() } }))
         ]
@@ -159,7 +181,7 @@ export function ConversationMenu({ channel, entries = [] }: { channel: string; e
       </button>
       {open && at != null && createPortal(
         <div ref={menu} className={styles.menuLayer} style={at} {...{ [MENU_LAYER]: '' }}>
-          <ContextMenu items={items} width={CHAT_MENU_WIDTH} />
+          <ContextMenu items={items} width={CHAT_MENU_WIDTH} onBack={page === 'ping' ? () => setPage('root') : undefined} />
         </div>,
         document.body
       )}
