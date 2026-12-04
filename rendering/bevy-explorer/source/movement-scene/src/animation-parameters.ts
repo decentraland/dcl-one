@@ -18,10 +18,13 @@ const MOVE_BLEND_RATE = 5;
 const FALLING_SPEED = -3; // m/s: below it an ungrounded avatar falls
 const LONG_FALLING_SPEED = -8; // m/s: below it the fall is a long fall
 export const EMOTE_MOVE_BLEND = 0.1; // movement blend above which a requested emote waits
+// Horizontal speed (m/s) above which a move the engine makes itself jogs, and above which it runs.
+export const ENGINE_JOG_SPEED = 4;
+export const ENGINE_RUN_SPEED = 9.5;
 
 // The movement model's state at the end of a tick, as the animation reads it.
 export type ModelState = {
-  gait: Gait; // the gait the keys ask for; idle without movement input
+  gait: Gait; // the gait the keys ask for, idle without movement input; engineMoveGait's during a move the engine makes
   horizontalSpeed: number; // m/s, of the move alone: a scene's push does not change the gait
   verticalSpeed: number; // m/s, of the published velocity
   grounded: boolean;
@@ -105,6 +108,15 @@ export class AnimationParameters {
     this.moveBlend = moveTowards(this.moveBlend, target, dt * MOVE_BLEND_RATE * Math.max(Math.abs(this.moveBlend - target), 1));
     if (this.moveBlend < 0.01) this.moveBlend = 0;
   }
+}
+
+// The gait of a move the engine makes itself (a timed movePlayerTo), from its horizontal speed: no key is held to ask
+// for one. A move with no horizontal speed, one straight up or down, stands.
+export function engineMoveGait(horizontalSpeed: number): Gait {
+  return horizontalSpeed > ENGINE_RUN_SPEED ? 'run'
+    : horizontalSpeed > ENGINE_JOG_SPEED ? 'jog'
+    : horizontalSpeed > 0 ? 'walk'
+    : 'idle';
 }
 
 function gaitIndex(gait: Gait): number {
