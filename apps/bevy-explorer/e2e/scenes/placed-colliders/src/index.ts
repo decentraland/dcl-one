@@ -7,24 +7,31 @@ import { movePlayerTo } from '~system/RestrictedActions'
  * placed-colliders: the cases of a player that is inside a collider without having walked into
  * it. None of them may launch the player.
  *
- * The player spawns at (8, 0, 2) on a floor whose top is y = 0. Six tiles lie in a row at z = 5;
- * standing on one starts its case on the stage at (8, 0, 11), and a case clears the stage of the
- * one before. A tile starts its case again once the player has been 1.5 m away from it.
+ * The player spawns at (8, 0, 2) on a floor whose top is y = 0. Seven tiles lie in a row at
+ * z = 5; standing on one starts its case on the stage at (8, 0, 11), and a case clears the stage
+ * of the one before. A tile starts its case again once the player has been 1.5 m away from it.
  *
- *   x = 1.5   `level`     moves the player to the stage and, when the move resolves, builds a box
- *                         3 by 0.8 by 3 m around its feet (top y = 0.4). Walk off the stage.
- *   x = 4     `seat`      builds a seat 0.8 by 0.9 by 0.8 m and moves the player into it a tick
+ * A mound is a cone cut off 0.4 m up, its base 0.4 m under the floor: the 3 m one is 1.2 m
+ * across the top and 2.1 m where it meets the floor. Its side slopes, so the way out of it is
+ * partly up.
+ *
+ *   x = 1.5   `level`     moves the player to the stage and, 0.5 s after the move resolves, builds
+ *                         a 3 m mound around its feet. Walk off the stage.
+ *   x = 3.7   `step`      moves the player to the stage and, 0.5 s after the move resolves, builds
+ *                         a box 3 by 0.56 by 3 m around its feet (top y = 0.28, under the capsule's
+ *                         centre line, so the way out is up). Walk off the stage.
+ *   x = 5.9   `seat`      builds a seat 0.8 by 0.9 by 0.8 m and moves the player into it a tick
  *                         later. Walk out of it.
- *   x = 6.5   `pooled`    keeps a box 3 by 0.8 by 3 m 20 m up; in one tick it moves the player to
- *                         the stage and the box around its feet. Walk off the stage.
- *   x = 9     `floor`     builds a slab whose top is y = 0.2 and moves the player to y = 0.15, 5 cm
+ *   x = 8.1   `pooled`    keeps a 3 m mound 20 m up; in one tick it moves the player to the stage
+ *                         and the mound around its feet. Walk off the stage.
+ *   x = 10.3  `floor`     builds a slab whose top is y = 0.2 and moves the player to y = 0.15, 5 cm
  *                         inside it. Walk: the player is lifted onto the slab and stays on it.
- *   x = 11.5  `platform`  moves the player onto a platform (top y = 0.2) that, 1.5 s later, rises
+ *   x = 12.5  `platform`  moves the player onto a platform (top y = 0.2) that, 1.5 s later, rises
  *                         3 m in 6 s and puts its `MeshCollider` again every tick with another
  *                         mask, so the collider is replaced as it moves. The player rides it up.
- *   x = 14    `cancel`    moves the player to the stage over 6 s and, 0.5 s in, builds a box 5 by
- *                         0.8 by 5 m around the stage. Press a movement key once the avatar is
- *                         inside the box: the move is cancelled there. Walk out of it.
+ *   x = 14.7  `cancel`    moves the player to the stage over 6 s and, 0.5 s in, builds a 5 m mound
+ *                         around the stage. Press a movement key once the avatar is inside the
+ *                         mound: the move is cancelled there. Walk out of it.
  *
  * For 10 s after a case starts, or until the next one does, the scene follows the player's
  * height. It logs `placed-colliders case=<name> start` and, at the end,
@@ -32,13 +39,14 @@ import { movePlayerTo } from '~system/RestrictedActions'
  * stage. `placed-colliders ready` is logged once the tiles exist.
  *
  * Expected, with a jump of the scene's own controller left out: `level`, `pooled` and `cancel`
- * peak at 0.4 or less (the top of the box), `seat` at 0.9 or less, `floor` peaks and ends at 0.2,
- * `platform` peaks and ends at 3.2.
+ * peak at 0.4 or less (the top of the mound), `step` at 0.28, `seat` at 0.9 or less, `floor`
+ * peaks and ends at 0.2, `platform` peaks and ends at 3.2.
  */
 
 const STAGE = Vector3.create(8, 0, 11)
 const TILE_Z = 5
 const WATCH_SECONDS = 10
+const BLUE = Color4.create(0.2, 0.4, 0.9, 1)
 
 type Case = { name: string; x: number; start: () => void }
 
@@ -55,6 +63,17 @@ function box(position: Vector3, scale: Vector3, color: Color4): Entity {
   MeshRenderer.setBox(entity)
   MeshCollider.setBox(entity, ColliderLayer.CL_PHYSICS)
   Material.setPbrMaterial(entity, { albedoColor: color })
+  stage.push(entity)
+  return entity
+}
+
+/** A cone cut off at the height of `scale.y`, 0.2 of `scale.x` in radius at the top and 0.5 at the base. */
+function mound(position: Vector3, scale: Vector3): Entity {
+  const entity = engine.addEntity()
+  Transform.create(entity, { position, scale })
+  MeshRenderer.setCylinder(entity, 0.5, 0.2)
+  MeshCollider.setCylinder(entity, 0.5, 0.2, ColliderLayer.CL_PHYSICS)
+  Material.setPbrMaterial(entity, { albedoColor: BLUE })
   stage.push(entity)
   return entity
 }
@@ -89,7 +108,6 @@ function begin(name: string) {
   console.log(`placed-colliders case=${name} start`)
 }
 
-const BLUE = Color4.create(0.2, 0.4, 0.9, 1)
 const AROUND_THE_FEET = Vector3.create(3, 0.8, 3)
 
 const CASES: Case[] = [
@@ -99,13 +117,23 @@ const CASES: Case[] = [
     start: () => {
       const started = generation
       void movePlayerTo({ newRelativePosition: STAGE }).then(() => {
-        if (started === generation) box(STAGE, AROUND_THE_FEET, BLUE)
+        if (started === generation) after(0.5, () => mound(STAGE, AROUND_THE_FEET))
+      })
+    },
+  },
+  {
+    name: 'step',
+    x: 3.7,
+    start: () => {
+      const started = generation
+      void movePlayerTo({ newRelativePosition: STAGE }).then(() => {
+        if (started === generation) after(0.5, () => box(STAGE, Vector3.create(3, 0.56, 3), BLUE))
       })
     },
   },
   {
     name: 'seat',
-    x: 4,
+    x: 5.9,
     start: () => {
       box(Vector3.create(STAGE.x, 0.45, STAGE.z), Vector3.create(0.8, 0.9, 0.8), BLUE)
       after(0.1, () => void movePlayerTo({ newRelativePosition: STAGE }))
@@ -113,9 +141,9 @@ const CASES: Case[] = [
   },
   {
     name: 'pooled',
-    x: 6.5,
+    x: 8.1,
     start: () => {
-      const pooled = box(Vector3.create(STAGE.x, 20, STAGE.z), AROUND_THE_FEET, BLUE)
+      const pooled = mound(Vector3.create(STAGE.x, 20, STAGE.z), AROUND_THE_FEET)
       after(0.5, () => {
         void movePlayerTo({ newRelativePosition: STAGE })
         Transform.getMutable(pooled).position = STAGE
@@ -124,7 +152,7 @@ const CASES: Case[] = [
   },
   {
     name: 'floor',
-    x: 9,
+    x: 10.3,
     start: () => {
       box(Vector3.create(STAGE.x, 0.1, STAGE.z), Vector3.create(4, 0.2, 4), BLUE)
       after(0.1, () => void movePlayerTo({ newRelativePosition: Vector3.create(STAGE.x, 0.15, STAGE.z) }))
@@ -132,7 +160,7 @@ const CASES: Case[] = [
   },
   {
     name: 'platform',
-    x: 11.5,
+    x: 12.5,
     start: () => {
       const platform = box(Vector3.create(STAGE.x, 0.1, STAGE.z), Vector3.create(3, 0.2, 3), BLUE)
       after(0.1, () => void movePlayerTo({ newRelativePosition: Vector3.create(STAGE.x, 0.2, STAGE.z) }))
@@ -143,10 +171,10 @@ const CASES: Case[] = [
   },
   {
     name: 'cancel',
-    x: 14,
+    x: 14.7,
     start: () => {
       void movePlayerTo({ newRelativePosition: STAGE, duration: 6 })
-      after(0.5, () => box(STAGE, Vector3.create(5, 0.8, 5), BLUE))
+      after(0.5, () => mound(STAGE, Vector3.create(5, 0.8, 5)))
     },
   },
 ]

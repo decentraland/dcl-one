@@ -1650,8 +1650,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 - **A player walks out through a collider it was placed inside.** A collider the player
   overlaps when `movePlayerTo` completes or is cancelled part way (a chair's seat), and one that
   is put in place, or switched back on by the size and bounds checks, around the player (a level
-  built after the player was moved to its spawn), is left out of the player's collision while the overlap needs
-  correcting: it crosses the capsule's centre line or would push the player more than 1 mm. The
+  built after the player was moved to its spawn), is left out of the player's collision while the
+  overlap needs correcting: it crosses the capsule's centre line or would push the player more
+  than 1 mm. The
   player is not pushed out of it sideways, walks through it, and cannot move further into it
   where it only partly overlaps the capsule. Once the scene moves the player, the player is
   lifted out of one whose way out is up (a floor it was placed slightly inside), and the collider

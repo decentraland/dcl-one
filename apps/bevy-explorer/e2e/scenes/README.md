@@ -75,16 +75,17 @@ reports. The spec's realm fails the files' first GETs.
 
 `placed-colliders`, parcel `0,30`, spawn at `(8, 0, 2)`: the cases of a player that is inside a
 collider without having walked into it, in the workspace but not in `SCENES`, so without a
-reference. Six tiles in a row at z = 5 each start a case on the stage at `(8, 0, 11)` when the
-player stands on them: `level` (x 1.5, a box built around the feet once `movePlayerTo` resolves),
-`seat` (x 4, the player moved into a seat), `pooled` (x 6.5, a box moved around the feet in the
-tick of the `movePlayerTo`), `floor` (x 9, the player moved 5 cm into a slab), `platform` (x 11.5,
-a rising platform that puts its `MeshCollider` again every tick) and `cancel` (x 14, a 6 s
-`movePlayerTo` into a box, cancelled with a movement key). None may launch the player. It logs
+reference. Seven tiles in a row at z = 5 each start a case on the stage at `(8, 0, 11)` when the
+player stands on them: `level` (x 1.5, a mound with a sloping side built around the feet 0.5 s
+after `movePlayerTo` resolves), `step` (x 3.7, a box 0.28 m high built the same way), `seat`
+(x 5.9, the player moved into a seat), `pooled` (x 8.1, a mound moved around the feet in the tick of the
+`movePlayerTo`), `floor` (x 10.3, the player moved 5 cm into a slab), `platform` (x 12.5, a rising
+platform that puts its `MeshCollider` again every tick) and `cancel` (x 14.7, a 6 s `movePlayerTo`
+into a mound, cancelled with a movement key). None may launch the player. It logs
 `placed-colliders ready`, then `placed-colliders case=<name> start` and, 10 s later or when the
 next case starts, `placed-colliders case=<name> peakY=<m> finalY=<m>`, the player's highest and
-last height. Walking off the stage, `level`, `pooled` and `cancel` peak at 0.4 or less and `seat`
-at 0.9 or less; `floor` peaks and ends at 0.2 and `platform` at 3.2. Drive it with
+last height. Walking off the stage, `level`, `pooled` and `cancel` peak at 0.4 or less, `step` at
+0.28 and `seat` at 0.9 or less; `floor` peaks and ends at 0.2 and `platform` at 3.2. Drive it with
 `pnpm run drive --scene scenes/placed-colliders`, `/walk_player_to` and `/scene_logs`.
 
 ## Environment components
