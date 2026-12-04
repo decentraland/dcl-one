@@ -798,7 +798,6 @@ pub(crate) fn initialize_scene(
             wake.clone(),
         );
 
-        #[cfg(not(target_arch = "wasm32"))]
         let (main_sx, kill_guard) = match spawned {
             Ok(handle) => handle,
             Err(error) => {
@@ -808,8 +807,6 @@ pub(crate) fn initialize_scene(
                 continue;
             }
         };
-        #[cfg(target_arch = "wasm32")]
-        let (main_sx, kill_guard) = spawned;
 
         context.inspected = inspected;
         // set last_sent so the scene doesn't get extreme starvation priority

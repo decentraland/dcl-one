@@ -1378,9 +1378,13 @@ fn add_scene_status_reporting(
     }
 }
 
-// The app runner observes AppExit after PostUpdate has emitted the final scene reports.
-fn exit_on_host_pool_failure(mut exit: EventWriter<AppExit>) {
-    if dcl_deno_ipc::host_pool_shutdown_ready() {
+// A start can queue its error after this frame's scene update. Let the renderer drain it so
+// PostUpdate can report the broken scene before the app runner observes AppExit.
+fn exit_on_host_pool_failure(
+    mut updates: ResMut<scene_runner::SceneUpdates>,
+    mut exit: EventWriter<AppExit>,
+) {
+    if dcl_deno_ipc::host_pool_shutdown_ready() && updates.receiver().is_empty() {
         exit.write(AppExit::error());
     }
 }
