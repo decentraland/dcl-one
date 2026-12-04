@@ -245,39 +245,36 @@ fn chain_tips(
     (tips, simulated)
 }
 
-/// How long the spring bones in view have been still: frames in a row in which no chain's end
-/// moved more than [`STILL_STEP`] against the bone it hangs off. A subject that has just come
-/// into view, or whose simulation restarted, is not still until its simulation runs.
+/// How long the spring bones in view have been still: seconds in a row in which no chain's end
+/// moved faster than [`STILL_SPEED`] against the bone it hangs off. A subject that has just come
+/// into view, or whose simulation restarted, is not still until its simulation runs. Speeds and
+/// seconds, not moves and frames, so the rule is the same at any frame rate.
 #[derive(Resource, Default)]
 pub struct SpringBonesSettling {
     last: Vec<[f32; 3]>,
-    still_frames: u32,
+    still_for: f32,
 }
 
-/// A chain end's largest move in one frame that still counts as at rest, in metres: above the
-/// bones' tremor at rest, well below a swing.
-const STILL_STEP: f32 = 0.0005;
-/// Frames in a row at rest after which the bones count as settled.
-const SETTLED_FRAMES: u32 = 15;
+/// A chain end's fastest move that still counts as at rest, in metres a second: above the bones'
+/// tremor at rest, well below a swing.
+const STILL_SPEED: f32 = 0.03;
+/// Seconds in a row at rest after which the bones count as settled.
+const SETTLE_TIME: f32 = 0.25;
 
 impl SpringBonesSettling {
     /// Whether the bones in view have come to rest (or there are none).
     pub fn settled(&self) -> bool {
-        self.still_frames >= SETTLED_FRAMES
+        self.still_for >= SETTLE_TIME
     }
 
-    fn step(&mut self, tips: Vec<[f32; 3]>, simulated: bool) {
+    /// One frame, `dt` seconds after the one before.
+    fn step(&mut self, tips: Vec<[f32; 3]>, simulated: bool, dt: f32) {
         let still = simulated
             && tips.len() == self.last.len()
-            && tips
-                .iter()
-                .zip(&self.last)
-                .all(|(a, b)| Vec3::from_array(*a).distance(Vec3::from_array(*b)) <= STILL_STEP);
-        self.still_frames = if still {
-            self.still_frames.saturating_add(1)
-        } else {
-            0
-        };
+            && tips.iter().zip(&self.last).all(|(a, b)| {
+                Vec3::from_array(*a).distance(Vec3::from_array(*b)) <= STILL_SPEED * dt
+            });
+        self.still_for = if still { self.still_for + dt } else { 0.0 };
         self.last = tips;
     }
 }
@@ -289,9 +286,10 @@ pub fn track_spring_bones_settling(
     subjects: Query<&Children, Or<(With<PreviewAvatar>, With<PreviewItem>)>>,
     builds: Query<(&SpringChains, &InheritedVisibility, Has<SpringSimulation>)>,
     transforms: Query<&GlobalTransform>,
+    time: Res<Time>,
 ) {
     let (tips, simulated) = chain_tips(&subjects, &builds, &transforms);
-    settling.step(tips, simulated);
+    settling.step(tips, simulated, time.delta_secs());
 }
 
 /// Answers the pose reads (`springBonePoses`, the page's debugging hook): for each chain of the
@@ -415,29 +413,43 @@ mod tests {
     }
 
     #[test]
-    fn bones_count_as_settled_after_frames_at_rest_while_simulated() {
-        let mut settling = SpringBonesSettling::default();
+    fn bones_count_as_settled_after_a_time_at_rest_while_simulated() {
         let at = |y: f32| vec![[0.0, y, 0.0]];
-        // just in view, not simulated yet
-        for _ in 0..30 {
-            settling.step(at(0.0), false);
+        // the same rule at 144, 60 and 15 frames a second
+        for rate in [144.0_f32, 60.0, 15.0] {
+            let dt = 1.0 / rate;
+            let frames = (SETTLE_TIME * rate).ceil() as usize + 1;
+            let mut settling = SpringBonesSettling::default();
+            // just in view, not simulated yet
+            for _ in 0..30 {
+                settling.step(at(0.0), false, dt);
+            }
+            assert!(!settling.settled(), "{rate} Hz");
+            for _ in 0..frames {
+                settling.step(at(0.0), true, dt);
+            }
+            assert!(settling.settled(), "{rate} Hz");
+            // a swing starts the count again
+            settling.step(at(0.01), true, dt);
+            assert!(!settling.settled(), "{rate} Hz");
+            // a tremor at a fifth of the still speed does not
+            let mut y = 0.01;
+            for _ in 0..frames {
+                y += STILL_SPEED * dt / 5.0;
+                settling.step(at(y), true, dt);
+            }
+            assert!(settling.settled(), "{rate} Hz");
+            // a slow drift at twice the still speed never settles, however long the frames
+            for _ in 0..frames {
+                y += STILL_SPEED * dt * 2.0;
+                settling.step(at(y), true, dt);
+            }
+            assert!(!settling.settled(), "{rate} Hz");
         }
-        assert!(!settling.settled());
-        for _ in 0..SETTLED_FRAMES {
-            settling.step(at(0.0), true);
-        }
-        assert!(settling.settled());
-        // a swing starts the count again; a tremor does not
-        settling.step(at(0.01), true);
-        assert!(!settling.settled());
-        for _ in 0..SETTLED_FRAMES {
-            settling.step(at(0.0101), true);
-        }
-        assert!(settling.settled());
         // nothing in view to wait for
         let mut empty = SpringBonesSettling::default();
-        for _ in 0..SETTLED_FRAMES {
-            empty.step(Vec::new(), true);
+        for _ in 0..20 {
+            empty.step(Vec::new(), true, 1.0 / 60.0);
         }
         assert!(empty.settled());
     }
