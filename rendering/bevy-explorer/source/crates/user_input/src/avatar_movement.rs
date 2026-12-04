@@ -169,15 +169,13 @@ fn update_priority_scene(
 // (path -> content hash) and writes a ready-to-play request onto the primary player's
 // `SceneDrivenAnim` component for the avatar animation system to consume.
 //
-// While the engine holds the avatar's physics suppressed it moves the avatar itself, so the
-// scene's animation describes a movement that is not applied: none is requested, and the avatar
-// animates from its velocity.
+// A held physics suppression does not stop it: the engine moves the avatar itself then and reports
+// that velocity (`AvatarMovementInfo::actual_velocity`), and the scene still animates the avatar.
 fn update_scene_driven_animation(
     mut commands: Commands,
     player: Query<(Entity, &ActivePlayerComponent<AvatarMovement>), With<PrimaryUser>>,
     scenes: Query<&RendererSceneContext>,
     portables: Res<PortableScenes>,
-    movement_control: Res<EngineMovementControl>,
     ipfas: IpfsAssetServer,
     mut logged_failures: Local<HashSet<String>>,
 ) {
@@ -185,9 +183,6 @@ fn update_scene_driven_animation(
         return;
     };
     let request = (|| {
-        if movement_control.avatar_physics_suppressed() {
-            return None;
-        }
         let anim = active.component.animation.as_ref()?;
         let scene_ent = active.scene();
         if scene_ent == Entity::PLACEHOLDER {
@@ -720,7 +715,11 @@ pub(crate) fn apply_movement(
         end_jump_on_landing(&mut dynamic_state);
         *last_step = LastMovementStep {
             requested_velocity: Some(Vector3::world_vec_from_vec3(&requested)),
-            actual_velocity: Some(Vector3::world_vec_from_vec3(&Vec3::ZERO)),
+            // the velocity the suppression's holder applied this frame, when it reported one
+            actual_velocity: info
+                .0
+                .actual_velocity
+                .or(Some(Vector3::world_vec_from_vec3(&Vec3::ZERO))),
             external_velocity: info.0.external_velocity,
         };
         return;
@@ -1483,10 +1482,26 @@ mod tests {
             .unwrap()
             .velocity = moved_at;
 
+        // the holder also reports the velocity it applied, as a timed `movePlayerTo` does
+        let reported = Some(Vector3::world_vec_from_vec3(&moved_at));
+        app.world_mut()
+            .resource_mut::<AvatarMovementInfo>()
+            .0
+            .actual_velocity = reported;
+
         // the scene's own velocity is applied to neither the position nor the reported velocity
         let end = run_for(&mut app, player, Vec3::new(0.0, 0.0, 5.0), 3);
         assert_eq!(end, start);
         assert_eq!(velocity_of(&app, player), moved_at);
+        // and the step leaves the holder's report as it is, with no requested velocity beside
+        // it; the debug panel's last step shows the same applied velocity
+        let info = &app.world().resource::<AvatarMovementInfo>().0;
+        assert_eq!(info.actual_velocity, reported);
+        assert_eq!(info.requested_velocity, None);
+        assert_eq!(
+            app.world().resource::<LastMovementStep>().actual_velocity,
+            reported
+        );
 
         // nor does a scene that asks for no movement clear it
         run_for(&mut app, player, Vec3::ZERO, 1);
@@ -1594,7 +1609,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_physics_suppression_requests_no_scene_animation() {
+    fn a_held_physics_suppression_still_requests_the_scene_animation() {
         let (mut app, player) = scene_animation_app();
         app.update();
         assert_eq!(
@@ -1604,7 +1619,10 @@ mod tests {
 
         hold_physics(&mut app, true);
         app.update();
-        assert_eq!(requested_animation(&app, player), None);
+        assert_eq!(
+            requested_animation(&app, player).as_deref(),
+            Some("Walk.glb")
+        );
 
         hold_physics(&mut app, false);
         app.update();

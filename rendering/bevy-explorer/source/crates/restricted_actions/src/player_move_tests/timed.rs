@@ -70,6 +70,18 @@ fn velocity(app: &App, player: Entity) -> Vec3 {
         .velocity
 }
 
+/// The velocity the move told the controller scene it applied since the last call, and whether a
+/// requested velocity went with it. Taking it stands in for `broadcast_movement_info`
+/// (`user_input`), which sends the report and clears it every frame.
+fn take_reported(app: &mut App) -> Option<Vec3> {
+    let mut info = app.world_mut().resource_mut::<AvatarMovementInfo>();
+    assert_eq!(info.0.requested_velocity, None);
+    info.0
+        .actual_velocity
+        .take()
+        .map(|velocity| velocity.world_vec_to_vec3())
+}
+
 fn physics_suppressed(app: &App) -> bool {
     app.world()
         .resource::<EngineMovementControl>()
@@ -100,6 +112,48 @@ fn a_timed_move_faces_its_travel_and_reports_its_velocity_mid_way() {
     assert_close(velocity(&app, player), Vec3::new(10.0, 0.0, 0.0));
     assert!(physics_suppressed(&app));
     assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+}
+
+#[test]
+fn a_timed_move_tells_the_controller_the_velocity_it_applies_until_it_ends() {
+    let (mut app, player) = moves();
+    let _answer = request(&mut app, TARGET + Vec3::Y * 5.0, None, Some(1.0));
+    run(&mut app, 24);
+    // the rise included, which the avatar's own velocity leaves out
+    assert_close(take_reported(&mut app).unwrap(), Vec3::new(10.0, 5.0, 0.0));
+    assert_close(velocity(&app, player), Vec3::new(10.0, 0.0, 0.0));
+
+    // on every frame of the move, and on none from the one it arrives on
+    let mut frames = 0;
+    loop {
+        app.update();
+        if !moving(&app, player) {
+            break;
+        }
+        assert_close(take_reported(&mut app).unwrap(), Vec3::new(10.0, 5.0, 0.0));
+        frames += 1;
+    }
+    assert!(frames > 20, "{frames}");
+    assert_eq!(take_reported(&mut app), None);
+    app.update();
+    assert_eq!(take_reported(&mut app), None);
+}
+
+#[test]
+fn a_timed_move_that_covers_no_ground_still_tells_the_controller_of_it() {
+    // straight up: no horizontal velocity, and the rise
+    let (mut app, player) = moves();
+    let _answer = request(&mut app, START + Vec3::Y * 5.0, None, Some(1.0));
+    run(&mut app, 24);
+    assert_close(take_reported(&mut app).unwrap(), Vec3::Y * 5.0);
+    assert_eq!(velocity(&app, player), Vec3::ZERO);
+
+    // to where the player stands: a velocity of zero, which is still a move's
+    let (mut app, player) = moves();
+    let _answer = request(&mut app, START, None, Some(1.0));
+    run(&mut app, 24);
+    assert_eq!(take_reported(&mut app), Some(Vec3::ZERO));
+    assert!(moving(&app, player));
 }
 
 #[test]
@@ -162,6 +216,18 @@ fn a_move_faster_than_a_scene_may_move_the_player_reports_that_cap() {
     // two frames of five: the position keeps the move's own pace
     assert_close(position(&app, player), START.lerp(far, 0.4));
     assert_close(velocity(&app, player), Vec3::X * MAX_SCENE_SPEED);
+    assert_close(take_reported(&mut app).unwrap(), Vec3::X * MAX_SCENE_SPEED);
+
+    // a rise is capped the same way, on its own
+    let (mut app, player) = moves();
+    let high = START + Vec3::new(50.0, 100.0, 0.0);
+    let _answer = request(&mut app, high, None, Some(0.1));
+    run(&mut app, 1);
+    assert_close(position(&app, player), START.lerp(high, 0.4));
+    assert_close(
+        take_reported(&mut app).unwrap(),
+        Vec3::new(MAX_SCENE_SPEED, MAX_SCENE_SPEED, 0.0),
+    );
 }
 
 #[test]
@@ -176,9 +242,12 @@ fn a_controller_velocity_cancels_a_timed_move_where_it_is() {
         .unwrap()
         .component
         .velocity = Vec3::new(0.0, 0.0, 3.0);
+    assert!(take_reported(&mut app).is_some());
     app.update();
 
     assert_eq!(answer.try_recv(), Ok(false));
+    // the cancelled move reports no velocity on the frame it ends
+    assert_eq!(take_reported(&mut app), None);
     assert_eq!(position(&app, player), reached);
     // it never turns to the target it did not reach
     assert_close(facing(&app, player), Vec3::X);
@@ -231,6 +300,7 @@ fn a_move_shorter_than_a_frame_arrives_reporting_no_velocity() {
     assert_eq!(position(&app, player), TARGET);
     assert_close(facing(&app, player), Vec3::NEG_Z);
     assert_eq!(velocity(&app, player), Vec3::ZERO);
+    assert_eq!(take_reported(&mut app), None);
     assert!(!physics_suppressed(&app));
     assert_eq!(answer.try_recv(), Ok(true));
 }

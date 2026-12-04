@@ -156,9 +156,12 @@ const MIN_FACED_TRAVEL: f32 = 1e-3;
 enum PlayerMoveKind {
     /// Physics-suppressed linear interpolation from `from` to `target` over `duration` seconds.
     /// The avatar faces its travel for the move and turns to `arrival_rotation` when it arrives.
+    /// `velocity` is what the move reports while it runs: its travel over its duration, each of
+    /// the horizontal and the vertical part at most `MAX_SCENE_SPEED`.
     Interpolate {
         from: Vec3,
         duration: f32,
+        velocity: Vec3,
         arrival_rotation: Option<Quat>,
     },
     /// Movement-scene-driven walk to `target`; the engine broadcasts the target each frame and
@@ -450,6 +453,13 @@ fn apply_player_move(
                 if travel.length_squared() > MIN_FACED_TRAVEL * MIN_FACED_TRAVEL {
                     player_transform.look_to(travel, Vec3::Y);
                 }
+                // A move faster than a scene's own velocity may move the player still arrives on
+                // time, and reports that cap. The speed is capped before it scales the direction,
+                // so the shortest duration cannot overflow it.
+                let rise = ((world_target.y - from.y) / d).clamp(-MAX_SCENE_SPEED, MAX_SCENE_SPEED);
+                let velocity = travel.normalize_or_zero()
+                    * (travel.length() / d).min(MAX_SCENE_SPEED)
+                    + Vec3::Y * rise;
                 // `update_player_move` reports the move's own velocity from its first step.
                 dynamics.velocity = Vec3::ZERO;
                 commands.entity(player_entity).try_insert(ActivePlayerMove {
@@ -459,6 +469,7 @@ fn apply_player_move(
                     kind: PlayerMoveKind::Interpolate {
                         from,
                         duration: d,
+                        velocity,
                         arrival_rotation: requested_rotation,
                     },
                 });
@@ -567,6 +578,7 @@ pub fn update_player_move(
         PlayerMoveKind::Interpolate {
             from,
             duration,
+            velocity,
             arrival_rotation,
         } => {
             // Cancel if the scene movement controller asserts a new non-zero x/z velocity or jump.
@@ -599,12 +611,14 @@ pub fn update_player_move(
                 commands.entity(entity).remove::<ActivePlayerMove>();
             } else {
                 // The suppression leaves the avatar's velocity to this move: its horizontal
-                // travel, which animates the avatar and is what other clients are sent. A
-                // rise is no jump, so it adds nothing. A move faster than a scene's own velocity
-                // may move the player still arrives on time, and reports that cap.
-                let travel = (active.target - *from) * Vec3::new(1.0, 0.0, 1.0);
-                let speed = (travel.length() / *duration).min(MAX_SCENE_SPEED);
-                dynamics.velocity = travel.normalize_or_zero() * speed;
+                // travel, which is what other clients are sent. A rise is no jump, so it adds
+                // nothing there.
+                dynamics.velocity = *velocity * Vec3::new(1.0, 0.0, 1.0);
+                // The controller scene is told the velocity applied, the rise included, with no
+                // requested velocity beside it: it animates the move and publishes none of it.
+                movement_info.0.actual_velocity = Some(
+                    dcl_component::proto_components::common::Vector3::world_vec_from_vec3(velocity),
+                );
             }
         }
 
