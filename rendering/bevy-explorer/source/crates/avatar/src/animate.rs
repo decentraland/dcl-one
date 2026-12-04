@@ -28,9 +28,9 @@ use common::{
     sets::SceneSets,
     structs::{
         AudioEmitter, AudioType, AvatarDynamicState, Clips, EmoteCommand, EmoteLifecycle,
-        EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, ForeignAvatar, MoveKind,
-        OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser, SceneDrivenAnim,
-        SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
+        EmoteLifecycleEvent, EmoteLifecycleSource, EmoteMask, EngineMovementControl, ForeignAvatar,
+        MoveKind, OneShotAudio, PlayerEmoteTriggered, PlayerModifiers, PrimaryUser,
+        SceneDrivenAnim, SceneDrivenAnimationFeedback, SceneDrivenAnimationFeedbackState,
     },
     util::TryPushChildrenEx,
 };
@@ -700,11 +700,17 @@ fn animate(
         Option<&ForeignAvatar>,
         Option<&mut LastEmoteCommand>,
         Option<Ref<SceneDrivenAnim>>,
+        Has<PrimaryUser>,
     )>,
     time: Res<Time>,
     player: Query<(&PrimaryUser, Option<&PlayerModifiers>)>,
+    movement_control: Option<Res<EngineMovementControl>>,
     mut lifecycle: EventWriter<EmoteLifecycleEvent>,
 ) {
+    // The engine is carrying the player (a timed `movePlayerTo`): the avatar animates from the
+    // velocity the move writes.
+    let player_carried = movement_control.is_some_and(|c| !c.suppress_avatar_physics.is_empty());
+
     let (gravity, jump_height) = player
         .single()
         .map(|(p, m)| m.map(|m| m.combine(p)).unwrap_or(p.clone()))
@@ -722,6 +728,7 @@ fn animate(
         maybe_foreign,
         last_emote,
         maybe_scene_anim,
+        is_player,
     ) in avatars.iter_mut()
     {
         let Some((mut active_emote, mut anim_state, mut masked)) = active_emote else {
@@ -840,8 +847,11 @@ fn animate(
         // check / cancel requested emote
         if Some(&active_emote.urn) == requested_emote.as_ref() {
             let playing_min_vel = anim_state.current_emote_min_velocity;
-            // A non-idle scene-driven animation takes precedence over a triggered emote.
-            let scene_cancels = scene_anim.is_some_and(|req| !req.idle);
+            // A non-idle scene-driven animation takes precedence over a triggered emote, and so
+            // does the engine carrying the player: that is a walk too, whenever the emote started
+            // and whatever speed it started at.
+            let scene_cancels =
+                scene_anim.is_some_and(|req| !req.idle) || (is_player && player_carried);
             // Scene-driven animations handle their own motion semantics; don't cancel on move. Only
             // the local player's emotes cancel on motion — foreign emotes persist under movement
             // until an explicit stop arrives over the wire, so we never infer their
@@ -2563,6 +2573,201 @@ mod tests {
         }
         step(&mut app, FRAME);
         assert_shares(&app, avatar, &[(IDLE, 1.0)]);
+    }
+}
+
+/// A timed `movePlayerTo` holds `suppress_avatar_physics` and writes the player's velocity; these
+/// run `animate` alone over that state.
+#[cfg(test)]
+mod carried_player_tests {
+    use std::time::Duration;
+
+    use bevy::time::{TimePlugin, TimeUpdateStrategy};
+
+    use super::*;
+
+    /// The speed of the move, in m/s: above the walk's ceiling, so the avatar runs.
+    const MOVE_SPEED: f32 = 4.0;
+
+    fn animator() -> App {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                20,
+            )))
+            .add_event::<EmoteLifecycleEvent>()
+            .init_resource::<EngineMovementControl>()
+            .add_systems(Update, animate);
+        app
+    }
+
+    /// An avatar that has had the frame in which `animate` gives it its emote slots.
+    fn avatar(app: &mut App, player: bool) -> Entity {
+        let mut avatar = app
+            .world_mut()
+            .spawn((AvatarDynamicState::default(), GlobalTransform::default()));
+        if player {
+            avatar.insert(PrimaryUser::default());
+        }
+        let avatar = avatar.id();
+        app.update();
+        avatar
+    }
+
+    fn trigger(app: &mut App, avatar: Entity, mask: EmoteMask, timestamp: i64) {
+        app.world_mut().entity_mut(avatar).insert(EmoteCommand {
+            urn: "wave".to_owned(),
+            timestamp,
+            r#loop: true,
+            mask,
+        });
+    }
+
+    /// The engine starts or stops carrying the player, at [`MOVE_SPEED`] along +x.
+    fn carry(app: &mut App, player: Entity, carried: bool) {
+        let mut control = app.world_mut().resource_mut::<EngineMovementControl>();
+        if carried {
+            control.suppress_avatar_physics.insert("test");
+        } else {
+            control.suppress_avatar_physics.remove("test");
+        }
+        app.world_mut()
+            .get_mut::<AvatarDynamicState>(player)
+            .unwrap()
+            .velocity = if carried {
+            Vec3::X * MOVE_SPEED
+        } else {
+            Vec3::ZERO
+        };
+    }
+
+    fn run(app: &mut App, frames: usize) {
+        for _ in 0..frames {
+            app.update();
+        }
+    }
+
+    fn full_body(app: &App, avatar: Entity) -> (ActiveEmoteSource, EmoteUrn) {
+        let active = app.world().get::<ActiveEmote>(avatar).unwrap();
+        (active.source(), active.urn.clone())
+    }
+
+    fn emoting(app: &App, avatar: Entity) -> bool {
+        let avatar = app.world().entity(avatar);
+        is_emoting(
+            avatar.get::<ActiveEmote>().unwrap(),
+            avatar.get::<MaskedEmote>().unwrap(),
+        )
+    }
+
+    /// The playback events raised since the last call.
+    fn reported(app: &mut App) -> Vec<EmoteLifecycle> {
+        app.world_mut()
+            .resource_mut::<Events<EmoteLifecycleEvent>>()
+            .drain()
+            .map(|event| event.event)
+            .collect()
+    }
+
+    #[test]
+    fn the_engine_carrying_the_player_stops_a_playing_emote() {
+        let mut app = animator();
+        let player = avatar(&mut app, true);
+        trigger(&mut app, player, EmoteMask::FullBody, 1);
+        run(&mut app, 3);
+        assert_eq!(full_body(&app, player).0, ActiveEmoteSource::TriggeredEmote);
+        reported(&mut app);
+
+        carry(&mut app, player, true);
+        app.update();
+
+        assert_eq!(
+            full_body(&app, player).0,
+            ActiveEmoteSource::VelocitySelected
+        );
+        assert!(matches!(
+            reported(&mut app)[..],
+            [EmoteLifecycle::Interrupted]
+        ));
+        run(&mut app, 10);
+        assert_eq!(
+            full_body(&app, player),
+            (ActiveEmoteSource::VelocitySelected, URN_RUN.clone())
+        );
+    }
+
+    #[test]
+    fn an_emote_triggered_while_the_engine_carries_the_player_is_stopped_too() {
+        let mut app = animator();
+        let player = avatar(&mut app, true);
+        carry(&mut app, player, true);
+        // the avatar is at the move's full speed when the emote starts
+        run(&mut app, 20);
+        reported(&mut app);
+
+        trigger(&mut app, player, EmoteMask::FullBody, 1);
+        run(&mut app, 2);
+
+        assert_eq!(
+            full_body(&app, player),
+            (ActiveEmoteSource::VelocitySelected, URN_RUN.clone())
+        );
+        assert!(matches!(
+            reported(&mut app)[..],
+            [EmoteLifecycle::Started { .. }, EmoteLifecycle::Interrupted]
+        ));
+        // and it does not come back when the move ends
+        carry(&mut app, player, false);
+        run(&mut app, 20);
+        assert!(!emoting(&app, player));
+    }
+
+    #[test]
+    fn an_upper_body_emote_plays_on_while_the_engine_carries_the_player() {
+        let mut app = animator();
+        let player = avatar(&mut app, true);
+        trigger(&mut app, player, EmoteMask::UpperBody, 1);
+        run(&mut app, 3);
+        assert!(emoting(&app, player));
+
+        carry(&mut app, player, true);
+        run(&mut app, 10);
+
+        assert!(emoting(&app, player));
+        assert_eq!(
+            full_body(&app, player),
+            (ActiveEmoteSource::VelocitySelected, URN_RUN.clone())
+        );
+    }
+
+    #[test]
+    fn another_avatar_keeps_its_emote_while_the_engine_carries_the_player() {
+        let mut app = animator();
+        let player = avatar(&mut app, true);
+        let other = avatar(&mut app, false);
+        trigger(&mut app, other, EmoteMask::FullBody, 1);
+        run(&mut app, 3);
+
+        carry(&mut app, player, true);
+        run(&mut app, 10);
+
+        assert_eq!(full_body(&app, other).0, ActiveEmoteSource::TriggeredEmote);
+    }
+
+    #[test]
+    fn an_emote_plays_again_once_the_engine_has_put_the_player_down() {
+        let mut app = animator();
+        let player = avatar(&mut app, true);
+        carry(&mut app, player, true);
+        run(&mut app, 20);
+        carry(&mut app, player, false);
+        // the damped velocity settles
+        run(&mut app, 40);
+
+        trigger(&mut app, player, EmoteMask::FullBody, 1);
+        run(&mut app, 3);
+
+        assert_eq!(full_body(&app, player).0, ActiveEmoteSource::TriggeredEmote);
     }
 }
 

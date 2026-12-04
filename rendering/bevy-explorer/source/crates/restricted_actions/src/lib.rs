@@ -215,18 +215,29 @@ impl PendingPlayerMove {
     }
 }
 
+/// A timed move ends, however it does: it gives avatar physics back and takes away the velocity
+/// it wrote, so nothing reads the move's speed at the place the avatar stopped.
+fn release_timed_move(
+    dynamics: &mut AvatarDynamicState,
+    movement_control: &mut EngineMovementControl,
+) {
+    movement_control
+        .suppress_avatar_physics
+        .remove("player_move");
+    dynamics.velocity = Vec3::ZERO;
+}
+
 fn cancel_active_move(
     commands: &mut Commands,
     entity: Entity,
     active: &ActivePlayerMove,
+    dynamics: &mut AvatarDynamicState,
     movement_control: &mut EngineMovementControl,
     movement_info: &mut AvatarMovementInfo,
 ) {
     active.response.send(false);
     if matches!(active.kind, PlayerMoveKind::Interpolate { .. }) {
-        movement_control
-            .suppress_avatar_physics
-            .remove("player_move");
+        release_timed_move(dynamics, movement_control);
     }
     movement_info.0.walk_target = None;
     movement_info.0.walk_threshold = None;
@@ -403,6 +414,7 @@ fn apply_player_move(
             commands,
             player_entity,
             active,
+            &mut dynamics,
             movement_control,
             movement_info,
         );
@@ -566,9 +578,7 @@ pub fn update_player_move(
                 if v.x != 0.0 || v.z != 0.0 || v.y.abs() > 2.0 {
                     debug!("player interpolation cancelled by scene movement controller: {v}");
                     active.response.send(false);
-                    movement_control
-                        .suppress_avatar_physics
-                        .remove("player_move");
+                    release_timed_move(&mut dynamics, &mut movement_control);
                     commands.entity(entity).remove::<ActivePlayerMove>();
                     return;
                 }
@@ -580,9 +590,7 @@ pub fn update_player_move(
             if t >= 1.0 {
                 debug!("player interpolation complete");
                 active.response.send(true);
-                movement_control
-                    .suppress_avatar_physics
-                    .remove("player_move");
+                release_timed_move(&mut dynamics, &mut movement_control);
                 movement_control.deliberate_penetration = true;
                 if let Some(rotation) = arrival_rotation {
                     transform.rotation = *rotation;

@@ -22,8 +22,10 @@ const TARGET: Vec3 = Vec3::new(18.0, 0.0, -8.0);
 /// From [`TARGET`], straight along -z.
 const LOOK_AT: Vec3 = Vec3::new(18.0, 0.0, -30.0);
 
-/// An app running the move systems in the plugin's order, with a player at [`START`] facing +z.
-/// Its frames last [`FRAME`], and the first, which has no elapsed time, has run.
+/// An app running this crate's two move systems in the plugin's order, with a player at
+/// [`START`] facing +z. The movement step (`apply_movement`, in `user_input`) is not part of it,
+/// so a velocity read here is the one the move left. Its frames last [`FRAME`], and the first,
+/// which has no elapsed time, has run.
 fn moves() -> (App, Entity) {
     let mut app = App::new();
     app.add_plugins(TimePlugin)
@@ -149,6 +151,8 @@ fn a_timed_move_turns_to_its_target_on_arrival() {
 
     assert_eq!(position(&app, player), TARGET);
     assert_close(facing(&app, player), Vec3::NEG_Z);
+    // the move takes its velocity away with it
+    assert_eq!(velocity(&app, player), Vec3::ZERO);
     assert!(!physics_suppressed(&app));
     assert!(!moving(&app, player));
     assert_eq!(answer.try_recv(), Ok(true));
@@ -206,6 +210,8 @@ fn a_controller_velocity_cancels_a_timed_move_where_it_is() {
     assert_eq!(position(&app, player), reached);
     // it never turns to the target it did not reach
     assert_close(facing(&app, player), Vec3::X);
+    // the controller's own velocity is the movement step's to apply
+    assert_eq!(velocity(&app, player), Vec3::ZERO);
     assert!(!physics_suppressed(&app));
     assert!(!moving(&app, player));
 }
@@ -226,6 +232,23 @@ fn a_second_move_replaces_a_timed_move_under_way() {
     assert_close(facing(&app, player), Vec3::Z);
     assert_close(velocity(&app, player), Vec3::new(0.0, 0.0, 10.0));
     assert!(physics_suppressed(&app));
+}
+
+#[test]
+fn an_untimed_move_replacing_a_timed_move_leaves_no_velocity() {
+    let (mut app, player) = moves();
+    let mut first = request(&mut app, TARGET, None, Some(1.0));
+    run(&mut app, 24);
+    assert_close(velocity(&app, player), Vec3::new(10.0, 0.0, 0.0));
+
+    let mut second = request(&mut app, START, Some(LOOK_AT), None);
+
+    assert_eq!(first.try_recv(), Ok(false));
+    assert_eq!(second.try_recv(), Ok(true));
+    assert_eq!(position(&app, player), START);
+    assert_eq!(velocity(&app, player), Vec3::ZERO);
+    assert!(!physics_suppressed(&app));
+    assert!(!moving(&app, player));
 }
 
 #[test]

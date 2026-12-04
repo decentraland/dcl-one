@@ -1491,7 +1491,13 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   straight up or down keeps the facing it had. While the move holds `suppress_avatar_physics`
   the controller scene's velocity, orientation and animation are all ignored: the move writes
   the avatar's horizontal velocity, and the avatar animates from it (walk up to 2.6 m/s, run
-  above), which is also the velocity other clients are sent. Kept differences from
+  above), which is also the velocity other clients are sent. The move sets that velocity to
+  zero when it arrives, is cancelled or is replaced. It stops a full-body emote, whether the
+  emote was playing when the move started or is triggered during it, as a walk does and as
+  unity-explorer does for the length of the move; an upper-body emote plays on over the walk.
+  So a scene that wants a pose for the ride cannot get it from `triggerSceneEmote` on either
+  client. The move is the scene's, not the player's: it does not count toward the "First Move
+  In World" event (`crates/analytics/src/in_world.rs`). Kept differences from
   unity-explorer, which eases the position with a smoothstep, holds the avatar grounded and
   picks walk, jog or run from each frame's speed: the speed here is constant, the engine's two
   clips play instead of the movement scene's table, and a move that lifts the avatar above the

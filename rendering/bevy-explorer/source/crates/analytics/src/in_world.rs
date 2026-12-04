@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 use common::{
     dynamics::landed,
-    structs::{AvatarDynamicState, OutOfWorld, PrimaryUser},
+    structs::{AvatarDynamicState, EngineMovementControl, OutOfWorld, PrimaryUser},
 };
 
 use crate::{
@@ -87,8 +87,19 @@ impl FirstMove {
     }
 }
 
+/// The sideways speed that counts toward the first move: the avatar's while it stands in world
+/// on the ground. `carried` is the engine moving the avatar for a scene (a timed `movePlayerTo`
+/// holds `suppress_avatar_physics`); that velocity is the scene's, not a move of the player's.
+fn grounded_speed(dynamics: &AvatarDynamicState, out_of_world: bool, carried: bool) -> f32 {
+    if out_of_world || carried || !landed(dynamics.ground_height) {
+        return 0.0;
+    }
+    dynamics.velocity.xz().length()
+}
+
 pub fn report_in_world(
     player: Query<(&AvatarDynamicState, Has<OutOfWorld>), With<PrimaryUser>>,
+    movement_control: Option<Res<EngineMovementControl>>,
     time: Res<Time>,
     config: Option<Res<SegmentConfig>>,
     metrics: Option<ResMut<SegmentMetricsEvents>>,
@@ -107,12 +118,10 @@ pub fn report_in_world(
         metrics.add_event(SegmentEvent::TimeSpentInWorld(event), common);
     }
 
-    let grounded_speed = match player {
-        Some((dynamics, false)) if landed(dynamics.ground_height) => {
-            dynamics.velocity.xz().length()
-        }
-        _ => 0.0,
-    };
+    let carried = movement_control.is_some_and(|c| !c.suppress_avatar_physics.is_empty());
+    let grounded_speed = player.map_or(0.0, |(dynamics, out_of_world)| {
+        grounded_speed(dynamics, out_of_world, carried)
+    });
     if first_move.tick(&common.dcl_eth_address, grounded_speed, dt) {
         metrics.add_event(
             SegmentEvent::FirstMoveInWorld(SegmentEventFirstMoveInWorld {}),
@@ -158,5 +167,24 @@ mod tests {
         assert!(first.tick("0xa", 2.0, 0.25));
         assert!(!first.tick("0xa", 2.0, 1.0));
         assert!(first.tick("0xb", 2.0, 1.0));
+    }
+
+    // Only the player's own walking counts: not a fall, the loading screen, or a scene's timed
+    // move, whose velocity the engine writes for the animation.
+    #[test]
+    fn only_the_players_own_grounded_speed_counts_toward_the_first_move() {
+        let walking = AvatarDynamicState {
+            velocity: Vec3::new(3.0, -1.0, 4.0),
+            ..Default::default()
+        };
+        assert_eq!(grounded_speed(&walking, false, false), 5.0);
+        assert_eq!(grounded_speed(&walking, true, false), 0.0);
+        assert_eq!(grounded_speed(&walking, false, true), 0.0);
+
+        let falling = AvatarDynamicState {
+            ground_height: 3.0,
+            ..walking
+        };
+        assert_eq!(grounded_speed(&falling, false, false), 0.0);
     }
 }

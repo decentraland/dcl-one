@@ -2576,7 +2576,8 @@ pub struct EngineMovementControl {
     /// Non-empty means avatar physics movement systems are suppressed (e.g. "player_move" during a
     /// timed `movePlayerTo`). The controller scene's velocity, orientation and animation are then
     /// ignored: whoever holds the suppression moves the avatar and writes its
-    /// `AvatarDynamicState::velocity`, which animates it.
+    /// `AvatarDynamicState::velocity`, which animates it and stops a full-body emote as a walk
+    /// does, and sets that velocity to zero when it lets go.
     pub suppress_avatar_physics: HashSet<&'static str>,
     /// Scene-driven `AvatarMovement` is ignored (physics suppressed) until a tick
     /// initiated strictly after this time (engine dispatch clock, `last_sent` secs)
