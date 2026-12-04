@@ -369,8 +369,9 @@ Field 3 is `reserved`. `SceneListenerGrant` and field 5 exist only in dcl-one, n
 **Scope rules.**
 - Handshake: the AoI must name exactly the grant's realm, and every parcel rectangle must lie
   inside the grant's rectangles. Otherwise Pulse refuses the session with disconnect reason 20.
-- `SceneListenerUpdate`: the update is validated and priced against the parcel budget as sent,
-  overlaps counted per rectangle (otherwise disconnect 19). Rectangles outside the grant are then
+- `SceneListenerUpdate`: the update is validated and, unless its source IP is trusted (below),
+  priced against the parcel budget as sent, overlaps counted per rectangle (otherwise disconnect
+  19). Rectangles outside the grant are then
   clipped to it, overlaps are counted once; the update is applied
   and `pulse_scene_listener_aoi_clipped_total` counts it; an update clipped to nothing leaves the
   listener observing nothing.

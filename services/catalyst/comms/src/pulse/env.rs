@@ -1283,27 +1283,37 @@ mod tests {
         .unwrap();
         assert_eq!(both.len(), 2, "an extra listener never drops the host");
         assert!(both.contains(extra) && both.contains(&host.to_ascii_lowercase()));
-        let signers = |pairs| -> anyhow::Result<_> {
-            let mut srv = PulseServer::new();
-            apply_scene_listener_env(&mut srv, &lookup(pairs))?;
-            Ok(srv.scene_listener_grant_signers)
-        };
-        assert!(signers(vec![]).unwrap().is_empty(), "no host, no grant");
-        assert_eq!(
-            signers(vec![
-                ("PULSE_SCENE_LISTENER_WALLETS", extra),
-                ("AUTHORITATIVE_SERVER_ADDRESS", host),
-            ])
-            .unwrap(),
-            std::collections::HashSet::from([host.to_ascii_lowercase()]),
-            "only the authoritative host signs grants"
-        );
         for bad in ["nope", "0x123"] {
             assert!(
                 allowed(vec![("PULSE_SCENE_LISTENER_WALLETS", bad)]).is_err(),
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn only_the_authoritative_server_signs_listener_grants() {
+        let host = "0xAbCdEf0123456789abcdef0123456789ABCDEF01";
+        let extra = "0x1111111111111111111111111111111111111111";
+        let signers = |pairs: Vec<(&'static str, &'static str)>| {
+            let mut srv = PulseServer::new();
+            apply_scene_listener_env(&mut srv, &|key| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v.to_string())
+            })
+            .unwrap();
+            srv.scene_listener_grant_signers
+        };
+        assert!(signers(vec![]).is_empty(), "no host, no grant");
+        assert_eq!(
+            signers(vec![
+                ("PULSE_SCENE_LISTENER_WALLETS", extra),
+                ("AUTHORITATIVE_SERVER_ADDRESS", host),
+            ]),
+            std::collections::HashSet::from([host.to_ascii_lowercase()])
+        );
     }
 
     #[test]
