@@ -95,7 +95,9 @@ events of its own movement model:
 - wind while the avatar glides faster than 1 m/s across the ground: three thin streaks a second,
   three or four at once (`GliderRibbons`). Each starts 0.5 to 1 m behind a line 2 m across the
   avatar at the glider's wing, 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to
-  5 m over half its life by a `Tween` and thins out over the rest, living 1.2 to 1.6 s.
+  5 m over half its life by a `Tween` and thins out over the rest, living 1.2 to 1.6 s. The streaks
+  fan out: each turns 10 to 20 degrees out to the side of the line it starts on, and up or down by
+  up to 2.5 degrees.
 
 A puff of dust is two lumps and three more at even odds each, half opaque across 0.12 to 0.26 m,
 thrown at 2 to 3.5 m/s along a cone 50 degrees above the avatar's back: over their 0.2 s they rise

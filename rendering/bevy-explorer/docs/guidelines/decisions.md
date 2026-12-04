@@ -1577,6 +1577,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   - The SDK particle system has no trails. unity-explorer emits 10 particles a second and draws
     only their trails, which show three or four streaks at the wing's height; the scene draws
     those streaks.
+  - Each streak turns 10 to 20 degrees out to the side of the line it starts on, and up or down by
+    up to 2.5 degrees, the spread seen between unity-explorer's streaks from the side.
+    unity-explorer's emitter spherizes its particles' directions (0.39), which turns those away
+    from its middle about 33 degrees out.
   - Each streak is straight, takes its alpha (0 at its ends, 0.5 in its middle) from a texture
     along it and fades by thinning, where unity-explorer's trails follow their particles' slight
     noise and fade by colour over the particle's life.

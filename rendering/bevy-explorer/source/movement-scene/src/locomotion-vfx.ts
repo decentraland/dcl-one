@@ -338,10 +338,11 @@ export const GLIDER_WIND_SPEED = 1;
 // The wing's entity faces back: the streaks grow behind the glider.
 const BACK = Quaternion.fromEulerDegrees(0, 180, 0);
 
-// The glider's wind: thin streaks, three a second while the avatar glides
-// faster than GLIDER_WIND_SPEED across the ground, three or four at once. Each starts 0.5 to 1 m behind a line 2 m across
-// the avatar at the glider's wing, 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to 5 m over half
-// its life and thins out over the rest, and lives 1.2 to 1.6 s. It moves with the avatar.
+// The glider's wind: thin streaks, three a second while the avatar glides faster than GLIDER_WIND_SPEED across the
+// ground, three or four at once. Each starts 0.5 to 1 m behind a line 2 m across the avatar at the glider's wing, 2.6 m
+// above its feet, within 0.2 m of that height, grows back to 3 to 5 m over half its life and thins out over the rest,
+// and lives 1.2 to 1.6 s. It moves with the avatar. The streaks fan out: each turns 10 to 20 degrees out to the side of
+// the line it starts on, and up or down by up to 2.5 degrees.
 export const GLIDER_RIBBONS = {
   rate: 3,
   // m: the wing's height above the feet in the glide clips
@@ -353,6 +354,9 @@ export const GLIDER_RIBBONS = {
   length: [3, 5],
   behind: [0.5, 1],
   life: [1.2, 1.6],
+  // degrees: a streak's turn out to its side, and up or down
+  out: [10, 20],
+  tilt: 2.5,
   // the most streaks at once: three a second, living up to 1.6 s
   count: 5,
 } as const;
@@ -361,7 +365,10 @@ export const GLIDER_RIBBONS = {
 const RIBBON_ALPHA = 'assets/textures/ribbon.png';
 const ribbonMaterial = () => ({ diffuseColor: Color4.White(), alphaTexture: Material.Texture.Common({ src: RIBBON_ALPHA }) });
 
-type Streak = { entity: Entity; phase: 'waiting' | 'growing' | 'thinning'; until: number; half: number };
+// A streak's `turn` is its rotation under the wing, for all of its life.
+type Streak = {
+  entity: Entity; phase: 'waiting' | 'growing' | 'thinning'; until: number; half: number; turn: Quaternion.MutableQuaternion;
+};
 
 // A streak is a box on an entity under the wing, with an unlit material and the alpha texture; a waiting streak is
 // hidden and has no Tween, so it costs the engine nothing. The engine grows and thins it with a Tween, and writes its
@@ -387,7 +394,7 @@ export class GliderRibbons implements Wind {
       MeshRenderer.setBox(entity);
       Material.setBasicMaterial(entity, ribbonMaterial());
       VisibilityComponent.create(entity, { visible: false });
-      this.streaks.push({ entity, phase: 'waiting', until: 0, half: 0 });
+      this.streaks.push({ entity, phase: 'waiting', until: 0, half: 0, turn: Quaternion.Identity() });
     }
   }
 
@@ -419,14 +426,17 @@ export class GliderRibbons implements Wind {
   }
 
   private start(streak: Streak, now: number) {
-    const { span, height, width, length, behind, life } = GLIDER_RIBBONS;
+    const { span, height, width, length, behind, life, out, tilt } = GLIDER_RIBBONS;
     const front = Vector3.create((this.random() - 0.5) * span, (this.random() - 0.5) * height, this.between(behind));
     const long = this.between(length);
     streak.half = this.between(life) / 2;
     streak.phase = 'growing';
     streak.until = now + streak.half;
-    // the wing's forward is the avatar's back: the streak grows back from its front end
-    const middle = Vector3.add(front, Vector3.create(0, 0, long / 2));
+    // a turn about the wing's up turns its forward to the side the streak starts on
+    const side = front.x < 0 ? -1 : 1;
+    streak.turn = Quaternion.fromEulerDegrees((2 * this.random() - 1) * tilt, side * this.between(out), 0);
+    // the wing's forward is the avatar's back: the streak grows back from its front end, along its turn
+    const middle = Vector3.add(front, Vector3.rotate(Vector3.create(0, 0, long / 2), streak.turn));
     // the Tween places it; until then it keeps the last scale a Tween gave it, or its first, both without width
     VisibilityComponent.getMutable(streak.entity).visible = true;
     const thin = Vector3.create(width, width, 0);
@@ -460,7 +470,7 @@ export class GliderRibbons implements Wind {
       duration: streak.half * 1000,
       easingFunction: EasingFunction.EF_LINEAR,
       mode: Tween.Mode.MoveRotateScale({
-        position, scale, rotation: { start: Quaternion.Identity(), end: Quaternion.Identity() },
+        position, scale, rotation: { start: { ...streak.turn }, end: { ...streak.turn } },
       }),
     });
   }

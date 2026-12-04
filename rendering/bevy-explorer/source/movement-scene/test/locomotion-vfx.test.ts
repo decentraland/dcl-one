@@ -635,7 +635,7 @@ test("a streak's start writes its Tween and visibility, not its Transform: the T
 })
 
 test("a ribbon streak starts behind the wing's line, grows back over half its life, thins out over the rest, then waits", () => {
-  // the draws: across, height, behind, length, life
+  // the draws: across, height, behind, length, life, then its tilt and turn out (1 and 0: up 2.5 and out 10 degrees)
   const ribbons = new GliderRibbons(cycle([1, 0, 1, 1, 1]))
   ribbons.init()
   ribbons.update(5, true, 6)
@@ -646,7 +646,10 @@ test("a ribbon streak starts behind the wing's line, grows back over half its li
   assert.equal(grow.visible, true)
   assert.equal(grow.duration, life[1] / 2 * 1000)
   assert.deepEqual(grow.tween?.positionStart, front)
-  assert.deepEqual(grow.tween?.positionEnd, Vector3.add(front, Vector3.create(0, 0, length[1] / 2)), 'its front end stays')
+  const turn = grow.tween!.rotationEnd!
+  assert.deepEqual(grow.tween?.rotationStart, turn)
+  const end = Vector3.add(front, Vector3.rotate(Vector3.create(0, 0, length[1] / 2), turn))
+  assert.ok(Vector3.distance(grow.tween!.positionEnd!, end) < 1e-9, 'its front end stays')
   assert.deepEqual(grow.tween?.scaleStart, Vector3.create(width, width, 0))
   assert.deepEqual(grow.tween?.scaleEnd, Vector3.create(width, width, length[1]))
 
@@ -658,6 +661,7 @@ test("a ribbon streak starts behind the wing's line, grows back over half its li
   assert.deepEqual(thin.tween?.positionEnd, grow.tween?.positionEnd)
   assert.deepEqual(thin.tween?.scaleStart, grow.tween?.scaleEnd)
   assert.deepEqual(thin.tween?.scaleEnd, Vector3.create(0, 0, length[1]))
+  assert.deepEqual([thin.tween?.rotationStart, thin.tween?.rotationEnd], [turn, turn], 'it keeps its turn')
   assert.equal(thin.duration, life[1] / 2 * 1000)
 
   ribbons.update(5 + life[1], false, 0)
@@ -689,6 +693,49 @@ test('ribbon streaks start within their ranges: 2 m across, 0.5 to 1 m behind, 3
     assert.ok(within(long, length), `length ${long}`)
     assert.ok(within(duration! * 2 / 1000, life), `life ${duration! * 2 / 1000}`)
   }
+})
+
+// degrees: a streak's turn out from the wing's forward (to its right, +x, above 0) and its tilt up or down
+function fanOf(tween: MoveRotateScale): { out: number; tilt: number } {
+  const axis = Vector3.rotate(Vector3.Forward(), tween.rotationEnd!)
+  const degrees = (radians: number) => radians * 180 / Math.PI
+  return { out: degrees(Math.atan2(axis.x, axis.z)), tilt: degrees(Math.asin(Math.abs(axis.y))) }
+}
+
+test('ribbon streaks fan out: each turns 10 to 20 degrees out to the side it starts on, and up or down by up to 2.5 degrees', () => {
+  // the draws of two streaks: across, height, behind, length, life, tilt, turn out
+  const ribbons = new GliderRibbons(cycle([0.1, 0.5, 0.5, 0.5, 0.5, 0, 0, 0.9, 0.5, 0.5, 0.5, 0.5, 1, 1]))
+  ribbons.init()
+  ribbons.update(1, true, 6)
+  ribbons.update(1.34, true, 6)
+  const [left, right] = ribbons.streaks.map((s) => streakOf(s.entity).tween!)
+  assert.ok(left.positionStart!.x < 0 && right.positionStart!.x > 0)
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6
+  assert.ok(near(fanOf(left).out, -10) && near(fanOf(left).tilt, 2.5), JSON.stringify(fanOf(left)))
+  assert.ok(near(fanOf(right).out, 20) && near(fanOf(right).tilt, 2.5), JSON.stringify(fanOf(right)))
+
+  // a steady glide's streaks, each as it starts
+  const glide = new GliderRibbons(seeded(11))
+  glide.init()
+  const fans: { out: number; tilt: number; x: number }[] = []
+  let before = glide.streaks.map(({ phase, until }) => ({ phase, until }))
+  for (let t = 1; t < 20; t += 1 / 30) {
+    glide.update(t, true, 6)
+    glide.streaks.forEach((s, i) => {
+      if (s.phase !== 'growing' || (before[i].phase === 'growing' && before[i].until === s.until)) return
+      const tween = streakOf(s.entity).tween!
+      fans.push({ ...fanOf(tween), x: tween.positionStart!.x })
+    })
+    before = glide.streaks.map(({ phase, until }) => ({ phase, until }))
+  }
+  assert.ok(fans.length > 50, `${fans.length} streaks`)
+  for (const { out, tilt, x } of fans) {
+    assert.ok(Math.abs(out) >= 10 - 1e-6 && Math.abs(out) <= 20 + 1e-6, `out ${out}`)
+    assert.equal(Math.sign(out), Math.sign(x), 'out to the side it starts on')
+    assert.ok(tilt <= 2.5 + 1e-6, `tilt ${tilt}`)
+  }
+  const outs = fans.map(({ out }) => Math.abs(out))
+  assert.ok(Math.max(...outs) - Math.min(...outs) > 8, 'each its own direction')
 })
 
 test('ribbon streaks past the pool are dropped, not queued', () => {
