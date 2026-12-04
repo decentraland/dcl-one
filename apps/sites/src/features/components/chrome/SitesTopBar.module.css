@@ -41,6 +41,9 @@
   backdrop-filter: saturate(1.8) blur(20px);
   pointer-events: none;
 }
+.root[data-sheer] {
+  --sites-top-bar-bg: var(--dcl-bg-navbar);
+}
 .root[data-transparent]::before {
   background: var(--dcl-transparencies-black-20);
   box-shadow: none;

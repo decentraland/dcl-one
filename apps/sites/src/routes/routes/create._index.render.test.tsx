@@ -102,6 +102,11 @@ it("renders the site footer", async () => {
 const intercomScripts = () =>
   [...document.querySelectorAll<HTMLScriptElement>("script[data-intercom]")].map((script) => script.dataset.intercom);
 
+it("keeps the top bar's light scrim on small screens, so the violet field shows through it", async () => {
+  renderCreate(null);
+  expect((await screen.findByRole("banner", { name: "Decentraland" })).hasAttribute("data-sheer")).toBe(true);
+});
+
 it("loads the help chat launcher once the page is idle", async () => {
   renderCreate(null);
   await waitFor(() => expect(intercomScripts()).toEqual(["app-example123"]));
