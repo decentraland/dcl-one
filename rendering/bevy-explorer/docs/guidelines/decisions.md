@@ -1519,6 +1519,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
 
   Don't copy the fall cancel or the 4× gravity on forces: a net upward acceleration should
   mirror the same net downward one.
+- **The glider's opening and closing sounds play 8 dB under Unity's.** Every sound a scene lists
+  in `MovementAnimation.sounds` plays at volume 0.4, Unity's level for steps, jumps and
+  landings; Unity plays the glider's at 1.0. The engine knows a movement sound only by its file,
+  so it cannot tell a glider sound from a step. This holds until the volume is a protocol field
+  beside `MovementAnimation.sounds`, which the scene sets per sound.
 - **A loading screen that stops moving for 2 minutes ends in Connection Error.** unity-explorer's
   `LoadingScreenTimeout` counts 2 minutes in all, and shows Connection Error only on the first
   entry; an in-world teleport that runs out ends its loading screen silently or falls back to the

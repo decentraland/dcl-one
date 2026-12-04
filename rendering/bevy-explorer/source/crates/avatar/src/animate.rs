@@ -2402,12 +2402,18 @@ fn play_scene_driven_sounds(
     last_sounds.retain(|e, _| seen.contains(e));
 }
 
-/// A scene-driven movement sound on the avatar bus, fading with distance as the reference
-/// client's avatar sounds do.
+/// The volume of a scene-driven movement sound, meant for steps, jumps and landings.
+/// `MovementAnimation.sounds` carries no volume, so every movement sound takes it, the glider's
+/// opening and closing too.
+const MOVEMENT_SOUND_VOLUME: f32 = 0.4;
+
+/// A scene-driven movement sound on the avatar bus, at the movement volume and fading with
+/// distance as the reference client's avatar sounds do.
 fn movement_sound_emitter(handle: Handle<bevy_kira_audio::AudioSource>) -> AudioEmitter {
     AudioEmitter {
         handle,
         ty: AudioType::Avatar,
+        volume: MOVEMENT_SOUND_VOLUME,
         rolloff: Rolloff::InverseDistance,
         ..Default::default()
     }
@@ -2416,6 +2422,25 @@ fn movement_sound_emitter(handle: Handle<bevy_kira_audio::AudioSource>) -> Audio
 #[cfg(test)]
 mod movement_sound_tests {
     use super::*;
+    use common::structs::AudioSettings;
+
+    /// A step plays at 0.4 times the Avatar slider: 0.4 at the default settings, 0.2 with the
+    /// slider at 50.
+    #[test]
+    fn a_movement_sound_plays_at_0_4_times_the_avatar_slider() {
+        let emitter = movement_sound_emitter(Handle::default());
+        for (avatar, expected) in [(100, 0.4), (50, 0.2)] {
+            let settings = AudioSettings {
+                avatar,
+                ..Default::default()
+            };
+            let volume = emitter.source_volume(&settings, false);
+            assert!(
+                (volume - expected).abs() < 1e-6,
+                "avatar slider {avatar}: volume {volume}, expected {expected}"
+            );
+        }
+    }
 
     /// The reference client's avatar sounds fade as 1/d from 1 m to 32 m, then along the curve's
     /// last segment to silence at 50 m; 5.27 m is the default third-person camera's distance to
