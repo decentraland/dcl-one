@@ -36,8 +36,9 @@ scene's logic through its exported functions: the vertical model's state and ste
 reply's horizontal velocity and the move speed the animation reads (`src/horizontal.ts`), the
 animator and its state machine (`src/animator.ts`, `src/character-animator.ts`), the
 animator's parameters as the scene derives them from the movement model, with the jump, glide and
-emote rules (`src/animation-parameters.ts`), the locomotion effects' events, intervals and
-emitter pool (`src/locomotion-vfx.ts`), and the texels of the textures the scene draws itself
+emote rules and the gait of a move the engine makes itself (`src/animation-parameters.ts`),
+that move's emote rule (`src/emote.ts`), the locomotion effects' events, intervals and emitter
+pool (`src/locomotion-vfx.ts`), and the texels of the textures the scene draws itself
 (`tools/textures.ts`), as the engine reads them. A test also checks that the files in
 `assets/textures` are the tool's. CI fetches them from Git LFS for this check, so there it fails
 on a Git LFS pointer; elsewhere it skips one. It fails on any other file.
