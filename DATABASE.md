@@ -494,7 +494,7 @@ Limits that spend here, by scope (the key in parentheses):
 | `social.dm_sends` (signer) | 60 a minute | each direct message send |
 | `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
 | `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
-| `shop.trades_source` (client address bucket) | 120 a minute | each trade post from a distinct client address, before its signature is read |
+| `shop.trades_source` (client address bucket) | 120 a minute | each signed trade post from a distinct client address, after its signature verifies; an unsigned post is counted only in the process's memory |
 | `shop.trades_signer` (signer) | 30 a minute | each signed trade post |
 | `shop.studio_grants` (operator) | 60 a minute | each grant request of a wallet that acts for the studio |
 | `shop.fed_calls` (signer) | 120 a minute | each signed Shop federation call |

@@ -41,6 +41,7 @@ use crate::credits::studios::{
     StudioError, USD_CENTS_PER_CREDIT, parse_idempotency_key, parse_studio_id,
 };
 use crate::shared::fleet_limit::FleetLimiter;
+use crate::shared::limits::RateLimitDenial;
 use crate::shared::routing::{get, post};
 use crate::shared::signed_fetch::{PayloadPolicy, SignedPath, require_signer_at};
 
@@ -183,8 +184,10 @@ async fn get_operator_studio(
 }
 
 /// credits-server's answer past the rate limit.
-fn too_many_grants() -> Response {
-    let wait = GRANT_WINDOW.as_secs();
+fn too_many_grants(wait: Duration) -> Response {
+    // Whole seconds, rounded up: a client that waits them finds a grant.
+    let wait = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    let wait = wait.clamp(1, GRANT_WINDOW.as_secs());
     (
         StatusCode::TOO_MANY_REQUESTS,
         [(header::RETRY_AFTER, wait.to_string())],
@@ -245,8 +248,11 @@ async fn grant_studio_credits(
     {
         return Err(StudioError::NotFound);
     }
-    if !GRANTS.allow(&state.credits.pool, &operator).await {
-        return Ok(too_many_grants());
+    // The receipt is dropped: an admitted grant keeps its charge.
+    match GRANTS.reserve(&state.credits.pool, &operator, 1).await {
+        Ok(_) => {}
+        Err(RateLimitDenial::RetryAfter(wait)) => return Ok(too_many_grants(wait)),
+        Err(RateLimitDenial::CostExceedsCapacity) => return Ok(too_many_grants(GRANT_WINDOW)),
     }
     let grant = state.credits.grant_from_studio(req).await?;
     tracing::info!(
