@@ -133,20 +133,21 @@ test('stuck on a steep face the scene lands as the animation does: the landing s
   }
 })
 
-test('on a steep face the animation reads the vertical speed the avatar slides at, not the reply into the face', () => {
+test('on a steep face the animation reads the vertical speed the avatar slides at, not the stuck press down the face', () => {
   initParameters(undefined, undefined)
   const angle = 60
-  const sin2 = Math.sin(angle * Math.PI / 180) ** 2
+  const sin = Math.sin(angle * Math.PI / 180)
   const s = initialVState()
   const face = noSlope()
-  // the vertical speed the avatar moved at over the last tick: collide-and-slide leaves sin² of a reply into the face
+  // the vertical speed the avatar moved at over the last tick: the reply sends the slide along the face, which
+  // collide-and-slide leaves as it is
   let actual = 0
   for (let i = 0; i < 60; i++) {
     beginTick(DT, DT)
     nextSlope(face, angle, 5)
     slideResync(s, face, actual)
     const reply = verticalTick(s, 0, false, false, false, false, false, DT, DT, face)
-    actual = reply * sin2
+    actual = reply
     const vy = animationVerticalSpeed(reply, s, face)
     assert.ok(Math.abs(vy - actual) <= G * DT, `tick ${i}: ${vy} m/s read, ${actual} m/s moved`)
   }
@@ -156,7 +157,7 @@ test('on a steep face the animation reads the vertical speed the avatar slides a
   const held = initialVState()
   beginTick(DT, DT)
   const press = verticalTick(held, 0, false, false, false, false, false, DT, DT, stuck)
-  assert.ok(Math.abs(press + STUCK_PRESS_SPEED / Math.sqrt(sin2)) < 1e-9, `${press}`)
+  assert.ok(Math.abs(press + STUCK_PRESS_SPEED * sin) < 1e-9, `${press}`)
   assert.equal(animationVerticalSpeed(press, held, stuck), 0)
   // off a face, the reply's
   assert.equal(animationVerticalSpeed(-4, s, noSlope()), -4)

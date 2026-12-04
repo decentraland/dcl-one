@@ -35,8 +35,8 @@ const SLIDE_OUT = 0.4;
 export type ModelState = {
   gait: Gait; // the gait the keys ask for; idle without movement input
   horizontalSpeed: number; // m/s, of the move alone: a scene's push does not change the gait
-  // m/s: of the published velocity, or on a steep face the model's own, as the reply there is the speed that
-  // collide-and-slide turns into the slide (src/vertical.ts, animationVerticalSpeed)
+  // m/s: of the published velocity, or on a steep face the model's own, as the reply of a stuck avatar presses down
+  // the face (src/vertical.ts, animationVerticalSpeed)
   verticalSpeed: number;
   grounded: boolean;
   jumpCount: number; // jumps since the ground, as the model counts them

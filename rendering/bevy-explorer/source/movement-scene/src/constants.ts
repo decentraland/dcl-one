@@ -84,10 +84,10 @@ export const SLIDE_ANGLE = 80;
 // clears the threshold with room for a frame shorter than the tick the scene measures the move over.
 export const STUCK_SPEED = 0.19;
 export const STUCK_PRESS_SPEED = 0.3;
-// A slide that leaves a steep face and reaches one again within SLIDE_CARRY_TIME (s) carries its speed onto it. It is the
-// coyote time, over which a lost contact still counts as the ground for a jump, so a bump or a seam in the face, or a tick
-// the casts miss it, keeps the slide whole. Past it the avatar is falling: the air move does not keep the horizontal speed
-// that collide-and-slide gave the slide, so the next face starts from the fall speed alone.
+// A slide that leaves a steep face and reaches one again within SLIDE_CARRY_TIME (s) carries its speed onto it. It is
+// the coyote time, over which a lost contact still counts as the ground for a jump, so a bump or a seam in the face, or
+// a tick the casts miss it, keeps the slide whole. Past it the avatar is falling: the air move does not keep the
+// slide's horizontal speed, so the next face starts from the fall speed alone.
 export const SLIDE_CARRY_TIME = JUMP_COYOTE_TIME;
 // On the ground the gait speed scales by 1 - SLOPE_SPEED_FACTOR * angle / SLOPE_SPEED_MAX_ANGLE. The angle is the
 // slope along the move: positive uphill, clamped to +-SLOPE_SPEED_MAX_ANGLE.

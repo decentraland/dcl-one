@@ -10,7 +10,8 @@ import { horizontalResync, playerRotation, prevActualVelocity, prevExternalVeloc
 import { grounded, GROUNDED_ANGLE_Y_LEN, groundNormal, groundRayNormal } from './ground';
 import { disableOrientation, GaitKey, glidingSpeed, jogSpeed, keyGait, sprintSpeed, walkSpeed } from './parameters';
 import type { Gait } from './animation-parameters';
-import { airLaunchTime, isGliding, leftEdge, steepAhead, stunEndTime, stunned, wallContact } from './vertical';
+import { airLaunchTime, isGliding, leftEdge, slideVelocity, steepAhead, stunEndTime, stunned, wallContact } from './vertical';
+import { slope } from './slope';
 import { getWalkAxis } from './walk';
 import { oneStep, stepsFor, tickAdvance } from './clock';
 import { settings } from './settings';
@@ -21,8 +22,8 @@ export var orientation = 0;
 export var gait: Gait = 'idle';
 // World-space unit direction of the movement input (zero when there is none).
 export var movementAxis = Vector3.Zero();
-// Horizontal speed of the move alone, without the scene's pushes, cut by a steep slope or a wall as the velocity is
-// (the animation's movement blend).
+// Horizontal speed of the move alone, without the scene's pushes or the slide down a steep face, cut by a steep slope, a
+// wall or the steep face the avatar rests on as the velocity is (the animation's movement blend).
 export var moveSpeed = 0;
 var horizontalVelocity = Vector3.Zero();
 
@@ -248,10 +249,13 @@ export function updateHorizontalVelocity() {
   if (leftEdge) prevInput.grounded = false;
   advance(state, prevInput, tickAdvance);
 
+  // on a steep face, unless the reply lifts the avatar off it
+  const face = slope.angle > 0 && velocity.y <= 0 ? slope.normal : null;
   const out = replyVelocity(state.vx, state.vz, state.ex, state.ez,
-    input.grounded ? steepAhead() : null, input.grounded ? wallContact() : null);
-  velocity.x = out.x;
-  velocity.z = out.z;
+    input.grounded ? steepAhead() : null, input.grounded ? wallContact() : null, face);
+  const slide = slideVelocity();
+  velocity.x = out.x + slide.x;
+  velocity.z = out.z + slide.z;
   moveSpeed = out.moveSpeed;
 
   copyInput(input, prevInput);
@@ -267,19 +271,21 @@ const reply = { x: 0, z: 0, moveSpeed: 0 };
 const cut = { x: 0, z: 0 };
 
 // The reply's horizontal velocity from the move velocity (vx, vz) and the scene's pushes (ex, ez), and the speed of the
-// move alone, which the animation's movement blend reads. Both are cut by a steep slope ahead and a wall on the ground.
+// move alone, which the animation's movement blend reads. Both are cut by a steep slope ahead and a wall on the ground,
+// and by the steep face the avatar rests on, of normal `face`.
 export function replyVelocity(
   vx: number, vz: number, ex: number, ez: number, steep: SteepAhead | null, wall: WallContact | null,
+  face: Vector3 | null = null,
 ): { x: number, z: number, moveSpeed: number } {
-  cutMove(vx + ex, vz + ez, steep, wall);
+  cutMove(vx + ex, vz + ez, steep, wall, face);
   reply.x = cut.x;
   reply.z = cut.z;
-  cutMove(vx, vz, steep, wall);
+  cutMove(vx, vz, steep, wall, face);
   reply.moveSpeed = Math.hypot(cut.x, cut.z);
   return reply;
 }
 
-function cutMove(x: number, z: number, steep: SteepAhead | null, wall: WallContact | null) {
+function cutMove(x: number, z: number, steep: SteepAhead | null, wall: WallContact | null, face: Vector3 | null) {
   // Slope limit: on the ground, cut the speed into a steep slope ahead so that the avatar reaches it no sooner than the
   // next reply lands.
   if (steep !== null) {
@@ -296,6 +302,12 @@ function cutMove(x: number, z: number, steep: SteepAhead | null, wall: WallConta
     const speed = Math.hypot(x, z);
     const into = speed > 0 ? -(x * wall.x + z * wall.z) / speed : 0;
     if (into > 0) { x *= 1 - into; z *= 1 - into; }
+  }
+  // On a steep face, the move into the face is cut whole: collide-and-slide would turn it into a climb up the face.
+  if (face !== null) {
+    const h = Math.hypot(face.x, face.z);
+    const into = h > 1e-6 ? -(x * face.x + z * face.z) / h : 0;
+    if (into > 0) { x += into * face.x / h; z += into * face.z / h; }
   }
   cut.x = x; cut.z = z;
 }

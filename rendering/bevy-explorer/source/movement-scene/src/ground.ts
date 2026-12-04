@@ -17,6 +17,8 @@ export var castGrounded = false;
 // Angle from the vertical (degrees) of the face too steep to stand on that the capsule rests on this tick, with no
 // walkable ground found (steepContactAngle). 0: none.
 export var steepAngle = 0;
+// that face's unit normal (zero: none)
+export var steepNormal = Vector3.Zero();
 
 export const GROUNDED_ANGLE_Y_LEN = Math.cos(GROUNDED_ANGLE / 180 * Math.PI)
 
@@ -109,6 +111,8 @@ function recordGroundState() {
     castGrounded = grounded;
     steepAngle = grounded ? 0
         : steepContactAngle(capsuleHitTick == tick ? capsuleHit : undefined, rayHitTick == tick ? rayHit : undefined);
+    if (steepAngle > 0) Vector3.normalizeToRef(capsuleHit.normal, steepNormal);
+    else Vector3.copyFrom(VEC3_ZERO, steepNormal);
     if (playerPosition.y < 0.01) {
         Vector3.copyFrom(VEC3_UP, groundNormal);
     }

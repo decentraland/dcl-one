@@ -2,7 +2,7 @@ import { AssetLoad, AvatarAnimationState, AvatarMovement, AvatarMovementInfo, en
 import { Quaternion, Vector3 } from '@dcl/sdk/math';
 import { grounded, initGroundRaycast, recordGroundForNextTick } from './ground';
 import { gait, moveSpeed, orientation, relativeDegrees, updateHorizontalVelocity } from './horizontal';
-import { animationVerticalSpeed, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, stunned, updateVerticalVelocity } from './vertical';
+import { animationVerticalSpeed, glideProp, groundSpeed, initStepCasts, isDoubleJump, isGliding, jumpCount, jumpStartHeight, landingStuns, recordSlideReply, stunned, updateVerticalVelocity } from './vertical';
 import { initParameters } from './parameters';
 import { slope } from './slope';
 import { initWalkSystem, updateEngineWalk, consumeWalkResult } from './walk';
@@ -364,5 +364,6 @@ function applyMovement() {
     Vector3.copyFrom(VEC3_ZERO, velocity);
   }
   recordGroundForNextTick();
+  recordSlideReply(velocity);
   writeMovement();
 }
