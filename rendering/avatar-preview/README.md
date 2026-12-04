@@ -39,7 +39,7 @@ for avatars, wearables and emotes, replacing the Unity renderer slot of
   fallback); `TIMELINE` captures the page at set seconds after it opens.
   `--scenario <file>` drives the page through a scenario file instead (`tools/scenarios/`: `update`
   (with `blob`, a repository file sent as a wearable the way Sites' creators pages send a draft,
-  under its file name or an `id`),
+  with an optional `category`, `hat` by default, under its file name or an `id`),
   `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals`, `resolves` (a call answered
   without an error), `rejects`, `sameAs` and
   `differsFrom` (two results are, or are not, equal: two screenshots are the same bytes),
@@ -133,8 +133,12 @@ A profile the catalyst does not have (`/lambdas/profiles/{id}` answers 404, or h
 address; a profile entity hash whose content answers 404 likewise) draws a stock profile and posts
 `load`, so a host that shows a person's avatar always has one to show. The stock profile is picked
 from the lower-cased id, so the same id always draws the same avatar (`profile=default` stays
-random). Builder mode, which takes only a body shape from a profile, keeps its male body. Any other
-failed lookup (network error, a 5xx answer) posts `error`.
+random). This holds for any id the catalyst answers with a 404 or no avatar, except
+`default1`..`default159`, the stock profiles themselves: one of those missing posts `error`. Any
+other failed lookup (network error, a 5xx answer) posts `error` too. Builder mode, which takes only
+a body shape from a profile, never posts `error` for it: when the lookup gives no body shape (a
+missing profile, a missing stock profile, a failed lookup, or a shape that is not one of the two),
+it keeps its male body.
 
 Emote names map to the catalyst's base emotes (`clap`, `dab`, `dance`, `money`, `wave`,
 `fist-pump`, `head-explode`) or to the poses in `web/emotes/` (`fashion`, `fashion-2..4`,
@@ -197,23 +201,28 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
 
 - its screenshots: `getScreenshot(width, height)` renders the view off screen at exactly that size
   with the live look and vertical framing, no controls, and nothing under the subject (no floor
-  shadow or glow, no scene boundaries; the live view keeps them): the subject alone on a
-  transparent background, as the renderer's. On a page that names neither `mode` nor `type`, a
+  shadow or glow, no scene boundaries; the live view keeps them). The background is the live
+  one: with `disableBackground` the subject stands alone on a transparent background, as the
+  renderer's; otherwise the background colour fills it, and in authentication mode the platform
+  is still drawn under the avatar. On a page that names neither `mode` nor `type`, a
   sized screenshot of a wearable that has an item view captures the item view, whichever view the
   visitor last picked. When the page shows the avatar, the visitor sees the item view for the few
   frames of the capture, then the avatar again with its turn, zoom and pan as they were;
   overlapping screenshots share one switch. A sized capture waits (up to 3 s) until the spring
   bones in view have come to rest, so hair switched into view is captured where it settles, not
-  as it falls. Without a size,
+  as it falls. A view change during that capture, and an update during any sized capture (the
+  latest one), reach the engine when the last capture ends, its wait included. Without a size,
   the canvas as it is; an invalid size, one over 4096, or a request while loading fails as the
   renderer's does.
 - its metrics: `getMetrics()` counts the previewed wearable's own model, not the avatar, the
   item's hidden body or the stage, and rejects with `No requested item is loaded` when there is
   none, the text hosts read as "the model is not in yet". From an `update` until its `load` it
   rejects with `The preview is reloading`, the text hosts ask again on: the page while it applies
-  the update, the module from the outfit command on. Only the item view's wearable counts: an
-  emote item, several items or builder mode have none (`tools/scenarios/metrics.json`, and
-  `metrics-creators.json` with the creators pages' options).
+  the update, the module from the outfit command on (`tools/scenarios/metrics.json` checks no
+  item, a hat, the t-shirt read while it loads and after it; `metrics-creators.json`, with the
+  creators pages' options, checks no item and a hat). Only the item view's wearable counts: an
+  emote item, several items, builder mode or a facial feature (eyes, eyebrows, mouth: drawn as
+  masks on the body's head, not as a model of its own) have none.
 - its spring bones: the Explorer's simulation swings the extra bones of the subject in view (hair,
   tails, capes), in the item view and on the avatar, ranked from the preview's camera.
   `physics.setSpringBonesParams(item, params)`, as the creators pages call it (the item's urn or

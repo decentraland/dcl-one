@@ -30,10 +30,12 @@ async function loadModule() {
   try {
     await module.default(wasm);
   } catch (first) {
-    console.warn('avatar preview: module download failed, retrying without the cache', first);
+    // any failure is retried once: an aborted download can also surface as a compile error
+    console.warn('avatar preview: module failed to load, retrying once without the cache', first);
     // Two frames downloading the same module at once can make the browser fail one of them
-    // (net::ERR_CACHE_WRITE_FAILURE with an in-memory cache). The glue keeps its instance only
-    // after a success, so a second call starts clean; bypassing the cache avoids the failed write.
+    // (net::ERR_CACHE_WRITE_FAILURE with an in-memory cache). A failure before instantiation leaves
+    // the glue without an instance, so a second call starts clean; bypassing the cache avoids the
+    // failed write.
     await module.default(fetch(wasm, { cache: 'no-store' }));
   }
   ({ start, preview_command } = module);
@@ -136,6 +138,10 @@ const state = {
   applyRuns: 0,
   // sized screenshots in flight that hold the item view for their capture
   itemShots: 0,
+  // sized screenshots in flight (the engine renders each until its bones are at rest), and whether
+  // an update came meanwhile: it applies when the last of them ends, so it cannot reach an image
+  captures: 0,
+  heldUpdate: false,
   emote: { urn: null, playing: false, paused: false, time: 0, length: 0, hasSound: false },
   // emote events wait for `load`: a host expects the avatar before its animation
   loadSent: false,
@@ -162,11 +168,11 @@ function request(op, extra = {}) {
   if (op === 'metrics' && state.applyRuns > 0) return Promise.reject(new Error('The preview is reloading'));
   const id = nextId();
   return new Promise((resolve, reject) => {
-    state.pending.set(id, { resolve, reject });
-    command({ op, id, ...extra });
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       if (state.pending.delete(id)) reject(new Error(`${op} timed out`));
     }, 15000);
+    state.pending.set(id, { resolve, reject, timer });
+    command({ op, id, ...extra });
   });
 }
 
@@ -231,6 +237,7 @@ function onEngineEvent(json) {
       const pending = state.pending.get(event.id);
       if (!pending) break;
       state.pending.delete(event.id);
+      clearTimeout(pending.timer);
       if (event.type === 'requestFailed') pending.reject(new Error(event.message));
       else pending.resolve(event);
       break;
@@ -245,12 +252,19 @@ class NotFound extends Error {}
 
 const getJson = async (url) => {
   const response = await fetch(url);
-  if (response.status === 404) throw new NotFound(`${url}: 404`);
-  if (!response.ok) throw new Error(`${url}: ${response.status}`);
+  if (!response.ok) {
+    // the body is not read: let the browser drop it
+    response.body?.cancel().catch(() => {});
+    if (response.status === 404) throw new NotFound(`${url}: 404`);
+    throw new Error(`${url}: ${response.status}`);
+  }
   return response.json();
 };
 
 const STOCK_PROFILES = 159; // default1 .. default159
+
+// `default` or one of the stock profiles' own ids
+const isStock = (id) => id === 'default' || (/^default[1-9]\d*$/.test(id) && Number(id.slice(7)) <= STOCK_PROFILES);
 
 // a stable pick of a stock profile for a profile that does not exist: the same id always gets the
 // same avatar (FNV-1a over the lower-cased id)
@@ -266,7 +280,8 @@ function stockFor(id) {
 // showing a person's avatar still has one to show, and always the same one. A lookup that fails any
 // other way is an error. With `fallback: false` a missing profile gives null instead.
 async function fetchProfile(peer, profile, { fallback = true } = {}) {
-  const stock = /^default\d*$/.test(profile);
+  // only `default` and the stock ids end the fallback; any other id the catalyst does not know falls back
+  const stock = isStock(profile);
   if (profile === 'default') profile = `default${Math.floor(Math.random() * STOCK_PROFILES) + 1}`;
   let avatar;
   try {
@@ -601,7 +616,8 @@ function cameraFrom(o) {
     op: 'camera',
     alpha: c.alpha, beta: c.beta, radius: c.radius, target: c.target,
     orthographic: o.projection === 'orthographic',
-    autoRotate: autoRotateFor(o),
+    // no turn while a sized capture holds the item view; its end turns it back on
+    autoRotate: state.itemShots === 0 && autoRotateFor(o),
     autoRotateSpeed: o.autoRotateSpeed ?? 0.2,
     interactive,
     dragSpeed: ((mode === 'builder' ? 2 : 0.5) * Math.PI) / 180,
@@ -640,8 +656,11 @@ const saveAvatarShown = (shown) => { try { localStorage.setItem(AVATAR_SHOWN, sh
 
 function showView(o, item) {
   state.view = item ? 'item' : 'avatar';
-  command({ op: 'view', item });
-  command({ op: 'camera', autoRotate: autoRotateFor(o) });
+  // a sized capture holds the item view still: the capture's end sends this view and turn
+  if (state.itemShots === 0) {
+    command({ op: 'view', item });
+    command({ op: 'camera', autoRotate: autoRotateFor(o) });
+  }
   ui.switcher(o);
 }
 
@@ -737,18 +756,32 @@ const controller = {
       const o = options();
       const itemShot = sized && !o.mode && !o.type && !!state.solo && !state.locked
         && (state.view !== 'item' || state.itemShots > 0);
-      if (itemShot && state.itemShots++ === 0) {
-        command({ op: 'camera', autoRotate: false });
-        command({ op: 'view', item: true, instant: true });
-      }
+      let held = false;
+      let counted = false;
       try {
+        if (sized) {
+          counted = true;
+          state.captures += 1;
+        }
+        if (itemShot) {
+          held = true;
+          if (state.itemShots++ === 0) {
+            command({ op: 'camera', autoRotate: false });
+            command({ op: 'view', item: true, instant: true });
+          }
+        }
         const reply = await request('screenshot', sized ? { width, height } : {});
         return `data:image/png;base64,${reply.png}`;
       } finally {
-        // back to the page's view, as an update meanwhile may have set it
-        if (itemShot && --state.itemShots === 0) {
+        // back to the page's view, as an update or a click meanwhile may have set it
+        if (held && --state.itemShots === 0) {
           command({ op: 'view', item: state.view === 'item', instant: true });
           command({ op: 'camera', autoRotate: autoRotateFor(options()) });
+        }
+        // then an update that came during the capture
+        if (counted && --state.captures === 0 && state.heldUpdate) {
+          state.heldUpdate = false;
+          apply();
         }
       }
     },
@@ -912,9 +945,12 @@ window.addEventListener('message', async (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
   if (data.type === 'update' && data.payload && typeof data.payload.options === 'object') {
-    // each update is the host's whole set: a key it stops sending falls back to the URL's value
+    // each update is the host's whole set: a key it leaves out falls back to the URL's value, and a
+    // key sent as undefined clears it
     state.overrides = data.payload.options;
-    apply();
+    // during a sized capture it waits for the capture to end (only the latest one is applied)
+    if (state.captures > 0) state.heldUpdate = true;
+    else apply();
   } else if (data.type === 'bevy_effect' && data.payload && typeof data.payload === 'object') {
     // not part of the preview protocol: web/compare.html tunes the jesus particles with it
     command({ op: 'effect', ...data.payload });

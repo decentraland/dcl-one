@@ -30,7 +30,7 @@ async function preview(backend, missingCache = false, files = null, initialise =
   window.parent = window;
   const location = new URL(`https://preview.invalid/?backend=${backend}${query}`);
   const context = createContext({
-    window, location, navigator: {}, URL, URLSearchParams, setTimeout, performance,
+    window, location, navigator: {}, URL, URLSearchParams, setTimeout, clearTimeout, performance,
     fetch: async (...args) => { fetches.push(args); return (fetchFor && await fetchFor(...args)) || { fetched: args }; },
     document: {
       body: { classList: { toggle() {} } },
@@ -177,16 +177,18 @@ test("an undefined key in an update clears the URL's value", async () => {
   const before = page.commands.length;
   await page.update({ emote: undefined });
   const after = page.commands.slice(before);
-  assert.equal(after.some(command => command.op === 'emote' && /dance/.test(command.urn)), false);
-  assert.equal(after.some(command => command.op === 'stopEmote'), true);
+  // no emote resolves to none (`emoteUrn`), so the page stops the one playing and the avatar idles
+  assert.equal(after.some(command => command.op === 'emote'), false);
+  assert.equal(after.filter(command => command.op === 'stopEmote').length, 1);
 });
 
-test('clearing the emote with default emotes enabled stops it', async () => {
-  // no emote resolves to none (`emoteUrn`), so the page stops the one playing and the avatar idles
+test('turning the default emotes off stops the one playing', async () => {
+  // the URL's emote is still named, but `disableDefaultEmotes` resolves it to none, so the page
+  // stops the one playing and the avatar idles
   const page = await preview('webgpu', false, null, async () => {}, '&emote=dance');
   await page.boot();
   const before = page.commands.length;
-  await page.update({ emote: undefined });
+  await page.update({ disableDefaultEmotes: true });
   const after = page.commands.slice(before);
   assert.equal(after.some(command => command.op === 'emote'), false);
   assert.equal(after.filter(command => command.op === 'stopEmote').length, 1);
@@ -199,7 +201,10 @@ test('metrics refuse while an update is being applied, and are asked of the engi
   const fetchFor = async (url) => (String(url).includes('/lambdas/profiles/') ? profile : null);
   const page = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&profile=0x0000000000000000000000000000000000000001', fetchFor);
   const booted = page.boot();
-  while (!page.fetches.some(([url]) => String(url).includes('/lambdas/profiles/'))) await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let wait = 0; !page.fetches.some(([url]) => String(url).includes('/lambdas/profiles/')); wait += 1) {
+    if (wait > 100) assert.fail('the page never looked the profile up');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
 
   const during = page.request('scene', 'getMetrics');
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -221,13 +226,22 @@ test('metrics refuse while an update is being applied, and are asked of the engi
 // catalyst answers for the address under test
 const STOCK_AVATAR = { bodyShape: 'urn:decentraland:off-chain:base-avatars:BaseMale', wearables: ['urn:decentraland:off-chain:base-avatars:eyebrows_00'], skin: { color: { r: 0.5, g: 0.4, b: 0.3 } } };
 const MISSING_ADDRESS = '0x0000000000000000000000000000000000000001';
-const profileFetch = (missing) => async (url) => {
+const profileFetch = (missing, address = MISSING_ADDRESS) => async (url) => {
   const text = String(url);
-  if (text.includes(`/lambdas/profiles/${MISSING_ADDRESS}`)) return missing(text);
+  if (text.includes(`/lambdas/profiles/${address}`)) return missing(text);
   if (/\/lambdas\/profiles\/default\d+$/.test(text)) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
   return null;
 };
 const outfitOf = (commands) => commands.filter((command) => command.op === 'outfit');
+// the stock profiles a page asked the catalyst for
+const stockRequests = (page) => page.fetches.map(([url]) => String(url)).filter((url) => /\/lambdas\/profiles\/default\d+$/.test(url));
+const notFound = () => ({ ok: false, status: 404 });
+// the stock profiles a page drew for an id the catalyst does not know
+const stockFor = async (address) => {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${address}`, profileFetch(notFound, address));
+  await page.boot();
+  return stockRequests(page);
+};
 
 test('a profile that does not exist draws the default avatar', async () => {
   const reference = await preview('webgpu', false, null, async () => {}, '&disableDefaultEmotes=true&profile=default', profileFetch(() => ({ ok: false, status: 404 })));
@@ -247,25 +261,13 @@ test('a profile that does not exist draws the default avatar', async () => {
   }
 });
 
-// the stock profiles a page asked the catalyst for
-const stockRequests = (page) => page.fetches.map(([url]) => String(url)).filter((url) => /\/lambdas\/profiles\/default\d+$/.test(url));
-const notFound = () => ({ ok: false, status: 404 });
-const stockFor = async (address) => {
-  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${address}`, async (url) => {
-    const text = String(url);
-    if (text.includes(`/lambdas/profiles/${address}`)) return notFound();
-    if (/\/lambdas\/profiles\/default\d+$/.test(text)) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
-    return null;
-  });
-  await page.boot();
-  return stockRequests(page);
-};
-
 test('the same missing address always draws the same stock profile', async () => {
   const first = await stockFor(MISSING_ADDRESS);
   assert.equal(first.length, 1);
   assert.deepEqual(await stockFor(MISSING_ADDRESS), first);
-  assert.deepEqual(await stockFor(MISSING_ADDRESS.toUpperCase().replace('0X', '0x')), first);
+  // an address with hex letters: the pick ignores their case
+  const lower = '0x00000000000000000000000000000000000000ab';
+  assert.deepEqual(await stockFor(lower.replace('ab', 'AB')), await stockFor(lower));
   const others = new Set();
   for (let n = 2; n < 8; n += 1) others.add((await stockFor(`0x${String(n).padStart(40, '0')}`))[0]);
   assert.ok(others.size > 1, 'different addresses can draw different stock profiles');
@@ -278,6 +280,39 @@ test('a profile entity that does not exist draws a stock profile too', async () 
     if (/\/lambdas\/profiles\/default\d+$/.test(text)) return { ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) };
     return null;
   });
+  await page.boot();
+  assert.equal(stockRequests(page).length, 1);
+  assert.equal(outfitOf(page.commands).length, 1);
+  assert.equal(page.messages.some((message) => message.type === 'error'), false);
+});
+
+test('an id past the stock range falls back like any unknown id', async () => {
+  for (const id of ['default0', 'default160', 'default999', 'typo']) {
+    // the id itself looks like a stock profile's url: count only the profile drawn in its place
+    assert.equal((await stockFor(id)).filter((url) => !url.endsWith(`/${id}`)).length, 1, id);
+  }
+});
+
+test('a stock profile that is itself missing is an error, not another fallback', async () => {
+  let stockAsked = 0;
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&profile=${MISSING_ADDRESS}`, async (url) => {
+    const text = String(url);
+    if (text.includes(`/lambdas/profiles/${MISSING_ADDRESS}`)) return notFound();
+    if (/\/lambdas\/profiles\/default\d+$/.test(text)) {
+      // a fallback that did not end would keep asking: fail instead of hanging
+      if (stockAsked++ > 2) throw new Error('the fallback did not end');
+      return notFound();
+    }
+    return null;
+  });
+  await page.boot();
+  assert.equal(stockRequests(page).length, 1);
+  assert.equal(page.messages.filter((message) => message.type === 'error').length, 1);
+  assert.equal(outfitOf(page.commands).length, 0);
+});
+
+test('profile mode draws a stock profile for a profile that does not exist', async () => {
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&mode=profile&profile=${MISSING_ADDRESS}`, profileFetch(notFound));
   await page.boot();
   assert.equal(stockRequests(page).length, 1);
   assert.equal(outfitOf(page.commands).length, 1);
@@ -378,6 +413,75 @@ test('overlapping screenshots share one switch to the item view', async () => {
   assert.equal(first, second);
   assert.deepEqual(page.messages.filter((message) => message.type === 'controller_response').map((message) => message.payload.result),
     ['data:image/png;base64,AAAA', 'data:image/png;base64,BBBB']);
+});
+
+test('a view change during a screenshot waits for it to end', async () => {
+  const page = await hatPage('');
+  const from = page.commands.length;
+  const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  // the visitor picks the item view, then the avatar view, and the host sends an update, all
+  // while the capture is in flight: none of it reaches the engine before the capture answers
+  page.click('show-item');
+  page.click('show-avatar');
+  await page.update({});
+  const during = page.commands.slice(from);
+  assert.deepEqual(views(during), [{ op: 'view', item: true, instant: true }, { op: 'screenshot' }]);
+  assert.equal(during.some((command) => command.op === 'camera' && command.autoRotate === true), false);
+  // the update's outfit and item wait too: the engine renders until the bones are at rest, and
+  // nothing of the update may reach that image
+  assert.equal(during.some((command) => ['outfit', 'item'].includes(command.op)), false);
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  assert.equal(page.response(id).ok, true);
+  // then the view the page holds now, and the turn, then the update
+  const after = page.commands.slice(from + during.length);
+  assert.deepEqual(views(after)[0], { op: 'view', item: false, instant: true });
+  assert.deepEqual(after.filter((command) => command.op === 'camera' && 'autoRotate' in command).map((command) => command.autoRotate).slice(0, 1), [true]);
+  assert.ok(after.some((command) => command.op === 'outfit'));
+  assert.ok(after.some((command) => command.op === 'item'));
+});
+
+test('an update during a sized capture of a page that names its view waits for the capture too', async () => {
+  const page = await hatPage('&type=avatar');
+  const from = page.commands.length;
+  const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  await page.update({ type: 'avatar', hair: 'ff0000' });
+  await page.update({ type: 'avatar', hair: '00ff00' });
+  assert.equal(page.commands.slice(from).some((command) => command.op === 'outfit'), false);
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  await tick();
+  assert.equal(page.response(id).ok, true);
+  // the latest update, once
+  const outfits = page.commands.slice(from).filter((command) => command.op === 'outfit');
+  assert.equal(outfits.length, 1);
+  assert.match(String(outfits[0].hair), /00ff00/i);
+});
+
+test('a screenshot whose switch throws still lets later ones put the view back', async () => {
+  const page = await hatPage('');
+  const push = page.commands.push;
+  page.commands.push = () => { throw new Error('engine gone'); };
+  const failed = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  page.commands.push = push;
+  assert.equal(page.response(failed).ok, false);
+  // the next one switches and switches back as usual
+  const from = page.commands.length;
+  page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  const asked = page.commands.slice(from).find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  assert.deepEqual(views(page.commands.slice(from)), [
+    { op: 'view', item: true, instant: true },
+    { op: 'screenshot' },
+    { op: 'view', item: false, instant: true },
+  ]);
 });
 
 test('the stored view stays in a screenshot of a page that names its view, or one without a size', async () => {

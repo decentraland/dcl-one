@@ -153,7 +153,7 @@ async function evaluateStrict(expression) {
 
 // the result of one step: `{ value }`, or `{ error }` for a controller call that rejected
 async function runStep(step) {
-  if (step.update && step.blob) {
+  if ('update' in step && 'blob' in step) {
     // the update's `blob` option: a wearable whose one file is that repository file, in the shape
     // Sites' creators pages build for a draft (toWearableWithBlobs), its id the file's name, as each
     // draft has its own, or the step's `id` (an unsaved model file's is `<item id>:<hashes>`)
@@ -169,15 +169,15 @@ async function runStep(step) {
     })`);
     return {};
   }
-  if (step.update) {
+  if ('update' in step) {
     await evaluateStrict(`window.postMessage({ type: 'update', payload: { options: ${JSON.stringify(step.update)} } }, '*')`);
     return {};
   }
-  if (step.blobFrom) {
+  if ('blobFrom' in step) {
     const bytes = readFileSync(resolve(repoRoot, step.blobFrom)).toString('base64');
     return { value: await evaluateStrict(`fetch('data:application/octet-stream;base64,${bytes}').then((r) => r.blob()).then((b) => URL.createObjectURL(b))`) };
   }
-  if (step.call) {
+  if ('call' in step) {
     const [namespace, method, ...params] = step.call;
     const reply = await evaluateStrict(`new Promise((done) => {
       const id = 'scenario' + Math.random().toString(36).slice(2);
@@ -192,16 +192,21 @@ async function runStep(step) {
     })`);
     return reply.ok ? { value: reply.result } : { error: reply.error };
   }
-  if (step.probe) return { value: await evaluateStrict(step.probe) };
+  if ('probe' in step) return { value: await evaluateStrict(step.probe) };
   if ('waitMs' in step) { await sleep(step.waitMs); return {}; }
   throw new Error(`unknown step ${JSON.stringify(step)}`);
 }
 
 // the alpha of a PNG data url's `corners`, `bottomRow`, `edges` and `topFifth` pixels, decoded in the page: the
 // highest, and how many of those checked are not fully transparent
+const PIXEL_SETS = ['corners', 'bottomRow', 'topFifth', 'edges'];
 async function alphaOf(dataUrl, which) {
   if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png')) throw new Error('not a PNG data url');
-  return evaluateStrict(`new Promise((done, fail) => {
+  // a misspelled set would check no pixel and pass
+  const sets = [which].flat();
+  const unknown = sets.filter((name) => !PIXEL_SETS.includes(name));
+  if (!sets.length || unknown.length) throw new Error(`unknown pixel set ${JSON.stringify(unknown)}: use ${PIXEL_SETS.join(', ')}`);
+  const seen = await evaluateStrict(`new Promise((done, fail) => {
     const img = new Image();
     img.onerror = () => fail(new Error('the PNG does not decode'));
     img.onload = () => {
@@ -225,6 +230,8 @@ async function alphaOf(dataUrl, which) {
     };
     img.src = ${JSON.stringify(dataUrl)};
   })`);
+  if (!seen?.checked) throw new Error('no pixel was checked');
+  return seen;
 }
 
 if (scenario) {
@@ -250,7 +257,8 @@ if (scenario) {
       if ('equals' in want) deepStrictEqual(got.value, want.equals);
       if ('resolves' in want && !('value' in got)) throw new Error(`rejected with ${JSON.stringify(got.error)}`);
       if ('rejects' in want && !String(got.error ?? '').includes(want.rejects)) throw new Error(`rejected with ${JSON.stringify(got.error)}`);
-      if ('sameAs' in want && got.value !== (results[want.sameAs] || {}).value) {
+      // two rejected steps have no value each: that is not the same picture
+      if ('sameAs' in want && (got.value === undefined || got.value !== (results[want.sameAs] || {}).value)) {
         // a screenshot's data url runs to megabytes: only whether the two differ is printed
         const other = (results[want.sameAs] || {}).value;
         throw new Error(`differs from step ${want.sameAs} (${String(got.value).length} and ${String(other).length} characters)`);
