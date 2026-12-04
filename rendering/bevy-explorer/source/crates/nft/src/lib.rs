@@ -18,8 +18,9 @@ use std::{
 use asset_source::{Nft, NftLoader};
 use av::{EngineVideo, VideoPlayer};
 use bevy::{
-    asset::{LoadState, RenderAssetUsages},
+    asset::{LoadState, RenderAssetTransferPriority, RenderAssetUsages},
     gltf::{Gltf, GltfMaterialName},
+    math::FloatOrd,
     platform::collections::{hash_map::Entry, HashMap, HashSet},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -28,7 +29,7 @@ use bevy::{
 };
 use common::{
     sets::SceneSets,
-    structs::AppConfig,
+    structs::{AppConfig, PrimaryUser},
     util::{reqwest_client, TaskCompat, TaskExt, TryPushChildrenEx},
 };
 use dcl_component::{
@@ -554,7 +555,6 @@ fn load_animations(
         match result {
             Ok(frames) => {
                 let image = images.add(frame_image(&frames, 0));
-                // past the total budget an animation shows its first frame
                 match budget.reserve(frames.bytes()) {
                     Some(reservation) => entity.try_insert(NftAnimation {
                         frames,
@@ -687,22 +687,45 @@ fn bind_nft_video(
     }
 }
 
+/// How many animations advance at once: those seen nearest the player. Each frame change
+/// uploads its texture, so this bounds the uploads the way the video cap bounds decoders.
+pub(crate) const MAX_ADVANCING_ANIMATIONS: usize = 4;
+
 /// Shows each frame of an animation for its delay, looping, while the camera sees one of the
-/// NFTs showing it. An unseen animation holds its frame until it is seen again.
+/// NFTs showing it and it is among the [`MAX_ADVANCING_ANIMATIONS`] nearest the player. Any other
+/// animation holds its frame. A frame change uploads at a low priority, as video frames do.
 fn animate_nft_images(
-    mut q: Query<(&mut NftAnimation, &AnimationViewers)>,
-    visibility: Query<&ViewVisibility>,
+    mut q: Query<(Entity, &mut NftAnimation, &AnimationViewers)>,
+    viewers: Query<(&ViewVisibility, &GlobalTransform)>,
+    player: Query<&GlobalTransform, With<PrimaryUser>>,
     mut images: ResMut<Assets<Image>>,
     time: Res<Time>,
+    mut nearest: Local<Vec<(FloatOrd, Entity)>>,
 ) {
-    for (mut animation, viewers) in q.iter_mut() {
-        if !viewers
+    let player = player
+        .single()
+        .map(GlobalTransform::translation)
+        .unwrap_or_default();
+    nearest.clear();
+    for (source, _, shown_by) in q.iter() {
+        let distance = shown_by
             .0
             .iter()
-            .any(|viewer| visibility.get(*viewer).is_ok_and(|visible| visible.get()))
-        {
-            continue;
+            .filter_map(|viewer| viewers.get(*viewer).ok())
+            .filter(|(visible, _)| visible.get())
+            .map(|(_, transform)| FloatOrd(transform.translation().distance(player)))
+            .min();
+        if let Some(distance) = distance {
+            nearest.push((distance, source));
         }
+    }
+    nearest.sort_unstable();
+    nearest.truncate(MAX_ADVANCING_ANIMATIONS);
+
+    for (_, source) in nearest.iter() {
+        let Ok((_, mut animation, _)) = q.get_mut(*source) else {
+            continue;
+        };
         let animation = &mut *animation;
         let start = animation.index;
         animation.index = advance(
@@ -722,6 +745,7 @@ fn animate_nft_images(
             Some(data) if data.len() == frame.len() => data.copy_from_slice(frame),
             _ => image.data = Some(frame.to_vec()),
         }
+        image.transfer_priority = RenderAssetTransferPriority::Priority(-2);
     }
 }
 
@@ -1105,6 +1129,59 @@ mod tests {
         assert!(!world.entity(showing).contains::<NftStill>());
         assert!(world.entity(keeping).contains::<NftStill>());
         assert!(!world.entity(keeping).contains::<ShowsAnimation>());
+    }
+
+    #[test]
+    fn only_the_nearest_seen_animations_advance() {
+        let mut world = world();
+        world.spawn((PrimaryUser::default(), GlobalTransform::default()));
+        let mut time = Time::<()>::default();
+        time.advance_by(Duration::from_millis(150));
+        world.insert_resource(time);
+
+        // one more seen animation than advance at once, nearest first, and one nobody sees
+        let mut spawn = |distance: f32, seen: bool| {
+            let frames = frames();
+            let image = world
+                .resource_mut::<Assets<Image>>()
+                .add(frame_image(&frames, 0));
+            let reservation = world
+                .resource::<AnimationBudget>()
+                .reserve(frames.bytes())
+                .unwrap();
+            let source = world
+                .spawn(NftAnimation {
+                    frames,
+                    image,
+                    index: 0,
+                    shown_for: Duration::ZERO,
+                    _reservation: reservation,
+                })
+                .id();
+            let mut visibility = ViewVisibility::default();
+            if seen {
+                visibility.set();
+            }
+            world.spawn((
+                ShowsAnimation(source),
+                visibility,
+                GlobalTransform::from_translation(Vec3::X * distance),
+            ));
+            source
+        };
+        let seen: Vec<Entity> = (0..=MAX_ADVANCING_ANIMATIONS)
+            .map(|i| spawn(1.0 + i as f32, true))
+            .collect();
+        let unseen = spawn(0.5, false);
+
+        world.run_system_cached(animate_nft_images).unwrap();
+        let index =
+            |world: &World, source: Entity| world.get::<NftAnimation>(source).unwrap().index;
+        assert!(seen[..MAX_ADVANCING_ANIMATIONS]
+            .iter()
+            .all(|source| index(&world, *source) == 1));
+        assert_eq!(index(&world, seen[MAX_ADVANCING_ANIMATIONS]), 0);
+        assert_eq!(index(&world, unseen), 0);
     }
 
     #[test]

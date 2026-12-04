@@ -15,8 +15,10 @@ it holds with a `HEAD` request to an `http` or `https` URL, and swaps the still 
    An engine video never reports state to its scene (`PbVideoEvent`), and it plays under its
    own cap (`av::MAX_ENGINE_VIDEOS`, nearest first), so an NFT never takes the slot of a
    scene's own screen (`AppConfig::max_videos`).
-2. `image/gif` and `image/webp` are fetched, and the bytes decide: an animated GIF or WebP is
-   decoded in the engine (the `image` crate's decoders), on desktop and on the web alike.
+2. `image/gif` is fetched, and so is an `image/webp` whose header (its first 21 bytes, asked
+   for as a range and read no further when a host sends the whole body) has the animation flag;
+   any other WebP stays a still. The bytes then decide: an animated GIF or WebP is decoded in the
+   engine (the `image` crate's decoders), on desktop and on the web alike.
    OpenSea's image CDN serves a GIF token's `.gif` URL as an animated WebP whatever the request
    accepts, so both formats must animate. Each frame shows for its own delay; a delay of 10 ms
    or less shows for 100 ms, as browsers do. Frames are composited to the full canvas and kept
@@ -32,7 +34,9 @@ it holds with a `HEAD` request to an `http` or `https` URL, and swaps the still 
    decode whose frames are all gone stops before its next frame. An animation refused by the
    total budget shows its first frame for as long as a frame shows it; it is not tried again
    when the budget frees. An animation advances only while the camera sees one of the frames
-   showing it, and each new frame is copied into the texture they are drawn from.
+   showing it, and only the four seen nearest the player advance; the others hold their frame.
+   Each new frame is copied into the texture they are drawn from and uploaded at a low priority,
+   as video frames are.
 3. A still GIF or WebP, any other image, a type that is neither image nor video, and a probe
    that fails (a refused `HEAD`, a timeout) keep the still image the loader is drawing. The
    loader draws a GIF as its first frame, under the same canvas limit. A URL that isn't `http`
@@ -62,13 +66,24 @@ it holds with a `HEAD` request to an `http` or `https` URL, and swaps the still 
 - Decoding is CPU work, which on the web runs on the async compute workers rather than the
   engine worker.
 - The still shows while the `HEAD` request runs, so a slow media host never delays it.
+- Each frame change uploads a whole texture, so the number of animations advancing at once is
+  capped as the number of videos playing is, and the uploads yield to scene assets.
+- The animation is loaded beside the asset pipeline rather than as an asset. Whether a URL
+  animates is known only after the `HEAD` request, and a video one is never downloaded, while
+  the still must draw through the image loader at once. An asset loader for the same path would
+  either replace the still's loader for every NFT, delaying stills behind animation decoding, or
+  load the path a second time under another asset type. One entity per URL, related to the
+  frames showing it and dropped with the last of them, gives the sharing and the clean-up
+  without that.
 
 ## Consequences
 
 - Web playback needs the media host to allow cross-origin reads (`<video crossOrigin=anonymous>`
   and a fetch for a GIF or WebP), as still NFT images already do.
 - A failed probe keeps the still image, so a host that refuses `HEAD` still shows it.
-- An animated GIF is read twice: by the loader for its still, and by the animation download.
+- An animated GIF or WebP is read twice: by the loader for its still, and by the animation
+  download. A still WebP is read once, plus its header. Nothing is remembered once no frame
+  shows a URL, so a scene visited again loads its animations again.
 - Still images load through the image loader with no size limit of their own.
 - Every video NFT gets a player, as every scene video does; the cap decides which play, not
   how many decoders are open.

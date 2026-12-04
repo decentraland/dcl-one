@@ -143,15 +143,11 @@ impl std::fmt::Display for ProbeError {
     }
 }
 
-/// Asks what `url` holds. A URL that isn't `http` or `https` is a still image: there is nothing
-/// to ask.
+/// Asks what an `http` or `https` `url` holds. A WebP is animatable only when its header says it
+/// is animated, read from its first bytes, so a still WebP is not downloaded again.
 pub(crate) async fn probe(client: reqwest::Client, url: Url) -> Result<ContentKind, ProbeError> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return Ok(ContentKind::Still);
-    }
-
     let head = client
-        .head(url)
+        .head(url.clone())
         .timeout(Duration::from_secs(30))
         .send()
         .await
@@ -164,7 +160,63 @@ pub(crate) async fn probe(client: reqwest::Client, url: Url) -> Result<ContentKi
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .ok_or(ProbeError::NoContentType)?;
-    ContentKind::try_from(content_type).map_err(ProbeError::Unrecognised)
+    let is_webp = content_type
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("image/webp");
+    match ContentKind::try_from(content_type).map_err(ProbeError::Unrecognised)? {
+        ContentKind::Animatable if is_webp => {
+            let header = fetch_prefix(&client, url, WEBP_HEADER_BYTES).await?;
+            Ok(if webp_is_animated(&header) {
+                ContentKind::Animatable
+            } else {
+                ContentKind::Still
+            })
+        }
+        kind => Ok(kind),
+    }
+}
+
+/// The bytes of a WebP header up to its feature flags: `RIFF`, the size, `WEBP`, the `VP8X`
+/// chunk header and its flags byte.
+const WEBP_HEADER_BYTES: usize = 21;
+
+/// Whether a WebP header has the extended format's animation flag.
+pub(crate) fn webp_is_animated(header: &[u8]) -> bool {
+    header.len() >= WEBP_HEADER_BYTES
+        && &header[0..4] == b"RIFF"
+        && &header[8..12] == b"WEBP"
+        && &header[12..16] == b"VP8X"
+        && header[20] & 0x02 != 0
+}
+
+/// The first `len` bytes of `url`, asked for as a range; a host that sends the whole body is read
+/// only that far.
+async fn fetch_prefix(
+    client: &reqwest::Client,
+    url: Url,
+    len: usize,
+) -> Result<Vec<u8>, ProbeError> {
+    let response = client
+        .get(url)
+        .header(reqwest::header::RANGE, format!("bytes=0-{}", len - 1))
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(ProbeError::Request)?;
+    if !response.status().is_success() {
+        return Err(ProbeError::Status(response.status()));
+    }
+    let mut prefix = Vec::with_capacity(len);
+    let mut chunks = response.bytes_stream();
+    while prefix.len() < len {
+        let Some(chunk) = chunks.next().await else {
+            break;
+        };
+        let chunk = chunk.map_err(ProbeError::Request)?;
+        prefix.extend_from_slice(&chunk[..chunk.len().min(len - prefix.len())]);
+    }
+    Ok(prefix)
 }
 
 /// The body of `url`, read until [`MAX_ANIMATION_SOURCE_BYTES`] whether or not the host says
@@ -341,9 +393,8 @@ fn decode_frames(
         } else {
             delay
         });
-        pixels.extend_from_slice(scale(frame.into_buffer(), width, height).as_raw());
-
-        while pixels.len() > budget {
+        // halve before appending, so the buffer never grows past the budget
+        while pixels.len() + width as usize * height as usize * 4 > budget {
             if side / 2 < ANIMATION_MIN_SIDE {
                 return Err(NotAnimated::OverBudget);
             }
@@ -352,6 +403,9 @@ fn decode_frames(
             pixels = shrink(&pixels, (width, height), (smaller_width, smaller_height));
             (width, height) = (smaller_width, smaller_height);
         }
+        let frame = scale(frame.into_buffer(), width, height);
+        pixels.reserve_exact(frame.as_raw().len());
+        pixels.extend_from_slice(frame.as_raw());
     }
 
     if delays.len() < 2 {
@@ -371,9 +425,8 @@ fn shrink(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
     let mut smaller =
         Vec::with_capacity(pixels.len() / frame_len * to.0 as usize * to.1 as usize * 4);
     for frame in pixels.chunks_exact(frame_len) {
-        let Some(image) = RgbaImage::from_raw(from.0, from.1, frame.to_vec()) else {
-            continue;
-        };
+        let image = RgbaImage::from_raw(from.0, from.1, frame.to_vec())
+            .expect("chunks_exact yields whole frames of `from`'s size");
         smaller.extend_from_slice(scale(image, to.0, to.1).as_raw());
     }
     smaller
@@ -560,6 +613,19 @@ mod tests {
             gif_first_frame(&gif_declaring(65535, 65535), RenderAssetUsages::all()),
             Err(NotAnimated::CanvasTooLarge)
         ));
+    }
+
+    #[test]
+    fn a_webp_header_tells_an_animation_from_a_still() {
+        let animated = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/animated.webp"
+        ));
+        let still = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/still.webp"));
+        assert!(webp_is_animated(&animated[..WEBP_HEADER_BYTES]));
+        assert!(!webp_is_animated(&still[..WEBP_HEADER_BYTES]));
+        assert!(!webp_is_animated(&animated[..WEBP_HEADER_BYTES - 1]));
+        assert!(!webp_is_animated(b"\x89PNG\r\n\x1a\n0000000000000"));
     }
 
     #[test]
