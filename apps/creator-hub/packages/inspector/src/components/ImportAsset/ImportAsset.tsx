@@ -1,6 +1,8 @@
 import { useDndRef } from '../../hooks/useDndRef';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useDrop } from 'react-dnd';
+import { NativeTypes } from 'react-dnd-html5-backend';
 import { HiOutlineUpload } from 'react-icons/hi';
 import { VscFolderOpened as FolderIcon } from 'react-icons/vsc';
 import { MdLink as LinkIcon } from 'react-icons/md';
@@ -35,6 +37,8 @@ import {
 } from './types';
 
 import './ImportAsset.css';
+
+type NativeFileDrop = { files: File[] };
 
 const ACCEPTED_FILE_TYPES_STR = Object.values(ACCEPTED_FILE_TYPES)
   .flat()
@@ -90,12 +94,27 @@ const FieldMode: React.FC<
     [isValidFile],
   );
 
-  const [{ canDrop }, drop] = useDrop(
+  // A file dragged in from the computer imports through this field and sets its value, as the
+  // file picker does. It is taken here before the editor-wide drop, which skips handled drops.
+  const [{ canDrop, isFileOver }, drop] = useDrop(
     () => ({
-      accept: allowCatalogDrop ? [DropTypesEnum.LocalAsset] : [],
-      drop: ({ value, context }: LocalAssetDrop, monitor) => {
+      accept: [
+        ...(allowCatalogDrop ? [DropTypesEnum.LocalAsset] : []),
+        ...(showFileExplorer ? [NativeTypes.FILE] : []),
+      ],
+      drop: (item: LocalAssetDrop | NativeFileDrop, monitor) => {
         if (disabled || monitor.didDrop()) return;
 
+        if (monitor.getItemType() === NativeTypes.FILE) {
+          const file = (item as NativeFileDrop).files[0];
+          if (!file) return;
+          const accepted = accept.some(ext => file.name.toLowerCase().endsWith(ext.toLowerCase()));
+          setInvalidDrop(!accepted);
+          if (accepted) void onStartImport([file]);
+          return;
+        }
+
+        const { value, context } = item as LocalAssetDrop;
         const node = context.tree.get(value)!;
         const element = getNode(node, context.tree, isValidNode);
 
@@ -106,14 +125,33 @@ const FieldMode: React.FC<
           setInvalidDrop(true);
         }
       },
-      canDrop: ({ value, context }: LocalAssetDrop) => {
+      canDrop: (item: LocalAssetDrop | NativeFileDrop, monitor) => {
         if (disabled) return false;
+        // A file's name is unreadable until the drop, so its type is checked then.
+        if (monitor.getItemType() === NativeTypes.FILE) return !isImportModalOpen;
+        const { value, context } = item as LocalAssetDrop;
         const node = context.tree.get(value)!;
         return !!getNode(node, context.tree, isValidNode);
       },
-      collect: monitor => ({ canDrop: monitor.canDrop() }),
+      // A catalog drag highlights every field that takes it; a file only the one under it.
+      collect: monitor => {
+        const isFile = monitor.getItemType() === NativeTypes.FILE;
+        return {
+          canDrop: !isFile && monitor.canDrop(),
+          isFileOver: isFile && monitor.canDrop() && monitor.isOver(),
+        };
+      },
     }),
-    [isValidNode, notifyChange, allowCatalogDrop, disabled],
+    [
+      isValidNode,
+      notifyChange,
+      allowCatalogDrop,
+      showFileExplorer,
+      disabled,
+      accept,
+      onStartImport,
+      isImportModalOpen,
+    ],
   );
   const dropRef = useDndRef(drop);
 
@@ -175,7 +213,7 @@ const FieldMode: React.FC<
           className={cx('ImportAssetFieldContainer', {
             error: hasError,
             disabled,
-            droppeable: canDrop,
+            droppeable: canDrop || isFileOver,
           })}
         >
           <Dropdown
@@ -248,25 +286,34 @@ const WrapperMode = React.forwardRef<InputRef, WrapperModeInternalProps>(
 
     const showDropOverlay = pendingAssetsCount === 0 && isHover;
 
+    // Files dropped anywhere in the editor import, not only over this panel. The overlay lets
+    // pointer events through, so a drop still reaches an asset field under it; the Bevy
+    // viewport's own overlay catches file drags above its iframe (Renderer).
+    // Without children it renders nothing in place: a drop-only importer.
     return (
-      <div className={cx('ImportAsset', { ImportAssetHover: isHover })}>
+      <div className={cx('ImportAsset', { ImportAssetDropOnly: children === undefined })}>
         <FileInput
           ref={ref}
           disabled={isImportModalOpen || disabled}
           onDrop={onStartImport}
           onHover={setIsHover}
+          dropTarget="document"
           multiple
         >
-          {showDropOverlay && (
-            <>
-              <div className="upload-icon">
-                <HiOutlineUpload />
-              </div>
-              <span className="text">Drop {ACCEPTED_FILE_TYPES_STR} files</span>
-            </>
-          )}
-          <div className={cx('children', { hidden: showDropOverlay })}>{children}</div>
+          {children !== undefined && <div className="children">{children}</div>}
         </FileInput>
+        {showDropOverlay &&
+          createPortal(
+            <div className="ImportAssetDropOverlay">
+              <div className="ImportAssetDropOverlayBox">
+                <div className="upload-icon">
+                  <HiOutlineUpload />
+                </div>
+                <span className="text">Drop {ACCEPTED_FILE_TYPES_STR} files to import them</span>
+              </div>
+            </div>,
+            document.body,
+          )}
       </div>
     );
   },

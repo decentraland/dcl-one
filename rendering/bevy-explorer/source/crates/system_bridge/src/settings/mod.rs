@@ -34,13 +34,13 @@ use common::{
     sets::SceneSets,
     structs::{
         AaSetting, AppConfig, BloomSetting, CameraSmoothing, ChatBubbleVisibility, DofSetting,
-        FogSetting, GraphicsSettings, ParcelGrassConfig, ParcelGrassSetting, PlayerLanguage,
-        PointAtMarkerVisibility, PreviewMode, PrimaryCamera, SessionGraphics, ShadowSetting,
-        SkyReflectionSetting, WindowSetting,
+        FogSetting, GraphicsSettings, ParcelGrassSetting, PlayerLanguage, PointAtMarkerVisibility,
+        PreviewMode, PrimaryCamera, ShadowSetting, SkyReflectionSetting, WindowSetting,
     },
 };
 use constrain_ui::ConstrainUiSetting;
 use frame_rate::FpsTargetSetting;
+use hear_nearby_voice_setting::HearNearbyVoiceSetting;
 use language_setting::LanguageSetting;
 use left_drag_camera::LeftDragCameraSetting;
 use max_avatars::MaxAvatarsSetting;
@@ -82,6 +82,7 @@ pub mod max_avatars;
 pub mod max_avatars_unlimited;
 pub mod max_downloads;
 // only the web host reports microphones
+pub mod hear_nearby_voice_setting;
 #[cfg(any(target_arch = "wasm32", test))]
 mod microphone_setting;
 pub mod mute_mic_in_background_setting;
@@ -100,7 +101,6 @@ pub mod spring_bones_setting;
 pub mod ssao_setting;
 pub mod video_threads;
 pub mod volume_settings;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod vsync_setting;
 pub mod window_settings;
 
@@ -234,8 +234,14 @@ impl Plugin for SettingBridgePlugin {
         }
 
         add_enum_setting::<FpsTargetSetting>(app, &mut settings, &mut schedule, &config);
-        #[cfg(not(target_arch = "wasm32"))]
-        add_enum_setting::<vsync_setting::VsyncSetting>(app, &mut settings, &mut schedule, &config);
+        if vsync_setting::AVAILABLE {
+            add_enum_setting::<vsync_setting::VsyncSetting>(
+                app,
+                &mut settings,
+                &mut schedule,
+                &config,
+            );
+        }
         add_int_setting::<render_scale_setting::RenderScaleSetting>(
             app,
             &mut settings,
@@ -249,6 +255,8 @@ impl Plugin for SettingBridgePlugin {
         add_int_setting::<MasterVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<SceneVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<StreamingVolumeSetting>(app, &mut settings, &mut schedule, &config);
+        // before the volume it silences, so the panel lists the switch first
+        add_enum_setting::<HearNearbyVoiceSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<VoiceVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<VoiceChatVolumeSetting>(app, &mut settings, &mut schedule, &config);
         add_int_setting::<SystemVolumeSetting>(app, &mut settings, &mut schedule, &config);
@@ -295,14 +303,12 @@ impl Plugin for SettingBridgePlugin {
         app.add_plugins(debug_quality::DebugQualityPlugin);
         app.insert_resource(ApplyAppSettingsSchedule(schedule));
         app.init_resource::<ActiveCameras>();
-        app.init_resource::<SessionGraphics>();
         app.add_systems(
             Update,
             (
                 record_cameras,
                 apply_settings.run_if(resource_changed::<AppConfig>),
                 refresh_settings.run_if(resource_changed::<AppConfig>),
-                apply_session_grass,
             )
                 .chain(),
         );
@@ -428,7 +434,8 @@ impl Settings {
             .apply
             .take()
             .unwrap();
-        let applied = (apply)(config, value);
+        // the player's own change: an override in force keeps its value for the run
+        let applied = config.change_players(|players| (apply)(players, value));
         let setting = self
             .settings
             .iter_mut()
@@ -479,18 +486,20 @@ impl Settings {
     }
 
     pub fn add_enum_setting<S: EnumAppSetting>(&mut self, config: &AppConfig) {
-        fn index_of<S: EnumAppSetting>(value: &S) -> usize {
-            S::variants().iter().position(|s| s == value).unwrap_or(0)
+        fn index_of<S: EnumAppSetting>(value: &S) -> Option<usize> {
+            S::variants().iter().position(|s| s == value)
         }
+        /// The variant's index, or one past the last for a value that is none of them (a run's
+        /// `--fps 1000`), which the HUD shows as "Other".
         fn displayed<S: EnumAppSetting>(config: &AppConfig) -> f32 {
             if S::is_unset(config) {
                 -1.0
             } else {
-                index_of(&S::load(config)) as f32
+                index_of(&S::load(config)).unwrap_or(S::variants().len()) as f32
             }
         }
         let value = S::load(config);
-        let default_index = index_of(&S::load(&AppConfig::default()));
+        let default_index = index_of(&S::load(&AppConfig::default())).unwrap_or(0);
         self.settings.push(Setting {
             info: SettingInfo {
                 name: S::title(),
@@ -592,21 +601,6 @@ fn handle_settings(
     }
 }
 
-// after the settings schedule, which writes the player's own grass when it changes; like
-// `apply_setting`, only a changed value is written, since every write rebuilds the grass
-fn apply_session_grass(
-    session: Res<SessionGraphics>,
-    config: Res<AppConfig>,
-    mut grass: ResMut<ParcelGrassConfig>,
-    mut applied: Local<Option<ParcelGrassSetting>>,
-) {
-    let setting = session.parcel_grass(&config);
-    if *applied != Some(setting) {
-        *applied = Some(setting);
-        *grass = *setting;
-    }
-}
-
 fn refresh_settings(mut settings: ResMut<Settings>, config: Res<AppConfig>) {
     settings.refresh(&config);
 }
@@ -624,7 +618,7 @@ fn apply_settings(world: &mut World) {
         },
     );
 
-    platform::write_config_file(world.resource::<AppConfig>());
+    world.resource::<AppConfig>().save();
 }
 
 #[derive(Resource, Default)]
@@ -746,6 +740,19 @@ mod tests {
         assert!(!info.disabled);
         assert_eq!(info.value, high);
         assert_eq!(config.graphics.dof, DofSetting::High);
+    }
+
+    #[test]
+    fn a_value_none_of_the_choices_shows_one_past_them() {
+        let mut config = AppConfig::default();
+        config.override_for_run(common::structs::ConfigValue::FpsTarget(1000));
+        let mut settings = Settings {
+            settings: Vec::default(),
+        };
+        settings.add_enum_setting::<FpsTargetSetting>(&config);
+        let info = settings.get().remove(0);
+        assert_eq!(info.value, FpsTargetSetting::variants().len() as f32);
+        assert!(info.disabled);
     }
 
     #[test]

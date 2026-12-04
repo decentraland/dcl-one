@@ -376,6 +376,7 @@ async fn node_on_pool(settings: Settings, pool: PgPool) -> Node {
         auth_sockets: Default::default(),
         land_authz: std::sync::OnceLock::new(),
         land_market: std::sync::OnceLock::new(),
+        world_layouts: std::sync::OnceLock::new(),
     });
     Node { state, _tmp: tmp }
 }
@@ -448,6 +449,22 @@ impl ScratchDb {
         PgPoolOptions::new()
             .max_connections(6)
             .connect_with(base.database(&self.name).options([("TimeZone", "UTC")]))
+            .await
+            .unwrap()
+    }
+
+    /// Another pool on the same database whose sessions start with `settings` (run-time
+    /// parameters, such as a default isolation level).
+    pub(crate) async fn pool_with_settings(&self, settings: &[(&str, &str)]) -> PgPool {
+        let url = std::env::var("CATALYST_TEST_DATABASE_URL").unwrap();
+        let base: PgConnectOptions = url.parse().unwrap();
+        PgPoolOptions::new()
+            .max_connections(6)
+            .connect_with(
+                base.database(&self.name)
+                    .options([("TimeZone", "UTC")])
+                    .options(settings.iter().copied()),
+            )
             .await
             .unwrap()
     }
@@ -537,6 +554,65 @@ async fn every_replica_reloads_the_shared_denylist() {
     .await
     .expect("and its removal");
     jobs.shutdown(std::time::Duration::from_secs(2)).await;
+    db.teardown().await;
+}
+
+/// A list read before another process took the mirror's lease does not
+/// replace that process's newer one: the wallet it added stays denied.
+#[tokio::test]
+async fn a_denylist_read_before_the_lease_was_taken_replaces_nothing() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let entry = |wallet: &str| denylist::UserEntry {
+        wallet: wallet.into(),
+    };
+    let namespace = format!("denylist-fence-{}", std::process::id());
+    let leased = Jobs::with_leases(
+        db.pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    );
+    let guard = leased
+        .leases()
+        .unwrap()
+        .try_acquire("explorer-denylist-mirror")
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = guard.fence().clone();
+    denylist::replace_fenced(&db.pool, &[entry("0xOlder")], Some(&fence))
+        .await
+        .unwrap();
+
+    // Another acquisition claims the lease and stores a newer list.
+    sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 \
+         WHERE namespace = $1 AND name = 'explorer-denylist-mirror'",
+    )
+    .bind(&namespace)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    denylist::replace(&db.pool, &[entry("0xOlder"), entry("0xBanned")])
+        .await
+        .unwrap();
+
+    let refused = denylist::replace_fenced(&db.pool, &[entry("0xOlder")], Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("was taken again"),
+        "{refused:#}"
+    );
+    assert!(
+        denylist::contains_authoritative(&db.pool, "0xBanned")
+            .await
+            .unwrap()
+    );
+    leased.shutdown(Duration::from_secs(2)).await;
     db.teardown().await;
 }
 
@@ -1939,6 +2015,166 @@ async fn dapps_flags_refresh_preserves_the_audience_and_last_good_document() {
     db.teardown().await;
 }
 
+/// A leased fetch that lost its lease stores nothing: the fence check refuses
+/// the transaction and the row stays as the new holder left it.
+#[tokio::test]
+async fn a_fenced_flags_store_is_refused_once_the_lease_is_claimed_again() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let namespace = format!("test-{}", uuid::Uuid::new_v4().simple());
+    let leases = Arc::new(crate::jobs::Leases::new(
+        db.pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    ));
+    let held = leases
+        .try_acquire("social-dapps-flags")
+        .await
+        .unwrap()
+        .unwrap();
+    let fence = held.fence().clone();
+    let stored = |pool: sqlx::PgPool| async move {
+        sqlx::query_as::<_, (Value, chrono::NaiveDateTime)>(
+            "SELECT document, fetched_at FROM explore_api.feature_flags WHERE app = 'dapps'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+
+    let current = json!({"flags": {"dapps-a": true}, "variants": {}});
+    feature_flags::store_fenced(&db.pool, "dapps", &current, None, Some(&fence))
+        .await
+        .unwrap();
+    let before = stored(db.pool.clone()).await;
+    assert_eq!(before.0, current, "the holder stores");
+
+    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
+        .bind(&namespace)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let stale = json!({"flags": {"dapps-a": false}, "variants": {}});
+    let refused = feature_flags::store_fenced(&db.pool, "dapps", &stale, None, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .downcast_ref::<crate::jobs::FenceError>()
+            .is_some_and(crate::jobs::FenceError::is_fenced),
+        "{refused:#}"
+    );
+    assert_eq!(
+        stored(db.pool.clone()).await,
+        before,
+        "the row is unchanged"
+    );
+
+    held.release().await;
+    db.teardown().await;
+}
+
+/// The fetch a process makes at its start: none while the stored document is
+/// fresh, and what it fetched is not stored over a document another process
+/// stored after this one read the row.
+#[tokio::test]
+async fn a_start_fetch_keeps_a_fresh_document_and_one_stored_meanwhile() {
+    let Some(db) = scratch_database().await else {
+        return;
+    };
+    let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = fetches.clone();
+    let server = Router::new().route(
+        "/dapps.json",
+        get(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { Json(json!({"flags": {"dapps-a": true}, "variants": {}})) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(axum::serve(listener, server).into_future());
+    let node = node_with_db(Settings::for_tests(sources_at(addr)), db.pool.clone()).await;
+    let url = format!("http://{addr}/dapps.json");
+    let snapshot = feature_flags::Snapshot::empty();
+    let hour = Duration::from_secs(3600);
+    let start = || {
+        feature_flags::refresh_app_at_start(
+            &node.state,
+            &snapshot,
+            "dapps",
+            &url,
+            "https://social.example.invalid",
+            Duration::from_secs(1),
+            hour,
+        )
+    };
+    let made = || fetches.load(std::sync::atomic::Ordering::SeqCst);
+
+    start().await.unwrap();
+    assert_eq!(made(), 1, "no document is stored: the process fetches");
+    assert!(snapshot.enabled("dapps", "a"));
+
+    start().await.unwrap();
+    assert_eq!(made(), 1, "a fresh stored document is not fetched again");
+
+    sqlx::query(
+        "UPDATE explore_api.feature_flags SET fetched_at = fetched_at - interval '2 hours'
+         WHERE app = 'dapps'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    start().await.unwrap();
+    assert_eq!(made(), 2, "an old stored document is fetched again");
+
+    // The row as a slow start fetch read it, replaced before that fetch stores.
+    let (seen, _) = feature_flags::stored_age(&db.pool, "dapps", hour)
+        .await
+        .unwrap();
+    let newer = json!({"flags": {"dapps-a": false}, "variants": {}});
+    sqlx::query(
+        "UPDATE explore_api.feature_flags
+         SET document = $1, fetched_at = fetched_at + interval '1 second' WHERE app = 'dapps'",
+    )
+    .bind(&newer)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let older = json!({"flags": {"dapps-a": true}, "variants": {}});
+    assert!(
+        !feature_flags::store_unless_replaced(&db.pool, "dapps", &older, seen)
+            .await
+            .unwrap(),
+        "the document stored meanwhile stays"
+    );
+    assert!(
+        !feature_flags::store_unless_replaced(&db.pool, "dapps", &older, None)
+            .await
+            .unwrap(),
+        "a process that read no row does not replace one inserted meanwhile"
+    );
+    feature_flags::reload(&snapshot, &db.pool, "dapps")
+        .await
+        .unwrap();
+    assert!(!snapshot.enabled("dapps", "a"));
+    let (seen, _) = feature_flags::stored_age(&db.pool, "dapps", hour)
+        .await
+        .unwrap();
+    assert!(
+        feature_flags::store_unless_replaced(&db.pool, "dapps", &older, seen)
+            .await
+            .unwrap(),
+        "an unchanged row is replaced"
+    );
+
+    task.abort();
+    db.teardown().await;
+}
+
 /// Shop's side of the map build as `serve` hands it over: a fixed snapshot,
 /// or the source it is waiting for.
 struct FixedLandMarket(Mutex<Result<map::LandMarketSnapshot, crate::chain_index::source::Source>>);
@@ -3039,12 +3275,13 @@ async fn a_cancelled_or_too_early_build_stores_nothing() {
     db.teardown().await;
 }
 
-/// A leased build stores on its lease's own session. With the stored row
-/// locked by another session, the guarded write waits on that session; the
-/// lease is lost there (its backend ends) with no other revision stored in
-/// between, and the write goes with it: the row keeps the earlier revision.
+/// A leased build stores in a transaction of the pool, not on its lease's
+/// session: with the stored row locked by another session the guarded write
+/// waits there, and the session that keeps this process's leases stays free.
+/// The lease is taken again while it waits, with no other revision stored in
+/// between, and the write is not committed: the row keeps the earlier revision.
 #[tokio::test]
-async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
+async fn a_lease_taken_again_while_the_write_waits_leaves_the_row_unchanged() {
     let Some(db) = scratch_database().await else {
         return;
     };
@@ -3079,11 +3316,12 @@ async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
         .await
         .unwrap();
 
-    // One leased build; after a lost lease it does not run again.
+    // One leased build.
+    let namespace = format!("map-grid-lease-{}", std::process::id());
     let leased = Jobs::with_leases(
         db.pool.clone(),
         crate::jobs::LeaseSettings {
-            namespace: format!("map-grid-lease-{}", std::process::id()),
+            namespace: namespace.clone(),
             poll: Duration::from_secs(60),
             keepalive: Duration::from_secs(30),
         },
@@ -3102,7 +3340,7 @@ async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
         }
     });
 
-    // The write waits on the row lock, on the session holding the lease.
+    // The write waits on the row lock, on a session other than the lease's.
     let mut waiting_pid = None;
     for _ in 0..600 {
         waiting_pid = sqlx::query_scalar::<_, i32>(
@@ -3127,28 +3365,29 @@ async fn a_lease_lost_while_the_write_waits_leaves_the_row_unchanged() {
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    assert_eq!(
+    assert_ne!(
         waiting_pid, lease_pid,
-        "the write runs on the lease's session"
+        "the write stays off the session that keeps the leases"
     );
 
-    // The lease is lost while the statement waits; no other revision is
-    // stored in between. Then the row is released.
-    let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
-        .bind(lease_pid)
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert!(ended);
+    // Another acquisition claims the lease while the statement waits; no
+    // other revision is stored in between. Then the row is released.
+    let claimed = sqlx::query(
+        "UPDATE ops.job_lease_fence SET generation = generation + 1 \
+         WHERE namespace = $1 AND name = 'map-grid-lease-test'",
+    )
+    .bind(&namespace)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(claimed.rows_affected(), 1);
     locker.rollback().await.unwrap();
     let result = tokio::time::timeout(Duration::from_secs(30), outcome)
         .await
         .expect("the leased build ends")
         .unwrap();
-    assert!(
-        result.is_err(),
-        "the build fails with its lease: {result:?}"
-    );
+    let refused = result.expect_err("the build fails with its lease");
+    assert!(refused.contains("was taken again"), "{refused}");
     assert_eq!(
         revision().await,
         r0,

@@ -186,10 +186,16 @@ pub struct NodeConfig {
     /// it false: a process with it true also serves comms' /ws, /ws/v4 and the
     /// socket-reading connector routes and runs the island subscriber, which
     /// mints every cluster change. False, the process runs only the
-    /// per-process jobs (projection reloads, cache sweeps, its own buffers)
-    /// and mounts none of those routes.
+    /// per-process jobs and explicitly enabled Comms cleanup leases.
     #[arg(long, env = "FLEET_JOBS_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
     pub fleet_jobs_enabled: bool,
+
+    /// Allow this serve to take the durable Comms cleanup leases even when
+    /// FLEET_JOBS_ENABLED=false. Enable job leases on the primary and standby.
+    /// Match their database, lease namespace, NATS broker, LiveKit deployment
+    /// and voice expiry settings.
+    #[arg(long, env = "COMMS_CLEANUP_STANDBY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub comms_cleanup_standby: bool,
 
     /// Hold a Postgres session advisory lock per fleet-wide job, so several
     /// processes on one database run each of them in one process at a time
@@ -218,6 +224,25 @@ pub struct NodeConfig {
     /// longest a fleet-wide job waits for a new runner after its holder ends.
     #[arg(long, env = "JOB_LEASE_POLL_MS", default_value_t = 15000)]
     pub job_lease_poll_ms: u64,
+
+    /// How many API processes (`catalyst serve`, the primary included) the
+    /// node runs behind its gateway. The limits on one identity that stay in
+    /// process memory are divided by it, rounded up and never below 1, so the
+    /// node's total is about the configured value: charge lookups per wallet,
+    /// and uploads and upload bytes in flight per client address. The byte
+    /// share is never below one maximum-size upload, so the default byte
+    /// budgets are not divided and the node's total for them is this count
+    /// times the budget. The gateway does not pin a client to a process, so a
+    /// divided limit is a ceiling, and a process that is down takes its share
+    /// with it. Every process of the node sets the same value; change it
+    /// together with the process count.
+    #[arg(
+        long,
+        env = "FLEET_API_PROCESSES",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u32).range(1..=1024)
+    )]
+    pub fleet_api_processes: u32,
 
     /// Run every periodic job's first pass at startup, without jitter or a
     /// first interval. For tests that must see each job's first pass (and
@@ -336,6 +361,26 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Config, clap::Error> {
         Config::parse_for_tests(args)
+    }
+
+    #[test]
+    fn the_api_process_count_defaults_to_one_and_is_bounded() {
+        let with = |count: &str| {
+            parse(&[
+                "x",
+                "--database-url",
+                "postgres:///catalyst",
+                "--fleet-api-processes",
+                count,
+            ])
+        };
+        let cli = parse(&["x", "--database-url", "postgres:///catalyst"]).unwrap();
+        assert_eq!(cli.node.fleet_api_processes, 1);
+        assert_eq!(with("3").unwrap().node.fleet_api_processes, 3);
+        assert_eq!(with("1024").unwrap().node.fleet_api_processes, 1024);
+        for refused in ["0", "1025", "-1", "two"] {
+            assert!(with(refused).is_err(), "{refused} is refused");
+        }
     }
 
     #[test]

@@ -75,6 +75,39 @@
   color: var(--text);
   font-weight: var(--fw-bold);
 }
+/* A mainnet NAME transaction's Etherscan link, under its step's text. */
+.txLink {
+  align-self: center;
+  color: var(--text);
+  font-size: var(--type-16);
+  line-height: 1.5;
+  text-decoration: underline;
+}
+/* A mainnet NAME request's secondary actions, as links in a row: its Etherscan page, CHECK NOW, END CHECKOUT. */
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 24px;
+  width: 100%;
+}
+.textAction {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--type-16);
+  line-height: 1.5;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.textAction:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
 /* A simulated NAME purchase's note, in gold under what the step shows. */
 .simulation {
   width: 100%;

@@ -15,7 +15,14 @@
   left: 0;
   height: calc(var(--site-header-h, 92px) + 44px);
   /* Figma "Radial BG" page field, sized to the viewport so the bars match the section's other pages. */
-  background: radial-gradient(61.64% 109.58% at 50% 54.49%, #952dc6 0%, #7c27a8 25%, #642089 50%, #4b1a6b 75%, #32134c 100%);
+  background: radial-gradient(
+    61.64% 109.58% at 50% 54.49%,
+    #952dc6 0%,
+    #7c27a8 25%,
+    #642089 50%,
+    #4b1a6b 75%,
+    #32134c 100%
+  );
   background-size: 100% 100vh;
 
   @media (min-width: 768px) {

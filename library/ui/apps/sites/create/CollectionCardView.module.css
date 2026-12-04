@@ -12,7 +12,7 @@
 
   /* Inner 2px gradient border: gradient layer with the padding-box masked out. */
   &::after {
-    content: "";
+    content: '';
     position: absolute;
     inset: 0;
     border-radius: inherit;
@@ -41,11 +41,11 @@
   @media not all and (max-width: 768px) {
     &:hover,
     &:focus-visible {
-      & [data-testid="collection-card-items"],
-      & [data-testid="collection-card-updated"] {
+      & [data-testid='collection-card-items'],
+      & [data-testid='collection-card-updated'] {
         display: none;
       }
-      & [data-testid="collection-card-manage"] {
+      & [data-testid='collection-card-manage'] {
         display: flex;
       }
     }
@@ -101,14 +101,14 @@
     padding: 16px 12px 16px 16px;
 
     /* The design stacks name / items / status / updated on mobile. */
-    & [data-testid="collection-card-items"] {
+    & [data-testid='collection-card-items'] {
       order: 1;
     }
-    & [data-testid="collection-status"] {
+    & [data-testid='collection-status'] {
       order: 2;
       align-self: flex-start;
     }
-    & [data-testid="collection-card-updated"] {
+    & [data-testid='collection-card-updated'] {
       order: 3;
     }
   }

@@ -8,10 +8,11 @@
   padding: var(--ui-page-pad, 24px);
   color: var(--dcl-neutrals-snow);
 }
+/* The Shop's card grid (discovery/components/browselayout.css .shop-grid); two columns on a phone. */
 .shop-names-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: var(--dcl-space-12);
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--dcl-space-16);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -159,4 +160,11 @@
   margin: 0;
   font-weight: 600;
   color: var(--dcl-feedback-error);
+}
+
+@media (max-width: 720px) {
+  .shop-names-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--dcl-space-12);
+  }
 }

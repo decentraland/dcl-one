@@ -18,10 +18,10 @@
   line-height: 1.43;
   color: var(--dcl-neutrals-snow);
 
-  &[data-severity="error"] {
+  &[data-severity='error'] {
     border-left: 3px solid var(--color-red-bright);
   }
-  &[data-severity="warning"] {
+  &[data-severity='warning'] {
     border-left: 3px solid var(--color-amber);
   }
 }
@@ -39,10 +39,10 @@
   letter-spacing: 0.4px;
   text-transform: uppercase;
 
-  &[data-severity="error"] {
+  &[data-severity='error'] {
     color: var(--color-red-bright);
   }
-  &[data-severity="warning"] {
+  &[data-severity='warning'] {
     color: var(--color-amber);
   }
 }
@@ -129,13 +129,13 @@
   font-weight: 500;
   text-transform: uppercase;
 
-  &[data-passed="true"] {
+  &[data-passed='true'] {
     color: var(--color-green);
   }
-  &[data-passed="false"] {
+  &[data-passed='false'] {
     color: var(--color-red-bright);
   }
-  &[data-passed="null"] {
+  &[data-passed='null'] {
     color: var(--color-amber);
   }
 }

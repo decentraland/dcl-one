@@ -3545,7 +3545,7 @@ async fn webhook_invalidates_occupancy_and_preserves_access_log_ordering() {
 async fn world_mint_refuses_at_capacity() {
     use crate::rooms::ResolvedRoom;
     use crate::world_identity::{RealmId, WorldName};
-    let Some(pool) = crate::db::scratch::pool(4).await else {
+    let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
         return;
     };
     sqlx::query("INSERT INTO worlds.worlds(name) VALUES('alice.dcl.eth') ON CONFLICT DO NOTHING")

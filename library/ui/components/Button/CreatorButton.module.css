@@ -37,7 +37,8 @@ a.desktop[aria-disabled='true'] {
   }
 }
 .desktop:focus-visible {
-  outline: var(--creator-focus-ring-width, 2px) solid var(--creator-focus-ring-color, var(--dcl-neutrals-snow));
+  outline: var(--creator-focus-ring-width, 2px) solid
+    var(--creator-focus-ring-color, var(--dcl-neutrals-snow));
   outline-offset: var(--creator-focus-ring-offset, 2px);
 }
 
@@ -95,7 +96,11 @@ a.desktop[aria-disabled='true'] {
   color: var(--creator-on-brand, var(--dcl-text-on-action));
 }
 .desktop[data-variant='primary'][data-tone]:not(:disabled):not([aria-disabled='true']):hover {
-  background: color-mix(in srgb, var(--btn-tone) 85%, var(--creator-on-brand, var(--dcl-text-on-action)));
+  background: color-mix(
+    in srgb,
+    var(--btn-tone) 85%,
+    var(--creator-on-brand, var(--dcl-text-on-action))
+  );
 }
 .desktop[data-variant='secondary'][data-tone] {
   background: color-mix(in srgb, var(--btn-tone) 16%, transparent);
@@ -140,15 +145,28 @@ a.desktop[aria-disabled='true'] {
   color: var(--btn-tone, var(--creator-brand, var(--dcl-action-primary)));
 }
 .desktop[data-variant='text']:not(:disabled):not([aria-disabled='true']):hover {
-  background: color-mix(in srgb, var(--btn-tone, var(--creator-brand, var(--dcl-action-primary))) 8%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--btn-tone, var(--creator-brand, var(--dcl-action-primary))) 8%,
+    transparent
+  );
 }
 .desktop[data-variant='outline'] {
   background: transparent;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--btn-tone, var(--creator-brand, var(--dcl-action-primary))) 50%, transparent);
+  box-shadow: inset 0 0 0 1px
+    color-mix(
+      in srgb,
+      var(--btn-tone, var(--creator-brand, var(--dcl-action-primary))) 50%,
+      transparent
+    );
   color: var(--btn-tone, var(--creator-brand, var(--dcl-action-primary)));
 }
 .desktop[data-variant='outline']:not(:disabled):not([aria-disabled='true']):hover {
-  background: color-mix(in srgb, var(--btn-tone, var(--creator-brand, var(--dcl-action-primary))) 8%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--btn-tone, var(--creator-brand, var(--dcl-action-primary))) 8%,
+    transparent
+  );
   box-shadow: inset 0 0 0 1px var(--btn-tone, var(--creator-brand, var(--dcl-action-primary)));
 }
 .desktop[data-variant='text']:disabled,
@@ -156,7 +174,10 @@ a.desktop[aria-disabled='true'] {
 .desktop[data-variant='outline']:disabled,
 .desktop[data-variant='outline'][aria-disabled='true'] {
   background: transparent;
-  color: var(--btn-off-ink, var(--ctl-disabled-ink, var(--creator-ink-45, var(--dcl-text-disabled))));
+  color: var(
+    --btn-off-ink,
+    var(--ctl-disabled-ink, var(--creator-ink-45, var(--dcl-text-disabled)))
+  );
 }
 .desktop[data-variant='outline']:disabled,
 .desktop[data-variant='outline'][aria-disabled='true'] {
@@ -397,7 +418,8 @@ a.desktop[aria-disabled='true'] {
   background: var(--creator-fill-3, var(--dcl-bg-hover));
 }
 .iconAction:focus-visible {
-  outline: var(--creator-focus-ring-width, 2px) solid var(--creator-focus-ring-color, var(--creator-brand, var(--dcl-action-primary)));
+  outline: var(--creator-focus-ring-width, 2px) solid
+    var(--creator-focus-ring-color, var(--creator-brand, var(--dcl-action-primary)));
   outline-offset: var(--creator-focus-ring-offset, 2px);
 }
 .iconAction:disabled {

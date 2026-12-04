@@ -22,11 +22,11 @@
     display: grid;
     grid-template-columns: 88px 1fr auto;
     grid-template-areas:
-      "thumb name pills"
-      "thumb owner owner"
-      "thumb requested requested"
-      "thumb discussion discussion"
-      "assignee assignee assignee";
+      'thumb name pills'
+      'thumb owner owner'
+      'thumb requested requested'
+      'thumb discussion discussion'
+      'assignee assignee assignee';
     gap: 8px 12px;
     padding: 12px;
   }
@@ -46,7 +46,7 @@
   }
 
   &::after {
-    content: "";
+    content: '';
     position: absolute;
     inset: 0;
   }
@@ -108,10 +108,10 @@
   }
 
   @media (max-width: 991px) {
-    &[data-cell="owner"] {
+    &[data-cell='owner'] {
       grid-area: owner;
     }
-    &[data-cell="requested"] {
+    &[data-cell='requested'] {
       grid-area: requested;
       flex-direction: row;
       align-items: center;

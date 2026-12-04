@@ -697,6 +697,84 @@ async fn the_collector_override_is_the_switch_a_refusal_names() {
     );
 }
 
+async fn snapshots_at(pool: &sqlx::PgPool, at: DateTime<Utc>) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM presence.snapshots WHERE taken_at = $1")
+        .bind(at.naive_utc())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_cancelled_pass_records_no_snapshot() {
+    let _lock = DB_LOCK.lock().await;
+    let sources = FakeSources {
+        peers: vec![peer("0xaa", Some((1, -2)))],
+        ..Default::default()
+    };
+    let Some(state) = state(sources, true).await else {
+        return;
+    };
+    let at = now() + Duration::days(4000);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    cancel.cancel();
+    let refused = collector::run_leased_pass(&state, at, &cancel, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.to_string(), collector::CANCELLED);
+    assert_eq!(snapshots_at(&state.pool, at).await, 0);
+}
+
+#[tokio::test]
+async fn a_pass_that_lost_its_lease_records_no_snapshot() {
+    let _lock = DB_LOCK.lock().await;
+    let sources = FakeSources {
+        peers: vec![peer("0xaa", Some((1, -2)))],
+        ..Default::default()
+    };
+    let Some(state) = state(sources, true).await else {
+        return;
+    };
+    let pool = &state.pool;
+    // The lease as a pass holds it once another process has claimed past it.
+    let namespace = format!("test-{}", Uuid::new_v4().simple());
+    let leases = Arc::new(crate::jobs::Leases::new(
+        pool.clone(),
+        crate::jobs::LeaseSettings {
+            namespace: namespace.clone(),
+            ..Default::default()
+        },
+    ));
+    let held = leases.try_acquire(SOURCE_NAME).await.unwrap().unwrap();
+    let fence = held.fence().clone();
+    let at = now() + Duration::days(4001);
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    let current = collector::run_leased_pass(&state, at, &cancel, Some(&fence))
+        .await
+        .unwrap();
+    assert_eq!(snapshots_at(pool, at).await, 1, "the holder records");
+
+    sqlx::query("UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1")
+        .bind(&namespace)
+        .execute(pool)
+        .await
+        .unwrap();
+    let stale_at = at + Duration::seconds(1);
+    let refused = collector::run_leased_pass(&state, stale_at, &cancel, Some(&fence))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .downcast_ref::<crate::jobs::FenceError>()
+            .is_some_and(crate::jobs::FenceError::is_fenced),
+        "{refused:#}"
+    );
+    assert_eq!(snapshots_at(pool, stale_at).await, 0);
+    held.release().await;
+    delete_snapshots(pool, &[current.snapshot_id]).await;
+}
+
 #[tokio::test]
 async fn the_retention_sweep_is_bounded_and_keeps_recent_snapshots() {
     let _lock = DB_LOCK.lock().await;

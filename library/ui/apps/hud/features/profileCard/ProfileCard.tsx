@@ -71,14 +71,16 @@ export function ProfileCard({
       onCancelRequest={(u) => act('cancel', u.address)}
       onAcceptRequest={(u) => openFriendRequest('accept', u)}
       onBlock={(u) => void confirmBlock(splitName(u.name).base).then((ok) => ok && act('block', u.address))}
-      onReport={(u) => void reportUser(session.profile.data?.address, u.address)}
+      onReport={(u) => void reportUser(session.profile.data?.address, u.address, session.openExternalUrl)}
       onMention={session.chat.mention}
       onMessage={(u) => (onMessage != null ? onMessage(u.address) : session.chat.openConversation(u.address))}
       onCall={(u) => (onCall != null ? onCall(u.address) : startCallWith(session, u.address))}
       onGift={canGift ? (u) => openGiftPicker({ address: u.address, name: u.name }) : undefined}
       hushed={session.nearbyMutes.muted.has(userId.toLowerCase())}
       onSetHushed={(u, hushed) => session.nearbyMutes.set(u.address, hushed)}
-      onJump={canJumpToFriend(session.friends, userId) ? (u) => void jumpToFriend(session.map, u.address) : undefined}
+      onJump={canJumpToFriend(session.friends, userId)
+        ? (u) => void jumpToFriend(session.map, u.address, context === 'community' ? 'community_members_context_menu' : 'user_context_menu')
+        : undefined}
       onViewProfile={() => openPassport(userId)}
       onClose={onClose}
     />

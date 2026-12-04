@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type Ref
 } from 'react'
-import { render } from '@testing-library/react'
+import { fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { imageSource } from '../../link.helpers'
 import { claimProblems, componentExports } from '../src/coverage'
@@ -54,6 +54,32 @@ describe('when the gallery renders its examples with deterministic data', () => 
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it('should toggle the large event reminder and copy its link from the gallery', async () => {
+    const example = entries
+      .find((entry) => entry.name === 'EventCard')!
+      .examples.find((example) => example.id === 'day')!
+    const view = mount(example)
+    const link = view.getByRole('link', { name: 'Art gallery opening' })
+    const card = within(link.closest('article')!)
+    const remind = card.getByRole('button', { name: 'Remind me' })
+    expect(remind.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(remind)
+    expect(remind.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(remind)
+    expect(remind.getAttribute('aria-pressed')).toBe('false')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      fireEvent.click(card.getByRole('button', { name: 'Share' }))
+      await waitFor(() => expect(card.getByRole('status').textContent).toBe('Copied'))
+      expect(writeText).toHaveBeenCalledWith(
+        new URL(link.getAttribute('href')!, window.location.href).href
+      )
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
   })
 
   // A page opens where the reviewer's focus is: the sidebar link they pressed Enter on keeps it.

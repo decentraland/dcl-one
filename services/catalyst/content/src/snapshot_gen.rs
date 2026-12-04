@@ -136,6 +136,8 @@ pub enum GenerationError {
     Invalid(String),
     #[error("cancelled")]
     Cancelled,
+    #[error("{0}")]
+    Fenced(#[from] crate::jobs::FenceError),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,36 +288,29 @@ impl SnapshotGenerator {
             }
         }
         let end_ms = chrono::Utc::now().timestamp_millis();
-        match self.run_pass(end_ms, forced, Some(&ctx.cancel)).await {
+        match self
+            .run_pass(end_ms, forced, Some(&ctx.cancel), ctx.fence())
+            .await
+        {
             Ok(summary) => {
                 let completion = async {
                     if forced && !ctx.is_cancelled() {
                         let generation = intent.requested_generation;
-                        if let Some(lease) = ctx.lease() {
-                            let cancel = ctx.cancel.clone();
-                            lease
-                                .with_connection(move |conn| {
-                                    Box::pin(async move {
-                                        if cancel.is_cancelled() {
-                                            return Ok(());
-                                        }
-                                        crate::operator_control::complete_snapshot(conn, generation)
-                                            .await
-                                    })
-                                })
-                                .await?;
-                        } else {
-                            tokio::time::timeout(crate::operator_control::TIMEOUT, async {
-                                let mut conn = self.content.pool.acquire().await?;
-                                if ctx.is_cancelled() {
-                                    return Ok(());
-                                }
-                                crate::operator_control::complete_snapshot(&mut conn, generation)
-                                    .await
-                            })
-                            .await
-                            .map_err(|_| sqlx::Error::PoolTimedOut)??;
-                        }
+                        // A transaction of the pool that commits only while
+                        // this job's lease is the latest claim: a pass another
+                        // process replaced acknowledges nothing.
+                        tokio::time::timeout(crate::operator_control::TIMEOUT, async {
+                            let mut tx = self.content.pool.begin().await?;
+                            if ctx.is_cancelled() {
+                                return Ok(());
+                            }
+                            crate::operator_control::complete_snapshot(&mut tx, generation).await?;
+                            ctx.check_fence(&mut tx).await?;
+                            tx.commit().await?;
+                            Ok::<_, anyhow::Error>(())
+                        })
+                        .await
+                        .map_err(|_| sqlx::Error::PoolTimedOut)??;
                         let current =
                             crate::operator_control::read_snapshot(&self.content.pool).await?;
                         self.requested.store(
@@ -323,7 +318,7 @@ impl SnapshotGenerator {
                             Ordering::SeqCst,
                         );
                     }
-                    Ok::<_, sqlx::Error>(())
+                    Ok::<_, anyhow::Error>(())
                 }
                 .await;
                 if let Err(error) = completion {
@@ -331,7 +326,7 @@ impl SnapshotGenerator {
                     last.attempt = Some(Instant::now());
                     last.succeeded = false;
                     last.error = Some(format!("snapshot acknowledgment: {error}"));
-                    return Err(error.into());
+                    return Err(error);
                 }
                 ctx.progress(format!(
                     "{} windows: {} reused, {} generated, {} pruned",
@@ -351,7 +346,7 @@ impl SnapshotGenerator {
         &self,
         end_ms: Timestamp,
     ) -> Result<(Vec<SnapshotMetadata>, PassSummary), GenerationError> {
-        let summary = self.run_pass(end_ms, false, None).await?;
+        let summary = self.run_pass(end_ms, false, None, None).await?;
         Ok((all_snapshots(&self.content.pool).await?, summary))
     }
 
@@ -360,7 +355,7 @@ impl SnapshotGenerator {
         &self,
         end_ms: Timestamp,
     ) -> Result<(Vec<SnapshotMetadata>, PassSummary), GenerationError> {
-        let summary = self.run_pass(end_ms, true, None).await?;
+        let summary = self.run_pass(end_ms, true, None, None).await?;
         Ok((all_snapshots(&self.content.pool).await?, summary))
     }
 
@@ -369,6 +364,7 @@ impl SnapshotGenerator {
         end_ms: Timestamp,
         rebuild: bool,
         cancel: Option<&CancellationToken>,
+        fence: Option<&crate::jobs::Fence>,
     ) -> Result<PassSummary, GenerationError> {
         let _running = self.running.lock().await;
         {
@@ -377,7 +373,7 @@ impl SnapshotGenerator {
             last.started_ms = Some(chrono::Utc::now().timestamp_millis());
         }
         let started = Instant::now();
-        let outcome = self.pass(end_ms, rebuild, cancel).await;
+        let outcome = self.pass(end_ms, rebuild, cancel, fence).await;
         let mut last = self.last.lock();
         last.finished_ms = Some(chrono::Utc::now().timestamp_millis());
         match &outcome {
@@ -420,6 +416,7 @@ impl SnapshotGenerator {
         end_ms: Timestamp,
         rebuild: bool,
         cancel: Option<&CancellationToken>,
+        fence: Option<&crate::jobs::Fence>,
     ) -> Result<PassSummary, GenerationError> {
         let pool = &self.content.pool;
         // Nothing deployed, nothing to snapshot: an empty database writes no
@@ -516,7 +513,10 @@ impl SnapshotGenerator {
             summary.bytes_written += written.bytes;
         }
 
-        summary.pruned = prune_outside(pool, &division.intervals).await?;
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Err(GenerationError::Cancelled);
+        }
+        summary.pruned = prune_outside(pool, &division.intervals, end_ms, fence).await?;
         if summary.generated + summary.rekeyed + summary.pruned > 0 {
             self.content.deployments_cache.clear();
         }
@@ -1023,8 +1023,17 @@ async fn update_snapshot_hash(
 
 /// Deletes every row whose window is not one of `windows` (a division from
 /// another genesis, a remainder-era row); their contents were folded into a
-/// current window, whose row replaced them, or were never whole days.
-async fn prune_outside(pool: &PgPool, windows: &[TimeRange]) -> Result<usize, GenerationError> {
+/// current window, whose row replaced them, or were never whole days. A row
+/// whose window ends after `end_ms`, the pass's own horizon, is a later
+/// pass's and stays; and nothing is deleted once `fence` is no longer the
+/// lease's latest claim, so a pass another process replaced prunes none of
+/// the windows that process wrote.
+async fn prune_outside(
+    pool: &PgPool,
+    windows: &[TimeRange],
+    end_ms: Timestamp,
+    fence: Option<&crate::jobs::Fence>,
+) -> Result<usize, GenerationError> {
     let inits = windows
         .iter()
         .map(|w| naive(w.init_timestamp))
@@ -1033,17 +1042,24 @@ async fn prune_outside(pool: &PgPool, windows: &[TimeRange]) -> Result<usize, Ge
         .iter()
         .map(|w| naive(w.end_timestamp))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut tx = pool.begin().await?;
     let pruned = sqlx::query(
         "DELETE FROM content.snapshots s
-         WHERE NOT EXISTS (
+         WHERE s.end_timestamp <= $3
+           AND NOT EXISTS (
              SELECT 1 FROM unnest($1::timestamp[], $2::timestamp[]) AS w(init_timestamp, end_timestamp)
              WHERE w.init_timestamp = s.init_timestamp AND w.end_timestamp = s.end_timestamp)",
     )
     .bind(&inits)
     .bind(&ends)
-    .execute(pool)
+    .bind(naive(end_ms)?)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
+    if let Some(fence) = fence {
+        fence.check(&mut tx).await?;
+    }
+    tx.commit().await?;
     if pruned > 0 {
         info!(pruned, "Pruned snapshot rows outside the division windows");
     }
@@ -1258,13 +1274,16 @@ mod tests {
         assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
     }
 
+    /// The acknowledgment is a write of the pass, so it commits only while the
+    /// job's lease is the latest claim: a pass another process replaced leaves
+    /// the request pending for that process.
     #[tokio::test]
-    async fn cancellation_while_waiting_for_the_lease_session_keeps_the_request_pending() {
+    async fn an_acknowledgment_after_the_lease_was_taken_again_keeps_the_request_pending() {
         let Some(pool) = crate::db::scratch::isolated_pool(5).await else {
             return;
         };
         let node = crate::tests::support::TestNode::with_pool_settings(
-            "snapshot-ack-cancel",
+            "snapshot-ack-fenced",
             pool.clone(),
             crate::Settings::for_tests(),
         )
@@ -1276,70 +1295,58 @@ mod tests {
             .await
             .unwrap();
         drop(conn);
+        let namespace = format!("snapshot-ack-fenced-{}", std::process::id());
         let jobs = Jobs::with_leases(
             pool.clone(),
             crate::jobs::LeaseSettings {
+                namespace: namespace.clone(),
                 keepalive: Duration::from_secs(30),
                 ..Default::default()
             },
         );
         let (context_tx, context_rx) = tokio::sync::oneshot::channel();
         let (go_tx, go_rx) = tokio::sync::oneshot::channel();
-        let mut start = Some((context_tx, go_rx));
-        jobs.spawn_leased("snapshot-ack-cancel", {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let mut start = Some((context_tx, go_rx, done_tx));
+        jobs.spawn_leased("snapshot-ack-fenced", {
             let generator = generator.clone();
             move |ctx| {
-                let (context_tx, go_rx) = start.take().unwrap();
+                let start = start.take();
                 let generator = generator.clone();
                 async move {
-                    context_tx.send(ctx.clone()).ok().unwrap();
+                    let Some((context_tx, go_rx, done_tx)) = start else {
+                        return Ok(());
+                    };
+                    context_tx.send(()).unwrap();
                     go_rx.await.unwrap();
-                    generator.tick(ctx).await
+                    let outcome = generator.tick(ctx).await;
+                    done_tx.send(outcome.map_err(|e| format!("{e:#}"))).unwrap();
+                    Ok(())
                 }
             }
         });
-        let ctx = context_rx.await.unwrap();
-        let lease = ctx.lease().unwrap().clone();
-        let (holding_tx, holding_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-        let held = tokio::spawn(async move {
-            lease
-                .with_connection(move |_| {
-                    Box::pin(async move {
-                        holding_tx.send(()).unwrap();
-                        release_rx.await.unwrap();
-                        Ok(())
-                    })
-                })
-                .await
-                .unwrap();
-        });
-        holding_rx.await.unwrap();
+        context_rx.await.unwrap();
+        let claimed = sqlx::query(
+            "UPDATE ops.job_lease_fence SET generation = generation + 1 \
+             WHERE namespace = $1 AND name = 'snapshot-ack-fenced'",
+        )
+        .bind(&namespace)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(claimed.rows_affected(), 1);
         go_tx.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while generator.report().last_finished_ms.is_none() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        ctx.cancel.cancel();
-        release_tx.send(()).unwrap();
-        held.await.unwrap();
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while !jobs.report().iter().any(|j| {
-                j.name == "snapshot-ack-cancel" && j.state == crate::jobs::JobState::Finished
-            }) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let refused = tokio::time::timeout(Duration::from_secs(10), done_rx)
+            .await
+            .unwrap()
+            .unwrap()
+            .expect_err("the stale pass acknowledges nothing");
+        assert!(refused.contains("was taken again"), "{refused}");
         assert_eq!(
             crate::operator_control::read_snapshot(&pool).await.unwrap(),
             requested
         );
-        assert!(jobs.shutdown(Duration::from_secs(2)).await.is_empty());
+        jobs.shutdown(Duration::from_secs(2)).await;
     }
 
     /// The old generator serialized its `SnapshotSyncDeployment` (these five
@@ -1476,6 +1483,88 @@ mod tests {
         let t = naive(1_577_836_800_123).unwrap();
         assert_eq!(t.to_string(), "2020-01-01 00:00:00.123");
         assert_eq!(t.and_utc().timestamp_millis(), 1_577_836_800_123);
+    }
+
+    /// A pass prunes only rows inside its own horizon, and none once its
+    /// lease was taken again: the window a later pass wrote stays listed.
+    #[tokio::test]
+    async fn a_prune_spares_later_windows_and_a_stale_pass_prunes_nothing() {
+        let Some(pool) = crate::db::scratch::isolated_pool(4).await else {
+            return;
+        };
+        let day = 86_400_000;
+        let horizon = SNAPSHOTS_INIT_TIMESTAMP_MS + 10 * day;
+        let window = |from: i64, to: i64| TimeRange {
+            init_timestamp: SNAPSHOTS_INIT_TIMESTAMP_MS + from * day,
+            end_timestamp: SNAPSHOTS_INIT_TIMESTAMP_MS + to * day,
+        };
+        let (kept, replaced, later) = (window(0, 7), window(7, 8), window(10, 11));
+        let seed = || async {
+            for w in [&kept, &replaced, &later] {
+                sqlx::query(
+                    "INSERT INTO content.snapshots
+                         (hash, init_timestamp, end_timestamp, replaced_hashes, number_of_entities, generation_time)
+                     VALUES ('h', $1, $2, '{}', 0, timezone('UTC', now()))
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(naive(w.init_timestamp).unwrap())
+                .bind(naive(w.end_timestamp).unwrap())
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        let rows = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM content.snapshots")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+
+        seed().await;
+        let pruned = prune_outside(&pool, std::slice::from_ref(&kept), horizon, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            pruned, 1,
+            "the window past the pass's horizon is a later pass's"
+        );
+        assert_eq!(rows().await, 2);
+
+        seed().await;
+        let namespace = format!("snapshot-prune-{}", std::process::id());
+        let jobs = Jobs::with_leases(
+            pool.clone(),
+            crate::jobs::LeaseSettings {
+                namespace: namespace.clone(),
+                ..Default::default()
+            },
+        );
+        let guard = jobs
+            .leases()
+            .unwrap()
+            .try_acquire("content-snapshots")
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query(
+            "UPDATE ops.job_lease_fence SET generation = generation + 1 WHERE namespace = $1",
+        )
+        .bind(&namespace)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let refused = prune_outside(
+            &pool,
+            std::slice::from_ref(&kept),
+            horizon,
+            Some(guard.fence()),
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("was taken again"), "{refused}");
+        assert_eq!(rows().await, 3, "the stale pass deleted nothing");
+        jobs.shutdown(Duration::from_secs(2)).await;
     }
 
     /// A window waiting behind the deleter repair's rows lock holds no store lock: an unlink batch

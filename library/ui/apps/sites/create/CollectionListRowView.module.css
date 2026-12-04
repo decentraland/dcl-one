@@ -13,7 +13,7 @@
 
   /* Inner 2px gradient border: gradient layer with the padding-box masked out. */
   &::after {
-    content: "";
+    content: '';
     position: absolute;
     inset: 0;
     border-radius: inherit;
@@ -50,7 +50,7 @@
     padding: 16px 12px 16px calc(136px + 16px);
     overflow: hidden;
 
-    & [data-testid="collection-row-created"] {
+    & [data-testid='collection-row-created'] {
       display: none;
     }
   }
@@ -65,7 +65,7 @@
   outline: none;
 
   &::after {
-    content: "";
+    content: '';
     position: absolute;
     inset: 0;
   }
