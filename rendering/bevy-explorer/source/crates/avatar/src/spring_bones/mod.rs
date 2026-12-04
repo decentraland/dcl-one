@@ -70,6 +70,12 @@ pub struct SpringJoint {
 #[derive(Resource, Default)]
 pub struct SpringStepper(Stepper);
 
+/// On the camera that ranks avatars in an app whose camera is not a [`PrimaryCamera`]: the avatar
+/// preview's, which takes none of the Explorer's camera and highlight behaviour. A
+/// `PrimaryCamera`, where there is one, ranks them instead.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct SpringBonesCamera;
+
 /// On an avatar whose chains are being simulated. Removed, with the bones back at rest, when the
 /// avatar is no longer among the simulated ones.
 #[derive(Component, Default)]
@@ -269,6 +275,7 @@ fn simulate_spring_bones(
     >,
     owners: Query<(&GlobalTransform, Has<PrimaryUser>)>,
     camera: Query<&GlobalTransform, With<PrimaryCamera>>,
+    ranking_camera: Query<&GlobalTransform, (With<SpringBonesCamera>, Without<PrimaryCamera>)>,
     // poses are read for every avatar before any rotation is written
     mut transforms: ParamSet<(
         (TransformHelper, Query<(&Transform, &ChildOf)>),
@@ -278,7 +285,10 @@ fn simulate_spring_bones(
     mut writes: Local<Vec<(Entity, Quat)>>,
 ) {
     let teleported = teleports.read().count() > 0;
-    let camera = camera.single().ok();
+    let camera = camera
+        .single()
+        .ok()
+        .or_else(|| ranking_camera.single().ok());
 
     ranked.clear();
     if config.graphics.spring_bones {
@@ -795,6 +805,33 @@ mod tests {
                 ));
 
             app.update();
+        }
+
+        #[test]
+        fn without_a_primary_camera_the_marked_camera_ranks_avatars() {
+            let rank = |marked: bool| {
+                let mut app = App::new();
+                let mut config = AppConfig::default();
+                config.graphics.spring_bones = true;
+                app.insert_resource(config)
+                    .init_resource::<Time>()
+                    .init_resource::<SpringStepper>()
+                    .add_event::<PlayerTeleported>()
+                    .add_systems(Update, simulate_spring_bones);
+                // at the origin, looking down -z, and no `PrimaryCamera`
+                let camera = app.world_mut().spawn(GlobalTransform::IDENTITY).id();
+                if marked {
+                    app.world_mut().entity_mut(camera).insert(SpringBonesCamera);
+                }
+                let ahead = spawn_avatar(&mut app, Vec3::NEG_Z * 2.0);
+                let behind = spawn_avatar(&mut app, Vec3::Z * 2.0);
+                tick(&mut app, FRAME);
+                (simulated(&app, &ahead), simulated(&app, &behind))
+            };
+
+            assert_eq!(rank(true), (true, false));
+            // no camera to rank by: nothing is simulated
+            assert_eq!(rank(false), (false, false));
         }
 
         #[test]
