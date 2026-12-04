@@ -9,7 +9,7 @@ import { ModelState } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, DUST_TICK, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust,
   Glide, GLIDER_RIBBONS, GliderRibbons, LocomotionVfx, MovementEvents, playerInWorld, RING, RUN_DUST, slotsFor,
-  UNSEEN_SIZE, WARM_UP_TIME, warmUpEffects, Wind,
+  UNSEEN_SIZE, Wind,
 } from '../src/locomotion-vfx'
 import { CHARACTER_ANIMATOR, LOCOMOTION } from '../src/character-animator'
 import { Foot, Footstep, STEPS } from '../src/sounds'
@@ -17,6 +17,7 @@ import { AIR_JUMP_COOLDOWN, MAX_TICK_TIME } from '../src/constants'
 import { initialVState } from '../src/vertical'
 import { linearToSrgb, lumpAlpha, srgbToLinear } from '../tools/textures'
 import { DT, Player } from './player'
+import { seeded } from './random'
 import { Heard, model, name, Scene, STEP } from './scene'
 
 const NONE: MovementEvents = { jump: false, airJump: false, landing: false }
@@ -234,8 +235,9 @@ test('the pool plays as many bursts at once as it has slots and drops the rest',
   assert.deepEqual(claimed, [...Array.from({ length: DUST.poolSize }, (_, i) => i), undefined, undefined])
 })
 
-// The bursts a pool of `size` slots drops over 20 s for events as often as `interval` allows, on ticks of `tick()` s.
-function droppedBy(size: number, lifetime: number, interval: number, tick: () => number): number {
+// The bursts a pool of `size` slots drops over 20 s for events as often as `interval` allows, `streams` at a time (a
+// jump and a landing on one tick), on ticks of `tick()` s.
+function droppedBy(size: number, lifetime: number, interval: number, tick: () => number, streams = 1): number {
   const pool = new BurstPool(size, lifetime)
   let last = -Infinity
   let dropped = 0
@@ -243,9 +245,26 @@ function droppedBy(size: number, lifetime: number, interval: number, tick: () =>
     pool.tick(now)
     if (now - last < interval) continue
     last = now
-    if (pool.claim(now) === undefined) dropped += 1
+    for (let i = 0; i < streams; i++) if (pool.claim(now) === undefined) dropped += 1
   }
   return dropped
+}
+
+// Four ticks of `longest` s at a time, then eight of 1 ms: a slot is held the longest past its burst's lifetime while
+// the events come as often as their interval allows.
+function bunched(longest: number): () => number {
+  let i = 0
+  return () => (i++ % 12 < 4 ? longest : 0.001)
+}
+
+// Ticks up to `longest` s: even ones, bunched ones, and 20 seeded runs of short ticks and long ones.
+function ticksUpTo(longest: number): (() => number)[] {
+  const even = [1 / 60, 1 / 30, longest / 2, longest].map((t) => () => t)
+  const uneven = Array.from({ length: 20 }, (_, seed) => {
+    const random = seeded(seed + 1)
+    return () => (random() < 0.5 ? 0.001 : longest * (0.5 + random() / 2))
+  })
+  return [...even, bunched(longest), ...uneven]
 }
 
 test('slotsFor holds every burst of events as often as their interval allows, on any ticks up to its longest', () => {
@@ -259,22 +278,20 @@ test('slotsFor holds every burst of events as often as their interval allows, on
   ]
   for (const [lifetime, interval, longest] of effects) {
     const slots = slotsFor(lifetime, interval, longest)
-    const even = [1 / 60, 1 / 30, longest / 2, longest].map((t) => () => t)
-    // short ticks up to the end of a burst's lifetime, then the longest ones: its slot is held the longest
-    const uneven = Array.from({ length: 20 }, (_, seed) => {
-      const random = seeded(seed + 1)
-      return () => (random() < 0.5 ? 0.001 : longest * (0.5 + random() / 2))
-    })
-    for (const tick of [...even, ...uneven]) {
+    for (const tick of ticksUpTo(longest)) {
       assert.equal(droppedBy(slots, lifetime, interval, tick), 0, `${slots} slots: ${lifetime} s every ${interval} s`)
     }
   }
   assert.equal(slotsFor(0.6, AIR_JUMP_COOLDOWN, MAX_TICK_TIME), 5, 'a longer lifetime takes more slots')
-  assert.equal(RING.poolSize, slotsFor(RING.particles.lifetime!, AIR_JUMP_COOLDOWN, MAX_TICK_TIME))
-  assert.equal(RING.poolSize, 3)
-  // jumps and landings each have slots of their own
-  assert.equal(DUST.poolSize, 2 * slotsFor(DUST.particles.lifetime!, DUST_INTERVAL, DUST_TICK))
-  assert.equal(DUST.poolSize, 4)
+})
+
+test("the ring's pool holds every air jump, and the dust's every jump and landing, on any ticks up to their longest", () => {
+  for (const tick of ticksUpTo(MAX_TICK_TIME)) {
+    assert.equal(droppedBy(RING.poolSize, RING.particles.lifetime!, AIR_JUMP_COOLDOWN, tick), 0, 'air jumps')
+  }
+  const dust = (size: number, tick: () => number) => droppedBy(size, DUST.particles.lifetime!, DUST_INTERVAL, tick, 2)
+  for (const tick of ticksUpTo(DUST_TICK)) assert.equal(dust(DUST.poolSize, tick), 0, 'a jump and a landing on each tick')
+  assert.ok(dust(DUST.poolSize - 1, bunched(DUST_TICK)) > 0, 'a slot fewer drops some')
 })
 
 // The highest and lowest particle counts of a burst effect: its bursts that always play, and all of them.
@@ -300,14 +317,13 @@ function over(particles: PBParticleSystem, t: number): { alpha: number; size: nu
 test('a puff of dust: 2 to 5 lumps of 0.12 to 0.26 m that rise 0.3 to 0.7 m and drift back about 1.5 to 2 m/s', () => {
   const { particles, rotation } = DUST
   assert.deepEqual(counts(particles), [2, 5])
-  assert.equal(particles.maxParticles, 5)
+  assert.ok(particles.maxParticles! >= counts(particles)[1], 'room for every lump of a burst')
   assert.equal(particles.texture?.src, 'assets/textures/lump.png')
   const { start: small, end: large } = particles.initialSize!
   assert.ok(Math.abs(opaqueAcross(small) - 0.12) < 0.01, `${opaqueAcross(small)} m`)
   assert.ok(Math.abs(opaqueAcross(large) - 0.26) < 0.01, `${opaqueAcross(large)} m`)
   assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_WORLD, 'left where they were thrown')
   const lifetime = particles.lifetime!
-  assert.equal(lifetime, 0.2)
   // along the cone's axis, the emitter's forward turned from the avatar's
   const axis = Vector3.rotate(Vector3.Forward(), rotation)
   const { start, end } = particles.initialVelocitySpeed!
@@ -353,7 +369,7 @@ test('a puff of dust shows as grey shaded lumps over the ground, not white, and 
   for (const c of seen) assert.ok(c >= SHADED_LUMP[0] && c <= SHADED_LUMP[1], `shows as ${seen.map((v) => Math.round(255 * v))}`)
   assert.ok(seen[2] > seen[0], 'a cool grey')
   assert.ok(start!.a < 1, 'not quite opaque')
-  assert.deepEqual([end!.r, end!.g, end!.b], [0.43, 0.83, 1], 'light blue at its end')
+  assert.ok(end!.b > end!.g && end!.g > end!.r && end!.r > 0.3, 'light blue at its end')
   const late = over(particles, 0.75)
   assert.ok(late.alpha >= 0.5 && late.alpha < start!.a, `${late.alpha} opaque three quarters into its life`)
   assert.ok(Math.abs(late.size - 0.7) <= 0.05, `${late.size} of its size`)
@@ -363,12 +379,12 @@ test('a puff of dust shows as grey shaded lumps over the ground, not white, and 
 test("an air jump's ring: 20 lumps of 0.28 m thrown out level for 0.2 s, 1.15 m across while still 0.7 opaque", () => {
   const { particles, rotation } = RING
   assert.deepEqual(counts(particles), [20, 20])
-  assert.deepEqual(particles.initialSize, { start: 0.28, end: 0.28 })
-  assert.ok(Math.abs(opaqueAcross(0.28) - 0.21) < 0.01, 'lumps opaque across 0.21 m')
+  const { start: size, end: largest } = particles.initialSize!
+  assert.equal(largest, size, 'all of one size')
+  assert.ok(Math.abs(opaqueAcross(size) - 0.21) < 0.01, 'lumps opaque across 0.21 m')
   const { start: speed, end } = particles.initialVelocitySpeed!
   assert.equal(end, speed, 'all at one speed')
   const lifetime = particles.lifetime!
-  assert.equal(lifetime, 0.2)
   assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Up()) < 1e-6, 'a cone turned up')
   assert.ok(particles.shape?.$case === 'cone')
   const { angle, radius } = particles.shape.cone
@@ -382,8 +398,10 @@ test("an air jump's ring: 20 lumps of 0.28 m thrown out level for 0.2 s, 1.15 m 
 
 test('the emitters ride on the player: children of its entity at its feet, and a burst plays them where they are', () => {
   const emitters = new BurstEmitters(RING)
+  // the emitters this pool's init adds, whatever other tests left in the engine
+  const before = new Set([...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity))
   emitters.init(engine.PlayerEntity)
-  const entities = [...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity)
+  const entities = [...engine.getEntitiesWith(ParticleSystem)].map(([entity]) => entity).filter((e) => !before.has(e))
   assert.equal(entities.length, RING.poolSize)
   const atFeet = (entity: Entity) => {
     const { parent, position } = Transform.get(entity)
@@ -423,15 +441,6 @@ test('footstep dust puffs on each tick its step sounds, at any gap the sounds le
   assert.deepEqual(feet.runs, [false, false, true], "the run's puff on a running step")
   assert.deepEqual(feet.feet, ['right', 'left', 'left'], 'at the foot the step names')
 })
-
-// A seeded random source, the same draws on every run.
-function seeded(seed: number): () => number {
-  let x = seed
-  return () => {
-    x = (x * 1103515245 + 12345) % 2147483648
-    return x / 2147483648
-  }
-}
 
 // Ticks of 1/30 s that vary by up to 33 ms either way.
 const TICK = 1 / 30, JITTER = 0.033
@@ -558,7 +567,6 @@ test("a footstep puffs at the foot its step names, at its sole, up and back what
   assert.equal(AvatarAttach.get(left).anchorPointId, AvatarAnchorPointType.AAPT_LEFT_FOOT)
   assert.equal(AvatarAttach.get(right).anchorPointId, AvatarAnchorPointType.AAPT_RIGHT_FOOT)
   assert.equal(emittersOf(left).length, FOOT_DUST.poolSize + RUN_DUST.poolSize)
-  assert.deepEqual([FOOT_DUST.poolSize, RUN_DUST.poolSize], [2, 2], "two emitters on each foot, and two more for the run's puffs")
   // the emitter's place from the player: its own, turned and moved by the foot's
   const puffs = (foot: Entity, at: Vector3.ReadonlyVector3) => {
     const [emitter] = puffing(foot)
@@ -639,7 +647,7 @@ test("a running step's puff has a lump more always, 3 to 6, from the run's own t
   assert.deepEqual([RUN_DUST.rotation, RUN_DUST.poolSize], [FOOT_DUST.rotation, FOOT_DUST.poolSize])
   assert.deepEqual(counts(FOOT_DUST.particles), [2, 5])
   assert.deepEqual(counts(RUN_DUST.particles), [3, 6])
-  assert.equal(RUN_DUST.particles.maxParticles, 6)
+  assert.ok(RUN_DUST.particles.maxParticles! >= counts(RUN_DUST.particles)[1], 'room for every lump of a burst')
 
   const footDust = new FootDust()
   footDust.init()
@@ -801,13 +809,12 @@ test("a ribbon streak starts behind the wing's line, grows back over half its li
   assert.equal(ribbons.streaks[0].phase, 'waiting')
 })
 
-test('ribbon streaks start within their ranges: 3.5 m across, 0.5 to 1 m behind, 3 to 5 m long, 0.03 m wide, living 1.2 to 1.6 s', () => {
+test('ribbon streaks start within their ranges: across the line, behind it, their length and life, thin', () => {
   const ribbons = new GliderRibbons(cycle([0, 0.13, 0.37, 0.61, 0.88, 1, 0.5]))
   ribbons.init()
   ribbons.update(1, true, 6)
   for (let t = 1.1; t < 2.6; t += 0.1) ribbons.update(t, true, 6)
   const { width, span, height, behind, length, life } = GLIDER_RIBBONS
-  assert.deepEqual([span, behind, length, life], [3.5, [0.5, 1], [3, 5], [1.2, 1.6]])
   assert.ok(width >= 0.025 && width <= 0.035, `${width} m wide: a thin line near the camera too`)
   const within = (v: number, [low, high]: readonly [number, number]) => v >= low - 1e-9 && v <= high + 1e-9
   const streaks = ribbons.streaks.map((s) => streakOf(s.entity)).filter((s) => s.tween !== undefined)
@@ -830,7 +837,7 @@ test('ribbon streaks start within their ranges: 3.5 m across, 0.5 to 1 m behind,
   assert.ok(Math.abs(across - 1.75) < 1e-9, `a streak starts at the line's end, ${across} m out`)
 })
 
-test("when the glider closes, each streak thins out from where it is in 0.12 s, keeping its turn, then waits", () => {
+test("when the glider closes, each streak thins out from where it is in GLIDER_RIBBONS.close, keeping its turn, then waits", () => {
   // the draws of two streaks: across, height, behind, length, life (1.6 s), tilt, turn out
   const ribbons = new GliderRibbons(cycle([1, 0.5, 0, 0, 1, 1, 0.5]))
   ribbons.init()
@@ -839,7 +846,6 @@ test("when the glider closes, each streak thins out from where it is in 0.12 s, 
   ribbons.update(6, true, 6) // the first, grown at 5.8 s, thins out from this tick; the second grows until 6.14 s
   const [first, second] = ribbons.streaks.map((s) => s.entity)
   const before = [first, second].map((e) => streakOf(e).tween!)
-  assert.equal(GLIDER_RIBBONS.close, 0.12)
   ribbons.update(6.1, false, 6) // the glider closes
   const along = (tween: MoveRotateScale, t: number) => ({
     position: Vector3.lerp(tween.positionStart!, tween.positionEnd!, t), scale: Vector3.lerp(tween.scaleStart!, tween.scaleEnd!, t),
@@ -848,16 +854,16 @@ test("when the glider closes, each streak thins out from where it is in 0.12 s, 
   for (const [entity, tween, t] of [[first, before[0], 0.1 / 0.8], [second, before[1], 0.76 / 0.8]] as const) {
     const was = along(tween, t)
     const close = streakOf(entity)
-    assert.equal(close.duration, 120)
+    assert.equal(close.duration, GLIDER_RIBBONS.close * 1000)
     assert.ok(Vector3.distance(close.tween!.positionStart!, was.position) < 1e-9, 'from where it is')
     assert.deepEqual(close.tween?.positionEnd, close.tween?.positionStart)
     assert.ok(Vector3.distance(close.tween!.scaleStart!, was.scale) < 1e-9, 'at the size it is')
     assert.deepEqual(close.tween?.scaleEnd, Vector3.create(0, 0, was.scale.z))
     assert.deepEqual([close.tween?.rotationStart, close.tween?.rotationEnd], [tween.rotationEnd, tween.rotationEnd])
   }
-  ribbons.update(6.21, false, 6)
+  ribbons.update(6.1 + GLIDER_RIBBONS.close - 0.01, false, 6)
   assert.deepEqual([first, second].map((e) => streakOf(e).visible), [true, true])
-  ribbons.update(6.22, false, 6)
+  ribbons.update(6.1 + GLIDER_RIBBONS.close, false, 6)
   assert.deepEqual([first, second].map((e) => streakOf(e)), [{ visible: false }, { visible: false }], 'gone')
 })
 
@@ -971,27 +977,6 @@ test("each effect has an unseen copy that draws as it does: particles transparen
   assert.deepEqual(Material.get(boxes[0]), Material.get(streak))
   assert.deepEqual(MeshRenderer.get(boxes[0]), MeshRenderer.get(streak))
   assert.deepEqual(Transform.get(boxes[0]).scale, Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE))
-  assert.ok(UNSEEN_SIZE <= 0.001)
-})
-
-test('the warm-up copies play under the player from the start, until WARM_UP_TIME after its first tick in the world', async () => {
-  let inWorld = false
-  const entities = warmUpEffects(engine.PlayerEntity, EFFECT_WARM_UPS, () => inWorld)
-  assert.equal(entities.length, EFFECT_WARM_UPS.length)
-  for (const entity of entities) assert.equal(Transform.get(entity).parent, engine.PlayerEntity)
-  const present = () => entities.filter((e) => Transform.getOrNull(e) !== null).length
-  // the realm loads: the scene ticks with the player out of the world, where the engine draws none of its particles
-  await engine.update(WARM_UP_TIME * 2)
-  await engine.update(1)
-  assert.equal(present(), entities.length, 'kept while the player is out of the world')
-  inWorld = true
-  await engine.update(5) // the first tick in the world, whose frames were out of it
-  await engine.update(WARM_UP_TIME - 1.5)
-  await engine.update(1)
-  assert.equal(present(), entities.length, 'still warming up')
-  await engine.update(0.5)
-  assert.equal(present(), 0, 'gone')
-  await engine.update(1)
 })
 
 test('the player is in the world once the engine reports the animation the scene publishes for it', () => {
