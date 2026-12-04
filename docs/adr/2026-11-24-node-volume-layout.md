@@ -1,4 +1,4 @@
-# ADR: One volume root, namespaces named for their data, and access through the storage crate
+# ADR: A shared and a local volume root, namespaces named for their data, and access through the storage crate
 
 - Status: Proposed
 - Date: 2026-11-24
@@ -24,7 +24,7 @@ name, setting and access code:
   from the same mount, the snapshot writer and one worlds check resolve blob
   paths themselves, and the import tooling repeats the layout in Python.
 
-Three problems follow:
+Four problems follow:
 
 - Directory names mix what the data is (`contents`, `profile-images`) with
   which service wrote it (`content-uploads`, `worlds-uploads`,
@@ -36,13 +36,28 @@ Three problems follow:
   mounts only the blob root silently loses the others.
 - Nothing states which directories an operator must back up and which the
   node rebuilds.
+- Nothing states which directories the replicas of one deployment share.
+  Every replica must see the same blob store and the same badge art. The
+  asset-bundle cache and the imposter store are each sized, evicted and
+  filled by one process, and a root two processes share is not supported
+  for either.
 
 ## Decision
 
-- **One root.** Everything the node persists on disk lives under
-  `STORAGE_ROOT_FOLDER`. A deployment mounts one volume there. A setting
-  that names another directory is an optional override whose default is a
-  path under the root.
+- **Two roots, named for who shares them.** What every replica of a
+  deployment must see lives under `STORAGE_ROOT_FOLDER`, the shared root.
+  What one process keeps for itself lives under `NODE_LOCAL_DIR`, the local
+  root, whose default is `<STORAGE_ROOT_FOLDER>/local`, so a single node
+  still mounts one volume. A deployment that runs several replicas gives
+  each its own local root. A setting that names another directory is an
+  optional override whose default is a path under one of the two roots.
+- **A local root has one process of a kind.** A local root holds a random
+  id, written when the root is created. A `serve` process holds a
+  PostgreSQL session advisory lock on the id of the local root it opened
+  and does not start while another process holds it, so two replicas that
+  were given one local root fail at startup instead of evicting each
+  other's files. The replay journal keeps the lock file its owner takes
+  beside it.
 - **Four classes at the top level, named for how the files are kept.** The
   class decides backup, collection and who may read by path:
 
@@ -53,23 +68,35 @@ Three problems follow:
   | `cache/` | Files the node can fetch or render again | No | Eviction, or the operator at any time |
   | `tmp/` | Spools and scratch of work in flight | No | A sweep of anything older than its window |
 
+  A `files/` namespace in the local root is kept across restarts and left
+  out of backups: a restored copy would be older than the process it
+  belongs to.
+
 - **Namespaces named for the data.** Under a class, a directory is named
   for what it holds, in lowercase words joined by hyphens, never for the
   crate, process or upstream service that writes it. Two areas that store
   the same kind of data use the same namespace.
 
-  | Namespace | Holds | Today |
-  | --- | --- | --- |
-  | `blobs/contents` | Every area's public, content-addressed files | `contents` |
-  | `blobs/item-files` | Wearable and emote files, private until published | None yet |
-  | `files/badge-art` | Badge images and models | `BADGES_ASSETS_DIR` |
-  | `cache/asset-bundles` | Converted asset bundles | `AB_CDN_CACHE_DIR` |
-  | `cache/imposters` | Scene imposter archives | `BVIMPOSTERS_STORE_ROOT` |
-  | `tmp/entity-uploads` | Entity deployments being received | `tmp/content-uploads` |
-  | `tmp/scene-uploads` | World scene deployments being received | `tmp/worlds-uploads` |
-  | `tmp/item-videos` | Item videos being received | None yet |
-  | `tmp/avatar-renders` | Profile-image render work | `PROFILE_IMAGES_CACHE_DIR` |
-  | `files/replay-journal` | Pulse's handshake replay journal | `PULSE_REPLAY_STATE_PATH` |
+  | Namespace | Root | Holds | Today |
+  | --- | --- | --- | --- |
+  | `blobs/contents` | Shared | Every area's public, content-addressed files | `contents` |
+  | `blobs/item-files` | Shared | Wearable and emote files, private until published | `item-files` |
+  | `files/badge-art` | Shared | Badge images and models | `BADGES_ASSETS_DIR` |
+  | `tmp/entity-uploads` | Shared | Entity deployments being received | `tmp/content-uploads` |
+  | `tmp/scene-uploads` | Shared | World scene deployments being received | `tmp/worlds-uploads` |
+  | `tmp/item-videos` | Shared | Item videos being received | `tmp/item-videos` |
+  | `cache/asset-bundles` | Local | Converted asset bundles | `AB_CDN_CACHE_DIR` |
+  | `cache/imposters` | Local | Scene imposter archives | The archives under `BVIMPOSTERS_STORE_ROOT` |
+  | `tmp/imposter-bakes` | Local | The imposter bake queue and the renderer's staging | `bake/` and the staging directories under `BVIMPOSTERS_STORE_ROOT` |
+  | `files/imposter-quarantine` | Local | The tiles whose bakes keep failing | `quarantine.json` under `BVIMPOSTERS_STORE_ROOT` |
+  | `tmp/avatar-renders` | Local | Profile-image render work | `PROFILE_IMAGES_CACHE_DIR`, `PROFILE_IMAGES_RENDER_WORKDIR` |
+  | `files/replay-journal` | Local | Pulse's handshake replay journal | `PULSE_REPLAY_STATE_PATH` |
+
+  An upload spool is in the shared root because storing a received file is
+  a hard link into the blob tree, which needs one filesystem. Its entries
+  carry a random name, so replicas never collide. The imposter store is
+  three namespaces so that dropping the cache, which an operator may do at
+  any time, loses neither the quarantine nor a bake in flight.
 
 - **A new blob tree needs a reason the shared one cannot meet.**
   `blobs/contents` stays one shared, sharded tree that keeps its
@@ -79,11 +106,13 @@ Three problems follow:
   routes and the gateway alias that serve `contents`, as item files must
   not be.
 - **Access through the storage crate.** The `storage` crate declares every
-  namespace in one list, with its class, and hands out the handle that
-  reads and writes it: a blob tree, an upload spool or a keyed file cache.
-  No other crate joins a path under the root, and none reads another
-  namespace's files by path. A test holds the list to the directories the
-  code opens, as it holds the list of blob writers.
+  namespace in one list, with its class and its root, and hands out the
+  handle that reads and writes it: a blob tree, an upload spool or a keyed
+  file cache. No other crate joins a path under either root, and none
+  reads another namespace's files by path. A handle resolves every path
+  from the root it was given, never from where a tree sits inside it. A
+  test holds the list to the directories the code opens, as it holds the
+  list of blob writers.
 - **Readers outside the process are declared.** A namespace another
   container reads by path is marked so in that list. Today that is
   `blobs/contents` alone, which the gateway serves. Its
@@ -101,7 +130,9 @@ Three problems follow:
   - *A row gives a file its meaning.* A writer stores the bytes, then
     commits the row that names them, holding the store's shared lock so
     the collector can't remove them in between. Every column that names a
-    blob is in the collector's list, and only the collector unlinks a blob.
+    blob is in the collector's list. Only the storage crate unlinks a blob:
+    the collector when no row names it, and an eviction when the bytes on
+    disk no longer hash to the name, so the file can be fetched again.
   - *Knowing a hash grants nothing.* A file goes into a tree every route
     serves only if anyone may read it. A file with readers goes into a tree
     of its own, is served only after an access decision on the row that
@@ -131,29 +162,38 @@ Three problems follow:
     recognize.
 - **Setting names.** A setting that names a directory ends in `_DIR` and
   one that names a file in `_PATH`; `_FILE` stays reserved for a secret
-  read from a file. `STORAGE_ROOT_FOLDER` keeps its name, which deployments
-  already set.
+  read from a file. `STORAGE_ROOT_FOLDER` keeps its name and its value, which
+  deployments already set: the classes are created inside the directory it
+  names today.
 - **Existing nodes move by a recorded step.** A node that holds data under
   a current name keeps reading it there until an operator command moves
-  each directory to its namespace with a rename on the same filesystem. No
-  startup moves files on its own, and none deletes a directory it does not
+  each directory to its namespace. The move is a rename where the source
+  and the namespace share a filesystem. Where they do not, a `blobs/` or
+  `files/` directory is copied and compared before the source is removed,
+  and a `cache/` or `tmp/` namespace starts empty. A deployment with
+  several replicas runs the move with all of them stopped. No startup
+  moves files on its own, and none deletes a directory it does not
   recognize.
 
 ## Consequences
 
-- The snapshot writer and the worlds partial-upload check move to the
-  storage crate's handles. The keyed file cache
-  moves from `explore` into `storage`.
+- The snapshot writer, the worlds partial-upload check and the removal of
+  a corrupt entity file move to the storage crate's handles. The keyed
+  file cache moves from `explore` into `storage`.
 - The gateway's alias, the import tooling's layout and `DATABASE.md`'s
-  backup sections change with `blobs/contents`.
+  backup sections change with `blobs/contents` and `blobs/item-files`.
 - `AB_CDN_CACHE_DIR`, `BVIMPOSTERS_STORE_ROOT`, `PROFILE_IMAGES_CACHE_DIR`,
-  `BADGES_ASSETS_DIR`, `UPLOAD_SPOOL_FOLDER` and `PULSE_REPLAY_STATE_PATH`
-  become overrides with defaults under the root, renamed to the suffix rule.
-  Pulse runs as its own process, so its journal is under the root only
-  where Pulse mounts the same volume.
+  `PROFILE_IMAGES_RENDER_WORKDIR`, `BADGES_ASSETS_DIR`,
+  `UPLOAD_SPOOL_FOLDER` and `PULSE_REPLAY_STATE_PATH` become overrides with
+  defaults under one of the two roots, renamed to the suffix rule.
+- The imposter store's queue, staging and quarantine leave the directory
+  that holds its archives.
+- Pulse runs as its own process with a local root of its own, which holds
+  its journal.
 - Deployments that mount several volumes mount one, or keep the overrides.
+  A deployment with several replicas sets `NODE_LOCAL_DIR` for each.
 - Adding a directory to the node means adding a namespace to the list, with
-  its class, in the same change.
+  its class and its root, in the same change.
 
 ## Alternatives
 
@@ -164,6 +204,9 @@ Three problems follow:
   nothing about how the files are served or collected, it goes stale when a
   responsibility moves, and under `contents` it stores identical bytes once
   for each area and breaks the shape the gateway serves.
+- **One root for everything.** One setting and one mount, but replicas
+  that share the blob store would then share the caches too, which neither
+  cache supports, and nothing would report it.
 - **Independent roots, one setting each.** A deployment that mounts only
   some of them leaves the others on the container's own disk without an
   error.
