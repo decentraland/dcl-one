@@ -132,15 +132,16 @@ Two effects have an alternative in `src/locomotion-vfx.ts`, on trial against the
 - the air jump's ring as a texture (`RING_TEXTURE`): one particle lying flat,
   `assets/textures/ring.png`, whose ring grows from 0.36 to 1.2 m across in 0.18 s and fades out
   over 0.2 s;
-- the glider's wind as ribbons (`GliderRibbons`): ten thin streaks a second, boxes 0.045 m across
-  with an unlit material whose alpha texture, `assets/textures/ribbon.png`, fades them from 0 at
-  their ends and edges to 0.5 in the middle. The engine loads an alpha texture as sRGB and reads the
-  length of its linear colour, so the middle's texels are a grey of 146, not 74. Each starts 0.5 to
-  1 m behind a line 3.5 m across the avatar, 2 m above its feet, grows back to 2 to 4 m over half
-  its life by a `Tween` and thins out over the rest, living 0.8 to 1.6 s. The streaks hang under an
-  entity attached to the avatar, so they move and hide with it; a waiting streak is hidden and has
-  no `Tween`, so it costs the engine nothing. While a streak tweens, the engine writes its
-  `Transform` and `TweenState` back to the scene every frame: up to 16 streaks at once.
+- the glider's wind as ribbons (`GliderRibbons`): three thin streaks a second, three or four at
+  once, boxes 0.045 m across with an unlit material whose alpha texture,
+  `assets/textures/ribbon.png`, fades them from 0 at their ends and edges to 0.5 in the middle. The
+  engine loads an alpha texture as sRGB and reads the length of its linear colour, so the middle's
+  texels are a grey of 146, not 74. Each starts 0.5 to 1 m behind a line 2 m across the avatar at
+  the glider's wing, 2.6 m above its feet, grows back to 3 to 5 m over half its life by a `Tween`
+  and thins out over the rest, living 1.2 to 1.6 s. The streaks hang under an entity attached to the
+  avatar, so they move and hide with it; a waiting streak is hidden and has no `Tween`, so it costs
+  the engine nothing. While a streak tweens, the engine writes its `Transform` and `TweenState` back
+  to the scene every frame: up to 5 streaks at once.
 
 While they are on trial, `src/vfx-ab.ts` switches between them: key 1 switches the ring between the
 points and the texture, key 2 the wind between the points and the ribbons, and each switch logs

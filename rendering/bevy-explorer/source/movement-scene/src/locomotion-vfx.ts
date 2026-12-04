@@ -418,21 +418,23 @@ export const RING_TEXTURE: BurstEffect = {
   poolSize: RING.poolSize,
 };
 
-// The glider's wind as ribbons, the alternative to the points: thin streaks, ten a second while the avatar glides faster
-// than GLIDER_WIND_SPEED across the ground. Each starts 0.5 to 1 m behind a line 3.5 m across the avatar, 2 m above its
-// feet and within 0.2 m of that height, grows back to 2 to 4 m over half its life and thins out over the rest, and lives
-// 0.8 to 1.6 s. It moves with the avatar.
+// The glider's wind as ribbons, the alternative to the points: thin streaks, three a second while the avatar glides
+// faster than GLIDER_WIND_SPEED across the ground, three or four at once. Each starts 0.5 to 1 m behind a line 2 m across
+// the avatar at the glider's wing, 2.6 m above its feet, within 0.2 m of that height, grows back to 3 to 5 m over half
+// its life and thins out over the rest, and lives 1.2 to 1.6 s. It moves with the avatar.
 export const GLIDER_RIBBONS = {
-  rate: 10,
-  span: 3.5,
+  rate: 3,
+  // m: the wing's height above the feet in the glide clips
+  wing: 2.6,
+  span: 2,
   height: 0.2,
   // m: two pixels or more at the default camera's 4.6 m
   width: 0.045,
-  length: [2, 4],
+  length: [3, 5],
   behind: [0.5, 1],
-  life: [0.8, 1.6],
-  // the most streaks at once: ten a second, living up to 1.6 s
-  count: 16,
+  life: [1.2, 1.6],
+  // the most streaks at once: three a second, living up to 1.6 s
+  count: 5,
 } as const;
 // An alpha texture, which the engine loads as sRGB and reads by its linear colour's length: 0 at a streak's ends and
 // edges, 0.5 in its middle (tools/textures.ts draws it).
@@ -458,7 +460,7 @@ export class GliderRibbons implements Wind {
     const avatar = engine.addEntity();
     AvatarAttach.create(avatar, { anchorPointId: AvatarAnchorPointType.AAPT_POSITION });
     this.wing = engine.addEntity();
-    Transform.create(this.wing, { parent: avatar, position: { x: 0, y: GLIDER_WING_HEIGHT, z: 0 }, rotation: BACK });
+    Transform.create(this.wing, { parent: avatar, position: { x: 0, y: GLIDER_RIBBONS.wing, z: 0 }, rotation: BACK });
     for (let i = 0; i < GLIDER_RIBBONS.count; i++) {
       const entity = engine.addEntity();
       Transform.create(entity, { parent: this.wing, scale: Vector3.Zero() });

@@ -547,12 +547,12 @@ function streakOf(entity: Entity): StreakState {
   return { visible, tween: tween.mode.$case === 'moveRotateScale' ? tween.mode.moveRotateScale : undefined, duration: tween.duration }
 }
 
-test("the glider's ribbons wait hidden, without a Tween, in boxes under a wing 2 m up that faces back", () => {
+test("the glider's ribbons wait hidden, without a Tween, in boxes under the glider's wing, 2.6 m up, facing back", () => {
   const ribbons = new GliderRibbons()
   ribbons.init()
   const { parent, position, rotation } = Transform.get(ribbons.wing!)
   assert.equal(AvatarAttach.get(parent!).anchorPointId, AvatarAnchorPointType.AAPT_POSITION)
-  assert.deepEqual(position, Vector3.create(0, GLIDER_WING_HEIGHT, 0))
+  assert.deepEqual(position, Vector3.create(0, 2.6, 0))
   assert.ok(Vector3.distance(Vector3.rotate(Vector3.Forward(), rotation), Vector3.Backward()) < 1e-6, 'facing back')
   assert.equal(ribbons.streaks.length, GLIDER_RIBBONS.count)
   for (const { entity } of ribbons.streaks) {
@@ -565,8 +565,8 @@ test("the glider's ribbons wait hidden, without a Tween, in boxes under a wing 2
   }
 })
 
-test("the glider's ribbons: ten streaks a second while the avatar glides faster than 1 m/s, none otherwise", () => {
-  const ribbons = new GliderRibbons(cycle([0.5]))
+test("the glider's ribbons: three streaks a second while the avatar glides faster than 1 m/s, none otherwise", () => {
+  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.4 s
   ribbons.init()
   const started = () => ribbons.streaks.filter((s) => streakOf(s.entity).visible).length
   ribbons.update(1, false, 8)
@@ -574,28 +574,43 @@ test("the glider's ribbons: ten streaks a second while the avatar glides faster 
   assert.equal(started(), 0, 'not gliding, or not fast enough')
   ribbons.update(2, true, 6)
   assert.equal(started(), 1, 'the first starts with the wind')
-  for (let t = 2.05; t < 2.5; t += 0.05) ribbons.update(t, true, 6)
-  assert.equal(started(), 5, 'ten a second')
-  ribbons.update(2.6, false, 6)
-  ribbons.update(2.7, true, 0.5)
-  assert.equal(started(), 5, 'the glide ended: no more start, those started live on')
+  for (let t = 2.05; t < 2.9; t += 0.05) ribbons.update(t, true, 6)
+  assert.equal(started(), 3, 'three a second')
+  ribbons.update(2.95, false, 6)
+  ribbons.update(3, true, 0.5)
+  assert.equal(started(), 3, 'the glide ended: no more start, those started live on')
 })
 
-test('a glide that stops and starts again starts its streaks afresh: the first with the wind, then ten a second', () => {
-  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.2 s
+test('a steady glide shows three or four streaks at once, never more than the pool', () => {
+  const ribbons = new GliderRibbons(seeded(7))
+  ribbons.init()
+  const counts: number[] = []
+  for (let t = 1; t < 30; t += 1 / 30) {
+    ribbons.update(t, true, 6)
+    if (t > 3) counts.push(ribbons.streaks.filter((s) => s.phase !== 'waiting').length)
+  }
+  const mean = counts.reduce((a, b) => a + b, 0) / counts.length
+  assert.ok(mean >= 3 && mean <= 4.5, `${mean} at once`)
+  assert.ok(Math.max(...counts) <= GLIDER_RIBBONS.count)
+})
+
+test('a glide that stops and starts again starts its streaks afresh: the first with the wind, then three a second', () => {
+  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.4 s
   ribbons.init()
   const started = () => ribbons.streaks.filter((s) => s.phase !== 'waiting').length
+  // s: the time `streaks` streaks come due in
+  const after = (streaks: number) => streaks / GLIDER_RIBBONS.rate
   ribbons.update(1, true, 6)
-  ribbons.update(1.06, true, 6) // 0.6 of a streak due
+  ribbons.update(1 + after(0.6), true, 6) // 0.6 of a streak due
   assert.equal(started(), 1)
-  ribbons.update(1.07, false, 6) // the glide stops
-  ribbons.update(1.6, false, 6)
-  ribbons.update(2.2, false, 6)
+  ribbons.update(1 + after(0.7), false, 6) // the glide stops
+  ribbons.update(1.8, false, 6)
+  ribbons.update(2.6, false, 6)
   assert.equal(started(), 0, 'the streak has ended')
-  ribbons.update(3, true, 6) // it glides again
-  ribbons.update(3.07, true, 6)
+  ribbons.update(4, true, 6) // it glides again
+  ribbons.update(4 + after(0.7), true, 6)
   assert.equal(started(), 1, '0.7 of a streak due since, none left over from the last glide')
-  ribbons.update(3.12, true, 6)
+  ribbons.update(4 + after(1.2), true, 6)
   assert.equal(started(), 2)
 })
 
@@ -641,16 +656,17 @@ test("a ribbon streak starts behind the wing's line, grows back over half its li
   assert.equal(ribbons.streaks[0].phase, 'waiting')
 })
 
-test('ribbon streaks start within their ranges: 3.5 m across, 0.5 to 1 m behind, 2 to 4 m long, 0.04 to 0.05 m wide, living 0.8 to 1.6 s', () => {
+test('ribbon streaks start within their ranges: 2 m across, 0.5 to 1 m behind, 3 to 5 m long, 0.04 to 0.05 m wide, living 1.2 to 1.6 s', () => {
   const ribbons = new GliderRibbons(cycle([0, 0.13, 0.37, 0.61, 0.88, 1, 0.5]))
   ribbons.init()
   ribbons.update(1, true, 6)
   for (let t = 1.1; t < 2.6; t += 0.1) ribbons.update(t, true, 6)
   const { width, span, height, behind, length, life } = GLIDER_RIBBONS
+  assert.deepEqual([span, behind, length, life], [2, [0.5, 1], [3, 5], [1.2, 1.6]])
   assert.ok(width >= 0.04 && width <= 0.05, `${width} m wide`)
   const within = (v: number, [low, high]: readonly [number, number]) => v >= low - 1e-9 && v <= high + 1e-9
   const streaks = ribbons.streaks.map((s) => streakOf(s.entity)).filter((s) => s.tween !== undefined)
-  assert.ok(streaks.length >= 10)
+  assert.ok(streaks.length >= 4)
   for (const { tween, duration } of streaks) {
     const growing = tween!.scaleStart!.z === 0
     const start = growing ? tween!.positionStart! : undefined
@@ -667,15 +683,15 @@ test('ribbon streaks start within their ranges: 3.5 m across, 0.5 to 1 m behind,
 })
 
 test('ribbon streaks past the pool are dropped, not queued', () => {
-  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.2 s
+  const ribbons = new GliderRibbons(cycle([0.5])) // each lives 1.4 s
   ribbons.init()
   const visible = () => ribbons.streaks.filter((s) => streakOf(s.entity).visible).length
   ribbons.update(1, true, 6)
-  ribbons.update(4, true, 6) // 30 due at once
+  ribbons.update(4, true, 6) // 9 due at once: the first streak thins out, four more start
   assert.equal(visible(), GLIDER_RIBBONS.count)
-  ribbons.update(4.6, true, 6) // they thin out
-  ribbons.update(5.2, true, 6) // they end: those due since the last tick start, not the ones dropped before
-  assert.ok(visible() <= 8, `${visible()} started`)
+  ribbons.update(4.75, true, 6) // the first ends and starts again; the four thin out
+  ribbons.update(5.5, true, 6) // the four end: the three due since the last tick start, not the ones dropped before
+  assert.equal(visible(), 4)
 })
 
 // What picks the engine's shaders for a particle system, and its texture.

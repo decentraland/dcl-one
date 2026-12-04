@@ -1572,11 +1572,14 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     straight down throws none.
   - The emitter sits 2 m above the avatar's feet and throws straight back, not from the glider
     prop's wing, which exists only in the clips.
-  - The scene also has a ribbons alternative, on trial against the points: thin boxes that start
-    0.5 to 1 m behind a 3.5 m line, grow back to 2 to 4 m over half their life with a `Tween` and
-    thin out over the rest. Each streak is straight, takes its alpha (0 at its ends, 0.5 in its
-    middle) from a texture along it and fades by thinning, where unity-explorer's trails follow
-    their particles' slight noise and fade by colour over the particle's life.
+  - The scene also has a ribbons alternative, on trial against the points: thin boxes, three a
+    second, that start 0.5 to 1 m behind a 2 m line at the glider's wing, 2.6 m above the feet,
+    grow back to 3 to 5 m over half their life with a `Tween` and thin out over the rest, living
+    1.2 to 1.6 s. unity-explorer emits 10 a second, but its trails show three or four streaks at
+    the wing's height; ten boxes a second showed twice as many, shorter, below it. Each streak is
+    straight, takes its alpha (0 at its ends, 0.5 in its middle) from a texture along it and fades
+    by thinning, where unity-explorer's trails follow their particles' slight noise and fade by
+    colour over the particle's life.
   - The air jump's ring also has a texture alternative on trial: one flat particle whose ring
     grows and fades, which shows thin when seen from its height, where unity-explorer's 20
     particles on a circle show from every side.
