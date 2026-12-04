@@ -660,12 +660,9 @@ mod tests {
             .entity_mut(proxy)
             .insert(ParentPositionSync::<SceneProxyStage>::new(avatar));
         let attachment = spawn_scene_entity(world, root, SceneEntityId::new(512, 0), root);
-        world
-            .entity_mut(attachment)
-            .insert(ParentPositionSync::<AvatarAttachStage>::new_with_scene_writeback(
-                attach_point,
-                avatar,
-            ));
+        world.entity_mut(attachment).insert(
+            ParentPositionSync::<AvatarAttachStage>::new_with_scene_writeback(attach_point, avatar),
+        );
         let proxy_child = spawn_scene_entity(world, root, SceneEntityId::new(513, 0), proxy);
         let attachment_child =
             spawn_scene_entity(world, root, SceneEntityId::new(514, 0), attachment);
