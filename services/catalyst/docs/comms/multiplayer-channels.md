@@ -72,16 +72,19 @@ gateway). Network policy admits only scene pods.
 
 **Authentication.** `Authorization: Bearer <token>`, where the token is the pod's projected
 service account token with audience `multiplayer-mint` and a 10-minute expiry. The kubelet
-rotates it, and the supervisor re-reads the file before every request. The bearer is checked
-before the body is read. The controller:
+rotates it, and the supervisor re-reads the file before every request. A request without a
+bearer is refused before the body is read; the content type and the body are checked next, and
+the token only after them. The controller then:
 
 1. validates the token with a TokenReview for that audience (a result is cached for 30 s) and
    takes the pod name and pod UID from the result;
-2. loads that pod and checks the namespace, the `managed-by` label, the `schema` label, the UID,
-   that the pod is neither terminating nor stamped `failed-at`, that it holds exactly the `engine`
-   container and the `supervisor` native sidecar and no ephemeral container, and that their images
-   are pinned by digest and equal the pair recorded on it at creation;
-3. reads the scene the controller assigned to that pod from its annotations.
+2. loads that pod and checks the namespace, the `managed-by` label and the UID;
+3. reads the scene the controller assigned to that pod from its annotations (the `schema` label
+   is checked here) and checks that its realm is still allowed and its room name is still the
+   one the node gives that scene;
+4. checks that the pod is neither terminating nor stamped `failed-at`, that it holds exactly the
+   `engine` container and the `supervisor` native sidecar and no ephemeral container, and that
+   their images are pinned by digest and equal the pair recorded on it at creation.
 
 The request names no scene. A token for another audience, a pod not created by the controller or
 a stale UID is refused.
@@ -103,7 +106,8 @@ a stale UID is refused.
   request is refused with 400 `bad-request`.
 - `engineStart`: the engine container's restart count at the time of the request, from the
   supervisor's own count of engine starts. It must equal the pod status's restart count for the
-  engine container, so a credits assignment never outlives an engine incarnation.
+  engine container, so the assignment string issued with a credits delegation never outlives an
+  engine incarnation.
 
 **Response** `200` (JSON, at most 64 KiB). Only the fields asked for are present:
 
@@ -129,8 +133,15 @@ a stale UID is refused.
 - `creditsDelegation`: the same envelope with an `Audience: credits` claim, bound to the pod's
   scene. Its lifetime is `MULTIPLAYER_CREDITS_DELEGATION_TTL_MINUTES`, 15 minutes by default
   (6 to 15: the credits server refuses a claim expiring more than 16 minutes ahead). The
-  assignment is current only while the pod and its engine incarnation are. The supervisor
-  forwards it, but no engine reads it yet: the credits commands below are pending engine work.
+  assignment is current only while the pod and its engine incarnation are. It is the last
+  line of the signed claim (`Assignment: <execution id>:<engineStart>`), so a delegation names
+  the run it was minted for and the controller does not reuse one across engine starts.
+  Neither consumer accepts the line yet: the credits server (credits-server #654) and the
+  engine's `CreditsDelegation::parse` refuse a claim with an unknown line until each is
+  changed. Once it does, the credits server reads the line and does not check it against a
+  live assignment, so a delegation still verifies until it expires. The supervisor forwards
+  it and the engine reads it through the credits commands below; until its parser accepts
+  the line, the engine answers each one with an `error` event.
 - `pulseGrant`: see [Pulse scene-listener grant](#pulse-scene-listener-grant).
 - `sceneId` lets the supervisor cross-check its downward API annotation; a mismatch is fatal.
 
@@ -145,7 +156,7 @@ request is logged with pod UID and kinds, never with the credential.
 |---|---|---|
 | 400 | `bad-request`: malformed JSON, an unknown or repeated `want`, a missing or malformed `engineAddress` | fatal: exit 78 |
 | 401 | `unauthenticated` (token missing, over 4 KiB, invalid, for another audience, or not a scene pod's), with `WWW-Authenticate: Bearer` | re-read the token; retry once, then exit 78 |
-| 403 | `not-assigned`: the pod is gone, has another UID, lacks the `managed-by` label, has another `schema`, has no readable assignment, its realm is no longer allowed or is now denied, or the scene is not held at the pod's base or at exactly its recorded parcels | exit 78 |
+| 403 | `not-assigned`: the pod is gone, is in another namespace, has another UID, lacks the `managed-by` label, has another `schema`, has no readable assignment, its realm is no longer allowed or is now denied, its room is no longer the one the node names for the scene, or the scene is not held at the pod's base or at exactly its recorded parcels | exit 78 |
 | 403 | `image-not-pinned`: the pod is not exactly the `engine` container plus the `supervisor` native sidecar, has an ephemeral container, or a container image is not pinned by digest, differs from the pair recorded on the pod at creation, or the record is missing | exit 78 |
 | 403 | `adapter-refused`: the gatekeeper refused the room adapter with a 4xx (configuration, never an outage) | exit 78 |
 | 409 | `terminating`: the pod is being deleted, or is stamped `failed-at` and held for the failure cooldown | exit 78 |
@@ -155,7 +166,7 @@ request is logged with pod UID and kinds, never with the credential.
 | 415 | `unsupported-media-type`: a body that is not `application/json` | fatal: exit 78 |
 | 429 | `rate-limited`, with `Retry-After` seconds; also more than 6 TokenReviews a minute caused by one caller address | wait `Retry-After` |
 | 500 | `internal-error`: a Pulse grant that cannot be signed | retry like `503` |
-| 503 | `upstream-unavailable`, with `Retry-After: 5`: the TokenReview, the cluster API, the gatekeeper or the content server failed, or nothing is active at the scene's base | wait `Retry-After`, else retry with exponential backoff from 1 s to 30 s, full jitter |
+| 503 | `upstream-unavailable`, with `Retry-After: 5`: the TokenReview, the cluster API, the gatekeeper or the content server failed, a storage or credits delegation could not be signed, or nothing is active at the scene's base | wait `Retry-After`, else retry with exponential backoff from 1 s to 30 s, full jitter |
 
 The supervisor gives each request a 10 s deadline; a timeout, a connection error or any other 5xx
 is retried like `503`, any other 4xx or a `200` that breaks this contract is fatal. Its
@@ -272,14 +283,8 @@ the grant the engine carries expires within 5 minutes, before dialling and while
 engine emits `{"type":"pulse-grant-request","scene":"<hash>"}`, at most once per 30 s. The
 supervisor answers
 `{"type":"pulse-grant-response","sceneId":"<hash>","grant":{"payload":…,"signature":…}}`. A new
-grant that expires at least 5 minutes after the one the connected listener carries makes it
-reconnect with that grant at once, before Pulse ends the old session. Any other, such as a grant
-sent twice or one that adds less than the renewal window, is stored for the next dial and causes
-no reconnect, so a grant issued close to its own expiry cannot make the listener reconnect in a
-loop.
-That reconnect is not a departure for the scene. The engine keeps the players it held; one the new
-session names again never leaves, and one it does not name within 5 s of acceptance is reported
-as left. If the new session fails, or is not accepted within 15 s, they all leave, as on any drop.
+grant that arrives while the listener is connected makes it reconnect with that grant at once,
+before Pulse ends the old session.
 When Pulse refuses a grant (disconnect 20), the engine emits
 `{"type":"pulse-grant-rejected","scene":"<hash>"}` and discards the grant it sent. If a newer
 grant arrived meanwhile, the engine keeps it and dials with it without asking again. Otherwise it
@@ -313,6 +318,8 @@ Expiration: <RFC 3339, UTC>
 
 - `Realm` is the realm string exactly as that realm's `/about` reports it, the string Pulse
   partitions players on. Pulse compares it exactly; case is not folded.
+- The controller refuses to sign a grant whose `Realm` or `SceneId` contains a line break, so
+  neither can add a line to the signed text.
 - `Rects` lists the scene's parcels (where the server holds it, as above) as inclusive
   rectangles: non-overlapping, sorted by `x1` then `y1`, `x1 <= x2` and `y1 <= y2`. Build them
   the way the engine splits a scene's parcels: take the parcels in `(x, y)` order; from each
