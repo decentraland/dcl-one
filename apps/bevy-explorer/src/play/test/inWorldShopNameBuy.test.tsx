@@ -62,7 +62,7 @@ let balanceReads = 0
  * a shell from before codes), and BUY NAME refused when said, or busy (`busy`, SHOP_BUSY's coded answer unless
  * said) once `busyAfter` of them have opened (their dialog is up).
  */
-function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: number; busy?: () => Error; codedErrors?: boolean; status?: unknown[]; legacyJournal?: boolean; readJournal?: () => Promise<unknown>; ethereumMana?: 'selector' | 'credits'; liveReply?: () => Promise<unknown>; refuseLive?: boolean } = {}): void {
+function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: number; busy?: () => Error; codedErrors?: boolean; status?: unknown[]; legacyJournal?: boolean; readJournal?: () => Promise<unknown>; ethereumMana?: 'selector' | 'credits'; liveReply?: (params?: Record<string, unknown>) => Promise<unknown>; refuseLive?: boolean } = {}): void {
   let opened = 0
   shell.request.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'shop.capabilities') {
@@ -77,8 +77,8 @@ function answerShell(namesMode?: string, opts: { refuse?: boolean; busyAfter?: n
       if (opts.busyAfter != null && opened >= opts.busyAfter) throw (opts.busy ?? shopBusy)()
       opened++
       if (params?.mode === 'live' && opts.refuseLive) throw new Error('This wallet can’t register a NAME with Ethereum MANA here.')
-      if (params?.mode === 'live' && opts.liveReply) return opts.liveReply()
-      if (params?.mode === 'live' && opts.ethereumMana === 'credits') return { v: 1, operation: 'n1', buyer: BUYER, state: 'cancelled', items: [], name: params?.name, mode: 'live', next: 'credits' }
+      if (params?.mode === 'live' && opts.liveReply) return opts.liveReply(params)
+      if (params?.mode === 'live' && opts.ethereumMana === 'credits') return { v: 1, operation: 'n1', buyer: BUYER, state: 'cancelled', items: [], name: params?.name, mode: 'live', next: 'credits', claim: params?.claim }
       return { v: 1, operation: 'n1', buyer: BUYER, state: 'reviewing', items: [], name: params?.name, mode: params?.mode }
     }
     if (method === 'shop.nameStatus' && !opts.legacyJournal) return opts.readJournal?.() ?? { v: 1, buyer: BUYER, operations: [] }
@@ -357,10 +357,11 @@ describe('CLAIM NAME in the web shell', () => {
   it.each([
     ['another buyer', { buyer: '0x' + '9'.repeat(40) }],
     ['another NAME', { name: 'Someone' }],
-    ['a pending review', { state: 'pending' }]
-  ] as const)('takes a direct Credits answer only for this NAME, its buyer and an ended review: not %s', async (_, change) => {
+    ['a pending review', { state: 'pending' }],
+    ['another claim', { claim: '0b6f2d9e-3c1a-4f7e-9a2b-5c8d1e4f6a7b' }]
+  ] as const)('takes a direct Credits answer only for this NAME, its buyer, its claim and an ended review: not %s', async (_, change) => {
     serve()
-    answerShell(undefined, { ethereumMana: 'selector', liveReply: async () => ({ v: 1, operation: 'n1', buyer: BUYER, state: 'cancelled', items: [], name: 'Carolo', mode: 'live', next: 'credits', ...change }) })
+    answerShell(undefined, { ethereumMana: 'selector', liveReply: async (params) => ({ v: 1, operation: 'n1', buyer: BUYER, state: 'cancelled', items: [], name: 'Carolo', mode: 'live', next: 'credits', claim: params?.claim, ...change }) })
     renderShop()
     await claimName()
     await waitFor(() => expect(buyNameCalls()).toHaveLength(1))
@@ -368,7 +369,7 @@ describe('CLAIM NAME in the web shell', () => {
     expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
   })
 
-  it('starts nothing else when the Ethereum MANA review gives no definite answer (a timeout), yet a later pick there still counts', async () => {
+  it('starts nothing else on a timeout, yet a later Credits hand-off from that review (a pick, or an underfunded buyer’s) still counts', async () => {
     serve()
     answerShell(undefined, { ethereumMana: 'selector', refuseLive: true })
     renderShop()
@@ -379,6 +380,32 @@ describe('CLAIM NAME in the web shell', () => {
     // The review the shell kept showing: its Credits pick, with this claim, continues once.
     nameEvent({ operation: 'late', mode: 'live', state: 'cancelled', next: 'credits', claim: sentClaim() })
     expect(await screen.findByText('You will be redirected to the web Shop')).toBeVisible()
+  })
+
+  it.each(['event first', 'answer first'] as const)('continues once when both the answer and the event bring Credits: %s', async order => {
+    serve()
+    let answer!: () => void
+    answerShell(undefined, {
+      ethereumMana: 'selector',
+      liveReply: (params) => new Promise(resolve => {
+        answer = () => resolve({ v: 1, operation: 'n1', buyer: BUYER, state: 'cancelled', items: [], name: 'Carolo', mode: 'live', next: 'credits', claim: params?.claim })
+      })
+    })
+    renderShop()
+    await claimName()
+    await waitFor(() => expect(answer).toBeTypeOf('function'))
+    const asked = sentClaim()
+    const event = () => nameEvent({ mode: 'live', state: 'cancelled', next: 'credits', claim: asked })
+    if (order === 'event first') event()
+    else await act(async () => answer())
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('You will be redirected to the web Shop')).toBeVisible()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'CANCEL' }))
+    await waitFor(() => expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull())
+    if (order === 'event first') await act(async () => answer())
+    else event()
+    await settle()
+    expect(screen.queryByText('You will be redirected to the web Shop')).toBeNull()
   })
 
   it('binds a Credits pick to its CLAIM NAME: other claims and buyers, and a busy second claim, leave it waiting', async () => {

@@ -1554,6 +1554,8 @@ describe('mainnet NAME registration', () => {
     const under = setup('direct')
     under.terms.mockResolvedValue({ balance: 0n, allowance: 0n })
     await expect(under.rail.buy({ ...request, claim })).resolves.toMatchObject({ next: 'credits', claim })
+    // With a claim, the automatic hand-off is an event too: it reaches the HUD even past its wait for the answer.
+    expect(vi.mocked(under.ctx.post).mock.calls.filter(([e]) => (e as { next?: string }).next === 'credits')).toEqual([[expect.objectContaining({ claim, state: 'cancelled' })]])
     const funded = setup('direct')
     const opened = await funded.rail.buy({ ...request, claim })
     expect(opened).not.toHaveProperty('claim')

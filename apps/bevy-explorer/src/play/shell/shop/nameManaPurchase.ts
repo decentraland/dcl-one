@@ -486,15 +486,15 @@ export function createLiveNamePurchase(ctx: Context, terms = liveTerms, rpc = re
       }
       const nameItem = (credits: number): ShellPurchaseItem => ({ kind: 'name', name, creator: '', rarity: '', credits })
       // Credits, picked here or the only way that pays: the HUD buys it as it does a NAME with Credits (its simulation, or
-      // the web Shop). Before this request has answered, it hears so in the answer; after, as one event. Both carry the
-      // HUD's claim, so a pick it hears late (its wait for the answer over) still finds the CLAIM NAME it belongs to.
+      // the web Shop). Before this request has answered, the answer says so; with the HUD's claim, so does one event, which
+      // reaches the HUD even when its wait for the answer is over. The HUD takes the claim once, whichever comes first.
       let toCreditsNow = false, answered = false
       const claim = req.operation === undefined ? req.claim : undefined
       function toCredits() {
         if (!active()) return
         op.state = 'cancelled'
-        if (answered) ctx.post({ v: 1, type: SHOP_EVENT, buyer, name, mode: 'live', operation: id, items: [], state: 'cancelled', next: 'credits', ...(claim ? { claim } : {}) })
-        else toCreditsNow = true
+        if (answered || claim) ctx.post({ v: 1, type: SHOP_EVENT, buyer, name, mode: 'live', operation: id, items: [], state: 'cancelled', next: 'credits', ...(claim ? { claim } : {}) })
+        if (!answered) toCreditsNow = true
         close()
       }
       async function report(saved: NameRecord) {

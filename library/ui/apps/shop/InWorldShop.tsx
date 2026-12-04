@@ -223,6 +223,13 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
   // Each CLAIM NAME that asked the shell for a mainnet review, by the ID it sent: a Credits pick there, however late (its
   // answer timed out, or not yet in), continues once for that claim, its buyer, while its claim session is on screen.
   const nameClaims = useRef(new Map<string, { name: string; session: typeof nameClaimSession.current }>())
+  /** The recorded CLAIM NAME `claim` for `name` and `buyer`, taken (so only once), while its session is on screen; or null. */
+  const takeNameClaim = (claim: string | undefined, name: string, buyer: string | null | undefined): { session: typeof nameClaimSession.current } | null => {
+    const asked = claim === undefined ? undefined : nameClaims.current.get(claim)
+    if (claim === undefined || !asked || asked.name !== name.toLowerCase() || asked.session !== nameClaimSession.current || asked.session.buyer !== buyer) return null
+    nameClaims.current.delete(claim)
+    return asked
+  }
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: ['shop', 'purchase'] })
   }, [loginAddress, queryClient])
@@ -323,10 +330,8 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
     // The buyer picked Credits in a mainnet NAME's Choose your payment method: only for the claim that opened it, for its
     // buyer, while that claim is still the one on screen (no account change, the Shop not reopened).
     onCreditsName: (name, buyer, claim) => {
-      const asked = claim === undefined ? undefined : nameClaims.current.get(claim)
-      if (!claim || !asked || asked.name !== name.toLowerCase() || asked.session !== nameClaimSession.current || asked.session.buyer !== buyer) return
-      nameClaims.current.delete(claim)
-      void buyNameWithCredits(name, undefined, asked.session)
+      const asked = takeNameClaim(claim, name, buyer)
+      if (asked) void buyNameWithCredits(name, undefined, asked.session)
     }
   })
   // A guest login's cart is the signed-out one, which the account takes over once one signs in.
@@ -712,19 +717,26 @@ export default function InWorldShop({ shop, profile, onNavigate, setEngineViewpo
         for (const [id, asked] of nameClaims.current) if (asked.session !== nameClaimSession.current) nameClaims.current.delete(id)
         const claim = crypto.randomUUID()
         nameClaims.current.set(claim, { name: name.toLowerCase(), session })
-        let answeredFor: string | null | undefined
-        const opening = await purchase.buyName(name, 'live', input, { claim, onAnswer: (answer) => { answeredFor = answer.buyer } })
+        let answered: { buyer: string | null; claim?: string } | undefined
+        const opening = await purchase.buyName(name, 'live', input, {
+          claim, onAnswer: (answer) => { answered = { buyer: answer.buyer, claim: answer.name !== undefined ? answer.claim : undefined } }
+        })
         // Opened: its Credits pick, if any, arrives with the claim. No answer (a timeout, or no definite one): the review
-        // may still be open in the shell, so nothing else starts; a pick there still finds this claim.
+        // may still be open in the shell, so nothing else starts; a hand-off from it still finds this claim.
         if (opening === 'opened') return
         if (opening === 'unavailable') {
           showToast('We couldn’t open this NAME’s checkout. Try again in a moment.')
           return
         }
-        nameClaims.current.delete(claim)
-        // Busy: another review is open. Credits: only for the buyer who asked (the shell's sign-in can change before this
-        // page's), while this claim is still on screen.
-        if (opening === 'busy' || answeredFor !== session.buyer || nameClaimSession.current !== session) return
+        if (opening === 'busy') {
+          nameClaims.current.delete(claim)
+          return
+        }
+        // Credits: this claim, through the same check as its event (for the buyer who asked, while on screen), so the
+        // answer and the event continue once between them; an answer for another claim continues nothing.
+        const asked = answered?.claim === claim ? takeNameClaim(claim, name, answered.buyer) : null
+        if (asked) await buyNameWithCredits(name, input, asked.session)
+        return
       }
       await buyNameWithCredits(name, input, session)
     })()
