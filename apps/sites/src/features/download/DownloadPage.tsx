@@ -146,11 +146,11 @@ function AvatarPreview({ account }: { account: string }) {
       <div className={styles.imageOverlay} />
       <div ref={ref} className={styles.preview} role="img" aria-label="Decentraland Avatar Preview">
         {near && (
-          <div style={AVATAR_BOX}>
+          <div style={AVATAR_BOX} aria-hidden inert>
             <Suspense fallback={null}>
               {/* Where no renderer can draw, the box stays empty over the page's background. */}
               <AvatarStage
-                options={{ urns: [], profile: account, disableBackground: true, hideControls: true, disableAutoRotate: true, zoom: AVATAR_ZOOM }}
+                options={{ urns: [], profile: account, disableBackground: true, hideControls: true, disableLoader: true, disableAutoRotate: true, zoom: AVATAR_ZOOM }}
                 unityMode="marketplace"
               />
             </Suspense>

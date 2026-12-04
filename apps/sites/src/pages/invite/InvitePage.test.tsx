@@ -76,6 +76,9 @@ describe("when the invite page renders", () => {
       expect(url.searchParams.get("profile")).toBe(ADDRESS.toLowerCase());
       expect(url.searchParams.get("disableBackground")).toBe("true");
       expect(url.searchParams.get("hideControls")).toBe("true");
+      expect(url.searchParams.get("disableLoader")).toBe("true");
+      // Decorative: out of the Tab order and the accessibility tree.
+      expect(frames()[0]!.closest("[inert]")?.getAttribute("aria-hidden")).toBe("true");
       expect(url.searchParams.get("zoom")).toBe("24");
       expect(url.searchParams.get("mode")).toBe("marketplace");
       expect(url.searchParams.has("disableAutoRotate")).toBe(false);
@@ -92,6 +95,8 @@ describe("when the invite page renders", () => {
       await waitFor(() => expect(frames()).toHaveLength(1));
       const mask = frames()[0]!.closest<HTMLElement>("[style*='pointer-events']")!.style;
       expect(`${mask.maskImage}${mask.getPropertyValue("-webkit-mask-image")}`).toMatch(/to right.*to bottom/);
+      // The layers must intersect: added together, the opaque bottom layer would cancel the side fades.
+      expect(`${mask.maskComposite}${mask.getPropertyValue("-webkit-mask-composite")}`).toMatch(/intersect|source-in/);
     });
 
     it("should not load the in-page three.js renderer", async () => {

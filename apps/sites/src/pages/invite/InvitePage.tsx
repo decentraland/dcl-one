@@ -30,11 +30,11 @@ export function InvitePage({ referrerName, referrerAddress }: InvitePageProps) {
         faqsHref={docsUrl("player/faqs")}
         avatar={
           client && address ? (
-            <div style={AVATAR_BOX}>
+            <div style={AVATAR_BOX} aria-hidden inert>
               <Suspense fallback={null}>
                 {/* Where no renderer can draw, the slot stays empty: the landing reads complete without the avatar. */}
                 <AvatarStage
-                  options={{ urns: [], profile: address, disableBackground: true, hideControls: true, zoom: AVATAR_ZOOM }}
+                  options={{ urns: [], profile: address, disableBackground: true, hideControls: true, disableLoader: true, zoom: AVATAR_ZOOM }}
                   unityMode="marketplace"
                 />
               </Suspense>
