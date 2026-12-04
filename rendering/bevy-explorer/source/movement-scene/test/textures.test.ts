@@ -47,13 +47,24 @@ test('a Git LFS pointer is told apart from a texture and from any other file', (
   assert.equal(isLfsPointer(Buffer.from(pointer.replace('spec/v1', 'spec/v9'))), false)
 })
 
-// Git LFS keeps the textures; a checkout without them has pointer files, for which this test skips. Any other file
-// that is not the tool's PNG fails it.
+// Git LFS keeps the textures; a checkout without them has pointer files. CI (GitHub Actions sets CI to true) fetches
+// them before this check, so there a pointer fails it; elsewhere it is skipped, with this message.
+function lfsPointer(name: string, ci: boolean): string {
+  assert.ok(!ci, `${name} is a Git LFS pointer: CI fetches the textures from Git LFS before this check`)
+  return `${name} is a Git LFS pointer`
+}
+
+test('a texture that is a Git LFS pointer fails the check in CI and is skipped elsewhere', () => {
+  assert.equal(lfsPointer('lump.png', false), 'lump.png is a Git LFS pointer')
+  assert.throws(() => lfsPointer('lump.png', true), /lump\.png is a Git LFS pointer: CI fetches/)
+})
+
+// Any file that is neither a Git LFS pointer nor the tool's PNG fails it.
 test('the textures in assets/textures are the ones tools/textures.ts draws', (t) => {
   for (const [name, draw] of Object.entries(TEXTURES)) {
     const bytes = readFileSync(join(process.cwd(), 'assets', 'textures', name))
     if (isLfsPointer(bytes)) {
-      t.skip(`${name} is a Git LFS pointer`)
+      t.skip(lfsPointer(name, process.env.CI === 'true'))
       continue
     }
     const file = decodePng(bytes)

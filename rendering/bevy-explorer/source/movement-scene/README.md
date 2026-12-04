@@ -38,9 +38,10 @@ animator and its state machine (`src/animator.ts`, `src/character-animator.ts`),
 animator's parameters as the scene derives them from the movement model, with the jump, glide and
 emote rules (`src/animation-parameters.ts`), the locomotion effects' events, intervals and
 emitter pool (`src/locomotion-vfx.ts`), and the texels of the textures the scene draws itself
-(`tools/textures.ts`), as the engine reads them. Where Git LFS has fetched those textures, as CI
-does for this check, a test also checks that the files in `assets/textures` are the tool's; it
-skips a Git LFS pointer and fails on any other file. `node tools/write-textures.ts` writes them again.
+(`tools/textures.ts`), as the engine reads them. A test also checks that the files in
+`assets/textures` are the tool's. CI fetches them from Git LFS for this check, so there it fails
+on a Git LFS pointer; elsewhere it skips one. It fails on any other file.
+`node tools/write-textures.ts` writes them again.
 
 `typecheck` checks the scene (`tsconfig.json`, which covers `src/`) and then the tests with the
 modules they import (`test/tsconfig.json`), with Node.js's types in place of the scene runtime's.
