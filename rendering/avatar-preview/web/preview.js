@@ -776,8 +776,14 @@ const controller = {
           counted = true;
           state.captures += 1;
           // an update already being applied sends its outfit and item after its lookups: the
-          // capture starts once they are sent (later updates wait for the capture, as counted)
-          while (state.applyRuns > 0) await state.applying.catch(() => {});
+          // capture starts once they are sent (later updates wait for the capture, as counted),
+          // or after a request's 15 s if a lookup hangs
+          let timer;
+          const late = new Promise((resolve) => { timer = setTimeout(() => resolve('late'), 15000); });
+          while (state.applyRuns > 0) {
+            if (await Promise.race([state.applying.catch(() => {}), late]) === 'late') break;
+          }
+          clearTimeout(timer);
         }
         const o = options();
         const itemShot = sized && !o.mode && !o.type && !!state.solo && !state.locked
@@ -867,7 +873,8 @@ const controller = {
       if (typeof itemHash !== 'string' || !itemHash) throw new Error('setSpringBonesParams: no item');
       if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('setSpringBonesParams: params by bone name');
       const hostId = itemHash.toLowerCase();
-      if (state.engineReady) springParams.set(hostId, params);
+      // the latest call last, so a replay ends on it
+      if (state.engineReady) { springParams.delete(hostId); springParams.set(hostId, params); }
       const urns = new Set([inlineUrn(itemHash, false)]);
       for (const [id, urn] of definitionUrns) {
         if (extendsId(id, hostId)) urns.add(urn);

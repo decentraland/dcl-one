@@ -610,11 +610,28 @@ test('a sized capture asked while an update is being applied starts once its com
     await tick();
   }
   const sent = page.commands.slice(from).map((command) => command.op);
-  assert.ok(sent.lastIndexOf('outfit') >= 0 && sent.lastIndexOf('item') < sent.indexOf('screenshot'));
+  assert.ok(sent.includes('outfit') && sent.includes('item') && sent.lastIndexOf('item') < sent.indexOf('screenshot'));
   const asked = page.commands.find((command) => command.op === 'screenshot');
   page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
   await tick();
   assert.equal(page.response(id).ok, true);
+});
+
+test('a sized capture waits for an update in flight no longer than a request does', async () => {
+  // the page's 15 s timers run out at once here, and the update's profile lookup never answers
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, ms, ...args) => realSetTimeout(callback, ms >= 15000 ? 5 : ms, ...args);
+  try {
+    const fetchFor = async (url) => (String(url).includes('/lambdas/profiles/') ? new Promise(() => {}) : hatFetch(url));
+    const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}`, fetchFor, { PreviewAvatarShown: '1' });
+    await page.boot();
+    await page.update({ profile: MISSING_ADDRESS });
+    page.request('scene', 'getScreenshot', [1024, 1024]);
+    await new Promise((resolve) => realSetTimeout(resolve, 30));
+    assert.ok(page.commands.some((command) => command.op === 'screenshot'));
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
 });
 
 test('the stored view stays in a screenshot of a page that names its view, or one without a size', async () => {
@@ -726,7 +743,22 @@ test('spring bone params reach a definition sent after the call, whatever the ca
     assert.deepEqual(sent.map((command) => [command.urn, command.params]), [[urn, params]]);
   }
   // an item whose id only begins the same way does not
-  const from = page.commands.length;
+  let from = page.commands.length;
   await page.update({ blob: hair(`${item}0:bafkreihash5`) });
   assert.equal(page.commands.slice(from).some((command) => command.op === 'springBones'), false);
+  // the latest call wins when the model is sent again, whichever id was named first
+  const stiffness = (value) => ({ Hair_springBone_1: { ...params.Hair_springBone_1, stiffness: value } });
+  const other = '3f1c2a9e-0000-4000-8000-00000000000b';
+  for (const [named, value] of [[`${other}:bafkreihash6`, 1], [other, 2], [`${other}:bafkreihash6`, 3]]) {
+    const before = page.commands.length;
+    const call = page.request('physics', 'setSpringBonesParams', [named, stiffness(value)]);
+    await tick();
+    for (const command of page.commands.slice(before).filter((command) => command.op === 'springBones')) page.engine({ type: 'springBones', id: command.id });
+    await tick();
+    assert.equal(page.response(call).ok, true);
+  }
+  from = page.commands.length;
+  await page.update({ blob: hair(`${other}:bafkreihash6`) });
+  const replayed = page.commands.slice(from).filter((command) => command.op === 'springBones');
+  assert.equal(replayed.at(-1).params.Hair_springBone_1.stiffness, 3);
 });
