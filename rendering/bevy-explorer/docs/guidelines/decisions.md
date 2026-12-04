@@ -1579,8 +1579,10 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   another one too steep to stand on, or nothing where a face that steep is out of its reach.
   Down the face the avatar speeds up at g along it, less a scene's steady force up, as in
   unity-explorer. A fall that reaches the face carries its speed onto it, as does a slide that
-  leaves a face and reaches one again before the ground: the speed keeps its size and turns
-  down the face.
+  leaves a face and reaches one again within 0.14 s (the coyote time), before the ground, a
+  jump or the glider: the speed keeps its size and turns down the face. After a longer fall
+  the next face starts from the fall speed, since the air move keeps none of the slide's
+  horizontal speed.
   On the face the avatar counts as on the ground, so a scene's push loses its vertical speed
   there, as in unity-explorer; a push up that launches the avatar lifts it off the face as it
   would off the ground. A fall of more than 8 m stuns where it reaches the

@@ -240,6 +240,34 @@ test('the slide keeps its speed down a face it touches again after a tick off it
   }
 })
 
+test('a slide keeps its speed onto another face only after a short break: a longer fall, or the glider opening, starts it from the fall speed', () => {
+  const sin = Math.sin(rad(60))
+  // off the face for `ticks` ticks, then reaching another one: the speed down it
+  const reach = (ticks: number) => {
+    const p = new Slide()
+    for (let i = 0; i < 60; i++) p.tick(60)
+    for (let i = 0; i < ticks; i++) p.tick(0)
+    const fall = p.s.vy
+    slideResync(p.s, reaching(60), p.actual)
+    return { fall: -fall, along: -p.s.vy / sin }
+  }
+  const short = reach(Math.floor(JUMP_COYOTE_TIME / DT))
+  assert.ok(short.along > short.fall + 1, `within the coyote time: ${short.along} m/s down the face, ${short.fall} m/s fall`)
+  const long = reach(Math.floor(JUMP_COYOTE_TIME / DT) + 1)
+  assert.ok(Math.abs(long.along - long.fall) < 1e-9, `past it: ${long.along} m/s down the face, ${long.fall} m/s fall`)
+
+  // the glider opens on the tick after the slide
+  const q = new Slide()
+  for (let i = 0; i < 60; i++) q.tick(60)
+  Object.assign(q.s, { jumpCount: 9, consumedT: -10, glideClosedT: -10, triggerT: q.s.t })
+  beginTick(DT, DT)
+  verticalTick(q.s, 0, false, false, true, false, false, DT, DT)
+  assert.equal(q.s.prop, GlideProp.OPENING)
+  const fall = q.s.vy
+  slideResync(q.s, reaching(60), 0)
+  assert.ok(Math.abs(q.s.vy - fall * sin) < 1e-9, `${-q.s.vy / sin} m/s down the face, ${-fall} m/s fall`)
+})
+
 test('stuck on a steep face, the fall speed does not build up, and the reply presses down the face', () => {
   initParameters(undefined, undefined)
   beginTick(DT, DT)

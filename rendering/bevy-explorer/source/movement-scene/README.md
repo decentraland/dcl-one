@@ -65,8 +65,9 @@ on the ground in its reply (`src/vertical.ts`, `src/horizontal.ts`):
   at g along the face, less a scene's steady force up (`src/slope.ts`). The reply sends the
   vertical speed that collide-and-slide turns into the slide; a push loses its vertical speed on
   the face, as on the ground, unless it launches the avatar off it. Each tick takes the speed the
-  avatar moved at. A slide that leaves a face and reaches one again before the ground keeps its
-  speed. Sliding, it is in the air for the jump, and the glider stays closed.
+  avatar moved at. A slide that leaves a face and reaches one again within 0.14s, before the
+  ground, a jump or the glider, keeps its speed. Sliding, it is in the air for the jump, and the
+  glider stays closed.
   Faces that hold it still (moving at most 0.19m/s) leave it stuck, which counts as ground: no
   fall speed builds up, a press jumps from the ground, and the reply presses down the face at
   0.3m/s so the avatar slides again once they let it go. The edge of a step or a ledge is no

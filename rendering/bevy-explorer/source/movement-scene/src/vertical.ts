@@ -7,7 +7,7 @@ import {
   GRAVITY, GROUNDED_HEIGHT,
   JUMP_BUFFER_TIME, JUMP_COYOTE_TIME, JUMP_HOLD_SCALE, JUMP_HOLD_TIME, JUMP_RISE_DECEL,
   JUMP_TO_GLIDE_TIME, LANDING_STUN_DROP, MAX_EXTERNAL_SPEED, MAX_SPEED, MAX_STEP_HEIGHT, MIN_STEP_HEIGHT, STEP_UP_PLAN_SPEED, STEP_UP_REACH_TIME, STEP_UP_TIME,
-  GROUNDED_ANGLE, PLAYER_COLLIDER_RADIUS, STUCK_PRESS_SPEED, VEC3_FORWARD, VEC3_ZERO,
+  GROUNDED_ANGLE, PLAYER_COLLIDER_RADIUS, SLIDE_CARRY_TIME, STUCK_PRESS_SPEED, VEC3_FORWARD, VEC3_ZERO,
   VERTICAL_DAMP_TIME,
 } from './constants';
 import { engineDriven, horizontalResync, playerPosition, playerRotation, prevActualVelocity, prevExternalVelocity, prevRequestedVelocity, tickTime, velocity } from '.';
@@ -126,9 +126,10 @@ export type VState = {
   topY: number; // height a landing stun measures the drop from: the ground, then the avatar's highest since
   stunEndT: number; // steps starting before it are stunned
   slid: number; // the vertical speed the last reply moved the avatar at, sliding down a steep face (NaN: none)
-  // the horizontal speed of the last slide down a steep face, which the next face the avatar reaches before the ground
-  // carries on with the fall speed
+  // the horizontal speed of the last slide down a steep face, which the next face the avatar reaches within
+  // SLIDE_CARRY_TIME, before the ground, a jump or the glider, carries on with the fall speed
   slideH: number;
+  slideEndT: number; // model time at the end of the last tick down a steep face
 };
 const NEVER = -1e9;
 // tolerance of time comparisons (s)
@@ -139,7 +140,7 @@ export function initialVState(): VState {
     vy: 0, vg: 0, ve: 0, va: 0, t: 0, t0: 0, yo: 0, yo0: 0, ye: 0, ye0: 0, groundedLast: false, lastGroundedEnd: NEVER, triggerT: NEVER, consumedT: NEVER,
     jumpCount: 0, glideWanted: false, prop: GlideProp.CLOSED, propT: NEVER, glideOpenT: NEVER, glideClosedT: NEVER,
     launched: false, y: 0, airPressT: NEVER, airLaunchT: NEVER, airLaunched: false,
-    topY: -Infinity, stunEndT: NEVER, pressBack: 0, slid: NaN, slideH: 0,
+    topY: -Infinity, stunEndT: NEVER, pressBack: 0, slid: NaN, slideH: 0, slideEndT: NEVER,
   };
 }
 const vstate: VState = initialVState();
@@ -262,6 +263,8 @@ function vstep(
     s.prop = GlideProp.OPENING;
     s.propT = t0;
     s.glideOpenT = t0;
+    // the glide's fall carries no slide onto a face
+    s.slideH = 0;
   } else if (s.prop === GlideProp.GLIDING) {
     // The close is decided before the move, so a touchdown closes the glider from the tick after the one that finds the
     // ground: the landing starts with the glider open, and the next tick closes it.
@@ -544,13 +547,14 @@ function stuckGround(s: VState, slope: Slope): boolean {
 // Down a steep face the model's own vertical speed is the avatar's slide, of which collide-and-slide leaves sin² of the
 // face's angle of the vertical speed sent; the face stops the pushes' speed (s.ve) unless a push launches the avatar
 // (verticalTick), which then goes on as in the air. The first tick on the face turns the fall down the face at its
-// speed, with the horizontal speed of a slide down a face before. Later ticks take what the avatar moved at (`actualVy`)
+// speed, with the horizontal speed of a slide down a face that ended at most SLIDE_CARRY_TIME before. Later ticks take what the avatar moved at (`actualVy`)
 // short of what the last reply moved it at (s.slid) into the slide, so a slide the faces hold back gathers no speed;
 // after a tick that asked nothing of a slide, the slide takes what the avatar moved at beyond the pushes. Not while the
 // avatar rises, or an air jump holds the height.
 export function slideResync(s: VState, slope: Slope, actualVy: number) {
   if (slope.angle === 0 || s.vy > 0 || s.airLaunchT !== NEVER || stuckGround(s, slope)) return;
-  s.vy = slope.entered ? -Math.hypot(s.vy, s.slideH) * sinOf(slope)
+  const carried = s.t - s.slideEndT <= SLIDE_CARRY_TIME + EPS ? s.slideH : 0;
+  s.vy = slope.entered ? -Math.hypot(s.vy, carried) * sinOf(slope)
     : Math.min(0, Number.isNaN(s.slid) ? actualVy - s.ve : s.vy + actualVy - s.slid);
   s.vg = s.vy;
 }
@@ -565,6 +569,7 @@ function slopeReply(s: VState, slope: Slope, own: number, push: number): number 
   if (stuckGround(s, slope)) return own + push - STUCK_PRESS_SPEED / sin;
   const reply = own / (sin * sin) + push;
   s.slideH = -s.vy * Math.cos(slope.angle * Math.PI / 180) / sin;
+  s.slideEndT = s.t;
   // collide-and-slide leaves sin² of a reply into the face; one away from it lifts the avatar off
   s.slid = reply < 0 ? own + push * sin * sin : reply;
   return reply;
