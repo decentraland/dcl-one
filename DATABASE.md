@@ -6798,9 +6798,16 @@ The builder reads those two tables through that reader, and writes neither.
 Every read asks for the cursor bound to `builder::network`'s chain, so a node
 serving Amoy reads the Amoy walk and a node serving mainnet the mainnet one,
 and one bound to another chain can't tell. The fold is one `DISTINCT ON
-(member)` over the tens of rows the walk appends, so the read costs a
-sequential pass of `shop.committee_event` and a primary-key lookup of the
-cursor.
+(member)` over the tens of rows the walk appends, restricted to that chain's
+committee contracts, so the read costs a sequential pass of
+`shop.committee_event` and a primary-key lookup of the cursor.
+
+The read a write makes inside its transaction bounds itself in the server as
+well, setting `statement_timeout` and `lock_timeout` for the rest of that
+transaction before the fold, as `shared::signed_replay` does: dropping the
+client future cancels no statement, so without it a blocked read kept running
+and the write's row locks waited for it. The client waits a second longer
+than that bound, so the server's own error is what answers.
 
 A read-only decision takes the kept read `builder::kept` holds (one read at a
 time, a read that started up to 5 seconds before the decision), so a page of

@@ -35,6 +35,10 @@ use crate::kept::{FETCH_TIMEOUT, Kept, Since};
 /// The most members a read accepts.
 pub const MAX_MEMBERS: usize = 1000;
 
+/// How much longer than Postgres's own bound the in-transaction read waits,
+/// so the server's error answers it instead of a dropped future.
+const SERVER_SLACK: Duration = Duration::from_secs(1);
+
 /// One member as `GET /v1/committee` answers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Member {
@@ -106,10 +110,31 @@ pub async fn is_member_on(
     chain_id: i64,
     address: &str,
 ) -> Result<bool, ApiError> {
-    read_within(conn, chain_id)
+    bound_in_server(&mut *conn).await.ok_or_else(unavailable)?;
+    read_within(&mut *conn, chain_id, FETCH_TIMEOUT + SERVER_SLACK)
         .await
         .map(|members| contains(&members, address))
         .ok_or_else(unavailable)
+}
+
+/// Bounds the read in Postgres for the rest of the caller's transaction:
+/// dropping the client future cancels no statement, so without this the read
+/// runs on and the write's row locks wait for it. `SET LOCAL`, so it ends
+/// with that transaction; the statement it aborts aborts the transaction, and
+/// the caller rolls back on the 503.
+async fn bound_in_server(conn: &mut PgConnection) -> Option<()> {
+    let bound = format!("{}ms", FETCH_TIMEOUT.as_millis());
+    sqlx::query(
+        "SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)",
+    )
+    .bind(&bound)
+    .execute(conn)
+    .await
+    .inspect_err(|error| {
+        tracing::warn!(%error, "builder committee read bound failed; committee decisions answer 503");
+    })
+    .ok()
+    .map(|_| ())
 }
 
 fn contains(members: &[Member], address: &str) -> bool {
@@ -123,14 +148,22 @@ fn unavailable() -> ApiError {
 }
 
 async fn fetch(pool: PgPool, chain_id: i64) -> Option<Members> {
-    read_within(&pool, chain_id).await.map(Arc::new)
+    read_within(&pool, chain_id, FETCH_TIMEOUT)
+        .await
+        .map(Arc::new)
 }
 
-/// The members the index holds, within [`FETCH_TIMEOUT`]; `None` when the
-/// read fails or does not answer in time, so neither the pooled read nor
-/// the one a write makes inside its transaction waits without end.
-async fn read_within(db: impl PgExecutor<'_>, chain_id: i64) -> Option<Vec<Member>> {
-    let error = match tokio::time::timeout(FETCH_TIMEOUT, read(db, chain_id)).await {
+/// The members the index holds, within `within`; `None` when the read fails
+/// or does not answer in time, so neither the pooled read nor the one a
+/// write makes inside its transaction waits without end. The in-transaction
+/// read waits [`SERVER_SLACK`] longer than [`bound_in_server`] gives
+/// Postgres, so the server's own error answers it.
+async fn read_within(
+    db: impl PgExecutor<'_>,
+    chain_id: i64,
+    within: Duration,
+) -> Option<Vec<Member>> {
+    let error = match tokio::time::timeout(within, read(db, chain_id)).await {
         Ok(Ok(members)) => return Some(members),
         Ok(Err(error)) => error,
         Err(_) => "timed out".to_string(),
@@ -332,12 +365,13 @@ mod tests {
         );
     }
 
-    /// The read a write makes inside its own transaction is bound like the
-    /// pooled one: a committee index that does not answer, here because
-    /// another transaction holds its table, answers 503 at
-    /// [`FETCH_TIMEOUT`] instead of holding the write's row locks until the
-    /// lock goes (the pool's `idle_in_transaction_session_timeout`, 30 s,
-    /// which is what an unbounded read waited for).
+    /// The read a write makes inside its own transaction is bound in
+    /// Postgres, not only in the client: a committee index that does not
+    /// answer, here because another transaction holds its table, answers 503
+    /// at [`FETCH_TIMEOUT`], and the write's transaction ends at once
+    /// instead of waiting for a statement nothing cancelled. A dropped
+    /// client future leaves that statement running, and the ROLLBACK behind
+    /// it waits for the table lock to go.
     #[tokio::test]
     async fn a_committee_read_that_never_answers_gives_up_at_the_bound() {
         let Some(pool) = own_pool(4).await else {
@@ -345,16 +379,22 @@ mod tests {
         };
         let mut conn = pool.acquire().await.unwrap();
         publish_committee_index(&mut conn, Some(&[MEMBER.into()])).await;
+        drop(conn);
         let mut holder = pool.begin().await.unwrap();
         sqlx::query("LOCK TABLE shop.committee_event IN ACCESS EXCLUSIVE MODE")
             .execute(&mut *holder)
             .await
             .unwrap();
-        let refused = is_member_on(&mut conn, crate::network::POLYGON.chain_id, MEMBER)
+        let mut write = pool.begin().await.unwrap();
+        let refused = is_member_on(&mut write, crate::network::POLYGON.chain_id, MEMBER)
             .await
             .map(|_| ())
             .unwrap_err();
         assert_eq!(refused.status(), 503);
+        tokio::time::timeout(Duration::from_secs(5), write.rollback())
+            .await
+            .expect("the read was abandoned, not cancelled: the write still holds its transaction")
+            .unwrap();
         holder.rollback().await.unwrap();
     }
 }
