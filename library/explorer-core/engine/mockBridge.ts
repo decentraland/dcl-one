@@ -431,7 +431,7 @@ const mockSettings: Setting[] = [
   choice('Play current scene streams only', 'graphics', ON_OFF, 0),
   choice('Jiggle Bones', 'graphics', ON_OFF, 1),
   // The engine names this category 'Performance' (capitalised), which the Settings tab opened by the Auto Graphics message matches exactly.
-  choice('Auto Graphics', 'Performance', ON_OFF, 1),
+  choice('Auto Graphics', 'Performance', ON_OFF, 0),
   level('Master Volume', 'audio', 100),
   level('In-World Music & SFX', 'audio', 100),
   level('UI SFX', 'audio', 100),

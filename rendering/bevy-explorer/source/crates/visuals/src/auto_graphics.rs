@@ -552,6 +552,8 @@ fn track_settled(
 }
 
 /// Overrides what `rung` lowers and ends what the controller overrode and `rung` does not lower.
+/// It ends an override only while the controller still owns it: one a host or the console set
+/// over it stays theirs.
 /// The config is written only for a value that changes.
 fn apply_rung(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics, rung: AutoGraphics) {
     match rung.shadows {
@@ -565,7 +567,9 @@ fn apply_rung(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics, rung: 
             applied.shadows = Some(shadows);
         }
         None => {
-            if applied.shadows.take().is_some() {
+            if applied.shadows.take().is_some()
+                && config.is_overridden_by(ConfigField::Shadows, OverrideOwner::AutoGraphics)
+            {
                 config.end_override(ConfigField::Shadows);
             }
         }
@@ -581,7 +585,9 @@ fn apply_rung(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics, rung: 
             applied.render_scale = Some(scale);
         }
         None => {
-            if applied.render_scale.take().is_some() {
+            if applied.render_scale.take().is_some()
+                && config.is_overridden_by(ConfigField::RenderScale, OverrideOwner::AutoGraphics)
+            {
                 config.end_override(ConfigField::RenderScale);
             }
         }
@@ -594,7 +600,9 @@ fn apply_rung(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics, rung: 
             applied.bloom = Some(bloom);
         }
         None => {
-            if applied.bloom.take().is_some() {
+            if applied.bloom.take().is_some()
+                && config.is_overridden_by(ConfigField::Bloom, OverrideOwner::AutoGraphics)
+            {
                 config.end_override(ConfigField::Bloom);
             }
         }

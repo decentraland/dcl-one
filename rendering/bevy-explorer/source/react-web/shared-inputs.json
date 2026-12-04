@@ -11949,7 +11949,7 @@
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAutoGraphics.test.ts",
-      "sha256": "a74256f3c7dae50be4bd64222556aaaeee71ed6128df04ae268ca4267a4307c7"
+      "sha256": "0daa9ad1f7d1d992d20b85684ef21d812aad19c07c57332feab511fc079091e4"
     },
     {
       "path": "rendering/bevy-explorer/source/react-web/src/test/bridgeAvatarDraft.test.ts",
@@ -12428,7 +12428,7 @@
     },
     {
       "path": "library/explorer-core/engine/mockBridge.ts",
-      "sha256": "ef0d3b205462ba2e2166cb324237272113978cdaacf0590995a4b336a487e657"
+      "sha256": "518553f3bd8ef59eb5746c8a90df50ac81d644294c85505f8ff55ccd135af970"
     },
     {
       "path": "library/explorer-core/engine/mockEvents.ts",
