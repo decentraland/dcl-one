@@ -24,7 +24,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, OWNER_KEY, address, committee_index, on_chain, request, save_collection,
+    FakeCommittee, OWNER_KEY, address, rarities_index, on_chain, request, save_collection,
     saved_item, temp_storage, unique,
 };
 use crate::items::video::{self, VIDEO_FILE};
@@ -177,7 +177,7 @@ async fn node_on(
     let super::support::Node { pool, app, state } = super::support::node_over(
         pool,
         storage.clone(),
-        Some(committee_index(&committee).await),
+        Some(rarities_index(&committee).await),
         crate::Settings {
             writes_enabled: writes,
             ..crate::Settings::default()
@@ -185,6 +185,7 @@ async fn node_on(
         configure,
     )
     .await;
+    committee.publish(&pool).await;
     Some(Node {
         pool,
         app,

@@ -3080,7 +3080,7 @@
         },
         {
           "path": "services/catalyst/tests/fixtures/conformance/builder/source/22-collection-committee.json",
-          "scope": "Signed GET by a committee member with no other role on a draft; the node reads the same committee from its fake collections subgraph, seeded from seed.json.",
+          "scope": "Signed GET by a committee member with no other role on a draft; the node reads the same committee from its committee index, seeded from seed.json.",
           "replay": []
         },
         {

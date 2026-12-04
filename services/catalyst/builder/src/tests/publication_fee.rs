@@ -9,7 +9,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::support::{
-    FakeCommittee, FakeOracle, OWNER_KEY, address, committee_index, contents_of, save_collection,
+    FakeCommittee, FakeOracle, OWNER_KEY, address, rarities_index, contents_of, save_collection,
     saved_item, scratch_pool, unique, upload,
 };
 use crate::collections::contract::{self, InitializeItem, initializeCall};
@@ -39,7 +39,7 @@ async fn node() -> Option<Node> {
     let super::support::Node { pool, state, .. } = super::support::node_over(
         pool,
         super::support::temp_storage().await,
-        Some(committee_index(&subgraph).await),
+        Some(rarities_index(&subgraph).await),
         crate::Settings {
             polygon_rpc_url: Some(oracle.url().await),
             ..crate::Settings::default()
@@ -397,7 +397,7 @@ async fn node_with_boundless_prices() -> Option<Node> {
     let super::support::Node { pool, state, .. } = super::support::node_over(
         pool,
         super::support::temp_storage().await,
-        Some(committee_index(&subgraph).await),
+        Some(rarities_index(&subgraph).await),
         crate::Settings {
             polygon_rpc_url: Some(oracle.url().await),
             ..crate::Settings::default()
