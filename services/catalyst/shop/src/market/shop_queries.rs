@@ -10,7 +10,11 @@ fn branch_base(
     source: UnifiedSource,
     acquisition: UnifiedAcquisition,
     filters: &UnifiedCatalogFilters,
+    key_filter: Option<&str>,
 ) -> String {
+    let keys = key_filter
+        .map(|pred| format!(" AND {pred}"))
+        .unwrap_or_default();
     match acquisition {
         UnifiedAcquisition::Trade => {
             let asset_type = match source {
@@ -23,10 +27,10 @@ fn branch_base(
                 ""
             };
             const ITEM_KEY: &str = "i.contract_address = u.contract_address_sent AND i.item_id = u.item_id AND i.network = lower(u.network)";
-            // A creator filter can discard the item within its index scan.
+            // A creator or item-key filter can discard the item within its index scan.
             // Otherwise keep the decoded ID inside the per-trade lookup:
             // OFFSET 0 prevents flattening it into a collection-wide join.
-            let item_join = if filters.base.creator.is_empty() {
+            let item_join = if filters.base.creator.is_empty() && key_filter.is_none() {
                 format!(
                     "JOIN LATERAL (SELECT i.* FROM shop.items i WHERE {ITEM_KEY} OFFSET 0) i ON TRUE"
                 )
@@ -44,7 +48,7 @@ fn branch_base(
                         CASE WHEN u.token_id IS NOT NULL THEN mod(u.token_id::numeric, {shift}::numeric)::text END AS issued_id \
                  FROM unified_trades u \
                  {item_join} \
-                 WHERE u.received_asset_type = {asset_type} AND (u.type <> 'public_item_order' OR i.available > 0){primary}",
+                 WHERE u.received_asset_type = {asset_type} AND (u.type <> 'public_item_order' OR i.available > 0){primary}{keys}",
                 source = source.as_str(),
                 shift = ITEM_ID_SHIFT,
             )
@@ -58,7 +62,7 @@ fn branch_base(
                     NULL::text AS seller, NULL::text AS issued_id \
              FROM shop.items i \
              WHERE i.search_is_store_minter = true AND i.search_is_collection_approved = true AND i.available > 0 AND i.price > 0 \
-               AND i.price <> {sentinel}::numeric AND i.emote_outcome_type IS NULL AND i.network <> 'ethereum'",
+               AND i.price <> {sentinel}::numeric AND i.emote_outcome_type IS NULL AND i.network <> 'ethereum'{keys}",
             sentinel = MAX_NUMERIC_NUMBER,
         ),
     }
@@ -322,7 +326,19 @@ pub(super) fn unified_branch(
     filters: &UnifiedCatalogFilters,
     now_p: &str,
 ) -> String {
-    let base = branch_base(source, acquisition, filters);
+    unified_branch_scoped(b, source, acquisition, rate_p, filters, now_p, None)
+}
+
+fn unified_branch_scoped(
+    b: &mut Builder,
+    source: UnifiedSource,
+    acquisition: UnifiedAcquisition,
+    rate_p: Option<&str>,
+    filters: &UnifiedCatalogFilters,
+    now_p: &str,
+    key_filter: Option<&str>,
+) -> String {
+    let base = branch_base(source, acquisition, filters, key_filter);
     // Creator coupons discount native primaries only: the coupon contract
     // mints collection items and settles in USD-pegged MANA.
     let with_coupons = source == UnifiedSource::Native && acquisition == UnifiedAcquisition::Trade;
@@ -400,6 +416,7 @@ fn unified_inner(
     filters: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
     now_p: &str,
+    key_filter: Option<&str>,
 ) -> String {
     let rate_p = (filters.source != Some(UnifiedSource::Native))
         .then(|| b.bind_string(rate_to_numeric_string(rate)));
@@ -416,7 +433,7 @@ fn unified_inner(
                 UnifiedSource::Native => None,
                 UnifiedSource::Legacy => rate_p.as_deref(),
             };
-            unified_branch(b, source, acquisition, rate, filters, now_p)
+            unified_branch_scoped(b, source, acquisition, rate, filters, now_p, key_filter)
         })
         .collect::<Vec<_>>()
         .join(" UNION ALL ")
@@ -634,7 +651,7 @@ pub fn build_unified_listings_sql(
 ) -> Builder {
     let mut b = Builder::new();
     let now_p = with_trades(&mut b, clock, named_contracts(f), f.base.listing_type, f);
-    let inner = unified_inner(&mut b, f, rate, &now_p);
+    let inner = unified_inner(&mut b, f, rate, &now_p, None);
     let (where_clause, order, limit_p, offset_p) = outer_page_clauses(
         &mut b,
         "sub",
@@ -655,6 +672,40 @@ pub fn build_unified_listings_sql(
     b
 }
 
+/// A canonical decimal uint256 (`0` or `[1-9][0-9]{0,77}`): the exact
+/// spellings `shop.items.item_id::text` can produce, safe to cast `::numeric`.
+fn is_canonical_item_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 78
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && (s == "0" || !s.starts_with('0'))
+}
+
+/// A predicate on `shop.items` (`i`) matching `keys` through its PK
+/// `(network, contract_address, item_id)`, or `FALSE` when none is valid.
+fn item_keys_predicate(b: &mut Builder, keys: &[ItemKey]) -> String {
+    let (mut nets, mut contracts, mut items) = (Vec::new(), Vec::new(), Vec::new());
+    for (n, c, i) in keys {
+        if is_canonical_item_id(i) {
+            nets.push(n.clone());
+            contracts.push(c.clone());
+            items.push(i.clone());
+        }
+    }
+    if items.is_empty() {
+        return "FALSE".to_string();
+    }
+    let nets_p = b.bind_strings(&nets);
+    let contracts_p = b.bind_strings(&contracts);
+    let items_p = b.bind_strings(&items);
+    format!(
+        "(i.network, i.contract_address, i.item_id) IN (\
+         SELECT k.network, k.contract_address, k.item_id::numeric \
+         FROM unnest({nets_p}::text[], {contracts_p}::text[], {items_p}::text[]) \
+         AS k(network, contract_address, item_id))"
+    )
+}
+
 /// The UNION collapsed to one representative row per item, on its own
 /// network: primary before secondary, native before legacy, cheapest, trade
 /// before store; with the per-item `listing_count` window. The two
@@ -666,8 +717,10 @@ fn item_unified_core(
     f: &UnifiedCatalogFilters,
     rate: ManaUsdRate,
     now_p: &str,
+    keys: Option<&[ItemKey]>,
 ) -> String {
-    let inner = unified_inner(b, f, rate, now_p);
+    let key_filter = keys.map(|keys| item_keys_predicate(b, keys));
+    let inner = unified_inner(b, f, rate, now_p, key_filter.as_deref());
     format!(
         "SELECT DISTINCT ON (f.network, f.contract_address, f.item_id) f.*, CEIL(f.usd_wei / {USD_WEI_PER_CREDIT}::numeric)::bigint AS price_credits, {compare_at} AS compare_at_credits \
          FROM (SELECT u.*, COUNT(*) OVER (PARTITION BY u.network, u.contract_address, u.item_id) AS listing_count FROM ({inner}) u WHERE u.usd_wei > 0 AND u.usd_wei <= {MAX_USD_WEI}::numeric) f \
@@ -684,7 +737,7 @@ pub fn build_unified_items_sql(
 ) -> Builder {
     let mut b = Builder::new();
     let now_p = with_trades(&mut b, clock, named_contracts(f), f.base.listing_type, f);
-    let core = item_unified_core(&mut b, f, rate, &now_p);
+    let core = item_unified_core(&mut b, f, rate, &now_p, None);
     let (where_clause, order, limit_p, offset_p) =
         outer_page_clauses(&mut b, "d", &f.base, vec!["d.usd_wei > 0".to_string()]);
     b.push(&format!(", filtered AS (SELECT d.* FROM ({core}) d {where_clause}) SELECT page.*, counted.total FROM (SELECT count(*) AS total FROM filtered) counted LEFT JOIN LATERAL (SELECT d.*, true AS page_present FROM filtered d {order} LIMIT {limit_p} OFFSET {offset_p}) page ON true {page_order}", page_order = order.replace("d.", "page.")));
@@ -703,7 +756,7 @@ pub fn build_items_by_keys_sql(
     let ids: Vec<String> = keys.iter().map(|(_, c, i)| format!("{c}-{i}")).collect();
     let mut b = Builder::new();
     let now_p = with_trades(&mut b, clock, Some(id_contracts(&ids)), None, f);
-    let core = item_unified_core(&mut b, f, rate, &now_p);
+    let core = item_unified_core(&mut b, f, rate, &now_p, Some(keys));
     let keyed: Vec<String> = keys
         .iter()
         .map(|(n, c, i)| format!("{n}:{c}-{i}"))
@@ -784,7 +837,7 @@ pub fn build_related_items_sql(
         include_legacy_secondary: rail.include_legacy_secondary,
     };
     let now_p = with_trades(&mut b, clock, None, rail.listing_type, &f);
-    let core = item_unified_core(&mut b, &f, rate, &now_p);
+    let core = item_unified_core(&mut b, &f, rate, &now_p, None);
     let net_p = b.bind_string(network.wire().to_string());
     let addr_p = b.bind_string(contract_address.to_lowercase());
     let item_p = b.bind_string(item_id.to_string());
@@ -873,5 +926,67 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(bound, now);
+    }
+
+    #[test]
+    fn items_by_keys_pushes_valid_keys_into_shop_items_pk_and_guards_malformed_ids() {
+        let rate = ManaUsdRate::parse_usd_per_mana("0.5").unwrap();
+        let clock = FeedClock::unbounded();
+        let key = |n: &str, c: &str, i: &str| (n.to_string(), c.to_string(), i.to_string());
+        let max_uint256 = "9".repeat(78);
+        let too_long = "9".repeat(79);
+        assert!(is_canonical_item_id("0") && is_canonical_item_id(&max_uint256));
+        for bad in ["", "00", "007", "-1", "not-a-number", &too_long] {
+            assert!(!is_canonical_item_id(bad), "{bad:?}");
+        }
+
+        let filters = UnifiedCatalogFilters {
+            contract_addresses: Some(vec!["0xaa".to_string()]),
+            item_ids: Some(vec!["0xbb-3".to_string()]),
+            ..Default::default()
+        };
+        let mixed = [
+            key("matic", "0xaa", "0"),
+            key("ethereum", "0xbb", &max_uint256),
+            key("matic", "0xcc", "007"),
+            key("matic", "0xdd", "not-a-number"),
+            key("matic", "0xee", "-1"),
+            key("matic", "0xff", ""),
+            key("matic", "0x11", &too_long),
+        ];
+        let sql = build_items_by_keys_sql(&mixed, &filters, rate, clock).sql;
+        let pk_pred = "(i.network, i.contract_address, i.item_id) IN (SELECT k.network, k.contract_address, k.item_id::numeric FROM unnest($4::text[], $5::text[], $6::text[]) AS k(network, contract_address, item_id))";
+        assert_eq!(
+            sql.matches(pk_pred).count(),
+            3,
+            "every branch pushes the PK filter into shop.items: {sql}"
+        );
+        assert!(
+            !sql.contains("OFFSET 0) i ON TRUE"),
+            "trade branches drop the lateral fence when keys filter shop.items: {sql}"
+        );
+        assert!(
+            sql.contains("mv.contract_address = ANY(")
+                && sql.contains("mv.contract_address || '-' || mv.item_id::text = ANY("),
+            "existing filters intersect with the key pushdown: {sql}"
+        );
+
+        let empty =
+            build_items_by_keys_sql(&[], &UnifiedCatalogFilters::default(), rate, clock).sql;
+        let malformed = build_items_by_keys_sql(
+            &[
+                key("matic", "0xaa", "007"),
+                key("matic", "0xbb", "bad"),
+                key("matic", "0xcc", &too_long),
+            ],
+            &UnifiedCatalogFilters::default(),
+            rate,
+            clock,
+        )
+        .sql;
+        for q in [&empty, &malformed] {
+            assert_eq!(q.matches(" AND FALSE").count(), 3, "{q}");
+            assert!(!q.contains("k.item_id::numeric"), "{q}");
+        }
     }
 }
