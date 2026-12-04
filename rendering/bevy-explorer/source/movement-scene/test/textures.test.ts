@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { alphaTextureAlpha, alphaTextureGrey, decodePng, encodePng, Image, isLfsPointer, lump, ribbon, TEXTURES } from '../tools/textures'
+import { alphaTextureAlpha, alphaTextureGrey, decodePng, encodePng, Image, isLfsPointer, lump, lumpAlpha, ribbon, TEXTURES } from '../tools/textures'
 
 const texel = ({ width, rgba }: Image, x: number, y: number) => rgba.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)
 
@@ -28,7 +28,7 @@ test("the ribbon's alpha texture reads 0.5 in its middle and fades to 0 at its e
   assert.deepEqual([g, b, a], [r, r, 255], 'opaque grey')
 })
 
-test('the lump is white, opaque out to half its size and clear at its edge', () => {
+test('the lump is white, a solid core half its size, half opaque across three quarters of it and clear at its edge', () => {
   const image = lump()
   const middle = image.width / 2
   const alpha = (x: number) => texel(image, x, middle)[3]
@@ -36,6 +36,7 @@ test('the lump is white, opaque out to half its size and clear at its edge', () 
   for (let x = middle; x < middle + image.width / 4; x++) assert.equal(alpha(x), 255, `${x}`)
   assert.ok(alpha(image.width - 1) <= 5 && alpha(0) <= 5, 'clear at its edge')
   assert.equal(texel(image, 0, 0)[3], 0, 'clear in its corner')
+  assert.equal(lumpAlpha(0.75), 0.5, 'half opaque at three quarters of its size')
 })
 
 test('a Git LFS pointer is told apart from a texture and from any other file', () => {

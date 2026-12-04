@@ -24,7 +24,8 @@ export function ribbonAlpha(u: number, v: number): number {
   return 0.5 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v)
 }
 
-// A lump's alpha at `r`, its distance from the middle over the half-size: opaque to half-way, then a smooth edge.
+// A lump's alpha at `r`, its distance from the middle over the half-size: a solid core half its size and a soft edge,
+// still half opaque across three quarters of it.
 export function lumpAlpha(r: number): number {
   const t = Math.min(Math.max((1 - r) / 0.5, 0), 1)
   return t * t * (3 - 2 * t)

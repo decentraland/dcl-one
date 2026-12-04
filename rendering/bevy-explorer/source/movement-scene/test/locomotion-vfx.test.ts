@@ -9,9 +9,9 @@ import { AnimationParameters } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, EFFECT_WARM_UPS, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
   GLIDER_WIND, GLIDER_WING_HEIGHT, GliderRibbons, GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents,
-  MovementTick, movementTick, playerInWorld, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, UNSEEN_SIZE, unseenRibbon, WARM_UP_TIME,
-  warmUpEffects, Wind,
+  MovementTick, movementTick, playerInWorld, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, WARM_UP_TIME, warmUpEffects, Wind,
 } from '../src/locomotion-vfx'
+import { UNSEEN_SIZE, unseenRibbon } from '../src/locomotion-vfx' // vfx-ab
 import { LOCOMOTION } from '../src/character-animator'
 import { lumpAlpha } from '../tools/textures'
 import { DT, Player } from './player'
@@ -645,17 +645,17 @@ test('every effect in use has an unseen copy that draws with its shaders and tex
   }
 })
 
-test("an unseen ribbon is a streak's box and material, far under a pixel", () => {
-  const ribbons = new GliderRibbons()
-  ribbons.init()
-  const entity = engine.addEntity()
-  Transform.create(entity)
-  unseenRibbon(entity)
-  assert.deepEqual(Material.get(entity), Material.get(ribbons.streaks[0].entity))
-  assert.deepEqual(MeshRenderer.get(entity), MeshRenderer.get(ribbons.streaks[0].entity))
-  assert.deepEqual(Transform.get(entity).scale, Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE))
-  assert.ok(UNSEEN_SIZE <= 0.001)
-})
+test("an unseen ribbon is a streak's box and material, far under a pixel", () => { // vfx-ab
+  const ribbons = new GliderRibbons() // vfx-ab
+  ribbons.init() // vfx-ab
+  const entity = engine.addEntity() // vfx-ab
+  Transform.create(entity) // vfx-ab
+  unseenRibbon(entity) // vfx-ab
+  assert.deepEqual(Material.get(entity), Material.get(ribbons.streaks[0].entity)) // vfx-ab
+  assert.deepEqual(MeshRenderer.get(entity), MeshRenderer.get(ribbons.streaks[0].entity)) // vfx-ab
+  assert.deepEqual(Transform.get(entity).scale, Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE)) // vfx-ab
+  assert.ok(UNSEEN_SIZE <= 0.001) // vfx-ab
+}) // vfx-ab
 
 test('the warm-up copies play under the player from the start, until WARM_UP_TIME after its first tick in the world', async () => {
   let inWorld = false

@@ -93,12 +93,12 @@ movement model:
   the wind stops, the emitter plays on until its last particles are gone (1.2 s),
   then stops.
 
-A puff of dust is two lumps and three more at even odds each, opaque across 0.12 to 0.26 m, thrown
-at 2 to 3.5 m/s along a cone 50 degrees above the avatar's back: over their 0.2 s they rise 0.3 to
-0.55 m and drift back at about 1.8 m/s. The ring is 20 lumps opaque across 0.12 m thrown out level
-at 2 m/s from a disc of 0.2 m: it is 1.2 m across when it fades, 0.2 s later. The SDK's colour over
-a particle's life is linear, so the lumps fade only to half opaque and shrink to a fifth of their
-size instead: three quarters into their life they are still 0.6 opaque.
+A puff of dust is two lumps and three more at even odds each, half opaque across 0.12 to 0.26 m,
+thrown at 2 to 3.5 m/s along a cone 50 degrees above the avatar's back: over their 0.2 s they rise
+0.3 to 0.55 m and drift back at about 1.8 m/s. The ring is 20 lumps half opaque across 0.12 m thrown
+out level at 2 m/s from a disc of 0.2 m: it is 1.2 m across when it fades, 0.2 s later. The SDK's
+colour over a particle's life is linear, so the lumps fade only to half opaque and shrink to a fifth
+of their size instead: three quarters into their life they are still 0.6 opaque.
 
 Each burst effect has a fixed pool of emitters (dust 4, ring 3, two on each foot). The jump,
 landing and ring emitters are children of the player's entity at its feet, so the engine plays each
@@ -106,8 +106,9 @@ burst where the avatar is on that frame, not where the scene last saw it. An emi
 which costs the engine nothing; an event plays its one burst. Once the particles are gone it stops,
 and it stays stopped for two ticks so the engine sees the stop before the next play. An event that
 finds every emitter of its pool busy is dropped. The particles are a white lump,
-`assets/textures/lump.png` (opaque out to half its size, drawn by `tools/textures.ts`), and stay
-where they were thrown (world space). The wind's points are a soft dot, `assets/textures/dust.png`.
+`assets/textures/lump.png` (a solid core half its size and a soft edge, still half opaque across
+three quarters of it, drawn by `tools/textures.ts`), and stay where they were thrown (world space).
+The wind's points are a soft dot, `assets/textures/dust.png`.
 
 The first time the engine draws an effect it compiles the effect's shaders and loads its texture,
 which froze the web page for 0.35 to 0.5 s at each effect's first use. From its start the scene
@@ -129,13 +130,13 @@ Two effects have an alternative in `src/locomotion-vfx.ts`, on trial against the
   over 0.2 s;
 - the glider's wind as ribbons (`GliderRibbons`): ten thin streaks a second, boxes 0.045 m across
   with an unlit material whose alpha texture, `assets/textures/ribbon.png`, fades them from 0 at
-  their ends and edges to 0.5 in the middle. The engine loads an alpha texture as sRGB and reads
-  the length of its linear colour, so the middle's texels are a grey of 146, not 74. Each starts 0.5 to 1 m behind a line 3.5 m across the
-  avatar, 2 m above its feet, grows back to 2 to 4 m over half its life by a `Tween` and thins out
-  over the rest, living 0.8 to 1.6 s. The streaks hang under an entity attached to the avatar, so
-  they move and hide with it; a waiting streak is hidden and has no `Tween`, so it costs the engine
-  nothing. While a streak tweens, the engine writes its `Transform` and `TweenState` back to the
-  scene every frame: up to 16 streaks at once.
+  their ends and edges to 0.5 in the middle. The engine loads an alpha texture as sRGB and reads the
+  length of its linear colour, so the middle's texels are a grey of 146, not 74. Each starts 0.5 to
+  1 m behind a line 3.5 m across the avatar, 2 m above its feet, grows back to 2 to 4 m over half
+  its life by a `Tween` and thins out over the rest, living 0.8 to 1.6 s. The streaks hang under an
+  entity attached to the avatar, so they move and hide with it; a waiting streak is hidden and has
+  no `Tween`, so it costs the engine nothing. While a streak tweens, the engine writes its
+  `Transform` and `TweenState` back to the scene every frame: up to 16 streaks at once.
 
 While they are on trial, `src/vfx-ab.ts` switches between them: key 1 switches the ring between the
 points and the texture, key 2 the wind between the points and the ribbons, and each switch logs

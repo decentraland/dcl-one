@@ -177,14 +177,15 @@ const UP = Quaternion.fromEulerDegrees(-90, 0, 0);
 export const UP_AND_BACK = Quaternion.fromEulerDegrees(-130, 0, 0);
 // the glider wind's soft dot
 const SOFT_DOT = { src: 'assets/textures/dust.png' };
-// the dust's and the ring's lump, opaque out to three quarters of its size (tools/textures.ts)
+// the dust's and the ring's lump: a solid core half its size and a soft edge, still half opaque across three quarters
+// of it (tools/textures.ts)
 const LUMP = { src: 'assets/textures/lump.png' };
 // white, turning a light blue over the particles' lifetime, and fading out or to half opaque
 const FADE_OUT = { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0) };
 const TO_HALF = { start: Color4.White(), end: Color4.create(0.43, 0.83, 1, 0.5) };
 
-// A puff of dust: two lumps, and three more at even odds each, of 0.16 to 0.34 m, opaque across 0.12 to 0.26 m. A
-// linear colour cannot hold them opaque and then fade, so they fade to half opaque and shrink to a fifth: three
+// A puff of dust: two lumps, and three more at even odds each, of 0.16 to 0.34 m, half opaque across 0.12 to 0.26 m.
+// A linear colour cannot hold them opaque and then fade, so they fade to half opaque and shrink to a fifth: three
 // quarters into their life they are still 0.6 opaque, at 0.4 of their size. They leave at 2 to 3.5 m/s within 20
 // degrees of the cone's axis, from a disc of 0.1 m, and live 0.2 s: along UP_AND_BACK they rise 0.3 to 0.55 m and drift
 // back at about 1.8 m/s, left where they were thrown.
@@ -204,7 +205,7 @@ const DUST_PARTICLES: PBParticleSystem = {
   bursts: { values: [{ time: 0, count: 2 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
 };
 
-// An air jump's ring: 20 lumps of 0.16 m, opaque across 0.12 m, thrown out at 2 m/s from a disc of 0.2 m, the outer
+// An air jump's ring: 20 lumps of 0.16 m, half opaque across 0.12 m, thrown out at 2 m/s from a disc of 0.2 m, the outer
 // ones level, living 0.2 s and shrinking as the dust's: the ring is 1.2 m across when it fades.
 const RING_PARTICLES: PBParticleSystem = {
   ...DUST_PARTICLES,
@@ -574,15 +575,15 @@ export function unseenParticles(particles: PBParticleSystem): WarmUpCopy {
   });
 }
 
-// m: an unseen ribbon's size, far under a pixel
-export const UNSEEN_SIZE = 0.001;
-
-// A ribbon streak, unseen: its box and material, far under a pixel.
-export const unseenRibbon: WarmUpCopy = (entity) => {
-  Transform.getMutable(entity).scale = Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE);
-  MeshRenderer.setBox(entity);
-  Material.setBasicMaterial(entity, ribbonMaterial());
-};
+// The ribbons' warm-up copy, on trial with them: it goes with the ribbons, or joins EFFECT_WARM_UPS. // vfx-ab
+// m: an unseen ribbon's size, far under a pixel // vfx-ab
+export const UNSEEN_SIZE = 0.001; // vfx-ab
+// A ribbon streak, unseen: its box and material, far under a pixel. // vfx-ab
+export const unseenRibbon: WarmUpCopy = (entity) => { // vfx-ab
+  Transform.getMutable(entity).scale = Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE); // vfx-ab
+  MeshRenderer.setBox(entity); // vfx-ab
+  Material.setBasicMaterial(entity, ribbonMaterial()); // vfx-ab
+}; // vfx-ab
 
 // The effects in use: the dust (the footsteps' too) and the ring share their shaders and texture; the wind has its own.
 export const EFFECT_WARM_UPS: WarmUpCopy[] = [unseenParticles(DUST.particles), unseenParticles(GLIDER_WIND)];
