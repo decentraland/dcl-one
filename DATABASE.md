@@ -482,7 +482,31 @@ budget of writes per refill window per process. A refund is one keyed update.
 Rows live from a key's first spend until its bucket refills: one window at most,
 between a minute and a day by limit. The row count is the number of identities
 that spent within their limit's window. Production rates and latency are
-unmeasured; no caller uses the table yet.
+unmeasured.
+
+Limits that spend here, by scope (the key in parentheses):
+
+| Scope | Budget | Spent by |
+| --- | --- | --- |
+| `social.mls_claims_claimer` (claimer) | 500 an hour | each key-package claim request |
+| `social.mls_claims_owner` (owner) | 60 an hour | a claim that reaches the owner's stock; refunded when no package was consumed |
+| `social.mls_claims_pair` (claimer:owner) | 10 an hour | the same claim, after the owner's spend; refunded with it |
+| `social.mls_blob_kib` (signer) | 16 MiB an hour, in KiB | a group create, commit or message before it stores its blobs; refunded when no blob was created |
+| `social.dm_sends` (signer) | 60 a minute | each direct message send |
+| `social.fed_calls` (signer) | 60 a minute | each signed community federation call |
+| `social.fed_content` (signer) | 30 per 10 minutes | each community post content upload |
+
+A key-package claim spends up to three buckets and a refused or empty claim
+refunds two, each its own statement. The claim's immediate refusal, before it
+takes a connection, reads only the process's own buckets. The owner and pair
+spends and their refunds run on the connection the claim checked out, before its
+transaction opens and after it ends, so a claim waits for no second connection;
+a claim whose statement failed releases the connection and refunds in a task.
+
+A group create, commit or message spends its blob budget before it opens its
+transaction. Its refund returns the process's own bucket at once and updates the
+shared row in a task, so the request neither waits for the store while it holds
+its transaction nor loses the refund when the client disconnects.
 
 Each spend runs under a 250 ms client deadline that includes the pool wait. On
 an error or a missed deadline the process's own bucket decides and

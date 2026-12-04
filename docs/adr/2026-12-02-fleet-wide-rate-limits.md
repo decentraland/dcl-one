@@ -35,6 +35,12 @@ capacity and refill of the in-process limiter it replaces. It has two tiers:
 A caller may refund a spend whose work did not land; the refund returns only the
 part that has not refilled.
 
+A request never waits for a second connection of the pool while it holds one. It
+spends before it takes its own connection, or on that connection outside its
+transaction (`reserve_on`, `refund_on`): a charge made inside a transaction would
+be undone with it. A refund that cannot use the request's connection runs in a
+task (`refund_in_background`).
+
 **One table for every area.** `ops` owns `ops.rate_limit_buckets`. A limit names
 its rows with a fixed scope, and the area that owns the limit owns that scope's
 keys. A leased job, `fleet-rate-limit-sweep`, deletes full buckets, which mean the
@@ -87,6 +93,9 @@ node's budget.
 
 ## Next work
 
-The in-process limits move to shared buckets by area: Social writes, Shop writes,
-Explore and gatekeeper reports, and content deployments per pointer. The process
-count setting, the Cast route and the socket claims follow as separate changes.
+Social's write limits spend shared buckets: key-package claims, the message blob
+budget, direct messages and community federation calls (`DATABASE.md`, "Shared
+rate limit buckets", lists the scopes). The remaining in-process limits move by
+area: Shop writes, Explore and gatekeeper reports, and content deployments per
+pointer. The process count setting, the Cast route and the socket claims follow as
+separate changes.
