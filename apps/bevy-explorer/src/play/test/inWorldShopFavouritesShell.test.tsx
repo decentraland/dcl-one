@@ -146,9 +146,13 @@ describe('in-world shop favourites in the web shell', () => {
     await userEvent.click(heart())
     await waitFor(() => expect(requestsTo(f, /\/v1\/picks\//, 'POST')).toHaveLength(1))
     expect(chainOf(requestsTo(f, /\/v1\/picks\//, 'POST')[0]!)).toEqual({ root: A, signature: SIGNATURE })
+    // The save taken, the list is read again, signed as A too.
+    await waitFor(() => expect(requestsTo(f, /\/v1\/lists\/.+\/picks$/).length).toBe(reads.length + 1))
+    const allReads = requestsTo(f, /\/v1\/lists\/.+\/picks$/)
+    for (const init of allReads) expect(chainOf(init)).toEqual({ root: A, signature: SIGNATURE })
     // Every signature was the shell's, by A's ephemeral key: B's key in storage was never used.
     const signs = shell.request.mock.calls.filter(([method]) => method === 'sign')
-    expect(signs.length).toBe(reads.length + 1)
+    expect(signs.length).toBe(allReads.length + 1)
     expect(signs.every(([, params]) => (params as { signer: string }).signer === EPHEMERAL_A)).toBe(true)
   })
 

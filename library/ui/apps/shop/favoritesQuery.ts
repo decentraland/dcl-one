@@ -13,7 +13,7 @@ import {
   useQuery,
   useQueryClient
 } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { fetchCatalogByIdsWithSales } from '@shop/discovery/api'
 import type { CatalogItem } from '@shop/discovery/lib/catalogItem'
 import { favoriteKey, fetchFavoriteIds, setFavorite } from '@shop/market/lib/favorites'
@@ -44,10 +44,6 @@ export const favoriteQueries = {
       staleTime: 60_000
     })
 }
-
-/** How many pages `count` saved items take (one when there are none). */
-export const favoritePageCount = (count: number): number =>
-  Math.max(1, Math.ceil(count / SHOP_PAGE_SIZE))
 
 /** The account's saved ids, read while `enabled`: what every heart reads. */
 export function useFavoriteIds(account: string | null, enabled: boolean) {
@@ -93,8 +89,6 @@ export function useToggleFavorite(account: string | null, onFailed: () => void) 
   const queryClient = useQueryClient()
   // The hearts whose press is still out, by account and item.
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
-  // The accounts with a refused press since their list was last read again.
-  const refused = useRef(new Set<string>())
   const mutation = useMutation({
     mutationKey: TOGGLE_KEY,
     mutationFn: ({ owner, key, save }: { owner: string; key: string; save: boolean }) =>
@@ -122,21 +116,22 @@ export function useToggleFavorite(account: string | null, onFailed: () => void) 
       })
       onFailed()
     },
-    onSettled: (_data, error, { owner, key }) => {
+    onSettled: (_data, _error, { owner, key }) => {
       setPending((current) => {
         const next = new Set(current)
         next.delete(`${owner}:${key}`)
         return next
       })
-      // After a refusal, once no heart is out any more, the list is read again: the server's order wins over rollbacks
-      // that overlapped. Looked at once this press has settled (it still counts as running here).
-      if (error != null) refused.current.add(owner)
+      // After any press, once the account has no heart out any more (in this Shop or any other on the same client), its
+      // list is read again: the server's answer wins over a read that landed while a press was out (and undid it) and over
+      // rollbacks that overlapped. A list no Shop shows now is marked stale, read again when its account is back. Looked at
+      // once this press has settled (it still counts as running here).
       setTimeout(() => {
-        // Any heart still out, for any account, waits; the last to settle reads again every list a refusal touched.
-        if (queryClient.isMutating({ mutationKey: TOGGLE_KEY }) > 0) return
-        for (const account of refused.current)
-          void queryClient.invalidateQueries({ queryKey: favoriteQueries.ids(account).queryKey })
-        refused.current.clear()
+        const out = queryClient.isMutating({
+          mutationKey: TOGGLE_KEY,
+          predicate: (m) => (m.state.variables as { owner?: string } | undefined)?.owner === owner
+        })
+        if (out === 0) void queryClient.invalidateQueries({ queryKey: favoriteQueries.ids(owner).queryKey })
       }, 0)
     }
   })

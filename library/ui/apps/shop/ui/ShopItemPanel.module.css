@@ -93,7 +93,7 @@
 }
 /* Saved: the filled heart in the brand's ruby, as a saved card's. */
 .favourite[data-on] {
-  color: var(--dcl-brand-ruby);
+  color: var(--brand);
 }
 .close {
   right: 16px;
