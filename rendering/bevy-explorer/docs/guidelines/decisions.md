@@ -1543,6 +1543,24 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     state blended from.
 
   Jog_Stop is left out, as in Unity, where its transition is muted.
+- **A requested emote waits at most 1.5 s for the player to stand.** `animate` holds the
+  local player's full-body emote while the movement scene's animation is not idle (moving, in
+  the air, landing) and plays it once the animation is idle; a request not taken within 1.5 s
+  ends unplayed (`EMOTE_HOLD_LIMIT_SECS`). The limit counts game (virtual) time from the frame
+  the hold starts, not from the request's arrival. 1.5 s covers a full jump at the default
+  jump height: the animation stays non-idle until the landing has blended into locomotion,
+  0.95 s after the take-off for a jump key released on its first frame, 1.07 s for one held
+  0.1 s and 1.37 s at full height, so a request at the take-off plays after the landing. Only
+  played emotes are broadcast, and remote players' requests wait with no limit. Kept differences:
+  - Unity drops a scene's waiting emote at once on movement or jump input. Here it plays when
+    the animation turns idle within 1.5 s of the hold starting: a stop from a walk takes about
+    0.13 s to turn idle, so a player who stops within about 1.35 s still sees it. A scene's
+    request at a jump's take-off plays after the landing too.
+  - Unity holds a scene's emote requested in the air with no input until the landing, and the
+    player's own emote until they stand, however long. Here a fall, a glide or a walk that
+    keeps the animation non-idle for 1.5 s ends either. So does a jump that a scene raises
+    (`jump_height`, `run_jump_height`) or a double jump, when it keeps the animation non-idle
+    past 1.5 s from the take-off; Unity plays the player's own emote after the landing.
 - **The local player turns toward its heading at the same pace at every frame rate.** The
   movement scene's facing takes 1/6 of the rotation left to its heading every 1/60 s
   (`movement-scene/src/turn.ts`): a frame runs its whole steps, then the part of a step left
