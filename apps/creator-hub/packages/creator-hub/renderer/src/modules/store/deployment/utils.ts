@@ -27,7 +27,6 @@ export const MAX_FILE_SIZE_BYTES = 50 * 1e6; // 50MB defined in sdk-commands...
 // @dcl/content-validator `entityParameters.scene.maxSizeInMB`, checked per pointer in binary units.
 export const MAX_POINTER_SIZE_BYTES = 15 * 1024 * 1024;
 
-const ASSET_BUNDLE_REGISTRY = config.get('ASSET_BUNDLE_REGISTRY_URL');
 const ASSET_BUNDLE_REGISTRY_ABGEN = config.get('ASSET_BUNDLE_REGISTRY_ABGEN_URL');
 
 export const getDeploymentUrl = (publishPort: number) => {
@@ -178,6 +177,13 @@ export const getInitialDeploymentStatus = (): DeploymentComponentsStatus => ({
 export const retryDelayInMs = seconds(10);
 // Estimated time as of 5/12/2024 for a full deployment is around 60 minutes.
 export const maxRetries = minutes(60) / retryDelayInMs; // Total number of retries calculated based on a X-minute retry window
+/**
+ * Polls in a row the registry may leave unanswered (offline, timed out or a 5xx) before the
+ * publish reports it. Each poll waits `retryDelayInMs` before the next, so that is at least
+ * 10 minutes: a dropped connection that comes back sooner keeps the publish tracked. A 404
+ * is an answer: the registry has not seen the deployment yet.
+ */
+export const maxUnansweredPolls = minutes(10) / retryDelayInMs;
 
 /**
  * Validates a status string against known values.
@@ -223,11 +229,32 @@ export function cleanPendingsFromDeploymentStatus(
   ) as DeploymentComponentsStatus;
 }
 
+/** The asset-bundle registry sent no answer: the request failed, timed out or got a 5xx. */
+export class RegistryUnansweredError extends Error {
+  constructor(
+    public registry: string,
+    cause: unknown,
+  ) {
+    super(`No answer from ${registry}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = 'RegistryUnansweredError';
+  }
+}
+
 async function fetchEntityStatus(
   url: URL,
   headers: Record<string, string>,
 ): Promise<AssetBundleRegistryResponse> {
-  const response = await fetch(url, { method: 'get', headers });
+  let response: Response;
+  try {
+    response = await fetch(url, { method: 'get', headers });
+  } catch (error) {
+    throw new RegistryUnansweredError(url.origin, error);
+  }
+
+  if (response.status >= 500) {
+    await discardBody(response);
+    throw new RegistryUnansweredError(url.origin, new Error(`HTTP ${response.status}`));
+  }
 
   if (!response.ok) {
     // A publish polls this until the deployment event reaches the registry, so the 404 branch
@@ -240,6 +267,14 @@ async function fetchEntityStatus(
 }
 
 /**
+ * The asset-bundle registry a deployment's status is read from: the abgen pipeline's. The
+ * previous registry no longer finishes conversions, so it is never read.
+ */
+export function getStatusRegistry(): string {
+  return ASSET_BUNDLE_REGISTRY_ABGEN;
+}
+
+/**
  * Fetches the deployment status for a given scene.
  *
  * LOD generation is deliberately not a deployment component: it keeps running on the registry
@@ -248,19 +283,14 @@ async function fetchEntityStatus(
  *
  * @param info - The scene info.
  * @param identity - The authentication identity for signing requests.
- * @param useAbgenRegistry - Whether asset-bundle status comes from the abgen registry.
  * @returns A promise resolving to the deployment status.
  */
 export async function fetchDeploymentStatus(
   info: Info,
   identity: AuthIdentity,
-  useAbgenRegistry: boolean = false,
 ): Promise<DeploymentComponentsStatus> {
   const { rootCID: sceneId } = info;
-  const url = new URL(
-    `/entities/status/${sceneId}`,
-    useAbgenRegistry ? ASSET_BUNDLE_REGISTRY_ABGEN : ASSET_BUNDLE_REGISTRY,
-  );
+  const url = new URL(`/entities/status/${sceneId}`, getStatusRegistry());
   const headers = await signedHeaders(identity, 'get', url.pathname);
 
   const status = await fetchEntityStatus(url, Object.fromEntries(headers.entries()));
@@ -294,6 +324,7 @@ export async function checkDeploymentStatus(
 ): Promise<DeploymentComponentsStatus> {
   let currentStatus = initialStatus;
   let retries = 0;
+  let unanswered = 0;
   let error: Error | undefined = undefined;
 
   function _onChange(status: DeploymentComponentsStatus) {
@@ -308,8 +339,15 @@ export async function checkDeploymentStatus(
         return currentStatus;
       }
       const status = await fetchStatus();
+      unanswered = 0;
       if (!equal(currentStatus, status)) _onChange(status);
     } catch (e: any) {
+      unanswered = e instanceof RegistryUnansweredError ? unanswered + 1 : 0;
+      if (unanswered >= maxUnansweredPolls) {
+        // The registry has been silent for at least 10 minutes: report it rather than keep
+        // the dialog waiting on it for the rest of the hour.
+        throw new DeploymentError('REGISTRY_UNREACHABLE', currentStatus, e);
+      }
       error = new DeploymentError('FETCH_STATUS', currentStatus, e);
       console.error(error);
     }
@@ -391,6 +429,8 @@ export function translateError(error: SerializedError) {
       return t('modal.publish_project.deploy.deploying.errors.deploy_state_lost');
     case 'DEPLOY_REQUEST_TIMEOUT':
       return t('modal.publish_project.deploy.deploying.errors.deploy_request_timeout');
+    case 'REGISTRY_UNREACHABLE':
+      return t('modal.publish_project.deploy.deploying.errors.registry_unreachable');
     default:
       return t('modal.publish_project.deploy.deploying.errors.unknown');
   }

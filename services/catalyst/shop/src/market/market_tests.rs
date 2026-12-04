@@ -2199,6 +2199,10 @@ async fn the_mirrors_walk_the_subgraph_and_every_market_route_answers_over_them(
     }
     selling.readers.end_refresh(&directory, hold, true);
 
+    // The Shop feed warmer reads the default feeds the route answers.
+    super::feed_warmer::served::the_default_feeds_are_read_under_the_warming_bound(&selling, &pool)
+        .await;
+
     sqlx::query("DELETE FROM shop.usage_grants WHERE grantee_address = $1")
         .bind(WALLET_A)
         .execute(&pool)
@@ -2525,17 +2529,37 @@ async fn contract_wallet_checks_are_budgeted_per_source_before_any_rpc_call() {
             break;
         }
         assert_eq!(status, StatusCode::UNAUTHORIZED, "a refused contract");
+        assert_eq!(
+            counter.0.load(Ordering::SeqCst) - before,
+            2,
+            "the raw and prefixed signature checks each spend a token"
+        );
     }
     let (sent, before, after) = tripped.expect("the source's budget trips");
     assert!(sent > 0, "refused contracts first");
     let admitted = crate::shared::eip1654_budget::admitted_within(started.elapsed());
     assert!(
-        admitted.contains(&before),
-        "the /forward-blockchain pre-auth budget of isValidSignature calls: {before}, {admitted:?}"
+        admitted.contains(&after),
+        "the /forward-blockchain pre-auth budget of isValidSignature calls: {after}, {admitted:?}"
     );
-    assert_eq!(
-        before, after,
-        "no isValidSignature call once the budget is spent"
+    assert!(
+        after - before <= 1,
+        "the request stops before its refused signature check: {before} -> {after}"
+    );
+    // A retry may earn tokens while the task is descheduled, but every
+    // check it reaches must still fit the same source's refilled budget.
+    let retry = get_from("203.0.113.77:40000").await;
+    let retried = counter.0.load(Ordering::SeqCst);
+    if retry == StatusCode::TOO_MANY_REQUESTS {
+        assert!(retried - after <= 1, "the refused check never reaches RPC");
+    } else {
+        assert_eq!(retry, StatusCode::UNAUTHORIZED);
+        assert_eq!(retried - after, 2);
+    }
+    let admitted = crate::shared::eip1654_budget::admitted_within(started.elapsed());
+    assert!(
+        admitted.contains(&retried),
+        "the retry also spends tokens: {retried}, {admitted:?}"
     );
     assert_eq!(
         get_from("198.51.100.9:40000").await,

@@ -150,13 +150,15 @@ export function placeCoords(p: DiscoverPlace): string {
   return p.world ? (p.world_name ?? '') : (p.base_position ?? p.positions?.[0] ?? '')
 }
 
-export function placeRating(p: DiscoverPlace): number {
-  const likes = p.likes
-  const dislikes = p.dislikes
-  if (likes == null || dislikes == null) return 0
-  const total = likes + dislikes
-  if (total === 0) return 0
-  return Math.round((likes / total) * 100)
+export function placeRating({ likes, dislikes, like_rate }: DiscoverPlace): number | undefined {
+  if (likes != null && dislikes != null) {
+    const total = likes + dislikes
+    return total > 0 ? Math.round(likes / total * 100) : undefined
+  }
+  // The catalogue sometimes sends only the precomputed share.
+  if (like_rate == null || (typeof like_rate === 'string' && !like_rate.trim())) return undefined
+  const rate = Number(like_rate)
+  return Number.isFinite(rate) && rate >= 0 && rate <= 1 ? Math.round(rate * 100) : undefined
 }
 
 export function placePlayers(p: DiscoverPlace): number {

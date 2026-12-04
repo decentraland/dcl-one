@@ -39,8 +39,7 @@
 }
 
 /* Desktop: a row whose cards grow to share the width (up to 850px each), scrolling sideways once
-   four 300px cards outgrow it. The padding and negative margin keep the hover glow inside the
-   scrollport. */
+   four 300px cards outgrow it. The scrollport padding leaves room for keyboard focus. */
 .rail {
   display: flex;
   justify-content: safe center;

@@ -10,6 +10,8 @@ are external. Explorer images: pipeline.
 | `image-sites-polygon-credits` (`foundation-sites-polygon-credits:nix`) | `sites-server`, its Shop settling credits on Polygon through dcl-one's own CreditsManager | `/data` |
 | `image-gateway` (`foundation-gateway:nix`) | `gateway` (8080) | `/tmp` |
 
+- Set the same `NATS_URL` on every API replica. A deployment running one brokerless `catalyst serve` must explicitly set `SERVE_STANDALONE=true` before starting the image. This setting accepts lowercase `true` or `false` and defaults to `false` when omitted.
+- Stop the old primary before starting its replacement. Once the new primary is running, an API replica can take over four cleanup jobs with `COMMS_CLEANUP_STANDBY=true`. Disable the standby before rolling back the primary. See [standby requirements and rollout](../../docs/adr/2026-12-02-comms-cleanup-standby.md).
 - Probe each API replica at `GET /health` for readiness. HTTP 503 means a required replica check failed. The JSON body also reports shared dependencies for alerting. See [Catalyst API readiness](../../docs/adr/2026-11-24-serve-readiness.md).
 - Run API, indexer, Pulse and migrations from one `apis` digest; domain crates are not separate services.
 - PostgreSQL connections from the `apis` image (the message router included) use TLS whenever the
@@ -64,6 +66,59 @@ are external. Explorer images: pipeline.
 - Workflows are `<component>-<task>.yml`; Quay variables `QUAY_<COMPONENT>_REPOSITORY` hold full destinations without tags.
 - Tags: `sha-<full-commit>[-<arch>]`, `main`, `v*` (not Bevy). Bevy SHA tags can change on replay: pin `repository@sha256:<digest>`.
 - `image-sites-polygon-credits` is the Sites build with `VITE_SHOP_CHAIN_ID=137` and `VITE_SHOP_CREDITS_MANAGER` set to dcl-one's Polygon manager (`infra/containers/images.nix`, `shopSettlement` in `infra/packages/sites.nix`): the Shop's checkout and `/create`'s publication fee both settle through it, and `/auth` reviews credits purchases signed for it. The plain `image-sites` is unchanged, and keeps Decentraland's hosted manager everywhere. It is published to the Sites repository under its own suffix only (`sha-<full-commit>-polygon-credits`, `main-polygon-credits`), and names its settlement in `/shop-settlement.json` and the `org.decentraland.shop.*` labels.
+
+## API process count
+
+Set `FLEET_API_PROCESSES` on every `serve` process, the primary included, to the number
+of `serve` processes the gateway spreads API requests over. It defaults to 1. Change it
+in the same rollout that changes the replica count.
+
+A limit on one identity that is kept in process memory is divided by it, rounded up and
+never below 1, so the node's total is about the configured value and never below it:
+
+- charge lookups per wallet (`GET /credits/authorize/{salt}`, 120 a minute);
+- uploads in flight per client address (`MAX_CONCURRENT_UPLOADS_PER_SOURCE`), for content
+  and worlds uploads;
+- upload bytes in flight per client address (`MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE`),
+  never below one maximum-size upload of the route (content `MAX_UPLOAD_TOTAL_SIZE`,
+  worlds 350 MiB).
+
+The node's total is above the configured value in these cases:
+
+- Rounding: 4 uploads among 3 processes is 2 each, 6 for the node. With more processes
+  than the limit has units, each process still admits one, and the node's total is the
+  process count.
+- Upload bytes left unset: each route's default is one maximum-size upload, which is
+  already the floor, so every process keeps it whole and the node's total is the process
+  count times that upload.
+- Upload bytes set at or below one maximum-size upload of a route: not divided on that
+  route. A set value is at least 350 MiB, so on the content route this is every value up
+  to `MAX_UPLOAD_TOTAL_SIZE`.
+- Upload bytes set below the process count times one maximum-size upload: each process
+  keeps one such upload.
+
+To hold a byte budget for the node, set it to the process count times one maximum-size
+upload or more.
+
+The gateway does not pin a client to a process, so a divided limit is a ceiling: an uneven
+spread gives a client less than the configured value. With an upload share of 1 (the
+default 4 among four processes or more), two uploads of one address get a 429 for the
+second whenever both reach the same process; raise `MAX_CONCURRENT_UPLOADS_PER_SOURCE` to
+twice the process count to give each process 2.
+
+A process the gateway stops sending to, or one restarting in a rollout, takes its share
+with it: the others keep theirs, so a client gets less than the configured value until it
+returns. With two processes that is half.
+
+Left unset with several processes, each process applies the whole limit and a client gets
+it once per process. Set higher than the processes that run, clients get less than the
+configured limits.
+
+Not divided: the limits kept in the shared store (`ops.rate_limit_buckets`), which are
+one budget for the node, and the upload totals that bound one process's memory and spool
+(`MAX_IN_FLIGHT_UPLOAD_BYTES`, `MAX_CONCURRENT_UPLOADS`, `MAX_IN_FLIGHT_UPLOAD_FILES`).
+The [fleet-wide limits decision](../../docs/adr/2026-12-02-fleet-wide-rate-limits.md)
+states which limit is of which kind.
 
 ## Magic account deletion
 
@@ -418,6 +473,43 @@ Cast upgrade:
 - Redeploy the gateway image with the APIs: the rule that sends the `/comms-gatekeeper/` and `/cast-presenter-service/` paths of the realm hosts (`worlds-content-server`, `realm-provider`, `realm-provider-ea`) to the APIs unprefixed is in the gateway image. Check: `curl -s -o /dev/null -w '%{http_code}\n' https://worlds-content-server.<base domain>/comms-gatekeeper/scene-admin` prints `400` (the gatekeeper refuses the unsigned request); `404` means that the gateway is the old one.
 - The first start of the stream key listener (`comms-streaming-key-listener`) checks every active stream key and revokes each key whose scene was deployed again or removed since the key was made. Expect one burst of owner notices after the deploy.
 - After the deploy, watch the rate of 5xx answers of `POST /livekit-webhook`: a Cast join guard that fails now answers 5xx, and LiveKit sends the event again.
+
+Durable webhook upgrade: drain old webhook writers before enabling the shared
+PostgreSQL admission path. For self-hosted LiveKit, verify the deployed version
+and configure `api.enable_psrpc_for_get_list_participants: true` before setting
+`LIVEKIT_LIVE_PARTICIPANTS_API_URL` to the exact HTTP API endpoint Catalyst uses.
+That application setting is an operator declaration, not a remote configuration
+check. Re-establish the capability when the endpoint or server implementation
+changes. The checked source contract covers LiveKit 1.13.10 and the development
+package 1.13.11. The development launcher configures both sides. A serve with
+configured LiveKit credentials and Social writes enabled refuses to start if the declaration is missing or disagrees with its RoomService API
+URL. Configure every webhook receiver before restarting it. A provider outage
+after startup leaves session replacements retryable.
+`ListRooms` cannot establish a room incarnation. A returning participant with a
+new SID requires the live reader even when the previous session has left. Do not
+remove that check or treat a stored inventory as current to clear a 503. Confirm
+the server mode and application declaration on every receiving replica, then
+exercise a reconnect against that endpoint. An unknown managed-server capability
+remains a deployment blocker.
+
+Pending webhook receipts retain the receiver set selected when admitted. To
+recover a stuck handoff, inspect `required_receivers`, `accepted_receivers`,
+`retry_at` and incomplete rows in `social.livekit_webhook_effects` for that event.
+Restore the missing Social badge or Shop credit receiver's write switch and
+connectivity on a recovery replica; complementary replicas may finish different
+required receivers. Preserve the event ID and recorded acceptance. Confirm that
+the receipt becomes completed and let normal retention cleanup release its
+reservation. Disabling an owner after admission does not cancel its obligation.
+Do not delete a pending receipt, clear its receiver mask or mark it completed to
+recover space. Permanently retiring an owner requires a separately reviewed
+policy for its outstanding obligations.
+
+Before the webhook migration, inspect the sizes and estimated rows of
+`social.community_voice_chat_users` and
+`social.private_voice_chat_participants`. Step `0103` rewrites these tables for
+their volatile UUID stamp default while holding an exclusive table lock. Include
+the rewrite, WAL and lock wait in the maintenance plan; the schema runner must
+preserve existing membership and remain resumable after a failed attempt.
 
 Community place id upgrade: after the new binaries replace every old API replica, run
 `psql -v ON_ERROR_STOP=1 -f schemas/releases/community-place-ids-lowercase.sql`

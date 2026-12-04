@@ -289,7 +289,7 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 95] {
+    pub(crate) fn secret_slots(&mut self) -> [(&'static str, &mut Option<String>); 96] {
         [
             ("SEGMENT_SIGNING_KEY", &mut self.social.segment_signing_key),
             ("ETH_RPC_URL", &mut self.content.eth_rpc_url),
@@ -335,6 +335,10 @@ impl Config {
             (
                 "PLACES_MODERATION_WEBHOOK",
                 &mut self.explore.places_moderation_webhook,
+            ),
+            (
+                "PLACES_INGESTION_WEBHOOK",
+                &mut self.explore.places_ingestion_webhook,
             ),
             (
                 "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_5",
@@ -686,6 +690,25 @@ impl Config {
             .or_else(|| option_env!("CATALYST_COMMIT_HASH").map(str::to_string))
     }
 
+    /// A single Serve process may use local messaging if its configured roles allow it.
+    pub fn validate_serve_messaging(&self) -> anyhow::Result<()> {
+        if Self::non_empty(&self.worlds.nats_url).is_none() {
+            anyhow::ensure!(
+                Self::non_empty(&self.worlds.archipelago_control_v4_audience).is_none(),
+                "ARCHIPELAGO_CONTROL_V4_AUDIENCE requires NATS_URL"
+            );
+            anyhow::ensure!(
+                !self.node.comms_cleanup_standby,
+                "COMMS_CLEANUP_STANDBY requires NATS_URL"
+            );
+            anyhow::ensure!(
+                self.worlds.serve_standalone,
+                "catalyst serve requires NATS_URL. For a single brokerless process, set SERVE_STANDALONE=true"
+            );
+        }
+        Ok(())
+    }
+
     /// An optional secret or token as the old binaries read them: blank is unset.
     pub fn non_empty(value: &Option<String>) -> Option<String> {
         value
@@ -836,6 +859,33 @@ mod tests {
     }
 
     #[test]
+    fn standalone_requires_an_explicit_boolean_or_the_bare_flag() {
+        let database = ("DATABASE_URL", "postgres:///catalyst");
+        let with_env = |value| Config::parse_env_for_tests([database, ("SERVE_STANDALONE", value)]);
+        assert!(
+            !Config::parse_env_for_tests([database])
+                .unwrap()
+                .worlds
+                .serve_standalone
+        );
+        assert!(with_env("true").unwrap().worlds.serve_standalone);
+        assert!(!with_env("false").unwrap().worlds.serve_standalone);
+        for invalid in ["", "1", "TRUE", "typo"] {
+            assert!(with_env(invalid).is_err(), "{invalid:?}");
+        }
+        assert!(
+            parse(&[
+                "x",
+                "--database-url=postgres:///catalyst",
+                "--serve-standalone"
+            ])
+            .unwrap()
+            .worlds
+            .serve_standalone
+        );
+    }
+
+    #[test]
     fn wert_sign_requests_per_minute_defaults_to_ten_and_must_be_positive() {
         let vars = [("DATABASE_URL", "postgres:///catalyst")];
         let default = Config::parse_env_for_tests(vars).unwrap();
@@ -895,6 +945,7 @@ mod tests {
         "SIGNING_KEY",
         "SLACK_WEBHOOK",
         "PLACES_MODERATION_WEBHOOK",
+        "PLACES_INGESTION_WEBHOOK",
         "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_5",
         "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_10",
         "REWARDS_API_KEY_BY_REFERRAL_INVITED_USERS_20",

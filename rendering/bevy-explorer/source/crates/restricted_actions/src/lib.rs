@@ -35,11 +35,12 @@ use common::{
         EntityDefinitionResponse, PortableLocation, RPCSendableMessage, ReadFileResponse, RpcCall,
         RpcCallEvent, RpcEventSender, RpcOrigin, RpcResultSender, SpawnResponse,
     },
+    runtime_analytics::LoadingEvent,
     sets::SceneSets,
     structs::{
         server_mode, AvatarDynamicState, CurrentRealm, EngineMovementControl, PermissionType,
         PlayerAddress, PlayerTeleported, PreviewCommand, PreviewMode, PrimaryCamera, PrimaryUser,
-        ReturnedToWorld, SceneMeta, StartupScene, StartupScenes, ZOrder,
+        SceneMeta, StartupScene, StartupScenes, ZOrder,
     },
     util::{AsH160, TaskCompat, TaskExt, UrlLoopbackExt},
 };
@@ -80,7 +81,9 @@ use serde_json::{json, Value};
 use system_bridge::SystemApi;
 use teleport::handle_out_of_world;
 use ui_core::button::DuiButton;
-use user_input::avatar_movement::{ActivePlayerComponent, AvatarMovement, AvatarMovementInfo};
+use user_input::avatar_movement::{
+    ActivePlayerComponent, AvatarMovement, AvatarMovementInfo, MAX_SCENE_SPEED,
+};
 use wallet::{browser_auth::remote_send_async, sign_request, Wallet};
 
 pub struct RestrictedActionsPlugin;
@@ -88,7 +91,7 @@ pub struct RestrictedActionsPlugin;
 impl Plugin for RestrictedActionsPlugin {
     fn build(&self, app: &mut App) {
         app.add_event::<RpcCallEvent>();
-        app.add_event::<ReturnedToWorld>();
+        app.add_event::<LoadingEvent>();
         app.add_systems(
             Update,
             (
@@ -146,10 +149,21 @@ impl Plugin for RestrictedActionsPlugin {
     }
 }
 
+/// Horizontal travel, in metres, below which a timed move keeps the avatar's facing.
+const MIN_FACED_TRAVEL: f32 = 1e-3;
+
 /// The kind of active player move, each with its own completion and cancellation semantics.
 enum PlayerMoveKind {
     /// Physics-suppressed linear interpolation from `from` to `target` over `duration` seconds.
-    Interpolate { from: Vec3, duration: f32 },
+    /// The avatar faces its travel for the move and turns to `arrival_rotation` when it arrives.
+    /// `velocity` is what the move reports while it runs: its travel over its duration, each of
+    /// the horizontal and the vertical part at most `MAX_SCENE_SPEED`.
+    Interpolate {
+        from: Vec3,
+        duration: f32,
+        velocity: Vec3,
+        arrival_rotation: Option<Quat>,
+    },
     /// Movement-scene-driven walk to `target`; the engine broadcasts the target each frame and
     /// waits for the movement scene to confirm completion via `AvatarMovement::walk_success`.
     Walk {
@@ -205,18 +219,29 @@ impl PendingPlayerMove {
     }
 }
 
+/// A timed move ends, however it does: it gives avatar physics back and takes away the velocity
+/// it wrote, so nothing reads the move's speed at the place the avatar stopped.
+fn release_timed_move(
+    dynamics: &mut AvatarDynamicState,
+    movement_control: &mut EngineMovementControl,
+) {
+    movement_control
+        .suppress_avatar_physics
+        .remove("player_move");
+    dynamics.velocity = Vec3::ZERO;
+}
+
 fn cancel_active_move(
     commands: &mut Commands,
     entity: Entity,
     active: &ActivePlayerMove,
+    dynamics: &mut AvatarDynamicState,
     movement_control: &mut EngineMovementControl,
     movement_info: &mut AvatarMovementInfo,
 ) {
     active.response.send(false);
     if matches!(active.kind, PlayerMoveKind::Interpolate { .. }) {
-        movement_control
-            .suppress_avatar_physics
-            .remove("player_move");
+        release_timed_move(dynamics, movement_control);
     }
     movement_info.0.walk_target = None;
     movement_info.0.walk_threshold = None;
@@ -393,6 +418,7 @@ fn apply_player_move(
             commands,
             player_entity,
             active,
+            &mut dynamics,
             movement_control,
             movement_info,
         );
@@ -407,6 +433,14 @@ fn apply_player_move(
             camera_rotation,
             origin,
         } => {
+            // The facing the request asks for: applied at once by a teleport, on arrival by a
+            // timed move.
+            let requested_rotation = looking_at.map(|looking_at| {
+                Transform::IDENTITY
+                    .looking_at((looking_at - target) * Vec3::new(1.0, 0.0, 1.0), Vec3::Y)
+                    .rotation
+            });
+
             if let Some(d) = duration {
                 let d = d.max(f32::EPSILON);
                 let from = player_transform.translation;
@@ -414,11 +448,30 @@ fn apply_player_move(
                 movement_control
                     .suppress_avatar_physics
                     .insert("player_move");
+                // A move with no horizontal travel has no direction to face.
+                let travel = (world_target - from) * Vec3::new(1.0, 0.0, 1.0);
+                if travel.length_squared() > MIN_FACED_TRAVEL * MIN_FACED_TRAVEL {
+                    player_transform.look_to(travel, Vec3::Y);
+                }
+                // A move faster than a scene's own velocity may move the player still arrives on
+                // time, and reports that cap. The speed is capped before it scales the direction,
+                // so the shortest duration cannot overflow it.
+                let rise = ((world_target.y - from.y) / d).clamp(-MAX_SCENE_SPEED, MAX_SCENE_SPEED);
+                let velocity = travel.normalize_or_zero()
+                    * (travel.length() / d).min(MAX_SCENE_SPEED)
+                    + Vec3::Y * rise;
+                // `update_player_move` reports the move's own velocity from its first step.
+                dynamics.velocity = Vec3::ZERO;
                 commands.entity(player_entity).try_insert(ActivePlayerMove {
                     target: world_target,
                     elapsed: 0.0,
                     response: response.unwrap(),
-                    kind: PlayerMoveKind::Interpolate { from, duration: d },
+                    kind: PlayerMoveKind::Interpolate {
+                        from,
+                        duration: d,
+                        velocity,
+                        arrival_rotation: requested_rotation,
+                    },
                 });
             } else {
                 player_transform.translation = world_target;
@@ -431,34 +484,28 @@ fn apply_player_move(
                 if let Some(r) = response {
                     r.send(true);
                 }
-            }
 
-            if let Some(looking_at) = looking_at {
-                let rotation = Transform::IDENTITY
-                    .looking_at((looking_at - target) * Vec3::new(1.0, 0.0, 1.0), Vec3::Y)
-                    .rotation;
-                dynamics.velocity =
-                    rotation * player_transform.rotation.inverse() * dynamics.velocity;
-                player_transform.rotation = rotation;
-                // Hold this imposed facing against the scene-driven orientation pipeline:
-                // ignore any AvatarMovement initiated up to now, giving the controller
-                // scene time to read the new transform and echo the facing back. Without
-                // this, the next apply_movement re-applies the scene's stale orientation
-                // and the avatar snaps back (e.g. a keeper placed facing the kicker).
-                movement_control.accept_movement_after = now;
+                if let Some(rotation) = requested_rotation {
+                    dynamics.velocity =
+                        rotation * player_transform.rotation.inverse() * dynamics.velocity;
+                    player_transform.rotation = rotation;
+                    // Hold this imposed facing against the scene-driven orientation pipeline:
+                    // ignore any AvatarMovement initiated up to now, giving the controller
+                    // scene time to read the new transform and echo the facing back. Without
+                    // this, the next apply_movement re-applies the scene's stale orientation
+                    // and the avatar snaps back (e.g. a keeper placed facing the kicker).
+                    movement_control.accept_movement_after = now;
+                }
             }
 
             if let Some(camera_rotation) = camera_rotation {
-                if origin.scene().is_some() {
-                    commands.send_event(RpcCallEvent {
-                        origin,
-                        call: RpcCall::MoveCamera {
-                            facing: camera_rotation,
-                        },
-                    });
-                } else {
-                    warn!("MoveTo action without scene had camera_rotation");
-                }
+                // from the move's own origin: a scene's is checked again in `move_camera`
+                commands.send_event(RpcCallEvent {
+                    origin,
+                    call: RpcCall::MoveCamera {
+                        facing: camera_rotation,
+                    },
+                });
             }
         }
 
@@ -508,6 +555,7 @@ pub fn update_player_move(
         (
             Entity,
             &mut Transform,
+            &mut AvatarDynamicState,
             &mut ActivePlayerMove,
             Ref<ActivePlayerComponent<AvatarMovement>>,
         ),
@@ -517,7 +565,8 @@ pub fn update_player_move(
     mut movement_control: ResMut<EngineMovementControl>,
     mut movement_info: ResMut<AvatarMovementInfo>,
 ) {
-    let Ok((entity, mut transform, mut active, movement)) = player.single_mut() else {
+    let Ok((entity, mut transform, mut dynamics, mut active, movement)) = player.single_mut()
+    else {
         movement_info.0.walk_target = None;
         movement_info.0.walk_threshold = None;
         return;
@@ -526,7 +575,12 @@ pub fn update_player_move(
     active.elapsed += time.delta_secs();
 
     match &active.kind {
-        PlayerMoveKind::Interpolate { from, duration } => {
+        PlayerMoveKind::Interpolate {
+            from,
+            duration,
+            velocity,
+            arrival_rotation,
+        } => {
             // Cancel if the scene movement controller asserts a new non-zero x/z velocity or jump.
             // Skip the first tick (elapsed just became > 0) to avoid cancelling immediately.
             if active.elapsed > time.delta_secs() && movement.is_changed() {
@@ -534,9 +588,7 @@ pub fn update_player_move(
                 if v.x != 0.0 || v.z != 0.0 || v.y.abs() > 2.0 {
                     debug!("player interpolation cancelled by scene movement controller: {v}");
                     active.response.send(false);
-                    movement_control
-                        .suppress_avatar_physics
-                        .remove("player_move");
+                    release_timed_move(&mut dynamics, &mut movement_control);
                     commands.entity(entity).remove::<ActivePlayerMove>();
                     return;
                 }
@@ -548,11 +600,25 @@ pub fn update_player_move(
             if t >= 1.0 {
                 debug!("player interpolation complete");
                 active.response.send(true);
-                movement_control
-                    .suppress_avatar_physics
-                    .remove("player_move");
+                release_timed_move(&mut dynamics, &mut movement_control);
                 movement_control.deliberate_penetration = true;
+                if let Some(rotation) = arrival_rotation {
+                    transform.rotation = *rotation;
+                }
+                // Hold the facing the move leaves against the controller's ticks sent before
+                // now, as a teleport's facing is held: one of them may predate the move.
+                movement_control.accept_movement_after = time.elapsed_secs_f64();
                 commands.entity(entity).remove::<ActivePlayerMove>();
+            } else {
+                // The suppression leaves the avatar's velocity to this move: its horizontal
+                // travel, which is what other clients are sent. A rise is no jump, so it adds
+                // nothing there.
+                dynamics.velocity = *velocity * Vec3::new(1.0, 0.0, 1.0);
+                // The controller scene is told the velocity applied, the rise included, with no
+                // requested velocity beside it: it animates the move and publishes none of it.
+                movement_info.0.actual_velocity = Some(
+                    dcl_component::proto_components::common::Vector3::world_vec_from_vec3(velocity),
+                );
             }
         }
 
@@ -607,30 +673,32 @@ pub fn update_player_move(
     }
 }
 
+/// Turns the player camera as a `MoveCamera` asks: from a scene the player stands in, or from the
+/// engine (the console's `/move_player_to --camera-target`).
 pub fn move_camera(
     mut events: EventReader<RpcCallEvent>,
     mut camera: Query<&mut PrimaryCamera>,
     player: Query<(&Transform, Entity), With<PrimaryUser>>,
     containing_scene: ContainingScene,
 ) {
-    for (root, facing) in events.read().filter_map(|ev| match (&ev.origin, &ev.call) {
-        (RpcOrigin::Scene { entity: scene, .. }, RpcCall::MoveCamera { facing }) => {
-            Some((scene, facing))
-        }
+    for (origin, facing) in events.read().filter_map(|ev| match &ev.call {
+        RpcCall::MoveCamera { facing } => Some((&ev.origin, facing)),
         _ => None,
     }) {
-        if !player
-            .single()
-            .ok()
-            .is_some_and(|(_, e)| containing_scene.get(e).contains(root))
-        {
-            warn!("invalid camera move request from non-containing scene");
-            warn!("request from {root:?}");
-            warn!(
-                "containing scenes {:?}",
-                player.single().map(|(_, p)| containing_scene.get(p))
-            );
-            return;
+        if let Some(root) = origin.scene() {
+            if !player
+                .single()
+                .ok()
+                .is_some_and(|(_, e)| containing_scene.get(e).contains(&root))
+            {
+                warn!("invalid camera move request from non-containing scene");
+                warn!("request from {root:?}");
+                warn!(
+                    "containing scenes {:?}",
+                    player.single().map(|(_, p)| containing_scene.get(p))
+                );
+                continue;
+            }
         }
 
         let (yaw, pitch, roll) = facing.to_euler(EulerRot::YXZ);
@@ -3598,6 +3666,117 @@ mod signed_fetch_body_tests {
         assert_eq!(signed_fetch_tld("decentraland.zone"), "zone");
         assert_eq!(signed_fetch_tld("decentraland.today"), "today");
         assert_eq!(signed_fetch_tld("custom.example"), "org");
+    }
+}
+
+#[cfg(test)]
+mod player_move_tests {
+    use std::{f32::consts::FRAC_PI_2, time::Duration};
+
+    use bevy::time::{TimePlugin, TimeUpdateStrategy};
+    use common::structs::{AppConfig, PermissionUsed, PrimaryPlayerRes};
+    use scene_runner::{
+        initialize_scene::{LiveScenes, PortableScenes, ScenePointers},
+        permissions::PermissionManager,
+    };
+    use user_input::avatar_movement::FromConfig;
+
+    use super::*;
+
+    mod timed;
+
+    /// The length of a frame, in seconds.
+    const FRAME: f32 = 0.02;
+
+    /// The move, its steps and the camera turn it asks for, in the plugin's order, with a player
+    /// at the origin and its camera. Frames last [`FRAME`]; the first has no elapsed time.
+    fn app() -> (App, Entity, Entity) {
+        let mut app = App::new();
+        app.add_plugins(TimePlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                FRAME,
+            )))
+            .add_event::<RpcCallEvent>()
+            .add_event::<PlayerTeleported>()
+            .add_event::<PermissionUsed>()
+            .init_resource::<AppConfig>()
+            .init_resource::<CurrentRealm>()
+            .init_resource::<PermissionManager>()
+            .init_resource::<ScenePointers>()
+            .init_resource::<LiveScenes>()
+            .init_resource::<PortableScenes>()
+            .init_resource::<EngineMovementControl>()
+            .init_resource::<AvatarMovementInfo>()
+            .add_systems(
+                Update,
+                (
+                    handle_player_move_requests,
+                    update_player_move.after(handle_player_move_requests),
+                    move_camera.after(handle_player_move_requests),
+                ),
+            );
+        let player = app
+            .world_mut()
+            .spawn((
+                PrimaryUser::default(),
+                Transform::default(),
+                GlobalTransform::default(),
+                AvatarDynamicState::default(),
+                ActivePlayerComponent::<AvatarMovement>::from_config(&default()),
+            ))
+            .id();
+        app.insert_resource(PrimaryPlayerRes(player));
+        let camera = app.world_mut().spawn(PrimaryCamera::default()).id();
+        (app, player, camera)
+    }
+
+    /// A camera turn from a scene the player is not in.
+    fn turn_from_elsewhere(app: &mut App) {
+        let elsewhere = app.world_mut().spawn_empty().id();
+        app.world_mut().send_event(RpcCallEvent {
+            origin: RpcOrigin::Scene {
+                entity: elsewhere,
+                hash: "elsewhere".into(),
+            },
+            call: RpcCall::MoveCamera {
+                facing: Quat::from_rotation_y(1.0),
+            },
+        });
+    }
+
+    #[test]
+    fn the_engine_moves_the_player_and_turns_its_camera_as_a_scene_does() {
+        let (mut app, player, camera) = app();
+        // a scene the player is not in may not turn the camera; the engine's turn still lands
+        turn_from_elsewhere(&mut app);
+        let (response, mut moved) = RpcResultSender::<bool>::channel();
+        app.world_mut()
+            .send_event(RpcCallEvent::engine(RpcCall::move_player(
+                [8.0, 0.0, 8.0],
+                Some([18.0, 0.0, 8.0]),
+                Some([8.0, 0.0, 18.0]),
+                None,
+                Some(response),
+            )));
+        app.update();
+
+        assert_eq!(moved.poll_once(), Ok(Some(true)));
+        let transform = app.world().get::<Transform>(player).unwrap();
+        assert_eq!(transform.translation, Vec3::new(8.0, 0.0, -8.0));
+        // the avatar faces its own target, north
+        let facing = transform.forward().as_vec3();
+        assert!(facing.distance(Vec3::NEG_Z) < 1e-5, "{facing}");
+        // the camera looks east, level
+        let primary = app.world().get::<PrimaryCamera>(camera).unwrap();
+        assert!((primary.yaw + FRAC_PI_2).abs() < 1e-5, "{}", primary.yaw);
+        assert!(primary.pitch.abs() < 1e-5, "{}", primary.pitch);
+
+        // alone in its frame, the refused turn leaves the camera as it is
+        turn_from_elsewhere(&mut app);
+        app.update();
+        let primary = app.world().get::<PrimaryCamera>(camera).unwrap();
+        assert!((primary.yaw + FRAC_PI_2).abs() < 1e-5, "{}", primary.yaw);
+        assert!(primary.pitch.abs() < 1e-5, "{}", primary.pitch);
     }
 }
 

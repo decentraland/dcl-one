@@ -151,7 +151,7 @@ export async function authorizeUsdCreditGroup(
   const beforeSend = named ? lastCheck(named, review) : undefined;
   return client.authorizations.authorizeGroup(
     { items: lines, source, ...(named ? { operationId: named.operationId } : {}) },
-    session || beforeSend ? { ...(session ? { metadata: session } : {}), ...(beforeSend ? { beforeSend } : {}) } : undefined,
+    { ...(session ? { metadata: session } : {}), ...(beforeSend ? { beforeSend } : {}), review },
   );
 }
 
@@ -201,7 +201,7 @@ export async function authorizeUsdCredit(
   assertReviewLive(review);
   if (opts.named) assertOperationId(opts.named.operationId);
   const beforeSend = opts.named ? lastCheck(opts.named, review) : undefined;
-  const signed = opts.session || beforeSend ? { ...(opts.session ? { metadata: opts.session } : {}), ...(beforeSend ? { beforeSend } : {}) } : undefined;
+  const signed = { ...(opts.session ? { metadata: opts.session } : {}), ...(beforeSend ? { beforeSend } : {}), review };
   return client.authorizations.authorize({
     usdPriceCents,
     ...(opts.tradeId ? { tradeId: opts.tradeId } : {}),
@@ -288,9 +288,10 @@ export async function fetchUserPurchases(
 }
 
 /**
- * credits-server's own pack-order vocabulary: `initiated` (checkout opened, nobody paid, still
- * payable), `processing`/`crediting` (money in, credits not yet in the balance), `credited`, `failed`,
- * `abandoned` (retired unpaid).
+ * Pack-order statuses accepted by Shop. In order status reads, Catalyst uses `processing`
+ * for unsettled orders, including unpaid ones. `initiated` remains payable. A provider returning
+ * `crediting` has confirmed payment and is still granting Credits. `credited`, `failed`, and
+ * `abandoned` end the order.
  */
 export type CreditOrderStatus = "initiated" | "processing" | "crediting" | "credited" | "failed" | "abandoned";
 
@@ -359,7 +360,9 @@ export async function resumeCreditOrder(orderId: string, client: ShopClient): Pr
   } catch (e) {
     if (!isShopApiError(e) || (e as ShopApiError).status !== 409) return { kind: "unavailable" };
     const status = obj((e as ShopApiError).body)?.status;
-    if (status === "processing" || status === "crediting" || status === "credited") return { kind: "paid" };
+    if (status === "crediting" || status === "credited") return { kind: "paid" };
+    // A provider can complete the checkout while its payment is still processing.
+    if (status === "processing") return { kind: "unavailable" };
     return typeof status === "string" && status ? { kind: "expired" } : { kind: "unavailable" };
   }
 }

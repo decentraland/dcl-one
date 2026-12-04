@@ -12,6 +12,7 @@ import {
   PlaceGrid,
   PlacesMessage,
   PlacesPage,
+  Toast,
   type PlaceCardData,
   type PlaceCardLabels,
 } from "@dcl/one-ui";
@@ -42,6 +43,7 @@ import { dappsFlagsAnswer, isUnread } from "@/data/lib/feature-flags.server";
 import { openSignIn } from "@/features/components/auth/signin-store";
 import { detectPlatform, type DetectedPlatform } from "@/features/download/options";
 import { modalPlace, placeCard, placeJumpIn, type CreatorProfiles } from "@/features/places/cards";
+import { PlaceCardActions, type ActionNotice } from "@/features/places/PlaceCardActions";
 import { PLACES_PAGE_VIEW } from "@/features/places/page-view";
 import { useBrowsePlaces, useLiveRail, useMemberPlaces, usePlaceCreators } from "@/features/places/hooks";
 
@@ -241,6 +243,14 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
 
   const auth = useAuth();
   const identity = auth.isConnected ? auth.identity : null;
+  const [notice, setNotice] = useState<(ActionNotice & { id: number }) | null>(null);
+  const nextNotice = useRef(0);
+  function showNotice(message: ActionNotice) {
+    setNotice({ ...message, id: ++nextNotice.current });
+  }
+  const renderActions = (card: PlaceCardData, reached: boolean, knownFavorite = false) => (
+    <PlaceCardActions key={identity?.signer.toLowerCase() ?? "guest"} card={card} identity={identity} reached={reached} knownFavorite={knownFavorite} onNotice={showNotice} />
+  );
 
   // A document the server answered 503 shows the error at once for the view it was asked for; Retry, not
   // hydration, reads that feed again, and any other category or search reads normally.
@@ -386,6 +396,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
               cards={liveCards}
               cardLabels={CARD_LABELS}
               labels={{ previous: "Previous live places", next: "More live places", goTo: (n, title) => `Show ${title} (${n})` }}
+              renderActions={renderActions}
               onOpen={onOpenLive}
               onJumpIn={onJumpIn}
             />
@@ -410,6 +421,12 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
           {view.section === "all" ? exploreResults() : memberResults()}
         </ExploreBand>
       </PlacesPage>
+      <Toast role="status" aria-label="Place action confirmation" variant="confirmation" messageKey={notice?.id} onClose={() => setNotice(null)}>
+        {notice && !notice.error && <span key={notice.id}>{notice.message}</span>}
+      </Toast>
+      <Toast role="alert" aria-label="Place action error" variant="error" messageKey={notice?.id} onClose={() => setNotice(null)}>
+        {notice?.error && <span key={notice.id}>{notice.message}</span>}
+      </Toast>
       {modal ? (
         <JumpInModal
           place={modalPlace(modal.place, modal.card, window.location.origin)}
@@ -433,7 +450,7 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     if (!browse.rows.length && !browse.hasNextPage) return <PlacesMessage message={COPY.empty} />;
     return (
       <>
-        <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={BAND_LABELS.sections.all} onOpen={onOpen} onJumpIn={onJumpIn} />
+        <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={BAND_LABELS.sections.all} renderActions={renderActions} onOpen={onOpen} onJumpIn={onJumpIn} />
         {browse.isFetchNextPageError ? (
           <PlacesMessage tone="alert" message={COPY.error} action={{ label: COPY.retry, onClick: () => void browse.fetchNextPage() }} />
         ) : (
@@ -466,6 +483,6 @@ function PlacesExplorer({ loaderSid, loaderPlatform, unavailable, liveMinUsers }
     }
     if (member.isPending) return <PlaceGrid cards={[]} skeletons={SKELETONS} labels={CARD_LABELS} label={label} />;
     if (!sectionCards.length) return <PlacesMessage message={favourites ? COPY.emptyFavourites : COPY.emptyMine} />;
-    return <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={label} onOpen={onOpenMember} onJumpIn={onJumpIn} />;
+    return <PlaceGrid cards={sectionCards} labels={CARD_LABELS} label={label} renderActions={(card, reached) => renderActions(card, reached, favourites)} onOpen={onOpenMember} onJumpIn={onJumpIn} />;
   }
 }

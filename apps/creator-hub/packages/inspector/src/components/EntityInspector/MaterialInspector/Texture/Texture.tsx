@@ -80,7 +80,7 @@ const TextureInspector = withSdk<Props>(({ label, texture, files, getInputProps 
       {type.value === Texture.TT_VIDEO_TEXTURE && videoPlayerOptions.length > 0 ? (
         <Dropdown
           label="Video Source Entity"
-          placeholder="Select a Video Player Entity"
+          placeholder="Select an entity"
           options={videoPlayerOptions}
           value={getTextureProps('videoPlayerEntity').value}
           searchable
