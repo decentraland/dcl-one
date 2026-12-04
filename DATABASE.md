@@ -4900,6 +4900,72 @@ Grouping by the network adds a leading sort key and nothing else. On the
 production-shaped catalogue fixture, the unified and related plans kept their
 nodes, sort methods and memory.
 
+## Shop open-trade feeds that name no contract
+
+Workload: the Shop's default feeds, newest first and one row per item
+(`/v3/catalog/unified?groupBy=item`, with and without `listingType=primary`,
+for all items, wearables and emotes), and the Sites newest and deals rails.
+They are the Shop's first page in world and on the web, and the feed warmer
+reads the six default feeds every minute. Each read builds the
+`unified_trades` CTE for the trade kinds it lists and the received payments
+its branches take (`shop_queries::trades_read_by`): USD-pegged MANA for the
+native branch, MANA for the legacy one, item orders only unless the read
+includes legacy resales.
+
+The CTE starts from the open trades of each kind it reads, not from every
+trade's received asset:
+
+- `idx_trades_type_expires` on `shop.trades (type, expires_at)` finds the
+  unexpired trades of one kind. A read of item orders starts there.
+- A read of both kinds reads each kind's live trades apart, as two disjoint
+  `UNION ALL` arms with that kind's reads. An NFT-order arm whose reads take
+  only USD-pegged MANA starts from `idx_trade_assets_received_usd` on
+  `shop.trade_assets (trade_id) WHERE direction = 'received' AND asset_type = 2`.
+  Every received USD-pegged payment is in it, including the item orders' ones,
+  which the arm then leaves out by kind. The listing legs read both kinds at
+  once, with each kind's reads.
+- The listable check reads each served network's `trade_events` cursor, and
+  whether its log holds an event past the fold, once per statement
+  (`unified_trade_cursors`, a materialized CTE). Both depend on the cursor
+  alone.
+
+Invariants:
+
+- The rows are those of one read over both kinds with one reads predicate:
+  the arms split by `type`, and each kind's reads are that predicate with the
+  kind fixed. The `catalog` test
+  `the_open_trades_are_the_same_rows_for_every_read` compares the CTE with its
+  previous build for every listing type, reads and contract scope, live and
+  with the listing legs, built or not.
+- Reads that name contracts keep starting from
+  `idx_trade_assets_sent_contract`. On the measured copy, the LAND map, a
+  contract-scoped catalogue read, trending's enrichment and the
+  `/v3/catalog/items` reads kept their plans and buffers with both indexes.
+- An expired trade stays in `idx_trades_type_expires` until it is deleted. A
+  feed reads the unexpired ones only, so the range grows with the trades of
+  its kind that have not expired yet, cancelled and sold ones included.
+- Write cost: each trade inserted adds one entry to
+  `idx_trades_type_expires`, and each received USD-pegged payment one to
+  `idx_trade_assets_received_usd`. Neither column changes after insert.
+
+Measurements are in [METRICS.md](METRICS.md#open-trade-index-and-per-kind-reads-2026-12-04).
+
+The object pass builds both indexes in the migrate transaction, so the trades
+mirror's writes to `shop.trades` and `shop.trade_assets` wait for the builds.
+To build them outside that window, run beforehand, with the same definitions as
+`schemas/30_shop.sql`:
+
+```sql
+CREATE INDEX CONCURRENTLY idx_trades_type_expires
+    ON shop.trades (type, expires_at);
+CREATE INDEX CONCURRENTLY idx_trade_assets_received_usd
+    ON shop.trade_assets (trade_id) WHERE direction = 'received' AND asset_type = 2;
+```
+
+The object pass creates only objects the database lacks, so it then skips the
+indexes. A failed concurrent build leaves an invalid index of that name: drop
+it before retrying.
+
 ## Camera reel World gallery lookup
 
 World gallery requests resolve a name to scene IDs before reading public photos.
