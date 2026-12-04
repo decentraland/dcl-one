@@ -1552,10 +1552,12 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     feet, where unity-explorer's starts at the ground a cast finds under the animated foot.
 - **The glider's wind is points without trails.** The movement scene throws the local player's
   glider wind with the SDK `ParticleSystem` (`movement-scene/src/locomotion-vfx.ts`), unity-explorer's
-  rate, speed, size and lifetime (10 a second, 5 m/s, 0.09 m, 1.6 s) along a 2 m line across the
-  avatar. Differences:
+  rate, speed and sizes (10 a second, 5 m/s, 0.05 to 0.09 m) along a 3.5 m line across the avatar,
+  in local space as unity-explorer's are. Differences:
   - unity-explorer draws only the particles' trails; the SDK particle system has no trails, so the
     wind is soft dots that fade out over their life.
+  - A particle system has one lifetime: the points live 1.2 s, where unity-explorer's live 0.8 to
+    1.6 s. They start half opaque and fade out, where unity-explorer's fade in to about half and out.
   - The wind blows above 1 m/s across the ground, not 1 m/s in any direction, so a glider sinking
     straight down throws none.
   - The emitter sits 2 m above the avatar's feet and throws straight back, not from the glider

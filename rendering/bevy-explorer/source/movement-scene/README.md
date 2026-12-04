@@ -83,8 +83,10 @@ movement model:
   steps; on stairs the lower foot is the back one, and a step that picks the foot that puffed last
   while its emitter still plays is dropped.
 - wind 2 m above the feet while the avatar glides faster than 1 m/s across the ground: one looping
-  emitter on an entity attached to the avatar's position throws points back from a 2 m line across
-  the avatar. Once the wind stops, the emitter plays on until its last particles are gone (1.6 s),
+  emitter on an entity attached to the avatar's position throws points of 0.05 to 0.09 m back at
+  5 m/s from a 3.5 m line across the avatar, half opaque and fading out over 1.2 s. They move with
+  the avatar (local space), so while it glides they hang nearly still in the air behind it. Once
+  the wind stops, the emitter plays on until its last particles are gone (1.2 s),
   then stops.
 
 A puff of dust is two particles and three more at even odds each, of 0.06 to 0.22 m, thrown at 2

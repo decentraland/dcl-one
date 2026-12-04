@@ -8,8 +8,8 @@ import { Quaternion, Vector3 } from '@dcl/sdk/math'
 import { AnimationParameters } from '../src/animation-parameters'
 import {
   ANKLE_HEIGHT, BurstEmitters, BurstPool, DUST, DUST_INTERVAL, Emitter, FOOT_DUST, FootDust, Glide, GLIDER_RIBBONS,
-  GLIDER_WING_HEIGHT, GliderRibbons, GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents, MovementTick,
-  movementTick, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, Wind,
+  GLIDER_WIND, GLIDER_WING_HEIGHT, GliderRibbons, GliderWind, LocomotionVfx, MovementEventDetector, MovementEvents,
+  MovementTick, movementTick, PublishedAnimation, RING, RING_TEXTURE, RING_TEXTURE_PEAK, Wind,
 } from '../src/locomotion-vfx'
 import { LOCOMOTION } from '../src/character-animator'
 import { DT, Player } from './player'
@@ -325,7 +325,7 @@ function windOf(wind: GliderWind): 'stopped' | 'emitting' | 'fading' {
   return active === true ? 'emitting' : 'fading'
 }
 
-test("the glider wind loops at the wing, behind the avatar, on an entity attached to the avatar's position", () => {
+test("the glider wind loops 2 m above the feet, behind the avatar, on an entity attached to the avatar's position", () => {
   const wind = new GliderWind()
   wind.init()
   const { parent, position, rotation } = Transform.get(wind.emitter!)
@@ -335,8 +335,18 @@ test("the glider wind loops at the wing, behind the avatar, on an entity attache
   assert.ok(Vector3.distance(throws, Vector3.Backward()) < 1e-6, 'it throws the wind back')
   const particles = ParticleSystem.get(wind.emitter!)
   assert.equal(particles.loop, true)
-  assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_WORLD)
+  assert.equal(particles.simulationSpace, PBParticleSystem_SimulationSpace.PSS_LOCAL, 'it moves with the avatar')
   assert.equal(windOf(wind), 'stopped', 'it waits stopped')
+})
+
+test('the glider wind: 0.05 to 0.09 m points from a 3.5 m line, 10 a second, living 1.2 s from half opaque', () => {
+  assert.equal(GLIDER_WIND.rate, 10)
+  assert.deepEqual(GLIDER_WIND.initialSize, { start: 0.05, end: 0.09 })
+  assert.equal(GLIDER_WIND.lifetime, 1.2)
+  assert.equal(GLIDER_WIND.colorOverTime?.start?.a, 0.53)
+  assert.equal(GLIDER_WIND.colorOverTime?.end?.a, 0)
+  assert.ok(GLIDER_WIND.shape?.$case === 'box')
+  assert.equal(GLIDER_WIND.shape.box.size?.x, 3.5)
 })
 
 test('the glider wind blows only while the avatar glides faster than 1 m/s across the ground', () => {
@@ -356,11 +366,11 @@ test('once the glider wind stops blowing, its emitter plays on until its last pa
   const wind = new GliderWind()
   wind.init()
   wind.update(1, true, 6)
-  wind.update(10, true, 0.5) // too slow: the last particles leave now and live 1.6 s
+  wind.update(10, true, 0.5) // too slow: the last particles leave now and live 1.2 s
   assert.equal(windOf(wind), 'fading')
-  wind.update(11.59, false, 0)
+  wind.update(11.19, false, 0)
   assert.equal(windOf(wind), 'fading')
-  wind.update(11.6, false, 0)
+  wind.update(11.2, false, 0)
   assert.equal(windOf(wind), 'stopped')
   wind.update(12, true, 6)
   assert.equal(windOf(wind), 'emitting', 'it blows again')

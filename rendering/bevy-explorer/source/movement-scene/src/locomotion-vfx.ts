@@ -319,20 +319,22 @@ export const GLIDER_WIND_SPEED = 1;
 // m: the emitter's height above the feet.
 export const GLIDER_WING_HEIGHT = 2;
 
-// Points of 0.09 m thrown back at 5 m/s, 10 a second, from a line 2 m long across the avatar, living 1.6 s.
+// Points of 0.05 to 0.09 m thrown back at 5 m/s, 10 a second, from a line 3.5 m long across the avatar, living 1.2 s
+// and fading from half opaque. They move with the avatar (local space): while it glides at about 5 m/s they hang
+// nearly still in the air behind it.
 export const GLIDER_WIND: PBParticleSystem = {
   rate: 10,
   loop: true,
   maxParticles: 16,
-  lifetime: 1.6,
-  initialSize: { start: 0.09, end: 0.09 },
+  lifetime: 1.2,
+  initialSize: { start: 0.05, end: 0.09 },
   initialVelocitySpeed: { start: 5, end: 5 },
-  colorOverTime: { start: Color4.White(), end: Color4.create(1, 1, 1, 0) },
+  colorOverTime: { start: Color4.create(1, 1, 1, 0.53), end: Color4.create(1, 1, 1, 0) },
   texture: SOFT_DOT,
   blendMode: PBParticleSystem_BlendMode.PSB_ALPHA,
-  simulationSpace: PBParticleSystem_SimulationSpace.PSS_WORLD,
+  simulationSpace: PBParticleSystem_SimulationSpace.PSS_LOCAL,
   // a box throws along the emitter's forward
-  shape: { $case: 'box', box: { size: { x: 2, y: 0.05, z: 0.05 } } },
+  shape: { $case: 'box', box: { size: { x: 3.5, y: 0.05, z: 0.05 } } },
 };
 // The emitter faces back: it throws the wind behind the glider.
 const BACK = Quaternion.fromEulerDegrees(0, 180, 0);
