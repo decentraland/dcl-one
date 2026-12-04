@@ -24,9 +24,9 @@ import { openPassport } from '../profile/Passport'
 import { useSession } from '../session/SessionContext'
 import { useProfile } from '../session/profileStore'
 import { compactNumber, creatorFallback, isWorldPlace, likeRateText, updatedText } from './placeDetailFormat'
-import { PlaceActionButtons, PlaceJumpIn, usePlaceActions, type DetailPlace } from './PlaceActions'
+import { canJumpToPlace, PlaceActionButtons, PlaceJumpIn, usePlaceActions, type DetailPlace } from './PlaceActions'
 import styles from './PlaceDetail.module.css'
-import { Button, MaskIcon } from '@dcl/one-ui'
+import { Button, JumpInCTA, MaskIcon } from '@dcl/one-ui'
 
 export type { DetailPlace }
 
@@ -148,7 +148,7 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
         <div className={styles.row}>
           <PlaceActionButtons actions={actions} toggle={styles.toggle} share={styles.share} />
         </div>
-        <div className={styles.row}>
+        <div className={`${styles.row} ${styles.travel}`}>
           {routable &&
             (navigating ? (
               <Button appearance="hud" size="bare" radius="md" variant="navigateExit" className={`${styles.wide} ${styles.navigation}`} onClick={navigation.stop}>
@@ -160,7 +160,16 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
                 start navigation
               </Button>
             ))}
-          <PlaceJumpIn actions={actions} className={styles.wide} onJumpIn={jumpIn} />
+          {canJumpToPlace(access) && (
+            <JumpInCTA
+              size="xl"
+              label="JUMP IN"
+              aria-label={`Jump in to ${place.title}`}
+              disabled={actions.signingIn}
+              onClick={jumpIn}
+            />
+          )}
+          {access === 'password' && <PlaceJumpIn actions={actions} className={styles.wide} onJumpIn={jumpIn} />}
         </div>
       </div>
 
