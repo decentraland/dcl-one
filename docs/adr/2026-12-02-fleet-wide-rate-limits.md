@@ -35,6 +35,12 @@ capacity and refill of the in-process limiter it replaces. It has two tiers:
 A caller may refund a spend whose work did not land; the refund returns only the
 part that has not refilled.
 
+A request never waits for a second connection of the pool while it holds one. It
+spends before it takes its own connection, or on that connection outside its
+transaction (`reserve_on`, `refund_on`): a charge made inside a transaction would
+be undone with it. A refund that cannot use the request's connection runs in a
+task (`refund_in_background`).
+
 **One table for every area.** `ops` owns `ops.rate_limit_buckets`. A limit names
 its rows with a fixed scope, and the area that owns the limit owns that scope's
 keys. A leased job, `fleet-rate-limit-sweep`, deletes full buckets, which mean the
