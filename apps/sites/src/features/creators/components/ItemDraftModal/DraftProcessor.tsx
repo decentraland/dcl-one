@@ -6,6 +6,8 @@ import { track } from '@/data/lib/creators/analytics'
 import { captureError } from '@/data/lib/creators/monitoring'
 import { ItemType, hasEmptyModelMetrics, type ItemMetrics } from '@/data/lib/creators/items'
 import {
+  isDraftModelFailure,
+  isModelFailure,
   isPreviewEmpty,
   retryWhilePreviewReloads,
   toEmoteWithBlobs,
@@ -148,37 +150,40 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
     loadRef.current = { draftId: draft.id, phase: 'idle' }
   }
 
+  // A wedged or failed frame: mount a fresh one and run the draft again, once; after that the draft fails.
+  const remountOrGiveUp = (run: Run) => {
+    if (runRef.current !== run || run.done) return
+    if (run.mounts > 1) {
+      captureError(new Error('The preview did not process the model in time'), {
+        flow,
+        step: 'preview_timeout',
+        renderer,
+        itemType: draft.type
+      })
+      fail(run, 'timeout')
+      // The wedged instance would otherwise make the next draft wait out a whole budget too.
+      setMountCount(count => count + 1)
+      return
+    }
+    // A fresh run object orphans whatever the wedged iframe still owes the old one.
+    window.clearTimeout(run.retryTimer)
+    runRef.current = {
+      ...run,
+      busy: false,
+      loadPending: false,
+      attempts: 0,
+      retryTimer: 0,
+      mounts: run.mounts + 1
+    }
+    loadRef.current = { draftId: draft.id, phase: 'idle' }
+    setMountCount(count => count + 1)
+  }
+
   const watchdogRef = useRef(0)
   const armWatchdog = (budget: number) => {
     window.clearTimeout(watchdogRef.current)
     const run = runRef.current
-    watchdogRef.current = window.setTimeout(() => {
-      if (runRef.current !== run || run.done) return
-      if (run.mounts > 1) {
-        captureError(new Error('The preview did not process the model in time'), {
-          flow,
-          step: 'preview_timeout',
-          renderer,
-          itemType: draft.type
-        })
-        fail(run, 'timeout')
-        // The wedged instance would otherwise make the next draft wait out a whole budget too.
-        setMountCount(count => count + 1)
-        return
-      }
-      // A fresh run object orphans whatever the wedged iframe still owes the old one.
-      window.clearTimeout(run.retryTimer)
-      runRef.current = {
-        ...run,
-        busy: false,
-        loadPending: false,
-        attempts: 0,
-        retryTimer: 0,
-        mounts: run.mounts + 1
-      }
-      loadRef.current = { draftId: draft.id, phase: 'idle' }
-      setMountCount(count => count + 1)
-    }, budget)
+    watchdogRef.current = window.setTimeout(() => remountOrGiveUp(run), budget)
   }
 
   const attempt = () => {
@@ -300,13 +305,19 @@ export function DraftProcessor({ draft, flow, batchSize = 1, onResult, onError }
             loadRef.current.phase = 'loaded'
             attempt()
           }}
-          onError={() => {
+          onError={error => {
             const run = runRef.current
             if (run.done || startFailedRef.current) return
-            // The Bevy page reports an error once it has come up only for content it was sent: once this draft's
-            // model is on its way, the draft cannot be previewed, and the queue moves on.
             if (renderer === 'bevy') {
-              if (loadRef.current.phase !== 'idle') fail(run, 'error')
+              // An error naming this draft's model, sent in place of its LOAD, means the model cannot be loaded.
+              // One naming an earlier draft is late and belongs to it.
+              if (isDraftModelFailure(error, draft.id)) {
+                if (loadRef.current.phase !== 'idle') fail(run, 'error')
+                return
+              }
+              // Any other error once the draft is on its way (a failed profile lookup, a failed apply) is not the
+              // draft's fault, and no LOAD follows it: a fresh frame tries again.
+              if (loadRef.current.phase !== 'idle' && !isModelFailure(error)) remountOrGiveUp(run)
               return
             }
             // Unity's iframe-level errors count as attempts so a broken preview can't hang forever.

@@ -7,6 +7,8 @@ import {
   definitionToBase64,
   getPreviewZoom,
   itemToDefinition,
+  isDraftModelFailure,
+  isModelFailure,
   retryWhilePreviewReloads,
   type UnsavedFiles
 } from './preview'
@@ -222,5 +224,38 @@ describe('retryWhilePreviewReloads', () => {
     await expect(retryWhilePreviewReloads(query, { delayMs: 5, maxWaitMs: 20 })).rejects.toThrow(
       'The preview is reloading'
     )
+  })
+})
+
+describe('isDraftModelFailure', () => {
+  it("is true for the Bevy page's error about the draft's own wearable or emote model", () => {
+    expect(
+      isDraftModelFailure(
+        new Error("the requested item's model could not be loaded: urn:decentraland:off-chain:base-avatars:preview-3f2a-B1"),
+        '3f2a-b1'
+      )
+    ).toBe(true)
+    expect(
+      isDraftModelFailure(
+        new Error("the requested emote's model could not be loaded: urn:decentraland:off-chain:base-emotes:preview-draft_1"),
+        'draft_1'
+      )
+    ).toBe(true)
+  })
+
+  it("is false for another draft's model, a failed profile lookup and errors without a message", () => {
+    const other = new Error("the requested item's model could not be loaded: urn:decentraland:off-chain:base-avatars:preview-draft-1")
+    expect(isDraftModelFailure(other, 'draft-2')).toBe(false)
+    expect(isDraftModelFailure(other, 'draft')).toBe(false)
+    expect(isDraftModelFailure(new Error('profile default17: 503 Service Unavailable'), 'draft-1')).toBe(false)
+    expect(isDraftModelFailure(new Error(), 'draft-1')).toBe(false)
+    expect(isDraftModelFailure(undefined, 'draft-1')).toBe(false)
+  })
+
+  it("tells any item's failed model from other errors", () => {
+    expect(
+      isModelFailure(new Error("the requested item's model could not be loaded: urn:decentraland:off-chain:base-avatars:preview-x"))
+    ).toBe(true)
+    expect(isModelFailure(new Error('profile default17: 503 Service Unavailable'))).toBe(false)
   })
 })

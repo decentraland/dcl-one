@@ -84,6 +84,11 @@ function wearableDraft(id = 'draft-1'): PreviewDraft {
   }
 }
 
+function emoteDraft(id = 'emote-1'): PreviewDraft {
+  const file = new File([new Blob(['glb'])], 'dance.glb')
+  return { ...wearableDraft(id), type: ItemType.EMOTE, model: 'dance.glb', contents: { 'dance.glb': file } }
+}
+
 /** Plays the iframe's side of the handshake: the UPDATE with the model goes out, then a LOAD comes back. */
 async function iframeLoads() {
   const props = previewProps[previewProps.length - 1]
@@ -91,6 +96,16 @@ async function iframeLoads() {
     props.onUpdate?.()
     props.onLoad?.()
   })
+}
+
+/** The Bevy page's answer for a draft whose own model failed: an `error` naming it, and no LOAD. */
+async function bevyModelFails(draftId: string) {
+  const props = previewProps[previewProps.length - 1]
+  await act(async () =>
+    props.onError?.(
+      new Error(`the requested item's model could not be loaded: urn:decentraland:off-chain:base-avatars:preview-${draftId}`)
+    )
+  )
 }
 
 async function elapse(ms: number) {
@@ -344,17 +359,16 @@ describe('DraftProcessor', () => {
     expect(onError).not.toHaveBeenCalled()
   })
 
-  it('fails a draft at once with the invalid-model reason when the Bevy page reports a content error, and goes on under Bevy', async () => {
-    // As the page does: an `error` for the draft, then no item to measure.
+  it("fails a draft at once with the invalid-model reason when the Bevy page reports the draft's model failed, and goes on under Bevy", async () => {
     getMetrics.mockRejectedValue(new Error('No requested item is loaded'))
     const onResult = vi.fn()
     const onError = vi.fn()
     const { rerender } = render(
       <DraftProcessor draft={wearableDraft('draft-1')} flow="add_items" batchSize={2} onResult={onResult} onError={onError} />
     )
-    await iframeLoads()
-    // WearablePreview reports no failed start for an error after the page came up: only the error.
-    await act(async () => previewProps[previewProps.length - 1].onError?.(new Error('could not load the item')))
+    // As the page does: the UPDATE goes out, then an `error` naming the draft's model and no LOAD.
+    await act(async () => previewProps[previewProps.length - 1].onUpdate?.())
+    await bevyModelFails('draft-1')
 
     expect(onError).toHaveBeenCalledTimes(1)
     expect(onError).toHaveBeenCalledWith('draft-1', 'error')
@@ -368,6 +382,65 @@ describe('DraftProcessor', () => {
     expect(onResult).toHaveBeenCalledTimes(1)
     expect(onResult.mock.calls[0][0]).toBe('draft-2')
     expect(mounts).toEqual(['bevy'])
+  })
+
+  it("fails an emote draft at once when the Bevy page reports the draft's emote model failed", async () => {
+    const onError = vi.fn()
+    render(<DraftProcessor draft={emoteDraft('emote-1')} flow="add_items" onResult={vi.fn()} onError={onError} />)
+    await act(async () => previewProps[previewProps.length - 1].onUpdate?.())
+    await act(async () =>
+      previewProps[previewProps.length - 1].onError?.(
+        new Error("the requested emote's model could not be loaded: urn:decentraland:off-chain:base-emotes:preview-emote-1")
+      )
+    )
+    expect(onError).toHaveBeenCalledWith('emote-1', 'error')
+  })
+
+  it("does not fail the next draft for a late error about the previous draft's model", async () => {
+    getMetrics.mockResolvedValue(REAL_METRICS)
+    const onResult = vi.fn()
+    const onError = vi.fn()
+    const { rerender } = render(
+      <DraftProcessor draft={wearableDraft('draft-1')} flow="add_items" batchSize={2} onResult={onResult} onError={onError} />
+    )
+    await iframeLoads()
+    rerender(
+      <DraftProcessor draft={wearableDraft('draft-2')} flow="add_items" batchSize={2} onResult={onResult} onError={onError} />
+    )
+    await act(async () => previewProps[previewProps.length - 1].onUpdate?.())
+    await bevyModelFails('draft-1')
+    expect(onError).not.toHaveBeenCalled()
+
+    await act(async () => previewProps[previewProps.length - 1].onLoad?.())
+    expect(onResult.mock.calls.map(([id]) => id)).toEqual(['draft-1', 'draft-2'])
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('runs a draft again on a fresh Bevy frame, not as an invalid model, when the page reports another error (a failed profile lookup)', async () => {
+    getMetrics.mockResolvedValue(REAL_METRICS)
+    const onResult = vi.fn()
+    const onError = vi.fn()
+    render(<DraftProcessor draft={emoteDraft('emote-1')} flow="add_items" onResult={onResult} onError={onError} />)
+    await act(async () => previewProps[previewProps.length - 1].onUpdate?.())
+    await act(async () => previewProps[previewProps.length - 1].onError?.(new Error('profile default17: 503 Service Unavailable')))
+    expect(onError).not.toHaveBeenCalled()
+    expect(mounts).toEqual(['bevy', 'bevy'])
+
+    await iframeLoads()
+    expect(onResult).toHaveBeenCalledWith('emote-1', expect.anything())
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('gives up on the draft as a timeout when the fresh Bevy frame reports such an error again', async () => {
+    const onError = vi.fn()
+    render(<DraftProcessor draft={emoteDraft('emote-1')} flow="add_items" onResult={vi.fn()} onError={onError} />)
+    for (let i = 0; i < 2; i++) {
+      await act(async () => previewProps[previewProps.length - 1].onUpdate?.())
+      await act(async () => previewProps[previewProps.length - 1].onError?.(new Error('profile default17: 503 Service Unavailable')))
+    }
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith('emote-1', 'timeout')
+    expect(reportBevyFailed).not.toHaveBeenCalled()
   })
 
   it('does not fail the draft for the error that comes with a Bevy start failure: it runs again under the next renderer', async () => {
