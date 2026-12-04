@@ -458,6 +458,7 @@ CREATE TABLE credits.checkouts (
 
 -- /admin/credits/checkouts?address= and the wallet's own checkout history, newest first.
 CREATE INDEX checkouts_address_id_idx ON credits.checkouts (address, id DESC);
+CREATE INDEX checkouts_reversing_idx ON credits.checkouts (id) WHERE status = 'reversing';
 
 -- The fulfilment outbox: one row per charged UNIT (a line of qty N is N
 -- rows, one broker buy each), drained by the `credits-fulfillment` job.
