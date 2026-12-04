@@ -116,7 +116,7 @@ Some names requested in [the shared UI backlog](https://github.com/decentraland/
 
 | Requested name | Public component | Evidence |
 | --- | --- | --- |
-| JumpInButton | JumpInCTA | [JumpInCTA.figma.ts](../library/ui/components/JumpInCTA/JumpInCTA.figma.ts) maps the JumpInCTA set. |
+| JumpInButton | JumpInCTA | [JumpInCTA.figma.ts](../library/ui/components/JumpInCTA/JumpInCTA.figma.ts) maps the `jump-in-button` set. The Sites place detail uses the default appearance. Place details in Play and Explorer use the HUD appearance, with the panel’s 210 × 46 px action box and its own arrow asset. The shared button receives the place detail’s existing travel callback. Worlds that request a password keep the separate Enter Password action. |
 | SkeletonAnimation | Skeleton | [Skeleton.figma.ts](../library/ui/components/Skeleton/Skeleton.figma.ts) maps the Skeleton set. |
 | DropdownTrigger, DropdownField, DropdownSecondary, DropdownEntry, DropdownPanel | Dropdown | These names mean the parts of the web Dropdown set, not the editor's field and trigger (see below). One component draws the trigger, the option panel and its entries. [Dropdown.figma.ts](../library/ui/components/Dropdown/Dropdown.figma.ts) maps the web Dropdown set's idle, opened and blocked states; it has no separate secondary appearance. |
 | CloseCTA | CloseButton | [CloseButton.figma.ts](../library/ui/components/CloseButton/CloseButton.figma.ts) maps the CloseCTA set and [CloseButtonStyle.figma.ts](../library/ui/components/CloseButton/CloseButtonStyle.figma.ts) the Close Button set. |

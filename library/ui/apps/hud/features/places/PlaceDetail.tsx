@@ -5,6 +5,7 @@ import { useMemo, useState, useSyncExternalStore, type CSSProperties } from 'rea
 import { Avatar, openPopup } from '../../design'
 import closeIcon from '../../assets/events/close-icn-thin.png'
 import defaultPlace from '../../assets/map/panel/default-place.png'
+import jumpInIcon from '../../assets/map/panel/jump-in.png'
 import navigationIcon from '../../assets/map/panel/navigation.png'
 import parcelsIcon from '../../assets/map/panel/parcels.png'
 import playersIcon from '../../assets/map/panel/players.png'
@@ -24,9 +25,9 @@ import { openPassport } from '../profile/Passport'
 import { useSession } from '../session/SessionContext'
 import { useProfile } from '../session/profileStore'
 import { compactNumber, creatorFallback, isWorldPlace, likeRateText, updatedText } from './placeDetailFormat'
-import { PlaceActionButtons, PlaceJumpIn, usePlaceActions, type DetailPlace } from './PlaceActions'
+import { canJumpToPlace, PlaceActionButtons, PlaceJumpIn, usePlaceActions, type DetailPlace } from './PlaceActions'
 import styles from './PlaceDetail.module.css'
-import { Button, MaskIcon } from '@dcl/one-ui'
+import { Button, JumpInCTA, MaskIcon } from '@dcl/one-ui'
 
 export type { DetailPlace }
 
@@ -160,7 +161,19 @@ function PlaceDetail({ place, onJumpIn, onClose }: PlaceDetailOptions & { onClos
                 start navigation
               </Button>
             ))}
-          <PlaceJumpIn actions={actions} className={styles.wide} onJumpIn={jumpIn} />
+          {canJumpToPlace(access) && (
+            <JumpInCTA
+              appearance="hud"
+              size="xl"
+              className={styles.wide}
+              label="JUMP IN"
+              aria-label={`Jump in to ${place.title}`}
+              icon={<MaskIcon src={jumpInIcon} size={24} />}
+              disabled={actions.signingIn}
+              onClick={jumpIn}
+            />
+          )}
+          {access === 'password' && <PlaceJumpIn actions={actions} className={styles.wide} onJumpIn={jumpIn} />}
         </div>
       </div>
 
