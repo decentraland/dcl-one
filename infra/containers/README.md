@@ -292,8 +292,12 @@ then roll out the API. While the walk catches up, and whenever it stalls past th
 `/lambdas/third-party-integrations` and its `providers` and `managers` legs answer 503
 `third-party-registry-index`, the third-party leg of `/explorer/{address}/wearables` and
 `/lambdas/explorer/{address}/wearables` answers lamb2's 502 fetcher error for every holder, and the
-builder's third-party routes answer 503. With the index switched off
-those holder routes answer the same 503 as the provider routes.
+builder's third-party routes answer 503. With the index switched off, the dedicated third-party
+routes answer the same 503 as the provider routes: `/lambdas/users/{address}/third-party-wearables`
+named or not, `/lambdas/collections/wearables-by-owner` with a third-party `collectionId`, and
+`/explorer/{address}/wearables?thirdPartyCollectionId=…`, which asks for that leg alone. The
+backpack with no provider named keeps its base and on-chain items and answers an empty third-party
+leg, so a node that never enabled the index still dresses its players.
 The NFT worker supplies wallet holdings for open mappings.
 
 The marketplace historical holdings API serves the subgraph worker at

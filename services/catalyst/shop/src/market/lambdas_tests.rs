@@ -1282,6 +1282,44 @@ async fn the_g1_lambdas_answer_from_the_mirrors_indexes_and_readers() {
         .await
         .unwrap();
 
+    let mut off = state.settings.clone();
+    off.market.indexes.third_party_registry_enabled = false;
+    let registry_off = Arc::new(MarketplaceState::new(
+        db.pool.clone(),
+        crate::http::Outbound::for_tests(),
+        off,
+    ));
+    registry_off
+        .test_allow_loopback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let (status, body) = get(
+        &registry_off,
+        &format!("/explorer/{OWNER}/wearables?pageSize=10"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let kinds: Vec<&str> = body["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"on-chain"), "{kinds:?}");
+    assert!(kinds.contains(&"base-wearable"), "{kinds:?}");
+    assert!(!kinds.contains(&"third-party"), "{kinds:?}");
+    for uri in [
+        format!("/explorer/{OWNER}/wearables?thirdPartyCollectionId={TP_PROVIDER}"),
+        format!("/lambdas/users/{OWNER}/third-party-wearables"),
+        format!("/lambdas/users/{OWNER}/third-party-wearables/{TP_PROVIDER}"),
+    ] {
+        let (status, body) = get(&registry_off, &uri).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+        assert_eq!(
+            body["source"], "third-party-registry-index",
+            "{uri}: {body}"
+        );
+    }
+
     let mut dark_settings = state.settings.clone();
     dark_settings.eth_collections_subgraph_url = Some(down.clone());
     dark_settings.matic_collections_subgraph_url = Some(down.clone());
