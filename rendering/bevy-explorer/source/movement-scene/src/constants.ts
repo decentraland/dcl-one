@@ -76,6 +76,13 @@ export const GROUNDED_HEIGHT = 0.05; // distance from surface at which player is
 // Steepest walkable slope in degrees (can jump, will not slide). The half degree absorbs single-precision normals, so
 // 46 degrees is walkable and 47 is not.
 export const GROUNDED_ANGLE = 46.5;
+// On a steeper face the avatar slides down at an acceleration of g along it (src/slope.ts). A face SLIDE_ANGLE (degrees)
+// or steeper sets the slide pose's target.
+export const SLIDE_ANGLE = 80;
+// On a steep face, an avatar that moves at most STUCK_SPEED (m/s) over a tick is stuck there, which counts as ground. A
+// stuck avatar presses down the face at STUCK_PRESS_SPEED, so it slides again once the faces no longer hold it.
+export const STUCK_SPEED = 0.19;
+export const STUCK_PRESS_SPEED = 0.2;
 // On the ground the gait speed scales by 1 - SLOPE_SPEED_FACTOR * angle / SLOPE_SPEED_MAX_ANGLE. The angle is the
 // slope along the move: positive uphill, clamped to +-SLOPE_SPEED_MAX_ANGLE.
 export const SLOPE_SPEED_FACTOR = 0.35;

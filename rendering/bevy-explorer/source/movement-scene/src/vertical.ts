@@ -7,7 +7,7 @@ import {
   GRAVITY, GROUNDED_HEIGHT,
   JUMP_BUFFER_TIME, JUMP_COYOTE_TIME, JUMP_HOLD_SCALE, JUMP_HOLD_TIME, JUMP_RISE_DECEL,
   JUMP_TO_GLIDE_TIME, LANDING_STUN_DROP, MAX_EXTERNAL_SPEED, MAX_SPEED, MAX_STEP_HEIGHT, MIN_STEP_HEIGHT, STEP_UP_PLAN_SPEED, STEP_UP_REACH_TIME, STEP_UP_TIME,
-  GROUNDED_ANGLE, PLAYER_COLLIDER_RADIUS, VEC3_FORWARD, VEC3_ZERO,
+  GROUNDED_ANGLE, PLAYER_COLLIDER_RADIUS, STUCK_PRESS_SPEED, VEC3_FORWARD, VEC3_ZERO,
   VERTICAL_DAMP_TIME,
 } from './constants';
 import { engineDriven, horizontalResync, playerPosition, playerRotation, prevActualVelocity, prevExternalVelocity, prevRequestedVelocity, tickTime, velocity } from '.';
@@ -15,6 +15,7 @@ import { movementAxis } from './horizontal';
 import { doubleJumpHeight, glideEnabled, glidingFallingSpeed, jumpHeight, landingStunTime, maxAirJumps, maxGroundJumps, sprintJumpHeight, sprintSpeed } from './parameters';
 import { frameTime, oneStep, stepsFor, tickAdvance } from './clock';
 import { GlideProp } from './glide-prop';
+import { noSlope, Slope, slope, updateSlope } from './slope';
 
 const G = -GRAVITY.y;
 
@@ -30,6 +31,7 @@ export function updateVerticalVelocity() {
     // goes through so the player can cancel the move.
     // ... unless an upward push launches us off it
     setGrounded(pushLaunched ? false : prevGrounded);
+    updateSlope(false);
     const top = vstate.topY;
     applyJumpAndGravity(true);
     // keep the stun's top from before the placement, so a placement high up never stuns
@@ -42,6 +44,7 @@ export function updateVerticalVelocity() {
   leaveEdge();
   const snap = snapDistance();
   if (snap > 0) setGrounded(true);
+  updateSlope(!grounded && !stepping && !pushLaunched);
   applyJumpAndGravity(false);
   // pushed upward: off the ground for this tick's horizontal move, and until the push ends
   if (pushLaunched) setGrounded(false);
@@ -122,6 +125,7 @@ export type VState = {
   airLaunched: boolean; // an air jump launched during the last advance
   topY: number; // height a landing stun measures the drop from: the ground, then the avatar's highest since
   stunEndT: number; // steps starting before it are stunned
+  slid: number; // the vertical speed the last reply asked of a slide down a steep face (NaN: none)
 };
 const NEVER = -1e9;
 // tolerance of time comparisons (s)
@@ -132,7 +136,7 @@ export function initialVState(): VState {
     vy: 0, vg: 0, ve: 0, va: 0, t: 0, t0: 0, yo: 0, yo0: 0, ye: 0, ye0: 0, groundedLast: false, lastGroundedEnd: NEVER, triggerT: NEVER, consumedT: NEVER,
     jumpCount: 0, glideWanted: false, prop: GlideProp.CLOSED, propT: NEVER, glideOpenT: NEVER, glideClosedT: NEVER,
     launched: false, y: 0, airPressT: NEVER, airLaunchT: NEVER, airLaunched: false,
-    topY: -Infinity, stunEndT: NEVER, pressBack: 0,
+    topY: -Infinity, stunEndT: NEVER, pressBack: 0, slid: NaN,
   };
 }
 const vstate: VState = initialVState();
@@ -164,7 +168,7 @@ function launchSpeed(running: boolean): number {
 
 function vstep(
   s: VState, pressed: boolean, running: boolean, onGroundTick: boolean, touchdown: boolean, noGravity: boolean,
-  h: number,
+  h: number, slope: Slope,
 ) {
   const prevT0 = s.t0;
   const t0 = s.t;
@@ -176,17 +180,21 @@ function vstep(
   let vb0 = s.vg + s.ve; // the ballistic speed at the start of the step
   let justJumped = false;
   let glideDrag = false;
-  const onGround = onGroundTick && s.vy <= 0;
-  if (onGround) {
+  const onGround = (onGroundTick || stuckGround(s, slope)) && s.vy <= 0;
+  // a steep face the avatar slides down: reaching it stuns as a landing would, and the slide down it is no drop
+  const sliding = !onGround && slope.angle > 0 && s.vy <= 0;
+  if (onGround || sliding) {
     if (!s.groundedLast && s.topY - s.y > LANDING_STUN_DROP) {
       s.stunEndT = t0 + landingStunTime;
     }
     s.topY = s.y;
+  }
+  if (onGround) {
     s.lastGroundedEnd = s.t;
     s.jumpCount = 0;
     s.airLaunchT = NEVER; // the landing cancels an air jump that has not launched
   }
-  s.groundedLast = onGround;
+  s.groundedLast = onGround || sliding;
   // an air jump holds the height until its launch step; no other jump starts meanwhile
   const hover = s.airLaunchT !== NEVER && t0 < s.airLaunchT - EPS;
   if (hover) {
@@ -227,7 +235,8 @@ function vstep(
   }
 
   // the model's height: the avatar reaches it at the end of the frame
-  const canGlide = glideEnabled && s.jumpCount > maxAirJumps && !onGround && s.y - groundY > GLIDE_MIN_GROUND_DISTANCE;
+  const canGlide = glideEnabled && s.jumpCount > maxAirJumps && !onGround && slope.angle === 0
+    && s.y - groundY > GLIDE_MIN_GROUND_DISTANCE;
   // Once the prop starts opening it opens fully, through a release or a landing, then closes on the next step.
   if (s.prop === GlideProp.OPENING && t0 - s.propT >= GLIDE_OPEN_TIME - EPS) {
     s.prop = GlideProp.GLIDING;
@@ -263,7 +272,7 @@ function vstep(
   if (hover) {
     own = s.vy * h;
   } else if (!onGround || justJumped) {
-    own = glideDrag ? glideMove(s, noGravity, h) : ownMove(s, pressed, noGravity, t0, h);
+    own = glideDrag ? glideMove(s, noGravity, h) : ownMove(s, pressed, noGravity, t0, h, sliding ? sinOf(slope) : 1);
   } else {
     s.vy = 0;
     own = 0.5 * vy0 * h;
@@ -353,8 +362,9 @@ function glideMove(s: VState, noGravity: boolean, h: number): number {
 // falls as far as the avatar; gravity that a push balances is not part of that fall. That push's speed rises at s.va
 // over the step (vstep), so the limit on the player's own speed moves down at s.va, and at the limit the fall holds
 // MAX_SPEED at any step length.
-// Updates s.vy and returns the height moved.
-function ownMove(s: VState, pressed: boolean, noGravity: boolean, t0: number, h: number): number {
+// Down a steep face the fall speeds up at `down` (the sine of the face's angle) times as much, which is G along the
+// face. Updates s.vy and returns the height moved.
+function ownMove(s: VState, pressed: boolean, noGravity: boolean, t0: number, h: number, down: number): number {
   const holdEnd = heldUntil(s, pressed);
   const r = s.va;
   let dy = 0, t = 0;
@@ -374,7 +384,7 @@ function ownMove(s: VState, pressed: boolean, noGravity: boolean, t0: number, h:
         s.vy -= a * seg;
       }
     } else if (!noGravity) {
-      const a = G * scale;
+      const a = G * scale * down;
       // the limit at the start of the segment; the fall closes on it at a - r, and never while a <= r
       const floor = -MAX_SPEED - s.ve - r * t;
       const reach = a > r ? Math.max(0, (s.vy - floor) / (a - r)) : Infinity;
@@ -408,13 +418,16 @@ function heldUntil(s: VState, pressed: boolean): number {
   return pressed ? s.consumedT + JUMP_HOLD_TIME : -Infinity;
 }
 
-// Advances the model by `time` (s) in steps of the frame's length.
-export function vadvance(s: VState, pressed: boolean, running: boolean, onGround: boolean, noGravity: boolean, time: number) {
+// Advances the model by `time` (s) in steps of the frame's length, on `slope` (src/slope.ts).
+export function vadvance(
+  s: VState, pressed: boolean, running: boolean, onGround: boolean, noGravity: boolean, time: number,
+  slope: Slope = NO_SLOPE,
+) {
   const n = stepsFor(time);
   // the tick that finds the ground after the air (see vstep's glide close)
   const touchdown = onGround && !s.groundedLast;
   for (let k = 0; k < n; k++) {
-    vstep(s, pressed, running, onGround, touchdown && onGround, noGravity, time / n);
+    vstep(s, pressed, running, onGround, touchdown && onGround, noGravity, time / n, slope);
     if (s.launched) onGround = false;
   }
 }
@@ -430,6 +443,7 @@ function applyJumpAndGravity(noGravity: boolean) {
     vstate.vy = prevActualVelocity.y;
     vstate.vg = Math.min(0, vstate.vy);
     vstate.ve = 0;
+    vstate.slid = NaN;
   }
 
   groundY = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
@@ -439,8 +453,9 @@ function applyJumpAndGravity(noGravity: boolean) {
     setGrounded(false);
   }
   const onGround = grounded;
-  // on the ground the model stands where the avatar stands
-  if (onGround && vstate.vy <= 0) vstate.y = playerPosition.y - Math.max(0, groundDistance);
+  // on the ground, or on a steep face, the model stands where the avatar stands
+  if ((onGround || slope.angle > 0) && vstate.vy <= 0) vstate.y = playerPosition.y - Math.max(0, groundDistance);
+  slideResync(vstate, slope, prevActualVelocity.y);
   // in the air the stun's top is the avatar's highest point since the ground (above where the engine placed it), or its
   // height while gliding
   if (onGround && !noGravity) placedY = -Infinity;
@@ -450,6 +465,7 @@ function applyJumpAndGravity(noGravity: boolean) {
   // the steps up to the end of this frame run on the previous tick's keys
   const replyVy = verticalTick(
     vstate, prevExternalVelocity.y, onGround, pushLaunched, prevJumpPressed, prevRunning, noGravity, tickAdvance, tickTime,
+    slope,
   );
   // a push launch ends once the avatar no longer rises
   if (pushLaunched && vstate.vy + vstate.ve <= 0) pushLaunched = false;
@@ -485,19 +501,51 @@ function applyJumpAndGravity(noGravity: boolean) {
 // that tick takes it after its steps, and the reply sends it as it is.
 export function verticalTick(
   s: VState, push: number, onGround: boolean, pushLaunched: boolean, pressed: boolean, running: boolean,
-  noGravity: boolean, time: number, pushTime: number,
+  noGravity: boolean, time: number, pushTime: number, slope: Slope = NO_SLOPE,
 ): number {
   const pushFirst = !onGround || pushLaunched;
   if (pushFirst) takePush(s, push, onGround, noGravity ? 0 : G, pushTime);
   else s.va = 0;
-  vadvance(s, pressed, running, onGround, noGravity, time);
+  vadvance(s, pressed, running, onGround, noGravity, time, slope);
   let latePush = 0;
   if (!pushFirst && s.launched) {
     const ve = s.ve;
     takePush(s, push, false);
     latePush = s.ve - ve;
   }
-  return replyVerticalSpeed(s) + latePush;
+  return slopeReply(s, slope, replyVerticalSpeed(s) + latePush);
+}
+
+// ---------------------------------------------------------------- a steep face (src/slope.ts)
+const NO_SLOPE = noSlope();
+const sinOf = (slope: Slope) => Math.sin(slope.angle * Math.PI / 180);
+
+// Stuck on a steep face counts as ground, except while an air jump holds the height, which keeps the avatar still.
+function stuckGround(s: VState, slope: Slope): boolean {
+  return slope.stuck && s.airLaunchT === NEVER;
+}
+
+// Down a steep face the model's vertical speed is the avatar's, which collide-and-slide makes sin² of the face's angle
+// of the vertical speed sent. The first tick on the face turns the fall down the face at its speed. Later ticks take what
+// the avatar moved at (`actualVy`) short of what the last reply asked, so a slide the faces hold back gathers no speed;
+// after a tick that asked nothing of a slide, they take what it moved at. Not while the avatar rises, or an air jump
+// holds the height.
+export function slideResync(s: VState, slope: Slope, actualVy: number) {
+  if (slope.angle === 0 || s.vy > 0 || s.airLaunchT !== NEVER || stuckGround(s, slope)) return;
+  s.vy = slope.entered ? s.vy * sinOf(slope) : Math.min(0, Number.isNaN(s.slid) ? actualVy : s.vy + actualVy - s.slid);
+  s.vg = s.vy;
+  s.ve = 0;
+}
+
+// The vertical speed to send on a steep face for the model's `vy`: sliding, the speed that collide-and-slide turns into
+// it; stuck, the press down the face (STUCK_PRESS_SPEED) on top.
+function slopeReply(s: VState, slope: Slope, vy: number): number {
+  s.slid = NaN;
+  if (slope.angle === 0 || s.launched || s.airLaunched || s.vy > 0) return vy;
+  const sin = sinOf(slope);
+  if (stuckGround(s, slope)) return vy - STUCK_PRESS_SPEED / sin;
+  s.slid = vy;
+  return vy / (sin * sin);
 }
 
 // Adds a tick's vertical push to the pushes' speed. On the ground, the ground stops the fall first, as the tick's ground

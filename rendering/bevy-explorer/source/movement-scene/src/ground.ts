@@ -14,6 +14,9 @@ export var grounded = false;
 export var prevGrounded = false;
 // what the ground casts report this tick, before the models change `grounded`
 export var castGrounded = false;
+// Angle from the vertical (degrees) of the face too steep to stand on that the capsule rests on this tick, with no
+// walkable ground found (steepContactAngle). 0: none.
+export var steepAngle = 0;
 
 export const GROUNDED_ANGLE_Y_LEN = Math.cos(GROUNDED_ANGLE / 180 * Math.PI)
 
@@ -25,6 +28,11 @@ var groundCaster: Entity;
 var groundRayCaster: Entity;
 var groundHitTick = 0;
 var groundRayHitTick = 0;
+// the first hit of each ground cast this tick
+const capsuleHit: GroundHit = { length: 0, normal: Vector3.Zero() };
+const rayHit: GroundHit = { length: 0, normal: Vector3.Zero() };
+var capsuleHitTick = 0;
+var rayHitTick = 0;
 
 export function initGroundRaycast() {
     engine.addSystem(recordGroundState, 100000 - 2);
@@ -47,6 +55,7 @@ export function initGroundRaycast() {
         (hit) => {
             Vector3.copyFrom(VEC3_ZERO, groundNormal);
             groundDistance = playerPosition.y;
+            if (recordHit(hit.hits[0], capsuleHit)) capsuleHitTick = tick;
 
             if (hit.hits.some((hit) => {
                 Vector3.copyFrom(hit.normalHit ?? VEC3_ZERO, groundNormal);
@@ -82,6 +91,7 @@ export function initGroundRaycast() {
         (hit) => {
             groundRayDistance = Infinity;
             Vector3.copyFrom(VEC3_ZERO, groundRayNormal);
+            if (recordHit(hit.hits[0], rayHit)) rayHitTick = tick;
             for (const h of hit.hits) {
                 groundRayDistance = h.length - PLAYER_COLLIDER_RADIUS;
                 Vector3.copyFrom(h.normalHit ?? VEC3_ZERO, groundRayNormal);
@@ -97,6 +107,8 @@ function recordGroundState() {
     prevGrounded = grounded;
     grounded = ((groundHitTick == tick) || (groundRayHitTick == tick) || (playerPosition.y < 0.01));
     castGrounded = grounded;
+    steepAngle = grounded ? 0
+        : steepContactAngle(capsuleHitTick == tick ? capsuleHit : undefined, rayHitTick == tick ? rayHit : undefined);
     if (playerPosition.y < 0.01) {
         Vector3.copyFrom(VEC3_UP, groundNormal);
     }
@@ -104,6 +116,37 @@ function recordGroundState() {
         Vector3.copyFrom(VEC3_ZERO, groundNormal);
     }
 }
+
+// A hit of a ground cast: its length (the capsule cast's, less PLAYER_COLLIDER_RADIUS, is the gap under the capsule)
+// and its face's normal.
+export type GroundHit = { length: number, normal: Vector3 };
+
+function recordHit(hit: RaycastHit | undefined, into: GroundHit): boolean {
+    if (hit === undefined) return false;
+    into.length = hit.length;
+    Vector3.copyFrom(hit.normalHit ?? VEC3_ZERO, into.normal);
+    return true;
+}
+
+// The angle from the vertical (degrees) of a face too steep to stand on that the capsule rests on, from the first hits
+// of the capsule cast and the ray down from the centre (undefined: no hit); 0 if it rests on none. The capsule's hit
+// counts within grounded reach, facing up but not walkable. Resting on the corner of an edge also gives such a hit, the
+// normal being the capsule's own surface there, so the ray tells a face from an edge: a face reaches under the centre,
+// where the ray finds it (or misses it, for a face so steep that it passes under the centre beyond the ray's reach). An
+// edge has walkable ground under the centre (the tread below a step) or nothing where the face would be.
+export function steepContactAngle(capsule: GroundHit | undefined, ray: GroundHit | undefined): number {
+    if (capsule === undefined || capsule.length >= PLAYER_COLLIDER_RADIUS + GROUNDED_HEIGHT) return 0;
+    const ny = cosFromVertical(capsule.normal);
+    if (ny <= 0 || ny >= GROUNDED_ANGLE_Y_LEN) return 0;
+    if (ray !== undefined ? cosFromVertical(ray.normal) >= GROUNDED_ANGLE_Y_LEN
+        // the ray's reach from the centre against the face's depth under the centre
+        : capsule.length - PLAYER_COLLIDER_RADIUS + PLAYER_COLLIDER_RADIUS / ny <= PLAYER_COLLIDER_RADIUS + GROUND_CAST_RANGE) {
+        return 0;
+    }
+    return Math.acos(ny) * 180 / Math.PI;
+}
+// the cosine of the angle of `n` from the vertical
+const cosFromVertical = (n: Vector3) => n.y / (Math.hypot(n.x, n.y, n.z) || 1);
 
 export function setGrounded(g: boolean) {
     grounded = g;
