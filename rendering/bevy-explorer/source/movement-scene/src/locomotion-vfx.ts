@@ -211,7 +211,7 @@ const DUST_PARTICLES: PBParticleSystem = {
   bursts: { values: [{ time: 0, count: 2 }, ...[1, 2, 3].map(() => ({ time: 0, count: 1, probability: 0.5 }))] },
 };
 
-// An air jump's ring: 20 lumps of 0.16 m, half opaque across 0.12 m, thrown out at 2.5 m/s from a disc of 0.2 m, the
+// An air jump's ring: 20 lumps of 0.28 m, half opaque across 0.21 m, thrown out at 2.5 m/s from a disc of 0.2 m, the
 // outer ones level, living 0.2 s, white and fading only to half opaque, and shrinking only to 0.7 of their size: the
 // ring is 1.15 m across three quarters into its life, while its lumps are still 0.6 opaque at 0.775 of their size,
 // and 1.3 m when they are gone.
@@ -219,7 +219,7 @@ const RING_PARTICLES: PBParticleSystem = {
   ...DUST_PARTICLES,
   colorOverTime: TO_HALF,
   maxParticles: 20,
-  initialSize: { start: 0.16, end: 0.16 },
+  initialSize: { start: 0.28, end: 0.28 },
   sizeOverTime: { start: 1, end: 0.7 },
   initialVelocitySpeed: { start: 2.5, end: 2.5 },
   shape: { $case: 'cone', cone: { angle: 90, radius: 0.2 } },

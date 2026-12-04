@@ -232,11 +232,11 @@ test('a puff of dust shows as grey shaded lumps over the ground, not white, and 
   assert.ok(Math.abs(over(particles, 1).size - 0.6) <= 0.05, 'still 0.6 of its size at its end: a lump, not a dot')
 })
 
-test("an air jump's ring: 20 particles thrown out level for 0.2 s, 1.15 m across while still 0.6 opaque", () => {
+test("an air jump's ring: 20 lumps of 0.28 m thrown out level for 0.2 s, 1.15 m across while still 0.6 opaque", () => {
   const { particles, rotation } = RING
   assert.deepEqual(counts(particles), [20, 20])
-  assert.deepEqual(particles.initialSize, { start: 0.16, end: 0.16 })
-  assert.ok(Math.abs(opaqueAcross(0.16) - 0.12) < 0.01, 'lumps opaque across 0.12 m')
+  assert.deepEqual(particles.initialSize, { start: 0.28, end: 0.28 })
+  assert.ok(Math.abs(opaqueAcross(0.28) - 0.21) < 0.01, 'lumps opaque across 0.21 m')
   const { start: speed, end } = particles.initialVelocitySpeed!
   assert.equal(end, speed, 'all at one speed')
   const lifetime = particles.lifetime!
