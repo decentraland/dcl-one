@@ -1297,6 +1297,8 @@ export const SECTIONS: FlowSection[] = [
             chain: "gift-received",
             items: [
               auto("gift received"),
+              outcome("gift toast", { sub: "top centre \u{B7} 5 s" }),
+              click("toast or its notification"),
               node("modal", "GIFT RECEIVED"),
               click("GO TO BACKPACK"),
               node("jump", "backpack", { href: "#avatar" }),

@@ -14,6 +14,11 @@
 //! consecutive complete passes fail to list it (the cutoff sits two intervals
 //! before the pass start, so one pagination miss never deletes a live row),
 //! behind a volume fuse.
+//!
+//! Every write of a leased pass (a page, the retirement, the sweep, the
+//! cursor) commits only while its lease is the latest claim
+//! ([`crate::jobs::Fence`]): a pass another process replaced ends at its next
+//! write, so a page it read earlier never lands over that process's newer one.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -28,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 use crate::MirrorSource;
 use crate::casts;
 use crate::http::read_body_capped;
+use crate::jobs::Fence;
 use crate::mirror_state::{self, PassEnd};
 
 pub const PLACES_MIRROR: &str = "places";
@@ -143,12 +149,16 @@ async fn reclaim_local(pool: &PgPool) -> Result<()> {
 /// places pass replaces them with the upstream catalogue. The rows derived
 /// from this node's own scenes (`origin = 'local'`, `places::derive`) stay
 /// beside it.
-pub(crate) async fn retire_derived(pool: &PgPool) -> Result<u64> {
+pub(crate) async fn retire_derived(pool: &PgPool, fence: Option<&Fence>) -> Result<u64> {
     reclaim_local(pool).await?;
-    Ok(sqlx::query(RETIRE_DERIVED)
-        .execute(pool)
+    let mut tx = pool.begin().await?;
+    let retired = sqlx::query(RETIRE_DERIVED)
+        .execute(&mut *tx)
         .await?
-        .rows_affected())
+        .rows_affected();
+    mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(retired)
 }
 
 /// Parse before binding, never through `::timestamptz`: a mirrored row carries
@@ -381,6 +391,20 @@ pub async fn run_places_pass(
     retry: &[Duration],
     cancel: &CancellationToken,
 ) -> Result<PassOutcome> {
+    run_places_pass_fenced(client, pool, source, interval, retry, cancel, None).await
+}
+
+/// [`run_places_pass`] under a lease: a write `fence` refuses ends the pass
+/// and records nothing.
+pub async fn run_places_pass_fenced(
+    client: &crate::http::Outbound,
+    pool: &PgPool,
+    source: &MirrorSource,
+    interval: Duration,
+    retry: &[Duration],
+    cancel: &CancellationToken,
+    fence: Option<&Fence>,
+) -> Result<PassOutcome> {
     let base = source.base();
     reclaim_local(pool).await?;
     let start = mirror_state::begin_pass(pool, PLACES_MIRROR, base).await?;
@@ -432,16 +456,28 @@ pub async fn run_places_pass(
         }
         let rows = dedupe(data.iter().filter_map(extract_place));
         out.skipped_rows += data.len() - rows.len();
-        if let Err(e) = upsert_rows(pool, &rows).await {
-            let _ =
-                mirror_state::record_error(pool, PLACES_MIRROR, &format!("offset {offset}: {e:#}"))
-                    .await;
+        if let Err(e) = upsert_rows_fenced(pool, &rows, fence).await {
+            if !mirror_state::fenced(&e) {
+                let _ = mirror_state::record_error(
+                    pool,
+                    PLACES_MIRROR,
+                    &format!("offset {offset}: {e:#}"),
+                )
+                .await;
+            }
             return Err(e);
         }
         out.upserted += rows.len();
         let fetched = casts::len_i64(data.len());
         offset += fetched;
-        mirror_state::advance(pool, PLACES_MIRROR, offset, casts::len_i64(out.upserted)).await?;
+        mirror_state::advance_fenced(
+            pool,
+            fence,
+            PLACES_MIRROR,
+            offset,
+            casts::len_i64(out.upserted),
+        )
+        .await?;
         if offset >= total || fetched < PAGE {
             break;
         }
@@ -460,8 +496,8 @@ pub async fn run_places_pass(
         }
     }
     if out.complete && out.upserted > 0 {
-        out.retired = retire_derived(pool).await?;
-        out.swept = sweep_after_pass(pool, Leg::Places, start.started_at, interval).await;
+        out.retired = retire_derived(pool, fence).await?;
+        out.swept = sweep_after_pass(pool, Leg::Places, start.started_at, interval, fence).await?;
     }
     // The marker's row count is the distinct rows this pass stamped, not the
     // page lengths summed: an id repeated across two upstream pages (seen
@@ -473,8 +509,9 @@ pub async fn run_places_pass(
     .bind(start.started_at.naive_utc())
     .fetch_one(pool)
     .await?;
-    mirror_state::finish_pass(
+    mirror_state::finish_pass_fenced(
         pool,
+        fence,
         PLACES_MIRROR,
         &PassEnd {
             complete: out.complete,
@@ -578,6 +615,20 @@ pub async fn run_worlds_pass(
     retry: &[Duration],
     cancel: &CancellationToken,
 ) -> Result<PassOutcome> {
+    run_worlds_pass_fenced(client, pool, source, interval, retry, cancel, None).await
+}
+
+/// [`run_worlds_pass`] under a lease: a write `fence` refuses ends the pass
+/// instead of costing it one page or row, and records nothing.
+pub async fn run_worlds_pass_fenced(
+    client: &crate::http::Outbound,
+    pool: &PgPool,
+    source: &MirrorSource,
+    interval: Duration,
+    retry: &[Duration],
+    cancel: &CancellationToken,
+    fence: Option<&Fence>,
+) -> Result<PassOutcome> {
     let base = source.base();
     reclaim_local(pool).await?;
     let start = mirror_state::begin_pass(pool, WORLDS_MIRROR, base).await?;
@@ -620,10 +671,16 @@ pub async fn run_worlds_pass(
                     break;
                 }
                 let count = casts::len_i64(worlds.len());
-                upsert_page_fail_open(pool, &worlds, extract_world, &mut out).await;
+                upsert_page_fail_open(pool, &worlds, extract_world, fence, &mut out).await?;
                 offset += PAGE;
-                mirror_state::advance(pool, WORLDS_MIRROR, offset, casts::len_i64(out.upserted))
-                    .await?;
+                mirror_state::advance_fenced(
+                    pool,
+                    fence,
+                    WORLDS_MIRROR,
+                    offset,
+                    casts::len_i64(out.upserted),
+                )
+                .await?;
                 if count < PAGE {
                     break;
                 }
@@ -643,16 +700,23 @@ pub async fn run_worlds_pass(
                     break;
                 }
                 offset += PAGE;
-                mirror_state::advance(pool, WORLDS_MIRROR, offset, casts::len_i64(out.upserted))
-                    .await?;
+                mirror_state::advance_fenced(
+                    pool,
+                    fence,
+                    WORLDS_MIRROR,
+                    offset,
+                    casts::len_i64(out.upserted),
+                )
+                .await?;
             }
         }
     }
     if out.complete && out.upserted > 0 {
-        out.swept = sweep_after_pass(pool, Leg::Worlds, start.started_at, interval).await;
+        out.swept = sweep_after_pass(pool, Leg::Worlds, start.started_at, interval, fence).await?;
     }
-    mirror_state::finish_pass(
+    mirror_state::finish_pass_fenced(
         pool,
+        fence,
         WORLDS_MIRROR,
         &PassEnd {
             complete: out.complete,
@@ -691,40 +755,57 @@ fn dedupe(rows: impl Iterator<Item = MirrorRow>) -> Vec<MirrorRow> {
 }
 
 /// One multi-row upsert per page; a failed batch falls back to row-by-row so
-/// one bad row still only costs itself.
+/// one bad row still only costs itself; an error is a write the fence refused.
 async fn upsert_page_fail_open(
     pool: &PgPool,
     page: &[Value],
     extract: fn(&Value) -> Option<MirrorRow>,
+    fence: Option<&Fence>,
     out: &mut PassOutcome,
-) {
+) -> Result<()> {
     let rows = dedupe(page.iter().filter_map(extract));
     let extracted = page.iter().filter(|v| extract(v).is_some()).count();
-    match upsert_rows(pool, &rows).await {
+    match upsert_rows_fenced(pool, &rows, fence).await {
         Ok(()) => {
             out.upserted += extracted;
             out.skipped_rows += page.len() - extracted;
         }
+        Err(e) if mirror_state::fenced(&e) => return Err(e),
         Err(e) => {
             tracing::warn!(error = %e, "mirror: page upsert failed; retrying row by row");
             for value in page {
                 match extract(value) {
                     None => out.skipped_rows += 1,
-                    Some(row) => match upsert_rows(pool, std::slice::from_ref(&row)).await {
-                        Ok(()) => out.upserted += 1,
-                        Err(e) => {
-                            out.failed_rows += 1;
-                            out.complete = false;
-                            tracing::warn!(error = %e, id = %row.id, "mirror: upsert failed; row skipped");
+                    Some(row) => {
+                        match upsert_rows_fenced(pool, std::slice::from_ref(&row), fence).await {
+                            Ok(()) => out.upserted += 1,
+                            Err(e) if mirror_state::fenced(&e) => return Err(e),
+                            Err(e) => {
+                                out.failed_rows += 1;
+                                out.complete = false;
+                                tracing::warn!(error = %e, id = %row.id, "mirror: upsert failed; row skipped");
+                            }
                         }
-                    },
+                    }
                 }
             }
         }
     }
+    Ok(())
 }
 
 pub async fn upsert_rows(pool: &PgPool, rows: &[MirrorRow]) -> Result<()> {
+    upsert_rows_fenced(pool, rows, None).await
+}
+
+/// [`upsert_rows`], committed only while `fence` is the lease's latest claim:
+/// a row's `disabled` flag read before another process took the lease cannot
+/// follow that process's newer read and start a removal of a listed place.
+async fn upsert_rows_fenced(
+    pool: &PgPool,
+    rows: &[MirrorRow],
+    fence: Option<&Fence>,
+) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
@@ -763,14 +844,13 @@ pub async fn upsert_rows(pool: &PgPool, rows: &[MirrorRow]) -> Result<()> {
         .bind(rows.iter().map(|r| r.disabled).collect::<Vec<_>>())
         .bind(rows.iter().map(|r| r.highlighted).collect::<Vec<_>>())
         .bind(rows.iter().map(|r| r.raw.clone()).collect::<Vec<_>>());
+    let mut tx = pool.begin().await?;
     if rows.iter().any(|r| !r.raw["world_name"].is_null()) {
-        let mut tx = pool.begin().await?;
         super::derive::lock_world_projection(&mut tx).await?;
-        query.execute(&mut *tx).await?;
-        tx.commit().await?;
-    } else {
-        query.execute(pool).await?;
     }
+    query.execute(&mut *tx).await?;
+    mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -792,6 +872,17 @@ pub enum SweepOutcome {
 /// likes, favorites and their counters of a deleted row go in the same
 /// statement, unless a local world keeps the id.
 pub async fn sweep_removed(pool: &PgPool, leg: Leg, cutoff: DateTime<Utc>) -> Result<SweepOutcome> {
+    sweep_removed_fenced(pool, leg, cutoff, None).await
+}
+
+/// [`sweep_removed`], its deletion committed only while `fence` is the
+/// lease's latest claim.
+async fn sweep_removed_fenced(
+    pool: &PgPool,
+    leg: Leg,
+    cutoff: DateTime<Utc>,
+    fence: Option<&Fence>,
+) -> Result<SweepOutcome> {
     reclaim_local(pool).await?;
     let world = leg.world_clause();
     let candidates: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -819,6 +910,7 @@ pub async fn sweep_removed(pool: &PgPool, leg: Leg, cutoff: DateTime<Utc>) -> Re
             mirrored,
         });
     }
+    let mut tx = pool.begin().await?;
     let swept: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH gone AS ( \
              DELETE FROM explore.place WHERE {world} AND origin = 'upstream' AND fetched_at < $1 \
@@ -836,8 +928,10 @@ pub async fn sweep_removed(pool: &PgPool, leg: Leg, cutoff: DateTime<Utc>) -> Re
          SELECT count(*) FROM gone"
     )))
     .bind(cutoff.naive_utc())
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
+    mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
     Ok(SweepOutcome::Swept(casts::count_u64(swept)))
 }
 
@@ -846,17 +940,19 @@ async fn sweep_after_pass(
     leg: Leg,
     pass_start: DateTime<Utc>,
     interval: Duration,
-) -> u64 {
+    fence: Option<&Fence>,
+) -> Result<u64> {
     let grace = interval
         .checked_mul(2)
         .and_then(|d| chrono::Duration::from_std(d).ok())
         .unwrap_or_else(|| chrono::Duration::hours(2));
-    match sweep_removed(pool, leg, pass_start - grace).await {
-        Ok(SweepOutcome::Swept(n)) => n,
-        Ok(SweepOutcome::Refused { .. }) => 0,
+    match sweep_removed_fenced(pool, leg, pass_start - grace, fence).await {
+        Ok(SweepOutcome::Swept(n)) => Ok(n),
+        Ok(SweepOutcome::Refused { .. }) => Ok(0),
+        Err(e) if mirror_state::fenced(&e) => Err(e),
         Err(e) => {
             tracing::warn!(error = %e, ?leg, "mirror: sweep failed");
-            0
+            Ok(0)
         }
     }
 }
