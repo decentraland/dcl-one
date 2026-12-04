@@ -8,7 +8,10 @@ use dcl_types::interface::ComponentPosition;
 
 use crate::SceneEntity;
 
-use super::AddCrdtInterfaceExt;
+use super::{
+    transform_and_parent::{AvatarAttachStage, ParentPositionSync},
+    AddCrdtInterfaceExt,
+};
 
 pub struct VisibilityComponentPlugin {
     pub setup_crdt_lww: bool,
@@ -31,6 +34,7 @@ impl Plugin for VisibilityComponentPlugin {
         app.add_observer(visibility_component_on_insert);
         app.add_observer(visibility_component_on_replace);
         app.add_observer(ancestor_visibility_on_insert);
+        app.add_observer(attach_sync_on_remove);
     }
 }
 
@@ -48,7 +52,7 @@ impl From<PbVisibilityComponent> for VisibilityComponent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Component)]
 #[component(immutable)]
 #[require(Visibility)]
-struct AncestorVisibility(Visibility);
+pub(crate) struct AncestorVisibility(pub(crate) Visibility);
 
 fn visibility_component_on_insert(
     trigger: Trigger<OnInsert, VisibilityComponent>,
@@ -98,6 +102,29 @@ fn visibility_component_on_replace(
     if let Some(child_of) = maybe_child_of {
         commands.entity(entity).try_insert(child_of.clone());
     }
+}
+
+/// Ends the visibility a synced attachment passes to its scene descendants, so they inherit
+/// from its parent again.
+fn attach_sync_on_remove(
+    trigger: Trigger<OnRemove, ParentPositionSync<AvatarAttachStage>>,
+    mut commands: Commands,
+    sources: Query<(Option<&VisibilityComponent>, &ChildOf), With<Propagate<AncestorVisibility>>>,
+) {
+    let entity = trigger.target();
+    let Ok((maybe_visibility_component, child_of)) = sources.get(entity) else {
+        return;
+    };
+
+    // a propagating VisibilityComponent owns the source
+    if maybe_visibility_component.is_some_and(|component| component.propagate_to_children()) {
+        return;
+    }
+
+    commands
+        .entity(entity)
+        .try_remove::<Propagate<AncestorVisibility>>()
+        .try_insert(child_of.clone());
 }
 
 fn ancestor_visibility_on_insert(
