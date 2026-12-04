@@ -6,13 +6,15 @@
   backdrop-filter: saturate(180%) blur(20px);
 }
 
-/* On the landing, Sites' top bar overlays the page. The section's violet field fills the room of the two bars
-   at the top of the page and scrolls away with it, so they read violet until the page scrolls under them. */
+/* On the landing, Sites' top bar overlays the page. The section's violet field stays behind the two bars, so they
+   read violet over the page as it scrolls. It stacks above the landing's own layers and under the tabs (10). */
 .field {
-  position: absolute;
+  position: fixed;
   top: 0;
   right: 0;
   left: 0;
+  z-index: 5;
+  pointer-events: none;
   height: calc(var(--site-header-h, 92px) + 44px);
   /* Figma "Radial BG" page field, sized to the viewport so the bars match the section's other pages. */
   background: radial-gradient(61.64% 109.58% at 50% 54.49%, #952dc6 0%, #7c27a8 25%, #642089 50%, #4b1a6b 75%, #32134c 100%);
