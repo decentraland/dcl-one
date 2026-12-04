@@ -591,6 +591,32 @@ test('a screenshot asked while an update waits reads the options the engine show
   assert.equal(outfitsAfter(page, from).length, 1);
 });
 
+test('a sized capture asked while an update is being applied starts once its commands are sent', async () => {
+  // the update's profile lookup stays open until the test lets it answer
+  let answerProfile;
+  const profile = new Promise((resolve) => { answerProfile = resolve; });
+  const fetchFor = async (url) => (String(url).includes('/lambdas/profiles/') ? profile : hatFetch(url));
+  const page = await preview('webgpu', false, null, async () => {}, `&disableDefaultEmotes=true&urn=${HAT}`, fetchFor, { PreviewAvatarShown: '1' });
+  await page.boot();
+  const from = page.commands.length;
+  await page.update({ profile: MISSING_ADDRESS });
+  const id = page.request('scene', 'getScreenshot', [1024, 1024]);
+  await tick();
+  // nothing of the capture yet: the update's outfit and item are still to come
+  assert.equal(page.commands.slice(from).some((command) => ['screenshot', 'view', 'outfit'].includes(command.op)), false);
+  answerProfile({ ok: true, json: async () => ({ avatars: [{ avatar: STOCK_AVATAR }] }) });
+  for (let wait = 0; !page.commands.some((command) => command.op === 'screenshot'); wait += 1) {
+    if (wait > 100) assert.fail('the capture never started');
+    await tick();
+  }
+  const sent = page.commands.slice(from).map((command) => command.op);
+  assert.ok(sent.lastIndexOf('outfit') >= 0 && sent.lastIndexOf('item') < sent.indexOf('screenshot'));
+  const asked = page.commands.find((command) => command.op === 'screenshot');
+  page.engine({ type: 'screenshot', id: asked.id, png: 'AAAA' });
+  await tick();
+  assert.equal(page.response(id).ok, true);
+});
+
 test('the stored view stays in a screenshot of a page that names its view, or one without a size', async () => {
   for (const [query, width, height] of [['&type=avatar', 1024, 1024], ['&mode=marketplace', 1024, 1024], ['', undefined, undefined]]) {
     const shot = await screenshot(query, width, height);
@@ -673,4 +699,34 @@ test('spring bone params reach an item sent with an unsaved model file, whose id
   page.engine({ type: 'springBones', id: asked[1].id });
   await tick();
   assert.deepEqual(page.response(id), { id, ok: true });
+});
+
+test('spring bone params reach a definition sent after the call, whatever the case of its id', async () => {
+  const page = await preview('webgpu');
+  await page.boot();
+  const item = '3f1c2a9e-0000-4000-8000-00000000000a';
+  const hair = (id) => ({ id, name: '', description: '', image: '', thumbnail: '', i18n: [],
+    data: { category: 'hair', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+      representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale'], mainFile: 'hair.glb',
+        contents: [{ key: 'hair.glb', url: 'https://files.invalid/hair.glb' }], overrideHides: [], overrideReplaces: [] }] } });
+  const params = { Hair_springBone_1: { stiffness: 2, gravityPower: 0, gravityDir: [0, -1, 0], drag: 0.4, isRoot: true } };
+  // the host names the item in upper case before any file of it was sent
+  const id = page.request('physics', 'setSpringBonesParams', [item.toUpperCase(), params]);
+  await tick();
+  const first = page.commands.find((command) => command.op === 'springBones');
+  page.engine({ type: 'springBones', id: first.id });
+  await tick();
+  assert.deepEqual(page.response(id), { id, ok: true });
+  // then the creator picks a model file, and another: each new definition gets the params
+  for (const hash of ['bafkreihash3', 'bafkreihash4']) {
+    const from = page.commands.length;
+    await page.update({ blob: hair(`${item}:${hash}`) });
+    const urn = `urn:decentraland:off-chain:base-avatars:preview-${item}-${hash}`;
+    const sent = page.commands.slice(from).filter((command) => command.op === 'springBones');
+    assert.deepEqual(sent.map((command) => [command.urn, command.params]), [[urn, params]]);
+  }
+  // an item whose id only begins the same way does not
+  const from = page.commands.length;
+  await page.update({ blob: hair(`${item}0:bafkreihash5`) });
+  assert.equal(page.commands.slice(from).some((command) => command.op === 'springBones'), false);
 });

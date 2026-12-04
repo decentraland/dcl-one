@@ -140,7 +140,8 @@ const state = {
   itemShots: 0,
   // sized screenshots in flight (the engine renders each until its bones are at rest), and an
   // update that came meanwhile, kept aside: it applies when the last of them ends, so it cannot
-  // reach an image, and the options read until then are the ones the engine shows
+  // reach an image, and the options read until then are the ones the engine shows. A capture
+  // asked while an update is being applied starts once that update's commands are sent
   captures: 0,
   heldUpdate: false,
   heldOverrides: undefined,
@@ -356,6 +357,13 @@ const registered = new Map(); // urn -> registration key, so an unchanged item i
 // definition id -> urn of the wearables registered so far: a host names an item by the id it gave
 // it, and an unsaved model file gives the definition `<item id>:<content hashes>`
 const definitionUrns = new Map();
+// spring bone params by the item id the host named (lower case): a definition sent later under
+// that id or an extension of it (a newly picked model file) gets them too
+const springParams = new Map();
+const extendsId = (id, hostId) => {
+  const lower = id.toLowerCase();
+  return lower === hostId || lower.startsWith(`${hostId}:`);
+};
 const dataUrl = (json) => `data:application/json,${encodeURIComponent(JSON.stringify(json))}`;
 
 function registerCollectible(kind, urn, metadata, files) {
@@ -400,7 +408,12 @@ function registerDefinition(def) {
     : { ...def, thumbnail: def.thumbnail || '',
         data: { tags: [], hides: [], replaces: [], ...def.data, representations: toNames(def.data?.representations) } };
   const urn = inlineUrn(def.id, isEmote);
-  if (!isEmote && typeof def.id === 'string') definitionUrns.set(def.id, urn);
+  if (!isEmote && typeof def.id === 'string') {
+    definitionUrns.set(def.id, urn);
+    for (const [hostId, params] of springParams) {
+      if (extendsId(def.id, hostId)) request('springBones', { urn, params }).catch((e) => console.error(e));
+    }
+  }
   registerCollectible(isEmote ? 'emote' : 'wearable', urn, { ...metadata, id: urn }, files);
   const data = isEmote ? def.emoteDataADR74 : def.data;
   return {
@@ -756,16 +769,19 @@ const controller = {
       // the visitor last picked: the view switches at once for the capture and back after it, the
       // visitor's turn, zoom and pan put back. Overlapping captures share one switch: the view goes
       // back when the last of them has answered
-      const o = options();
-      const itemShot = sized && !o.mode && !o.type && !!state.solo && !state.locked
-        && (state.view !== 'item' || state.itemShots > 0);
       let held = false;
       let counted = false;
       try {
         if (sized) {
           counted = true;
           state.captures += 1;
+          // an update already being applied sends its outfit and item after its lookups: the
+          // capture starts once they are sent (later updates wait for the capture, as counted)
+          while (state.applyRuns > 0) await state.applying.catch(() => {});
         }
+        const o = options();
+        const itemShot = sized && !o.mode && !o.type && !!state.solo && !state.locked
+          && (state.view !== 'item' || state.itemShots > 0);
         if (itemShot) {
           held = true;
           if (state.itemShots++ === 0) {
@@ -843,15 +859,18 @@ const controller = {
     // `itemHash` is the item as the host names it: its urn, or the id of a definition it sent,
     // which a definition carrying an unsaved model file extends as `<id>:<content hashes>`. So the
     // params go to the item's urn and to that of every definition sent under the id or an
-    // extension of it. `params` are `@dcl/schemas` SpringBoneParams by bone name. The engine puts
-    // them in place of the ones the item declares, on every subject that wears it, now and after a
-    // reload, and answers once it holds them
+    // extension of it, the id's case aside, including definitions sent after the call. `params` are
+    // `@dcl/schemas` SpringBoneParams by bone name. The engine puts them in place of the ones the
+    // item declares, on every subject that wears it, now and after a reload, and answers once it
+    // holds them
     setSpringBonesParams: async (itemHash, params) => {
       if (typeof itemHash !== 'string' || !itemHash) throw new Error('setSpringBonesParams: no item');
       if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('setSpringBonesParams: params by bone name');
+      const hostId = itemHash.toLowerCase();
+      if (state.engineReady) springParams.set(hostId, params);
       const urns = new Set([inlineUrn(itemHash, false)]);
       for (const [id, urn] of definitionUrns) {
-        if (id === itemHash || id.startsWith(`${itemHash}:`)) urns.add(urn);
+        if (extendsId(id, hostId)) urns.add(urn);
       }
       await Promise.all([...urns].map((urn) => request('springBones', { urn, params })));
     },

@@ -155,7 +155,7 @@
       "waitMs": 1000
     },
     {
-      "probe": "window.__measure().then((d) => (window.__swings.unsaved = d))"
+      "probe": "window.__measure().then((d) => (window.__swings.unsavedReplayed = d))"
     },
     {
       "call": [
@@ -164,7 +164,7 @@
         "hair-spring-bones",
         {
           "Hair_springBone_1": {
-            "stiffness": 4,
+            "stiffness": 2,
             "gravityPower": 0,
             "gravityDir": [
               0,
@@ -181,10 +181,10 @@
       "waitMs": 1000
     },
     {
-      "probe": "window.__measure().then((d) => (window.__swings.unsavedStiff = d))"
+      "probe": "window.__measure().then((d) => (window.__swings.unsavedFree = d))"
     },
     {
-      "probe": "window.__swings.unsaved > 0.005 && window.__swings.unsavedStiff >= 0 && window.__swings.unsavedStiff < 0.75 * window.__swings.unsaved"
+      "probe": "window.__swings.unsavedFree > 0.005 && window.__swings.unsavedReplayed >= 0 && window.__swings.unsavedReplayed < 0.75 * window.__swings.unsavedFree"
     }
   ],
   "expect": [
