@@ -55,6 +55,7 @@ function ProfileCommunityCard({ community }: { community: CommunityCardInfo }) {
               <Button
                 variant="secondaryLight"
                 size="md"
+                viewport="responsive"
                 iconOnly
                 aria-label={`Copy link to ${community.name}`}
                 onClick={copy}

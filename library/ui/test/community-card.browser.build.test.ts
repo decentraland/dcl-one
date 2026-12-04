@@ -71,3 +71,43 @@ describe('when a 280px community card opens its description', () => {
     TEST_TIMEOUT
   )
 })
+
+describe('when Sites shows a community action next to Copy', () => {
+  it.each([
+    { width: 1440, mobile: false, joined: false, label: 'View', height: 40 },
+    { width: 390, mobile: true, joined: true, label: 'Joined', height: 48 }
+  ])(
+    'should align $label and Copy at $height px on a $width px viewport',
+    async ({ width, mobile, joined, label, height }) => {
+      await browser.session.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile
+      })
+      await browser.session.send('Emulation.setTouchEmulationEnabled', { enabled: mobile })
+      await loadCard(joined ? '?sites&joined' : '?sites')
+      const footer = await browser.evaluate<{
+        height: number
+        copyHeight: number
+        sameBounds: boolean
+        label: string
+        copyHit: boolean
+      }>(`(() => {
+        const copy = document.querySelector('article button[aria-label^="Copy link"]')
+        const primary = copy.closest('article').querySelector('span[class*="cta"]')
+        const main = primary.getBoundingClientRect()
+        const box = copy.getBoundingClientRect()
+        return {
+          height: main.height,
+          copyHeight: box.height,
+          sameBounds: main.top === box.top && main.bottom === box.bottom,
+          label: primary.textContent.trim(),
+          copyHit: document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.closest('button') === copy
+        }
+      })()`)
+      expect(footer).toEqual({ height, copyHeight: height, sameBounds: true, label, copyHit: true })
+    },
+    TEST_TIMEOUT
+  )
+})
