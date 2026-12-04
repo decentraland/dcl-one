@@ -107,11 +107,11 @@ class SelectionTest(unittest.TestCase):
                 got = resolve(path)
                 self.assertEqual((got.creator_hub, got.offline), (True, True))
 
-    def test_shop_and_data_files_the_renderer_never_reaches_are_not_creator_hub_changes(self):
-        for path in ('apps/ui3/src/shop/checkout/chain/metatx.ts', 'apps/ui3/src/shop/checkout/chain/wallet.ts',
-                     'apps/ui3/src/shop/checkout/chain/config.ts', 'apps/ui3/src/shop/pageOverride.ts',
+    def test_library_files_the_renderer_never_reaches_are_not_creator_hub_changes(self):
+        for path in ('library/shop/checkout/chain/metatx.ts', 'library/shop/checkout/chain/contracts.ts',
                      'library/shop/cart/splitPlan.ts', 'library/shop/model/purchase.ts',
-                     'apps/ui3/src/data/catalyst/backpack.ts', 'apps/ui3/src/data/auth/wallet.ts'):
+                     'library/web-core/catalyst/backpack.ts', 'library/web-core/auth/identity.ts',
+                     'library/ui/components/Button/Button.tsx'):
             with self.subTest(path=path):
                 self.assertFalse(resolve(path).creator_hub)
 
@@ -124,12 +124,18 @@ class SelectionTest(unittest.TestCase):
                 got = resolve(path)
                 self.assertEqual((got.offline, got.live), (True, True))
 
-    def test_an_atom_shared_by_both_bundles_requires_both_suites(self):
-        got = resolve('apps/ui3/src/atoms/Button.tsx', impact=None)
+    def test_a_component_shared_by_both_bundles_requires_both_suites(self):
+        for path in (CH + 'renderer/src/atoms/Alert.tsx', 'library/ui/components/Tooltip/Tooltip.tsx'):
+            with self.subTest(path=path):
+                got = resolve(path, impact=None)
+                self.assertEqual((got.inspector, got.offline), (ci.ALL, True))
+
+    def test_the_shared_library_manifest_requires_both_suites(self):
+        got = resolve('library/ui/package.json')
         self.assertEqual((got.inspector, got.offline), (ci.ALL, True))
 
     def test_outside_the_creator_hub_nothing_is_required(self):
-        got = resolve('services/catalyst/src/main.rs', 'apps/ui3/src/play/Hud.tsx')
+        got = resolve('services/catalyst/src/main.rs', 'library/ui/apps/hud/index.ts')
         self.assertEqual((got.creator_hub, got.inspector, got.offline, got.live), (False, set(), False, False))
 
     def test_the_planner_and_its_inputs_count_as_creator_hub_changes(self):
@@ -226,9 +232,9 @@ class PlanTest(unittest.TestCase):
 
 class SelectionFileTest(unittest.TestCase):
 
-    def test_every_file_the_renderer_typechecks_from_ui3_or_the_library_requires_the_offline_suite(self):
+    def test_every_library_file_the_renderer_typechecks_requires_the_offline_suite(self):
         renderer = CH + 'renderer'
-        tsconfig = json.loads((ROOT / renderer / 'tsconfig.ui3.json').read_text())
+        tsconfig = json.loads((ROOT / renderer / 'tsconfig.library.json').read_text())
         includes = [os.path.normpath(os.path.join(renderer, include)) for include in tsconfig['include']]
         outside = sorted(path for path in ci.paths.matching_paths(tracked_files(), includes)
                          if not path.startswith('apps/creator-hub/') and not re.search(r'\.(test|spec)\.', path))

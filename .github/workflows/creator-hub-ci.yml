@@ -31,14 +31,22 @@ on:
     branches: [main]
     paths:
       - 'apps/creator-hub/**'
-      # The library files in the renderer bundle: the include list of
-      # apps/creator-hub/packages/creator-hub/renderer/tsconfig.library.json.
       - 'library/ui/apps/creatorHub.ts'
       - 'library/ui/components/ParcelAtlas/**'
       - 'library/ui/components/Tooltip/**'
       - 'library/ui/package.json'
-      - 'library/shop/**'
-      - 'library/web-core/**'
+      - 'library/shop/land/tiles.ts'
+      - 'library/shop/land/atlas.ts'
+      - 'library/shop/land/contracts.ts'
+      - 'library/shop/checkout/chain/selection.ts'
+      - 'library/shop/model/address.ts'
+      - 'library/shop/model/chain.ts'
+      - 'library/shop/model/decimal.ts'
+      - 'library/shop/model/money.ts'
+      - 'library/web-core/shop-chain-config.ts'
+      - 'library/web-core/shop-chain-env.ts'
+      - 'library/web-core/site.ts'
+      - 'library/web-core/catalyst/client.ts'
       - '.github/workflows/creator-hub-*'
       - '.github/actions/creator-hub-*/**'
       - 'tooling/creator-hub-ci.py'
