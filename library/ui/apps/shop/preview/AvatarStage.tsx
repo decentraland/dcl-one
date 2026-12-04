@@ -46,8 +46,6 @@ export function AvatarStage({
   // stay without Bevy, and the next change of options asks again.
   const optionsKey = `${unityMode}|${JSON.stringify(options)}`
   const [erroredOptions, setErroredOptions] = useState<string | null>(null)
-  // The frame (renderer and preview origin) that has drawn at least once: its later errors are not failures to start.
-  const [drewFrame, setDrewFrame] = useState<string | null>(null)
 
   const renderer =
     device === null
@@ -76,15 +74,13 @@ export function AvatarStage({
           key={frame}
           options={{ ...options, ...rendererOptions(drawing, unityMode) }}
           loadTimeoutMs={UNITY_LOAD_TIMEOUT_MS}
-          onLoad={() => {
-            setDrewFrame(frame)
-            setVisit((v) => (v.scene === scene ? { ...v, drawn: true } : v))
-          }}
+          onLoad={() => setVisit((v) => (v.scene === scene ? { ...v, drawn: true } : v))}
           // A fresh iframe has drawn nothing yet, even for the same items (a renderer booting again).
           onReplaced={() => setVisit((v) => (v.scene === scene ? { ...v, drawn: false } : v))}
-          onError={() => {
+          // `started`: the iframe that errored had answered before, so it booted and the error is about its scene.
+          onError={(_message, started) => {
             if (drawing === 'bevy') {
-              if (drewFrame === frame) setErroredOptions(optionsKey)
+              if (started) setErroredOptions(optionsKey)
               else setBevyFailed(true)
             } else setUnityFailed(true)
           }}
