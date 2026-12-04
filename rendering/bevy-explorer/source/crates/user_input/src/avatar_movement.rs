@@ -737,14 +737,19 @@ pub(crate) fn apply_movement(
     velocity = DVec3::select(floor, velocity.max(DVec3::ZERO), velocity);
     velocity = DVec3::select(cap, velocity.min(DVec3::ZERO), velocity);
 
+    // the sweep leaves out what the player is deliberately inside
+    let inside: HashMap<Entity, HashSet<ColliderId>> = scenes
+        .iter()
+        .filter(|(_, collider_data)| !collider_data.avatar_inside().is_empty())
+        .map(|(e, collider_data)| (e, collider_data.avatar_inside().clone()))
+        .collect();
+
     while steps < 60 && time > 1e-10 {
         steps += 1;
         let mut step_time = time;
         let mut contact_normal = DVec3::ZERO;
         if movement_control.suppress_clipping.is_empty() {
             for (e, mut collider_data) in scenes.iter_mut() {
-                // the sweep leaves out what the player is deliberately inside
-                let inside = collider_data.avatar_inside().clone();
                 if let Some(hit) = collider_data.cast_avatar_nearest_in_scene(
                     position,
                     velocity,
@@ -755,8 +760,8 @@ pub(crate) fn apply_movement(
                     disabled
                         .get(&e)
                         .into_iter()
+                        .chain(inside.get(&e))
                         .flatten()
-                        .chain(&inside)
                         .collect(),
                     -PLAYER_COLLIDER_OVERLAP,
                 ) {
@@ -989,7 +994,7 @@ fn apply_ground_collider_movement(
 /// velocity that would take the player further in. A collider across the capsule's centre line
 /// gives none.
 #[derive(Resource, Clone, Copy)]
-pub struct PenetrationBounds(DVec3, DVec3);
+pub(crate) struct PenetrationBounds(DVec3, DVec3);
 
 impl Default for PenetrationBounds {
     fn default() -> Self {

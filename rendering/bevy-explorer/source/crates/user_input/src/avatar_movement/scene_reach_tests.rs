@@ -655,7 +655,7 @@ fn a_player_placed_inside_a_collider_is_not_pushed_out_of_it_and_another_still_p
 }
 
 #[test]
-fn a_player_placed_partly_inside_a_collider_cannot_walk_further_into_it() {
+fn a_player_cannot_walk_further_into_a_collider_that_appeared_partly_around_it() {
     // five metres towards the step in the frame
     let (mut world, player) = world_with_player(IN_THE_SCENE, Vec3::NEG_Z * 50.0);
     let mut colliders = scene(&AROUND_A_NOTCH);
