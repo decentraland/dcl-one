@@ -6,13 +6,17 @@
 mod audio;
 mod effect;
 mod host;
+mod spring_bones;
 mod stage;
 
 use assets::EmbedAssetsPlugin;
 use avatar::{AvatarRenderPlugin, AvatarSelection, AvatarShape};
 use bevy::{asset::UnapprovedPathMode, prelude::*, window::WindowResolution};
 use collectibles::CollectiblesPlugin;
-use common::structs::{AppConfig, AvatarDynamicState, PreviewMode, ShowOutOfBounds};
+use common::{
+    sets::PostUpdateSets,
+    structs::{AppConfig, AvatarDynamicState, PreviewMode, ShowOutOfBounds},
+};
 use ipfs::{EndpointConfig, IpfsIoPlugin, IpfsResource, ServerAbout};
 use scene_material::SceneBoundPlugin;
 
@@ -133,7 +137,18 @@ pub fn run(canvas: &str, base_domain: Option<&str>, flags: &str) {
         effect::EffectPlugin,
         audio::PreviewAudioPlugin,
     ));
-    app.insert_resource(AppConfig::default())
+    // the Explorer's settings, with spring bones on: the subjects' hair, tails and capes swing
+    let mut config = AppConfig::default();
+    config.graphics.spring_bones = true;
+    // the swing is solved after this frame's animation, from the bones it posed, and written
+    // before the transforms propagate
+    app.configure_sets(
+        PostUpdate,
+        PostUpdateSets::SpringBones
+            .after(common::anim_last_system!())
+            .before(bevy::transform::TransformSystem::TransformPropagate),
+    );
+    app.insert_resource(config)
         .insert_resource(ShowOutOfBounds(false))
         .insert_resource(AmbientLight {
             color: Color::srgb(0.85, 0.85, 1.0),
@@ -188,6 +203,10 @@ fn setup_stage(mut commands: Commands, orbit: Res<OrbitCamera>, flags: Res<Stage
         PreviewCamera,
     ));
     dress_camera(&mut camera, &flags);
+    let camera = camera.id();
+    // the simulation ranks avatars from this camera: the preview's camera is no `PrimaryCamera`,
+    // which would bring in the Explorer's highlight pass
+    commands.insert_resource(avatar::spring_bones::SpringBonesCamera(camera));
 }
 
 /// The preview's look on a camera: the Explorer's camera components, the exposure, and the bloom,

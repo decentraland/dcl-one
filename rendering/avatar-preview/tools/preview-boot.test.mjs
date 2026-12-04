@@ -404,3 +404,31 @@ test('a page with a switcher opens on the stored view and follows the visitor', 
   const disabled = await hatPage('&disableSwitcher=true');
   assert.deepEqual(views(disabled.commands).at(-1), { op: 'view', item: true, instant: undefined });
 });
+
+test("spring bone params go to the engine under the item's urn and resolve once it holds them", async () => {
+  const page = await preview('webgpu');
+  await page.boot();
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const params = { Hair_springBone_1: { stiffness: 4, gravityPower: 0, gravityDir: [0, -1, 0], drag: 0.5, isRoot: true } };
+  // a draft the creators pages sent by definition, and a published item by urn
+  for (const [item, urn] of [
+    ['3f1c2a9e-0000-4000-8000-000000000001', 'urn:decentraland:off-chain:base-avatars:preview-3f1c2a9e-0000-4000-8000-000000000001'],
+    ['urn:decentraland:matic:collections-v2:0xabc:0', 'urn:decentraland:matic:collections-v2:0xabc:0'],
+  ]) {
+    const from = page.commands.length;
+    const id = page.request('physics', 'setSpringBonesParams', [item, params]);
+    await tick();
+    const asked = page.commands.slice(from).find((command) => command.op === 'springBones');
+    assert.deepEqual({ urn: asked.urn, params: asked.params }, { urn, params });
+    assert.equal(page.response(id), undefined);
+    page.engine({ type: 'springBones', id: asked.id });
+    await tick();
+    assert.deepEqual(page.response(id), { id, ok: true });
+  }
+  // params that are not by bone name never reach the engine
+  const from = page.commands.length;
+  const id = page.request('physics', 'setSpringBonesParams', ['item', [params]]);
+  await tick();
+  assert.equal(page.commands.slice(from).some((command) => command.op === 'springBones'), false);
+  assert.equal(page.response(id).ok, false);
+});

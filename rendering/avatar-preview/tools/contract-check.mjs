@@ -19,8 +19,8 @@
 //   { "call": [ns, method, ...args] }  a controller request: its result, or the error it rejects with
 //   { "probe": "<expression>" }        the expression's value in the page (it may return a promise)
 //   { "waitMs": <ms> }                 pauses; no result
-// and these expectations: `equals` (deep equality with the result), `rejects` (the call's error
-// message contains the text), `sameAs` (the result equals another step's: two screenshots are the
+// and these expectations: `equals` (deep equality with the result), `resolves` (the call answered
+// without an error, whatever its value), `rejects` (the call's error message contains the text), `sameAs` (the result equals another step's: two screenshots are the
 // same bytes), `differsFrom` (the result is not another step's) and `alphaZero` (the result is a PNG data url whose listed pixels, any of `corners`,
 // `bottomRow`, `edges` (all four borders) and `topFifth` (the top fifth of the rows), are fully
 // transparent) and `alphaSome` (some of the listed pixels are not: something is drawn there).
@@ -245,6 +245,7 @@ if (scenario) {
     const got = results[want.step] || {};
     try {
       if ('equals' in want) deepStrictEqual(got.value, want.equals);
+      if ('resolves' in want && !('value' in got)) throw new Error(`rejected with ${JSON.stringify(got.error)}`);
       if ('rejects' in want && !String(got.error ?? '').includes(want.rejects)) throw new Error(`rejected with ${JSON.stringify(got.error)}`);
       if ('sameAs' in want && got.value !== (results[want.sameAs] || {}).value) {
         // a screenshot's data url runs to megabytes: only whether the two differ is printed

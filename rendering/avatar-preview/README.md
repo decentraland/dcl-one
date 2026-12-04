@@ -39,7 +39,8 @@ for avatars, wearables and emotes, replacing the Unity renderer slot of
   fallback); `TIMELINE` captures the page at set seconds after it opens.
   `--scenario <file>` drives the page through a scenario file instead (`tools/scenarios/`: `update`
   (with `blob`, a repository file sent as a wearable the way Sites' creators pages send a draft),
-  `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals`, `rejects`, `sameAs` and
+  `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals`, `resolves` (a call answered
+  without an error), `rejects`, `sameAs` and
   `differsFrom` (two results are, or are not, equal: two screenshots are the same bytes),
   `alphaZero` (a screenshot's corners, bottom row, edges or top fifth are fully transparent) and
   `alphaSome` (something is drawn there) expectations on their results), saves each screenshot a step
@@ -210,6 +211,17 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   the update, the module from the outfit command on. Only the item view's wearable counts: an
   emote item, several items or builder mode have none (`tools/scenarios/metrics.json`, and
   `metrics-creators.json` with the creators pages' options).
+- its spring bones: the Explorer's simulation swings the extra bones of the subject in view (hair,
+  tails, capes), in the item view and on the avatar, ranked from the preview's camera.
+  `physics.setSpringBonesParams(item, params)`, as the creators pages call it (the item's urn or
+  the id of the definition they sent, and `@dcl/schemas` `SpringBoneParams` by bone name for the
+  model shown), puts the params in place of the ones the item declares: read as the Explorer reads
+  a wearable's `springBones` metadata (a bone takes its own entry, else that of the nearest bone
+  above it, else the default; values out of range are clamped), on every subject that wears the
+  item, now and after a reload. It resolves once the engine holds them, whether or not the item is
+  loaded yet; a bone the item does not have is ignored. With `?debug=1`,
+  `window.__preview.springBonePoses()` reads where each chain ends against the bone it hangs off,
+  which `tools/scenarios/spring-bones.json` measures during a turn.
 
 - its builder mode (the publishing tool, which takes its thumbnails from it): not the profile's outfit, but the
   page's own items and the requested urns (the page's win a category), dressed with the renderer's
@@ -251,13 +263,13 @@ index) and `element-bounds` (a named UI element's rectangle on screen, on reques
 
 Waiting on the Explorer: the preview renders what the Explorer's crates render, so a feature the
 Explorer lacks waits for it there. Social emotes (the Explorer reads no `startAnimation` or
-`outcomes` and plays no second avatar; its comms protocol reserves the fields) and spring bones (it
-keeps a wearable's extra bones on the skeleton but simulates none) come once the Explorer has them.
+`outcomes` and plays no second avatar; its comms protocol reserves the fields) come once the
+Explorer has them.
 
 The emote controller follows the Unity renderer: `goTo` on a stopped emote starts it and holds
 it at that time, `play` resumes a paused one, and emote events wait for `load`.
 
-Not supported yet, answered with an error: `physics.setSpringBonesParams`; social emotes.
+Not supported yet: social emotes.
 `mode=configurator` renders as the marketplace does for now, and `setUsername` is accepted and
 ignored.
 
@@ -299,7 +311,7 @@ One avatar through the Explorer's own renderer (`avatar::AvatarRenderPlugin`, th
 crate without its `explorer` feature): body shape and wearables resolved through
 `collectibles` over the catalyst's `entities/active` and `contents` endpoints, hides, face
 masks, skin and hair tints, the scene material with the toon and outline tags, the idle
-animation and emotes by urn or base name.
+animation and emotes by urn or base name, and the wearables' spring bones.
 
 ## Verifying without a browser window
 
@@ -314,4 +326,4 @@ Windows Chrome can be driven headless from WSL over the DevTools protocol
 1. Hosts: the dcl-one Shop's preview origin pointed at `/avatar-preview`; then the production
    Shop, Marketplace and Builder, once it is proven there. `decentraland/shop` sends `mode` only
    with its Unity flag on.
-2. Social emotes and spring bones, once the Explorer renders them.
+2. Social emotes, once the Explorer renders them.

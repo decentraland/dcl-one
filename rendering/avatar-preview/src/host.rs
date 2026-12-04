@@ -248,6 +248,20 @@ pub enum Command {
     Metrics {
         id: String,
     },
+    /// Spring-bone parameters for the item `urn` (`physics.setSpringBonesParams`): `params` by
+    /// bone name, each a `@dcl/schemas` `SpringBoneParams`, in place of the ones the item declares,
+    /// on every subject that wears it, now and after a reload. Answered with `springBones` once
+    /// held.
+    SpringBones {
+        id: String,
+        urn: String,
+        params: serde_json::Value,
+    },
+    /// Where the last bone of each spring chain of the subjects in view stands against the bone
+    /// the chain hangs off (the page's debugging read, `?debug=1`).
+    SpringBonePoses {
+        id: String,
+    },
 }
 
 /// What the module reports.
@@ -292,6 +306,17 @@ pub enum Event {
         meshes: usize,
         bodies: usize,
         entities: usize,
+    },
+    /// The parameters of a `springBones` request are held.
+    #[serde(rename_all = "camelCase")]
+    SpringBones {
+        id: String,
+    },
+    /// The answer to `springBonePoses`: one point for each chain, in metres.
+    #[serde(rename_all = "camelCase")]
+    SpringBonePoses {
+        id: String,
+        tips: Vec<[f32; 3]>,
     },
 }
 
@@ -602,10 +627,12 @@ impl Plugin for HostPlugin {
         app.init_resource::<PendingOutfit>();
         app.init_resource::<LoadGate>();
         app.init_resource::<HideFace>();
+        app.init_resource::<crate::spring_bones::SpringBonesHost>();
         app.add_systems(
             Update,
             (
                 apply_commands,
+                crate::spring_bones::apply_spring_bone_params,
                 orbit_input,
                 fit_to_bounds,
                 fit_item,
@@ -617,6 +644,7 @@ impl Plugin for HostPlugin {
                 send_load,
                 report_emotes,
                 run_captures,
+                crate::spring_bones::answer_spring_bone_poses,
             )
                 .chain(),
         );
@@ -660,11 +688,12 @@ fn apply_commands(
         ResMut<LoadGate>,
         ResMut<HideFace>,
     ),
-    (flags, mut images, views, mut effect): (
+    (flags, mut images, views, mut effect, mut spring_bones): (
         Res<crate::StageFlags>,
         ResMut<Assets<Image>>,
         Query<(&Transform, &bevy::render::camera::Exposure), With<PreviewCamera>>,
         ResMut<crate::effect::EffectSettings>,
+        ResMut<crate::spring_bones::SpringBonesHost>,
     ),
 ) {
     let queued: Vec<Command> = COMMANDS.with(|queue| queue.borrow_mut().drain(..).collect());
@@ -1166,6 +1195,18 @@ fn apply_commands(
                     }),
                 }
             }
+            Command::SpringBones { id, urn, params } => {
+                if !params.is_object() {
+                    emit(&Event::RequestFailed {
+                        id,
+                        message: "spring bone params: an object of params by bone name".to_owned(),
+                    });
+                    continue;
+                }
+                spring_bones.set(&urn, &params);
+                emit(&Event::SpringBones { id });
+            }
+            Command::SpringBonePoses { id } => spring_bones.request_poses(id),
         }
     }
     if !deferred.is_empty() {

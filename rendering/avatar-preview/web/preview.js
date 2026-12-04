@@ -225,6 +225,8 @@ function onEngineEvent(json) {
     }
     case 'screenshot':
     case 'metrics':
+    case 'springBones':
+    case 'springBonePoses':
     case 'requestFailed': {
       const pending = state.pending.get(event.id);
       if (!pending) break;
@@ -717,7 +719,6 @@ async function apply() {
 }
 
 // --- controller ---
-const unsupported = (what) => Promise.reject(new Error(`${what} is not supported by the ${RENDERER} renderer yet`));
 const controller = {
   scene: {
     // a pixel size renders the view off screen at exactly that size; without one, the canvas as it
@@ -792,9 +793,23 @@ const controller = {
     getPlayingSocialEmoteAnimation: async () => null,
   },
   physics: {
-    setSpringBonesParams: () => unsupported('physics.setSpringBonesParams'),
+    // `itemHash` is the item as the host names it (its urn, or the id of a definition it sent), so
+    // the item's urn here; `params` are `@dcl/schemas` SpringBoneParams by bone name. The engine
+    // puts them in place of the ones the item declares, on every subject that wears it, now and
+    // after a reload, and answers once it holds them
+    setSpringBonesParams: async (itemHash, params) => {
+      if (typeof itemHash !== 'string' || !itemHash) throw new Error('setSpringBonesParams: no item');
+      if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('setSpringBonesParams: params by bone name');
+      await request('springBones', { urn: inlineUrn(itemHash, false), params });
+    },
   },
 };
+
+// `?debug=1`: where each spring chain of the subject in view ends, against the bone it hangs off
+// (metres, one point a chain), for checking that the bones swing
+if (new URL(location.href).searchParams.get('debug') === '1') {
+  window.__preview = { springBonePoses: async () => (await request('springBonePoses')).tips };
+}
 
 // --- the Unity renderer's controls (index.html lays them out) ---
 state.bridgeSound = true;
