@@ -5703,8 +5703,13 @@ async fn the_publication_check_reads_only_the_newest_event() {
     .await
     .unwrap();
     let root = &plan[0]["Plan"];
-    let buffers = root["Shared Hit Blocks"].as_u64().unwrap_or(0)
-        + root["Shared Read Blocks"].as_u64().unwrap_or(0);
+    // Both counters must be in the plan: a missing one is not a zero.
+    let counter = |name: &str| {
+        root[name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the plan reports {name}: {plan}"))
+    };
+    let buffers = counter("Shared Hit Blocks") + counter("Shared Read Blocks");
     assert!(
         buffers <= 12,
         "a caught-up check over 20,001 events reads the newest one: {buffers} buffers, {plan}"
