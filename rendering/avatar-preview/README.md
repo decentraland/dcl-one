@@ -188,9 +188,9 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   item's hidden body or the stage, and rejects with `No requested item is loaded` when there is
   none, the text hosts read as "the model is not in yet". From an `update` until its `load` it
   rejects with `The preview is reloading`, the text hosts ask again on: the page while it applies
-  the update, the module from the outfit command on (`tools/scenarios/metrics.json`, and
-  `metrics-creators.json` with the creators pages' options, check no item, a hat and a t-shirt
-  read after it). Only the item view's wearable counts: an emote item, several items, builder
+  the update, the module from the outfit command on (`tools/scenarios/metrics.json` checks no
+  item, a hat, the t-shirt read while it loads and after it; `metrics-creators.json`, with the
+  creators pages' options, checks no item and a hat). Only the item view's wearable counts: an emote item, several items, builder
   mode or a facial feature (eyes, eyebrows, mouth: drawn as masks on the body's head, not as a
   model of its own) have none.
 
