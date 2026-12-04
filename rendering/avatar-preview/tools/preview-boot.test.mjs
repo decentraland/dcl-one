@@ -432,3 +432,34 @@ test("spring bone params go to the engine under the item's urn and resolve once 
   assert.equal(page.commands.slice(from).some((command) => command.op === 'springBones'), false);
   assert.equal(page.response(id).ok, false);
 });
+
+test('spring bone params reach an item sent with an unsaved model file, whose id extends the one the host names', async () => {
+  const page = await preview('webgpu');
+  await page.boot();
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const item = '3f1c2a9e-0000-4000-8000-000000000002';
+  // the item editor sends a picked file as `<item id>:<content hashes>`
+  const hair = (id) => ({ id, name: '', description: '', image: '', thumbnail: '', i18n: [],
+    data: { category: 'hair', hides: [], replaces: [], removesDefaultHiding: [], tags: [],
+      representations: [{ bodyShapes: ['urn:decentraland:off-chain:base-avatars:BaseMale'], mainFile: 'hair.glb',
+        contents: [{ key: 'hair.glb', url: 'https://files.invalid/hair.glb' }], overrideHides: [], overrideReplaces: [] }] } });
+  await page.update({ blob: hair(`${item}:bafkreihash1`) });
+  // another item whose id only begins the same way
+  await page.update({ blob: hair(`${item}0:bafkreihash2`) });
+  const registered = page.commands.filter((command) => command.op === 'collectible').map((command) => command.urn);
+  const unsaved = `urn:decentraland:off-chain:base-avatars:preview-${item}-bafkreihash1`;
+  assert.ok(registered.includes(unsaved));
+  const params = { Hair_springBone_1: { stiffness: 1, gravityPower: 1, gravityDir: [0, -1, 0], drag: 0.5, isRoot: true } };
+  const from = page.commands.length;
+  const id = page.request('physics', 'setSpringBonesParams', [item, params]);
+  await tick();
+  const asked = page.commands.slice(from).filter((command) => command.op === 'springBones');
+  assert.deepEqual(asked.map((command) => command.urn).sort(), [`urn:decentraland:off-chain:base-avatars:preview-${item}`, unsaved].sort());
+  // it answers once the engine holds them under every urn
+  page.engine({ type: 'springBones', id: asked[0].id });
+  await tick();
+  assert.equal(page.response(id), undefined);
+  page.engine({ type: 'springBones', id: asked[1].id });
+  await tick();
+  assert.deepEqual(page.response(id), { id, ok: true });
+});

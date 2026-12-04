@@ -138,6 +138,53 @@
         "hair-spring-bones",
         []
       ]
+    },
+    {
+      "probe": "(() => { window.__loadsBefore = window.__messages.filter((m) => m.type === 'load').length; return true; })()"
+    },
+    {
+      "update": {},
+      "blob": "tooling/creators-e2e/fixtures/files/hair-spring-bones.glb",
+      "category": "hair",
+      "id": "hair-spring-bones:bafkreihairspringbones"
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const loaded = window.__messages.filter((m) => m.type === 'load').length > window.__loadsBefore; if (loaded || Date.now() - start > 60000) done(loaded); else setTimeout(tick, 200); }; tick(); })"
+    },
+    {
+      "waitMs": 1000
+    },
+    {
+      "probe": "window.__measure().then((d) => (window.__swings.unsaved = d))"
+    },
+    {
+      "call": [
+        "physics",
+        "setSpringBonesParams",
+        "hair-spring-bones",
+        {
+          "Hair_springBone_1": {
+            "stiffness": 4,
+            "gravityPower": 0,
+            "gravityDir": [
+              0,
+              -1,
+              0
+            ],
+            "drag": 0.5,
+            "isRoot": true
+          }
+        }
+      ]
+    },
+    {
+      "waitMs": 1000
+    },
+    {
+      "probe": "window.__measure().then((d) => (window.__swings.unsavedStiff = d))"
+    },
+    {
+      "probe": "window.__swings.unsaved > 0.005 && window.__swings.unsavedStiff >= 0 && window.__swings.unsavedStiff < 0.75 * window.__swings.unsaved"
     }
   ],
   "expect": [
@@ -180,6 +227,18 @@
     {
       "step": 20,
       "rejects": "params by bone name"
+    },
+    {
+      "step": 23,
+      "equals": true
+    },
+    {
+      "step": 26,
+      "resolves": true
+    },
+    {
+      "step": 29,
+      "equals": true
     }
   ]
 }

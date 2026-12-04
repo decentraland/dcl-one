@@ -335,6 +335,9 @@ async function fetchItem(o) {
 
 // --- items that are not on the catalyst: registered with the engine by definition and file urls ---
 const registered = new Map(); // urn -> registration key, so an unchanged item is sent once
+// definition id -> urn of the wearables registered so far: a host names an item by the id it gave
+// it, and an unsaved model file gives the definition `<item id>:<content hashes>`
+const definitionUrns = new Map();
 const dataUrl = (json) => `data:application/json,${encodeURIComponent(JSON.stringify(json))}`;
 
 function registerCollectible(kind, urn, metadata, files) {
@@ -379,6 +382,7 @@ function registerDefinition(def) {
     : { ...def, thumbnail: def.thumbnail || '',
         data: { tags: [], hides: [], replaces: [], ...def.data, representations: toNames(def.data?.representations) } };
   const urn = inlineUrn(def.id, isEmote);
+  if (!isEmote && typeof def.id === 'string') definitionUrns.set(def.id, urn);
   registerCollectible(isEmote ? 'emote' : 'wearable', urn, { ...metadata, id: urn }, files);
   const data = isEmote ? def.emoteDataADR74 : def.data;
   return {
@@ -793,14 +797,20 @@ const controller = {
     getPlayingSocialEmoteAnimation: async () => null,
   },
   physics: {
-    // `itemHash` is the item as the host names it (its urn, or the id of a definition it sent), so
-    // the item's urn here; `params` are `@dcl/schemas` SpringBoneParams by bone name. The engine
-    // puts them in place of the ones the item declares, on every subject that wears it, now and
-    // after a reload, and answers once it holds them
+    // `itemHash` is the item as the host names it: its urn, or the id of a definition it sent,
+    // which a definition carrying an unsaved model file extends as `<id>:<content hashes>`. So the
+    // params go to the item's urn and to that of every definition sent under the id or an
+    // extension of it. `params` are `@dcl/schemas` SpringBoneParams by bone name. The engine puts
+    // them in place of the ones the item declares, on every subject that wears it, now and after a
+    // reload, and answers once it holds them
     setSpringBonesParams: async (itemHash, params) => {
       if (typeof itemHash !== 'string' || !itemHash) throw new Error('setSpringBonesParams: no item');
       if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('setSpringBonesParams: params by bone name');
-      await request('springBones', { urn: inlineUrn(itemHash, false), params });
+      const urns = new Set([inlineUrn(itemHash, false)]);
+      for (const [id, urn] of definitionUrns) {
+        if (id === itemHash || id.startsWith(`${itemHash}:`)) urns.add(urn);
+      }
+      await Promise.all([...urns].map((urn) => request('springBones', { urn, params })));
     },
   },
 };

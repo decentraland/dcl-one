@@ -38,7 +38,8 @@ for avatars, wearables and emotes, replacing the Unity renderer slot of
   `INIT_JS` runs before the page's own scripts (hiding `navigator.gpu` tests the WebGL2
   fallback); `TIMELINE` captures the page at set seconds after it opens.
   `--scenario <file>` drives the page through a scenario file instead (`tools/scenarios/`: `update`
-  (with `blob`, a repository file sent as a wearable the way Sites' creators pages send a draft),
+  (with `blob`, a repository file sent as a wearable the way Sites' creators pages send a draft,
+  under its file name or an `id`),
   `blobFrom`, `call`, `probe` and `waitMs` steps, then `equals`, `resolves` (a call answered
   without an error), `rejects`, `sameAs` and
   `differsFrom` (two results are, or are not, equal: two screenshots are the same bytes),
@@ -201,7 +202,9 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   sized screenshot of a wearable that has an item view captures the item view, whichever view the
   visitor last picked. When the page shows the avatar, the visitor sees the item view for the few
   frames of the capture, then the avatar again with its turn, zoom and pan as they were;
-  overlapping screenshots share one switch. Without a size,
+  overlapping screenshots share one switch. A sized capture waits (up to 3 s) until the spring
+  bones in view have come to rest, so hair switched into view is captured where it settles, not
+  as it falls. Without a size,
   the canvas as it is; an invalid size, one over 4096, or a request while loading fails as the
   renderer's does.
 - its metrics: `getMetrics()` counts the previewed wearable's own model, not the avatar, the
@@ -214,12 +217,13 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
 - its spring bones: the Explorer's simulation swings the extra bones of the subject in view (hair,
   tails, capes), in the item view and on the avatar, ranked from the preview's camera.
   `physics.setSpringBonesParams(item, params)`, as the creators pages call it (the item's urn or
-  the id of the definition they sent, and `@dcl/schemas` `SpringBoneParams` by bone name for the
-  model shown), puts the params in place of the ones the item declares: read as the Explorer reads
-  a wearable's `springBones` metadata (a bone takes its own entry, else that of the nearest bone
-  above it, else the default; values out of range are clamped), on every subject that wears the
-  item, now and after a reload. It resolves once the engine holds them, whether or not the item is
-  loaded yet; a bone the item does not have is ignored. With `?debug=1`,
+  the id of the definition they sent, which reaches a definition sent as `<id>:<content hashes>`
+  for an unsaved model file too, and `@dcl/schemas` `SpringBoneParams` by bone name for the model
+  shown), puts the params in place of the ones the item declares: read as the Explorer reads
+  a wearable's `springBones` metadata (a bone takes its own entry, else that of the nearest joint
+  of the item's skin above it, else the default; values out of range are clamped), on every
+  subject that wears the item, now and after a reload. It resolves once the engine holds them,
+  whether or not the item is loaded yet; a bone the item does not have is ignored. With `?debug=1`,
   `window.__preview.springBonePoses()` reads where each chain ends against the bone it hangs off,
   which `tools/scenarios/spring-bones.json` measures during a turn.
 

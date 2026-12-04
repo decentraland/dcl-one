@@ -628,6 +628,8 @@ impl Plugin for HostPlugin {
         app.init_resource::<LoadGate>();
         app.init_resource::<HideFace>();
         app.init_resource::<crate::spring_bones::SpringBonesHost>();
+        app.init_resource::<crate::spring_bones::SpringBonePoseRequests>();
+        app.init_resource::<crate::spring_bones::SpringBonesSettling>();
         app.add_systems(
             Update,
             (
@@ -643,6 +645,7 @@ impl Plugin for HostPlugin {
                 report_load,
                 send_load,
                 report_emotes,
+                crate::spring_bones::track_spring_bones_settling,
                 run_captures,
                 crate::spring_bones::answer_spring_bone_poses,
             )
@@ -688,12 +691,15 @@ fn apply_commands(
         ResMut<LoadGate>,
         ResMut<HideFace>,
     ),
-    (flags, mut images, views, mut effect, mut spring_bones): (
+    (flags, mut images, views, mut effect, (mut spring_bones, mut pose_requests)): (
         Res<crate::StageFlags>,
         ResMut<Assets<Image>>,
         Query<(&Transform, &bevy::render::camera::Exposure), With<PreviewCamera>>,
         ResMut<crate::effect::EffectSettings>,
-        ResMut<crate::spring_bones::SpringBonesHost>,
+        (
+            ResMut<crate::spring_bones::SpringBonesHost>,
+            ResMut<crate::spring_bones::SpringBonePoseRequests>,
+        ),
     ),
 ) {
     let queued: Vec<Command> = COMMANDS.with(|queue| queue.borrow_mut().drain(..).collect());
@@ -1133,6 +1139,7 @@ fn apply_commands(
                         id: Some(id),
                         image,
                         frames: 3,
+                        waited: 0.0,
                     },
                 ));
             }
@@ -1206,7 +1213,7 @@ fn apply_commands(
                 spring_bones.set(&urn, &params);
                 emit(&Event::SpringBones { id });
             }
-            Command::SpringBonePoses { id } => spring_bones.request_poses(id),
+            Command::SpringBonePoses { id } => pose_requests.0.push(id),
         }
     }
     if !deferred.is_empty() {
@@ -2138,13 +2145,20 @@ struct EmoteProgress {
 }
 
 /// A sized screenshot's camera, rendering off screen into `image`: read back once it has had
-/// `frames` frames to render (a new target's pipelines compile in that time), then removed.
+/// `frames` frames to render (a new target's pipelines compile in that time) and the spring bones
+/// in view have come to rest, then removed.
 #[derive(Component)]
 pub struct Capture {
     id: Option<String>,
     image: Handle<Image>,
     frames: u32,
+    /// seconds spent waiting for the spring bones after `frames` ran out
+    waited: f32,
 }
+
+/// The longest a sized screenshot waits for the spring bones in view to come to rest, in seconds:
+/// bones that keep swinging (an avatar turning on its own) are captured as they stand then.
+const CAPTURE_SETTLE_LIMIT: f32 = 3.0;
 
 #[allow(clippy::type_complexity)]
 fn run_captures(
@@ -2154,6 +2168,8 @@ fn run_captures(
         Without<PreviewCamera>,
     >,
     live: Query<(&Transform, &Projection), With<PreviewCamera>>,
+    settling: Res<crate::spring_bones::SpringBonesSettling>,
+    time: Res<Time>,
 ) {
     let live = live.single().ok();
     for (camera, mut capture, mut transform, mut projection) in captures.iter_mut() {
@@ -2167,6 +2183,13 @@ fn run_captures(
         }
         if capture.frames > 0 {
             capture.frames -= 1;
+            continue;
+        }
+        // a subject switched into view for the capture (the item view, for a host's thumbnail)
+        // starts its simulation then, and its hair falls and swings before it rests: the capture
+        // shows it at rest, as the view does once it has settled
+        if capture.id.is_some() && !settling.settled() && capture.waited < CAPTURE_SETTLE_LIMIT {
+            capture.waited += time.delta_secs();
             continue;
         }
         let Some(id) = capture.id.take() else {

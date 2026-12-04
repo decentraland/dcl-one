@@ -12,7 +12,10 @@ use avatar::{
     spring_bones::{chains::DEFAULT_PARAMS, SpringChains, SpringSimulation},
     AvatarShape,
 };
-use bevy::{gltf::Gltf, prelude::*};
+use bevy::{
+    gltf::{Gltf, GltfNode, GltfSkin},
+    prelude::*,
+};
 use collectibles::{
     spring_bones::{spring_bone_models, SpringBoneModel, SpringBoneParams},
     urn::CollectibleUrn,
@@ -25,13 +28,16 @@ use crate::{
     PreviewAvatar,
 };
 
-/// The spring-bone parameters the host set, by item urn (lower case), and the pose reads waiting
-/// for an answer.
+/// The spring-bone parameters the host set, by item urn (lower case).
 #[derive(Resource, Default)]
 pub struct SpringBonesHost {
     params: HashMap<String, Arc<SpringBoneModel>>,
-    pose_requests: Vec<String>,
 }
+
+/// The pose reads waiting for an answer. Apart from [`SpringBonesHost`], so that answering them
+/// does not count as a change of parameters.
+#[derive(Resource, Default)]
+pub struct SpringBonePoseRequests(pub Vec<String>);
 
 impl SpringBonesHost {
     /// Holds `params` (bone name to `@dcl/schemas` `SpringBoneParams`) for the item `urn`,
@@ -45,19 +51,18 @@ impl SpringBonesHost {
             .unwrap_or_default();
         self.params.insert(urn.to_lowercase(), model);
     }
-
-    pub fn request_poses(&mut self, id: String) {
-        self.pose_requests.push(id);
-    }
 }
 
 /// The parameters of a bone of an item under `model`: the bone's own entry, else that of the
 /// nearest bone above it that has one, else the default, as the Explorer resolves a wearable's
-/// declared parameters. The wearable's bones hang off the body's bones by then, under the names
-/// the wearable's own copies of them have.
+/// declared parameters. The walk goes up through the item's skin joints (`skin_joints`, by name)
+/// and stops at the first node that is not one, as the Explorer's walk ends where the wearable's
+/// joint list does. The wearable's bones hang off the body's bones by then, which carry the names
+/// of the wearable's own copies of them.
 fn resolve(
     joint: Entity,
     nodes: &Query<(&Name, Option<&ChildOf>)>,
+    skin_joints: &HashSet<String>,
     model: &SpringBoneModel,
 ) -> SpringBoneParams {
     let mut next = Some(joint);
@@ -66,6 +71,9 @@ fn resolve(
         let Some((name, parent)) = next.and_then(|entity| nodes.get(entity).ok()) else {
             break;
         };
+        if !skin_joints.contains(name.as_str()) {
+            break;
+        }
         if let Some(params) = model.get(name.as_str()) {
             return *params;
         }
@@ -77,7 +85,7 @@ fn resolve(
 /// Puts the host's parameters on the bones of each item they were set for, in every subject that
 /// wears it: when the call comes, and on every build of a subject (a reload builds afresh). A
 /// subject whose bones changed starts its simulation again from where they stand, with the new
-/// parameters. The item's bones are the joints whose names its model file has; a build waits
+/// parameters. The item's bones are the joints its model file's skins name; a build waits
 /// here while that file's description loads.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn apply_spring_bone_params(
@@ -87,7 +95,11 @@ pub fn apply_spring_bone_params(
     mut builds: Query<(Entity, &mut SpringChains, Has<SpringSimulation>)>,
     nodes: Query<(&Name, Option<&ChildOf>)>,
     mut wearables: CollectibleManager<Wearable>,
-    gltfs: Res<Assets<Gltf>>,
+    (gltfs, skins, gltf_nodes): (
+        Res<Assets<Gltf>>,
+        Res<Assets<GltfSkin>>,
+        Res<Assets<GltfNode>>,
+    ),
     mut pending: Local<HashSet<Entity>>,
 ) {
     for (_, children) in subjects.iter() {
@@ -143,6 +155,7 @@ pub fn apply_spring_bone_params(
                     waiting = true;
                     continue;
                 };
+                let skin_joints = skin_joint_names(gltf, &skins, &gltf_nodes);
                 // the comparison reads the chains; only a real change counts as one
                 for joint in chains
                     .bypass_change_detection()
@@ -153,10 +166,10 @@ pub fn apply_spring_bone_params(
                     let Ok((name, _)) = nodes.get(joint.entity) else {
                         continue;
                     };
-                    if !gltf.named_nodes.contains_key(name.as_str()) {
+                    if !skin_joints.contains(name.as_str()) {
                         continue;
                     }
-                    let params = resolve(joint.entity, &nodes, model);
+                    let params = resolve(joint.entity, &nodes, &skin_joints, model);
                     if joint.params != params {
                         joint.params = params;
                         changed = true;
@@ -178,24 +191,42 @@ pub fn apply_spring_bone_params(
     pending.retain(|build| builds.contains(*build));
 }
 
-/// Answers the pose reads (`springBonePoses`, the page's debugging hook): for each chain of the
-/// subjects in view, where its last bone stands in the frame of the bone it hangs off, in metres.
-/// It stays put while the bones are rigid, and moves as they swing.
+/// The names of the joints of a model file's skins: the nodes a wearable's chains and the
+/// Explorer's parameter walk are made of.
+fn skin_joint_names(
+    gltf: &Gltf,
+    skins: &Assets<GltfSkin>,
+    nodes: &Assets<GltfNode>,
+) -> HashSet<String> {
+    gltf.skins
+        .iter()
+        .filter_map(|skin| skins.get(skin))
+        .flat_map(|skin| &skin.joints)
+        .filter_map(|joint| nodes.get(joint))
+        .map(|node| node.name.clone())
+        .collect()
+}
+
+/// Where the last bone of each chain of the subjects in view stands, in the frame of the bone the
+/// chain hangs off (rotated into it, not scaled by it: the body's bones carry the armature's
+/// scale), in metres; and whether every subject in view with chains is being simulated.
 #[allow(clippy::type_complexity)]
-pub fn answer_spring_bone_poses(
-    mut host: ResMut<SpringBonesHost>,
-    subjects: Query<&Children, Or<(With<PreviewAvatar>, With<PreviewItem>)>>,
-    builds: Query<(&SpringChains, &InheritedVisibility)>,
-    transforms: Query<&GlobalTransform>,
-) {
-    if host.pose_requests.is_empty() {
-        return;
-    }
+fn chain_tips(
+    subjects: &Query<&Children, Or<(With<PreviewAvatar>, With<PreviewItem>)>>,
+    builds: &Query<(&SpringChains, &InheritedVisibility, Has<SpringSimulation>)>,
+    transforms: &Query<&GlobalTransform>,
+) -> (Vec<[f32; 3]>, bool) {
     let mut tips = Vec::new();
+    let mut simulated = true;
     for children in subjects.iter() {
-        for (chains, visibility) in children.iter().filter_map(|child| builds.get(child).ok()) {
+        for (chains, visibility, simulating) in
+            children.iter().filter_map(|child| builds.get(child).ok())
+        {
             if !visibility.get() {
                 continue;
+            }
+            if !chains.0.is_empty() && !simulating {
+                simulated = false;
             }
             for chain in &chains.0 {
                 let (Some(tip), Ok(anchor)) = (chain.joints.last(), transforms.get(chain.anchor))
@@ -205,15 +236,79 @@ pub fn answer_spring_bone_poses(
                 let Ok(tip) = transforms.get(tip.entity) else {
                     continue;
                 };
-                // turned into the anchor's frame but not scaled by it: the body's bones carry
-                // the armature's scale
                 let (_, rotation, translation) = anchor.to_scale_rotation_translation();
                 let local = rotation.inverse() * (tip.translation() - translation);
                 tips.push(local.to_array());
             }
         }
     }
-    for id in host.pose_requests.drain(..) {
+    (tips, simulated)
+}
+
+/// How long the spring bones in view have been still: frames in a row in which no chain's end
+/// moved more than [`STILL_STEP`] against the bone it hangs off. A subject that has just come
+/// into view, or whose simulation restarted, is not still until its simulation runs.
+#[derive(Resource, Default)]
+pub struct SpringBonesSettling {
+    last: Vec<[f32; 3]>,
+    still_frames: u32,
+}
+
+/// A chain end's largest move in one frame that still counts as at rest, in metres: above the
+/// bones' tremor at rest, well below a swing.
+const STILL_STEP: f32 = 0.0005;
+/// Frames in a row at rest after which the bones count as settled.
+const SETTLED_FRAMES: u32 = 15;
+
+impl SpringBonesSettling {
+    /// Whether the bones in view have come to rest (or there are none).
+    pub fn settled(&self) -> bool {
+        self.still_frames >= SETTLED_FRAMES
+    }
+
+    fn step(&mut self, tips: Vec<[f32; 3]>, simulated: bool) {
+        let still = simulated
+            && tips.len() == self.last.len()
+            && tips
+                .iter()
+                .zip(&self.last)
+                .all(|(a, b)| Vec3::from_array(*a).distance(Vec3::from_array(*b)) <= STILL_STEP);
+        self.still_frames = if still {
+            self.still_frames.saturating_add(1)
+        } else {
+            0
+        };
+        self.last = tips;
+    }
+}
+
+/// Follows whether the spring bones in view have come to rest, for a capture that waits for them.
+#[allow(clippy::type_complexity)]
+pub fn track_spring_bones_settling(
+    mut settling: ResMut<SpringBonesSettling>,
+    subjects: Query<&Children, Or<(With<PreviewAvatar>, With<PreviewItem>)>>,
+    builds: Query<(&SpringChains, &InheritedVisibility, Has<SpringSimulation>)>,
+    transforms: Query<&GlobalTransform>,
+) {
+    let (tips, simulated) = chain_tips(&subjects, &builds, &transforms);
+    settling.step(tips, simulated);
+}
+
+/// Answers the pose reads (`springBonePoses`, the page's debugging hook): for each chain of the
+/// subjects in view, where its last bone stands in the frame of the bone it hangs off, in metres.
+/// It stays put while the bones are rigid, and moves as they swing.
+#[allow(clippy::type_complexity)]
+pub fn answer_spring_bone_poses(
+    mut requests: ResMut<SpringBonePoseRequests>,
+    subjects: Query<&Children, Or<(With<PreviewAvatar>, With<PreviewItem>)>>,
+    builds: Query<(&SpringChains, &InheritedVisibility, Has<SpringSimulation>)>,
+    transforms: Query<&GlobalTransform>,
+) {
+    if requests.0.is_empty() {
+        return;
+    }
+    let (tips, _) = chain_tips(&subjects, &builds, &transforms);
+    for id in requests.0.drain(..) {
         emit(&Event::SpringBonePoses {
             id,
             tips: tips.clone(),
@@ -264,16 +359,22 @@ mod tests {
     }
 
     #[derive(Resource)]
-    struct Probe(Entity, SpringBoneModel, Option<SpringBoneParams>);
+    struct Probe(
+        Entity,
+        SpringBoneModel,
+        HashSet<String>,
+        Option<SpringBoneParams>,
+    );
 
     fn probe(mut probe: ResMut<Probe>, nodes: Query<(&Name, Option<&ChildOf>)>) {
-        probe.2 = Some(resolve(probe.0, &nodes, &probe.1));
+        probe.3 = Some(resolve(probe.0, &nodes, &probe.2, &probe.1));
     }
 
     #[test]
     fn a_bone_takes_its_own_entry_else_the_nearest_above_else_the_default() {
         let mut world = World::new();
-        let head = world.spawn(Name::new("Avatar_Head")).id();
+        let root = world.spawn(Name::new("Armature")).id();
+        let head = world.spawn((Name::new("Avatar_Head"), ChildOf(root))).id();
         let first = world.spawn((Name::new("Hair_1"), ChildOf(head))).id();
         let second = world.spawn((Name::new("Hair_2"), ChildOf(first))).id();
         let stiff = SpringBoneParams {
@@ -282,9 +383,10 @@ mod tests {
         };
         let resolved = |world: &mut World, joint, model: &[(&str, SpringBoneParams)]| {
             let model = model.iter().map(|(n, p)| (n.to_string(), *p)).collect();
-            world.insert_resource(Probe(joint, model, None));
+            let joints = ["Avatar_Head", "Hair_1", "Hair_2"].map(String::from).into();
+            world.insert_resource(Probe(joint, model, joints, None));
             world.run_system_once(probe).unwrap();
-            world.resource::<Probe>().2.unwrap()
+            world.resource::<Probe>().3.unwrap()
         };
 
         assert_eq!(resolved(&mut world, second, &[("Hair_1", stiff)]), stiff);
@@ -305,5 +407,38 @@ mod tests {
             resolved(&mut world, first, &[("Tail", stiff)]),
             DEFAULT_PARAMS
         );
+        // the walk ends where the skin's joints do: a node above them is not one of its bones
+        assert_eq!(
+            resolved(&mut world, first, &[("Armature", stiff)]),
+            DEFAULT_PARAMS
+        );
+    }
+
+    #[test]
+    fn bones_count_as_settled_after_frames_at_rest_while_simulated() {
+        let mut settling = SpringBonesSettling::default();
+        let at = |y: f32| vec![[0.0, y, 0.0]];
+        // just in view, not simulated yet
+        for _ in 0..30 {
+            settling.step(at(0.0), false);
+        }
+        assert!(!settling.settled());
+        for _ in 0..SETTLED_FRAMES {
+            settling.step(at(0.0), true);
+        }
+        assert!(settling.settled());
+        // a swing starts the count again; a tremor does not
+        settling.step(at(0.01), true);
+        assert!(!settling.settled());
+        for _ in 0..SETTLED_FRAMES {
+            settling.step(at(0.0101), true);
+        }
+        assert!(settling.settled());
+        // nothing in view to wait for
+        let mut empty = SpringBonesSettling::default();
+        for _ in 0..SETTLED_FRAMES {
+            empty.step(Vec::new(), true);
+        }
+        assert!(empty.settled());
     }
 }
