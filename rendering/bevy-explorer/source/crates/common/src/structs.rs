@@ -115,6 +115,9 @@ pub struct PlayerModifiers {
     pub areas: Vec<ActiveAvatarArea>,
     /// The scenes whose areas hide the primary player's avatar, passport or nametag now.
     pub hide_scenes: Vec<Entity>,
+    /// The scenes whose areas hide this player's avatar now, for any player. Empty while the
+    /// player stands on a place that refuses the local player.
+    pub hide_avatar_scenes: Vec<Entity>,
     /// The scenes whose areas or input modifiers change or block the primary player's movement now.
     pub locomotion_scenes: Vec<Entity>,
 }
