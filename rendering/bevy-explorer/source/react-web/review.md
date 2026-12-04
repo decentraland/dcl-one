@@ -557,6 +557,8 @@ back as `analyticsSession`). Expectations:
   the target wallet.
 - **Nearby voice**: `nearby_voice_user_mute` {wallet_id, is_muted} on the profile menu's Hush or
   Hear; not for the mutes read from the saved list, nor for a Hush or Hear the list already has.
+- **Ban notifications**: clicking a ban warning in the panel or toast opens Support and emits
+  `open_support` once. Rechecking an active ban or reading a restored-access notice emits none.
 - **In world**: the engine's First Move In World (an `analytics` message over the bridge, which
   relays the engine's own Segment events by name; a metre walked since logging in), once per page load, with the terms accepted (the welcome
   flow's answer, or the engine's persisted config), posts `bevy-shell:in-world` {login_type,
