@@ -282,6 +282,17 @@ test('stuck on a steep face, the fall speed does not build up, and the reply pre
   assert.ok(Math.abs(reply + STUCK_PRESS_SPEED / Math.sin(rad(85))) < 1e-9, `${reply}`)
 })
 
+test('after a stuck tick that carried a push, the slide takes what the avatar moved at beyond the push\'s share of it', () => {
+  const sin2 = Math.sin(rad(60)) ** 2
+  // the stuck tick's reply: the press down the face and a push up weaker than it, which collide-and-slide moves at sin²
+  const press = -STUCK_PRESS_SPEED / Math.sin(rad(60))
+  const push = 0.2
+  const s = initialVState()
+  Object.assign(s, { vy: 0, vg: 0, ve: push })
+  slideResync(s, on(60), (press + push) * sin2)
+  assert.ok(Math.abs(s.vy - press * sin2) < 1e-9, `${s.vy} m/s, not ${press * sin2} m/s`)
+})
+
 test('stuck on a steep face, a press jumps from the ground', () => {
   const p = new Player()
   p.ticks(30, true)

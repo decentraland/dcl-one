@@ -549,13 +549,15 @@ function stuckGround(s: VState, slope: Slope): boolean {
 // (verticalTick), which then goes on as in the air. The first tick on the face turns the fall down the face at its
 // speed, with the horizontal speed of a slide down a face that ended at most SLIDE_CARRY_TIME before. Later ticks take what the avatar moved at (`actualVy`)
 // short of what the last reply moved it at (s.slid) into the slide, so a slide the faces hold back gathers no speed;
-// after a tick that asked nothing of a slide, the slide takes what the avatar moved at beyond the pushes. Not while the
-// avatar rises, or an air jump holds the height.
+// after a tick that asked nothing of a slide (stuck), the slide takes what the avatar moved at beyond the pushes' share
+// of it, which a reply into the face moves at sin² as the slide's. Not while the avatar rises, or an air jump holds the
+// height.
 export function slideResync(s: VState, slope: Slope, actualVy: number) {
   if (slope.angle === 0 || s.vy > 0 || s.airLaunchT !== NEVER || stuckGround(s, slope)) return;
+  const sin = sinOf(slope);
   const carried = s.t - s.slideEndT <= SLIDE_CARRY_TIME + EPS ? s.slideH : 0;
-  s.vy = slope.entered ? -Math.hypot(s.vy, carried) * sinOf(slope)
-    : Math.min(0, Number.isNaN(s.slid) ? actualVy - s.ve : s.vy + actualVy - s.slid);
+  s.vy = slope.entered ? -Math.hypot(s.vy, carried) * sin
+    : Math.min(0, Number.isNaN(s.slid) ? actualVy - s.ve * sin * sin : s.vy + actualVy - s.slid);
   s.vg = s.vy;
 }
 
