@@ -103,6 +103,11 @@ substringUTF8(Body, 1, {{max_chars:UInt32}}) AS message, lengthUTF8(Body) > {{ma
 /// would reach; the event id alone would merge the lines that have none.
 const ONE_PER_POSITION: &str = " LIMIT 1 BY ts_ns, seq, event_id";
 
+/// After the row limit of a query with [`ONE_PER_POSITION`]: `LIMIT BY` keeps that limit from
+/// the read, whose buffers then run far past it. Without them it stops about a granule into
+/// each part.
+const STOP_AT_THE_LIMIT: &str = " SETTINGS read_in_order_use_buffering = 0";
+
 /// A log row as [`entry_columns`] selects it, with the tail's insertion time when asked.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct LogRow {
@@ -206,7 +211,7 @@ AND Timestamp >= fromUnixTimestamp64Nano({{from_ns:Int64}}) AND Timestamp <= fro
         q.bind("c_id", c.event_id);
     }
     sql.push_str(&format!(
-        " ORDER BY TimestampTime {dir}, Timestamp {dir}, Seq {dir}, EventId {dir}{ONE_PER_POSITION} LIMIT {{limit:UInt32}}"
+        " ORDER BY TimestampTime {dir}, Timestamp {dir}, Seq {dir}, EventId {dir}{ONE_PER_POSITION} LIMIT {{limit:UInt32}}{STOP_AT_THE_LIMIT}"
     ));
     q.bind("limit", limit);
     q.sql = sql;
@@ -281,7 +286,7 @@ AND InsertedAt <= fromUnixTimestamp64Milli({{start_ms:Int64}})",
     q.bind("start_ms", start_ms);
     push_filters(&mut q, &mut sql, filters);
     sql.push_str(&format!(
-        " ORDER BY TimestampTime DESC, Timestamp DESC, Seq DESC, EventId DESC{ONE_PER_POSITION} LIMIT {{lines:UInt32}}"
+        " ORDER BY TimestampTime DESC, Timestamp DESC, Seq DESC, EventId DESC{ONE_PER_POSITION} LIMIT {{lines:UInt32}}{STOP_AT_THE_LIMIT}"
     ));
     q.bind("lines", lines);
     q.sql = sql;
@@ -656,7 +661,8 @@ mod tests {
         assert!(asc.sql.contains(") > ({c_ts:Int64}"));
         assert!(asc.sql.ends_with(
             "ORDER BY TimestampTime ASC, Timestamp ASC, Seq ASC, EventId ASC \
-LIMIT 1 BY ts_ns, seq, event_id LIMIT {limit:UInt32}"
+LIMIT 1 BY ts_ns, seq, event_id LIMIT {limit:UInt32} \
+SETTINGS read_in_order_use_buffering = 0"
         ));
         let desc = search_logs(
             Scope::all(KEY),
@@ -689,13 +695,13 @@ LIMIT 1 BY ts_ns, seq, event_id LIMIT {limit:UInt32}"
         );
         assert!(
             page.sql
-                .ends_with("EventId DESC LIMIT 1 BY ts_ns, seq, event_id LIMIT {limit:UInt32}")
+                .contains("EventId DESC LIMIT 1 BY ts_ns, seq, event_id LIMIT {limit:UInt32}")
         );
         let replay = tail_replay(Scope::all(KEY), &LogFilters::default(), 9, 1, 20, 1);
         assert!(
             replay
                 .sql
-                .ends_with("EventId DESC LIMIT 1 BY ts_ns, seq, event_id LIMIT {lines:UInt32}")
+                .contains("EventId DESC LIMIT 1 BY ts_ns, seq, event_id LIMIT {lines:UInt32}")
         );
         for column in ["AS ts_ns", "AS seq", "AS event_id"] {
             assert!(entry_columns().contains(column), "{column}");
@@ -710,6 +716,25 @@ LIMIT 1 BY ts_ns, seq, event_id LIMIT {limit:UInt32}"
             1,
         );
         assert!(!poll.sql.contains(" BY ts_ns"));
+    }
+
+    /// `LIMIT BY` hides the row limit from the read: every query with it turns the read's
+    /// buffers off, as its last clause, and no other query does.
+    #[test]
+    fn a_query_with_limit_by_reads_without_buffers() {
+        let setting = " SETTINGS read_in_order_use_buffering = 0";
+        let mut queries = every_query(Scope::all(KEY));
+        queries.push(tail_start(Scope::all(KEY), 2000));
+        queries.push(ping());
+        let mut deduplicated = 0;
+        for q in queries {
+            let limit_by = q.sql.contains(" LIMIT 1 BY ");
+            assert_eq!(q.sql.ends_with(setting), limit_by, "{}", q.sql);
+            assert_eq!(q.sql.contains(" SETTINGS "), limit_by, "{}", q.sql);
+            deduplicated += usize::from(limit_by);
+        }
+        // Two pages and the replay.
+        assert_eq!(deduplicated, 3);
     }
 
     #[test]
