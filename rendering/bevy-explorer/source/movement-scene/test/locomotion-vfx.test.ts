@@ -214,16 +214,15 @@ function shown(color: Color4.ReadonlyColor4, ground: number): [number, number, n
   return [mix(color.r), mix(color.g), mix(color.b)]
 }
 
-// sRGB: the walking track's grey ground, and the shaded mesh lumps of the reference client's dust over it: their mean
-// and median colours in side views of runs and jumps, 0.69 to 0.81
+// sRGB: the walking track's grey ground, and the band of greys a shaded lump of dust shows over it
 const GROUND_GREY = 0.36
-const REFERENCE_LUMPS = [0.68, 0.82]
+const SHADED_LUMP = [0.68, 0.82]
 
 test('a puff of dust shows as grey shaded lumps over the ground, not white, and turns light blue as it fades', () => {
   const { particles } = DUST
   const { start, end } = particles.colorOverTime!
   const seen = shown(start!, GROUND_GREY)
-  for (const c of seen) assert.ok(c >= REFERENCE_LUMPS[0] && c <= REFERENCE_LUMPS[1], `shows as ${seen.map((v) => Math.round(255 * v))}`)
+  for (const c of seen) assert.ok(c >= SHADED_LUMP[0] && c <= SHADED_LUMP[1], `shows as ${seen.map((v) => Math.round(255 * v))}`)
   assert.ok(seen[2] > seen[0], 'a cool grey')
   assert.ok(start!.a < 1, 'not quite opaque')
   assert.deepEqual([end!.r, end!.g, end!.b], [0.43, 0.83, 1], 'light blue at its end')
