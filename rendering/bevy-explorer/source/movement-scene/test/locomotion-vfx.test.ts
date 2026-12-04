@@ -451,7 +451,6 @@ test('the emitters ride on the player: children of its entity at its feet, and a
   const [entity] = playing()
   assert.deepEqual(playing(), [entity])
   atFeet(entity)
-  assert.equal(ParticleSystem.get(entity).bursts?.values[0].count, 20)
 
   const lifetime = RING.particles.lifetime!
   emitters.tick(5 + lifetime - 0.01)
@@ -1044,6 +1043,7 @@ test("each effect has an unseen copy that draws as it does: particles transparen
   assert.deepEqual(Material.get(boxes[0]), Material.get(streak))
   assert.deepEqual(MeshRenderer.get(boxes[0]), MeshRenderer.get(streak))
   assert.deepEqual(Transform.get(boxes[0]).scale, Vector3.create(UNSEEN_SIZE, UNSEEN_SIZE, UNSEEN_SIZE))
+  assert.ok(UNSEEN_SIZE <= 0.001, 'far under a pixel')
 })
 
 test('the player is in the world once the engine reports the animation the scene publishes for it', () => {

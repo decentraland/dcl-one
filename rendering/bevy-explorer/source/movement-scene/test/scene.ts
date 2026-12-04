@@ -11,6 +11,7 @@ import { DT } from './player'
 export const name = (src: string) => src.replace(/^.*\//, '')
 export const STEP = /^avatar_footstep_(walk|light|run)\d\d\.wav$/
 
+// The model standing on the ground, unless `o` says otherwise.
 export const model = (o: Partial<ModelState> = {}): ModelState => ({
   gait: 'idle', horizontalSpeed: 0, verticalSpeed: 0, grounded: true, jumpCount: 0, isDoubleJump: false,
   jumpStartHeight: undefined, glideProp: GlideProp.CLOSED, stunned: false, ...o,
