@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 
-import { Button, EmptyState, ShopManaMark } from "@dcl/one-ui";
+import { Button, EmptyState, ShopCardSkeleton, ShopManaMark } from "@dcl/one-ui";
 import type { ShopClient } from "@shop/api/shop";
 import { sitesShopClient as shopClient } from "@/data/lib/auth/shop-client";
 import { chainLabel, gasTokenSymbol } from "@shop/model/chain";
@@ -452,7 +452,9 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
           {listing.status === "loading" && !listing.data ? (
             <ul className="shop-lb-grid" aria-hidden="true">
               {Array.from({ length: 12 }, (_, i) => (
-                <li key={i} className="shop-lb-skeleton" />
+                <li key={i}>
+                  <ShopCardSkeleton variant="catalogue" data-testid="land-skeleton" />
+                </li>
               ))}
             </ul>
           ) : outage ? (
@@ -486,7 +488,11 @@ export default function LandsPage({ client, loadTiles }: LandsPageProps) {
                   </li>
                 ))}
                 {hasMore || moreNow.loading
-                  ? Array.from({ length: 4 }, (_, i) => <li key={`skeleton-${i}`} className="shop-lb-skeleton" aria-hidden="true" />)
+                  ? Array.from({ length: 4 }, (_, i) => (
+                      <li key={`skeleton-${i}`} aria-hidden="true">
+                        <ShopCardSkeleton variant="catalogue" data-testid="land-skeleton" />
+                      </li>
+                    ))
                   : null}
               </ul>
               {hasMore ? <Sentinel active={!moreNow.loading} onVisible={loadMore} /> : null}

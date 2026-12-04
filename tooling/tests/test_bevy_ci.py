@@ -386,7 +386,8 @@ class WorkflowTest(unittest.TestCase):
             block = workflow.split('  ' + event + ':', 1)[1].split('  ' + end + ':', 1)[0]
             patterns = [line.strip()[2:] for line in block.splitlines() if line.strip().startswith('- ')]
             for name in ('tooling/hud_shared_inputs.py', 'tooling/tests/test_hud_shared_inputs.py',
-                         'tooling/tests/hud_manifest_fixture.py', 'tooling/tests/hud_manifest_invalid_cases.json', 'tooling/tests/check_hud_manifest_nix.py'):
+                         'tooling/tests/hud_manifest_fixture.py', 'tooling/tests/hud_manifest_invalid_cases.json',
+                         'tooling/tests/check_hud_manifest_nix.py'):
                 with self.subTest(event=event, path=name):
                     self.assertTrue(any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns))
         self.assertIn("-p 'test_hud_shared_inputs.py' -v", workflow)
@@ -831,7 +832,8 @@ class SelectionTest(unittest.TestCase):
                      'rendering/bevy-explorer/source/crates/example/Cargo.toml',
                      'rendering/bevy-explorer/source/crates/platform/src/wasm.rs',
                      'rendering/bevy-explorer/source/crates/platform/src/native_util.rs',
-                     'library/protocol/proto/decentraland/common/vectors.proto'):
+                     'library/protocol/proto/decentraland/common/vectors.proto',
+                     ci._artifact.COMMERCE_WIRE):
             with self.subTest(path=name):
                 before = self.git('rev-parse', 'HEAD')
                 self.write(name, 'changed')
@@ -1911,7 +1913,8 @@ class PathListTest(unittest.TestCase):
                 found[path.relative_to(ci.ROOT).as_posix()] = patterns
         artifact, local = load_tool('play-artifact'), load_tool('ci-local')
         found['tooling/bevy-ci.py'] = {*ci.INPUTS, *ci.IMAGES_INPUTS, *ci.TOOLS_INPUTS, *ci.GATEWAY_HUD_INPUTS,
-                                       *ci.HARNESS_WEB_READS, *ci.PROVENANCE_INPUTS, ci.PATCHES, ci.SOURCE,
+                                       *ci.HARNESS_WEB_READS,
+                                       *ci.PROVENANCE_INPUTS, ci.PATCHES, ci.SOURCE,
                                        *('apps/bevy-explorer/' + name for name in ci.APP_INPUTS)}
         found['tooling/play-artifact.py'] = {*artifact.INPUTS, artifact.SOURCE, artifact.VENDOR,
                                              artifact.PROTO, artifact.HUD, artifact.BINDINGS}

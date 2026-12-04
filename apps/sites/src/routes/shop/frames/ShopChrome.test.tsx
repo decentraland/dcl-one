@@ -22,9 +22,10 @@ import { shopCart } from "@dcl/one-ui/apps/shop/wallet-account";
 import { itemAsset } from "@shop/model/asset";
 import { evmAddress } from "@shop/model/address";
 import { marketplaceOn } from "@/features/shop/market/testing-flags";
+import { LAND_NETWORKS } from "@shop/land/contracts";
 import { catalogTransport, ShopHarness, type SessionKind } from "@/features/shop/discovery/fixtures";
 import ChromeNavBridge from "@/features/components/chrome/ChromeNavBridge";
-import ShopChrome, { shopTabs } from "./ShopChrome";
+import ShopChrome, { navSetFor, sectionFor, shopTabs } from "./ShopChrome";
 import ShopCreditsChip from "./ShopCreditsChip";
 import { formatCreditsBalance } from "@shop/credits/balance-query";
 
@@ -49,9 +50,9 @@ function Where() {
   </>;
 }
 
-async function chrome(entry: string, session: SessionKind = "signedOut", client?: ShopClient, withHeader = false) {
+async function chrome(entry: string, session: SessionKind = "signedOut", client?: ShopClient, withHeader = false, remoteFlags: Record<string, boolean> = {}) {
   render(
-    <ShopHarness path="/shop/*" entry={entry} session={session} client={client}>
+    <ShopHarness path="/shop/*" entry={entry} session={session} client={client} remoteFlags={remoteFlags}>
       {/* Production mounts the bridge in root.tsx and native-routes.tsx; ChromeLink routes through it. */}
       <ChromeNavBridge>
       <ShopChrome footer={false} topbar={withHeader ? (
@@ -74,6 +75,43 @@ describe("the Shop frame", () => {
   it("lists the unified Shop's sections, the event only when one runs, My Items not in the iOS web view", () => {
     expect(shopTabs({ iap: false, eventLabel: null }).map((t) => t.id)).toEqual(["overview", "collectibles", "my-items"]);
     expect(shopTabs({ iap: true, eventLabel: "Halloween" }).map((t) => t.id)).toEqual(["overview", "event", "collectibles"]);
+  });
+
+  it("adds LAND between Collectibles and My Items for a visitor with the Marketplace, as the design's tabs bar, never in the iOS web view", () => {
+    expect(shopTabs({ iap: false, eventLabel: null, marketplace: true }).map((t) => t.id)).toEqual(["overview", "collectibles", "lands", "my-items"]);
+    expect(shopTabs({ iap: false, eventLabel: null, marketplace: true }).find((t) => t.id === "lands")?.href).toBe("/shop/lands");
+    expect(shopTabs({ iap: true, eventLabel: null, marketplace: true }).map((t) => t.id)).not.toContain("lands");
+    expect(shopTabs({ iap: false, eventLabel: null, marketplace: false }).map((t) => t.id)).not.toContain("lands");
+  });
+
+  it("adds My Store after My Items for a creator, in the Shop's row and the Marketplace's, never in the iOS web view", () => {
+    expect(shopTabs({ iap: false, eventLabel: null, myStore: true }).map((t) => t.id)).toEqual(["overview", "collectibles", "my-items", "my-store"]);
+    expect(shopTabs({ iap: false, eventLabel: null, myStore: true }).find((t) => t.id === "my-store")?.href).toBe("/shop/my-store");
+    expect(shopTabs({ iap: false, eventLabel: null, set: "marketplace", myStore: true }).map((t) => t.id)).toEqual([
+      "overview",
+      "collectibles",
+      "lands",
+      "names",
+      "my-items",
+      "my-store",
+      "activity",
+    ]);
+    expect(shopTabs({ iap: true, eventLabel: null, myStore: true }).map((t) => t.id)).not.toContain("my-store");
+    expect(sectionFor("/shop/my-store")).toBe("my-store");
+  });
+
+  it("shows My Store to a signed-in creator while its rollout is on, and not to an account with nothing published", async () => {
+    const rollout = { "dapps-shop-my-store": true };
+    const published = (total: number) =>
+      createShopClient({ base: "http://shop.test", mode: "canonical", transport: catalogTransport("ok", { "/v1/collections": { data: [], total } }), signer: null });
+    await chrome("/shop/my-store", "web3", published(1), false, rollout);
+    const tab = await within(screen.getAllByTestId("subnav")[0]!).findByRole("link", { name: "My Store" });
+    expect(tab).toHaveAttribute("href", "/shop/my-store");
+    expect(tab).toHaveAttribute("aria-current", "page");
+    document.body.innerHTML = "";
+    await chrome("/shop/overview", "web3", published(0), false, rollout);
+    await act(async () => {});
+    expect(within(screen.getAllByTestId("subnav")[0]!).queryByRole("link", { name: "My Store" })).toBeNull();
   });
 
   it("omits an event section when the event label contains only whitespace", () => {
@@ -178,6 +216,23 @@ describe("the Shop frame", () => {
     window.history.pushState({}, "", "/?view=mobile-iap");
     await chrome("/shop/overview");
     expect(screen.queryByRole("link", { name: /buy credits/i })).toBeNull();
+  });
+
+  it("keeps LAND's browse and token page in the Shop's row, and every token action (a LAND's too) in the Marketplace's", () => {
+    const land = Object.values(LAND_NETWORKS)[0]!.land.toLowerCase();
+    expect(navSetFor("/shop/lands")).toBe("shop");
+    expect(navSetFor(`/shop/token/${land}/123`)).toBe("shop");
+    expect(navSetFor(`/shop/token/${land}/123/sell`)).toBe("marketplace");
+    expect(navSetFor(`/shop/token/${land}/123/transfer`)).toBe("marketplace");
+    expect(navSetFor("/shop/accounts/0x1")).toBe("marketplace");
+  });
+
+  it("shows Buy Credits on LAND's browse, in the Shop's row, to a visitor with the Marketplace", async () => {
+    onTestFinished(marketplaceOn());
+    await chrome("/shop/lands", "web3");
+    const subnav = screen.getAllByTestId("subnav")[0]!;
+    expect(subnav).toHaveAttribute("data-set", "shop");
+    expect(within(subnav).getAllByRole("link", { name: /buy credits/i }).length).toBeGreaterThan(0);
   });
 
   it("shows the Marketplace's tabs on its pages only to a visitor who has it; Settings is the Shop's", async () => {

@@ -222,6 +222,16 @@ fn expiry_bound(now: NaiveDateTime, expiration_ms: i64) -> NaiveDateTime {
     now - ChronoDuration::milliseconds(expiration_ms)
 }
 
+/// Incoming-call lookups and recovery both bind the lifetime in milliseconds at $2.
+pub(super) const INCOMING_PRIVATE_CALL: &str = "
+    EXTRACT(EPOCH FROM ((statement_timestamp() AT TIME ZONE 'UTC') - c.created_at)) * 1000 < $2::bigint
+    AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id = c.id)
+    AND NOT EXISTS (
+        SELECT 1 FROM social.blocks b
+        WHERE (b.blocker_address = c.caller_address AND b.blocked_address = c.callee_address)
+           OR (b.blocker_address = c.callee_address AND b.blocked_address = c.caller_address)
+    )";
+
 fn private_voice_preflight_sql() -> String {
     format!(
         r#"SELECT
@@ -947,12 +957,15 @@ impl Db {
     pub async fn incoming_private_voice_chat(
         &self,
         callee: &str,
+        expiration_ms: i64,
     ) -> Result<Option<PrivateVoiceChatRow>, DbError> {
-        let row = sqlx::query(
-            "SELECT id, caller_address, callee_address FROM social.private_voice_chats \
-             WHERE callee_address = $1 AND NOT EXISTS (SELECT 1 FROM social.private_voice_chat_participants p WHERE p.call_id=private_voice_chats.id) ORDER BY created_at DESC LIMIT 1",
-        )
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT id, caller_address, callee_address FROM social.private_voice_chats c
+             WHERE callee_address = $1 AND {INCOMING_PRIVATE_CALL}
+             ORDER BY created_at DESC, id LIMIT 1",
+        )))
         .bind(callee.to_lowercase())
+        .bind(expiration_ms)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.as_ref().map(voice_row))
