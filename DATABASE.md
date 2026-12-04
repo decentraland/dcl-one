@@ -329,10 +329,11 @@ Presence and place maintenance:
   lease records, would weigh that moment twice in the day's averages. A pass
   cancelled after its snapshot skips the daily rollup and the retention sweep.
   Workload: one keyed `FOR SHARE` read per snapshot.
-- `comms-place-maintenance` does not use the fence. Each removal's cleanup
+- `comms-place-removal` does not use the fence. Each removal's cleanup
   locks its `explore.place_removal_pending` row and commits `cleaned_at` with
-  the work, and each notice moves `recipient_cursor` only from the value it
-  read, so a second pass repeats nothing committed. A cancelled pass starts no
+  the revocations. Two workers can attempt the same notice before either moves
+  `recipient_cursor`. Social deduplicates delivery by event and recipient, and
+  each cursor update checks the position the worker read. A cancelled pass starts no
   further removal, sends no further notice and adds no retry delay; what it
   leaves stays due for the process that holds the lease.
 
