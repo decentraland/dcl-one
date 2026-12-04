@@ -136,6 +136,7 @@ export type VState = {
   // SLIDE_CARRY_TIME, before the ground, a jump or the glider, carries on with the fall speed
   slideH: number;
   slideEndT: number; // model time at the end of the last tick down a steep face
+  ground: number; // height of the ground the casts find under the avatar this tick (-Infinity: none in range)
 };
 const NEVER = -1e9;
 // tolerance of time comparisons (s)
@@ -147,6 +148,7 @@ export function initialVState(): VState {
     jumpCount: 0, glideWanted: false, prop: GlideProp.CLOSED, propT: NEVER, glideOpenT: NEVER, glideClosedT: NEVER,
     launched: false, y: 0, airPressT: NEVER, airLaunchT: NEVER, airLaunched: false,
     topY: -Infinity, stunEndT: NEVER, pressBack: 0, slid: NaN, sx: 0, sz: 0, press: 0, slideH: 0, slideEndT: NEVER,
+    ground: -Infinity,
   };
 }
 const vstate: VState = initialVState();
@@ -154,11 +156,10 @@ var jumpWasPressed = false;
 var prevJumpPressed = false;
 var prevRunning = false;
 
-// Ground height under the avatar this tick (-Infinity: none in range).
-var groundY = -Infinity;
-function airJumpAllowed(s: VState): boolean {
+// Above `floor`, the ground's height (-Infinity: none).
+function airJumpAllowed(s: VState, floor: number): boolean {
   return maxAirJumps > 0 && s.jumpCount >= 1 && Math.max(s.jumpCount, 1) <= maxAirJumps
-    && s.t0 - s.consumedT >= AIR_JUMP_COOLDOWN - EPS && s.y > groundY;
+    && s.t0 - s.consumedT >= AIR_JUMP_COOLDOWN - EPS && s.y > floor;
 }
 
 function launchFor(height: number): number {
@@ -207,6 +208,9 @@ function vstep(
     s.airLaunchT = NEVER; // the landing cancels an air jump that has not launched
   }
   s.groundedLast = onGround || sliding;
+  // the ground for an air jump: a steep face the casts find under the feet is none (stuck there, the avatar is on the
+  // ground)
+  const floor = slope.angle > 0 ? -Infinity : s.ground;
   // an air jump holds the height until its launch step; no other jump starts meanwhile
   const hover = s.airLaunchT !== NEVER && t0 < s.airLaunchT - EPS;
   let airLaunch = false;
@@ -236,7 +240,7 @@ function vstep(
       s.jumpCount++;
       s.triggerT = NEVER;
       s.consumedT = t0;
-    } else if (wants && !onGround && airJumpAllowed(s)) {
+    } else if (wants && !onGround && airJumpAllowed(s, floor)) {
       // air jump: gravity still acts on this step, and the hover starts on the next one
       airPress = true;
       vb0 = keepPush(s);
@@ -253,7 +257,7 @@ function vstep(
 
   // the model's height: the avatar reaches it at the end of the frame
   const canGlide = glideEnabled && s.jumpCount > maxAirJumps && !onGround && slope.angle === 0
-    && s.y - groundY > GLIDE_MIN_GROUND_DISTANCE;
+    && s.y - s.ground > GLIDE_MIN_GROUND_DISTANCE;
   // Once the prop starts opening it opens fully, through a release or a landing, then closes on the next step.
   if (s.prop === GlideProp.OPENING && t0 - s.propT >= GLIDE_OPEN_TIME - EPS) {
     s.prop = GlideProp.GLIDING;
@@ -331,7 +335,7 @@ function vstep(
   s.ye += push;
   if (onGround || s.launched || s.airLaunched) s.slideH = 0;
 
-  if (airPress && s.y <= groundY) {
+  if (airPress && s.y <= floor) {
     // the press step reaches the ground: the landing cancels the air jump and spends the press
     s.airLaunchT = NEVER;
     s.airPressT = NEVER;
@@ -464,10 +468,11 @@ function applyJumpAndGravity(noGravity: boolean) {
 
   if (horizontalResync) resyncVertical(vstate, prevActualVelocity.y);
 
-  groundY = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
+  vstate.ground = groundDistance < Infinity ? playerPosition.y - Math.max(0, groundDistance) : -Infinity;
   // While the model hovers above the ground in an air jump, the avatar reaching the ground on a late reply is not a
   // landing.
-  if (grounded && vstate.airLaunchT !== NEVER && vstate.t < vstate.airLaunchT - EPS && vstate.y > groundY && !pushLaunched) {
+  if (grounded && vstate.airLaunchT !== NEVER && vstate.t < vstate.airLaunchT - EPS && vstate.y > vstate.ground
+    && !pushLaunched) {
     setGrounded(false);
   }
   const onGround = grounded;
@@ -680,7 +685,9 @@ export function airLaunchTime(): number { return vstate.airLaunchT; }
 export function stunEndTime(): number { return vstate.stunEndT; }
 export function stunned(): boolean { return vstate.t0 < vstate.stunEndT - EPS; }
 export function jumpCount(): number { return vstate.jumpCount; }
-export function landingStuns(): boolean { return landingStunTime > 0 && vstate.topY - groundY > LANDING_STUN_DROP; }
+export function landingStuns(): boolean {
+  return landingStunTime > 0 && vstate.topY - vstate.ground > LANDING_STUN_DROP;
+}
 // The vertical speed the animation reads, for a reply of `reply`: the reply's, or on a steep face the model's own.
 // Stuck there, the model stands still while the reply presses down the face (slopeReply).
 export function animationVerticalSpeed(reply: number, s: VState = vstate, face: Slope = slope): number {

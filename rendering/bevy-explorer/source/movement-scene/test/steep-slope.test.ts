@@ -477,6 +477,31 @@ test('stuck on a steep face, a press jumps from the ground', () => {
   assert.equal(p.s.jumpCount, 1)
 })
 
+test('sliding down a steep face past the coyote time, a press is an air jump though the ground cast finds the face under the feet', () => {
+  for (const angle of [60, 85]) {
+    const p = new Player()
+    p.ticks(30, true)
+    // on the face the scene stands the model where the avatar is, and the ground cast hits the face there
+    const tick = () => {
+      p.s.ground = p.s.y
+      p.tick(false, 1, on(angle))
+    }
+    for (let i = 0; i < Math.ceil(JUMP_COYOTE_TIME / DT) + 10; i++) tick()
+    assert.equal(p.s.jumpCount, 1, `${angle} degrees: sliding past the coyote time is in the air`)
+    p.press()
+    tick()
+    p.release()
+    assert.ok(p.s.airLaunchT > p.s.t, `${angle} degrees: no air jump`)
+    let launched = false
+    for (let i = 0; i < 20 && !launched; i++) {
+      tick()
+      launched = p.s.airLaunched
+    }
+    assert.ok(launched && p.s.vy > 0, `${angle} degrees: the air jump does not launch`)
+    assert.equal(p.s.jumpCount, 2)
+  }
+})
+
 test('stuck in a pit of steep faces after an air jump, a press jumps from the ground, and stuck while one holds the height it still launches', () => {
   const jump = new Player()
   jump.ticks(30, true)
