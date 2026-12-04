@@ -133,9 +133,11 @@ a stale UID is refused.
 - `creditsDelegation`: the same envelope with an `Audience: credits` claim, bound to the pod's
   scene. Its lifetime is `MULTIPLAYER_CREDITS_DELEGATION_TTL_MINUTES`, 15 minutes by default
   (6 to 15: the credits server refuses a claim expiring more than 16 minutes ahead). The
-  assignment is current only while the pod and its engine incarnation are. It is not part of
-  the signed delegation, which is bound to the scene alone and stays valid until it expires
-  whatever assignment it is shown with. The supervisor
+  assignment is current only while the pod and its engine incarnation are. It is the last
+  line of the signed claim (`Assignment: <execution id>:<engineStart>`), so a delegation names
+  the run it was minted for and the controller does not reuse one across engine starts. The
+  credits server reads the line and does not check it against a live assignment, so a
+  delegation still verifies until it expires. The supervisor
   forwards it, but no engine reads it yet: the credits commands below are pending engine work.
 - `pulseGrant`: see [Pulse scene-listener grant](#pulse-scene-listener-grant).
 - `sceneId` lets the supervisor cross-check its downward API annotation; a mismatch is fatal.
@@ -389,8 +391,9 @@ terminal for that grant: it never retries with the same grant, and dials again o
 arrives. A listener that presents no grant and is not on the development list below is refused
 with `AuthFailed` (3).
 
-**Authoritative address.** `AUTHORITATIVE_SERVER_ADDRESS` signs grants; it is never admitted as a
-listener without one.
+**Authoritative address.** `AUTHORITATIVE_SERVER_ADDRESS` signs grants and cannot open a
+listener: it is not admitted without a grant, and a grant whose `Session` or whose signing
+wallet is a signer's address is refused.
 
 **Development path.** `PULSE_SCENE_LISTENER_WALLETS` is an unscoped allow-list for local
 development: a listed wallet is admitted without a grant. Production deployments leave it
