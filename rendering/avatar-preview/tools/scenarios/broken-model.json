@@ -32,7 +32,11 @@
     },
     {
       "update": {},
-      "blob": "tooling/creators-e2e/fixtures/files/hat.glb"
+      "blob": "tooling/creators-e2e/fixtures/files/hat.glb",
+      "id": "broken-wearable"
+    },
+    {
+      "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const got = window.__messages.slice(window.__mark).find((m) => m.type === 'load' || m.type === 'error'); if (got) done({ type: got.type, within3s: performance.now() - window.__sentAt < 3000 }); else if (Date.now() - start > 30000) done({ type: null, within3s: false }); else setTimeout(tick, 50); }; tick(); })"
     },
     {
       "probe": "new Promise((done) => { const start = Date.now(); const tick = () => { const after = window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error'); if (after.length || Date.now() - start > 60000) setTimeout(() => { const all = window.__messages.slice(window.__mark).filter((m) => m.type === 'load' || m.type === 'error'); done({ types: all.map((m) => m.type), message: all.some((m) => m.type === 'error' && /requested item's model could not be loaded/.test(m.payload.message)) }); }, 3000); else setTimeout(tick, 200); }; tick(); })"
@@ -78,7 +82,7 @@
       "resolves": true
     },
     {
-      "step": 8,
+      "step": 9,
       "equals": {
         "types": [
           "load"
@@ -87,11 +91,11 @@
       }
     },
     {
-      "step": 9,
+      "step": 10,
       "resolves": true
     },
     {
-      "step": 12,
+      "step": 13,
       "equals": {
         "types": [
           "error"
@@ -100,8 +104,15 @@
       }
     },
     {
-      "step": 13,
+      "step": 14,
       "resolves": true
+    },
+    {
+      "step": 8,
+      "equals": {
+        "type": "load",
+        "within3s": true
+      }
     }
   ],
   "results": {
@@ -113,7 +124,8 @@
     "before": {
       "renderer": "this page at 96534ad7ec",
       "wearable": "load and no error; getMetrics rejects 'No requested item is loaded'",
-      "emote": "load about 10 s after the update and no error"
+      "emote": "load about 10 s after the update and no error",
+      "same urn": "a good model sent under the urn of the one that failed: load about 11 s after the update"
     }
   }
 }

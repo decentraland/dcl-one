@@ -134,7 +134,10 @@ item's model could not be loaded: <urn>", or "the requested emote's ...") comes 
 update's `load`; `getMetrics` then rejects as with no item, `getScreenshot` still answers, and a
 later `update` with a good model loads as usual. A model that is still loading is waited for. A worn
 wearable whose model fails (one of a profile's, not the previewed item) is left out and its
-category falls back to the body's default, and `load` follows. `controller_request` dispatched to `scene`
+category falls back to the body's default, and `load` follows. `load` comes once what the update
+asked for is ready: an update that leaves the outfit as the avatar already shows it (an emote draft
+on the same avatar, the same options again) needs no build and loads once its emote plays, and a
+good model sent under the urn of one that failed is built again. `controller_request` dispatched to `scene`
 (`getScreenshot`, `getMetrics`, `changeZoom`, `panCamera`, `changeCameraPosition`,
 `setUsername`, `cleanup`), `emote` (`play`, `stop`, `isPlaying`, sound getters) and
 `physics`, with `controller_response` back. Profiles resolve on the page through
