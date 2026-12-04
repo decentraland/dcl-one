@@ -14,6 +14,22 @@ pub(super) struct SceneHostPanelPlugin;
 
 impl Plugin for SceneHostPanelPlugin {
     fn build(&self, app: &mut App) {
+        let per_scene = dcl_deno_ipc::scene_host_pool()
+            .is_some_and(|pool| pool.placement == Placement::PerScene);
+        let inputs: &[DebugInput<'_>] = if per_scene {
+            &[DebugInput {
+                label: "End the host with process id",
+                field: "",
+                command: "/scene_host_end {value}",
+                kind: DebugInputKind::Number {
+                    min: 1.0,
+                    max: u32::MAX as f64,
+                    step: 1.0,
+                },
+            }]
+        } else {
+            &[]
+        };
         app.add_console_command::<SceneHostsCommand, _>(scene_hosts)
             .add_preview_console_command::<EndSceneHostCommand, _>(end_scene_host)
             .add_preview_debug_inputs(DebugSection {
@@ -25,19 +41,11 @@ impl Plugin for SceneHostPanelPlugin {
                     ("Hosts", "hosts"),
                     ("Lost hosts since start", "lost"),
                     ("Messages rejected from hosts since start", "rejected"),
+                    ("Resident memory sampling", "rssSampling"),
                     ("Memory cap per host (MiB)", "memoryCapMiB"),
                 ],
                 actions: &[],
-                inputs: &[DebugInput {
-                    label: "End the host with process id",
-                    field: "",
-                    command: "/scene_host_end {value}",
-                    kind: DebugInputKind::Number {
-                        min: 1.0,
-                        max: u32::MAX as f64,
-                        step: 1.0,
-                    },
-                }],
+                inputs,
             });
     }
 }
@@ -48,7 +56,7 @@ impl Plugin for SceneHostPanelPlugin {
 #[command(name = "/scene_hosts")]
 struct SceneHostsCommand;
 
-/// End a scene host as if its process had exited; its scenes are lost.
+/// End a per-scene host as if its process had exited.
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/scene_host_end")]
 struct EndSceneHostCommand {
@@ -73,6 +81,10 @@ fn scene_hosts(mut cmd: ConsoleCommand<SceneHostsCommand>, scenes: Query<&Render
 
 fn end_scene_host(mut cmd: ConsoleCommand<EndSceneHostCommand>) {
     let Some(Ok(args)) = cmd.take() else { return };
+    if dcl_deno_ipc::scene_host_pool().is_some_and(|pool| pool.placement == Placement::Shared) {
+        cmd.reply_failed("ending a host requires per-scene placement");
+        return;
+    }
     if dcl_deno_ipc::end_scene_host(args.pid) {
         cmd.reply_ok(format!("ending scene host {}", args.pid));
     } else {
@@ -106,12 +118,26 @@ fn state(pool: &PoolInfo, rejected: u64, scene_name: impl Fn(Entity) -> Option<S
         })
         .collect::<Vec<_>>();
     let mut unavailable = serde_json::Map::new();
-    if pool.placement == Placement::Shared {
+    let rss_sampling = if pool.placement == Placement::Shared {
         unavailable.insert(
-            "hosts".into(),
+            "rssSampling".into(),
             "Resident memory is sampled only with per-scene hosts.".into(),
         );
-    }
+        None
+    } else if pool.hosts.iter().any(|host| host.rss_bytes.is_some()) {
+        Some("Active")
+    } else {
+        unavailable.insert(
+            "rssSampling".into(),
+            "Waiting for a host memory sample.".into(),
+        );
+        None
+    };
+    let running = pool
+        .hosts
+        .iter()
+        .filter(|host| host.state == HostState::Ready && !host.scenes.is_empty())
+        .count();
     if pool.memory_cap.is_none() {
         unavailable.insert("memoryCapMiB".into(), "No memory cap is set.".into());
     }
@@ -120,7 +146,8 @@ fn state(pool: &PoolInfo, rejected: u64, scene_name: impl Fn(Entity) -> Option<S
             Placement::Shared => "shared",
             Placement::PerScene => "per-scene",
         },
-        "running": hosts.len(),
+        "running": running,
+        "rssSampling": rss_sampling,
         "hosts": hosts,
         "lost": pool.lost_hosts,
         "rejected": rejected,
@@ -164,6 +191,7 @@ mod tests {
         assert_eq!(state["hosts"][0]["scenes"][0], "Plaza (bafy)");
         assert_eq!(state["hosts"][0]["residentMiB"], 1.5);
         assert_eq!(state["memoryCapMiB"], 512.0);
+        assert_eq!(state["rssSampling"], "Active");
         assert_eq!(state["lost"], 2);
         assert_eq!(state["rejected"], 5);
         assert!(state["unavailable"].as_object().unwrap().is_empty());
@@ -176,7 +204,8 @@ mod tests {
         assert_eq!(state["placement"], "shared");
         assert!(state["hosts"][0]["residentMiB"].is_null());
         assert!(state["memoryCapMiB"].is_null());
-        assert!(state["unavailable"]["hosts"].is_string());
+        assert!(state["rssSampling"].is_null());
+        assert!(state["unavailable"]["rssSampling"].is_string());
         assert!(state["unavailable"]["memoryCapMiB"].is_string());
         assert!(state["hosts"][0]["scenes"][0].is_string());
     }

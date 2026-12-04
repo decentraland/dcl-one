@@ -41,10 +41,14 @@ it is lost, so that its orchestrator restarts the engine and re-adds every scene
   The engine exits only after three host starts in a row fail while no other host is running:
   starts run concurrently, so the run alone says nothing about the hosts that work. A removed
   scene's host is ended after the scene's kill grace period.
-- **A per-scene host gets only what it needs.** It starts with an environment filtered to the
-  variables it reads, including scene storage paths. On Linux it dies with the engine. The pool keeps
-  warm spares as a best-effort way to reduce process startup waits, and it can end a host whose resident
-  memory goes over a cap (`--scene-host-memory-mb`), outside the per-isolate V8 heap limit.
+- **A per-scene host receives a filtered environment.** It inherits only allowlisted variables,
+  including scene storage paths and HTTP proxy settings. Proxy URLs can contain credentials that
+  the host can read. The pool starts idle hosts on a best-effort basis to reduce startup waits.
+  It can end a host assigned a scene when its sampled resident memory exceeds
+  `--scene-host-memory-mb`. This cap covers memory outside the V8 heap.
+- **Linux launch settings assist process cleanup.** The launcher sets a parent-death signal on
+  every host and raises the OOM score of per-scene hosts. These settings address process exits and
+  memory exhaustion. The sandbox is responsible for constraining hostile native code.
 
 ## Rejected options
 
@@ -58,12 +62,12 @@ it is lost, so that its orchestrator restarts the engine and re-adds every scene
 
 - `crates/dcl_deno_ipc/src/engine_ipc_tests.rs` plays a scene host against the engine side of the
   connection; `src/pool_tests.rs` drives the pool with in-memory hosts (placement, loss, removal,
-  failed starts); `tests/scene_host_pool.rs` kills a real scene host and checks the other one
+  failed starts, spare replacement, sampled memory cap, and inherited environment); `tests/scene_host_pool.rs` kills a real scene host and checks the other one
   keeps running. All run in the "Test Suite" job of `.github/workflows/bevy-explorer-ci.yml`.
 - `src/headless/scene_hosts.rs` checks the shape of the `scene-host-exited` event.
 
 ## Consequences
 
 Each `per-scene` host is a process with its own V8 platform, so memory and start-up cost grow with
-the number of scenes. The orchestrator handles `scene-host-exited` and `scene-broken` as it
+the number of scenes. Per-scene placement targets one idle host by default. The orchestrator handles `scene-host-exited` and `scene-broken` as it
 handles a broken scene today. With `shared`, losing the host still exits the engine.

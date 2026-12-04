@@ -555,6 +555,29 @@ async fn a_host_over_its_memory_cap_is_ended_and_reported() {
 }
 
 #[tokio::test]
+async fn a_removed_scene_stays_subject_to_the_memory_cap_until_its_host_ends() {
+    let (mut pool, mut launched, _, memory) = pool_with(HostOptions {
+        placement: Placement::PerScene,
+        spares: 0,
+        memory_cap: Some(1000),
+    });
+    pool.retire_after = TIMEOUT * 2;
+    let pool = Arc::new(pool);
+    pool.start().unwrap();
+    let (responses, mut receiver) = scene_response_channel();
+    let scenes = place(&pool, &responses, [1]);
+    let (scene, mut host) = next_host(&mut launched).await;
+
+    drop(scenes);
+    assert!(matches!(host.read().await, EngineToScene::KillScene(id) if id == scene));
+    memory.0.lock().unwrap().insert(host.pid, 1001);
+
+    eventually(|| host.killed()).await;
+    assert!(nothing_delivered(&mut receiver).await);
+    assert!(pool.drain_exits().is_empty());
+}
+
+#[tokio::test]
 async fn per_scene_hosts_start_with_a_filtered_environment() {
     assert!(std::env::var_os("PATH").is_some() || std::env::var_os("Path").is_some());
     let (responses, _receiver) = scene_response_channel();
@@ -568,13 +591,8 @@ async fn per_scene_hosts_start_with_a_filtered_environment() {
     let (_, per_scene_host) = next_host(&mut per_scene_launched).await;
 
     assert_eq!(shared_host.command.env, None);
-    assert!(!shared_host.command.isolated);
-    assert!(per_scene_host.command.isolated);
     assert_eq!(shared_host.command.args.len(), 1);
     let env = per_scene_host.command.env.as_ref().unwrap();
-    for (name, _) in env {
-        assert!(scene_host_env_allows(name, true), "{name:?}");
-    }
     assert!(!env
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("PATH")));
@@ -598,6 +616,13 @@ fn a_per_scene_process_receives_only_its_allowed_environment() {
             let endpoint = ipc_socket_name();
             let mut command = HostCommand::scene_host(&endpoint, Placement::PerScene).unwrap();
             command.program = "/bin/sh".into();
+            #[cfg(target_os = "linux")]
+            let script = r#"
+                printf 'host env: canary=%s logging=%s\n' "${DCL_DENO_IPC_ENV_TEST_CANARY-absent}" "${RUST_LOG-absent}"
+                read -r score < /proc/self/oom_score_adj
+                printf 'host oom score: %s\n' "$score"
+            "#;
+            #[cfg(not(target_os = "linux"))]
             let script = r#"printf 'host env: canary=%s logging=%s\n' "${DCL_DENO_IPC_ENV_TEST_CANARY-absent}" "${RUST_LOG-absent}""#;
             command.args = vec!["-c".into(), script.into()];
             // The test process prints its environment markers and exits without connecting.
@@ -610,7 +635,6 @@ fn a_per_scene_process_receives_only_its_allowed_environment() {
         .args([
             "--exact",
             "pool_tests::a_per_scene_process_receives_only_its_allowed_environment",
-            "--nocapture",
         ])
         .env(CHILD, "1")
         .env("DCL_DENO_IPC_ENV_TEST_CANARY", "present")
@@ -623,18 +647,19 @@ fn a_per_scene_process_receives_only_its_allowed_environment() {
         stderr.contains("host env: canary=absent logging=info"),
         "{stderr}"
     );
+    #[cfg(target_os = "linux")]
+    assert!(stderr.contains("host oom score: 1000"), "{stderr}");
 }
 
 #[test]
-fn scene_host_environment_preserves_profile_paths_only_when_enabled() {
+fn scene_host_environment_preserves_profile_paths() {
     use std::ffi::OsStr;
 
     for name in ["DCL_PROFILE_DIR", "HOME", "XDG_DATA_HOME", "LOCALAPPDATA"] {
-        assert!(scene_host_env_allows(OsStr::new(name), true));
-        assert!(!scene_host_env_allows(OsStr::new(name), false));
+        assert!(scene_host_env_allows(OsStr::new(name)));
     }
-    assert!(scene_host_env_allows(OsStr::new("RUST_LOG"), false));
-    assert!(!scene_host_env_allows(OsStr::new("PATH"), true));
+    assert!(scene_host_env_allows(OsStr::new("RUST_LOG")));
+    assert!(!scene_host_env_allows(OsStr::new("PATH")));
 }
 
 #[tokio::test]
@@ -649,6 +674,7 @@ async fn an_ended_host_loses_only_its_scene_and_counts_as_lost() {
 
     assert!(!pool.end_host(u32::MAX));
     assert!(pool.end_host(ended_host.pid));
+    assert!(!pool.end_host(ended_host.pid));
 
     let (errored, response) = delivered(&mut receiver).await;
     assert_eq!(errored, ended);
@@ -706,6 +732,35 @@ async fn an_ending_spare_is_given_no_scene_and_counts_as_no_loss() {
 }
 
 #[tokio::test]
+async fn an_idle_spare_is_replaced_before_the_next_scene() {
+    let (pool, mut launched, _, _) = pool_with(HostOptions {
+        placement: Placement::PerScene,
+        spares: 1,
+        memory_cap: None,
+    });
+    let pool = Arc::new(pool);
+    pool.start().unwrap();
+    let spare = tokio::time::timeout(TIMEOUT, launched.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    eventually(|| pool.hosts().iter().any(|host| host.pid == Some(spare.pid))).await;
+    let old_pid = spare.pid;
+    drop(spare);
+
+    let mut replacement = tokio::time::timeout(TIMEOUT, launched.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(replacement.pid, old_pid);
+    let (responses, _receiver) = scene_response_channel();
+    let _scene = place(&pool, &responses, [1]);
+    assert_eq!(replacement.started().await, scene_id(1));
+    assert_eq!(pool.info().lost_hosts, 0);
+    assert!(pool.drain_exits().is_empty());
+}
+
+#[tokio::test]
 async fn an_idle_spare_is_not_held_to_the_memory_cap() {
     let (pool, mut launched, _, memory) = pool_with(HostOptions {
         placement: Placement::PerScene,
@@ -757,7 +812,6 @@ fn engine_with_a_printing_host() {
                 format!("echo '{FORGED}'; echo 'host stderr' >&2").into(),
             ],
             env: None,
-            isolated: false,
         };
         // the host exits without connecting
         assert!(ProcessLauncher
@@ -868,7 +922,6 @@ async fn only_the_launched_host_s_own_connection_is_taken() {
         program: "/bin/sh".into(),
         args: vec!["-c".into(), "sleep 2".into()],
         env: None,
-        isolated: false,
     };
     let launching = tokio::spawn(ProcessLauncher.launch(endpoint.clone(), command));
 

@@ -52,7 +52,7 @@ const RETIRE_POLL: Duration = Duration::from_millis(250);
 const MEMORY_SAMPLE_PERIOD: Duration = Duration::from_secs(2);
 /// The environment a per-scene host is started with: what the scene host and the libraries it
 /// links read (logging, the scene log budget, temporary files, TLS roots, HTTP proxies, the time
-/// zone and locale).
+/// zone, locale and scene storage paths).
 const PER_SCENE_HOST_ENV: &[&str] = &[
     "RUST_LOG",
     "RUST_BACKTRACE",
@@ -77,9 +77,6 @@ const PER_SCENE_HOST_ENV: &[&str] = &[
     "LANG",
     "LC_ALL",
     "SystemRoot",
-];
-
-const SCENE_STORAGE_ENV: &[&str] = &[
     "DCL_PROFILE_DIR",
     "HOME",
     "XDG_DATA_HOME",
@@ -88,7 +85,7 @@ const SCENE_STORAGE_ENV: &[&str] = &[
     "USERPROFILE",
 ];
 
-pub(crate) fn scene_host_env_allows(name: &OsStr, preserve_storage: bool) -> bool {
+pub(crate) fn scene_host_env_allows(name: &OsStr) -> bool {
     let matches = |allowed: &&str| {
         if cfg!(windows) {
             name.eq_ignore_ascii_case(*allowed)
@@ -97,7 +94,6 @@ pub(crate) fn scene_host_env_allows(name: &OsStr, preserve_storage: bool) -> boo
         }
     };
     PER_SCENE_HOST_ENV.iter().any(matches)
-        || (preserve_storage && SCENE_STORAGE_ENV.iter().any(matches))
 }
 
 /// Which scene host a new scene runs in.
@@ -113,7 +109,7 @@ pub enum Placement {
 #[derive(Clone, Debug, Default)]
 pub struct HostOptions {
     pub placement: Placement,
-    /// `PerScene` only: hosts kept started with no scene, so a new scene need not wait for one.
+    /// `PerScene` only: target number of idle hosts to start ahead of scene placement.
     pub spares: usize,
     /// `PerScene` only: a host whose resident memory goes over this many bytes is ended.
     pub memory_cap: Option<u64>,
@@ -221,10 +217,15 @@ impl Host {
         }
     }
 
-    fn end(&self, reason: HostExitReason) {
-        self.end_reason.lock().unwrap().get_or_insert(reason);
-        self.stop_taking_scenes();
+    fn end(&self, reason: HostExitReason) -> bool {
+        let mut scenes = self.scenes.lock().unwrap();
+        if scenes.closed {
+            return false;
+        }
+        scenes.closed = true;
+        *self.end_reason.lock().unwrap() = Some(reason);
         self.end.notify_one();
+        true
     }
 
     // An ending host is given no new scene; the ones it has are reported when it is gone.
@@ -259,10 +260,8 @@ impl Host {
 pub(crate) struct HostCommand {
     pub program: PathBuf,
     pub args: Vec<OsString>,
-    /// The whole environment; `None` inherits the engine's.
+    /// Per-scene hosts pass a complete environment. Shared hosts inherit the engine's.
     pub env: Option<Vec<(OsString, OsString)>>,
-    /// The host is dedicated to one scene.
-    pub isolated: bool,
 }
 
 impl HostCommand {
@@ -279,18 +278,16 @@ impl HostCommand {
         if cfg!(windows) {
             program.set_extension("exe");
         }
-        let mut command = Self {
+        let env = (placement == Placement::PerScene).then(|| {
+            std::env::vars_os()
+                .filter(|(name, _)| scene_host_env_allows(name))
+                .collect()
+        });
+        Ok(Self {
             program,
             args: vec![endpoint.into()],
-            env: None,
-            isolated: placement == Placement::PerScene,
-        };
-        if command.isolated {
-            let inherited =
-                std::env::vars_os().filter(|(name, _)| scene_host_env_allows(name, true));
-            command.env = Some(inherited.collect());
-        }
-        Ok(command)
+            env,
+        })
     }
 }
 
@@ -346,7 +343,7 @@ impl Launch for ProcessLauncher {
             #[cfg(target_os = "linux")]
             {
                 let engine = std::process::id();
-                let isolated = command.isolated;
+                let isolated = command.env.is_some();
                 // SAFETY: only async-signal-safe calls between fork and exec
                 unsafe {
                     process.pre_exec(move || {
@@ -354,7 +351,7 @@ impl Launch for ProcessLauncher {
                             return Err(std::io::Error::last_os_error());
                         }
                         if libc::getppid() as u32 != engine {
-                            libc::_exit(1);
+                            return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
                         }
                         // Only an isolated scene host can be lost without ending its peers.
                         if isolated {
@@ -660,7 +657,9 @@ impl SampleMemory for SystemMemory {
         self.0.refresh_processes_specifics(
             sysinfo::ProcessesToUpdate::Some(&pids),
             true,
-            sysinfo::ProcessRefreshKind::nothing().with_memory(),
+            sysinfo::ProcessRefreshKind::nothing()
+                .without_tasks()
+                .with_memory(),
         );
         pids.iter()
             .filter_map(|pid| Some((pid.as_u32(), self.0.process(*pid)?.memory())))
@@ -740,7 +739,10 @@ impl HostPool {
     }
 
     fn start_spares(&self, hosts: &mut Vec<HostEntry>) {
-        let spares = hosts.iter().filter(|entry| entry.spare).count();
+        let spares = hosts
+            .iter()
+            .filter(|entry| entry.spare && !entry.host.scenes.lock().unwrap().closed)
+            .count();
         for _ in spares..self.options.spares {
             match self.start_host(None, None) {
                 Ok(mut entry) => {
@@ -748,10 +750,27 @@ impl HostPool {
                     hosts.push(entry);
                 }
                 Err(e) => {
-                    error!("no spare scene host: {e:#}");
+                    warn!("no spare scene host: {e:#}");
                     break;
                 }
             }
+        }
+    }
+
+    // Replace a spare that had started successfully. If starting its replacement fails,
+    // a later scene placement can retry without a background loop of failed starts.
+    fn replace_stopped_spares(&self) {
+        let mut hosts = self.hosts.lock().unwrap();
+        let mut replace = false;
+        for entry in hosts.iter_mut() {
+            if entry.spare && entry.host.scenes.lock().unwrap().closed {
+                entry.spare = false;
+                replace |= entry.host.pid.lock().unwrap().is_some();
+            }
+        }
+        hosts.retain(|entry| entry.host.state() != HostState::Lost);
+        if replace {
+            self.start_spares(&mut hosts);
         }
     }
 
@@ -762,23 +781,35 @@ impl HostPool {
             .lock()
             .unwrap()
             .iter()
-            .map(|entry| entry.host.clone())
+            .filter_map(|entry| {
+                let host = &entry.host;
+                if host.state() != HostState::Ready || host.scenes.lock().unwrap().closed {
+                    return None;
+                }
+                let pid = (*host.pid.lock().unwrap())?;
+                Some((pid, host.clone()))
+            })
             .collect::<Vec<_>>();
-        let pids = hosts
-            .iter()
-            .filter_map(|host| *host.pid.lock().unwrap())
-            .collect::<Vec<_>>();
+        let pids = hosts.iter().map(|(pid, _)| *pid).collect::<Vec<_>>();
         let resident = memory.sample(&pids);
-        for host in hosts {
-            let Some(rss) = host.pid.lock().unwrap().and_then(|pid| resident.get(&pid)) else {
+        for (pid, host) in hosts {
+            let Some(&rss) = resident.get(&pid) else {
                 continue;
             };
-            host.rss_bytes.store(*rss, Ordering::Relaxed);
-            // an idle spare runs no scene code, so only its fixed footprint counts
-            let idle = host.scenes.lock().unwrap().live().next().is_none();
-            if !idle && self.options.memory_cap.is_some_and(|cap| *rss > cap) {
-                error!("scene host at {rss} resident bytes is over its memory cap; ending it");
-                host.end(HostExitReason::Memory);
+            let assigned = {
+                let scenes = host.scenes.lock().unwrap();
+                if scenes.closed {
+                    continue;
+                }
+                host.rss_bytes.store(rss, Ordering::Relaxed);
+                !scenes.scenes.is_empty()
+            };
+            // An unused spare runs no scene code. A removed scene still counts until its host ends.
+            let Some(cap) = self.options.memory_cap.filter(|cap| assigned && rss > *cap) else {
+                continue;
+            };
+            if host.end(HostExitReason::Memory) {
+                warn!("scene host {pid} at {rss} resident bytes exceeds its cap of {cap} bytes; ending it");
             }
         }
     }
@@ -874,15 +905,17 @@ impl HostPool {
         }
     }
 
-    /// Ends the running host with process id `pid`, as if it had exited. False if there is none.
+    /// Ends a running per-scene host with process id `pid`, as if it had exited.
     pub(crate) fn end_host(&self, pid: u32) -> bool {
+        if self.options.placement != Placement::PerScene {
+            return false;
+        }
         let hosts = self.hosts.lock().unwrap();
         let host = hosts
             .iter()
             .map(|entry| &entry.host)
             .find(|host| host.state() != HostState::Lost && *host.pid.lock().unwrap() == Some(pid));
-        host.inspect(|host| host.end(HostExitReason::Exit))
-            .is_some()
+        host.is_some_and(|host| host.end(HostExitReason::Exit))
     }
 
     pub(crate) fn hosts(&self) -> Vec<SceneHostInfo> {
@@ -925,6 +958,7 @@ impl HostThread {
             Ok(launched) => launched,
             Err(e) => {
                 error!("runtime initialization failed: {e:#}");
+                self.host.stop_taking_scenes();
                 self.host.set_state(HostState::Lost);
                 if let Some(ready) = ready {
                     let _ = ready.send(Err(e));
@@ -961,9 +995,12 @@ impl HostThread {
         let retired = retired(&self.host.scenes, self.retire_after);
         let ended = rt.block_on(async {
             tokio::select! {
-                ended = connection => Some(ended),
+                ended = connection => Some(match ended {
+                    ConnectionEnd::Closed => HostExitReason::Exit,
+                    ConnectionEnd::Rejected => HostExitReason::Protocol,
+                }),
                 () = retired, if self.placement == Placement::PerScene => None,
-                () = self.host.end.notified() => Some(ConnectionEnd::Closed),
+                () = self.host.end.notified() => *self.host.end_reason.lock().unwrap(),
             }
         });
         self.host.stop_taking_scenes();
@@ -990,28 +1027,22 @@ impl HostThread {
             }
             Placement::PerScene => {
                 // a host retired after its scenes were removed lost nothing
-                if let Some(ended) = ended {
-                    let ended_by_engine = *self.host.end_reason.lock().unwrap();
-                    let reason = ended_by_engine.unwrap_or(match ended {
-                        ConnectionEnd::Closed => HostExitReason::Exit,
-                        ConnectionEnd::Rejected => HostExitReason::Protocol,
-                    });
-                    // an idle spare that ended lost no scene
-                    if self.report_loss(status, reason, format!("scene host exited: {status}")) {
-                        self.events.lost.fetch_add(1, Ordering::Relaxed);
-                    }
+                if let Some(reason) = ended {
+                    self.report_loss(status, reason, format!("scene host exited: {status}"));
                 }
             }
         }
     }
 
     // Reports the host's live scenes as lost: the record first, so it is there by the time a
-    // scene is seen broken, then an error to each scene. Outside the runtime: it may wait. False
-    // when the host ran no scene.
-    fn report_loss(&self, status: HostStatus, reason: HostExitReason, message: String) -> bool {
+    // scene is seen broken, then an error to each scene. Outside the runtime: it may wait.
+    fn report_loss(&self, status: HostStatus, reason: HostExitReason, message: String) {
         let lost = self.host.scenes.lock().unwrap().close();
         if lost.is_empty() {
-            return false;
+            return;
+        }
+        if reason != HostExitReason::Spawn {
+            self.events.lost.fetch_add(1, Ordering::Relaxed);
         }
         let scenes = lost
             .iter()
@@ -1027,7 +1058,6 @@ impl HostThread {
             // the channel is bounded; this message must not be shed
             let _ = responses.blocking_send((scene, SceneResponse::Error(message.clone())));
         }
-        true
     }
 }
 
@@ -1049,6 +1079,7 @@ fn sample_memory(pool: Weak<HostPool>, mut memory: Box<dyn SampleMemory>, every:
         let Some(pool) = pool.upgrade() else {
             return;
         };
+        pool.replace_stopped_spares();
         pool.check_memory(&mut *memory);
     }
 }
@@ -1085,8 +1116,8 @@ pub fn scene_host_pool() -> Option<PoolInfo> {
     pool.as_ref().map(|pool| pool.info())
 }
 
-/// Ends the scene host with process id `pid` as if it had exited: its scenes are lost. False if
-/// the pool has no such running host.
+/// Ends a per-scene host with process id `pid` as if it had exited. Returns whether the
+/// running host accepted the request.
 pub fn end_scene_host(pid: u32) -> bool {
     let pool = POOL.read().unwrap();
     pool.as_ref().is_some_and(|pool| pool.end_host(pid))

@@ -119,7 +119,7 @@ struct Args {
     )]
     scene_hosts: SceneHosts,
 
-    /// Scene hosts kept started with no scene, so a new scene need not wait for one;
+    /// Target number of idle hosts to start ahead of scene placement;
     /// `--scene-hosts per-scene` only; absent = 1
     #[arg(long, value_name = "n", help_heading = HEADLESS)]
     scene_host_spares: Option<usize>,

@@ -41,9 +41,8 @@ pub fn terminate_scene(scene_id: SceneId) {
     }
 }
 
-/// must be called from main thread on linux before any isolates are created.
+/// must be called from main thread on linux before any isolates are created
 pub fn init_runtime() {
-    // Deno's platform routes foreground work to the isolate's event loop.
     deno_core::JsRuntime::init_platform(None);
 }
 
