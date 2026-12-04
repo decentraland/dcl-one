@@ -224,6 +224,9 @@ pub enum SystemApi {
     /// Scene requests to open the item purchase confirmation, sent as they are accepted.
     GetItemPurchaseRequestStream(RpcStreamSender<ItemPurchaseRequest>),
     SetItemPurchaseState(SetItemPurchaseState),
+    /// Scene requests to open the Shop on a section, sent as they are accepted.
+    GetShopRequestStream(RpcStreamSender<ShopRequest>),
+    SetShopRequestRefused(SetShopRequestRefused),
     SetPermanentPermission(SetPermanentPermission),
     GetPermissionUsedStream(RpcStreamSender<PermissionUsed>),
     GetPermanentPermissions(
@@ -240,6 +243,9 @@ pub enum SystemApi {
     SetWorldPassword(Option<world_access::WorldPassword>),
     /// The signed-in wallet's platform ban: now, then again on every change.
     GetPlatformBanStream(RpcStreamSender<PlatformBanNotice>),
+    /// The local user's scene or world ban for the current scene: now, then again on every
+    /// change.
+    GetSceneBanStream(RpcStreamSender<SceneBanNotice>),
     SetInteractableArea(Vec4),
     GetMicState(RpcResultSender<MicState>),
     SetMicEnabled(bool),

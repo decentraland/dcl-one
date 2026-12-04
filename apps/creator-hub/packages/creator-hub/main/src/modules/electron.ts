@@ -72,8 +72,18 @@ export async function showSaveDialog(opts: Partial<SaveDialogOptions>): Promise<
   return canceled || !filePath ? null : filePath;
 }
 
+const EXTERNAL_SCHEMES = new Set(['https:', 'mailto:', 'decentraland:']);
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
+
+const isOpenable = ({ protocol, hostname }: URL) =>
+  EXTERNAL_SCHEMES.has(protocol) || (protocol === 'http:' && LOOPBACK_HOSTS.has(hostname));
+
+/** Opens an https, mailto, `decentraland://` or loopback http link with the OS; rejects any other. */
 export async function openExternal(url: string) {
-  shell.openExternal(url);
+  if (!URL.canParse(url) || !isOpenable(new URL(url))) {
+    throw new Error('Refused to open a link outside the allowed schemes');
+  }
+  await shell.openExternal(url);
 }
 
 /**
@@ -110,6 +120,10 @@ export async function logDeployment(entry: DeploymentLogEntry): Promise<void> {
     log.info(
       `[Deploy] Published "${entry.title}" to ${entry.target} at ${entry.baseParcel}: ${entry.rootCID}`,
     );
+  } else if (entry.outcome === 'status') {
+    const message = `[Deploy] Asset bundle status of ${entry.rootCID} from ${entry.registry}: ${entry.result}`;
+    if (entry.result === 'polling' || entry.result === 'complete') log.info(message);
+    else log.warn(message);
   } else {
     log.warn(`[Deploy] Publish failed: ${entry.error}`);
   }

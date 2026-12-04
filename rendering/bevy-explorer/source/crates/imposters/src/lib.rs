@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use bake_scene::DclImposterBakeScenePlugin;
 use bevy::prelude::*;
 use bevy_console::ConsoleCommand;
-use common::structs::{AppConfig, SceneLoadDistance};
+use common::structs::{AppConfig, ConfigValue, SceneLoadDistance};
 use console::DoAddConsoleCommand;
 use render::{DclImposterRenderPlugin, SceneImposter};
 
@@ -52,15 +52,9 @@ fn set_impost_distance(
             .flat_map(Result::ok)
             .collect::<Vec<_>>();
         input.reply_ok(format!("imposter distances set to {distances:?}"));
-        scene_distance.load_imposter = distances
-            .last()
-            .map(|last| {
-                // actual distance we need is last + diagonal of the largest mip size
-                let mip_size = (1 << (distances.len() - 1)) as f32 * 16.0;
-                last + (2.0 * mip_size * mip_size).sqrt()
-            })
-            .unwrap_or(0.0);
-        config.scene_imposter_distances = distances;
+        config.override_for_run(ConfigValue::ImposterDistances(distances));
+        // an empty list turns far LODs off, and the ring radius with them
+        scene_distance.set_setting_ranges(&config);
     }
 }
 
@@ -88,8 +82,10 @@ fn set_impost_multi(
             })
             .clamp(0, 99) as f32
             / 100.0;
-        config.scene_imposter_multisample = multisample != 0.0;
-        config.scene_imposter_multisample_amount = multisample;
+        config.override_for_run(ConfigValue::ImposterMultisample {
+            on: multisample != 0.0,
+            amount: multisample,
+        });
         input.reply_ok("imposter multisample set to {multisample}");
         for e in q.iter() {
             commands.entity(e).despawn();
