@@ -1564,8 +1564,10 @@ Invariants:
 - a picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` applies to copies
   of the origin's pictures (`source = 'origin'`), which the origin may have drawn again. The
   byte budget `PROFILE_IMAGES_CACHE_MAX_BYTES` bounds both, oldest first. It is 0, unbounded, by
-  default: where a worker runs, set it, or every profile ever drawn keeps its two rows and
-  blobs (the blob collector counts `blob_cid` as a reference);
+  default: where a worker runs, set it on the worker and on `serve`, or every profile ever
+  drawn keeps its two rows and blobs (the blob collector counts `blob_cid` as a reference).
+  Each process sweeps only after its own writes: the worker after the pictures it draws,
+  `serve` after the origin's pictures it copies;
 - the pictures of a job commit with its `done` or `reused` status, never after it;
 - the workload reads `content.deployments`, `content.content_files` and
   `content.active_pointers` and writes none of them. The trigger is the one object it adds to

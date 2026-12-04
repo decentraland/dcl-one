@@ -45,7 +45,9 @@ are external. Explorer images: pipeline.
   so it needs no GPU. Run it from the same commit as the APIs image. It sets
   `PROFILE_IMAGES_AVATAR_RENDER_BIN`, `PROFILE_IMAGES_RENDER_BATCH=1`, `STORAGE_ROOT_FOLDER=/data/content`
   and `PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images` (the renderer's scratch and downloaded wearables), so
-  mount `serve`'s blob volume at `/data` and a writable `/tmp`. It also needs `DATABASE_URL` (after
+  mount `serve`'s blob volume at `/data` and a writable `/tmp`. Its home directory is `/data`, as the APIs
+  image's, and Mesa's shader cache defaults to a folder under the home directory, so the image sets
+  `MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache` to keep it off `serve`'s volume. It also needs `DATABASE_URL` (after
   `schema`) and the content URL settings `serve` has. lavapipe starts one thread per processor of the
   host, not of the container: set `LP_NUM_THREADS` to the container's CPU limit, in Kubernetes
   `valueFrom.resourceFieldRef: {resource: limits.cpu}`, which rounds up to whole CPUs. Its listener,
@@ -59,8 +61,9 @@ are external. Explorer images: pipeline.
   picture nobody stored and waits for the worker, and answers 503 while none draws it. Each such wait holds
   one of `serve`'s 16 picture productions for up to 25 s, so with the switch on and the worker down,
   pictures the origin could serve and the warming of listed faces answer 503 too. A drawn picture does not
-  age out, so set `PROFILE_IMAGES_CACHE_MAX_BYTES` where a worker runs (0, the default, keeps every
-  picture ever drawn). Several workers on
+  age out, so set `PROFILE_IMAGES_CACHE_MAX_BYTES` on the worker as well as on `serve` (0, the default,
+  keeps every picture ever drawn): each process evicts only after its own writes, the worker after the
+  pictures it draws and `serve` after the origin's pictures it copies. Several workers on
   one database are safe, and each runs one renderer process at a time: capacity is the number of workers,
   which an autoscaler (KEDA) is to set from the backlog (the job table, or the workers' gauges
   `profile_images_jobs_open` and `profile_images_jobs_oldest_due_seconds`). `PROFILE_IMAGES_RENDER_MAX_CONCURRENT`

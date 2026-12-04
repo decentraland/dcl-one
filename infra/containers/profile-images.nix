@@ -24,6 +24,8 @@ let
       # The renderer's scratch and the wearables it downloads, under the worker's own /tmp: nothing
       # there outlives the container or is read by `serve`.
       "PROFILE_IMAGES_CACHE_DIR=/tmp/profile-images"
+      # HOME is `serve`'s volume, and Mesa's shader cache defaults to a folder under HOME.
+      "MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache"
       "COMMIT_HASH=${revision}"
     ];
   };

@@ -205,6 +205,15 @@ def main():
                        'for cid in "$@"; do find /data/content -name "$cid" -type f | grep -q . || echo "$cid"; done',
                        'sh', *cids).stdout.split()
         assert not found, f'Blobs missing from the shared volume: {found}'
+        # The worker's home directory is the shared volume and Mesa's shader cache defaults to a
+        # folder under it: the image points that cache at the worker's own /tmp.
+        strays = docker('run', '--rm', '-v', f'{volumes[1]}:/data:ro', '--entrypoint', 'sh', POSTGRES, '-c',
+                        'find /data -maxdepth 3 -iname "*mesa*"').stdout.split()
+        assert not strays, f'A Mesa cache on the shared volume: {strays}'
+        # Evidence, not a check: the worker's /tmp is its own, read through its process's root.
+        listing = docker('run', '--rm', '--pid', f'container:{worker}', '--entrypoint', 'sh', POSTGRES, '-c',
+                         'ls -A /proc/1/root/tmp', check=False)
+        worker_tmp = ', '.join(listing.stdout.split()) if listing.returncode == 0 else 'not readable'
         # From each job's row: queued (by the trigger or by the route) to its pictures stored.
         seconds = dict(line.split('|') for line in sql(
             "SELECT entity_id, round(EXTRACT(EPOCH FROM updated_at - created_at)) "
@@ -215,7 +224,8 @@ def main():
                  '| Profile | Queued by | Queued to stored (s) | Face bytes | Body bytes |',
                  '| --- | --- | ---: | ---: | ---: |',
                  *[f'| `{entity}` | {by} | {seconds[entity]} | {sizes[label, "face"]} | {sizes[label, "body"]} |'
-                   for entity, label, by in ((asked, 'asked', 'reader'), (deployed, 'deployed', 'deployment'))], '']
+                   for entity, label, by in ((asked, 'asked', 'reader'), (deployed, 'deployed', 'deployment'))], '',
+                 f'No Mesa cache on the shared volume. The worker\'s `/tmp` holds: {worker_tmp}.', '']
         print('\n'.join(lines))
         if args.summary:
             with args.summary.open('a', encoding='utf-8') as summary:

@@ -137,7 +137,8 @@ event bus and no separate service for social events.
 - A picture drawn here does not age out: `PROFILE_IMAGES_CACHE_TTL_SECONDS` now applies to
   copies of the origin's pictures only. `PROFILE_IMAGES_CACHE_MAX_BYTES` still bounds both
   kinds, oldest first, and a picture it drops is drawn again when it is next asked for.
-  That budget is unbounded by default, so a node that runs a worker should set it.
+  That budget is unbounded by default, so a node that runs a worker should set it, on the
+  worker as well as on `serve`: each process sweeps only after its own writes.
 - A reader can reopen a failed job only an hour after it failed, and twice as long after
   each further failure, so profiles the renderer cannot draw cannot be used to keep the
   renderers busy.
