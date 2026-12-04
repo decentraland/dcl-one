@@ -1009,14 +1009,13 @@ pub struct PlayerPlacement<'w, 's> {
 }
 
 impl PlayerPlacement<'_, '_> {
-    /// The player now stands at `translation` because a scene put it there: it is deliberately
-    /// inside every collider it overlaps there enough to need correcting.
-    pub fn placed_at(&mut self, translation: Vec3) {
-        let translation = translation.as_dvec3();
+    /// The player stands where it is because a scene put it there, or a scene's move of it was
+    /// cut short: it is deliberately inside every collider it overlaps enough to need
+    /// correcting. `resolve_collisions` takes them in, once the colliders the scene moved in
+    /// the same tick are where their entities are.
+    pub fn placed(&mut self) {
         for mut collider_data in self.scenes.iter_mut() {
-            if collider_data.reaches_avatar(translation) {
-                collider_data.place_avatar(translation);
-            }
+            collider_data.place_avatar();
         }
     }
 }
@@ -1043,7 +1042,8 @@ fn resolve_collisions(
     if !movement_control.suppress_clipping.is_empty()
         || !movement_control.suppress_avatar_physics.is_empty()
     {
-        // `movePlayerTo` records what it leaves the player inside when an interpolated move ends
+        // `movePlayerTo` records that it placed the player when an interpolated move ends or is
+        // cancelled
         for (_, mut collider_data) in scenes.iter_mut() {
             collider_data.forget_appeared();
         }

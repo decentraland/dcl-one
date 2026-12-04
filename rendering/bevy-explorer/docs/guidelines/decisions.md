@@ -1648,9 +1648,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   baked ambient occlusion does not darken the ambient light. The Unity client's scene shader
   does not sample it either, and content is authored against that look.
 - **A player walks out through a collider it was placed inside.** A collider the player
-  overlaps when `movePlayerTo` completes (a chair's seat), and one that is put in place, or
-  switched back on by the size and bounds checks, around the player (a level built after the
-  player was moved to its spawn), is left out of the player's collision while the overlap needs
+  overlaps when `movePlayerTo` completes or is cancelled part way (a chair's seat), and one that
+  is put in place, or switched back on by the size and bounds checks, around the player (a level
+  built after the player was moved to its spawn), is left out of the player's collision while the overlap needs
   correcting: it crosses the capsule's centre line or would push the player more than 1 mm. The
   player is not pushed out of it sideways, walks through it, and cannot move further into it
   where it only partly overlaps the capsule. Once the scene moves the player, the player is
@@ -1658,7 +1658,11 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   is solid again. Getting out is never reported as a collision push in `AvatarMovementInfo`,
   because the movement scene adds a push to its velocity and a 0.3 m push-out in one frame would
   launch the player. Every other collider stays solid meanwhile. A collider that moves onto the
-  player does not join: it pushes, and the push is reported.
+  player does not join: it pushes, and the push is reported. That includes one whose scene puts
+  its `MeshCollider` again as it moves: a collider that replaces one that was in place and on
+  has moved, not appeared. The colliders the player overlaps at `movePlayerTo` are taken after
+  the tick's collider moves, so a piece the scene brings to the destination in the same tick
+  joins.
 - **Colliders are bounded by the scene's rectangle, meshes by its parcels.** A scene collider is
   off as a whole while its box reaches outside the rectangle around the scene's parcels or above
   the scene's height limit; the shaders clip meshes to the parcels themselves. One large collider

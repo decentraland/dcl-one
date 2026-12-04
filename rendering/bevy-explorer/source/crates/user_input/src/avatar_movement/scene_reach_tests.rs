@@ -624,8 +624,9 @@ fn a_player_placed_inside_a_collider_is_not_pushed_out_of_it_and_another_still_p
     assert!(deliberate(&world, scene).is_empty());
 
     world
-        .run_system_once(|mut placement: PlayerPlacement| placement.placed_at(IN_THE_SCENE))
+        .run_system_once(|mut placement: PlayerPlacement| placement.placed())
         .unwrap();
+    world.run_system_once(resolve_collisions).unwrap();
     assert_eq!(deliberate(&world, scene), vec![collider_id(0)]);
 
     // a wall above the box, its face 0.2 m from the player towards -z
@@ -683,12 +684,87 @@ fn a_player_moved_partly_inside_a_collider_cannot_walk_further_into_it() {
     let scene = world.spawn(colliders).id();
 
     world
-        .run_system_once(|mut placement: PlayerPlacement| placement.placed_at(IN_THE_SCENE))
+        .run_system_once(|mut placement: PlayerPlacement| placement.placed())
         .unwrap();
-    assert_eq!(deliberate(&world, scene), vec![collider_id(0)]);
 
     frame(&mut world);
+    assert_eq!(deliberate(&world, scene), vec![collider_id(0)]);
     assert_near(position(&world, player).with_y(0.0), IN_THE_SCENE);
+    assert_eq!(world.resource::<CollisionPush>().0, Vec3::ZERO);
+}
+
+/// Moves the step of [`place_step_beside`] to beside `player`.
+fn move_step_beside(world: &mut World, scene: Entity, player: Vec3) {
+    world
+        .get_mut::<SceneColliderData>(scene)
+        .unwrap()
+        .update_collider_transform(
+            &collider_id(0),
+            &GlobalTransform::from(
+                Transform::from_translation(player + Vec3::new(0.0, 0.0, -0.6))
+                    .with_scale(Vec3::new(4.0, 0.56, 1.0)),
+            ),
+        );
+}
+
+#[test]
+fn a_collider_moved_to_where_a_scene_places_the_player_in_the_same_tick_does_not_push_it() {
+    // a scene that moves the player and brings a pooled piece of its level to the same place
+    let (mut world, player) = world_with_player(IN_THE_SCENE, Vec3::ZERO);
+    let mut colliders = scene(&AROUND_A_NOTCH);
+    place_step_beside(&mut colliders, IN_THE_SCENE + Vec3::NEG_Z * 4.0);
+    let scene = world.spawn(colliders).id();
+    world.run_system_once(resolve_collisions).unwrap();
+
+    world
+        .run_system_once(|mut placement: PlayerPlacement| placement.placed())
+        .unwrap();
+    move_step_beside(&mut world, scene, IN_THE_SCENE);
+    world.run_system_once(resolve_collisions).unwrap();
+
+    assert_eq!(deliberate(&world, scene), vec![collider_id(0)]);
+    assert_near(position(&world, player), IN_THE_SCENE);
+    assert_eq!(world.resource::<CollisionPush>().0, Vec3::ZERO);
+}
+
+#[test]
+fn a_collider_put_again_under_its_id_as_it_moves_onto_the_player_pushes_it() {
+    // a scene that puts `MeshCollider` again every tick on a moving platform
+    let (mut world, player) = world_with_player(IN_THE_SCENE, Vec3::ZERO);
+    let mut colliders = scene(&AROUND_A_NOTCH);
+    place_step_beside(&mut colliders, IN_THE_SCENE + Vec3::NEG_Z * 4.0);
+    let scene = world.spawn(colliders).id();
+    world.run_system_once(resolve_collisions).unwrap();
+
+    place_step_beside(
+        &mut world.get_mut::<SceneColliderData>(scene).unwrap(),
+        IN_THE_SCENE,
+    );
+    world.run_system_once(resolve_collisions).unwrap();
+
+    assert!(deliberate(&world, scene).is_empty());
+    let moved = position(&world, player) - IN_THE_SCENE;
+    assert!(moved.y > 0.0, "{moved}");
+    assert_near(world.resource::<CollisionPush>().0, moved);
+}
+
+#[test]
+fn a_collider_put_again_under_its_id_around_a_player_placed_in_it_still_does_not_push_it() {
+    // a seat whose scene puts its `MeshCollider` again while the player sits
+    let (mut world, player) = world_with_player(IN_THE_SCENE, Vec3::ZERO);
+    let mut colliders = scene(&AROUND_A_NOTCH);
+    place_step_beside(&mut colliders, IN_THE_SCENE);
+    let scene = world.spawn(colliders).id();
+    world.run_system_once(resolve_collisions).unwrap();
+
+    place_step_beside(
+        &mut world.get_mut::<SceneColliderData>(scene).unwrap(),
+        IN_THE_SCENE,
+    );
+    world.run_system_once(resolve_collisions).unwrap();
+
+    assert_eq!(deliberate(&world, scene), vec![collider_id(0)]);
+    assert_near(position(&world, player), IN_THE_SCENE);
     assert_eq!(world.resource::<CollisionPush>().0, Vec3::ZERO);
 }
 

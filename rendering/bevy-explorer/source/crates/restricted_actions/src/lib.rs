@@ -214,12 +214,15 @@ fn cancel_active_move(
     active: &ActivePlayerMove,
     movement_control: &mut EngineMovementControl,
     movement_info: &mut AvatarMovementInfo,
+    placement: &mut PlayerPlacement,
 ) {
     active.response.send(false);
     if matches!(active.kind, PlayerMoveKind::Interpolate { .. }) {
         movement_control
             .suppress_avatar_physics
             .remove("player_move");
+        // the move left the player wherever it had got to
+        placement.placed();
     }
     movement_info.0.walk_target = None;
     movement_info.0.walk_threshold = None;
@@ -402,6 +405,7 @@ fn apply_player_move(
             active,
             movement_control,
             movement_info,
+            placement,
         );
     }
 
@@ -429,7 +433,7 @@ fn apply_player_move(
                 });
             } else {
                 player_transform.translation = world_target;
-                placement.placed_at(world_target);
+                placement.placed();
                 debug!("player teleported to {world_target}");
                 // Instant reposition → announce as a Pulse teleport so peers snap rather than lerp.
                 teleport_events.write(PlayerTeleported {
@@ -542,6 +546,8 @@ pub fn update_player_move(
                     movement_control
                         .suppress_avatar_physics
                         .remove("player_move");
+                    // the move left the player wherever it had got to
+                    placement.placed();
                     commands.entity(entity).remove::<ActivePlayerMove>();
                     return;
                 }
@@ -556,7 +562,7 @@ pub fn update_player_move(
                 movement_control
                     .suppress_avatar_physics
                     .remove("player_move");
-                placement.placed_at(active.target);
+                placement.placed();
                 commands.entity(entity).remove::<ActivePlayerMove>();
             }
         }

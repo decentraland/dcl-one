@@ -275,7 +275,8 @@ struct ColliderState {
     large_enough: bool,
     /// it lies within the scene's bounds
     in_bounds: bool,
-    /// [`SceneColliderData::update_collider_transform`] has put it where its entity is
+    /// [`SceneColliderData::update_collider_transform`] has put it where its entity is, or it
+    /// replaced a collider that was in place and on
     placed: bool,
 }
 
@@ -299,6 +300,9 @@ pub struct SceneColliderData {
     /// checks, since [`Self::update_avatar_inside`]: the ones that can have come up around the
     /// player without moving.
     appeared: HashSet<ColliderId>,
+    /// A scene has placed the player since [`Self::update_avatar_inside`], which then takes in
+    /// every collider the player is inside.
+    avatar_placed: bool,
     /// Colliders the player is inside without having walked in: the ones `movePlayerTo` placed
     /// it in ([`Self::place_avatar`]) and the ones that appeared around it. They are left out of
     /// [`Self::avatar_constraints`], and the player's sweep leaves them out, until the player
@@ -475,7 +479,19 @@ impl SceneColliderData {
         new_collider: Collider,
         entity: Option<Entity>,
     ) {
+        // a collider that replaces one that was in place and on has not appeared: it is the
+        // same collider, moved if its entity moved (a scene that puts `MeshCollider` again every
+        // tick on a moving platform). The player stays inside one it was deliberately inside.
+        let replaces_live = self
+            .collider_state
+            .get(id)
+            .is_some_and(|state| state.placed)
+            && self.get_collider(id).is_some_and(Collider::is_enabled);
+        let was_inside = self.avatar_inside.contains(id);
         self.remove_collider(id);
+        if was_inside {
+            self.avatar_inside.insert(id.to_owned());
+        }
 
         self.collider_state.insert(
             id.to_owned(),
@@ -487,7 +503,7 @@ impl SceneColliderData {
                 scale: Vec3::ONE,
                 large_enough: true,
                 in_bounds: true,
-                placed: false,
+                placed: replaces_live,
             },
         );
 
@@ -1376,25 +1392,27 @@ impl SceneColliderData {
         results
     }
 
-    /// A scene put the player at `translation`: every collider it overlaps there enough to need
-    /// correcting joins [`Self::avatar_inside`].
-    pub fn place_avatar(&mut self, translation: DVec3) {
-        let embedded = self.avatar_embedded(translation, |_| true);
-        self.avatar_inside.extend(embedded);
+    /// A scene has put the player where it is: at the next [`Self::update_avatar_inside`], once
+    /// this frame's colliders are where their entities are, every collider the player overlaps
+    /// enough to need correcting joins [`Self::avatar_inside`].
+    pub fn place_avatar(&mut self) {
+        self.avatar_placed = true;
     }
 
     /// Brings [`Self::avatar_inside`] up to date for a player standing at `translation`, once a
     /// frame: a collider leaves when the player no longer overlaps it enough to need correcting,
-    /// and one that appeared since the last call joins when the player does. Returns the least
-    /// and greatest offsets the colliders left in it would push the player by.
+    /// and one that appeared since the last call, or any when a scene has placed the player
+    /// since ([`Self::place_avatar`]), joins when the player does. Returns the least and greatest
+    /// offsets the colliders left in it would push the player by.
     pub fn update_avatar_inside(&mut self, translation: DVec3) -> (DVec3, DVec3) {
         let appeared = std::mem::take(&mut self.appeared);
-        if self.avatar_inside.is_empty() && appeared.is_empty() {
+        let placed = std::mem::take(&mut self.avatar_placed);
+        if self.avatar_inside.is_empty() && appeared.is_empty() && !placed {
             return (DVec3::NEG_INFINITY, DVec3::INFINITY);
         }
         let inside = std::mem::take(&mut self.avatar_inside);
         self.avatar_inside = self.avatar_embedded(translation, |id| {
-            inside.contains(id) || appeared.contains(id)
+            placed || inside.contains(id) || appeared.contains(id)
         });
         if self.avatar_inside.is_empty() {
             return (DVec3::NEG_INFINITY, DVec3::INFINITY);
@@ -1405,6 +1423,7 @@ impl SceneColliderData {
     /// The player is out of the scene's reach: nothing of it is around the player.
     pub fn clear_avatar_inside(&mut self) {
         self.appeared.clear();
+        self.avatar_placed = false;
         self.avatar_inside.clear();
     }
 
