@@ -298,3 +298,28 @@ describe('when a field Dropdown opens', () => {
     expect(list.style.width).toBe('');
   });
 });
+
+describe('when the pointer enters an option label', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function hoverLabel(scrollWidth: number, clientWidth: number) {
+    vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(scrollWidth);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(clientWidth);
+    const { trigger } = renderDropdown();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    const list = screen.getByRole('listbox', { hidden: true });
+    const label = within(list).getByText('Gamma');
+    fireEvent.mouseEnter(label);
+    return label;
+  }
+
+  it('should show the full text as a tooltip when the label is cut off', () => {
+    expect(hoverLabel(120, 80).title).toBe('Gamma');
+  });
+
+  it('should show no tooltip when the label fits', () => {
+    expect(hoverLabel(60, 80).title).toBe('');
+  });
+});
