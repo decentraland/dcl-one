@@ -286,6 +286,16 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
     ))
     .context("building the HTTP client")?;
 
+    // Before any limiter that reads the process-wide count is built. The
+    // content and worlds settings read the count from `config` instead.
+    crate::shared::fleet_share::set_api_processes(config.node.fleet_api_processes);
+    if config.node.fleet_api_processes > 1 {
+        tracing::info!(
+            processes = config.node.fleet_api_processes,
+            "FLEET_API_PROCESSES: per-identity limits kept in process memory are divided by it"
+        );
+    }
+
     // Fleet-wide jobs run in one process at a time through leases in the
     // database. An API replica can opt into the durable Comms cleanup leases.
     if !config.node.job_leases_enabled {
@@ -1364,7 +1374,11 @@ pub async fn serve(mut config: Config) -> anyhow::Result<()> {
         .communities
         .set_explorer_flags(explorer_api.flags.clone());
     social.communities.load_flags().await?;
-    if let Err(error) = social.communities.refresh_flags(&explorer_api).await {
+    if let Err(error) = social
+        .communities
+        .refresh_flags_at_start(&explorer_api)
+        .await
+    {
         tracing::warn!(%error,"initial DAPPS flags refresh failed; retaining the stored document");
     }
     social
