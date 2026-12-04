@@ -15,7 +15,7 @@ const freePort = () => new Promise((resolve, reject) => {
   probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
 });
 
-// starts serve.py on `port`; resolves when it prints its serving line or exits, whichever first
+// starts serve.py on `port`; resolves when it prints its serving line or exits (its output read to the end), whichever first
 function serve(t, port) {
   const child = spawn(PYTHON, [SERVE, String(port)], { stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(() => child.kill());
@@ -28,7 +28,7 @@ function serve(t, port) {
     };
     child.stdout.on('data', read);
     child.stderr.on('data', (chunk) => { out += chunk; });
-    child.on('exit', (code) => { clearTimeout(timer); resolve({ child, serving: false, exited: code, out }); });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ child, serving: false, exited: code, out }); });
   });
 }
 
