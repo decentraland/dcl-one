@@ -832,7 +832,8 @@ class SelectionTest(unittest.TestCase):
                      'rendering/bevy-explorer/source/crates/example/Cargo.toml',
                      'rendering/bevy-explorer/source/crates/platform/src/wasm.rs',
                      'rendering/bevy-explorer/source/crates/platform/src/native_util.rs',
-                     'library/protocol/proto/decentraland/common/vectors.proto'):
+                     'library/protocol/proto/decentraland/common/vectors.proto',
+                     ci._artifact.COMMERCE_WIRE):
             with self.subTest(path=name):
                 before = self.git('rev-parse', 'HEAD')
                 self.write(name, 'changed')

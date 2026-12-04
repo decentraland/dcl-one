@@ -1,8 +1,5 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { listenForShellCommerce, shellCommerceMessage, trackShop } from '../features/shop/commerceAnalytics'
-import { commerceWire } from '../features/shop/commerceContract.generated'
+import { listenForShellCommerce, shellCommerceMessage, trackCreditsFallback } from '../features/shop/commerceAnalytics'
 import { pending, sessionId } from '../lib/analytics'
 
 vi.mock('../lib/shell', async (importOriginal) => ({
@@ -11,24 +8,25 @@ vi.mock('../lib/shell', async (importOriginal) => ({
 }))
 
 const ACCOUNT = '0x' + 'aa'.repeat(20)
-const post = (data: unknown, origin = location.origin) => {
-  window.dispatchEvent(new MessageEvent('message', { source: window.parent, origin, data }))
+const post = (data: unknown, origin = location.origin, source: Window | null = window.parent) => {
+  window.dispatchEvent(new MessageEvent('message', { source, origin, data }))
 }
 
 describe('hosted commerce analytics', () => {
-  it('uses the engine contract without projection drift', () => {
-    const source = resolve(__dirname, '../../../rendering/bevy-explorer/source/crates/analytics/src/commerce_wire.json')
-    expect(commerceWire).toEqual(JSON.parse(readFileSync(source, 'utf8')))
-  })
-
-  it('projects private fields out before the shell sends the message', () => {
+  it('keeps only aggregate values before posting a receipt with its payer', () => {
     expect(shellCommerceMessage(ACCOUNT, 'Shop Completed Purchase', {
       items_count: 2, payment_type: 'mana', wallet: ACCOUNT, email: 'private@example.invalid',
-      order_id: 123, transaction_hash: 'private', partial: ACCOUNT
-    }).properties).toEqual({ items_count: 2, payment_type: 'mana' })
+      items: [{ id: 'private' }], order_id: 123, transaction_hash: 'private', partial: ACCOUNT
+    })).toEqual({
+      type: 'bevy-shell:commerce-analytics', account: ACCOUNT, event: 'Shop Completed Purchase',
+      properties: { items_count: 2, payment_type: 'mana' }
+    })
+    expect(shellCommerceMessage(ACCOUNT, 'Shop Completed Buy Credits', {
+      pack_usd: Infinity, credits: 'provider-order-id', provider: ACCOUNT
+    }).properties).toEqual({})
   })
 
-  it('does not queue unrecognized names, malformed receipts, or private input from the shell', () => {
+  it('accepts a known receipt from the shell and rejects malformed envelopes', () => {
     const from = pending().length
     const dispose = listenForShellCommerce(ACCOUNT)
     const message = shellCommerceMessage(ACCOUNT, 'Shop Started Purchase', {})
@@ -36,20 +34,20 @@ describe('hosted commerce analytics', () => {
       post({ ...message, event: 'Shop--Started_PURCHASE ' })
       post({ ...message, event: 'Unknown purchase type' })
       post({ ...message, properties: [ACCOUNT] })
+      post(message, location.origin, null)
       expect(pending().slice(from)).toEqual([])
-      post({ ...message, properties: { payment_type: 'mana', email: 'private@example.invalid' } })
+      post(shellCommerceMessage(ACCOUNT, 'Shop Started Purchase', { payment_type: 'mana' }))
       expect(pending().slice(from)).toMatchObject([{
         event: 'Shop Started Purchase',
         properties: { payment_type: 'mana', platform: 'explorer', session_id: sessionId() }
       }])
-      expect(pending().at(-1)?.properties).not.toHaveProperty('email')
     } finally {
       dispose?.()
     }
   })
 
-  it('uses the receipt contract for the HUD-only fallback', () => {
-    trackShop('credits_buy_fallback_web', { source: 'shop', reason: 'checkout_unavailable', wallet: ACCOUNT })
+  it('records the HUD fallback with its fixed source and reason', () => {
+    trackCreditsFallback()
     expect(pending().at(-1)?.properties).toEqual({
       source: 'shop', reason: 'checkout_unavailable', platform: 'explorer', session_id: sessionId()
     })

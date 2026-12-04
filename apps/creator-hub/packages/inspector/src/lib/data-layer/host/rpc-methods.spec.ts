@@ -84,6 +84,47 @@ describe('Init RPC Methods', () => {
     await mocked.engine.update(1);
   });
 
+  describe('getFile', () => {
+    async function withModel() {
+      const mocked = await mockedRpcInit();
+      const methods = await initRpcMethods(mocked.fs, mocked.engine, mocked.addEngineListener);
+      await mocked.fs.writeFile('assets/model.glb', Buffer.from('0123456789'));
+      return methods;
+    }
+
+    describe('when no byte range is given', () => {
+      it('should return the whole file', async () => {
+        const methods = await withModel();
+
+        const { content } = await methods.getFile({ path: 'assets/model.glb' });
+
+        expect(Buffer.from(content).toString()).toBe('0123456789');
+      });
+    });
+
+    describe('when a byte range is given', () => {
+      it('should return only that range', async () => {
+        const methods = await withModel();
+
+        const { content } = await methods.getFile({
+          path: 'assets/model.glb',
+          offset: 4,
+          length: 3,
+        });
+
+        expect(Buffer.from(content).toString()).toBe('456');
+      });
+
+      it('should start at the beginning of the file when no offset is given', async () => {
+        const methods = await withModel();
+
+        const { content } = await methods.getFile({ path: 'assets/model.glb', length: 2 });
+
+        expect(Buffer.from(content).toString()).toBe('01');
+      });
+    });
+  });
+
   describe('removeAssets', () => {
     // file undo entries are committed after a short window (undo-redo-provider deferred mode)
     const settle = () => new Promise(resolve => setTimeout(resolve, 150));

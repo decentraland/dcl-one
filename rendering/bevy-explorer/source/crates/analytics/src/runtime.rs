@@ -79,14 +79,7 @@ pub(crate) fn report_home(
         *previous_account == account && *previous != home
     });
     if changed {
-        metrics.add_event(
-            SegmentEvent::Runtime(RuntimeAnalytics::HomePositionSet {
-                home: home
-                    .as_ref()
-                    .map(|home| (home.realm.clone(), home.location)),
-            }),
-            config.common(),
-        );
+        metrics.add_event(SegmentEvent::HomePositionSet(home.clone()), config.common());
     }
     *last = Some((account, home));
 }
@@ -126,7 +119,7 @@ impl AvatarTiming {
         }
     }
 
-    fn observe(&mut self, report: &AvatarLoadReport) -> Option<RuntimeAnalytics> {
+    fn observe(&mut self, report: &AvatarLoadReport) -> Option<SegmentEvent> {
         if self.owner != Some(report.owner) {
             return None;
         }
@@ -177,7 +170,7 @@ impl AvatarTiming {
                 {
                     let assembly = self.assembling.take().unwrap();
                     self.last_reported_outfit = Some(assembly.outfit_key);
-                    return Some(RuntimeAnalytics::AvatarResolved {
+                    return Some(SegmentEvent::AvatarResolved {
                         wearables_count: assembly.wearables_count,
                         visible_wearables_count: assembly.visible_wearables_count,
                         wearables_resolved: assembly.resolution,
@@ -203,7 +196,7 @@ pub(crate) fn report_avatar(
             continue;
         }
         if let Some(event) = timing.observe(report) {
-            metrics.add_event(SegmentEvent::Runtime(event), config.common());
+            metrics.add_event(event, config.common());
         }
     }
 }
@@ -227,34 +220,6 @@ impl MediaOpenSamples {
 pub(crate) fn name_and_properties(event: &RuntimeAnalytics) -> Option<(&'static str, Value)> {
     Some(match event {
         RuntimeAnalytics::NearbyVoicePtt => ("nearby_voice_speak_ptt", json!({})),
-        RuntimeAnalytics::HomePositionSet { home } => {
-            let (world, coordinates) = home
-                .as_ref()
-                .map(|(realm, location)| {
-                    // Private server URLs are never included in the world-name property.
-                    let world = if realm.ends_with(".eth")
-                        && realm.split('.').all(|label| {
-                            !label.is_empty()
-                                && label
-                                    .bytes()
-                                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                        }) {
-                        realm.as_str()
-                    } else {
-                        ""
-                    };
-                    (world, *location)
-                })
-                .unwrap_or_default();
-            (
-                "home_position_set",
-                json!({
-                    "is_home_set": home.is_some(),
-                    "coordinates": format!("({}, {})", coordinates.x, coordinates.y),
-                    "world_name": world,
-                }),
-            )
-        }
         RuntimeAnalytics::MediaStreamOpened {
             video, source_type, ..
         } => (
@@ -282,18 +247,6 @@ pub(crate) fn name_and_properties(event: &RuntimeAnalytics) -> Option<(&'static 
                 json!({ "scene_hash": scene_hash, "elapsed": elapsed.as_secs_f64(), "success": success }),
             )
         }
-        RuntimeAnalytics::TeleportFinished {
-            source,
-            destination,
-            elapsed,
-        } => (
-            "teleport_operation_duration",
-            json!({
-                "source": format!("({}, {})", source.x, source.y),
-                "destination": format!("({}, {})", destination.x, destination.y),
-                "loading_time": elapsed.as_secs_f64(),
-            }),
-        ),
         RuntimeAnalytics::ProfileFetched {
             compact,
             elapsed,
@@ -312,21 +265,6 @@ pub(crate) fn name_and_properties(event: &RuntimeAnalytics) -> Option<(&'static 
         // The analytics queue folds pointer requests into bounded summaries.
         RuntimeAnalytics::SceneEntitiesRetrieved { .. }
         | RuntimeAnalytics::AvatarAttachmentRetrieved { .. } => return None,
-        RuntimeAnalytics::AvatarResolved {
-            wearables_count,
-            visible_wearables_count,
-            wearables_resolved,
-            instantiated,
-        } => (
-            "avatar_resolved",
-            json!({
-                "wearables_count": wearables_count,
-                "visible_wearables_count": visible_wearables_count,
-                "wearables_resolution_duration": wearables_resolved.as_millis(),
-                "instantiation_duration": instantiated.as_millis(),
-                "total_duration": (*wearables_resolved + *instantiated).as_millis(),
-            }),
-        ),
     })
 }
 
@@ -361,26 +299,29 @@ mod tests {
             build,
             body_shape: "body".into(),
         };
-        assert_eq!(observe(local, AvatarLoadStage::Resolving, 0), None);
-        assert_eq!(observe(remote, AvatarLoadStage::Resolving, 5), None);
-        assert_eq!(observe(local, loading(failed), 10), None);
+        assert!(observe(local, AvatarLoadStage::Resolving, 0).is_none());
+        assert!(observe(remote, AvatarLoadStage::Resolving, 5).is_none());
+        assert!(observe(local, loading(failed), 10).is_none());
+        assert!(observe(local, AvatarLoadStage::Retry { build: failed }, 40).is_none());
+        assert!(observe(local, loading(ready), 60).is_none());
+        assert!(observe(local, finished(failed), 70).is_none());
+        assert!(observe(remote, finished(ready), 80).is_none());
         assert_eq!(
-            observe(local, AvatarLoadStage::Retry { build: failed }, 40),
-            None
+            observe(local, finished(ready), 110)
+                .unwrap()
+                .name_and_properties(),
+            Some((
+                "avatar_resolved".to_owned(),
+                json!({
+                    "wearables_count": 7,
+                    "visible_wearables_count": 5,
+                    "wearables_resolution_duration": 20,
+                    "instantiation_duration": 50,
+                    "total_duration": 70,
+                }),
+            ))
         );
-        assert_eq!(observe(local, loading(ready), 60), None);
-        assert_eq!(observe(local, finished(failed), 70), None);
-        assert_eq!(observe(remote, finished(ready), 80), None);
-        assert_eq!(
-            observe(local, finished(ready), 110),
-            Some(RuntimeAnalytics::AvatarResolved {
-                wearables_count: 7,
-                visible_wearables_count: 5,
-                wearables_resolved: Duration::from_millis(20),
-                instantiated: Duration::from_millis(50),
-            })
-        );
-        assert_eq!(observe(local, finished(ready), 120), None);
+        assert!(observe(local, finished(ready), 120).is_none());
     }
 
     #[test]
@@ -736,13 +677,14 @@ mod tests {
             None
         );
         assert_eq!(
-            name_and_properties(&RuntimeAnalytics::TeleportFinished {
+            SegmentEvent::TeleportFinished {
                 source: IVec2::new(-1, 2),
                 destination: IVec2::new(3, -4),
                 elapsed: Duration::from_millis(1250),
-            }),
+            }
+            .name_and_properties(),
             Some((
-                "teleport_operation_duration",
+                "teleport_operation_duration".to_owned(),
                 json!({ "source": "(-1, 2)", "destination": "(3, -4)", "loading_time": 1.25 })
             ))
         );

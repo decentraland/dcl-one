@@ -7,7 +7,7 @@
 use bevy::prelude::*;
 use common::{
     partition::vec3_to_parcel,
-    runtime_analytics::{LoadingEvent, LoadingOrigin, RealmLoadResult, RuntimeAnalytics},
+    runtime_analytics::{LoadingEvent, LoadingOrigin, RealmLoadResult},
     structs::{OutOfWorld, PrimaryUser, ReturnedToWorld, WorldHold},
 };
 use wallet::Wallet;
@@ -87,11 +87,11 @@ impl LoadingScreen {
                 if self.travel.is_some_and(|origin| origin.player == player) {
                     let origin = self.travel.take().unwrap();
                     if outcome == ReturnedToWorld::SceneReady && !inspected {
-                        return Some(SegmentEvent::Runtime(RuntimeAnalytics::TeleportFinished {
+                        return Some(SegmentEvent::TeleportFinished {
                             source: origin.source,
                             destination,
                             elapsed: at.saturating_duration_since(origin.started),
-                        }));
+                        });
                     }
                 }
             }
@@ -271,7 +271,7 @@ mod tests {
     fn assert_teleport(event: Option<SegmentEvent>, at_source: IVec2, at_dest: IVec2, ms: u64) {
         assert!(matches!(
             event,
-            Some(SegmentEvent::Runtime(RuntimeAnalytics::TeleportFinished { source, destination, elapsed }))
+            Some(SegmentEvent::TeleportFinished { source, destination, elapsed })
                 if source == at_source && destination == at_dest && elapsed == Duration::from_millis(ms)
         ));
     }

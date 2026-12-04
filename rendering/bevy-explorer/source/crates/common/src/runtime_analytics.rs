@@ -143,9 +143,6 @@ pub enum MediaSourceType {
 #[derive(Clone, Debug, Event, PartialEq, Eq)]
 pub enum RuntimeAnalytics {
     NearbyVoicePtt,
-    HomePositionSet {
-        home: Option<(String, IVec2)>,
-    },
     MediaStreamOpened {
         scene: Entity,
         video: bool,
@@ -155,11 +152,6 @@ pub enum RuntimeAnalytics {
         scene_hash: String,
         elapsed: Duration,
         success: bool,
-    },
-    TeleportFinished {
-        source: IVec2,
-        destination: IVec2,
-        elapsed: Duration,
     },
     ProfileFetched {
         compact: bool,
@@ -177,11 +169,5 @@ pub enum RuntimeAnalytics {
         failed_count: usize,
         elapsed: Duration,
         success: bool,
-    },
-    AvatarResolved {
-        wearables_count: usize,
-        visible_wearables_count: usize,
-        wearables_resolved: Duration,
-        instantiated: Duration,
     },
 }

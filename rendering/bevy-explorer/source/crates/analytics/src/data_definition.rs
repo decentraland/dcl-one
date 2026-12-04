@@ -1,5 +1,8 @@
+use std::time::Duration;
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use common::runtime_analytics::RuntimeAnalytics;
+use common::structs::PinnedHome;
 use serde::{ser::Error as _, Serialize};
 
 use crate::commerce_wire::{is_payment_alias, payment_event, payment_message_id};
@@ -154,6 +157,18 @@ pub enum SegmentEvent {
     ReactionVisualization(SegmentEventReactionVisualization),
     SettingsSnapshot(SegmentEventSettingsSnapshot),
     Runtime(RuntimeAnalytics),
+    HomePositionSet(Option<PinnedHome>),
+    TeleportFinished {
+        source: bevy::math::IVec2,
+        destination: bevy::math::IVec2,
+        elapsed: Duration,
+    },
+    AvatarResolved {
+        wearables_count: usize,
+        visible_wearables_count: usize,
+        wearables_resolved: Duration,
+        instantiated: Duration,
+    },
     PointerRequests {
         avatar_attachment: bool,
         success: bool,
@@ -246,6 +261,62 @@ impl SegmentEvent {
                 return crate::runtime::name_and_properties(event)
                     .map(|(name, properties)| (name.to_owned(), properties));
             }
+            SegmentEvent::HomePositionSet(home) => {
+                let (world, coordinates) = home
+                    .as_ref()
+                    .map(|home| {
+                        let realm = home.realm.as_str();
+                        // Private server URLs are never included in the world-name property.
+                        let world = if realm.ends_with(".eth")
+                            && realm.split('.').all(|label| {
+                                !label.is_empty()
+                                    && label
+                                        .bytes()
+                                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                            }) {
+                            realm
+                        } else {
+                            ""
+                        };
+                        (world, home.location)
+                    })
+                    .unwrap_or_default();
+                (
+                    "home_position_set",
+                    Ok(serde_json::json!({
+                        "is_home_set": home.is_some(),
+                        "coordinates": parcel_text(coordinates),
+                        "world_name": world,
+                    })),
+                )
+            }
+            SegmentEvent::TeleportFinished {
+                source,
+                destination,
+                elapsed,
+            } => (
+                "teleport_operation_duration",
+                Ok(serde_json::json!({
+                    "source": parcel_text(*source),
+                    "destination": parcel_text(*destination),
+                    "loading_time": elapsed.as_secs_f64(),
+                })),
+            ),
+            SegmentEvent::AvatarResolved {
+                wearables_count,
+                visible_wearables_count,
+                wearables_resolved,
+                instantiated,
+            } => (
+                "avatar_resolved",
+                Ok(serde_json::json!({
+                    "wearables_count": wearables_count,
+                    "visible_wearables_count": visible_wearables_count,
+                    "wearables_resolution_duration": wearables_resolved.as_millis(),
+                    "instantiation_duration": instantiated.as_millis(),
+                    "total_duration": (*wearables_resolved + *instantiated).as_millis(),
+                })),
+            ),
             SegmentEvent::PointerRequests {
                 avatar_attachment,
                 success,

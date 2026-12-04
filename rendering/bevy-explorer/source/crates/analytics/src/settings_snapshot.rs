@@ -125,6 +125,7 @@ pub struct QualitySettings {
 
 impl From<&GraphicsSettings> for QualitySettings {
     fn from(g: &GraphicsSettings) -> Self {
+        // Keep the wire values stable when the settings UI renames a choice.
         let (anti_aliasing, msaa) = match g.msaa {
             AaSetting::Off => ("Off", "Off"),
             AaSetting::FxaaLow => ("FXAA (Low)", "Off"),

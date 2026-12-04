@@ -310,6 +310,43 @@ const VALIDATIONS_IN_FLIGHT: usize = 64;
 const ACCESS_PASSED_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 const ACCESS_PASSED_MAX: usize = 10_000;
 const BATCH_TIMEOUT_MS: u64 = 200;
+
+/// Sets each batch row's `deleter_deployment` to its nearest successor on a
+/// shared pointer. `$1` is the batch's deployment ids.
+///
+/// The successor lookup is a materialized CTE so it runs once per batch row
+/// and the update reaches its targets by primary key. Written as a plain
+/// subquery in `FROM`, the lookup is inlined into the join three times and
+/// the planner joins by hashing the whole table.
+const RESOLVE_BATCH_DELETERS_SQL: &str = r#"
+    WITH sub AS MATERIALIZED (
+        SELECT nr.id,
+               (SELECT c.id FROM (
+                    SELECT d2.id, d2.entity_timestamp, d2.entity_id, d2.entity_type
+                    FROM content.deployments d2
+                    WHERE d2.entity_pointers && nr.entity_pointers
+                      AND d2.id <> nr.id
+                      AND (d2.entity_timestamp > nr.entity_timestamp
+                           OR (d2.entity_timestamp = nr.entity_timestamp
+                               AND lower(d2.entity_id) > lower(nr.entity_id)))
+                    OFFSET 0
+                ) c
+                -- An unpublished local scene still succeeds older ones:
+                -- its parcels stay empty.
+                WHERE c.entity_type = nr.entity_type
+                ORDER BY c.entity_timestamp, lower(c.entity_id)
+                LIMIT 1) AS newer_id
+        FROM content.deployments nr
+        WHERE nr.id = ANY($1)
+    )
+    UPDATE content.deployments AS n
+    SET deleter_deployment = sub.newer_id
+    FROM sub
+    WHERE n.id = sub.id
+      AND sub.newer_id IS NOT NULL
+      AND n.deleter_deployment IS DISTINCT FROM sub.newer_id
+"#;
+
 /// The old `SYNC_FLUSH_CONCURRENCY` default.
 pub const DEFAULT_FLUSH_CONCURRENCY: usize = 8;
 
@@ -1091,39 +1128,11 @@ async fn flush_batch(
     .await
     .map_err(|e| SyncError::Storage(e.to_string()))?;
 
-    sqlx::query(
-        r#"
-        UPDATE content.deployments AS n
-        SET deleter_deployment = sub.newer_id
-        FROM (
-            SELECT nr.id,
-                   (SELECT c.id FROM (
-                        SELECT d2.id, d2.entity_timestamp, d2.entity_id, d2.entity_type
-                        FROM content.deployments d2
-                        WHERE d2.entity_pointers && nr.entity_pointers
-                          AND d2.id <> nr.id
-                          AND (d2.entity_timestamp > nr.entity_timestamp
-                               OR (d2.entity_timestamp = nr.entity_timestamp
-                                   AND lower(d2.entity_id) > lower(nr.entity_id)))
-                        OFFSET 0
-                    ) c
-                    -- An unpublished local scene still succeeds older ones:
-                    -- its parcels stay empty.
-                    WHERE c.entity_type = nr.entity_type
-                    ORDER BY c.entity_timestamp, lower(c.entity_id)
-                    LIMIT 1) AS newer_id
-            FROM content.deployments nr
-            WHERE nr.id = ANY($1)
-        ) sub
-        WHERE n.id = sub.id
-          AND sub.newer_id IS NOT NULL
-          AND n.deleter_deployment IS DISTINCT FROM sub.newer_id
-        "#,
-    )
-    .bind(&ow_ids)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| SyncError::Storage(e.to_string()))?;
+    sqlx::query(RESOLVE_BATCH_DELETERS_SQL)
+        .bind(&ow_ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| SyncError::Storage(e.to_string()))?;
 
     sqlx::query(
         r#"

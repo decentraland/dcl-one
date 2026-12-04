@@ -1,31 +1,30 @@
 import { track } from '../../lib/analytics'
 import { inShell, onShellMessage } from '../../lib/shell'
-import { commerceWire } from './commerceContract.generated'
+import commerceWire from './commerceWire.json'
 
 const SHELL_ANALYTICS = 'bevy-shell:commerce-analytics'
 
 type Event = keyof typeof commerceWire.events
-type ShellEvent = { [K in Event]: typeof commerceWire.events[K] extends { page_only: true } ? never : K }[Event]
-type FieldRule = { nullable?: true } & (
-  | { type: 'number' }
-  | { type: 'boolean' }
-  | { type: 'label'; values: readonly string[]; http_code?: true }
-)
-
-const fieldRules: Record<keyof typeof commerceWire.fields, FieldRule> = commerceWire.fields
+type ShellEvent = { [K in Event]: 'page_only' extends keyof typeof commerceWire.events[K] ? never : K }[Event]
+type FieldRule = (typeof commerceWire.fields)[keyof typeof commerceWire.fields]
+const fieldRules: Readonly<Record<string, FieldRule>> = commerceWire.fields
 
 function isAggregateField(rule: FieldRule, value: unknown): boolean {
-  if (value === null) return rule.nullable === true
+  if (value === null) return 'nullable' in rule && rule.nullable
   if (rule.type === 'number') return typeof value === 'number' && Number.isFinite(value) && value >= 0
   if (rule.type === 'boolean') return typeof value === 'boolean'
-  return typeof value === 'string' && (rule.values.includes(value) || (rule.http_code === true && /^http_\d{3}$/.test(value)))
+  return rule.type === 'label' && 'values' in rule && typeof value === 'string'
+    && (rule.values.includes(value) || ('http_code' in rule && rule.http_code && /^http_\d{3}$/.test(value)))
 }
 
-function aggregateFields(event: Event, properties: Record<string, unknown>): Record<string, unknown> {
+// The shell posts across a window boundary with the payer's address for routing.
+// Strip order details and validate values from the payment provider before posting.
+function aggregateFields(event: ShellEvent, properties: Record<string, unknown>): Record<string, unknown> {
   const fields: Record<string, unknown> = {}
   for (const key of commerceWire.events[event].fields) {
     const value = properties[key]
-    if (isAggregateField(fieldRules[key], value)) fields[key] = value
+    const rule = fieldRules[key]
+    if (rule && isAggregateField(rule, value)) fields[key] = value
   }
   return fields
 }
@@ -43,7 +42,6 @@ type ShopDiscoveryEvent =
   | 'shop_cart_opened'
   | 'Shop Added To Cart'
   | 'Shop Removed From Cart'
-  | 'credits_buy_fallback_web'
 
 export type ShellCommerceAnalytics = (account: string, event: ShellEvent, properties: Record<string, unknown>) => void
 
@@ -58,8 +56,11 @@ export function bestEffortCommerceAnalytics(analytics: ShellCommerceAnalytics): 
 }
 
 export function trackShop(event: ShopDiscoveryEvent, properties: Record<string, unknown>): void {
-  const fields = event === 'credits_buy_fallback_web' ? aggregateFields(event, properties) : properties
-  track(event, { ...fields, platform: 'explorer' })
+  track(event, { ...properties, platform: 'explorer' })
+}
+
+export function trackCreditsFallback(): void {
+  track('credits_buy_fallback_web', { source: 'shop', reason: 'checkout_unavailable', platform: 'explorer' })
 }
 
 export function shellCommerceMessage(account: string, event: ShellEvent, properties: Record<string, unknown>) {
@@ -73,7 +74,7 @@ export function listenForShellCommerce(account: string | null): (() => void) | u
     if (typeof message.account !== 'string' || message.account.toLowerCase() !== account.toLowerCase()) return
     const { event, properties } = message
     if (!isShellEvent(event) || properties == null || typeof properties !== 'object' || Array.isArray(properties)) return
-    const fields = aggregateFields(event, properties as Record<string, unknown>)
+    const fields = properties as Record<string, unknown>
     track(event, 'omit_platform' in commerceWire.events[event] ? fields : { ...fields, platform: 'explorer' })
   })
 }

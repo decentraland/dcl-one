@@ -27,6 +27,7 @@ fn app() -> App {
         .init_asset::<Mesh>()
         .init_resource::<AppConfig>()
         .init_resource::<GltfNameCache>()
+        .init_resource::<SharedMeshes>()
         .init_resource::<ProcessingDeadline>()
         .init_resource::<SlowestProcessing>()
         .register_type::<Transform>()
@@ -700,4 +701,357 @@ fn a_skinned_mesh_under_a_node_with_other_extras_gets_no_collider() {
     assert_eq!(processed_collider_mask::<CtCollider>(&mut app, root), None);
     // processed as a skinned mesh, which is what leaves it without a collider
     assert!(app.world().get::<NoFrustumCulling>(primitive).is_some());
+}
+
+/// A container in `root` whose node `primitive` draws a new triangle, ready to be processed.
+fn spawn_triangle(app: &mut App, root: Entity, primitive: &str) -> (Entity, Handle<Mesh>) {
+    spawn_drawn_mesh(app, root, primitive, triangle())
+}
+
+/// A container in `root` whose node `primitive` draws `mesh`, ready to be processed.
+fn spawn_drawn_mesh(
+    app: &mut App,
+    root: Entity,
+    primitive: &str,
+    mesh: Mesh,
+) -> (Entity, Handle<Mesh>) {
+    let (container, _) = spawn_container(app, root, &[&format!("top_{primitive}"), primitive]);
+    app.update();
+    let mesh = app.world().resource::<AssetServer>().add(mesh);
+    let node = node(app, primitive);
+    app.world_mut()
+        .entity_mut(node)
+        .insert(Mesh3d(mesh.clone()));
+    (container, mesh)
+}
+
+/// The mesh the node `primitive` draws.
+fn drawn_mesh(app: &mut App, primitive: &str) -> AssetId<Mesh> {
+    let node = node(app, primitive);
+    app.world().get::<Mesh3d>(node).expect("a mesh").id()
+}
+
+#[test]
+fn two_scenes_with_the_same_mesh_draw_one_copy() {
+    let mut app = app();
+    let roots = [scene_root(&mut app), scene_root(&mut app)];
+    let primitives = ["primitive_a", "primitive_b"];
+    for (root, primitive) in roots.into_iter().zip(primitives) {
+        spawn_triangle(&mut app, root, primitive);
+    }
+    for root in roots {
+        give_context(&mut app, root);
+    }
+    app.update();
+
+    let [a, b] = primitives.map(|primitive| drawn_mesh(&mut app, primitive));
+    assert_eq!(a, b);
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+    for root in roots {
+        let lookup = app.world().get::<SceneResourceLookup>(root).unwrap();
+        assert_eq!(lookup.mesh_ids_by_hash.len(), 1);
+    }
+}
+
+#[test]
+fn without_a_salt_a_scene_takes_only_its_own_cached_mesh() {
+    let mut app = app();
+    // `getrandom` failing cannot be caused from a test
+    app.world_mut().resource_mut::<SharedMeshes>().hash_salt = None;
+    let [a, b] = [scene_root(&mut app), scene_root(&mut app)];
+
+    // scene A: two containers with the triangle
+    spawn_triangle(&mut app, a, "a_first");
+    spawn_triangle(&mut app, a, "a_second");
+    give_context(&mut app, a);
+    app.update();
+    let a_mesh = drawn_mesh(&mut app, "a_first");
+    assert_eq!(drawn_mesh(&mut app, "a_second"), a_mesh);
+
+    // scene B: one container with the same triangle
+    spawn_triangle(&mut app, b, "b_first");
+    give_context(&mut app, b);
+    app.update();
+    let b_mesh = drawn_mesh(&mut app, "b_first");
+    assert_ne!(b_mesh, a_mesh);
+
+    // a later container of A
+    let context = app
+        .world_mut()
+        .entity_mut(a)
+        .take::<RendererSceneContext>()
+        .expect("a context");
+    let (_, a_later) = spawn_triangle(&mut app, a, "a_later");
+    app.world_mut().entity_mut(a).insert(context);
+    app.update();
+    let lookup = app.world().get::<SceneResourceLookup>(a).unwrap();
+    assert!(lookup
+        .mesh_ids_by_hash
+        .values()
+        .any(|id| *id == a_later.id()));
+    assert_eq!(drawn_mesh(&mut app, "a_later"), a_later.id());
+}
+
+/// Frames enough for a dropped asset's removal to reach the cache.
+fn settle(app: &mut App) {
+    for _ in 0..3 {
+        app.update();
+    }
+}
+
+#[test]
+fn a_shared_mesh_stays_until_the_last_scene_drawing_it_goes() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let roots = [scene_root(&mut app), scene_root(&mut app)];
+    let containers = [("primitive_a", roots[0]), ("primitive_b", roots[1])]
+        .map(|(primitive, root)| spawn_triangle(&mut app, root, primitive).0);
+    for root in roots {
+        give_context(&mut app, root);
+    }
+    app.update();
+    let shared_mesh = drawn_mesh(&mut app, "primitive_b");
+    assert_eq!(drawn_mesh(&mut app, "primitive_a"), shared_mesh);
+
+    app.world_mut().despawn(containers[0]);
+    settle(&mut app);
+    assert_eq!(drawn_mesh(&mut app, "primitive_b"), shared_mesh);
+    assert!(app.world().resource::<Assets<Mesh>>().contains(shared_mesh));
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+
+    app.world_mut().despawn(containers[1]);
+    settle(&mut app);
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 0);
+}
+
+#[test]
+fn a_shared_mesh_that_loads_again_is_converted_again() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let roots = [scene_root(&mut app), scene_root(&mut app)];
+    for (primitive, root) in [("primitive_a", roots[0]), ("primitive_b", roots[1])] {
+        spawn_triangle(&mut app, root, primitive);
+    }
+    for root in roots {
+        give_context(&mut app, root);
+    }
+    app.update();
+    let shared_mesh = drawn_mesh(&mut app, "primitive_b");
+
+    // a model loading again puts its unconverted mesh under the labeled id, as the asset server
+    // does: the asset replaced in place, then its load reported
+    let mut loaded = triangle()
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+    loaded.asset_usage = RenderAssetUsages::MAIN_WORLD;
+    app.world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .insert(shared_mesh, loaded);
+    app.world_mut()
+        .send_event(AssetEvent::LoadedWithDependencies { id: shared_mesh });
+    app.update();
+
+    let mesh = app
+        .world()
+        .resource::<Assets<Mesh>>()
+        .get(shared_mesh)
+        .expect("the shared mesh");
+    assert!(mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none());
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_none());
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}
+
+/// A triangle with joints and weights, in main-world memory only, as the scene loader loads it.
+fn loaded_jointed_triangle() -> Mesh {
+    let mut mesh = triangle()
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+    mesh.asset_usage = RenderAssetUsages::MAIN_WORLD;
+    mesh
+}
+
+#[test]
+fn the_same_data_skinned_and_unskinned_is_not_shared() {
+    let mut app = app();
+    let roots = [scene_root(&mut app), scene_root(&mut app)];
+    spawn_drawn_mesh(&mut app, roots[0], "skinned", loaded_jointed_triangle());
+    spawn_drawn_mesh(&mut app, roots[1], "unskinned", loaded_jointed_triangle());
+    let skinned = node(&mut app, "skinned");
+    app.world_mut().entity_mut(skinned).insert(SkinnedMesh {
+        inverse_bindposes: Handle::default(),
+        joints: Vec::new(),
+    });
+    for root in roots {
+        give_context(&mut app, root);
+    }
+    app.update();
+
+    assert_ne!(
+        drawn_mesh(&mut app, "skinned"),
+        drawn_mesh(&mut app, "unskinned")
+    );
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 2);
+}
+
+#[test]
+fn a_colliders_part_and_a_visuals_part_of_the_same_data_keep_their_own_meshes() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (colliders, _) = spawn_drawn_mesh(&mut app, root, "colliders", loaded_jointed_triangle());
+    app.world_mut()
+        .entity_mut(colliders)
+        .insert(GltfPart::Colliders);
+    let (visuals, _) = spawn_drawn_mesh(&mut app, root, "visuals", loaded_jointed_triangle());
+    app.world_mut()
+        .entity_mut(visuals)
+        .insert(GltfPart::Visuals);
+    give_context(&mut app, root);
+    app.update();
+
+    let lookup = app.world().get::<SceneResourceLookup>(root).unwrap();
+    assert_eq!(lookup.mesh_ids_by_hash.len(), 2);
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    for (&(_, drawn), &id) in &lookup.mesh_ids_by_hash {
+        let usage = meshes.get(id).expect("a mesh").asset_usage;
+        assert_eq!(usage.contains(RenderAssetUsages::RENDER_WORLD), drawn);
+    }
+}
+
+#[test]
+fn a_converted_mesh_is_not_changed_by_its_load_event() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let roots = [scene_root(&mut app), scene_root(&mut app)];
+    for (primitive, root) in [("primitive_a", roots[0]), ("primitive_b", roots[1])] {
+        spawn_drawn_mesh(&mut app, root, primitive, loaded_jointed_triangle());
+    }
+    for root in roots {
+        give_context(&mut app, root);
+    }
+    app.update();
+    let shared_mesh = drawn_mesh(&mut app, "primitive_b");
+
+    // a first load's event, which the asset server sends after processing converted the mesh
+    let mut cursor = app
+        .world()
+        .resource::<Events<AssetEvent<Mesh>>>()
+        .get_cursor_current();
+    app.world_mut()
+        .send_event(AssetEvent::LoadedWithDependencies { id: shared_mesh });
+    app.update();
+
+    let events = app.world().resource::<Events<AssetEvent<Mesh>>>();
+    assert!(!cursor
+        .read(events)
+        .any(|event| *event == AssetEvent::Modified { id: shared_mesh }));
+}
+
+/// What a `MeshRenderer` of `root` draws for `mesh`: `update_mesh`'s call.
+fn renderer_mesh(app: &mut App, root: Entity, mesh: &Handle<Mesh>) -> Option<ProcessedMesh> {
+    let world = app.world_mut();
+    world.resource_scope(|world, mut shared: Mut<SharedMeshes>| {
+        world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+            let asset_server = world.resource::<AssetServer>().clone();
+            let mut lookup = world
+                .get_mut::<SceneResourceLookup>(root)
+                .expect("a lookup");
+            shared
+                .get_or_convert(
+                    mesh,
+                    false,
+                    true,
+                    false,
+                    &mut lookup,
+                    false,
+                    &mut meshes,
+                    &asset_server,
+                )
+                .map(|(mesh, ..)| mesh)
+        })
+    })
+}
+
+fn assert_drawable_without_joints(app: &App, id: AssetId<Mesh>) {
+    let mesh = app
+        .world()
+        .resource::<Assets<Mesh>>()
+        .get(id)
+        .expect("the mesh");
+    assert!(mesh.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none());
+    assert!(mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_none());
+}
+
+#[test]
+fn a_mesh_renderer_after_a_container_hit_draws_the_shared_converted_mesh() {
+    let mut app = app();
+    let [a, b] = [scene_root(&mut app), scene_root(&mut app)];
+    spawn_drawn_mesh(&mut app, a, "a", loaded_jointed_triangle());
+    give_context(&mut app, a);
+    app.update();
+    let shared_mesh = drawn_mesh(&mut app, "a");
+
+    // scene B's own copy of the same data, which its container takes from the cache
+    let (_, b_own) = spawn_drawn_mesh(&mut app, b, "b", loaded_jointed_triangle());
+    give_context(&mut app, b);
+    app.update();
+    assert_eq!(drawn_mesh(&mut app, "b"), shared_mesh);
+
+    let drawn = renderer_mesh(&mut app, b, &b_own).expect("a mesh");
+    assert_eq!(drawn.handle().id(), shared_mesh);
+    assert_drawable_without_joints(&app, shared_mesh);
+    let own = app.world().resource::<Assets<Mesh>>().get(&b_own).unwrap();
+    assert!(!own.asset_usage.contains(RenderAssetUsages::RENDER_WORLD));
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}
+
+#[test]
+fn a_mesh_renderer_first_converts_and_the_container_reuses_it() {
+    let mut app = app();
+    let root = scene_root(&mut app);
+    let (_, source) = spawn_drawn_mesh(&mut app, root, "node", loaded_jointed_triangle());
+    // the renderer comes before the container's processing, which waits for the context
+    app.world_mut()
+        .entity_mut(root)
+        .insert(SceneResourceLookup::default());
+    app.update();
+    let drawn = renderer_mesh(&mut app, root, &source).expect("a mesh");
+    assert_drawable_without_joints(&app, drawn.handle().id());
+
+    give_context(&mut app, root);
+    app.update();
+    assert_eq!(drawn_mesh(&mut app, "node"), drawn.handle().id());
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
+}
+
+#[test]
+fn a_reloaded_mesh_a_mesh_renderer_converted_is_converted_again() {
+    let mut app = app();
+    app.add_systems(Update, maintain_shared_meshes);
+    let root = scene_root(&mut app);
+    give_context(&mut app, root);
+    let source = app
+        .world()
+        .resource::<AssetServer>()
+        .add(loaded_jointed_triangle());
+    app.update();
+    let drawn = renderer_mesh(&mut app, root, &source).expect("a mesh");
+
+    // a model loading again puts its unconverted mesh under the labeled id
+    app.world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .insert(&source, loaded_jointed_triangle());
+    app.world_mut()
+        .send_event(AssetEvent::LoadedWithDependencies { id: source.id() });
+    app.update();
+
+    assert_drawable_without_joints(&app, drawn.handle().id());
+    assert_eq!(app.world().resource::<SharedMeshes>().meshes(), 1);
 }

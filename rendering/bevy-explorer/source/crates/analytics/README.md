@@ -2,8 +2,6 @@
 
 [Unity parity event map, consumer contracts and intentional differences](parity.md)
 
-[How to investigate duplicate analytics events](duplicate-investigation.md)
-
 The explorer's Segment events, one sender: the engine. Its own events (Performance Metrics,
 Explorer Error, Explorer Scene Load Times, Explorer Move To Parcel, system_info_report, Chat
 Message Sent, First Move In World, time_spent_in_world, Feature Flags Resolved, Settings
@@ -111,6 +109,13 @@ Two events answer the funnel's in-world questions (`in_world.rs`):
   the elapsed chunk. `realm_name` uses the resolved name when available and the realm address
   otherwise. Resolved realm names are capped at 100 Unicode code points. A page closed mid-chunk
   loses that chunk.
+
+## Investigating duplicate events across modules
+
+1. Define one occurrence from the player's perspective. Write down what makes a second occurrence count, such as a new sign-in attempt or the first open in a newly loaded scene.
+2. Search for the wire name, its Rust variant, and the callback that triggers it. Follow the callback through the Play shell, HUD, engine and sender. For example, search for `verification_requested|afterEmailVerification` in `apps/bevy-explorer/src/play`, `library/ui/apps/hud` and `library/explorer-core`. Check which components actually mount together on each host.
+3. Identify who creates the message ID and who forwards it. Capture the outgoing batch as well as the producer calls. A retry should preserve the original ID. Two new IDs for one action point to separate emissions. If a consumer shows more rows than the batch, compare distinct IDs before and after its joins.
+4. Replay one action, a retry, and a second genuine action against a test sender. Assert the event name, count, IDs and allowed fields for each. Exercise remounts, fallback paths, scene teardown or account switches when they can repeat a producer. The [page queue tests](../../../../../library/explorer-core/test/analytics.test.ts) exercise a retried handoff. From `rendering/bevy-explorer/source`, `cargo test --locked -p analytics --lib media_open` covers repeated opens and scene teardown.
 
 ## Runtime and settings events
 
