@@ -25,6 +25,7 @@ import {
   GeneralReminderOn,
   JumpInCTA,
   MenusShare,
+  Photo,
   PlaceCard,
   ProfilePic,
   ShopCard,
@@ -484,6 +485,33 @@ export const cardEntries: GalleryEntry[] = [
         render: () => (
           <div className={layout.cards}>
             <CommunityCard loading loadingLabel="Loading community" />
+          </div>
+        )
+      }
+    ]
+  },
+  {
+    name: 'Photo',
+    group: 'Cards',
+    summary: 'A photo thumbnail with a separate options trigger.',
+    components: ['Photo'],
+    examples: [
+      {
+        id: 'states',
+        title: 'Photo, options and loading',
+        render: () => (
+          <div className={layout.row}>
+            <div style={{ width: 288 }}>
+              <Photo
+                src={covers.gallery}
+                label="Open gallery photo"
+                onOpen={() => undefined}
+                menu={{ label: 'Photo options', onClick: () => undefined }}
+              />
+            </div>
+            <div style={{ width: 288 }}>
+              <Photo label="Loading photo" />
+            </div>
           </div>
         )
       }
