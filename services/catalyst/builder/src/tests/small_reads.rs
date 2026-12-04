@@ -155,6 +155,32 @@ async fn rarities_come_from_the_contract_with_its_oracle_prices_and_are_kept() {
     );
 }
 
+/// The contract lists its rarities in insertion order; the route answers
+/// them by name, the order the collections subgraph listed them in.
+#[tokio::test]
+async fn the_rarities_answer_in_name_order_whatever_order_the_contract_lists() {
+    let oracle = oracle_of(
+        &[
+            ("uncommon", USD, "10000"),
+            ("epic", USD, "1000"),
+            ("common", USD, "100000"),
+        ],
+        &[("uncommon", "30"), ("epic", "20"), ("common", "10")],
+    );
+    let app = rarities_app(Some(&oracle)).await;
+    let (status, _, body) = get(&app, "/v1/rarities").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!([
+            rarity("common", "100000", "10"),
+            rarity("epic", "1000", "20"),
+            rarity("uncommon", "10000", "30"),
+        ]),
+        "{body}"
+    );
+}
+
 /// The `/create` app checks the quoted fee against its own chain's oracle:
 /// an Amoy node quotes Amoy's, and only over an RPC that answers Amoy.
 #[tokio::test]
