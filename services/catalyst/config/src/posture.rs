@@ -512,8 +512,6 @@ const ROWS: &[Row] = &[
         "NFT_WORKER_BASE_URL",
         "https://nfts.decentraland.org",
     ),
-    // Mirrors configured for testnet can read the Polygon registry before
-    // they have a separate mainnet RPC and a published registry index.
     row(
         "mirrors",
         "THIRD_PARTY_REGISTRY_L2_SUBGRAPH_URL",
