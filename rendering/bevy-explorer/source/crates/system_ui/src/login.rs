@@ -13,6 +13,7 @@ use common::{
     autopilot::Autopilot,
     profile::SerializedProfile,
     rpc::{RpcResultReceiver, RpcResultSender},
+    runtime_analytics::AvatarLoadReport,
     sets::SceneSets,
     structs::{
         ActiveDialog, AppConfig, ChainLink, CurrentRealm, PreviewMode, PreviousLogin,
@@ -606,6 +607,7 @@ fn process_login_bridge(
     >,
     mut wallet: ResMut<Wallet>,
     mut segment_config: ResMut<SegmentConfig>,
+    avatar_reports: Res<Events<AvatarLoadReport>>,
     mut login_events: ResMut<client_login::ClientLoginDelivery>,
     mut current_profile: ResMut<CurrentUserProfile>,
     mut commands: Commands,
@@ -851,7 +853,11 @@ fn process_login_bridge(
                 *login_task = None;
                 login_events.pause();
                 wallet.finalize_as_guest();
-                segment_config.update_identity(format!("{:#x}", wallet.address().unwrap()), true);
+                segment_config.update_identity(
+                    format!("{:#x}", wallet.address().unwrap()),
+                    true,
+                    &avatar_reports,
+                );
                 current_profile.profile = Some(UserProfile {
                     version: 0,
                     content: SerializedProfile {
@@ -872,7 +878,7 @@ fn process_login_bridge(
                 *login_task = None;
                 login_events.pause();
                 wallet.disconnect();
-                segment_config.reset_identity();
+                segment_config.reset_identity(&avatar_reports);
                 current_profile.profile = None;
                 current_profile.deploy_held = false;
                 current_profile.reset_saves();
@@ -917,8 +923,11 @@ fn process_login_bridge(
                     }
                 }
                 login_events.completed(&wallet);
-                segment_config
-                    .update_identity(format!("{:#x}", wallet.address().unwrap()), guest_account);
+                segment_config.update_identity(
+                    format!("{:#x}", wallet.address().unwrap()),
+                    guest_account,
+                    &avatar_reports,
+                );
                 let (mut profile, deployed) = match profile {
                     LoginProfile::Deployed(profile) => (profile, true),
                     LoginProfile::New(profile) => (profile, false),

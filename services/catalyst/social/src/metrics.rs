@@ -1,5 +1,12 @@
 //! Social badge, event delivery and Segment webhook families.
-use dcl_metrics::{Descriptor, Unit};
+use dcl_metrics::{CounterFamily, Descriptor, Unit};
+
+pub(crate) const PRIVATE_RING_RECOVERY_MISSES: CounterFamily<2> = CounterFamily::new(
+    "social_private_ring_recovery_misses_total",
+    "Private ring recovery misses by reason and stage (pass, page or delivery guard).",
+    Some(Unit::Count),
+    &["reason", "stage"],
+);
 
 pub const FAMILIES: &[Descriptor] = &[
     Descriptor::gauge(
@@ -62,6 +69,7 @@ pub const FAMILIES: &[Descriptor] = &[
         Some(Unit::Count),
         &["reason"],
     ),
+    PRIVATE_RING_RECOVERY_MISSES.descriptor,
     Descriptor::counter(
         "social_subscription_queue_overflow",
         "Social subscription updates refused because their queue was full.",
