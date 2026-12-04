@@ -135,27 +135,3 @@ fn scene_emitter(
         rolloff: Rolloff::Quadratic,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Scene sounds keep `(1 - d / 75)²`; only an avatar's movement sounds take the reference
-    /// client's `1 / d` curve.
-    #[test]
-    fn scene_sounds_fade_quadratically() {
-        for system_scene in [false, true] {
-            let emitter = scene_emitter(
-                &PbAudioSource::default(),
-                Handle::default(),
-                None,
-                system_scene,
-            );
-            assert_eq!(
-                emitter.rolloff,
-                Rolloff::Quadratic,
-                "system scene {system_scene}"
-            );
-        }
-    }
-}

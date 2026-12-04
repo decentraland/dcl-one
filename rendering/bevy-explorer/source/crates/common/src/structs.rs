@@ -2894,8 +2894,8 @@ pub enum Rolloff {
     /// `(1 - d / 75)²`, silent from 75 m: scene sounds, emote sounds, voices and streams.
     #[default]
     Quadratic,
-    /// `1 / d` from 1 m (full volume within) to 32 m, then a smooth fade to silence at 50 m: the
-    /// reference client's curve for an avatar's movement sounds.
+    /// An avatar's movement sounds: full volume within 1 m, `1 / d` beyond it to 32 m, then a
+    /// smooth fade to silence at 50 m.
     InverseDistance,
 }
 
@@ -2916,8 +2916,11 @@ impl Rolloff {
         }
     }
 
-    /// The reference curve's last segment: a cubic Hermite from `1 / 32` at 32 m to 0 at 50 m,
-    /// with the curve's slopes at both ends (gain per unit of `d / 50`).
+    /// The fade from `1 / d` to silence: a cubic Hermite from `1 / 32` at 32 m to 0 at 50 m, its
+    /// slopes in gain per unit of `d / 50`. `START_SLOPE` is within 0.04 % of the slope of `1 / d`
+    /// at 32 m (`-50 / 32²`), so the fade joins `1 / d` without an audible kink. `END_SLOPE`
+    /// (about -0.002 gain per metre) makes the gain reach zero at 50 m still falling, so the sound
+    /// ends there instead of lingering just above silence.
     fn fade(distance: f32) -> f32 {
         const START_SLOPE: f32 = -0.048_847_58;
         const END_SLOPE: f32 = -0.098_127_85;

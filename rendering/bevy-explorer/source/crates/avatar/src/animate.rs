@@ -2444,7 +2444,7 @@ fn play_scene_driven_sounds(
 const MOVEMENT_SOUND_VOLUME: f32 = 0.4;
 
 /// A scene-driven movement sound on the avatar bus, at the movement volume and fading with
-/// distance as the reference client's avatar sounds do.
+/// distance on the avatar's movement curve ([`Rolloff::InverseDistance`]).
 fn movement_sound_emitter(handle: Handle<bevy_kira_audio::AudioSource>) -> AudioEmitter {
     AudioEmitter {
         handle,
@@ -2478,11 +2478,10 @@ mod movement_sound_tests {
         }
     }
 
-    /// The reference client's avatar sounds fade as 1/d from 1 m to 32 m, then along the curve's
-    /// last segment to silence at 50 m; 5.27 m is the default third-person camera's distance to
-    /// the avatar's feet.
+    /// A movement sound plays at full volume within 1 m, fades as 1/d to 32 m, then smoothly to
+    /// silence at 50 m; 5.27 m is the default third-person camera's distance to the avatar's feet.
     #[test]
-    fn a_movement_sound_fades_with_distance_like_the_reference() {
+    fn a_movement_sound_fades_as_one_over_distance_to_silence_at_50_m() {
         let emitter = movement_sound_emitter(Handle::default());
         for (distance, expected) in [
             (5.27, 1.0 / 5.27),

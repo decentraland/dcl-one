@@ -192,12 +192,8 @@ fn manage_audio_sources(
         let in_player_scene = maybe_scene_ent.is_some_and(|se| current_scenes.contains(&se.root));
         let source_volume = emitter.source_volume(&settings, in_player_scene);
 
-        let (emitter_volume, panning) = match (emitter.global, maybe_gt) {
-            (false, Some(gt)) => {
-                pan.volume_and_panning_with(gt.translation(), maybe_layers, emitter.rolloff)
-            }
-            _ => (1.0, 0.5),
-        };
+        let (emitter_volume, panning) =
+            pan.emitter_volume_and_panning(&emitter, maybe_gt, maybe_layers);
 
         let instance = match existing {
             Some(existing) => {
