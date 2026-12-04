@@ -285,23 +285,6 @@ impl Store {
         Ok((entries, total))
     }
 
-    pub async fn world_count(
-        &self,
-        ns: &SceneNamespace,
-        prefix: Option<&str>,
-    ) -> Result<i64, ApiError> {
-        let row = sqlx::query(
-            "SELECT COUNT(*)::bigint AS count FROM worlds.world_storage
-             WHERE realm = $1 AND scene_namespace = $2 AND ($3::text IS NULL OR key LIKE $3)",
-        )
-        .bind(ns.realm())
-        .bind(ns.scene_namespace())
-        .bind(prefix_pattern(prefix))
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.get("count"))
-    }
-
     pub async fn world_size_info(&self, ns: &SceneNamespace) -> Result<SizeInfo, ApiError> {
         size_info_in(&self.pool, size_info_sql("world_storage", ns, ""), ns, None).await
     }
@@ -446,26 +429,6 @@ impl Store {
             })
             .collect();
         Ok((entries, total))
-    }
-
-    pub async fn player_count(
-        &self,
-        ns: &SceneNamespace,
-        player: &Address,
-        prefix: Option<&str>,
-    ) -> Result<i64, ApiError> {
-        let row = sqlx::query(
-            "SELECT COUNT(*)::bigint AS count FROM worlds.player_storage
-             WHERE realm = $1 AND scene_namespace = $2 AND player_address = $3
-               AND ($4::text IS NULL OR key LIKE $4)",
-        )
-        .bind(ns.realm())
-        .bind(ns.scene_namespace())
-        .bind(player)
-        .bind(prefix_pattern(prefix))
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.get("count"))
     }
 
     pub async fn player_list_players_page(
