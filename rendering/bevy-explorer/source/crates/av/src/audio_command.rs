@@ -1,5 +1,5 @@
-//! The commands the engine sends the page's web audio host (`audio_host_wasm`). They build on
-//! every target so their gains are tested natively.
+//! The commands the engine sends the page's web audio host (`audio_host_wasm`). Kept apart from
+//! the web-only code so their gains are tested natively.
 
 use bevy::prelude::AssetId;
 use common::util::channel_gains;

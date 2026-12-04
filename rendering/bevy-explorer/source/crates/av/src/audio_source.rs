@@ -135,3 +135,29 @@ fn scene_emitter(
         rolloff: Rolloff::Quadratic,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scene's sound, on either bus, fades on `(1 - d / 75)²`; only an avatar's movement sounds
+    /// fade as `1 / d`.
+    #[test]
+    fn a_scene_sound_fades_on_the_scene_curve() {
+        for system_scene in [false, true] {
+            let emitter = scene_emitter(
+                &PbAudioSource::default(),
+                Handle::default(),
+                None,
+                system_scene,
+            );
+            for (distance, expected) in [(5.27, 0.864_404), (37.5, 0.25), (75.0, 0.0)] {
+                let gain = emitter.rolloff.gain(distance);
+                assert!(
+                    (gain - expected).abs() < 1e-5,
+                    "system scene {system_scene}, {distance} m: {gain}, expected {expected}"
+                );
+            }
+        }
+    }
+}
