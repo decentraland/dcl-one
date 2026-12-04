@@ -13,10 +13,13 @@
 //! the stored rarity with its price rated by the contract's oracle.
 //!
 //! The list is read at once (at most [`MAX_RARITIES`]), and the oracle once
-//! per listed name, never for a name a request brings. The whole read is
-//! kept [`RARITIES_TTL`] ([`crate::kept`]). A read that fails, a list that is
-//! empty, longer than [`MAX_RARITIES`] or malformed, or an oracle answer for
-//! another name can't tell: 503, never an empty list.
+//! per listed name, never for a name a request brings. The contract holds
+//! the rarities in insertion order; they are answered by name, the order the
+//! collections subgraph listed them in (it returned them by `id`, the name).
+//! The whole read is kept [`RARITIES_TTL`] ([`crate::kept`]). A read that
+//! fails, a list that is empty, longer than [`MAX_RARITIES`] or malformed,
+//! or an oracle answer for another name can't tell: 503, never an empty
+//! list.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -177,32 +180,35 @@ async fn read(
         }
     }))
     .await?;
-    futures::future::try_join_all(listed.into_iter().map(|(name, max_supply, usd)| {
-        let rpc = &rpc;
-        async move {
-            let oracle = call(
-                rpc,
-                network,
-                &format!("oracle read of {name}"),
-                &getRarityByNameCall {
-                    rarity: name.clone(),
-                },
-            )
-            .await?;
-            if oracle.name != name {
-                return Err(format!("the oracle answered another rarity for {name}"));
+    let mut rarities =
+        futures::future::try_join_all(listed.into_iter().map(|(name, max_supply, usd)| {
+            let rpc = &rpc;
+            async move {
+                let oracle = call(
+                    rpc,
+                    network,
+                    &format!("oracle read of {name}"),
+                    &getRarityByNameCall {
+                        rarity: name.clone(),
+                    },
+                )
+                .await?;
+                if oracle.name != name {
+                    return Err(format!("the oracle answered another rarity for {name}"));
+                }
+                Ok(Rarity {
+                    id: name.clone(),
+                    name,
+                    price: usd.clone(),
+                    max_supply,
+                    prices: Prices {
+                        mana: oracle.price.to_string(),
+                        usd,
+                    },
+                })
             }
-            Ok(Rarity {
-                id: name.clone(),
-                name,
-                price: usd.clone(),
-                max_supply,
-                prices: Prices {
-                    mana: oracle.price.to_string(),
-                    usd,
-                },
-            })
-        }
-    }))
-    .await
+        }))
+        .await?;
+    rarities.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(rarities)
 }
