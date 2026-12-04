@@ -42,6 +42,9 @@
 //! Every process reads the last pass from the `world-manifest-native` marker
 //! of `explore_api.mirror_passes`, whose `cursor` is the [`Report`] as JSON
 //! (`GET /mirrors`, `worldManifestNative`).
+//!
+//! The decision, and which clients read the manifest from somewhere other
+//! than a node, is `docs/adr/2026-12-04-world-manifest-computed-natively.md`.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;

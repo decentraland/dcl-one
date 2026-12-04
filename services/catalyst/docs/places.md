@@ -109,7 +109,7 @@ Both catalogue legs (`explore.place`, `explore.place_world_local`) store the gua
 
 `GET /world-manifest.json` is the document the old places service uploads as `WorldManifest.json`: three lists of `"x,y"` parcels. `roads` is the road list, `occupied` every parcel an active Genesis scene covers, and `empty` the rest of the city's 92,598 parcels. Explorers read `occupied` as the whole city: it drives the terrain and which parcels wait for a scene.
 
-Which document a node serves follows `WORLD_MANIFEST_UPSTREAM_URL`:
+Which document a node serves follows `WORLD_MANIFEST_UPSTREAM_URL` ([decision](../../../docs/adr/2026-12-04-world-manifest-computed-natively.md), which also records who reads the manifest from somewhere other than a node):
 
 - **Unset** (the island and journey postures, or a mirror whose operator cleared it): the node computes the manifest from its own active scenes and its road list (`explorer-world-manifest`, a leased job that recomputes every 15 seconds). A deployment, an overwrite or an unpublish reaches the route at the next pass, or a minute after the previous change when that is later.
 - **Set** (the mirror posture): the node keeps copying the upstream document once a day and serves the copy. It also computes its own and compares the two without serving it.

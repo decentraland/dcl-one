@@ -8522,7 +8522,8 @@ document `GET /world-manifest.json` serves: Genesis City as three lists of
 `occupied` as the whole city: it drives terrain and which parcels wait for a
 scene. The bytes are in the blob store (`blob_cid`, a collector root); the
 row carries their size, the three counts, the validators of a copied
-document and two stamps.
+document and two stamps
+([decision](docs/adr/2026-12-04-world-manifest-computed-natively.md)).
 
 - **One writer per node**, chosen by `WORLD_MANIFEST_UPSTREAM_URL`
   (`Settings::world_manifest_copied`), both leased:
