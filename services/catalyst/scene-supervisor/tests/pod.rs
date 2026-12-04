@@ -1180,7 +1180,14 @@ async fn a_recreated_fifo_ends_the_supervisor() {
     let engine = pod.engine().await;
     let ctl_in = pod.dir.join("ctl.in");
     drop(engine);
+    // holds the old inode so the new FIFO cannot reuse its number
+    let old = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&ctl_in)
+        .unwrap();
     std::fs::remove_file(&ctl_in).unwrap();
     nix::unistd::mkfifo(&ctl_in, nix::sys::stat::Mode::from_bits_truncate(0o660)).unwrap();
+    drop(old);
     assert_eq!(pod.exit_code().await, exit::SETUP);
 }

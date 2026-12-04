@@ -258,21 +258,27 @@ fn run(paths: &Paths, sink: &dyn TelemetrySink, events: &mpsc::Sender<BridgeEven
     let starts = Starts::new(paths.starts.clone());
     let mut incarnation = 0u64;
     // the FIFOs the supervisor created: an open parked on any other inode is never released
-    let created = paths.fifo_ids().ok();
+    let created = match paths.fifo_ids() {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::error!(error = %e, "the control FIFOs are missing at bridge start");
+            return;
+        }
+    };
     loop {
         // a FIFO replaced, by anything or by another FIFO, ends the bridge: the supervisor exits 1
-        match (paths.fifo_ids(), created) {
-            (Ok(now), Some(created)) if now == created => {}
-            (Err(e), _) => {
-                tracing::error!(error = %e, "the control FIFOs changed");
-                return;
-            }
-            _ => {
+        match paths.fifo_ids() {
+            Ok(now) if now == created => {}
+            Ok(_) => {
                 tracing::error!("a control FIFO was re-created");
                 return;
             }
+            Err(e) => {
+                tracing::error!(error = %e, "the control FIFOs changed");
+                return;
+            }
         }
-        let (stdout, stdin) = match open_pair(paths, created) {
+        let (stdout, stdin) = match open_pair(paths, Some(created)) {
             Ok(pair) => pair,
             Err(e) => {
                 tracing::error!(error = %e, "opening the engine's control FIFOs; retrying");
