@@ -53,7 +53,6 @@ const SERVER_V8_FLAGS: &str = "--max-semi-space-size=1";
 /// Allocations of this size and over are mapped on their own and unmapped when freed.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const LARGE_ALLOC_BYTES: libc::c_int = 128 * 1024;
-const SCENE_HOST_ARENAS: &str = "2";
 const SCENE_HOST_TRIM_SECS: &str = "10";
 
 // The shared launch params (realm, position, preview, base domain, pulse server, content
@@ -410,6 +409,12 @@ fn configure_allocators() {
     }
 }
 
+/// Threads that run scenes: `--scene-threads`, else 16 orchestrated and 4 otherwise.
+fn scene_threads(args: &Args) -> usize {
+    args.scene_threads
+        .unwrap_or(if args.orchestrated { 16 } else { 4 })
+}
+
 /// glibc keeps freed memory inside its arenas; a scene that finished loading or was removed
 /// leaves its peak behind until it is trimmed back to the OS.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -470,7 +475,9 @@ fn main() -> AppExit {
     // V8's native allocations: capped arenas, freed memory returned as the engine's own is
     if common::util::headless_switch("SCENE_HOST_ALLOCATOR") {
         if std::env::var_os(dcl_deno_ipc::SCENE_MALLOC_ARENAS_ENV).is_none() {
-            std::env::set_var(dcl_deno_ipc::SCENE_MALLOC_ARENAS_ENV, SCENE_HOST_ARENAS);
+            // one per scene thread: with fewer, scene threads wait on each other's allocations
+            let arenas = scene_threads(&args).max(2);
+            std::env::set_var(dcl_deno_ipc::SCENE_MALLOC_ARENAS_ENV, arenas.to_string());
         }
         if std::env::var_os(dcl_deno_ipc::SCENE_MALLOC_TRIM_SECS_ENV).is_none() {
             std::env::set_var(
@@ -494,8 +501,7 @@ fn main() -> AppExit {
         &args.realm,
         args.location,
         args.tick_hz,
-        args.scene_threads
-            .unwrap_or(if args.orchestrated { 16 } else { 4 }),
+        scene_threads(&args),
         // orchestrated: scene console output is creator-only, served via @scene-log frames
         !args.orchestrated,
     );
@@ -511,10 +517,7 @@ fn main() -> AppExit {
     // a pod sees the node's cores, not its share of them: size the pools for the scenes it runs
     let mut task_pools = TaskPoolPlugin::default();
     if (args.orchestrated || args.server_mode) && common::util::headless_switch("BOUNDED_POOLS") {
-        let one_scene = args
-            .scene_threads
-            .unwrap_or(if args.orchestrated { 16 } else { 4 })
-            <= 2;
+        let one_scene = scene_threads(&args) <= 2;
         let (compute, async_compute, io) = if one_scene { (1, 1, 2) } else { (2, 1, 4) };
         let options = &mut task_pools.task_pool_options;
         for (policy, threads) in [
