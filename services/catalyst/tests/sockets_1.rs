@@ -22,6 +22,8 @@ mod archipelago_ban_check;
 mod archipelago_ban_eviction;
 #[path = "archipelago_hot_scenes.rs"]
 mod archipelago_hot_scenes;
+#[path = "archipelago_login_credit.rs"]
+mod archipelago_login_credit;
 #[path = "archipelago_proto_wire.rs"]
 mod archipelago_proto_wire;
 #[path = "archipelago_upstream_parity.rs"]
@@ -37,3 +39,9 @@ mod pulse_generation;
 mod pulse_loopback;
 #[path = "pulse_quantize_differential.rs"]
 mod pulse_quantize_differential;
+
+#[path = "internal_request_replay.rs"]
+mod internal_request_replay;
+
+#[path = "internal_request_replay_pulse.rs"]
+mod internal_request_replay_pulse;

@@ -38,25 +38,64 @@ pub fn embedded_document() -> Value {
 /// The mirrored row for `app` (the embedded asset when there is none yet)
 /// with every local override applied to `flags`, into `snapshot`.
 pub async fn reload(snapshot: &Snapshot, pool: &PgPool, app: &str) -> sqlx::Result<()> {
-    let row: Option<(Value,)> =
-        sqlx::query_as("SELECT document FROM explore_api.feature_flags WHERE app = $1")
-            .bind(app)
-            .fetch_optional(pool)
-            .await?;
+    let _reload = snapshot.lock_reload().await;
+    let (row, overrides): (Option<Value>, Value) = sqlx::query_as(
+        "SELECT (SELECT document FROM explore_api.feature_flags WHERE app = $1),
+                COALESCE((SELECT jsonb_object_agg(name, value)
+                          FROM explore_api.feature_flags_local WHERE app = $1), '{}'::jsonb)",
+    )
+    .bind(app)
+    .fetch_one(pool)
+    .await?;
     let sourced = row.is_some();
-    let doc = row.map(|(d,)| d).unwrap_or_else(|| {
+    let mut doc = row.unwrap_or_else(|| {
         if app == "explorer" {
             embedded_document()
         } else {
             json!({"flags": {}, "variants": {}})
         }
     });
-    let doc = with_local_overrides(pool, app, doc).await?;
+    if let (Some(flags), Some(overrides)) = (
+        doc.get_mut("flags").and_then(Value::as_object_mut),
+        overrides.as_object(),
+    ) {
+        flags.extend(
+            overrides
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+    }
     snapshot.replace_sourced(doc, sourced);
     Ok(())
 }
 
 pub async fn store(pool: &PgPool, app: &str, doc: &Value, etag: Option<&str>) -> sqlx::Result<()> {
+    store_on(pool, app, doc, etag).await
+}
+
+/// [`store`], committed only while `fence` is the lease's latest claim: a
+/// document read before another process took the lease does not replace the
+/// one that process stored after it.
+pub async fn store_fenced(
+    pool: &PgPool,
+    app: &str,
+    doc: &Value,
+    etag: Option<&str>,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    store_on(&mut *tx, app, doc, etag).await?;
+    crate::mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn store_on<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    app: &str,
+    doc: &Value,
+    etag: Option<&str>,
+) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO explore_api.feature_flags (app, document, etag, fetched_at)
          VALUES ($1, $2, $3, timezone('UTC', now()))
@@ -66,7 +105,7 @@ pub async fn store(pool: &PgPool, app: &str, doc: &Value, etag: Option<&str>) ->
     .bind(app)
     .bind(doc)
     .bind(etag)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -138,11 +177,100 @@ pub async fn refresh_app(
     referer: &str,
     timeout: std::time::Duration,
 ) -> anyhow::Result<()> {
+    refresh_app_fenced(state, snapshot, app, url, referer, timeout, None).await
+}
+
+/// [`refresh_app`] for a leased job: the store checks `fence`
+/// ([`store_fenced`]).
+pub async fn refresh_app_fenced(
+    state: &Shared,
+    snapshot: &Snapshot,
+    app: &str,
+    url: &str,
+    referer: &str,
+    timeout: std::time::Duration,
+    fence: Option<&crate::jobs::Fence>,
+) -> anyhow::Result<()> {
     let target = state.settings.guarded_url(url)?;
     let doc = fetch_document(&state.http, target, referer, timeout).await?;
-    store(&state.pool, app, &doc, None).await?;
+    store_fenced(&state.pool, app, &doc, None, fence).await?;
     reload(snapshot, &state.pool, app).await?;
     Ok(())
+}
+
+/// [`refresh_app`] for a process that holds no lease, at its start: it fetches
+/// only when the stored document is absent or older than `fresh_for`, and
+/// stores what it fetched only while the row is still the one it read
+/// ([`store_unless_replaced`]). So a slow fetch here never replaces the
+/// document the leased job stored meanwhile. Either way `snapshot` ends on the
+/// stored document.
+pub async fn refresh_app_at_start(
+    state: &Shared,
+    snapshot: &Snapshot,
+    app: &str,
+    url: &str,
+    referer: &str,
+    timeout: std::time::Duration,
+    fresh_for: std::time::Duration,
+) -> anyhow::Result<()> {
+    let (seen, fresh) = stored_age(&state.pool, app, fresh_for).await?;
+    if !fresh {
+        let target = state.settings.guarded_url(url)?;
+        let doc = fetch_document(&state.http, target, referer, timeout).await?;
+        store_unless_replaced(&state.pool, app, &doc, seen).await?;
+    }
+    reload(snapshot, &state.pool, app).await?;
+    Ok(())
+}
+
+/// When the stored document of `app` was last fetched (`None` before any), and
+/// whether that is within `fresh_for` on the database's clock.
+pub async fn stored_age(
+    pool: &PgPool,
+    app: &str,
+    fresh_for: std::time::Duration,
+) -> sqlx::Result<(Option<chrono::NaiveDateTime>, bool)> {
+    let row: Option<(chrono::NaiveDateTime, bool)> = sqlx::query_as(
+        "SELECT fetched_at, fetched_at > timezone('UTC', now()) - make_interval(secs => $2)
+         FROM explore_api.feature_flags WHERE app = $1",
+    )
+    .bind(app)
+    .bind(fresh_for.as_secs_f64())
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map_or((None, false), |(at, fresh)| (Some(at), fresh)))
+}
+
+/// [`store`] only while the row of `app` is as the caller read it: absent for
+/// `seen = None`, else with that `fetched_at`. One statement decides and
+/// writes. Answers whether it stored.
+pub async fn store_unless_replaced(
+    pool: &PgPool,
+    app: &str,
+    doc: &Value,
+    seen: Option<chrono::NaiveDateTime>,
+) -> sqlx::Result<bool> {
+    let stored = sqlx::query(
+        "INSERT INTO explore_api.feature_flags AS held (app, document, etag, fetched_at)
+         VALUES ($1, $2, NULL, timezone('UTC', now()))
+         ON CONFLICT (app) DO UPDATE
+         SET document = EXCLUDED.document, etag = EXCLUDED.etag, fetched_at = EXCLUDED.fetched_at
+         WHERE held.fetched_at IS NOT DISTINCT FROM $3",
+    )
+    .bind(app)
+    .bind(doc)
+    .bind(seen)
+    .execute(pool)
+    .await?;
+    Ok(stored.rows_affected() == 1)
+}
+
+/// When the stored document of `app` was last fetched; `None` before any.
+pub async fn fetched_at(pool: &PgPool, app: &str) -> sqlx::Result<Option<chrono::NaiveDateTime>> {
+    sqlx::query_scalar("SELECT fetched_at FROM explore_api.feature_flags WHERE app = $1")
+        .bind(app)
+        .fetch_optional(pool)
+        .await
 }
 
 /// One pass of the explorer document, served by this mirror's routes. The

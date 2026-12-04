@@ -273,6 +273,34 @@ CREATE TRIGGER world_permission_parcels_authority_notify
     AFTER INSERT ON worlds.world_permission_parcels
     FOR EACH ROW EXECUTE FUNCTION worlds.notify_world_authority();
 
+-- Scene-host admission reads the retained revision without claiming Comms work.
+CREATE FUNCTION worlds.scene_host_access_revision(world_key text) RETURNS uuid
+LANGUAGE plpgsql SET lock_timeout = '500ms' AS $$
+DECLARE current_revision uuid;
+BEGIN
+    SELECT revision INTO current_revision FROM social.world_access_rechecks WHERE world_name = world_key;
+    RETURN current_revision;
+END;
+$$;
+
+-- Direct SQL and mirror changes invalidate secret admissions in the same commit.
+CREATE FUNCTION worlds.queue_host_access_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO social.world_access_rechecks(world_name, changed_at)
+        VALUES (NEW.name, timezone('UTC', clock_timestamp()))
+        ON CONFLICT(world_name) DO UPDATE SET revision = gen_random_uuid(),
+            changed_at = timezone('UTC', clock_timestamp()), next_attempt_at = timezone('UTC', now());
+    PERFORM pg_notify('world_authority', 'world:' || left(NEW.name, 1000));
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER worlds_host_access_change
+    AFTER UPDATE OF access_type, access_secret_hash, access_nft ON worlds.worlds
+    FOR EACH ROW WHEN (OLD.access_type IS DISTINCT FROM NEW.access_type
+        OR OLD.access_secret_hash IS DISTINCT FROM NEW.access_secret_hash
+        OR OLD.access_nft IS DISTINCT FROM NEW.access_nft)
+    EXECUTE FUNCTION worlds.queue_host_access_change();
+
 -- The communities an allow-list world admits (the old access.communities).
 -- No FK to social.communities (different lifecycle); reconciled on read.
 CREATE TABLE worlds.world_access_communities (
@@ -786,3 +814,73 @@ CREATE TABLE worlds.quota_blocks (
 -- GET /world/{name}/limits and GET /wallet/{wallet}/stats (core::quota::wallet_usage).
 CREATE INDEX worlds_owner_idx ON worlds.worlds (owner) WHERE owner IS NOT NULL;
 -- ==== end section: world-quota ====
+
+-- Commit-ordered publication marker for this owner's display cache.
+CREATE TABLE worlds.index_revision (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
+);
+
+CREATE FUNCTION worlds.advance_index_revision() RETURNS trigger AS $$
+BEGIN
+    IF TG_NARGS = 0 THEN RETURN NULL; END IF;
+    -- Empty DML and unchanged updates never acquire the singleton row lock.
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT FROM changed_new) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT FROM changed_old) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF TG_TABLE_NAME = 'worlds' THEN
+            IF NOT EXISTS (SELECT name, blocked_since FROM changed_new
+                           EXCEPT ALL SELECT name, blocked_since FROM changed_old) THEN
+                RETURN NULL;
+            END IF;
+        ELSE
+            IF NOT EXISTS (SELECT world_name, entity_id, entity, parcels, created_at FROM changed_new
+                           EXCEPT ALL SELECT world_name, entity_id, entity, parcels, created_at FROM changed_old) THEN
+                RETURN NULL;
+            END IF;
+        END IF;
+    END IF;
+    INSERT INTO worlds.index_revision (singleton, revision) VALUES (true, 1)
+    ON CONFLICT (singleton) DO UPDATE SET revision = worlds.index_revision.revision + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER worlds_index_revision_changed
+    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON worlds.worlds
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision();
+CREATE TRIGGER worlds_index_revision_changed_truncate
+    AFTER TRUNCATE ON worlds.worlds
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision('changed');
+CREATE TRIGGER worlds_index_revision_changed_insert
+    AFTER INSERT ON worlds.worlds
+    REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision('changed');
+CREATE TRIGGER worlds_index_revision_changed_update
+    AFTER UPDATE ON worlds.worlds
+    REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision('changed');
+CREATE TRIGGER worlds_index_revision_changed_delete
+    AFTER DELETE ON worlds.worlds
+    REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision('changed');
+CREATE TRIGGER world_scenes_index_revision_changed
+    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON worlds.world_scenes
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision();
+CREATE TRIGGER world_scenes_index_revision_changed_truncate
+    AFTER TRUNCATE ON worlds.world_scenes
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision('changed');
+CREATE TRIGGER world_scenes_index_revision_changed_insert
+    AFTER INSERT ON worlds.world_scenes
+    REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision('changed');
+CREATE TRIGGER world_scenes_index_revision_changed_update
+    AFTER UPDATE ON worlds.world_scenes
+    REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision('changed');
+CREATE TRIGGER world_scenes_index_revision_changed_delete
+    AFTER DELETE ON worlds.world_scenes
+    REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION worlds.advance_index_revision('changed');

@@ -6,6 +6,8 @@ use tokio::sync::broadcast;
 
 #[path = "fanout_membership.rs"]
 mod membership;
+#[path = "private_call_peers.rs"]
+mod private_call_peers;
 #[path = "community_raw_source_cases.rs"]
 mod raw_voice;
 
@@ -21,21 +23,240 @@ impl Drop for Broker {
 }
 impl Broker {
     fn start() -> (Self, String) {
-        let binary =
-            std::env::var("PULSE_NATS_SERVER_BIN").unwrap_or_else(|_| "nats-server".to_string());
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
+        (Self::on_port(port), format!("nats://127.0.0.1:{port}"))
+    }
+    fn on_port(port: u16) -> Self {
+        let binary =
+            std::env::var("PULSE_NATS_SERVER_BIN").unwrap_or_else(|_| "nats-server".to_owned());
         let child = std::process::Command::new(binary)
             .args(["-a", "127.0.0.1", "-p", &port.to_string()])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        (Self(child), format!("nats://127.0.0.1:{port}"))
+        Self(child)
     }
 }
-fn replica(pool: &PgPool) -> Arc<State> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restarting_a_real_broker_recovers_a_ring_without_reconnecting_the_callee() {
+    use crate::comms::gatekeeper::{CommsState, Settings as CommsSettings};
+    use crate::comms::interfaces::test_support::{StubDirectory, StubPolicy, StubScenes};
+    use crate::shared::livekit;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let peers = std::env::var_os("CATALYST_TEST_PRIVATE_CALL_PEERS");
+    let Some(database) =
+        OwnedDatabase::new("ring_broker", crate::db::scratch::Schema::Full, 8).await
+    else {
+        assert!(
+            peers.is_none(),
+            "the media run requires CATALYST_TEST_DATABASE_URL"
+        );
+        return;
+    };
+    let (broker, url) = Broker::start();
+    let port = url.rsplit_once(':').unwrap().1.parse().unwrap();
+    let mut media = CommsSettings::for_tests();
+    if peers.is_some() {
+        let endpoint: std::net::SocketAddr = std::env::var("CATALYST_TEST_PRIVATE_CALL_LIVEKIT")
+            .expect("set the loopback LiveKit dev server address for the two clients")
+            .parse()
+            .expect("a numeric socket address");
+        assert!(endpoint.ip().is_loopback());
+        media.livekit.client_url = format!("ws://{endpoint}");
+        media.livekit.api_url = format!("http://{endpoint}");
+        media.livekit.api_secret = "secret".to_owned(); // livekit-server --dev
+    }
+    let key = media.livekit.api_key.clone();
+    let secret = media.livekit.api_secret.clone();
+    let node = async || {
+        let voice = Arc::new(CommsState::new(
+            database.pool.clone(),
+            crate::http::Outbound::for_tests(),
+            media.clone(),
+            None,
+            None,
+            Arc::new(StubPolicy::default()),
+            Arc::new(StubScenes::default()),
+            Arc::new(crate::comms::presence::Presence::new()),
+            Arc::new(StubDirectory::default()),
+        ));
+        spawn_server_with_context(
+            Settings::default(),
+            test_ctx(Db::new(database.pool.clone()), voice),
+            None,
+        )
+        .await
+    };
+    let caller_node = node().await;
+    let receiver = node().await;
+    let publisher = Arc::new(BrokerBus::new(Some(url.clone()), "ring-publisher"));
+    let subscriber = Arc::new(BrokerBus::new(Some(url), "ring-subscriber"));
+    // A buffered REQUESTED that arrived after the restart could also ring this socket.
+    // Observe the broker independently of the SQL recovery and the client streams.
+    let live_requests = Arc::new(AtomicUsize::new(0));
+    let catch_ups = Arc::new(AtomicUsize::new(0));
+    let _tap = subscriber.subscribe(crate::comms::protocol::bus::SOCIAL_EVENTS_SUBJECT, None, {
+        let requests = live_requests.clone();
+        let restores = catch_ups.clone();
+        let wallet = format!("{:#x}", ROOT_WALLET.address());
+        Arc::new(move |_, bytes| {
+            let frame: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            let event = &frame["event"];
+            if event["kind"] == "private_ring_catch_up" {
+                restores.fetch_add(1, Ordering::SeqCst);
+            } else if event["event"] == "private_voice" && event["recipient"] == wallet {
+                requests.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+    });
+    caller_node
+        .state
+        .start_fanout(&caller_node.jobs, publisher.clone());
+    receiver
+        .state
+        .start_fanout(&receiver.jobs, subscriber.clone());
+    publisher.connect();
+    subscriber.connect();
+    let wait = async |ready: bool| {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while publisher.is_ready() != ready || subscriber.is_ready() != ready {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both links observe broker state");
+    };
+    wait(true).await;
+    // Social's cold-start admission observes the first ready link asynchronously.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !receiver.state.initial_fanout_ready() || !caller_node.state.initial_fanout_ready() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let (callee, callee_socket, callee_rpc) = super::startup::rpc_ready(&receiver).await;
+    let (caller, caller_socket, caller_rpc) =
+        explorer_as(&caller_node, &PrivateKeySigner::random()).await;
+    let subscribe = async |client: &SocialClient| -> Generator<PrivateVoiceChatUpdate> {
+        client
+            .module
+            .call_server_streams_procedure("SubscribeToPrivateVoiceChatUpdates", ())
+            .await
+            .unwrap()
+    };
+    let mut rpc = subscribed(&receiver, &callee, subscribe(&callee_rpc)).await;
+    let mut caller_updates = subscribed(&caller_node, &caller, subscribe(&caller_rpc)).await;
+    assert_eq!(catch_ups.load(Ordering::SeqCst), 0);
+    drop(broker);
+    wait(false).await;
+    let response: StartPrivateVoiceChatResponse = caller_rpc
+        .module
+        .call_unary_procedure(
+            "StartPrivateVoiceChat",
+            StartPrivateVoiceChatPayload {
+                callee: Some(User {
+                    address: callee.clone(),
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    let Some(start_private_voice_chat_response::Response::Ok(ok)) = response.response else {
+        panic!("call refused")
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), rpc.next())
+            .await
+            .is_err()
+    );
+    let _restarted = Broker::on_port(port);
+    wait(true).await;
+    let ring = tokio::time::timeout(Duration::from_secs(8), rpc.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ring.call_id, ok.call_id);
+    assert_eq!(ring.caller.unwrap().address, caller);
+    assert_eq!(
+        ring.status,
+        PrivateVoiceChatStatus::VoiceChatRequested as i32
+    );
+    assert!(ring.credentials.is_none());
+    let answer: AcceptPrivateVoiceChatResponse = callee_rpc
+        .module
+        .call_unary_procedure(
+            "AcceptPrivateVoiceChat",
+            AcceptPrivateVoiceChatPayload {
+                call_id: ring.call_id,
+            },
+        )
+        .await
+        .unwrap();
+    let Some(accept_private_voice_chat_response::Response::Ok(accepted)) = answer.response else {
+        panic!("answering the recovered call failed");
+    };
+    assert_eq!(accepted.call_id, ok.call_id);
+    let callee_url = accepted.credentials.unwrap().connection_url;
+    let update = next_update(&mut caller_updates).await;
+    assert_eq!(
+        update.status,
+        PrivateVoiceChatStatus::VoiceChatAccepted as i32
+    );
+    assert_eq!(update.call_id, ok.call_id);
+    let caller_url = update.credentials.unwrap().connection_url;
+    assert!(crate::shared::test_wait::until(async || catch_ups.load(Ordering::SeqCst) > 0).await);
+    assert_eq!(
+        live_requests.load(Ordering::SeqCst),
+        0,
+        "a live NATS event reached the callee"
+    );
+    let room = format!("voice-chat-private-{}", ok.call_id);
+    for (url, address) in [(&caller_url, &caller), (&callee_url, &callee)] {
+        let token = url.split_once("?access_token=").expect("LiveKit grant").1;
+        let claims = livekit::verify_access_token(
+            &key,
+            &secret,
+            token,
+            chrono::Utc::now().timestamp().try_into().unwrap(),
+        )
+        .expect("valid Gatekeeper signature");
+        assert_eq!(claims["sub"].as_str(), Some(address.as_str()));
+        assert_eq!(claims["video"]["room"].as_str(), Some(room.as_str()));
+        assert_eq!(claims["video"]["roomJoin"], true);
+    }
+    if let Some(binary) = peers {
+        private_call_peers::verify(
+            binary,
+            &ok.call_id,
+            (&caller, &caller_url),
+            (&callee, &callee_url),
+        )
+        .await;
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1200), rpc.next())
+            .await
+            .is_err()
+    );
+    drop((
+        rpc,
+        caller_updates,
+        caller_rpc,
+        callee_rpc,
+        caller_socket,
+        callee_socket,
+    ));
+    caller_node.jobs.shutdown(Duration::from_secs(2)).await;
+    receiver.jobs.shutdown(Duration::from_secs(2)).await;
+    database.drop().await;
+}
+
+pub(super) fn replica(pool: &PgPool) -> Arc<State> {
     Arc::new(State::with_context(
         Settings::default(),
         test_ctx(
@@ -317,6 +538,10 @@ async fn accept_announces_online_friends_on_every_replica() {
                     .unwrap()
             }
         };
+        let mut requester_left = left.ctx.pubsub().subscribe(&requester);
+        let mut requester_right = right.ctx.pubsub().subscribe(&requester);
+        let mut accepter_left = left.ctx.pubsub().subscribe(&accepter);
+        let mut accepter_right = right.ctx.pubsub().subscribe(&accepter);
         upsert(
             &requester,
             upsert_friendship_payload::Action::Request(upsert_friendship_payload::RequestPayload {
@@ -327,10 +552,18 @@ async fn accept_announces_online_friends_on_every_replica() {
             }),
         )
         .await;
-        let mut requester_left = left.ctx.pubsub().subscribe(&requester);
-        let mut requester_right = right.ctx.pubsub().subscribe(&requester);
-        let mut accepter_left = left.ctx.pubsub().subscribe(&accepter);
-        let mut accepter_right = right.ctx.pubsub().subscribe(&accepter);
+        // The request reaches the right replica over the broker after the
+        // upsert returns. Take it on both replicas before the accept, so it
+        // cannot arrive later and stand in front of the announcement.
+        for receiver in [&mut accepter_left, &mut accepter_right] {
+            assert!(matches!(
+                &*receive(receiver).await,
+                SocialEvent::Friendship(FriendshipUpdate {
+                    update: Some(friendship_update::Update::Request(request)),
+                    ..
+                }) if request.friend.as_ref().is_some_and(|f| f.address == requester)
+            ));
+        }
         upsert(
             &accepter,
             upsert_friendship_payload::Action::Accept(upsert_friendship_payload::AcceptPayload {

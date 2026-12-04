@@ -22,6 +22,11 @@
 //! a migrated database) is reclassified 'local' ([`reclaim_local`]) before
 //! anything here could overwrite, hide or sweep it. Once the catalogue is
 //! adopted ([`adopt_upstream`], on any replica) a pass writes nothing.
+//!
+//! Every write of a leased pass (a page, a detail refresh, a hidden row, the
+//! sweep, the cursor) commits only while its lease is the latest claim
+//! ([`crate::jobs::Fence`]): a pass another process replaced ends at its next
+//! write, and a page read before the adoption inserts nothing after it.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -35,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 use crate::MirrorSource;
 use crate::casts;
 use crate::http::read_body_capped;
+use crate::jobs::Fence;
 use crate::mirror_state::{self, PassEnd};
 
 pub const EVENTS_MIRROR: &str = "events";
@@ -262,14 +268,64 @@ pub struct PassOutcome {
     pub adopted: bool,
 }
 
-/// One full mirror pass. Fail-open per page and per row: an error logs,
-/// counts, and the pass moves on.
+/// The catalogue was adopted while this pass ran: its rows are this node's
+/// now, and the pass writes nothing more.
+#[derive(Debug)]
+struct Adopted;
+
+impl std::fmt::Display for Adopted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the event catalogue was adopted as this node's; the mirror writes nothing")
+    }
+}
+
+impl std::error::Error for Adopted {}
+
+/// A write that ends the pass instead of costing it one page or row: its
+/// lease was taken again, or the catalogue was adopted.
+fn ends_pass(err: &anyhow::Error) -> bool {
+    mirror_state::fenced(err) || err.downcast_ref::<Adopted>().is_some()
+}
+
+/// [`run_pass_fenced`] without a lease to lose.
 pub async fn run_pass(
     client: &crate::http::Outbound,
     pool: &PgPool,
     source: &MirrorSource,
     interval: Duration,
     cancel: &CancellationToken,
+) -> Result<PassOutcome> {
+    run_pass_fenced(client, pool, source, interval, cancel, None).await
+}
+
+/// One full mirror pass. Fail-open per page and per row: an error logs,
+/// counts, and the pass moves on, except a write `fence` refuses or the
+/// adoption stops, which ends the pass.
+pub async fn run_pass_fenced(
+    client: &crate::http::Outbound,
+    pool: &PgPool,
+    source: &MirrorSource,
+    interval: Duration,
+    cancel: &CancellationToken,
+    fence: Option<&Fence>,
+) -> Result<PassOutcome> {
+    match pass(client, pool, source, interval, cancel, fence).await {
+        Err(e) if e.downcast_ref::<Adopted>().is_some() => Ok(PassOutcome {
+            adopted: true,
+            complete: true,
+            ..Default::default()
+        }),
+        other => other,
+    }
+}
+
+async fn pass(
+    client: &crate::http::Outbound,
+    pool: &PgPool,
+    source: &MirrorSource,
+    interval: Duration,
+    cancel: &CancellationToken,
+    fence: Option<&Fence>,
 ) -> Result<PassOutcome> {
     let base = source.base();
     if mirror_state::adopted(pool, EVENTS_MIRROR).await? {
@@ -325,10 +381,16 @@ pub async fn run_pass(
                     break;
                 }
                 let count = casts::len_i64(events.len());
-                upsert_page(pool, &events, &mut out).await;
+                upsert_page(pool, &events, fence, &mut out).await?;
                 offset += PAGE;
-                mirror_state::advance(pool, EVENTS_MIRROR, offset, casts::len_i64(out.upserted))
-                    .await?;
+                mirror_state::advance_fenced(
+                    pool,
+                    fence,
+                    EVENTS_MIRROR,
+                    offset,
+                    casts::len_i64(out.upserted),
+                )
+                .await?;
                 if count < PAGE {
                     break;
                 }
@@ -348,27 +410,44 @@ pub async fn run_pass(
                     break;
                 }
                 offset += PAGE;
-                mirror_state::advance(pool, EVENTS_MIRROR, offset, casts::len_i64(out.upserted))
-                    .await?;
+                mirror_state::advance_fenced(
+                    pool,
+                    fence,
+                    EVENTS_MIRROR,
+                    offset,
+                    casts::len_i64(out.upserted),
+                )
+                .await?;
             }
         }
     }
 
     if out.complete && out.upserted > 0 {
-        confirm_unlisted(pool, client, base, start.started_at, cancel, &mut out).await;
+        confirm_unlisted(
+            pool,
+            client,
+            base,
+            start.started_at,
+            cancel,
+            fence,
+            &mut out,
+        )
+        .await?;
         let grace = interval
             .checked_mul(2)
             .and_then(|d| chrono::Duration::from_std(d).ok())
             .unwrap_or_else(|| chrono::Duration::hours(2));
         let cutoff = start.started_at - grace;
-        match sweep_removed(pool, cutoff).await {
+        match sweep_removed_fenced(pool, cutoff, fence).await {
             Ok(SweepOutcome::Swept(n)) => out.swept = n,
             Ok(SweepOutcome::Refused { .. }) => {}
+            Err(e) if ends_pass(&e) => return Err(e),
             Err(e) => tracing::warn!(error = %e, "event mirror: sweep failed"),
         }
     }
-    mirror_state::finish_pass(
+    mirror_state::finish_pass_fenced(
         pool,
+        fence,
         EVENTS_MIRROR,
         &PassEnd {
             complete: out.complete,
@@ -418,11 +497,12 @@ async fn confirm_unlisted(
     base: &str,
     pass_start: DateTime<Utc>,
     cancel: &CancellationToken,
+    fence: Option<&Fence>,
     out: &mut PassOutcome,
-) {
+) -> Result<()> {
     if let Err(e) = reclaim_local(pool).await {
         tracing::warn!(error = %e, "event mirror: reclassifying local events failed; unlisted rows left to the next pass");
-        return;
+        return Ok(());
     }
     let ids: Vec<String> = match sqlx::query_scalar(UNLISTED_CANDIDATES)
         .bind(pass_start.naive_utc())
@@ -433,7 +513,7 @@ async fn confirm_unlisted(
         Ok(ids) => ids,
         Err(e) => {
             tracing::warn!(error = %e, "event mirror: unlisted candidates query failed");
-            return;
+            return Ok(());
         }
     };
     for id in ids {
@@ -457,21 +537,18 @@ async fn confirm_unlisted(
             }
         };
         match outcome {
-            DetailOutcome::Present(event) => match upsert_event(pool, &event).await {
+            DetailOutcome::Present(event) => match upsert_event_fenced(pool, &event, fence).await {
                 Ok(true) => out.unlisted_refreshed += 1,
                 Ok(false) => out.unlisted_unconfirmed += 1,
+                Err(e) if ends_pass(&e) => return Err(e),
                 Err(e) => {
                     tracing::warn!(error = %e, id = %id, "event mirror: detail upsert failed");
                     out.unlisted_unconfirmed += 1;
                 }
             },
-            DetailOutcome::Gone => match sqlx::query(MARK_GONE)
-                .bind(&id)
-                .bind(Utc::now().to_rfc3339())
-                .execute(pool)
-                .await
-            {
-                Ok(done) => out.unlisted_gone += done.rows_affected(),
+            DetailOutcome::Gone => match mark_gone(pool, &id, fence).await {
+                Ok(hidden) => out.unlisted_gone += hidden,
+                Err(e) if ends_pass(&e) => return Err(e),
                 Err(e) => {
                     tracing::warn!(error = %e, id = %id, "event mirror: hiding a gone row failed");
                     out.unlisted_unconfirmed += 1;
@@ -480,6 +557,21 @@ async fn confirm_unlisted(
             DetailOutcome::Unknown => out.unlisted_unconfirmed += 1,
         }
     }
+    Ok(())
+}
+
+/// [`MARK_GONE`], committed only while `fence` is the lease's latest claim.
+async fn mark_gone(pool: &PgPool, id: &str, fence: Option<&Fence>) -> Result<u64> {
+    let mut tx = pool.begin().await?;
+    let hidden = sqlx::query(MARK_GONE)
+        .bind(id)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
+    Ok(hidden)
 }
 
 async fn fetch_page(client: &crate::http::Outbound, url: &str) -> Result<Vec<Value>> {
@@ -594,16 +686,26 @@ pub fn extract_fields(event: &Value) -> Option<EventFields<'_>> {
 
 /// Ok(false) means the row was skipped (no id), Ok(true) means upserted.
 pub async fn upsert_event(pool: &PgPool, event: &Value) -> Result<bool> {
+    upsert_event_fenced(pool, event, None).await
+}
+
+async fn upsert_event_fenced(pool: &PgPool, event: &Value, fence: Option<&Fence>) -> Result<bool> {
     let Some(f) = extract_fields(event) else {
         return Ok(false);
     };
-    upsert_rows(pool, &[(f, event)]).await?;
+    upsert_rows(pool, &[(f, event)], fence).await?;
     Ok(true)
 }
 
 /// One multi-row upsert per page; a later duplicate id wins as it did row by row.
-/// A failed batch falls back to row-by-row so one bad row still only costs itself.
-async fn upsert_page(pool: &PgPool, events: &[Value], out: &mut PassOutcome) {
+/// A failed batch falls back to row-by-row so one bad row still only costs itself;
+/// an error is a write that ends the pass ([`ends_pass`]).
+async fn upsert_page(
+    pool: &PgPool,
+    events: &[Value],
+    fence: Option<&Fence>,
+    out: &mut PassOutcome,
+) -> Result<()> {
     let mut by_id: HashMap<&str, usize> = HashMap::new();
     let mut rows: Vec<(EventFields, &Value)> = Vec::with_capacity(events.len());
     let mut extracted = 0usize;
@@ -620,17 +722,19 @@ async fn upsert_page(pool: &PgPool, events: &[Value], out: &mut PassOutcome) {
             }
         }
     }
-    match upsert_rows(pool, &rows).await {
+    match upsert_rows(pool, &rows, fence).await {
         Ok(()) => {
             out.upserted += extracted;
             out.skipped_rows += events.len() - extracted;
         }
+        Err(e) if ends_pass(&e) => return Err(e),
         Err(e) => {
             tracing::warn!(error = %e, "event mirror: page upsert failed; retrying row by row");
             for event in events {
-                match upsert_event(pool, event).await {
+                match upsert_event_fenced(pool, event, fence).await {
                     Ok(true) => out.upserted += 1,
                     Ok(false) => out.skipped_rows += 1,
+                    Err(e) if ends_pass(&e) => return Err(e),
                     Err(e) => {
                         out.failed_rows += 1;
                         out.complete = false;
@@ -641,13 +745,25 @@ async fn upsert_page(pool: &PgPool, events: &[Value], out: &mut PassOutcome) {
             }
         }
     }
+    Ok(())
 }
 
-async fn upsert_rows(pool: &PgPool, rows: &[(EventFields<'_>, &Value)]) -> Result<()> {
+/// One transaction: nothing is written once the catalogue is adopted (the
+/// adoption waits for a write that began before it, then adopts its rows),
+/// and nothing commits once `fence` is no longer the lease's latest claim.
+async fn upsert_rows(
+    pool: &PgPool,
+    rows: &[(EventFields<'_>, &Value)],
+    fence: Option<&Fence>,
+) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
     reclaim_local(pool).await?;
+    let mut tx = pool.begin().await?;
+    if mirror_state::adopted_locked(&mut tx, EVENTS_MIRROR).await? {
+        return Err(Adopted.into());
+    }
     sqlx::query(UPSERT)
         .bind(rows.iter().map(|(f, _)| f.id).collect::<Vec<_>>())
         .bind(rows.iter().map(|(f, _)| f.name).collect::<Vec<_>>())
@@ -675,8 +791,10 @@ async fn upsert_rows(pool: &PgPool, rows: &[(EventFields<'_>, &Value)]) -> Resul
         .bind(rows.iter().map(|(f, _)| f.y).collect::<Vec<_>>())
         .bind(rows.iter().map(|(f, _)| f.description).collect::<Vec<_>>())
         .bind(rows.iter().map(|(_, e)| (*e).clone()).collect::<Vec<_>>())
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -695,6 +813,16 @@ pub enum SweepOutcome {
 /// and moderation, sparing this node's own events. Refuses to delete anything when the candidate set exceeds
 /// max(SWEEP_FUSE_MIN_CANDIDATES, 20% of the mirror-owned rows).
 pub async fn sweep_removed(pool: &PgPool, cutoff: DateTime<Utc>) -> Result<SweepOutcome> {
+    sweep_removed_fenced(pool, cutoff, None).await
+}
+
+/// [`sweep_removed`], its deletion committed only while `fence` is the
+/// lease's latest claim.
+async fn sweep_removed_fenced(
+    pool: &PgPool,
+    cutoff: DateTime<Utc>,
+    fence: Option<&Fence>,
+) -> Result<SweepOutcome> {
     reclaim_local(pool).await?;
     let candidates: i64 = sqlx::query_scalar(SWEEP_CANDIDATES)
         .bind(cutoff.naive_utc())
@@ -714,10 +842,13 @@ pub async fn sweep_removed(pool: &PgPool, cutoff: DateTime<Utc>) -> Result<Sweep
             mirrored,
         });
     }
+    let mut tx = pool.begin().await?;
     let swept: i64 = sqlx::query_scalar(SWEEP)
         .bind(cutoff.naive_utc())
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
+    mirror_state::check_fence(fence, &mut tx).await?;
+    tx.commit().await?;
     Ok(SweepOutcome::Swept(casts::count_u64(swept)))
 }
 

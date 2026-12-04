@@ -43,6 +43,44 @@ CREATE TABLE ops.process_jobs (
 );
 CREATE INDEX process_jobs_sampled_at_idx ON ops.process_jobs (sampled_at);
 
+-- The fencing generation of each fleet job lease (`catalyst-jobs`, `Leases`).
+-- The process that takes a lease raises `generation` on the session holding
+-- the lease's advisory lock; a transaction of a pass run under that lease
+-- reads its row FOR SHARE just before it commits and refuses a generation
+-- other than its own, so no write of a pass commits after its successor's
+-- claim. One row per lease name ever taken in a namespace. `name_hash` is the
+-- name's 32-bit lock key (`hashtext(name)`): two names of a namespace with one
+-- key would share one lock, and the second to claim is refused. `backend_pid`
+-- and `claimed_at` are diagnostics only.
+CREATE TABLE ops.job_lease_fence (
+    namespace text NOT NULL,
+    name text NOT NULL,
+    name_hash integer NOT NULL,
+    generation bigint NOT NULL CHECK (generation > 0),
+    backend_pid integer NOT NULL,
+    claimed_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', clock_timestamp()),
+    PRIMARY KEY (namespace, name),
+    CONSTRAINT job_lease_fence_one_name_per_lock_key UNIQUE (namespace, name_hash)
+);
+
+-- Rate limit buckets every process of the node shares
+-- (`shared::fleet_limit`): one row per (limit, key) that has spent tokens.
+-- `full_at` is when the bucket is back to full, so a row whose `full_at` has
+-- passed and no row are the same bucket; the sweep deletes those. One
+-- conditional upsert per admitted spend, by primary key; the index orders
+-- the sweep. Rows are disposable: losing them re-opens the budgets once. The
+-- database clock supplies the time, so processes share it. No FK: a key is
+-- a wallet, a client address or a pair the limit's owner names.
+CREATE TABLE ops.rate_limit_buckets (
+    scope text NOT NULL,
+    key text NOT NULL,
+    full_at timestamp without time zone NOT NULL,
+    CONSTRAINT rate_limit_buckets_pkey PRIMARY KEY (scope, key),
+    CONSTRAINT rate_limit_buckets_scope_check CHECK (length(scope) BETWEEN 1 AND 64),
+    CONSTRAINT rate_limit_buckets_key_check CHECK (octet_length(key) <= 512)
+);
+CREATE INDEX rate_limit_buckets_full_at_idx ON ops.rate_limit_buckets (full_at);
+
 -- ══════════════════════════════════════════════════════════════════════════
 -- credits
 -- ══════════════════════════════════════════════════════════════════════════
@@ -796,6 +834,95 @@ CREATE TABLE credits.usage_index_cursor (
 -- ==== section: ops ====
 -- (ops agent: a persisted job report or sync-control row if a restart must
 -- keep them; both are process state today)
+
+-- The asset-bundle conversion queue (src/abgen.rs): one row per entity this
+-- node published itself, handed at least once to the abgen function named by
+-- ABGEN_LAMBDA_FUNCTION and then verified on the asset-bundle CDN. The leased
+-- `abgen-conversion` job inserts the rows (a reconcile over
+-- content.local_entities with content.deployments, and worlds.world_scenes;
+-- the publish path is untouched), claims one due row at a time and invokes the
+-- function; `attempts` fences a late finish. A send that describes the function
+-- or the node's identity rather than the entity (no credentials, any 4xx but
+-- 408 and 429, or a 408, 429, 5xx or a connection that could not be made) leaves a row
+-- 'queued' with its attempt uncounted and the reason in `last_error`, and
+-- pauses all sending with a doubling delay. A timeout or a connection that broke
+-- after it was made may have reached the function: the row is 'queued' and
+-- sending pauses the same way, but the attempt stays counted. `attempts` so counts
+-- claims whose outcome was never recorded or whose answer was lost: past 12 the row
+-- ends 'failed' unsent. `kind` picks the content address the
+-- function receives: 'content' for a Genesis scene, 'world' for a world
+-- scene. No FK: the entity lives in the content or worlds schema.
+--
+-- Status 'sent' means the function accepted the event (HTTP 202), not that
+-- the conversion ran: the job then reads the CDN for the entity's manifests.
+-- `sent_at` is when the last send was accepted, `queued_at` when the row was
+-- inserted or last queued for a resend (the age of an open row counts from it),
+-- `sends` counts the accepted sends, and for a 'sent' row `next_attempt_at` is the time of its next check.
+-- A result found ends the row 'converted'; none by the end of a verification
+-- window queues the row for another send (`attempts` back to 0) until the
+-- sends are spent, then it ends 'failed'; a failure manifest on the CDN
+-- modified after the send ends that send's wait at once, the same way, but only
+-- when no earlier send can still be running: `answered` counts the sends whose
+-- failure manifest was seen, and a manifest is final when `answered = sends - 1`
+-- (a send ended by the window may still run, and the manifest may be its).
+-- `owner` is the world's name for a world scene and the deployer's lowercased
+-- address for a Genesis scene, set when the row is inserted; at most 10 rows of
+-- one owner are 'sent' at once, a queued row of an owner at that cap is not
+-- claimed. A check that could not tell (a CDN
+-- error) is not counted until three hours after the send, when the row ends
+-- 'failed'. Every state change is a conditional UPDATE: the claim's `attempts`
+-- and `sends` fence a send's outcome, `sends` fences a verification.
+--
+-- A 'sent', 'converted' or 'failed' row stays while its entity is active, so
+-- the reconcile, which inserts an entity only while it has no row, never
+-- sends it again; the catch-up reconcile deletes, a bounded batch at a time,
+-- those rows of entities that are no longer active (the queueing predicates,
+-- negated), never a `queued` or `sending` row. The sweep reads the table by a
+-- scan, which stays small: the node's active local scenes plus the open rows.
+-- A `failed` row waits for an operator's UPDATE back to 'queued' with attempts,
+-- sends and answered 0 and `queued_at` now. A claimed row whose entity the node would not serve (its id or
+-- one of its pointers on the content denylist, a world an operator blocked or
+-- one on the name deny list, or an entity no longer active) is not sent: it ends 'skipped', its attempt uncounted and the reason
+-- in `last_error`, and the catch-up reconcile deletes it after an hour so the
+-- entity is queued and checked again. The reconcile does not queue a scene of
+-- an operator-blocked world (worlds.worlds.blocked_since), nor an entity whose
+-- id (or, for a Genesis scene, a pointer) the operator's table content.denylist lists.
+CREATE TABLE ops.abgen_conversion (
+    entity_id text NOT NULL,
+    kind text NOT NULL,
+    status text NOT NULL DEFAULT 'queued',
+    attempts integer NOT NULL DEFAULT 0,
+    sends integer NOT NULL DEFAULT 0,
+    answered integer NOT NULL DEFAULT 0,
+    owner text,
+    sent_at timestamp without time zone,
+    queued_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    next_attempt_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    last_error text,
+    created_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    updated_at timestamp without time zone NOT NULL DEFAULT timezone('UTC', now()),
+    CONSTRAINT abgen_conversion_pkey PRIMARY KEY (entity_id),
+    CONSTRAINT abgen_conversion_kind_check CHECK (kind IN ('content', 'world')),
+    CONSTRAINT abgen_conversion_status_check CHECK (status IN ('queued', 'sending', 'sent', 'converted', 'failed', 'skipped')),
+    CONSTRAINT abgen_conversion_attempts_check CHECK (attempts >= 0),
+    CONSTRAINT abgen_conversion_sends_check CHECK (sends >= 0),
+    CONSTRAINT abgen_conversion_answered_check CHECK (answered >= 0)
+);
+
+-- The claim (status IN ('queued', 'sending') AND next_attempt_at <= $now ORDER
+-- BY next_attempt_at, entity_id LIMIT 1 FOR UPDATE SKIP LOCKED) and the open
+-- rows' count and oldest age: only the open rows are indexed, so the index is
+-- the size of the backlog while sent rows accumulate.
+CREATE INDEX abgen_conversion_due_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
+    WHERE status IN ('queued', 'sending');
+-- The verification pass (status = 'sent' AND next_attempt_at <= $now ORDER BY
+-- next_attempt_at, entity_id LIMIT n), the count of rows awaiting
+-- verification and the send gate's count of them.
+CREATE INDEX abgen_conversion_verify_idx ON ops.abgen_conversion USING btree (next_attempt_at, entity_id)
+    WHERE status = 'sent';
+-- The failed-rows count (count(*) WHERE status = 'failed').
+CREATE INDEX abgen_conversion_failed_idx ON ops.abgen_conversion USING btree (entity_id)
+    WHERE status = 'failed';
 -- ==== end section: ops ====
 
 -- Seasonal goal rewards are MANA wei, independent of the paid USD ledger.
@@ -997,3 +1124,48 @@ CREATE TRIGGER goal_grants_balance_notify
 CREATE TRIGGER usages_balance_notify
     AFTER INSERT ON credits.usages
     FOR EACH ROW EXECUTE FUNCTION credits.notify_balance_of_sender();
+
+-- Commit-ordered publication marker for this owner's display cache.
+CREATE TABLE credits.packs_revision (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0)
+);
+
+CREATE FUNCTION credits.advance_packs_revision() RETURNS trigger AS $$
+BEGIN
+    IF TG_NARGS = 0 THEN RETURN NULL; END IF;
+    -- Empty DML and unchanged updates never acquire the singleton row lock.
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT FROM changed_new) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT FROM changed_old) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF NOT EXISTS (SELECT to_jsonb(r) FROM changed_new r
+                       EXCEPT ALL SELECT to_jsonb(r) FROM changed_old r) THEN
+            RETURN NULL;
+        END IF;
+    END IF;
+    INSERT INTO credits.packs_revision (singleton, revision) VALUES (true, 1)
+    ON CONFLICT (singleton) DO UPDATE SET revision = credits.packs_revision.revision + 1;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER packs_packs_revision_changed
+    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON credits.packs
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision();
+CREATE TRIGGER packs_packs_revision_changed_truncate
+    AFTER TRUNCATE ON credits.packs
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');
+CREATE TRIGGER packs_packs_revision_changed_insert
+    AFTER INSERT ON credits.packs
+    REFERENCING NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');
+CREATE TRIGGER packs_packs_revision_changed_update
+    AFTER UPDATE ON credits.packs
+    REFERENCING OLD TABLE AS changed_old NEW TABLE AS changed_new
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');
+CREATE TRIGGER packs_packs_revision_changed_delete
+    AFTER DELETE ON credits.packs
+    REFERENCING OLD TABLE AS changed_old
+    FOR EACH STATEMENT EXECUTE FUNCTION credits.advance_packs_revision('changed');

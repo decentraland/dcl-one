@@ -18,7 +18,7 @@ use crate::{
     scene_traffic::{Batch, SceneTraffic, Tick},
     stage::{state_of, Stage},
     update_world::{
-        gltf_container::{GltfLoadingCount, SceneResourceLookup},
+        gltf_container::{GltfLoadingCount, SceneResourceLookup, SharedMeshes},
         mesh_collider::SceneColliderData,
     },
     util::settle::SceneWaits,
@@ -122,6 +122,11 @@ impl Plugin for SceneDebugPanelPlugin {
                         "externalMemory",
                     ),
                     #[cfg(not(target_arch = "wasm32"))]
+                    (
+                        "Current native budgeted ArrayBuffer allocation (bytes)",
+                        "arrayBuffers",
+                    ),
+                    #[cfg(not(target_arch = "wasm32"))]
                     ("Sampled native JS engines", "engines.count"),
                     #[cfg(not(target_arch = "wasm32"))]
                     ("Sampled native JS heaps used (bytes)", "engines.used"),
@@ -155,6 +160,7 @@ impl Plugin for SceneDebugPanelPlugin {
                     ("Material textures", "textures"),
                     ("Colliders", "colliders"),
                     ("Colliders off outside scene bounds", "collidersOutOfBounds"),
+                    ("Converted meshes (all scenes)", "sharedMeshes"),
                 ],
                 actions: &[],
                 inputs: &[],
@@ -435,6 +441,7 @@ fn scene_state(
             report["heap"] = c.heap_used.into();
             report["heapLimit"] = c.heap_limit.into();
             report["externalMemory"] = c.external_memory.into();
+            report["arrayBuffers"] = c.array_buffers.into();
         }
         report
     };
@@ -513,6 +520,7 @@ fn scene_content(
     )>,
     meshes: Res<Assets<Mesh>>,
     materials: Res<Assets<SceneMaterial>>,
+    shared_meshes: Option<Res<SharedMeshes>>,
 ) {
     if input.take().is_none() {
         return;
@@ -543,9 +551,9 @@ fn scene_content(
     if let Some(resources) = resources {
         geometry.extend(
             resources
-                .meshes_by_hash
+                .mesh_ids_by_hash
                 .values()
-                .map(|mesh| mesh.mesh_id)
+                .copied()
                 .filter(|id| meshes.contains(*id)),
         );
         material_ids.extend(
@@ -606,7 +614,8 @@ fn scene_content(
         "geometries": geometry.len(), "visibleGeometries": visible_geometry.len(), "materials": material_ids.len(),
         "visibleMaterials": visible_materials.len(), "textures": textures.len(),
         "colliders": colliders.map_or(0, SceneColliderData::collider_count),
-        "collidersOutOfBounds": colliders.map_or(0, SceneColliderData::out_of_bounds_count)}).to_string());
+        "collidersOutOfBounds": colliders.map_or(0, SceneColliderData::out_of_bounds_count),
+        "sharedMeshes": shared_meshes.map_or(0, |shared| shared.meshes())}).to_string());
 }
 
 /// Report, as JSON, the permissions whose effect acts on the player now: `inForce`, a list of

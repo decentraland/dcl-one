@@ -166,10 +166,10 @@ impl PresenceState {
             PeriodicCfg::every(self.settings.snapshot_interval)
                 .with_jitter(Duration::from_secs(30))
                 .with_error_backoff(Duration::from_secs(3600)),
-            move |_ctx| {
+            move |ctx| {
                 let state = state.clone();
                 async move {
-                    collector::run_pass(&state, chrono::Utc::now())
+                    collector::run_leased_pass(&state, chrono::Utc::now(), &ctx.cancel, ctx.fence())
                         .await
                         .map(|_| ())
                 }

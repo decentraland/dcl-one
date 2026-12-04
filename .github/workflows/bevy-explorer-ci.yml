@@ -43,7 +43,7 @@
       - schemas/**
       - library/**
       - apps/sites/**
-      - apps/ui3/**
+      - apps/bevy-explorer/src/play/**
       # the bridge scene's install copies it (react-web/bridge-scene/pnpm-workspace.yaml)
       - apps/creator-hub/packages/zip-extract/**
       - tooling/image-*
@@ -158,6 +158,7 @@ jobs:
       test: ${{ steps.plan.outputs.test }}
       headless: ${{ steps.plan.outputs.headless }}
       web: ${{ steps.plan.outputs.web }}
+      benchmark: ${{ steps.plan.outputs.benchmark }}
       relay-wake: ${{ steps.plan.outputs.relay-wake }}
       movement-scene: ${{ steps.plan.outputs.movement-scene }}
       native-matrix: ${{ steps.plan.outputs.native-matrix == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
@@ -489,9 +490,8 @@ jobs:
       - name: Test scene request routing
         run: node --test react-web/e2e/scene-routes.test.mjs
       - name: Build the benchmark runner
-        # The benchmark runner, for each OS: the fleet's laptops (Windows and macOS) run the legs with
-        # it and Bevy Explorer / Benchmark writes the report with the Linux one. Name:
-        # bevy-explorer-benchmark-<os>-<arch>-<sha>, as the other products.
+        # performance-testing uses the Windows and macOS binaries from main on the laptops
+        # and the Linux binary to assemble the report.
         env:
           RUSTC_WRAPPER: ${{ runner.os == 'Windows' && steps.compiler-cache.outcome == 'success' && 'sccache' || '' }}
         run: |
@@ -1017,9 +1017,12 @@ jobs:
       # The Segment source the engine reports to (crates/analytics); unset, the shared key. Part
       # of the compiled engine's cache key (tooling/play-artifact.py engine-cache-key).
       BEVY_SEGMENT_WRITE_KEY: ${{ vars.BEVY_SEGMENT_WRITE_KEY }}
-      # Bevy Explorer / Benchmark refuses unoptimized web apps; while its fleet is off ('none'),
-      # nothing measures a PR's, so PR builds skip wasm-opt.
-      BEVY_WEB_OPT: ${{ github.event_name == 'pull_request' && vars.BENCHMARK_ENABLED_RUNNERS == 'none' && 'unoptimized' || 'optimized' }}
+      # The remote benchmark requires an optimized web build. Until the laptops can take every
+      # Explorer PR, only a PR with the performance-suite label is benchmarked (benchmark.md,
+      # "Remote PR benchmarking"), so only that PR runs wasm-opt.
+      BEVY_WEB_OPT: >-
+        ${{ github.event_name == 'pull_request' && !(vars.BEVY_PERF_REMOTE_ENABLED == 'true' &&
+        contains(github.event.pull_request.labels.*.name, 'performance-suite')) && 'unoptimized' || 'optimized' }}
       # A same-repo PR publishes under the pr-<n> dist-tag as a preview, which the CI status
       # comment links; no PR job reads the publication. Fork PRs have no secrets. oddish tags a
       # main/master branch next whatever custom-tag says, so a PR from one never publishes.
@@ -1030,11 +1033,12 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Fetch the shared UI's Git LFS assets
+      - name: Fetch the shared UI's and the movement scene's Git LFS assets
         # The HUD's checked input graph (react-web/shared-inputs.json) holds the images and videos the
         # @dcl/one-ui entry reaches, and its generator and validator refuse an unmaterialized pointer.
+        # The movement scene's export ships its animations and sounds, and refuses a pointer too.
         working-directory: .
-        run: git lfs pull --include "library/ui/assets/**,library/ui/apps/sites/assets/**"
+        run: git lfs pull --include "library/ui/assets/**,library/ui/apps/sites/assets/**,rendering/bevy-explorer/source/movement-scene/**"
       - name: Identify compiled engine inputs
         id: engine-inputs
         working-directory: .
@@ -1184,13 +1188,14 @@ jobs:
       - name: Restore the path dependencies' cached file times
         if: (steps.engine-cache.outputs.cache-matched-key == '' || steps.preview-cache.outputs.cache-matched-key == '')
         run: python3 "$GITHUB_WORKSPACE/tooling/bevy-mtimes.py" restore target ../../avatar-preview/target
-      # The pnpm store is kept between runs, keyed on the two lockfiles; only main saves it.
+      # The pnpm store is kept between runs, keyed on the three lockfiles (the CDN package job restores it
+      # under the same key); only main saves it.
       - name: Restore the pnpm store
         id: pnpm-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-store
-          key: bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rendering/bevy-explorer/source/react-web/pnpm-lock.yaml', 'rendering/bevy-explorer/source/react-web/bridge-scene/pnpm-lock.yaml') }}
+          key: bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rendering/bevy-explorer/source/react-web/pnpm-lock.yaml', 'rendering/bevy-explorer/source/react-web/bridge-scene/pnpm-lock.yaml', 'rendering/bevy-explorer/source/movement-scene/pnpm-lock.yaml') }}
           restore-keys: |
             bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-
       - name: Build and test the local web app
@@ -1265,6 +1270,7 @@ jobs:
           path: .cache/avatar-preview
           key: ${{ steps.preview-cache.outputs.cache-primary-key }}
       - name: Upload the complete web app
+        id: web_artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bevy-explorer-web-${{ github.sha }}
@@ -1272,6 +1278,18 @@ jobs:
           if-no-files-found: error
           # Sites reuses matching tested main builds without recompiling the engine.
           retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
+      - name: Publish the build manifest for a Bevy benchmark
+        # The label condition is the one BEVY_WEB_OPT has: the manifest says this build is optimized.
+        if: >-
+          github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+          vars.BEVY_PERF_REMOTE_ENABLED == 'true' && needs.changes.outputs.benchmark == 'true' &&
+          contains(github.event.pull_request.labels.*.name, 'performance-suite')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bevy-benchmark-input-${{ steps.web_artifact.outputs.artifact-id }}
+          path: apps/bevy-explorer/dist/web/sites-play.json
+          if-no-files-found: error
+          retention-days: 7
     defaults:
       run:
         working-directory: rendering/bevy-explorer/source
@@ -1305,20 +1323,22 @@ jobs:
         with:
           name: bevy-explorer-web-${{ github.sha }}
           path: ${{ runner.temp }}/web-app
-      - name: Place the compiled engine and its bindings
-        # What build-web.py generated: the two WASM packages into deploy/web/engine and the
-        # TypeScript bindings the HUD imports, which play-artifact.py packed as bindings/.
+      - name: Place the compiled engine, its bindings and the movement scene
+        # What build-web.py generated: the two WASM packages into deploy/web/engine, the
+        # TypeScript bindings the HUD imports, which play-artifact.py packed as bindings/, and the
+        # movement scene's export, whose content url is relative and so holds on the CDN as well.
         run: |
           bindings="$GITHUB_WORKSPACE/library/explorer-core/engine/generated"
-          rm -rf deploy/web/engine/pkg deploy/web/engine/pkg-scene "$bindings"
+          rm -rf deploy/web/engine/pkg deploy/web/engine/pkg-scene deploy/web/movement-scene "$bindings"
           cp -R "$RUNNER_TEMP/web-app/engine/pkg" "$RUNNER_TEMP/web-app/engine/pkg-scene" deploy/web/engine/
+          cp -R "$RUNNER_TEMP/web-app/movement-scene" deploy/web/
           cp -R "$RUNNER_TEMP/web-app/bindings" "$bindings"
       - name: Restore the pnpm store
         id: pnpm-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pnpm-store
-          key: bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rendering/bevy-explorer/source/react-web/pnpm-lock.yaml', 'rendering/bevy-explorer/source/react-web/bridge-scene/pnpm-lock.yaml') }}
+          key: bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rendering/bevy-explorer/source/react-web/pnpm-lock.yaml', 'rendering/bevy-explorer/source/react-web/bridge-scene/pnpm-lock.yaml', 'rendering/bevy-explorer/source/movement-scene/pnpm-lock.yaml') }}
           restore-keys: |
             bevy-web-pnpm-${{ runner.os }}-${{ runner.arch }}-
       - name: Install the HUD and bridge scene dependencies
@@ -1363,9 +1383,9 @@ jobs:
           DEBUG: pw:browser  # Chrome's own output, timestamped
         run: cd react-web && CHROME_BIN="$(command -v google-chrome)" dbus-run-session -- pnpm run test:scene-fetch
       - name: Export the compiled bridge scene for the CDN
-        # The web job linted and tested the scene; its compiled bin/ is not part of the artifact.
+        # The web job linted and tested the scene; its compiled bin/ is not part of the artifact, so
+        # the export (scripts/scene-export.mjs) builds it again.
         run: |
-          corepack pnpm@12.21.0 exec sdk-commands build --production
           SCENE_BASE_URL="$(node -p "require('../../deploy/web/package.json').homepage || ''")/bridge-scene/static/"
           export SCENE_BASE_URL
           echo "SCENE_BASE_URL=$SCENE_BASE_URL"
@@ -1559,10 +1579,11 @@ jobs:
     # next run on main starts when this run ends, so the job has a short time limit. It runs on
     # the runner of the web job and with its environment, because Cargo reuses a target only for
     # the same paths, toolchain and variables. Only a first attempt runs: the hourly cleanup keeps
-    # the newest entry, and a later attempt of an older run would save a newer one.
+    # the newest entry, and a later attempt of an older run would save a newer one. It runs with
+    # remote benchmarks on or off: a PR without the performance-suite label builds this way in both.
     if: >-
       needs.changes.outputs.web == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      vars.BENCHMARK_ENABLED_RUNNERS == 'none' && github.run_attempt == '1'
+      github.run_attempt == '1'
     name: Web target cache for pull requests
     runs-on: ${{ vars.RUNNER_LINUX_X86_UBUNTU_24_04_16CORE || 'ubuntu-24.04-16core' }}
     env:

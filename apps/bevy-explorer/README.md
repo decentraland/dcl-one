@@ -94,8 +94,7 @@ of the compiled engine's cache key, so that build recompiles the WASM.
 | Root workflow | Work | Outputs |
 | --- | --- | --- |
 | `bevy-explorer-ci.yml` | Selected engine checks and consumer build dependencies | Web app, tested Linux headless package, platform packages and APIs/Sites images, the `benchmark` runner for each *Test Suite* platform (Windows, macOS, Linux) |
-| `bevy-explorer-benchmark.yml` | A pull request's web app against main's in Chrome on the laptop fleet: after each passed CI run of a PR that built the web app, or by hand ([Benchmark](../../rendering/bevy-explorer/docs/guidelines/benchmark.md)) | The *Performance* section of the PR's [CI status comment](#bevy-explorer-ci-status); the report in the job summary |
-| `bevy-explorer-benchmark-leg.yml` | One laptop's leg, called by `bevy-explorer-benchmark.yml` | `benchmark-result-<label>` (run CSVs and logs) |
+| `bevy-explorer-benchmark-dispatch.yml` | After successful PR CI, rechecks the current head and web artifact ID, then automatically dispatches the PR-versus-main benchmark through `dcl-perf-dispatch` | Link to the private run in the hosted job summary. See the [benchmark guide](../../rendering/bevy-explorer/docs/guidelines/benchmark.md). |
 | `bevy-explorer-ci-status.yml` | After each `bevy-explorer-ci.yml` run of a PR that selected an explorer job | The *Build* and *Tests* sections of the PR's [CI status comment](#bevy-explorer-ci-status) |
 | `bevy-explorer-scenes.yml` | Graphical scene tests (main pushes, nightly 03:17 UTC, manual) | Verdict, logs, screenshots |
 | `bevy-explorer-desktop.yml` | Manual Linux/Windows AMD64 packaging | Desktop archives |
@@ -144,7 +143,7 @@ per writer:
 | --- | --- | --- |
 | *Build* | `bevy-explorer-ci-status.yml` | The web app and the headless engine with their artifacts, the web app's PR preview on the zone services (a row with the publish job's time, for a PR from this repository), and the `benchmark` runner per platform |
 | *Tests* | `bevy-explorer-ci-status.yml` | *Test Suite* per platform and *Headless Smoke*, with job times |
-| *Performance* | `bevy-explorer-benchmark.yml` | After each passed CI run that built the web app: running, not run and why, cancelled, or the report with a badge from its *Overall* line |
+| *Performance* | `dcl-perf-results` from `decentraland/performance-testing` | The private benchmark updates this section of the existing comment with status and the PR-versus-main report |
 | *SDK* | `sdk.yml` | For a PR from this repository that changes the SDK: the command that installs its preview packages. Such a PR gets the comment with this section alone when no explorer job reports |
 
 `bevy-explorer-ci-status.yml` runs after each `bevy-explorer-ci.yml` run (`workflow_run`), in the
@@ -235,7 +234,7 @@ replays can overwrite tags. Desktop/headless `publish` creates a prerelease tagg
 
 | Package | Published by | Contents |
 | --- | --- | --- |
-| `@dcl-regenesislabs/bevy-explorer-web` | `bevy-explorer-ci.yml`, `publish-web` job | The `deploy/web` that `package-web` stamps and rebuilds from the web job's tested artifact, addressed to `https://cdn.decentraland.org/<package>/<version>` |
+| `@dcl-regenesislabs/bevy-explorer-web` | `bevy-explorer-ci.yml`, `publish-web` job | The `deploy/web` that `package-web` stamps and rebuilds from the web job's tested artifact, addressed to `https://cdn.decentraland.org/<package>/<version>`; the movement scene goes to the CDN only (`.npmignore`) |
 | `@dcl-regenesislabs/bevy-headless-server` + `-darwin-arm64`, `-darwin-x64`, `-linux-x64`, `-win32-x64` | `bevy-explorer-headless.yml`, `publish` job | Launcher, engine and `dcl_deno_ipc` sidecar |
 
 `decentraland/oddish-action` stamps `0.1.0-<run id>.commit-<sha>`: `next` from main, `latest` from a
@@ -257,15 +256,16 @@ checkout SHA. It uses the PR tag to look up the version if the run lacks a usabl
 or was dispatched manually.
 A PR publish failure does not fail the build, and closing the PR removes the tag (the trusted
 publisher needs "npm dist-tag"). A `pr-<n>` version is for testing only, never for a rollout;
-while `BENCHMARK_ENABLED_RUNNERS` is `none`, a PR that compiles the engine also skips wasm-opt. The
+a PR that compiles the engine skips wasm-opt unless `BEVY_PERF_REMOTE_ENABLED` is `true` and
+the PR has the `performance-suite` label. The
 automatic rollout takes only main builds, so `publish-tag` builds need "Manual CDN rollout".
 Before archiving `decentraland/bevy-explorer`, verify one `next` of each package and re-adapt
 `apps/bevy-explorer/src/play`.
 
 ## Container runtime
 
-Web: port 8080, UID/GID 101; serves the app at `/` (a gateway must keep engine, bridge-scene and
-service-worker paths same-origin). Headless: UID/GID 1000, writable `/data` and `/tmp`; supply realm,
+Web: port 8080, UID/GID 101; serves the app at `/` (a gateway must keep engine, bridge-scene,
+movement-scene and service-worker paths same-origin). Headless: UID/GID 1000, writable `/data` and `/tmp`; supply realm,
 scene, admission and deployment settings explicitly (no Catalyst or LiveKit included).
 
 ## Headless scene metrics
