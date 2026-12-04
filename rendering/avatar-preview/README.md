@@ -133,9 +133,11 @@ address; a profile entity hash whose content answers 404 likewise) draws a stock
 `load`, so a host that shows a person's avatar always has one to show. The stock profile is picked
 from the lower-cased id, so the same id always draws the same avatar (`profile=default` stays
 random). This holds for any id the catalyst answers with a 404 or no avatar, except
-`default1`..`default159`, the stock profiles themselves: one of those missing posts `error`. Builder
-mode, which takes only a body shape from a profile, keeps its male body. Any other failed lookup
-(network error, a 5xx answer) posts `error`.
+`default1`..`default159`, the stock profiles themselves: one of those missing posts `error`. Any
+other failed lookup (network error, a 5xx answer) posts `error` too. Builder mode, which takes only
+a body shape from a profile, never posts `error` for it: when the lookup gives no body shape (a
+missing profile, a missing stock profile, a failed lookup, or a shape that is not one of the two),
+it keeps its male body.
 
 Emote names map to the catalyst's base emotes (`clap`, `dab`, `dance`, `money`, `wave`,
 `fist-pump`, `head-explode`) or to the poses in `web/emotes/` (`fashion`, `fashion-2..4`,
@@ -213,9 +215,9 @@ The target is the Unity renderer's behaviour, not only its look. In place so far
   item's hidden body or the stage, and rejects with `No requested item is loaded` when there is
   none, the text hosts read as "the model is not in yet". From an `update` until its `load` it
   rejects with `The preview is reloading`, the text hosts ask again on: the page while it applies
-  the update, the module from the outfit command on (`tools/scenarios/metrics.json`, and
-  `metrics-creators.json` with the creators pages' options, check no item, a hat and a t-shirt
-  read after it). Only the item view's wearable counts: an emote item, several items, builder
+  the update, the module from the outfit command on (`tools/scenarios/metrics.json` checks no
+  item, a hat, the t-shirt read while it loads and after it; `metrics-creators.json`, with the
+  creators pages' options, checks no item and a hat). Only the item view's wearable counts: an emote item, several items, builder
   mode or a facial feature (eyes, eyebrows, mouth: drawn as masks on the body's head, not as a
   model of its own) have none.
 
