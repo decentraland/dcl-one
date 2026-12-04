@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { GeneralLeftArrow, GeneralRightArrow } from '../../../foundations/icons'
 import { Button } from '../../../components/Button/Button'
+import { PaginationDots } from '../../../components/PaginationDots/PaginationDots'
 import { PlaceCardSlot } from './cards/PlaceCardSlot'
 import type { PlaceCardData, PlaceCardHandlers, PlaceCardLabels } from './cards/types'
 import styles from './LiveNow.module.css'
@@ -197,20 +198,14 @@ function LiveNow({
           ))}
         </ul>
       </div>
-      {cards.length > 1 ? (
-        <div className={styles.dots}>
-          {cards.map((card, index) => (
-            <button
-              key={card.id}
-              type="button"
-              className={index === active ? `${styles.dot} ${styles.dotActive}` : styles.dot}
-              aria-label={labels.goTo(index + 1, card.title)}
-              aria-current={index === active ? 'true' : undefined}
-              onClick={() => goTo(index)}
-            />
-          ))}
-        </div>
-      ) : null}
+      <PaginationDots
+        appearance="lobby"
+        className={styles.dots}
+        count={cards.length}
+        current={active}
+        onSelect={goTo}
+        pageLabel={(page) => labels.goTo(page, cards[page - 1]?.title ?? '')}
+      />
     </section>
   )
 }

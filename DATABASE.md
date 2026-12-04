@@ -423,7 +423,7 @@ as a unit. This document contains diagnostics only, never independently mutable
 control authority. Each serve publishes every five seconds even with fleet jobs
 disabled. The snapshot holds at most 512 jobs, bounded text fields and 4 MiB;
 the sample-time index supports deletion of at most 128 rows older than 24 hours
-per publication. Reads consider at most 128 recent processes and return at most
+every five minutes per publisher. Reads consider at most 128 recent processes and return at most
 4,096 jobs, reporting truncation. Freshness expires after 30 seconds. Cost is
 O(processes × jobs) retained data and one small transaction per process per tick.
 
@@ -499,6 +499,8 @@ Limits that spend here, by scope (the key in parentheses):
 | `shop.trades_signer` (signer) | 30 a minute | each signed trade post |
 | `shop.studio_grants` (operator) | 60 a minute | each grant request of a wallet that acts for the studio |
 | `shop.fed_calls` (signer) | 120 a minute | each signed Shop federation call |
+| `shop.tip_forwards` (signer) | 30 a minute | each signed tip forward, after its signature verifies; the loose budgets per client source before it stay in the process's memory |
+| `shop.wert_signatures` (wallet) | `WERT_SIGN_REQUESTS_PER_MINUTE` a minute, 10 by default | each Wert signing request that passed the wallet and allow-list checks |
 | `explore.place_reports_wallet` (reporter) | 20 an hour | each place report, by either route, once its place is found |
 | `explore.place_reports_network` (client network, IPv6 by its /64) | 60 an hour | the same report, after the wallet's spend, when its network is known; a refusal refunds the wallet |
 | `explore.poster_uploads` (signer) | 30 an hour | each event poster upload |
@@ -3483,12 +3485,11 @@ must pass the same saved room and identity revision checks as positive observati
 A room finish changes its observation revision even when its SID differs from
 the currently retained room, invalidating an earlier candidate-room observation.
 Ordinary other-participant observations do not change these admission guards.
-The
-`retry_at,event_id` partial index selects eight unfinished receipts per recovery
-pass. A separate every-serve compactor uses the completed
+The `retry_at,event_id` partial index selects up to eight unfinished receipts per recovery
+pass. Each worker locks and claims one due receipt immediately before processing it. A separate every-serve compactor uses the completed
 `retain_until,event_id` index for at most four batches of 256 expired receipts,
-stopping when a batch is partial. Each batch commits its deletion and budget
-release together. Both jobs run every five seconds after their own preceding work,
+stopping when a batch is partial. A nonempty batch commits its deletion and budget
+release together. An empty batch leaves the admission budget row untouched. Both jobs run every five seconds after their own preceding work,
 independently of fleet leases. Slow effects cannot hold up the cleanup callback;
 continuous expiry cannot make one callback drain indefinitely. These are work
 bounds, not measured cleanup throughput. Claims last 60 seconds; an attempt runs
@@ -4186,7 +4187,10 @@ admin, `POST /credits/admin/flags {addresses, source, ip}` (the shape the
 events-notifier posted to the credits server's `/flag`): one row per flagged
 wallet, keyed by address, with the source that raised it, the IP it reported
 and the wallets it was linked with (`linked_addresses`, the body's list). The
-node runs no detector: it keeps the flags it is told of.
+node runs no detector: it keeps the flags it is told of. The listener retries
+connection-pool acquisition timeouts and known rolled-back transactions in arrival
+order while it holds the lease. Producers that require acknowledgement across
+listener restarts can submit flags through the admin HTTP endpoint.
 
 Writers are the leased `credits-wallet-flags` listener (where
 `OPS_WRITES_ENABLED` is on) and the admin's `POST /credits/admin/flags`, the
@@ -5514,6 +5518,33 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS collection_event_creatorship_position_id
     ON shop.collection_event (network, contract_address, block_number, log_index)
     WHERE kind = 'creatorship_transferred';
 ```
+
+### Online index builds for forwarding retention and credit reversals
+
+Before running `catalyst schema migrate` on a live database with large forwarding outboxes, build each retention index in its own autocommitted statement. These partial indexes cover terminal rows for the hourly sweep. On a large credits checkout table, also prebuild the reversal index used by fulfillment.
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS forward_outbox_retention_idx
+    ON content.forward_outbox (updated_at, id) WHERE status NOT IN ('queued', 'sending');
+CREATE INDEX CONCURRENTLY IF NOT EXISTS forward_outbox_retention_idx
+    ON worlds.forward_outbox (updated_at, id) WHERE status NOT IN ('queued', 'sending');
+CREATE INDEX CONCURRENTLY IF NOT EXISTS checkouts_reversing_idx
+    ON credits.checkouts (id) WHERE status = 'reversing';
+```
+
+Check each schema-qualified index before migrating. The schema object pass recognizes indexes by name. An interrupted concurrent build can leave an invalid index under that name.
+
+```sql
+SELECT indexrelid::regclass, indisvalid, pg_get_indexdef(indexrelid)
+FROM pg_index
+WHERE indexrelid IN (
+    to_regclass('content.forward_outbox_retention_idx'),
+    to_regclass('worlds.forward_outbox_retention_idx'),
+    to_regclass('credits.checkouts_reversing_idx')
+);
+```
+
+For each prebuild, confirm the row exists, `indisvalid` is true, and the table, columns and predicate match the definition above. Drop any invalid prebuilt index with `DROP INDEX CONCURRENTLY` using its schema-qualified name, then rerun its build before migrating.
 
 ### Wallet activity transfers
 
@@ -7639,8 +7670,8 @@ shorten the interval and trigger a fresh read. The partial
 future expiry per network. A request waiting for a fetch of the same key
 releases its database connection.
 
-Unless the same setting is 0, the Shop's default feeds are read every 60 s
-(`shop::market::feed_warmer`). The database's cache is shared, so one process
+The Shop reads its default feeds every 60 s when `MARKETPLACE_FEED_WARMER_ENABLED`
+is true. When omitted, the warmer follows the v1 cache setting (a positive TTL enables it). The database's cache is shared, so one process
 in the fleet does it: the warmer is a fleet-wide job (`shop-feed-warmer`)
 that runs under its lease. An API replica, which runs no fleet jobs, stands
 it down.
@@ -10098,6 +10129,12 @@ own rows, so its per-token lookups run for the listed parcels only. The
 capped total reads the order legs only when a filter needs them: they are
 left joins of at most one row, so a sort on them changes no count.
 
+For the Polygon collection feed with only `network=MATIC`, `isOnSale=true`
+and `sortBy=recently_listed`, the capped total and page share the eligible
+token keys and order fields. Only the requested page joins item metadata and
+latest-sale details. An empty page still returns its capped total. An owner
+filter keeps the owner-specific plan.
+
 `on_sale` narrows its candidate listings by seller, signer or registry. A read that builds it keeps only rows with an order price, and that price is the token owner's own order: the legacy lookup needs the seller, and the v3 lookups the signer, to be the row's owner. So a listing the filter drops could never price a row. A listing it keeps may still price none: an owner's listing of a token now held by someone else stays a candidate, and the final owner join rules it out.
 - **An owner's read** keeps the legacy orders whose seller is that owner and the v3 listings that owner signed. It reads the legacy orders through `nft_order_open_seller_idx` (`(seller, expires_at) INCLUDE (network, contract_address, token_id) WHERE status = 'open'`), index-only. A lessor's page is not scoped, because it also holds the LAND the venue holds for it, and the venue lists that LAND.
 - **A read of the LAND registries or the NAME registrar alone** keeps those contracts' listings, through `nft_order_open_idx`.
@@ -10996,8 +11033,17 @@ query cost and complete-pass age remain unmeasured.
 Every `serve`, including replicas with `FLEET_JOBS_ENABLED=false` and disabled
 mirrors, runs the display followers. Explorer flags, satellite regions and the
 world manifest reload every 5 seconds. Read and installation share a domain
-mutex with startup and manual reload. Flags and local overrides come from one
-SQL statement. A missing manifest row clears the current document. Startup logs
+mutex with startup and manual reload. The flags, satellite regions, content
+denylist and Explorer wallet denylist
+each have a row in `meta.projection_revisions`. Statement triggers advance the
+generation when the selected columns change, including directly issued SQL and
+TRUNCATE. Empty mutations and updates to mirror timestamps leave it unchanged.
+Each follower reads its generation before loading the projection and remembers
+it only after installation. A concurrent change is eligible on the next probe.
+Flags and local overrides come from one SQL statement. One leased Social writer
+fetches its DAPPS audience document and fences its publication. Every configured
+serve follows that stored document and its overrides every five seconds. A
+missing manifest row clears the current document. Startup logs
 an unavailable manifest and continues so background jobs can retry. A changed
 manifest is read before its bytes replace the held document atomically; a failed
 or cancelled replacement read clears the previous document. Metadata changes

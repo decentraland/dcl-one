@@ -825,6 +825,43 @@ async fn facts_and_guards_need_a_decision_view_and_listings_a_read_view() {
     tx.rollback().await.unwrap();
 }
 
+#[tokio::test]
+async fn an_admitted_catalogue_read_keeps_its_rows_when_the_mirror_withdraws() {
+    let Some(pool) = crate::db::scratch::isolated_pool(3).await else {
+        return;
+    };
+    let contract = random_address();
+    let mut writer = pool.begin().await.unwrap();
+    fresh_pass(&mut writer).await;
+    copy_row(&mut writer, "matic", &contract, true, &[]).await;
+    writer.commit().await.unwrap();
+
+    let clock = chain_state::Clock::default();
+    let (mut reader, view) = chain_state::read_catalogue(&pool, &clock, CHAIN)
+        .await
+        .unwrap();
+    let mut writer = pool.begin().await.unwrap();
+    no_mirror_state(&mut writer).await;
+    sqlx::query("DELETE FROM shop.collections WHERE network='matic' AND contract_address=$1")
+        .bind(&contract)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    writer.commit().await.unwrap();
+
+    assert!(
+        chain_state::holds(&mut reader, &view, &contract)
+            .await
+            .unwrap()
+    );
+    reader.commit().await.unwrap();
+    assert!(
+        chain_state::read_catalogue(&pool, &clock, CHAIN)
+            .await
+            .is_err()
+    );
+}
+
 #[test]
 fn the_unavailable_condition_is_logged_once_per_change() {
     let log = chain_state::ConditionLog::default();
