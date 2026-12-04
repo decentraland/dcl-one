@@ -25,8 +25,9 @@ const SLIDE_BLEND_RATE = 7;
 // The cross-fade (s) between a fall state's loop and the slide: the time the slide blend takes over its whole range.
 export const SLIDE_FADE = 1 / SLIDE_BLEND_RATE;
 // A fall state's clip turns to the slide once the slide blend reaches SLIDE_IN, and back to the fall loop once it drops
-// below SLIDE_OUT. A contact with the face that comes and goes each tick moves the blend by 0.12 a tick at 60 fps, across
-// 0.5 and back: between the two the clip stays, so such a contact keeps one clip instead of a new cross-fade each tick.
+// below SLIDE_OUT. A contact with the face that comes and goes each tick moves the blend by 0.12 a tick at 60 fps,
+// across 0.5 and back: between the two the clip stays, so such a contact keeps one clip instead of a new cross-fade
+// each tick.
 const SLIDE_IN = 0.6;
 const SLIDE_OUT = 0.4;
 
@@ -122,12 +123,13 @@ export class AnimationParameters {
   }
 
   // The clip a fall state (Down, Long Fall) plays on this tick, after the animator's update with these parameters;
-  // `entered`: the state started on it. The state's tree has the slide at SlideBlend 1, and the scene plays its
-  // dominant child, as the renderer plays one clip at a time. The fall loop is the child the state starts on with no
-  // slide (Down's tier is picked when the state starts). The state starts on the clip the slide blend leads (the slide
-  // at 0.5 or more); then the slide takes over at SLIDE_IN and gives way below SLIDE_OUT, each cross-fading over
-  // SLIDE_FADE from the normalized time of the clip it replaces, as the tree's children share their normalized time. On
-  // the tick the state starts, its transition sets the start and the cross-fade (index.ts).
+  // `entered`: the state started on it. The renderer plays one clip at a time: the fall loop, or the slide that the
+  // slide blend weighs against it. Long Fall's tree holds both, the slide at SlideBlend 1; Down's tree holds the fall
+  // loops alone, and the scene puts the slide over it the same way. The fall loop is the clip the state starts on with
+  // no slide (Down's tier is picked when the state starts). The state starts on the clip the slide blend leads (the
+  // slide at 0.5 or more); then the slide takes over at SLIDE_IN and gives way below SLIDE_OUT, each cross-fading over
+  // SLIDE_FADE from the normalized time of the clip it replaces, as a blend tree's children share their normalized
+  // time. On the tick the state starts, its transition sets the start and the cross-fade (index.ts).
   fallClip(state: string, entered: boolean, p: Params, played?: PlayedClip, stepTime = 0): LocomotionClip {
     if (entered || this.fall === undefined) {
       const { tree } = CHARACTER_ANIMATOR.states[state].motion as { tree: Tree };

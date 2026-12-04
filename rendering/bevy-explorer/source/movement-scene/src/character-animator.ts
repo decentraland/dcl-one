@@ -107,10 +107,10 @@ export const CHARACTER_ANIMATOR: AnimatorController = {
         tr('Down', [], 0.21651052, false, { exitTime: 0.5, interruption: DEST }),
       ],
     },
-    // The fall loops' tree, Jump_Fall_Loop at 1.7, with the slide on SlideBlend at 1: the scene plays the fall loop the
-    // state starts on, or the slide while the avatar slides on a face too steep to stand on (animation-parameters.ts).
-    // The slide's clip is as long as the fall loops, so the fall loops' tree times the state. Long Fall waits while the
-    // slide leads.
+    // The fall loops' tree, Jump_Fall_Loop at 1.7. The tree holds no slide: the scene plays the fall loop the state
+    // starts on, or the slide over it while the slide blend leads (animation-parameters.ts). The slide's clip is as
+    // long as the fall loops, so the fall loops' tree times the state whichever plays. Long Fall waits while the slide
+    // blend is 0.5 or more.
     Down: {
       tag: 'Jumping', motion: { scene: 'fall', tree: tierTree('Fall_Loop', [1.7, 2, 3]) },
       transitions: [
