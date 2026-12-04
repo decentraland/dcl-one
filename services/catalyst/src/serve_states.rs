@@ -248,7 +248,11 @@ pub(super) async fn worlds_states(
                         .content
                         .max_in_flight_upload_bytes_per_source
                         .unwrap_or(worlds::core::upload_limits::DEFAULT_MAX_IN_FLIGHT_UPLOAD_BYTES_PER_SOURCE),
-                },
+                }
+                .for_one_of(
+                    config.node.fleet_api_processes,
+                    worlds::core::deploy::MAX_UPLOAD_SIZE_BYTES as u64,
+                ),
             )
             .and_then(|s| {
                 s.with_global_scenes_urn(config.worlds_content.global_scenes_urn.as_deref())
