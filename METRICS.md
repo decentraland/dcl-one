@@ -303,6 +303,42 @@ values is estimated at 278,354 rows for those 60 blocks, because the
 The fold now runs every statement in its transaction with
 `plan_cache_mode = force_custom_plan`.
 
+### On-sale NFT reads (2026-12-03)
+
+These are `/v1/nfts` reads with `isOnSale=true` in the shapes the Shop sends, measured on the dev database with read-only statements. Each statement is the route builder's, run as a prepared statement with its values. Run 1 and run 2 were back to back.
+
+The owner is the seller with the most open legacy orders (1,409).
+
+| Read | Before: run 1 | Before: run 2 | Scoped: run 1 | Scoped: run 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Account, owner + on sale, no category | 23.3 s, 48,433 blocks read | 6.2 s, 20,958 read | 4.0 s, 14,765 read | 0.48 s, 2,737 read |
+| My Items, owner + wearables + on sale | 2.5 s, 8,419 read | 2.6 s, 980k hits | 0.60 s, 8 read | 0.47 s, 110k hits |
+| LAND browse, `isLand` + on sale, recently listed | 5.7 s, 20,302 read | 1.15 s, 4,012 read | 1.16 s, 2,520 read | 0.15 s |
+| NAMEs, `category=ens` + on sale | 1.1 s, 693 read | 1.0 s | 0.21 s, 1,550 read | 0.10 s |
+
+**Before.** `on_sale` held every listed token: 75,764 of them, from all 73,154 open, unexpired legacy orders and 2,624 v3 listings.
+- An owner's read probed `nft_pkey` once per listed token to find the owner's: 74,170 probes in the count and again in the page. That cost 32,597 + 14,609 blocks read on run 1.
+- The LAND and NAMEs reads spent most of their time in `v3_listed`, which checked 19,298 public listing legs (3.9 s and 5.5k blocks read cold for LAND), and in the `nft_order` sequential scan (13,716 blocks).
+
+**Scoped.** These runs use the existing indexes only.
+- The owner's read probed `nft_pkey` 1,409 times.
+- Its run 1 still read `shop.nft_order` sequentially (8,886 blocks, 95 ms).
+- It read `trade_listing_legs` by kind and date for `v3_listed` (4,205 blocks, 2.7 s): the signer filter skips the per-leg verification but not the scan.
+
+**The open-orders index.** `nft_order_open_seller_idx`, on a local copy of the dev database's `shop.nft_order`:
+- The copy holds 85% of the 352,551 rows: the read-only copy stopped at the session's 120 s bound.
+- The heap is 95 MB with every page all-visible, as on the dev database (14,308 of 14,308 pages).
+- Cold runs evicted the database's files from the OS cache first.
+
+| `on_sale`'s legacy part | Existing indexes, cold / warm | With the index, cold / warm |
+| --- | --- | --- |
+| one owner (1,386 open orders) | sequential scan: 12,166 blocks read, 62 ms / 12 ms | index-only scan, no heap fetches: 34 blocks read, 1.0 ms / 0.2 ms |
+| the LAND registries | `nft_order_open_idx`: 88 blocks read, 6.9 ms / 0.1 ms | unchanged |
+| the NAME registrar | `nft_order_open_idx`: 388 blocks read, 18 ms / 0.4 ms | unchanged |
+| unscoped | sequential scan: 12,166 blocks read, 70 ms / 13 ms | unchanged (the planner keeps the scan) |
+
+The index is 34 MB on the copy, against 13 MB for `nft_order_open_idx`. It covers every open order, expired ones included (214,371 of the copy's 299,692).
+
 ## Ethereum collections-v1 first walk
 
 On 2026-11-26 the Ethereum `collections` walk (`shop::market::collections_v1`) ran its first history over `rpc.decentraland.org/mainnet`, which takes at most 10,000 blocks per `eth_getLogs`, with the default settings (10,000-block windows, a budget of 100 `eth_getLogs` per pass) and an empty scratch database. It walked from block 8,828,687 to the head, 17,671,095 blocks, in 18 passes run back to back, with 7,108 HTTP requests in all: `eth_getLogs` plus the headers of each window's bracket and of the blocks holding logs. That run recorded only the total. A two-pass rerun over the same start counted the requests by kind. Each pass spent its 100-request budget on `eth_getLogs`, about one per 10,000-block window: 989,704 and 1,000,000 blocks. Each pass also sent about 300 other requests, for the chain, the head, each window's bracket and the blocks holding logs: 299 and 302. So the full walk's `eth_getLogs` came to about 1,770, one per window, and the rest were headers. It took 2,198 s, plus the pause between passes a job adds (`MARKETPLACE_INDEX_INTERVAL_SECS`, 5 s, or 30 s under the mirror posture). It kept 438 `add_item`, 73,506 `issue` and 52 `ownership_transferred` rows. The 438 items and the 73,506 mints equal the collections subgraph's v1 items and their total supply at block 26,499,473. After the catch-up, each pass reads the same 42-address filter over the new blocks only. The command is in the `measure_the_first_walk` test, which prints each pass's `eth_getLogs` and other requests (`COLLECTIONS_V1_MEASURE_PASSES` stops it early).
