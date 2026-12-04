@@ -213,8 +213,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   but reaches 120%. The compositor only upscales, so the range is 50–100%. A saved value
   between steps or outside that range moves to the nearest step in it once, when the saved
   settings are migrated, so the slider shows what is rendered.
-- **Auto Graphics lowers graphics slowly, never raises them mid-scene, and lowers shadows
-  first.** The setting is session-only and off by default. While it is on and no host set a
+- **Auto Graphics lowers graphics slowly, never raises them before a boundary, and lowers
+  shadows first.** The setting is saved and off by default; what it lowers holds for the
+  session only. While it is on and no host set a
   render scale for the run, a controller (`visuals::auto_graphics`) moves down a ladder built from
   the player's settings: the shadows off (the sun's, and the scene lights' shadow casters:
   `ShadowSetting::Off` sets both), then the render scale in 10% steps down to 50%, then bloom
@@ -224,6 +225,9 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
   field, lens flare, avatar outline and anti-aliasing less than the run-to-run spread. Lowered
   values are run overrides of shadows, render scale and bloom: never saved, with their settings
   shown disabled while lowered. A host's render scale for the run stops the controller and stays.
+  Each override records who set it: the controller ends only the overrides it owns, a host's or
+  the console's override of the render scale stops it (even at the value it applied), and an
+  outside end of one of its overrides (`/run_overrides clear`) stops it until the next boundary.
   - It reads the frame's wall time, the CPU timers and the GPU time of the frame-time
     breakdown. Where the GPU time is present, a descent needs its median over the reading to be
     at least the CPU side's; where it is absent or unreliable (a browser on macOS, an adapter
@@ -242,13 +246,16 @@ ends in "we don't do that", so the next person doesn't have to rediscover it.
     one rung alone may change nothing. The
     next descent after a kept rung waits 2 minutes. A descent in which no rung helped returns
     to where it started and is not repeated until the next boundary.
-  - It never raises graphics within a scene: a frame held at its cap shows no headroom, so a
-    climb could only be tried as a visible trial. The player's graphics come back at a
+  - It never raises graphics before a boundary: a frame held at its cap shows no headroom, so
+    a climb could only be tried as a visible trial. The player's graphics come back at a
     boundary: a loading screen or teleport, leaving the world (signed out, held before it or
     without a realm), a change of a setting the ladder is built from, the setting turned off,
-    or a host's session render scale. An inactive viewport or an unfocused window only pauses
-    the controller: it drops the reading in progress and ends a descent on the rung it started
-    from.
+    or a host's session render scale; the given-up state is reset at the same boundaries. Walking
+    into another scene without a loading screen is not a boundary: the lowered rung and the
+    given-up state stay. The lowest rung announced stays for the session, and is cleared when
+    the setting is turned off or the ladder inputs change. An inactive viewport or an unfocused
+    window only pauses the controller: it drops the reading in progress and ends a descent on
+    the rung it started from.
   - On the web a frame whose main schedules take longer than one refresh cannot get shorter by
     lowering graphics, which the CPU check covers only when the CPU side is most of the frame.
     That check has a known blind band: the CPU side counts as most of the frame from 85% of it,

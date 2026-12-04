@@ -641,8 +641,8 @@ State, in every build:
 - `/auto_graphics_state`: Auto Graphics' reading (enabled, phase, rung, the shadows, render scale and bloom it
   lowered, the last frame, CPU and GPU medians (`gpuMs`, null when no frame had a GPU time), the display's
   frame time, the seconds left of the warm-up and before the next descent after a kept rung,
-  `waitingForBoundary` (a descent in which no rung helped ended, and none is tried until the next
-  boundary), and the messages the controller raised). `/auto_graphics_notice` raises a sample message
+  `waitingForBoundary` (a descent in which no rung helped ended, or something else ended one of
+  its overrides, and none is tried until the next boundary), and the messages the controller raised). `/auto_graphics_notice` raises a sample message
   (shadows off, 70%, not counted) without changing any setting, to check the HUD's Auto Graphics toast.
 
 On the web only:

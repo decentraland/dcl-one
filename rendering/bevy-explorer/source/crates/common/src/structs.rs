@@ -1036,11 +1036,22 @@ fn serialize_avatar_cap<S: serde::Serializer>(count: &usize, s: S) -> Result<S::
 #[derive(Clone, Default)]
 pub struct RunOverrides(Vec<ConfigOverride>);
 
-/// A value for this run, and the player's value it stands in for.
+/// Who set a run override: Auto Graphics ends only the overrides it owns.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum OverrideOwner {
+    /// Launch flags, the console and hosts.
+    #[default]
+    Run,
+    /// The Auto Graphics controller.
+    AutoGraphics,
+}
+
+/// A value for this run, who set it, and the player's value it stands in for.
 #[derive(Clone, PartialEq)]
 struct ConfigOverride {
     value: ConfigValue,
     player: ConfigValue,
+    owner: OverrideOwner,
 }
 
 impl ConfigOverride {
@@ -1301,8 +1312,14 @@ impl AppConfig {
 
     /// Use `value` for this run only: its setting is disabled while it holds, and
     /// [`Self::save`] writes the player's value instead. A field has one override: a second
-    /// value replaces the first, and ending it gives the player's value back, not the first's.
+    /// value replaces the first, owner included, and ending it gives the player's value back, not
+    /// the first's. The owner is [`OverrideOwner::Run`].
     pub fn override_for_run(&mut self, value: ConfigValue) {
+        self.override_for_run_as(OverrideOwner::Run, value);
+    }
+
+    /// [`Self::override_for_run`], recorded as set by `owner`.
+    pub fn override_for_run_as(&mut self, owner: OverrideOwner, value: ConfigValue) {
         self.forget_ended_overrides();
         let earlier = self
             .overrides
@@ -1316,7 +1333,11 @@ impl AppConfig {
             None => value.read(self),
         };
         value.write(self);
-        self.overrides.0.push(ConfigOverride { value, player });
+        self.overrides.0.push(ConfigOverride {
+            value,
+            player,
+            owner,
+        });
     }
 
     /// End the override of `field`: it takes the player's value again.
@@ -1338,6 +1359,14 @@ impl AppConfig {
             .0
             .iter()
             .any(|o| o.value.field() == field && o.holds(self))
+    }
+
+    /// `owner` set the override of `field` that still holds.
+    pub fn is_overridden_by(&self, field: ConfigField, owner: OverrideOwner) -> bool {
+        self.overrides
+            .0
+            .iter()
+            .any(|o| o.value.field() == field && o.owner == owner && o.holds(self))
     }
 
     /// Drop the overrides something else has since written over, so none can hold again later.
@@ -3929,6 +3958,25 @@ mod tests {
         assert_eq!(config.avatar_cap(), 5);
         let saved = config.saved();
         assert!(saved.max_avatars_unlimited && saved.max_avatars == 20);
+    }
+
+    #[test]
+    fn a_second_override_replaces_the_owner_and_is_overridden_by_names_it() {
+        let mut config = AppConfig::default();
+        config.graphics.fps_target = 60;
+        assert!(!config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
+        config.override_for_run_as(OverrideOwner::AutoGraphics, ConfigValue::FpsTarget(30));
+        assert!(config.is_overridden_by(ConfigField::Fps, OverrideOwner::AutoGraphics));
+        assert!(!config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
+
+        // the same value from a host is the host's override, over the same player value
+        config.override_for_run(ConfigValue::FpsTarget(30));
+        assert!(config.is_overridden(ConfigField::Fps));
+        assert!(config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
+        assert!(!config.is_overridden_by(ConfigField::Fps, OverrideOwner::AutoGraphics));
+        assert_eq!(config.saved().graphics.fps_target, 60);
+        config.change_players(|players| players.graphics.vsync = !players.graphics.vsync);
+        assert!(config.is_overridden_by(ConfigField::Fps, OverrideOwner::Run));
     }
 
     #[test]

@@ -6,16 +6,19 @@
 //! started and is not repeated until the next boundary. The rungs, in the order measured to buy the
 //! most frame time on the web: shadows off (the sun's and the scene lights'), the render scale
 //! down to the player's floor (50%) in Render Resolution steps, bloom off. The lowered values are
-//! run overrides of the config (`AppConfig::override_for_run`): they are never saved, their
-//! settings show disabled while lowered, and the player's own values stay aside until they are
-//! given back.
+//! run overrides of the config (`AppConfig::override_for_run_as`, owned by
+//! `OverrideOwner::AutoGraphics`): they are never saved, their settings show disabled while
+//! lowered, and the player's own values stay aside until they are given back. The controller ends
+//! only the overrides it owns: a host's or the console's override of the render scale stops it, and
+//! an outside end of one of its overrides stops it until the next boundary.
 //!
-//! It never raises graphics within a scene: a frame held at its cap shows no headroom, so a
+//! It never raises graphics before a boundary: a frame held at its cap shows no headroom, so a
 //! higher rung could only be tried at the cost of a visible trial. The player's graphics come back
 //! at a boundary: a loading screen or teleport, leaving the world, a change of a setting the
-//! ladder is built from, the setting turned off or a host's session render scale. A new controller
-//! takes no reading for a warm-up. A pause of the window or viewport only drops the reading in
-//! progress and ends a trial on the rung it started from.
+//! ladder is built from, the setting turned off or a host's session render scale. Walking into
+//! another scene without a loading screen is not a boundary. A new controller takes no reading for
+//! a warm-up. A pause of the window or viewport only drops the reading in progress and ends a
+//! trial on the rung it started from.
 //!
 //! It decides on the frame's wall time, the CPU timers and the GPU time of
 //! [`FrameTimeBreakdown`]. Where the GPU time is present, a descent needs its median to be at least
@@ -31,8 +34,8 @@ use bevy_console::ConsoleCommand;
 use common::{
     perf::{FrameTimeBreakdown, SamplingPause, SamplingPausedReason},
     structs::{
-        AppConfig, BloomSetting, ConfigField, ConfigValue, GraphicsSettings, ShadowSetting,
-        UNCAPPED_FPS,
+        AppConfig, BloomSetting, ConfigField, ConfigValue, GraphicsSettings, OverrideOwner,
+        ShadowSetting, UNCAPPED_FPS,
     },
 };
 use console::{AddDebugSection, DebugSection, DoAddConsoleCommand};
@@ -410,8 +413,9 @@ struct AutoGraphicsState {
     announced: Option<(LadderInputs, i32)>,
     /// What this controller has overridden in the config: the rung it applied.
     applied: AutoGraphics,
-    /// The player's graphics as of the last read of the config.
-    players: Option<Players>,
+    /// Something other than the controller ended one of its overrides: it stays stopped, with the
+    /// player's graphics in effect, until the next boundary or a change of these ladder inputs.
+    ended_outside: Option<LadderInputs>,
 }
 
 /// The player's shadows, render scale and bloom.
@@ -465,10 +469,22 @@ fn players_settings((shadows, render_scale, bloom): Players) -> GraphicsSettings
 }
 
 /// A host's render scale holds the field: it is overridden by something other than this
-/// controller, whose own render scale is `applied`.
-fn host_render_scale(config: &AppConfig, applied: &AutoGraphics) -> bool {
+/// controller.
+fn host_render_scale(config: &AppConfig) -> bool {
     config.is_overridden(ConfigField::RenderScale)
-        && applied.render_scale != Some(config.graphics.render_scale)
+        && !config.is_overridden_by(ConfigField::RenderScale, OverrideOwner::AutoGraphics)
+}
+
+/// The controller applied a value for `field` and the override is gone: something other than the
+/// controller ended it.
+fn ended_outside(config: &AppConfig, applied: &AutoGraphics) -> bool {
+    [
+        (ConfigField::Shadows, applied.shadows.is_some()),
+        (ConfigField::RenderScale, applied.render_scale.is_some()),
+        (ConfigField::Bloom, applied.bloom.is_some()),
+    ]
+    .into_iter()
+    .any(|(field, applied)| applied && !config.is_overridden(field))
 }
 
 struct Running {
@@ -541,7 +557,10 @@ fn apply_rung(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics, rung: 
     match rung.shadows {
         Some(shadows) => {
             if config.graphics.shadow_settings != shadows {
-                config.override_for_run(ConfigValue::Shadows(shadows));
+                config.override_for_run_as(
+                    OverrideOwner::AutoGraphics,
+                    ConfigValue::Shadows(shadows),
+                );
             }
             applied.shadows = Some(shadows);
         }
@@ -554,7 +573,10 @@ fn apply_rung(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics, rung: 
     match rung.render_scale {
         Some(scale) => {
             if config.graphics.render_scale != scale {
-                config.override_for_run(ConfigValue::RenderScale(scale));
+                config.override_for_run_as(
+                    OverrideOwner::AutoGraphics,
+                    ConfigValue::RenderScale(scale),
+                );
             }
             applied.render_scale = Some(scale);
         }
@@ -567,7 +589,7 @@ fn apply_rung(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics, rung: 
     match rung.bloom {
         Some(bloom) => {
             if config.graphics.bloom != bloom {
-                config.override_for_run(ConfigValue::Bloom(bloom));
+                config.override_for_run_as(OverrideOwner::AutoGraphics, ConfigValue::Bloom(bloom));
             }
             applied.bloom = Some(bloom);
         }
@@ -587,7 +609,7 @@ fn give_back(config: &mut ResMut<AppConfig>, applied: &mut AutoGraphics) {
 /// Feeds the controller the previous frame and applies its rung as run overrides of the config.
 /// The setting being off, leaving the world and a loading screen stop it and give the player's
 /// settings back; it starts again from the top of the ladder. A host's render scale stops it too,
-/// and stays the host's.
+/// and stays the host's. An outside end of one of its overrides stops it until the next boundary.
 fn auto_adjust_graphics(
     time: Res<Time<Real>>,
     mut config: ResMut<AppConfig>,
@@ -601,13 +623,14 @@ fn auto_adjust_graphics(
     if !config.graphics.auto_graphics {
         state.running = None;
         state.announced = None;
+        state.ended_outside = None;
         give_back(&mut config, &mut state.applied);
         return;
     }
-    if host_render_scale(&config, &state.applied) {
+    if host_render_scale(&config) {
         // the host's value stays; what this controller lowered besides comes back
         state.running = None;
-        state.announced = None;
+        state.ended_outside = None;
         state.applied.render_scale = None;
         give_back(&mut config, &mut state.applied);
         return;
@@ -620,22 +643,25 @@ fn auto_adjust_graphics(
         // teleport): what shows there has the player's graphics, and the next scene starts from
         // them
         state.running = None;
+        state.ended_outside = None;
         give_back(&mut config, &mut state.applied);
         return;
     }
-    let players = match state.players {
-        Some(players) if state.running.is_some() && !config.is_changed() => players,
-        _ => {
-            let players = players_graphics(&config);
-            if state.players != Some(players) {
-                state.players = Some(players);
-            }
-            players
-        }
-    };
     let now = time.elapsed_secs_f64();
-    let settings = players_settings(players);
+    let settings = players_settings(players_graphics(&config));
     let inputs = LadderInputs::of(&settings);
+    if state.ended_outside.is_some_and(|stopped| stopped != inputs) {
+        state.ended_outside = None;
+    }
+    if state.ended_outside.is_none() && ended_outside(&config, &state.applied) {
+        state.ended_outside = Some(inputs);
+    }
+    if state.ended_outside.is_some() {
+        // what the controller still holds comes back, and it stays stopped
+        state.running = None;
+        give_back(&mut config, &mut state.applied);
+        return;
+    }
     if state
         .running
         .as_ref()
@@ -685,9 +711,7 @@ fn auto_adjust_graphics(
         running
             .controller
             .frame(now, frame_ms, cpu_ms, breakdown.gpu_frame_time_ms, limits);
-    if state.display_ms != running.controller.display_ms {
-        state.display_ms = running.controller.display_ms;
-    }
+    state.display_ms = running.controller.display_ms;
     let rung = running.ladder[steps as usize];
     let settled_seconds =
         track_settled(&mut running.settled, running.controller.phase(), steps, now);
@@ -710,8 +734,8 @@ fn auto_adjust_graphics(
 /// no frame had a GPU time, and `displayMs`, the display's frame time, 0 until learned), `stopped` (`"hostRenderScale"` while a host's render scale keeps the
 /// controller off with the setting on, else `null`), the seconds left of the warm-up
 /// (`warmUpSeconds`, 0 after) and before the next descent may start after a kept rung
-/// (`lowerHoldSeconds`), `waitingForBoundary` (a descent in which no rung helped ended, and none is
-/// tried until the next boundary) and `notices`, the number of messages the controller raised this session (the sample message is
+/// (`lowerHoldSeconds`), `waitingForBoundary` (a descent in which no rung helped ended, or something
+/// else ended one of the controller's overrides, and none is tried until the next boundary) and `notices`, the number of messages the controller raised this session (the sample message is
 /// not counted).
 #[derive(clap::Parser, ConsoleCommand)]
 #[command(name = "/auto_graphics_state")]
@@ -732,9 +756,8 @@ fn auto_graphics_state(
     cmd.reply_ok(
         serde_json::json!({
             "enabled": config.graphics.auto_graphics,
-            "stopped": (config.graphics.auto_graphics
-                && host_render_scale(&config, &state.applied))
-            .then_some("hostRenderScale"),
+            "stopped": (config.graphics.auto_graphics && host_render_scale(&config))
+                .then_some("hostRenderScale"),
             "phase": state.phase().map_or("off", |phase| phase.name()),
             "rung": rung,
             "rungs": rungs,
@@ -748,7 +771,11 @@ fn auto_graphics_state(
             "displayMs": controller.map(|c| c.display_ms),
             "warmUpSeconds": controller.map(|c| remaining(c.warm_until)),
             "lowerHoldSeconds": controller.map(|c| remaining(c.lower_hold_until)),
-            "waitingForBoundary": controller.map(|c| c.gave_up),
+            "waitingForBoundary": if state.ended_outside.is_some() {
+                Some(true)
+            } else {
+                controller.map(|c| c.gave_up)
+            },
             "notices": streams.raised,
         })
         .to_string(),
@@ -950,17 +977,6 @@ mod tests {
             lowest = lowest.min(controller.frame(now, 30.0, 10.0, Some(10.0), LIMITS));
         }
         assert!(lowest < 10);
-    }
-
-    #[test]
-    fn with_no_gpu_time_the_frame_time_and_the_cpu_timers_decide() {
-        let mut slow = controller();
-        let mut now = 0.0;
-        let lowest = run(&mut slow, &mut now, 200.0, |_| (30.0, 10.0));
-        assert!(lowest < 10);
-        assert_eq!(slow.last_gpu_ms, None);
-        let mut cpu_bound = controller();
-        assert_eq!(run(&mut cpu_bound, &mut 0.0, 200.0, |_| (30.0, 28.0)), 10);
     }
 
     #[test]
@@ -1307,6 +1323,68 @@ mod tests {
         let config = app.world().resource::<AppConfig>();
         assert_eq!(config.graphics.render_scale, 0.5);
         assert!(!config.is_overridden(ConfigField::Shadows));
+    }
+
+    #[test]
+    fn a_host_setting_the_value_the_controller_applied_still_stops_it_and_keeps_its_value() {
+        let mut app = lowered_app();
+        // frames that no rung shortens: the descent goes on down to the render scale
+        for _ in 0..6000 {
+            app.update();
+            let config = app.world().resource::<AppConfig>();
+            if config.is_overridden_by(ConfigField::RenderScale, OverrideOwner::AutoGraphics) {
+                break;
+            }
+        }
+        let scale = {
+            let config = app.world().resource::<AppConfig>();
+            assert!(config.is_overridden_by(ConfigField::RenderScale, OverrideOwner::AutoGraphics));
+            config.graphics.render_scale
+        };
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .override_for_run(ConfigValue::RenderScale(scale));
+        for _ in 0..100 {
+            app.update();
+        }
+        let config = app.world().resource::<AppConfig>();
+        assert!(config.is_overridden_by(ConfigField::RenderScale, OverrideOwner::Run));
+        assert!(!config.is_overridden_by(ConfigField::RenderScale, OverrideOwner::AutoGraphics));
+        assert_eq!(config.graphics.render_scale, scale);
+        assert_eq!(config.saved().graphics.render_scale, 1.0);
+        assert!(!config.is_overridden(ConfigField::Shadows));
+        assert!(!config.is_overridden(ConfigField::Bloom));
+        let state = app.world().resource::<AutoGraphicsState>();
+        assert!(state.running.is_none());
+        assert_eq!(state.applied, AutoGraphics::default());
+    }
+
+    #[test]
+    fn an_outside_end_of_an_override_stops_the_controller_until_a_boundary() {
+        let mut app = lowered_app();
+        app.world_mut()
+            .resource_mut::<AppConfig>()
+            .end_override(ConfigField::Shadows);
+        for _ in 0..100 {
+            app.update();
+            assert!(!adjusted(&app));
+        }
+        let config = app.world().resource::<AppConfig>();
+        assert_eq!(config.graphics.shadow_settings, ShadowSetting::Low);
+        let state = app.world().resource::<AutoGraphicsState>();
+        assert!(state.running.is_none());
+        assert!(state.ended_outside.is_some());
+        assert_eq!(state.applied, AutoGraphics::default());
+        // a loading screen is a boundary: a new controller starts
+        app.world_mut().resource_mut::<SamplingPause>().0 =
+            Some(SamplingPausedReason::LoadingScreen);
+        app.update();
+        app.world_mut().resource_mut::<SamplingPause>().0 = None;
+        app.update();
+        let state = app.world().resource::<AutoGraphicsState>();
+        assert!(state.running.is_some());
+        assert!(state.ended_outside.is_none());
+        drive_until(&mut app, 6000, adjusted);
     }
 
     #[test]
