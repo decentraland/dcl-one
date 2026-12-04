@@ -44,7 +44,8 @@ fn start_scene(
         None,
         Vec3::ZERO,
         dcl_types::SceneWake::default(),
-    );
+    )
+    .expect("queue the scene on its host");
     (scene, renderer)
 }
 

@@ -1,6 +1,8 @@
 /* Backpack — laid out on the 1920×1080 menu canvas. The header is pinned to the top; below it a
-   1920×942 frame is centred (the canvas only grows along its longer axis), and every block sits at
-   a fixed position in it. The avatar area on the left is a hole the engine draws the preview into. */
+   1920×942 frame is centred (the canvas only grows along its longer axis), and the card sits at a
+   fixed position in it. The avatar area on the left is a hole the engine draws the preview into; on a
+   canvas wider than 1920 the preview moves left by a quarter of the extra width (25cqw), which keeps
+   the avatar midway between the window's left edge and the card. */
 .page {
   position: relative;
   height: 100%;
@@ -14,7 +16,7 @@
   /* Leave the 960×960 avatar preview frame to the engine; its right part shows through the card. */
   mask:
     linear-gradient(var(--black), var(--black)) 0 0 / 100% 100% no-repeat,
-    linear-gradient(var(--black), var(--black)) calc(50% - 700px) calc(50% + 23px) / 960px 960px no-repeat;
+    linear-gradient(var(--black), var(--black)) calc(25% - 460px) calc(50% + 23px) / 960px 960px no-repeat;
   mask-composite: exclude;
   -webkit-mask-composite: xor;
 }
@@ -92,7 +94,11 @@
   height: 886px;
 }
 .inModal .avatarDrag {
-  width: 536px;
+  left: 0;
+  width: 576px;
+}
+.inModal .hints {
+  left: 20px;
 }
 .inModal .randomizeBar {
   left: 288px;
@@ -182,7 +188,7 @@
 }
 .preview {
   position: absolute;
-  left: -220px;
+  left: calc(260px - 25cqw);
   top: -20px;
   width: 960px;
   height: 960px;
@@ -201,26 +207,26 @@
   height: 942px;
   transform: translate(-50%, -50%);
 }
-/* Where a drag turns the avatar and the wheel zooms it: the column it stands in, centred on the preview's
-   middle (260px). The hints and the randomize bar sit over it. */
+/* Where a drag turns the avatar and the wheel zooms it: everything beside the card, from the window's left
+   edge to the card's (538px). The hints and the randomize bar sit over it. */
 .avatarDrag {
   position: absolute;
-  left: 20px;
+  left: calc(960px - 50cqw);
   top: 0;
-  width: 480px;
+  width: calc(50cqw - 422px);
   height: 942px;
 }
 .hints {
   position: absolute;
-  left: 20px;
+  left: calc(500px - 25cqw);
   top: var(--bar-top);
   z-index: 3;
   pointer-events: auto;
 }
-/* Centred under the avatar (the preview's middle, 260px) and lined up with the hints button. */
+/* Centred under the avatar (the preview's middle) and lined up with the hints button. */
 .randomizeBar {
   position: absolute;
-  left: 260px;
+  left: calc(740px - 25cqw);
   top: var(--bar-top);
   z-index: 3;
   display: flex;
@@ -911,8 +917,11 @@
   font-size: var(--type-16);
   font-weight: var(--fw-bold);
 }
+/* An empty slot shows SAVE OUTFIT under the pointer or the keyboard's focus, the first one also unasked while
+   no outfit is saved. */
 .outfitFirstEmpty,
-.outfitEmpty:hover {
+.outfitEmpty:hover,
+.outfitEmpty:focus-visible {
   border-radius: 30px;
   outline: 3px solid var(--outfit-edge);
   outline-offset: -3px;
@@ -920,11 +929,14 @@
 .outfitFirstEmpty .outfitSilhouette,
 .outfitFirstEmpty .outfitEmptyLabel,
 .outfitEmpty:hover .outfitSilhouette,
-.outfitEmpty:hover .outfitEmptyLabel {
+.outfitEmpty:hover .outfitEmptyLabel,
+.outfitEmpty:focus-visible .outfitSilhouette,
+.outfitEmpty:focus-visible .outfitEmptyLabel {
   display: none;
 }
 .outfitFirstEmpty .outfitSave,
-.outfitEmpty:hover .outfitSave {
+.outfitEmpty:hover .outfitSave,
+.outfitEmpty:focus-visible .outfitSave {
   display: flex;
 }
 .outfitFull:hover,
@@ -1179,6 +1191,14 @@
   font-weight: var(--fw-semibold);
   line-height: 21px;
   text-align: center;
+}
+/* The modal's card has no detail column: it ends 628px past the grid's left edge. */
+.inModal .emptyState {
+  width: 628px;
+}
+.inModal .emptyText {
+  width: 580px;
+  text-wrap: balance;
 }
 .emptyLink {
   color: var(--brand);

@@ -25,7 +25,7 @@ use comms::{
     },
     AdapterManager, ServerSceneRooms,
 };
-use dcl_deno_ipc::{init_runtime_with, HostOptions, Placement};
+use dcl_deno_ipc::{init_runtime_with, HostExit, HostOptions, Placement};
 use dcl_types::SceneLogMessage;
 use ipfs::{map_realm_name, IpfsAssetServer};
 use restricted_actions::process_startup_scenes;
@@ -247,8 +247,12 @@ fn parse_args() -> Args {
             "--automation-token and --automation-port are for a client run: --server-mode takes no console server",
         );
     }
-    if args.server_mode && args.launch.portables.is_some() {
-        usage_error("--portables is for a client run: --server-mode runs no startup scenes");
+    if args.server_mode {
+        if let Some(flag) = args.launch.startup_scenes_flag() {
+            usage_error(format!(
+                "{flag} is for a client run: --server-mode runs no startup scenes"
+            ));
+        }
     }
     args
 }
@@ -523,6 +527,7 @@ fn main() -> AppExit {
                         hot_reload: None,
                         hash: None,
                         failed: false,
+                        flagged: false,
                     })
                     .collect(),
             })
@@ -535,6 +540,8 @@ fn main() -> AppExit {
             load: -1.0,
             unload: 0.0,
             load_imposter: 0.0,
+            ring: 0.0,
+            stand_ins: false,
         });
     }
 
@@ -571,15 +578,7 @@ fn main() -> AppExit {
                     project_server_scene_rooms,
                 ),
             )
-            .add_systems(
-                PostUpdate,
-                (
-                    emit_scene_host_exits.before(emit_scene_status),
-                    emit_scene_status,
-                    emit_scene_stats,
-                    emit_failed_scene_status,
-                ),
-            );
+            .add_systems(PostUpdate, emit_scene_stats);
         ctl_emit(&serde_json::json!({
             "type": "starting", "realm": args.realm, "sceneHosts": args.scene_hosts.name()
         }));
@@ -588,6 +587,22 @@ fn main() -> AppExit {
         app.add_systems(
             PostUpdate,
             claim_scene_locks.after(common::sets::RealmLifecycle),
+        );
+    }
+
+    if args.orchestrated || args.scene_hosts == SceneHosts::PerScene {
+        add_scene_status_reporting(
+            &mut app,
+            args.orchestrated,
+            dcl_deno_ipc::drain_host_exits,
+            ctl_emit,
+        );
+    }
+
+    if args.scene_hosts == SceneHosts::PerScene {
+        app.add_systems(
+            PostUpdate,
+            exit_on_host_pool_failure.before(emit_scene_host_exits),
         );
     }
 
@@ -1359,18 +1374,68 @@ fn emit_scene_log(hash: &str, log: &SceneLogMessage) {
     );
 }
 
-/// Lost scene hosts (`--scene-hosts per-scene`), each reported before its scenes'
-/// `scene-broken` lines.
-fn emit_scene_host_exits(scenes: Query<&RendererSceneContext>) {
-    for exit in dcl_deno_ipc::drain_host_exits() {
+#[derive(Resource)]
+struct SceneStatusReporting {
+    drain_host_exits: Box<dyn Fn() -> Vec<HostExit> + Send + Sync>,
+    emit: Box<dyn Fn(&serde_json::Value) + Send + Sync>,
+}
+
+fn add_scene_status_reporting(
+    app: &mut App,
+    orchestrated: bool,
+    drain_host_exits: impl Fn() -> Vec<HostExit> + Send + Sync + 'static,
+    emit: impl Fn(&serde_json::Value) + Send + Sync + 'static,
+) {
+    app.insert_resource(SceneStatusReporting {
+        drain_host_exits: Box::new(drain_host_exits),
+        emit: Box::new(emit),
+    });
+    if orchestrated {
+        app.add_systems(
+            PostUpdate,
+            (
+                emit_scene_host_exits
+                    .before(emit_scene_status)
+                    .before(emit_failed_scene_status),
+                emit_scene_status,
+                emit_failed_scene_status,
+            ),
+        );
+    } else {
+        app.add_systems(PostUpdate, discard_scene_host_exits);
+    }
+}
+
+// The app runner observes AppExit after PostUpdate has emitted the final scene reports.
+fn exit_on_host_pool_failure(mut exit: EventWriter<AppExit>) {
+    if dcl_deno_ipc::host_pool_shutdown_ready() {
+        exit.write(AppExit::error());
+    }
+}
+
+fn discard_scene_host_exits(reporting: Res<SceneStatusReporting>) {
+    drop((reporting.drain_host_exits)());
+}
+
+/// Report lost hosts before reporting broken scenes. SceneHash is present even when the host
+/// fails to start and the scene never gains a RendererSceneContext.
+fn emit_scene_host_exits(
+    scenes: Query<(Option<&RendererSceneContext>, Option<&SceneHash>)>,
+    reporting: Res<SceneStatusReporting>,
+) {
+    for exit in (reporting.drain_host_exits)() {
         let hashes = exit
             .scenes
             .iter()
             .filter_map(|scene| scenes.get(scene.0).ok())
-            .map(|ctx| &*ctx.hash)
+            .filter_map(|(context, hash)| {
+                context
+                    .map(|context| context.hash.as_ref())
+                    .or_else(|| hash.map(|hash| hash.0.as_str()))
+            })
             .collect::<Vec<_>>();
         if !hashes.is_empty() {
-            ctl_emit(&webgpu_build::headless::scene_host_exited_event(
+            (reporting.emit)(&webgpu_build::headless::scene_host_exited_event(
                 &exit, &hashes,
             ));
         }
@@ -1380,6 +1445,7 @@ fn emit_scene_host_exits(scenes: Query<&RendererSceneContext>) {
 /// Periodic per-scene status + first-tick / broken events for the orchestrator.
 fn emit_scene_status(
     time: Res<Time>,
+    reporting: Res<SceneStatusReporting>,
     scenes: Query<&RendererSceneContext>,
     mut last: Local<f64>,
     mut live: Local<std::collections::HashSet<String>>,
@@ -1398,11 +1464,11 @@ fn emit_scene_status(
     for ctx in scenes.iter() {
         if ctx.tick_number >= 1 && !live.contains(&*ctx.hash) {
             live.insert(ctx.hash.to_string());
-            ctl_emit(&serde_json::json!({"type": "scene-live", "scene": ctx.hash}));
+            (reporting.emit)(&serde_json::json!({"type": "scene-live", "scene": ctx.hash}));
         }
         if ctx.broken() && !broken.contains(&*ctx.hash) {
             broken.insert(ctx.hash.to_string());
-            ctl_emit(&serde_json::json!({"type": "scene-broken", "scene": ctx.hash}));
+            (reporting.emit)(&serde_json::json!({"type": "scene-broken", "scene": ctx.hash}));
         }
     }
 
@@ -1410,7 +1476,7 @@ fn emit_scene_status(
     if elapsed - *last > 5.0 {
         *last = elapsed;
         for ctx in scenes.iter() {
-            ctl_emit(&serde_json::json!({
+            (reporting.emit)(&serde_json::json!({
                 "type": "scene-status", "scene": ctx.hash,
                 "tick": ctx.tick_number, "broken": ctx.broken(),
             }));
@@ -1476,11 +1542,8 @@ fn emit_scene_stats(
 fn emit_failed_scene_status(
     loading: Query<(Entity, &SceneHash, &SceneLoading)>,
     mut reported: Local<std::collections::HashSet<Entity>>,
-    orchestrated: Option<Res<OrchestratedScenes>>,
+    reporting: Res<SceneStatusReporting>,
 ) {
-    if orchestrated.is_none() {
-        return;
-    }
     let failed: Vec<(Entity, &str)> = loading
         .iter()
         .filter(|(_, _, state)| matches!(state, SceneLoading::Failed))
@@ -1491,7 +1554,95 @@ fn emit_failed_scene_status(
     for (entity, hash) in failed {
         if reported.insert(entity) {
             error!("[headless] scene {hash} failed to load");
-            ctl_emit(&serde_json::json!({"type": "scene-broken", "scene": hash}));
+            (reporting.emit)(&serde_json::json!({"type": "scene-broken", "scene": hash}));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dcl_deno_ipc::HostExitReason;
+    use dcl_types::SceneId;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn host_exit_precedes_a_failed_load_report() {
+        let mut app = App::new();
+        app.init_resource::<Time>();
+        let failed = app
+            .world_mut()
+            .spawn((SceneHash("bafy-failed".into()), SceneLoading::Failed))
+            .id();
+        let other = app.world_mut().spawn(SceneHash("bafy-other".into())).id();
+        let removed = app.world_mut().spawn_empty().id();
+        app.world_mut().despawn(removed);
+
+        let pending = Arc::new(Mutex::new(vec![HostExit {
+            scenes: vec![SceneId(other), SceneId(removed), SceneId(failed)],
+            code: Some(1),
+            signal: None,
+            reason: HostExitReason::Spawn,
+        }]));
+        let output = Arc::new(Mutex::new(Vec::new()));
+        add_scene_status_reporting(
+            &mut app,
+            true,
+            {
+                let pending = Arc::clone(&pending);
+                move || std::mem::take(&mut *pending.lock().unwrap())
+            },
+            {
+                let output = Arc::clone(&output);
+                move |event| output.lock().unwrap().push(event.clone())
+            },
+        );
+
+        app.world_mut().run_schedule(PostUpdate);
+        app.world_mut().run_schedule(PostUpdate);
+
+        assert!(pending.lock().unwrap().is_empty());
+        assert_eq!(
+            *output.lock().unwrap(),
+            [
+                json!({
+                    "type": "scene-host-exited",
+                    "scenes": ["bafy-other", "bafy-failed"],
+                    "code": 1,
+                    "signal": null,
+                    "reason": "spawn"
+                }),
+                json!({"type": "scene-broken", "scene": "bafy-failed"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn standalone_drains_host_exits_without_control_events() {
+        let mut app = App::new();
+        let scene = app
+            .world_mut()
+            .spawn((SceneHash("bafy-preview".into()), SceneLoading::Failed))
+            .id();
+        let pending = Arc::new(Mutex::new(vec![HostExit {
+            scenes: vec![SceneId(scene)],
+            code: None,
+            signal: Some(9),
+            reason: HostExitReason::Exit,
+        }]));
+        add_scene_status_reporting(
+            &mut app,
+            false,
+            {
+                let pending = Arc::clone(&pending);
+                move || std::mem::take(&mut *pending.lock().unwrap())
+            },
+            |event| panic!("standalone emitted a control event: {event}"),
+        );
+
+        app.world_mut().run_schedule(PostUpdate);
+
+        assert!(pending.lock().unwrap().is_empty());
     }
 }

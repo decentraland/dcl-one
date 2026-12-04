@@ -17,9 +17,10 @@ use system_bridge::{
     FriendStatusData, FriendshipEventUpdate, HomeScene, HoverEvent, ItemPurchaseRequest,
     ItemPurchaseState, ListenedCommunity, LiveSceneInfo, LobbyStage, MapPinInfo, OutfitsData,
     PermanentPermissionItem, PermissionRequestEvent, PhotoModeState, PlatformBanNotice,
-    PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneLoadingUi,
-    SetAvatarData, SetAvatarResult, TextureOptimizationStatus, VoiceChatAction, VoiceChatState,
-    VoiceMessage, WelcomeState, WorldAccessEvent, WorldAccessVerdict,
+    PortableInfo, ProfileChangedEvent, ProximityEvent, ReactionData, SatelliteView, SceneBanNotice,
+    SceneLoadingUi, SetAvatarData, SetAvatarResult, ShopRefusal, ShopRequest,
+    TextureOptimizationStatus, VoiceChatAction, VoiceChatState, VoiceMessage, WelcomeState,
+    WorldAccessEvent, WorldAccessVerdict,
 };
 
 // list of op declarations
@@ -87,6 +88,9 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_get_item_purchase_request_stream(),
             op_read_item_purchase_request_stream(),
             op_set_item_purchase_state(),
+            op_get_shop_request_stream(),
+            op_read_shop_request_stream(),
+            op_set_shop_request_refused(),
             op_set_permanent_permission(),
             op_get_permanent_permissions(),
             op_get_permission_types(),
@@ -112,6 +116,8 @@ pub fn ops(super_user: bool) -> Vec<OpDecl> {
             op_read_world_access_stream(),
             op_get_platform_ban_stream(),
             op_read_platform_ban_stream(),
+            op_get_scene_ban_stream(),
+            op_read_scene_ban_stream(),
             op_set_world_password(),
             op_get_portables_stream(),
             op_read_portables_stream(),
@@ -619,6 +625,30 @@ pub fn op_set_item_purchase_state(
 }
 
 #[op2]
+pub async fn op_get_shop_request_stream(state: Rc<RefCell<OpState>>) -> u32 {
+    dcl_js::system_api::op_get_shop_request_stream(state).await
+}
+
+#[op2]
+pub async fn op_read_shop_request_stream(
+    state: Rc<RefCell<OpState>>,
+    rid: u32,
+) -> Result<JsPlain<Option<ShopRequest>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_read_shop_request_stream(state, rid).await?,
+    ))
+}
+
+#[op2]
+pub fn op_set_shop_request_refused(
+    state: Rc<RefCell<OpState>>,
+    id: u32,
+    #[serde] reason: ShopRefusal,
+) {
+    dcl_js::system_api::op_set_shop_request_refused(state, id, reason);
+}
+
+#[op2]
 #[serde]
 pub fn op_set_permanent_permission(
     state: Rc<RefCell<OpState>>,
@@ -809,6 +839,21 @@ pub async fn op_read_platform_ban_stream(
 ) -> Result<JsPlain<Option<PlatformBanNotice>>, OpError> {
     Ok(JsPlain(
         dcl_js::system_api::op_read_platform_ban_stream(state, rid).await?,
+    ))
+}
+
+#[op2]
+pub async fn op_get_scene_ban_stream(state: Rc<RefCell<OpState>>) -> u32 {
+    dcl_js::system_api::op_get_scene_ban_stream(state).await
+}
+
+#[op2]
+pub async fn op_read_scene_ban_stream(
+    state: Rc<RefCell<OpState>>,
+    rid: u32,
+) -> Result<JsPlain<Option<SceneBanNotice>>, OpError> {
+    Ok(JsPlain(
+        dcl_js::system_api::op_read_scene_ban_stream(state, rid).await?,
     ))
 }
 

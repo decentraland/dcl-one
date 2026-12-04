@@ -65,13 +65,12 @@ just wasm     # builds the wasm into deploy/web/engine/pkg, then serves react-we
 
 With Nix, `nix develop .#wasm` from the repository root replaces the two installs: the shell carries the pinned nightly with the wasm target, `just`, `wasm-pack`, `wasm-bindgen` at the `Cargo.lock` version, `wasm-opt`, node, pnpm and protoc.
 
-`just wasm` is the whole loop: `just ts-bindings` (the HUD imports the generated types), `wasm-pack build` on the pinned nightly for the engine and for the scene runtime (`crates/dcl_scene_wasm`, into `pkg-scene`), re-bundle the sandbox worker (it inlines the wasm glue, so it must be rebuilt with the wasm), a frozen pnpm install in `react-web` and in `react-web/bridge-scene`, then `pnpm run dev`.
+`just wasm` is the whole loop: `just ts-bindings` (the HUD imports the generated types), `wasm-pack build` on the pinned nightly for the engine and for the scene runtime (`crates/dcl_scene_wasm`, into `pkg-scene`), re-bundle the sandbox worker (it inlines the wasm glue, so it must be rebuilt with the wasm), a frozen pnpm install in `react-web`, `react-web/bridge-scene` and `movement-scene`, then `pnpm run dev`, which starts both scenes' live previews beside vite (`react-web/vite.config.ts`; `BRIDGE_SCENE_PREVIEW=0` leaves them to you). The page runs the bridge scene's as its system scene and the movement scene's as its default portable; builds ship both scenes' exports instead, with no switch between them.
 
 Useful URLs once the dev server is up:
 
-- `http://localhost:5173/` — real engine + live bridge-scene preview on :8100
+- `http://localhost:5173/` — real engine + the live bridge-scene preview on :8100 and movement-scene preview on :8101
 - `http://localhost:5173/?mock=1` — full HUD on a fake bridge, **no engine build needed**
-- `http://localhost:5173/?bundled=1` — engine loads the exported static bridge scene, i.e. exactly what ships
 
 Requires a WebGPU-capable browser. Deployment topology (versioned CDN base, same-origin rules, COEP service worker) is documented in [`react-web/README.md`](react-web/README.md).
 
@@ -98,7 +97,7 @@ In `nix develop .#explorer` on x86_64 Linux, skip `just setup-cef` and the expor
 just native-release --realm https://realm-provider-ea.decentraland.org/main --position 52,-52
 ```
 
-`--base-domain` retargets the backend hosts (auth, comms, places, worlds, social, ...) at another deployment's domain. `renderer-artifacts` (sdk6 adaption layer) and `builder-items` (inspector asset catalog) stay on decentraland.org — they have no other deployment:
+`--base-domain` retargets the backend hosts (auth, comms, places, worlds, social, ...) at another deployment's domain. `builder-items` (inspector asset catalog) stays on decentraland.org — it has no other deployment:
 
 ```bash
 just native-release --base-domain interconnected.online --position 0,0
@@ -119,6 +118,7 @@ Doing it by hand instead of via `just`:
 cd react-web && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts
 (cd bridge-scene && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts && corepack pnpm@12.21.0 --filter @dcl/hashing build)
 corepack pnpm@12.21.0 run bundle:native && cd ..
+(cd movement-scene && corepack pnpm@12.21.0 install --frozen-lockfile --ignore-scripts && corepack pnpm@12.21.0 run export-native)
 cargo build --release --package dcl_deno_ipc     # scene runtime sidecar
 cargo build --release                            # decentra-bevy + decentra-bevy-cef
 cargo run --release
@@ -264,6 +264,9 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   `/teleport_state` (`pending`, the spawn point a landing under way looks for by name, and `last`:
   the `name` the last such landing looked for and `found`, whether its scene had it;
   `/teleport <x> <y> [realm] --spawn <name>` asks for such a landing),
+  `/scene_loading_state` (scenes by loading stage and `firstRing`: the latest arrival whose
+  first ring, the player's scene and every scene within one parcel, has been ready, with
+  `sinceReadyMs`),
   `/avatar_state [all|<address>]`, `/chat_history [count]`
   (Nearby only, as received: blocks and scene bans are not applied), `/dm_history <address|community:<id>> [count]` (a DM partner's or a community's
   stored lines), `/community_state` (community chat's router, channels and counters),
@@ -301,10 +304,12 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   ban), `/scene_topics` (scene-room routing, topic traffic, rejection and CRDT-filter counters,
   plus the binary payload limit), `/item_purchase_state` (the scene item purchase request in
   flight and how the last one ended; `/item_purchase_cancel` drops the one in flight),
+  `/explorer_ui_state` (the menu page the HUD reports, the scene request waiting for it, the
+  page a scene opened and the last verdict of `openExplorerUi`),
   `/home_state` (the signed-in account's home and the home that applies at startup;
   `/home_clear` takes that account's home back), `/entity_screen_position <entity>
   [--bounds]` (pixels, `normalized` and `screen`), `/photo_mode [on|off]` (the camera reel's in-world camera: its state, or open or
-  close it) and `/take_photo` (a photo, captured and uploaded; the reply is the state, a refusal
+  close it; `--position`, `--look-at` and `--fov` place it, replying once it is there) and `/take_photo` (a photo, captured and uploaded; the reply is the state, a refusal
   names why), plus the older `/player_position`, `/get_user_data`, `/connected_players`, `/time`
   and the scene commands.
 - Frames: `/screenshot` alone replies the frame as raw base64 PNG at full size; with
@@ -373,9 +378,17 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   ([Smart wearables and portables](#smart-wearables-and-portables)); a portable experience's map
   pins: `/map_pins_state`.
 - Scene pointer: `/hover_entity <entity>` and `/click_entity <entity>` hover and click a scene
-  entity by id through the pointer pipeline, on native and web alike, and answer with the hit, the
-  hover entries, the scene's pointer events and a diagnosis (`docs/guidelines/running.md`). A hover
-  lasts at most 1800 frames (`--frames`) and is never cut short by `--timeout-frames`.
+  entity by id through the pointer pipeline, on native and web alike (`--button` presses any scene
+  input action by its lowercase SDK name: `pointer`, `primary`, `jump`, `action_3`, ...), and
+  answer with the hit, the hover entries, the scene's pointer events and a diagnosis
+  (`docs/guidelines/running.md`). A hover lasts at most 1800 frames (`--frames`) and is never cut
+  short by `--timeout-frames`. `/debug_pointer [true|false]` (preview only) shows or hides the
+  pointer target in the debug overlay and replies JSON with what the pointer targets now: its
+  `kind`, `container`, `inPlayerScene`, distances, entries and the `ray`.
+- Scene logs: `/scene_logs [count] [--since seq] [--severity level] [--client]` reads the scene's
+  log lines after a header `latestSeq=N dropped=N source=scene`: pass the last `latestSeq` as
+  `--since` to get only newer lines, `--client` adds the engine's warnings and errors as
+  `[client:<target>]` (`docs/guidelines/running.md`).
 - Scenes: `/teleport x y [realm] --wait [--timeout-seconds S]` and `/reload --current --wait`
   answer once the parcel's scene runs, shows its content (past tick 5, nothing blocking it) and a
   frame with it was presented (`settled`, `sceneState`, `ticksWaited`, `renderedFrames`,
@@ -398,7 +411,13 @@ the [conventions ADR](../../../docs/adr/2026-11-17-console-command-conventions.m
   parcel), `entity`, `clip`, `state`, `weight`, `speed`, `seekSeconds`, `durationSeconds` and
   `looping`).
 - Movement: `/movement_state` reads the locomotion settings, the last movement step and the
-  height over the ground.
+  height over the ground. `/move_player_to <x> <y> <z> [duration] [--camera-target x y z]
+  [--avatar-target x y z] [--wait [--timeout-seconds S]]` moves the player as a scene's
+  `movePlayerTo` does, aiming the camera and turning the avatar the same way; with `--wait` it
+  replies JSON (`position`, `parcel`, `settled`, `settleMs`, `warning`) once the player has landed and is still,
+  which does not mean the scene there is ready (`/teleport --wait` waits for that).
+  `/camera_mode first_person|third_person|drone` sets the zoom level, refused while photo mode or
+  a scene holds the camera.
 - The preview-only commands (`/jump`, `/speed`, `/move_player_to`, the debug dumps) stay preview-only.
 
 **The loopback console.** Every native build, the headless client mode included, carries a JSON-RPC

@@ -166,6 +166,7 @@ export function initIpc({ beforeQuitCleanup }: InitIpcOptions) {
 
   // npm
   handle('npm.install', (_event, path, packages) => npm.install(path, packages));
+  handle('npm.updateUnguardedProtocol', (_event, path) => npm.updateUnguardedProtocol(path));
   handle('npm.getOutdatedDeps', (_event, path, packages) => npm.getOutdatedDeps(path, packages));
   handle('npm.getContextFiles', (_event, path) => npm.getContextFiles(path));
   handle('skills.getProjectStatus', (_event, path) => skills.getProjectSkillsStatus(path));
